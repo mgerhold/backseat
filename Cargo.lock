@@ -82,6 +82,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "backseat-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "backseat-base",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
