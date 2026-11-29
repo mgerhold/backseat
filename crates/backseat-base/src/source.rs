@@ -1,0 +1,231 @@
+//! Source files, file IDs and the source map that owns them.
+
+use text_size::TextSize;
+
+/// Opaque identifier of a [`SourceFile`] within a [`SourceMap`].
+///
+/// IDs are assigned by [`SourceMap::add`] in insertion order, so comparing
+/// two IDs of the same source map compares the order in which their files
+/// were added.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct FileId(u32);
+
+/// A source file: a display name and its full text.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SourceFile {
+    name: String,
+    text: String,
+    len: TextSize,
+}
+
+impl SourceFile {
+    /// Display name of the file, e.g. a path, an editor buffer name or a test
+    /// name. It does not have to refer to an existing file.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Full text of the file.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Length of the text in bytes, which is also the end-of-file offset.
+    pub fn len(&self) -> TextSize {
+        self.len
+    }
+
+    /// Returns `true` if the file has no text.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+}
+
+/// Owner of all source files of a compilation or analysis session.
+///
+/// Files are added with [`SourceMap::add`] and never removed, so every
+/// [`FileId`] it returns stays valid for the lifetime of the map.
+#[derive(Clone, Default, Debug)]
+pub struct SourceMap {
+    files: Vec<SourceFile>,
+}
+
+impl SourceMap {
+    /// Creates an empty source map.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a file and returns its newly assigned ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AddFileError::FileTooLarge`] if the text is longer than
+    /// `u32::MAX` bytes, and [`AddFileError::TooManyFiles`] if all `u32` IDs
+    /// are already in use.
+    pub fn add(
+        &mut self,
+        name: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Result<FileId, AddFileError> {
+        let name = name.into();
+        let text = text.into();
+        let len = text_len(text.len()).ok_or_else(|| AddFileError::FileTooLarge {
+            name: name.clone(),
+            len: text.len(),
+        })?;
+        let id = u32::try_from(self.files.len())
+            .map(FileId)
+            .map_err(|_| AddFileError::TooManyFiles)?;
+        self.files.push(SourceFile { name, text, len });
+        Ok(id)
+    }
+
+    /// Looks up the file with the given ID, or returns `None` if this map
+    /// has no such file.
+    pub fn get(&self, id: FileId) -> Option<&SourceFile> {
+        // A `u32` always fits in `usize` on supported (32- and 64-bit) targets.
+        self.files.get(id.0 as usize)
+    }
+
+    /// Iterates over all files in insertion order (ascending [`FileId`]).
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (FileId, &SourceFile)> {
+        // Every index fits in `u32` because `add` checks it.
+        self.files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| (FileId(index as u32), file))
+    }
+
+    /// Number of files in the map.
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    /// Returns `true` if no file has been added.
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+}
+
+/// Converts a byte length to a [`TextSize`], or `None` if it does not fit.
+fn text_len(len: usize) -> Option<TextSize> {
+    u32::try_from(len).ok().map(TextSize::new)
+}
+
+/// Error returned by [`SourceMap::add`].
+#[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum AddFileError {
+    /// The file text is longer than the offset type can represent
+    /// (`u32::MAX` bytes).
+    #[error("source file `{name}` is too large ({len} bytes; at most {max} bytes are supported)", max = u32::MAX)]
+    FileTooLarge {
+        /// Display name of the rejected file.
+        name: String,
+        /// Length of the rejected text in bytes.
+        len: usize,
+    },
+    /// The source map already holds the maximum number of files.
+    #[error("too many source files (all file IDs are in use)")]
+    TooManyFiles,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_files_receive_distinct_ids() {
+        let mut sources = SourceMap::new();
+        let a = sources.add("a.bs", "a").unwrap();
+        let b = sources.add("b.bs", "a").unwrap();
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn ids_are_assigned_in_insertion_order() {
+        let mut sources = SourceMap::new();
+        let ids: Vec<FileId> = ["z.bs", "a.bs", "m.bs"]
+            .into_iter()
+            .map(|name| sources.add(name, "").unwrap())
+            .collect();
+        assert!(ids[0] < ids[1] && ids[1] < ids[2]);
+
+        let iterated: Vec<(FileId, &str)> =
+            sources.iter().map(|(id, file)| (id, file.name())).collect();
+        assert_eq!(
+            iterated,
+            [(ids[0], "z.bs"), (ids[1], "a.bs"), (ids[2], "m.bs")]
+        );
+        assert_eq!(sources.iter().len(), 3);
+        assert_eq!(sources.len(), 3);
+    }
+
+    #[test]
+    fn lookup_returns_the_correct_file() {
+        let mut sources = SourceMap::new();
+        let first = sources.add("first.bs", "fn first() {}").unwrap();
+        let second = sources
+            .add("<editor buffer 2>", "fn zweite() {} // ä€🦀")
+            .unwrap();
+
+        let file = sources.get(first).unwrap();
+        assert_eq!(file.name(), "first.bs");
+        assert_eq!(file.text(), "fn first() {}");
+        assert_eq!(file.len(), TextSize::new(13));
+
+        let file = sources.get(second).unwrap();
+        assert_eq!(file.name(), "<editor buffer 2>");
+        assert_eq!(file.text(), "fn zweite() {} // ä€🦀");
+        assert_eq!(file.len(), TextSize::new(18 + 2 + 3 + 4));
+        assert!(!file.is_empty());
+    }
+
+    #[test]
+    fn lookup_of_unknown_id_returns_none() {
+        let mut other = SourceMap::new();
+        other.add("a.bs", "").unwrap();
+        let foreign = other.add("b.bs", "").unwrap();
+
+        let mut sources = SourceMap::new();
+        sources.add("only.bs", "").unwrap();
+        assert!(sources.get(foreign).is_none());
+        assert!(SourceMap::new().is_empty());
+    }
+
+    #[test]
+    fn empty_file_is_supported() {
+        let mut sources = SourceMap::new();
+        let id = sources.add("empty.bs", "").unwrap();
+        let file = sources.get(id).unwrap();
+        assert!(file.is_empty());
+        assert_eq!(file.len(), TextSize::new(0));
+    }
+
+    // Allocating a text above 4 GiB is impractical in a unit test, so the
+    // size check that `add` uses is tested directly.
+    #[test]
+    fn length_limit_is_u32_max() {
+        assert_eq!(text_len(0), Some(TextSize::new(0)));
+        assert_eq!(text_len(u32::MAX as usize), Some(TextSize::new(u32::MAX)));
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(text_len(u32::MAX as usize + 1), None);
+    }
+
+    #[test]
+    fn add_file_error_messages() {
+        let too_large = AddFileError::FileTooLarge {
+            name: "huge.bs".to_owned(),
+            len: 5_000_000_000,
+        };
+        assert_eq!(
+            too_large.to_string(),
+            "source file `huge.bs` is too large (5000000000 bytes; at most 4294967295 bytes are supported)"
+        );
+        assert_eq!(
+            AddFileError::TooManyFiles.to_string(),
+            "too many source files (all file IDs are in use)"
+        );
+    }
+}
