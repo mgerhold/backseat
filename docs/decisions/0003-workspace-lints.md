@@ -4,6 +4,8 @@
 
 *Accepted* (approved by the project owner, 2026-11-29). The configuration below is applied in `Cargo.toml` and `clippy.toml`.
 
+Amended 2026-11-29 (approved by the project owner): exception for `harness = false` test targets; see §5.
+
 ## Context
 
 The project owner prefers strict linting. Until now, `[workspace.lints]` added only a small baseline to the default lints: `rust::unsafe_code`, `clippy::dbg_macro`, `clippy::todo` and `clippy::undocumented_unsafe_blocks`, all at `warn`. Every crate opts in with `[lints] workspace = true`, and CI runs `cargo clippy --workspace --all-targets --locked -- -D warnings` ([development §8.1](../architecture/development.md#81-ci-workflow)), so every enabled `warn` lint fails the build. The workspace is still small, so a strict configuration is cheapest now.
@@ -204,6 +206,7 @@ Not enabled:
 
 - **Unit tests and `#[test]` functions.** `clippy.toml` allows `unwrap`, `expect`, `panic!`, indexing and printing in test code, because a panic is how a test fails and these lints would otherwise produce 52 findings (40 × `unwrap_used`, 7 × `indexing_slicing`, 3 × `print_stdout`, 1 × `panic`, 1 × `expect_used`) without improving anything. `dbg!` stays forbidden in tests too.
 - **Integration tests (`tests/*.rs`).** Helper functions outside `#[test]` functions are not covered by `clippy.toml` (6 `expect_used` findings in `backseat-cli/tests/executable.rs` and `backseat-codegen-llvm/tests/smoke.rs`). Every integration test file starts with `#![cfg(test)]`, which is always true for an integration test and makes Clippy treat the whole file as test code (verified).
+- **Custom test harnesses (`harness = false`).** Such targets, e.g. the fixture harness self-tests and consumers of `backseat-fixtures`, are compiled **without** `cfg(test)`. `#![cfg(test)]` would remove their whole content, including `main`, and the `allow-*-in-tests` options of `clippy.toml` do not apply to them. They are the documented exception to the `#![cfg(test)]` rule: their files (including shared helpers such as `tests/common/mod.rs` used by them) follow the rules for non-test code, i.e. no `unwrap`, `expect`, `panic!`, unchecked indexing or printing; failures are reported through the harness's results.
 - **Shared test helpers** (`tests/common/mod.rs`) use `pub(crate)` instead of `pub` (`unreachable_pub`).
 - **Doc tests** are not linted by Clippy; examples should still use `?` instead of `unwrap()`, as the existing ones do.
 - **`backseat-cli`** gets no relaxation. Its normal output is written with `std::io::Write` to `std::io::stdout().lock()` / `stderr().lock()`, and write errors are handled instead of panicking (`print_stdout`/`print_stderr` do not flag `write!`). `anyhow` at the program edge ([AGENTS.md §9](../../AGENTS.md#9-external-dependencies-and-abstractions)) does not change this; `unwrap_used` and `expect_used` still apply.

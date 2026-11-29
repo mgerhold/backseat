@@ -4,6 +4,8 @@
 
 Accepted (approved by the project owner, 2026-11-29)
 
+Amended 2026-11-29 (approved by the project owner): stricter validation of fixture names and expectations, as implemented by the fixture harness (#24); see §1 and §3.
+
 ## Context
 
 [Development §7.1](../architecture/development.md#71-fixture-conventions-proposed) proposes `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata, and requires the concrete convention to be defined in Milestone 0. Cargo does not discover the repository-level `tests/` directories without a test target or harness ([development §7](../architecture/development.md#7-testing-strategy)).
@@ -29,7 +31,7 @@ tests/codegen/answer.bs      # Backseat source
 tests/codegen/answer.toml    # expectations
 ```
 
-A `.bs` file without a matching `.toml` file, or vice versa, is a harness error, so no fixture is silently skipped. Fixture names are lowercase kebab-case. The test name is the path relative to `tests/` without extension, using `/` separators (e.g. `codegen/answer`).
+A `.bs` file without a matching `.toml` file, or vice versa, is a harness error, so no fixture is silently skipped. Fixture names are lowercase kebab-case, and this is enforced: every component of the path relative to the fixture root (directories and file stem) consists of ASCII lowercase letters and digits, in words separated by single hyphens. A fixture with another name is a harness error that names the file. The test name is the path relative to `tests/` without extension, using `/` separators (e.g. `codegen/answer`).
 
 Multi-file fixtures (needed once modules and imports are implemented) are out of scope; their convention is added by a later decision record when the first such fixture is needed.
 
@@ -66,6 +68,10 @@ column = 5                   # required; one-based column of the primary label s
 - A failing run is one where the compiler reports failure. A compiler crash or internal compiler error is never an expected outcome.
 - The program runs with empty standard input, without network access and with the given timeout. Exceeding the timeout fails the fixture. Standard error is not compared.
 - Unknown keys, wrong types and contradictory combinations (e.g. `[run]` with `outcome = "failure"`) are harness errors that name the fixture file. This prevents a misspelled key from silently disabling a check.
+- The following are also harness errors, because each would let a fixture pass without checking what it claims to check:
+  - an expected diagnostic with `severity = "error"` together with `outcome = "success"`;
+  - an empty `message`, which would match every diagnostic;
+  - `line`, `column` or `timeout-seconds` equal to `0` (positions are one-based, and a zero timeout can never pass).
 
 ### 4. Matching rules
 

@@ -66,7 +66,7 @@ cargo test --workspace --locked
 
 - Lints ([decision 0003](docs/decisions/0003-workspace-lints.md)) are strict and enforced in CI:
   - No `unwrap`, `expect`, `panic!`, `unreachable!` or unchecked indexing/slicing outside tests; return errors or use `get()` instead. `clippy.toml` allows them in test code.
-  - Every integration test file (`tests/*.rs`) starts with `#![cfg(test)]` (after its `//!` docs), so its helper functions count as test code.
+  - Every integration test file (`tests/*.rs`) starts with `#![cfg(test)]` (after its `//!` docs), so its helper functions count as test code. Exception: test targets with `harness = false` are compiled without `cfg(test)`, so they omit the attribute and follow the rules for non-test code (no `unwrap`, `expect`, panics, unchecked indexing or printing).
   - Document private items too (`missing_docs_in_private_items`).
   - Local exceptions use `#[expect(<lint>, reason = "…")]` on the smallest possible item; never `#[allow]` and never crate-level allows. Do not change `[workspace.lints]` or `clippy.toml` without amending the decision record.
 
