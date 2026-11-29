@@ -254,13 +254,30 @@ Use `.bs` programs as the main end-to-end fixture format, with adjacent expectat
 
 Tests should be reproducible without network access or interactive input. External capabilities needed by tests should use explicit policies and controlled temporary resources. Set time or instruction bounds for potentially nonterminating test programs.
 
+### 7.2 Test coverage
+
+Coverage of the Rust compiler code is measured with [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) (source-based, rustc `-C instrument-coverage`); the tool choice, the gating policy and the exclusion rules are proposed in [decision 0004](../decisions/0004-test-coverage.md). The dev shell provides `cargo llvm-cov` and points `LLVM_COV` and `LLVM_PROFDATA` at the pinned LLVM, whose version matches rustc's (`rustc -vV`). The command that CI runs is:
+
+```sh
+nix develop --no-update-lock-file --command cargo llvm-cov --workspace --locked --fail-under-lines 90
+```
+
+It runs all test targets of the workspace (unit tests, the tests that run the `backseat` executable and the LLVM-linked tests), prints a per-file table of region, function and line coverage, and fails if total line coverage is below 90 %. The instrumented build uses its own target directory, `target/llvm-cov-target`. Further reports reuse the collected profile data without rerunning the tests:
+
+```sh
+cargo llvm-cov report --html --output-dir target/coverage   # target/coverage/html/index.html
+cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
+```
+
+Doctests and branch coverage are not measured, since both need a nightly compiler. Write tests that check behavior, not tests that only execute lines; use the report to find untested behavior in new code.
+
 ## 8. CI and contribution conventions
 
 Use GitHub Actions for the initial CI workflow, running inside the pinned Nix environment. The proposed baseline includes Rust formatting checks, Clippy, workspace builds and tests, native LLVM smoke tests and representative end-to-end Backseat programs. Add formatter, interpreter, LSP and differential suites when those components exist. Pin third-party CI actions to reviewed immutable revisions where practical.
 
 ### 8.1 CI workflow
 
-[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on pushes to `main`, on pull requests and on manual dispatch (`workflow_dispatch`). Its single job, **Rust checks**, runs on a GitHub-hosted x86-64 Ubuntu runner. It installs Nix and runs every Rust command through the flake's development shell, so CI uses exactly the toolchain pinned in `flake.lock`; no rustup or apt packages are involved. The steps are:
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on pushes to `main`, on pull requests and on manual dispatch (`workflow_dispatch`). It has two jobs that run in parallel: **Rust checks** and **Coverage**. Both run on GitHub-hosted x86-64 Ubuntu runners. **Rust checks** installs Nix and runs every Rust command through the flake's development shell, so CI uses exactly the toolchain pinned in `flake.lock`; no rustup or apt packages are involved. The steps are:
 
 1. `nix flake check --no-update-lock-file` and `git diff --exit-code flake.lock`: fails if the flake needs lock file changes that were not committed.
 2. `cargo fmt --all -- --check`
@@ -270,6 +287,8 @@ Use GitHub Actions for the initial CI workflow, running inside the pinned Nix en
 6. A final check that the steps left the working tree unmodified.
 
 `--locked` makes Cargo fail if `Cargo.lock` is missing or out of date, and `--no-update-lock-file` (passed to every `nix` command) does the same for `flake.lock`. The job sets `INSTA_UPDATE=no`, so `insta` never writes or accepts snapshots and a snapshot mismatch fails the test. The workflow needs no secrets and its token is limited to `contents: read`. All actions are pinned to full commit SHAs with the release tag in a comment; update the SHA and the comment together. Cargo's registry and `target/` are cached with `actions/cache`, keyed on `flake.lock` and the Cargo manifests; the Nix store itself is not cached and is fetched from `cache.nixos.org`. A new push to a pull request cancels the older runs for it.
+
+**Coverage** ([§7.2](#72-test-coverage), [decision 0004](../decisions/0004-test-coverage.md)) runs `cargo llvm-cov --workspace --locked --fail-under-lines 90` in the same development shell, so it fails if an instrumented test fails or total line coverage is below 90 %. It then writes a per-file table of line, region and function coverage and the list of measured test targets to the job summary, and uploads the HTML report, `lcov.info` and a JSON summary as the `coverage-report` artifact (kept 14 days). It has its own Cargo cache (key prefix `coverage-`) and does not change the working tree. No coverage data is sent to external services.
 
 To reproduce the CI job locally, run the same commands from the repository root:
 
@@ -282,6 +301,7 @@ nix develop --no-update-lock-file --command cargo clippy --workspace --all-targe
 nix develop --no-update-lock-file --command cargo build --workspace --locked
 nix develop --no-update-lock-file --command cargo test --workspace --locked
 git status --porcelain   # must print nothing
+nix develop --no-update-lock-file --command cargo llvm-cov --workspace --locked --fail-under-lines 90
 ```
 
 Inside an already active shell (`nix develop` or direnv), the `cargo` commands can be run directly, as listed in [§4.2](#42-common-rust-commands).

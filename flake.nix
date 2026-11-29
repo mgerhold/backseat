@@ -20,6 +20,7 @@
           pkgs.rustfmt
           pkgs.clippy
           pkgs.rust-analyzer
+          pkgs.cargo-llvm-cov
           llvmPackages.llvm
           llvmPackages.clang
           llvmPackages.lld
@@ -28,6 +29,12 @@
         # llvm-sys (used by Inkwell) finds LLVM through the llvm-config in this prefix,
         # so no system LLVM is picked up.
         LLVM_SYS_231_PREFIX = "${llvmPackages.llvm.dev}";
+
+        # cargo-llvm-cov needs llvm-cov and llvm-profdata from the same LLVM as rustc. The
+        # nixpkgs rustc has no rustup `llvm-tools` component, so point it at the pinned LLVM.
+        # See docs/decisions/0004-test-coverage.md.
+        LLVM_COV = "${llvmPackages.llvm}/bin/llvm-cov";
+        LLVM_PROFDATA = "${llvmPackages.llvm}/bin/llvm-profdata";
       };
     };
 }

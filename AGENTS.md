@@ -63,6 +63,7 @@ cargo test --workspace --locked
 ```
 
 - Add tests with every change.
+- Coverage ([development §7.2](docs/architecture/development.md#72-test-coverage), [decision 0004](docs/decisions/0004-test-coverage.md)): the CI **Coverage** job fails below 90 % total line coverage (`cargo llvm-cov --workspace --locked --fail-under-lines 90`). Check its job summary for uncovered new code and cover it with tests that check behavior; never add tests that only execute lines to raise the number. Name intentionally uncovered code with a reason in the PR description.
 - Update documentation affected by the change.
 - Commit lockfile changes (`Cargo.lock`, `flake.lock`).
 - Review snapshot changes as behavioral changes; never accept them blindly.
