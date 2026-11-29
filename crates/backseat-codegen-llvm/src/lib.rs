@@ -1,14 +1,26 @@
 //! LLVM backend of the Backseat compiler.
 //!
 //! This is the only crate that depends on LLVM bindings (Inkwell); LLVM-specific types must not
-//! leak into the shared compiler interfaces. So far the crate only provides what is needed to
-//! check that the pinned LLVM is linked correctly: running the LLVM verifier on a module and
-//! reporting the LLVM version. Lowering, target machine configuration and object emission are
-//! not implemented yet.
+//! leak into the shared compiler interfaces. So far the crate provides:
+//!
+//! - the LLVM target machine for a compiler-owned target configuration
+//!   ([`backseat_base::Target`]), modules configured with its target triple and data layout, and
+//!   a consistency check between LLVM's data layout and the compiler's target facts (see
+//!   [`TargetMachine`] and [`check_data_layout`]);
+//! - running the LLVM verifier on a module ([`verify_module`]);
+//! - reporting the linked LLVM version ([`linked_llvm_version`]).
+//!
+//! Lowering and object emission are not implemented yet.
+
+mod target_machine;
 
 use std::fmt;
 
 use inkwell::module::Module;
+
+pub use target_machine::{
+    CPU, DataLayoutMismatchError, FEATURES, TargetMachine, TargetMachineError, check_data_layout,
+};
 
 /// The LLVM major version that this crate is built against, as decided in
 /// `docs/decisions/0001-toolchain-versions.md` (Inkwell feature `llvm23-1-force-dynamic`).
