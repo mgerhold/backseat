@@ -1,0 +1,11 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: output
+---
+Warning: unused import
+   ╭─[ main.bs:1:5 ]
+   │
+ 1 │ use missing;
+   │     ───┬───  
+   │        ╰───── imported here
+───╯

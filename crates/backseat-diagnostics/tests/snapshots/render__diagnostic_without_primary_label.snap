@@ -1,0 +1,8 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: "render(&sources, &diagnostic)"
+---
+[no-linker] Error: cannot find a linker
+  Help: install a C toolchain
+  Note: searched the directories in `PATH`
+        and the configured toolchain

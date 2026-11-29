@@ -37,6 +37,16 @@
 //! The model does not validate spans against a source map; a renderer must
 //! handle unknown files and invalid ranges gracefully.
 //!
+//! # Terminal rendering
+//!
+//! A [`Renderer`] writes diagnostics as text with annotated source excerpts
+//! (file name, line numbers, underlined ranges and label messages) to any
+//! [`std::io::Write`]. Color is an explicit [`ColorMode`], never detected
+//! from the environment. The renderer is implemented with
+//! [Ariadne](https://crates.io/crates/ariadne), which is an implementation
+//! detail: no Ariadne type is part of this crate's API, and the diagnostic
+//! model does not depend on it.
+//!
 //! # Extensibility
 //!
 //! All structs keep their fields private and all enums are
@@ -74,6 +84,8 @@
 
 mod collection;
 mod diagnostic;
+mod render;
 
 pub use collection::Diagnostics;
 pub use diagnostic::{Diagnostic, DiagnosticCode, PrimaryLabel, SecondaryLabel, Severity};
+pub use render::{ColorMode, Renderer};

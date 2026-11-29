@@ -1,0 +1,24 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: "render(&sources, &diagnostic)"
+---
+[type-mismatch] Error: mismatched return type
+   ╭─[ main.bs:3:5 ]
+   │
+ 1 │     function main() ~> I32 {
+   │                        ─┬─  
+   │                         ╰─── return type declared here
+ 2 │         let flag: Bool = true;
+   │                   ──┬─  
+   │                     ╰─── `flag` has type `Bool`
+ 3 │ ╭─▶     flag
+ 4 │ ├─▶ }
+   │ │       
+   │ ╰─────── expected `I32`
+   │     
+   │     Help: convert the value with `to_i32()`
+   │     
+   │     Note 1: `main` must return `I32`
+   │     
+   │     Note 2: the value of `main` is the exit status
+───╯

@@ -1,0 +1,19 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: "render(&sources, &diagnostic)"
+---
+Error: expected `;`
+   ╭─[ main.bs:1:10 ]
+   │
+ 1 │ let x = 1
+   │          ││ 
+   │          ╰── insert `;` here
+   │           │ 
+   │           ╰─ end of file
+   │
+   ├─[ empty.bs:1:1 ]
+   │
+ 1 │ 
+   │ │ 
+   │ ╰─ empty file
+───╯

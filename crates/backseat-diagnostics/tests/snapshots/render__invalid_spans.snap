@@ -1,0 +1,9 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: "render(&sources, &diagnostic)"
+---
+Error: broken locations
+  Help: this diagnostic has no drawable label
+  Note 1: cannot show the location of the primary label: span refers to unknown file FileId(1)
+  Note 2: cannot show the location of the secondary label "inside `ä`": span range 5..6 in file FileId(0) has offset 5, which is not on a UTF-8 character boundary
+  Note 3: cannot show the location of the secondary label "beyond the end": span range 0..100 exceeds the length of file FileId(0) (12 bytes)
