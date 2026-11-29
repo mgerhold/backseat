@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older runs. Runs on `main` always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      # Never write or accept insta snapshots in CI; a mismatch fails the test.
+      INSTA_UPDATE: "no"
+      # Incremental artifacts only bloat the Cargo cache.
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+
+      # `--no-update-lock-file` makes every Nix command fail instead of silently changing
+      # flake.lock; the `git diff` guards against anything that still writes it.
+      - name: Check flake.lock
+        run: |
+          nix flake check --no-update-lock-file
+          git diff --exit-code flake.lock
+
+      - name: Enter development shell
+        run: nix develop --no-update-lock-file --command rustc --version
+
+      # The cache key includes flake.lock because a toolchain change invalidates `target/`.
+      - name: Cache Cargo artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-${{ hashFiles('flake.lock') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ hashFiles('flake.lock') }}-
+
+      - name: cargo fmt
+        run: nix develop --no-update-lock-file --command cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: nix develop --no-update-lock-file --command cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: cargo build
+        run: nix develop --no-update-lock-file --command cargo build --workspace --locked
+
+      - name: cargo test
+        run: nix develop --no-update-lock-file --command cargo test --workspace --locked
+
+      # Catches anything that changed the checkout despite the flags above, such as
+      # Cargo.lock or snapshot files.
+      - name: Check for modified files
+        run: |
+          changes="$(git status --porcelain)"
+          if [[ -n "$changes" ]]; then
+            echo "The checks modified the working tree:"
+            echo "$changes"
+            git diff
+            exit 1
+          fi
