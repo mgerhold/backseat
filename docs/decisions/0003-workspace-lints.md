@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (2026-11-29). Not binding until the project owner approves it. The configuration below is not yet applied to `Cargo.toml`.
+*Accepted* (approved by the project owner, 2026-11-29). The configuration below is applied in `Cargo.toml` and `clippy.toml`.
 
 ## Context
 
