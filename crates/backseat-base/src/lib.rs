@@ -63,6 +63,9 @@
 //! editor buffers and test sources are supported. The source map is an
 //! ordinary value without global state.
 //!
+//! The crate also holds the explicit, compiler-owned description of the
+//! compilation target ([`Target`]); see the [`target`] module.
+//!
 //! # Example
 //!
 //! ```
@@ -83,8 +86,10 @@
 mod line_index;
 mod source;
 mod span;
+pub mod target;
 
 pub use line_index::{LineCol, LineColError, LineColRange, OffsetError, PositionError};
 pub use source::{AddFileError, FileId, SourceFile, SourceMap};
 pub use span::{Span, SpanError};
+pub use target::{Endianness, Target, UnsupportedTargetError};
 pub use text_size::{TextRange, TextSize};
