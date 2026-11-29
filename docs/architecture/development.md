@@ -258,6 +258,36 @@ Tests should be reproducible without network access or interactive input. Extern
 
 Use GitHub Actions for the initial CI workflow, running inside the pinned Nix environment. The proposed baseline includes Rust formatting checks, Clippy, workspace builds and tests, native LLVM smoke tests and representative end-to-end Backseat programs. Add formatter, interpreter, LSP and differential suites when those components exist. Pin third-party CI actions to reviewed immutable revisions where practical.
 
+### 8.1 CI workflow
+
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on pushes to `main`, on pull requests and on manual dispatch (`workflow_dispatch`). Its single job, **Rust checks**, runs on a GitHub-hosted x86-64 Ubuntu runner. It installs Nix and runs every Rust command through the flake's development shell, so CI uses exactly the toolchain pinned in `flake.lock`; no rustup or apt packages are involved. The steps are:
+
+1. `nix flake check --no-update-lock-file` and `git diff --exit-code flake.lock`: fails if the flake needs lock file changes that were not committed.
+2. `cargo fmt --all -- --check`
+3. `cargo clippy --workspace --all-targets --locked -- -D warnings`
+4. `cargo build --workspace --locked`
+5. `cargo test --workspace --locked`
+6. A final check that the steps left the working tree unmodified.
+
+`--locked` makes Cargo fail if `Cargo.lock` is missing or out of date, and `--no-update-lock-file` (passed to every `nix` command) does the same for `flake.lock`. The job sets `INSTA_UPDATE=no`, so `insta` never writes or accepts snapshots and a snapshot mismatch fails the test. The workflow needs no secrets and its token is limited to `contents: read`. All actions are pinned to full commit SHAs with the release tag in a comment; update the SHA and the comment together. Cargo's registry and `target/` are cached with `actions/cache`, keyed on `flake.lock` and the Cargo manifests; the Nix store itself is not cached and is fetched from `cache.nixos.org`. A new push to a pull request cancels the older runs for it.
+
+To reproduce the CI job locally, run the same commands from the repository root:
+
+```sh
+nix flake check --no-update-lock-file
+git diff --exit-code flake.lock
+export INSTA_UPDATE=no
+nix develop --no-update-lock-file --command cargo fmt --all -- --check
+nix develop --no-update-lock-file --command cargo clippy --workspace --all-targets --locked -- -D warnings
+nix develop --no-update-lock-file --command cargo build --workspace --locked
+nix develop --no-update-lock-file --command cargo test --workspace --locked
+git status --porcelain   # must print nothing
+```
+
+Inside an already active shell (`nix develop` or direnv), the `cargo` commands can be run directly, as listed in [§4.2](#42-common-rust-commands).
+
+### 8.2 Contribution conventions
+
 Suggested development conventions:
 
 - Use idiomatic Rust and workspace-wide formatting. Prefer explicit domain-specific IDs and types over loosely typed integers or strings at subsystem boundaries.
