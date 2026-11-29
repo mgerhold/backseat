@@ -8,7 +8,7 @@
 
 Backseat's compiler, interpreter, standard library and developer tools are maintained in one repository. The implementation language is Rust, with a Cargo workspace. The agreed development environment uses Nix Flakes and direnv. The initial supported compilation target is x86-64 Linux.
 
-This guide describes the intended setup. It is not a claim that the repository, tooling or CI already exists. Exact dependency versions and concrete configuration files will be selected and validated during milestone 0.
+The Milestone 0 setup described in this guide exists in the repository: the Cargo workspace, the pinned Nix flake with direnv integration, CI, the fixture harness and the lint configuration. The exact toolchain versions are recorded in [decision 0001](../decisions/0001-toolchain-versions.md). Parts of this guide that describe later milestones (further crates, CLI commands, editor integration) remain intended designs and are marked as such.
 
 ## 2. Repository layout
 
@@ -65,7 +65,7 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fifteen crates immediately. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
 
 ### 2.1 Crate responsibilities
 
@@ -104,36 +104,37 @@ Prefer thin applications over duplicated infrastructure. A combined CLI can incl
 
 ## 3. Technologies
 
-The following technology choices reflect the architecture discussion. All external packages must be evaluated for actual compatibility when introduced; no exact versions have been selected yet.
+The following technology choices reflect the architecture discussion. All external packages must be evaluated for actual compatibility when introduced. The toolchain versions (nixpkgs, Rust, LLVM, Inkwell) are recorded in [decision 0001](../decisions/0001-toolchain-versions.md); crate versions are pinned in `Cargo.toml` and `Cargo.lock`.
 
 | Component | Technology | Status |
 | --- | --- | --- |
 | Implementation | Rust | Agreed |
 | Build and workspace | Cargo | Agreed |
 | Environment | Nix Flakes + direnv (`nix-direnv` recommended) | Agreed environment; integration recommendation |
-| Terminal diagnostics | Ariadne | Agreed, from the start |
+| Terminal diagnostics | Ariadne | Agreed, from the start; in use (`backseat-diagnostics`) |
 | CST | Rowan | Recommended |
 | Lexer | Handwritten | Accepted direction |
 | Parser | Recursive descent + configurable Pratt parser | Agreed |
 | AST storage | Specialized ID-based arenas, ECS-inspired | Agreed; no generic ECS framework |
 | Incremental computation | Internal query interfaces; Salsa evaluation later | Agreed; Salsa not an initial dependency |
-| LLVM interface | Inkwell; `llvm-sys` where required | Agreed |
+| LLVM interface | Inkwell; `llvm-sys` where required | Agreed; in use (`backseat-codegen-llvm`, [decision 0001](../decisions/0001-toolchain-versions.md)) |
 | LSP transport | `tower-lsp-server` | Candidate, to validate |
-| CLI | `clap` | Recommended |
+| CLI | `clap` | Recommended; in use (`backseat-cli`) |
 | Instrumentation | `tracing` | Recommended |
-| Snapshot testing | `insta` | Recommended |
+| Snapshot testing | `insta` | Recommended; in use (`backseat-diagnostics`) |
 | First editor integration | VS Code | Proposed |
 
 Introduce dependencies when their first vertical slice needs them, rather than installing every candidate during workspace initialization. Record decisions involving library substitution, architectural impact or significant maintenance cost.
 
 ## 4. Reproducible development environment
 
-The Nix flake should pin the compatible versions of:
+The Nix flake ([`flake.nix`](../../flake.nix), versions in [decision 0001](../decisions/0001-toolchain-versions.md)) pins the compatible versions of:
 
 - Rust, Cargo, rustfmt, Clippy and rust-analyzer.
-- LLVM, Clang and LLD; include the headers and native build tools needed by the selected Rust bindings.
-- Debugging and profiling tools as required.
-- Node.js and editor-extension dependencies when VS Code integration begins.
+- LLVM, Clang and LLD, including what the Rust bindings need (`LLVM_SYS_231_PREFIX` points at the Nix LLVM).
+- `cargo-llvm-cov` and the matching LLVM coverage tools ([§7.2](#72-test-coverage)).
+
+Still to be added when needed: debugging and profiling tools, and Node.js and editor-extension dependencies when VS Code integration begins.
 
 The LLVM major version and corresponding Inkwell feature selection must match. Configure the workspace to use the LLVM installation provided by Nix, not an unrelated system installation. Add environment variables such as the version-specific `LLVM_SYS_<major>_PREFIX` only where required by the chosen binding configuration.
 
@@ -163,7 +164,7 @@ A developer can use `nix develop` directly without direnv. The initial supported
 
 ### 4.2 Common Rust commands
 
-The following are intended baseline commands once the workspace is available:
+The baseline commands, identical to the **Rust checks** CI job ([§8.1](#81-ci-workflow)):
 
 ```sh
 cargo build --workspace --locked
@@ -178,7 +179,7 @@ Use the locked dependency graph in CI. The lint configuration (`[workspace.lints
 
 ## 5. CLI and developer-facing tooling
 
-The Backseat source file extension is **`.bs`** and the program entry point is **`main()`**. The intended unified CLI is `backseat`. Command spellings other than the fixed language conventions are provisional.
+The Backseat source file extension is **`.bs`** and the program entry point is **`main()`**. The unified CLI is `backseat` (crate `backseat-cli`). At the end of Milestone 0 it implements only `--help` (also shown without arguments), `--version` and usage errors (exit status 2); the commands below are intended and not implemented yet. Command spellings other than the fixed language conventions are provisional.
 
 | Command | Intended purpose |
 | --- | --- |
@@ -230,7 +231,7 @@ Source spans refer to compiler-owned source files and ranges. Terminal and LSP r
 
 Invalid user input should produce a recoverable diagnostic, not a Rust panic. Distinguish invalid source, blocked or failed compile-time evaluation, environmental/toolchain errors and genuine internal compiler invariant violations. Avoid duplicate cascading diagnostics where the originating error can explain downstream failures.
 
-The exact Rust diagnostic types, code numbering and public formatting conventions remain open. Test diagnostic semantics (severity, message and spans) separately from terminal appearance.
+The initial diagnostic model is implemented in `backseat-diagnostics`, including terminal rendering with Ariadne; code numbering and public formatting conventions remain open. Test diagnostic semantics (severity, message and spans) separately from terminal appearance.
 
 ## 7. Testing strategy
 
@@ -253,9 +254,9 @@ Compiler development requires whole-program fixtures as well as ordinary Rust un
 
 Use `insta` snapshots where inspecting structured output helps. Do not replace meaningful semantic assertions with indiscriminate snapshotting. Snapshot changes must be reviewed as behavioral changes, rather than blindly accepted.
 
-### 7.1 Fixture conventions (proposed)
+### 7.1 Fixture conventions
 
-Use `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata for output, exit status, required diagnostics and relevant configuration. Define the concrete convention in milestone 0. Keep negative cases small and focused; a test for an ownership error should not pass merely because parsing failed first.
+Use `.bs` programs as the main end-to-end fixture format, with adjacent expectation files for output, exit status, required diagnostics and relevant configuration. Keep negative cases small and focused; a test for an ownership error should not pass merely because parsing failed first.
 
 The concrete convention is defined in [decision 0002](../decisions/0002-test-fixture-conventions.md) and implemented by the `backseat-fixtures` crate. Its crate documentation (`cargo doc -p backseat-fixtures --open`) explains the expectation format, how to add a fixture and how a test target plugs in its outcome function.
 
@@ -263,7 +264,7 @@ Tests should be reproducible without network access or interactive input. Extern
 
 ### 7.2 Test coverage
 
-Coverage of the Rust compiler code is measured with [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) (source-based, rustc `-C instrument-coverage`); the tool choice, the gating policy and the exclusion rules are proposed in [decision 0004](../decisions/0004-test-coverage.md). The dev shell provides `cargo llvm-cov` and points `LLVM_COV` and `LLVM_PROFDATA` at the pinned LLVM, whose version matches rustc's (`rustc -vV`). The command that CI runs is:
+Coverage of the Rust compiler code is measured with [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) (source-based, rustc `-C instrument-coverage`); the tool choice, the gating policy and the exclusion rules are defined in [decision 0004](../decisions/0004-test-coverage.md). The dev shell provides `cargo llvm-cov` and points `LLVM_COV` and `LLVM_PROFDATA` at the pinned LLVM, whose version matches rustc's (`rustc -vV`). The command that CI runs is:
 
 ```sh
 nix develop --no-update-lock-file --command cargo llvm-cov --workspace --locked --fail-under-lines 90
@@ -328,7 +329,7 @@ Suggested development conventions:
 - Keep changes focused, with tests passing. Review compiler dumps and diagnostics when behavior changes.
 - Update design documentation when introducing or changing language semantics, architectural invariants or agreed implementation decisions.
 
-These contribution conventions are recommendations, not an established branch, release, licensing or governance policy. Those policies can be defined separately when needed.
+Branch, pull request and commit message conventions are established in [AGENTS.md §6](../../AGENTS.md#6-branches-and-pull-requests) and enforced by the [commit policy workflow](../../.github/workflows/commit-policy.yml). Release, licensing and governance policies are not defined yet.
 
 ### 8.3 Dependency updates
 
@@ -364,13 +365,11 @@ The initial language design record is dated 2026-11-29. The architecture documen
 
 ## 10. Initial setup checklist
 
-- [ ] Create Cargo workspace and initial crates.
-- [ ] Create and lock Nix flake; configure direnv.
-- [ ] Select and verify compatible LLVM, Inkwell, Clang and LLD versions.
-- [ ] Introduce source management, structured diagnostics and Ariadne.
-- [ ] Establish CI and fixture harness.
-- [ ] Add language and architecture documents to the repository.
-- [ ] Validate the milestone 0 acceptance criteria in the roadmap.
-- [ ] Implement the first native executable vertical slice.
-
-The checklist describes future repository work. No implementation or environment validation has been performed by preparing this guide.
+- [x] Create Cargo workspace and initial crates.
+- [x] Create and lock Nix flake; configure direnv.
+- [x] Select and verify compatible LLVM, Inkwell, Clang and LLD versions ([decision 0001](../decisions/0001-toolchain-versions.md)).
+- [x] Introduce source management, structured diagnostics and Ariadne.
+- [x] Establish CI and fixture harness.
+- [x] Add language and architecture documents to the repository.
+- [x] Validate the milestone 0 acceptance criteria in the roadmap (evidence on the Milestone 0 epic, issue #1).
+- [ ] Implement the first native executable vertical slice (Milestone 1).

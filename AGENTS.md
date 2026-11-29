@@ -54,14 +54,16 @@ Before starting, check the issue's "blocked by" relationships and its *Dependenc
 
 ## 7. Quality gates
 
-Before requesting review, run the following inside the pinned environment (`nix develop` or direnv) once the workspace and environment exist:
+Before requesting review, run the same commands as CI ([development §8.1](docs/architecture/development.md#81-ci-workflow)) inside the pinned environment (`nix develop` or direnv):
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --document-private-items
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo build --workspace --locked
 cargo test --workspace --locked
+cargo llvm-cov --workspace --locked --fail-under-lines 90
 ```
 
 - Lints ([decision 0003](docs/decisions/0003-workspace-lints.md)) are strict and enforced in CI:
@@ -71,7 +73,7 @@ cargo test --workspace --locked
   - Local exceptions use `#[expect(<lint>, reason = "…")]` on the smallest possible item; never `#[allow]` and never crate-level allows. Do not change `[workspace.lints]` or `clippy.toml` without amending the decision record.
 
 - Add tests with every change.
-- Coverage ([development §7.2](docs/architecture/development.md#72-test-coverage), [decision 0004](docs/decisions/0004-test-coverage.md)): the CI **Coverage** job fails below 90 % total line coverage (`cargo llvm-cov --workspace --locked --fail-under-lines 90`). Check its job summary for uncovered new code and cover it with tests that check behavior; never add tests that only execute lines to raise the number. Name intentionally uncovered code with a reason in the PR description.
+- Coverage ([development §7.2](docs/architecture/development.md#72-test-coverage), [decision 0004](docs/decisions/0004-test-coverage.md)): the CI **Coverage** job (last command above) fails below 90 % total line coverage. Check its job summary for uncovered new code and cover it with tests that check behavior; never add tests that only execute lines to raise the number. Name intentionally uncovered code with a reason in the PR description.
 - Update documentation affected by the change.
 - Commit lockfile changes (`Cargo.lock`, `flake.lock`).
 - Review snapshot changes as behavioral changes; never accept them blindly.

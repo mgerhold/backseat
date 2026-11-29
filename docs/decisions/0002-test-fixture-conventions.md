@@ -8,7 +8,7 @@ Amended 2026-11-29 (approved by the project owner): stricter validation of fixtu
 
 ## Context
 
-[Development §7.1](../architecture/development.md#71-fixture-conventions-proposed) proposes `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata, and requires the concrete convention to be defined in Milestone 0. Cargo does not discover the repository-level `tests/` directories without a test target or harness ([development §7](../architecture/development.md#7-testing-strategy)).
+[Development §7.1](../architecture/development.md#71-fixture-conventions) proposes `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata, and requires the concrete convention to be defined in Milestone 0. Cargo does not discover the repository-level `tests/` directories without a test target or harness ([development §7](../architecture/development.md#7-testing-strategy)).
 
 The first consumers are the [Milestone 1 acceptance criteria](../architecture/roadmap.md#acceptance-criteria-1): the reference program builds and exits with status 42; invalid syntax, an unresolved call and a return type mismatch produce structured diagnostics and a failing compiler exit status.
 
