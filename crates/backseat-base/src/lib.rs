@@ -26,6 +26,38 @@
 //!   [`SourceMap::add`] rejects larger files with
 //!   [`AddFileError::FileTooLarge`].
 //!
+//! # Lines and columns
+//!
+//! Every [`SourceFile`] has a line index, computed once when the file is
+//! added, that converts byte offsets to [`LineCol`] positions
+//! ([`SourceFile::line_col`], [`SourceMap::line_col`]) and back
+//! ([`SourceFile::offset`], [`SourceMap::offset`]). The start and end of a
+//! span are resolved with [`SourceMap::line_col_range`].
+//!
+//! - **Zero-based internally**: [`LineCol::line`] and [`LineCol::column`]
+//!   start at `0`. The [`Display`](std::fmt::Display) form of [`LineCol`] is
+//!   **one-based** and reads `line:column`, e.g. `1:1` for the start of a
+//!   file, matching the usual convention of compiler messages and fixture
+//!   expectations.
+//! - **Columns** count **Unicode scalar values** (`char`s) from the start of
+//!   the line, independent of how many UTF-8 bytes each character occupies.
+//!   They are neither UTF-16 code units (converted at the LSP boundary) nor
+//!   grapheme clusters or display widths; a tab is one column.
+//! - **Line terminators** are `\n` and `\r\n`; `\r\n` counts as a single
+//!   terminator. A lone `\r` is not a line terminator but an ordinary
+//!   character. A file with `n` terminators has `n + 1` lines: an empty file
+//!   has one empty line, and a file ending with a terminator has an empty
+//!   last line.
+//! - **Valid offsets** are character boundaries from `0` up to and
+//!   including the file length (end of file). The terminator belongs to the
+//!   line it ends: the offset just before it has the column equal to the
+//!   number of characters in the line, and the offset just after it is
+//!   column `0` of the next line. Offsets beyond the end of the file, inside
+//!   a multi-byte character, or between the `\r` and `\n` of a CRLF are
+//!   rejected with an [`OffsetError`]. Positions with a nonexistent line or
+//!   a column beyond the end of the line are rejected with a
+//!   [`LineColError`]. No conversion panics.
+//!
 //! A [`SourceFile`] has a display name and its full text. The name is an
 //! arbitrary string and need not be an existing filesystem path, so in-memory
 //! editor buffers and test sources are supported. The source map is an
@@ -41,12 +73,18 @@
 //!
 //! let span = Span::new(file, TextRange::new(TextSize::new(3), TextSize::new(7)));
 //! assert_eq!(sources.resolve(span)?, "main");
+//!
+//! let range = sources.line_col_range(span)?;
+//! assert_eq!((range.start().line(), range.start().column()), (0, 3));
+//! assert_eq!(range.start().to_string(), "1:4");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod line_index;
 mod source;
 mod span;
 
+pub use line_index::{LineCol, LineColError, LineColRange, OffsetError, PositionError};
 pub use source::{AddFileError, FileId, SourceFile, SourceMap};
 pub use span::{Span, SpanError};
 pub use text_size::{TextRange, TextSize};

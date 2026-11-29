@@ -2,6 +2,8 @@
 
 use text_size::TextSize;
 
+use crate::line_index::LineIndex;
+
 /// Opaque identifier of a [`SourceFile`] within a [`SourceMap`].
 ///
 /// IDs are assigned by [`SourceMap::add`] in insertion order, so comparing
@@ -16,6 +18,7 @@ pub struct SourceFile {
     name: String,
     text: String,
     len: TextSize,
+    line_index: LineIndex,
 }
 
 impl SourceFile {
@@ -38,6 +41,11 @@ impl SourceFile {
     /// Returns `true` if the file has no text.
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+
+    /// Line index of the text, computed when the file was added.
+    pub(crate) fn line_index(&self) -> &LineIndex {
+        &self.line_index
     }
 }
 
@@ -77,7 +85,13 @@ impl SourceMap {
         let id = u32::try_from(self.files.len())
             .map(FileId)
             .map_err(|_| AddFileError::TooManyFiles)?;
-        self.files.push(SourceFile { name, text, len });
+        let line_index = LineIndex::new(&text);
+        self.files.push(SourceFile {
+            name,
+            text,
+            len,
+            line_index,
+        });
         Ok(id)
     }
 
