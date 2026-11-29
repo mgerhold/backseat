@@ -76,7 +76,12 @@ If requirements conflict with each other or with the design documents, or the ta
 - Add an external crate only when the current task needs it.
 - Prefer small, explicit domain types (e.g. typed IDs) over loosely typed integers or strings.
 - Do not introduce generic frameworks without a concrete use case.
+- Error handling: library code defines its error types with [`thiserror`](https://crates.io/crates/thiserror) (`#[derive(thiserror::Error)]`), never with hand-written `Display`/`Error` impls. [`anyhow`](https://crates.io/crates/anyhow) is used only at the program's edge (binaries such as `backseat-cli`), never in library APIs. Add either crate when the first code needs it.
 
 ## 10. Reporting
 
 The PR description reports limitations, deviations from the task specification and unresolved questions.
+
+## 11. Language
+
+Use American English spelling in all project text: identifiers, comments, documentation, commit messages, issues and pull requests (e.g. "behavior", "initialize", "analyze", "canceled", "color").
