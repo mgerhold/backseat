@@ -45,6 +45,12 @@ Before starting, check the issue's "blocked by" relationships and its *Dependenc
 - Branch name: `<issue-number>-<short-kebab-slug>`, e.g. `123-lexer-skeleton`.
 - The PR description references the task with `Closes #<number>`, lists how each acceptance criterion was verified, and names every new dependency with its justification.
 - Never push directly to `main`.
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `<type>[(<scope>)][!]: <description>`.
+  - Types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`.
+  - The optional scope is lowercase kebab-case, e.g. a crate name without the `backseat-` prefix (`fix(syntax): …`) or an area such as `nix` or `decisions`.
+  - Mark breaking changes with `!` and a `BREAKING CHANGE:` footer.
+- Fixup commits (`fixup!`, `squash!`, `amend!`) are fine while iterating, but squash them (`git rebase --autosquash`) before merge.
+- The [commit policy workflow](.github/workflows/commit-policy.yml) enforces both rules on pull requests.
 
 ## 7. Quality gates
 
