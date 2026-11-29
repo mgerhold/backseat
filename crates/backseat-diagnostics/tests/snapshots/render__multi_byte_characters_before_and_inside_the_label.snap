@@ -1,0 +1,13 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: output
+---
+Error: cannot add a string and a number
+   ╭─[ unicode.bs:2:10 ]
+   │
+ 2 │ let ä€ = "😀ö" + größe;
+   │          ───┬─   ──┬──  
+   │             ╰─────────── this is a string
+   │                    │    
+   │                    ╰──── this is a number
+───╯

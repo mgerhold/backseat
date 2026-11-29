@@ -1,0 +1,11 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: output
+---
+Error: cannot find `y`
+   ╭─[ breaks.bs:2:9 ]
+   │
+ 2 │ let x = y;
+   │         ┬  
+   │         ╰── 
+───╯

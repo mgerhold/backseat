@@ -1,0 +1,13 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: output
+---
+Error: partly broken locations
+   ╭─[ main.bs:1:5 ]
+   │
+ 1 │ let x = 1;
+   │     ┬  
+   │     ╰── still shown
+   │ 
+   │ Note: cannot show the location of the primary label "beyond the end": span range 4..50 exceeds the length of file FileId(0) (11 bytes)
+───╯

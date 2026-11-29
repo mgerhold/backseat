@@ -1,0 +1,19 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: output
+---
+Warning: unused variable `unused`
+   ╭─[ main.bs:1:5 ]
+   │
+ 1 │ let unused = 1;
+   │     ───┬──  
+   │        ╰──── 
+───╯
+
+Note: `unused` is declared here
+   ╭─[ main.bs:1:5 ]
+   │
+ 1 │ let unused = 1;
+   │     ───┬──  
+   │        ╰──── 
+───╯

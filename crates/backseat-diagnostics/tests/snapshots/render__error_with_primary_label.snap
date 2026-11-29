@@ -1,0 +1,11 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: output
+---
+Error: cannot find function `missing`
+   ╭─[ main.bs:2:18 ]
+   │
+ 2 │     let answer = missing();
+   │                  ───┬───  
+   │                     ╰───── not found in this scope
+───╯

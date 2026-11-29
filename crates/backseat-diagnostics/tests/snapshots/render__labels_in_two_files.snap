@@ -1,0 +1,17 @@
+---
+source: crates/backseat-diagnostics/tests/render.rs
+expression: output
+---
+Error: mismatched return type
+   ╭─[ src/main.bs:2:5 ]
+   │
+ 2 │     answer()
+   │     ────┬───  
+   │         ╰───── expected `I32`, found `Bool`
+   │
+   ├─[ src/lib.bs:1:22 ]
+   │
+ 1 │ function answer() ~> Bool {
+   │                      ──┬─  
+   │                        ╰─── return type declared here
+───╯
