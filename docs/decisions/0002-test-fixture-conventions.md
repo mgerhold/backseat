@@ -1,0 +1,158 @@
+# 0002 — Program-level test fixture conventions
+
+## Status
+
+Proposed
+
+## Context
+
+[Development §7.1](../architecture/development.md#71-fixture-conventions-proposed) proposes `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata, and requires the concrete convention to be defined in Milestone 0. Cargo does not discover the repository-level `tests/` directories without a test target or harness ([development §7](../architecture/development.md#7-testing-strategy)).
+
+The first consumers are the [Milestone 1 acceptance criteria](../architecture/roadmap.md#acceptance-criteria-1): the reference program builds and exits with status 42; invalid syntax, an unresolved call and a return type mismatch produce structured diagnostics and a failing compiler exit status.
+
+Constraints:
+
+- Backseat comment syntax is not yet specified in the [language design record](../language/language-design-decisions.md), so expectations cannot be embedded in `.bs` source.
+- Tests must be deterministic, use no network or interactive input, and have bounded execution time.
+- A negative fixture must pin its expected failure, so that it cannot pass because of an earlier unrelated error.
+
+## Decision
+
+### 1. Location and layout
+
+Fixtures live under the repository-level `tests/` directory, grouped by the categories proposed in [development §2](../architecture/development.md#2-repository-layout) (`syntax`, `semantics`, `comptime`, `ownership`, `codegen`, `formatter`, `ide`, `integration`). Create a category directory only when its first fixture is added. Further subdirectories within a category are allowed.
+
+A fixture is a pair of files with the same stem in the same directory:
+
+```text
+tests/codegen/answer.bs      # Backseat source
+tests/codegen/answer.toml    # expectations
+```
+
+A `.bs` file without a matching `.toml` file, or vice versa, is a harness error, so no fixture is silently skipped. Fixture names are lowercase kebab-case. The test name is the path relative to `tests/` without extension, using `/` separators (e.g. `codegen/answer`).
+
+Multi-file fixtures (needed once modules and imports are implemented) are out of scope; their convention is added by a later decision record when the first such fixture is needed.
+
+### 2. Expectation format
+
+Expectations are written in an adjacent TOML file. This is independent of Backseat syntax, readable in review, and parseable with existing crates.
+
+### 3. Expectation kinds
+
+```toml
+# Required. Whether compilation is expected to succeed or fail.
+[compile]
+outcome = "success"          # "success" | "failure"
+
+# Optional; only allowed with outcome = "success".
+# If present, the program is built and executed.
+# If absent, the fixture is only compiled (no native execution).
+[run]
+exit-status = 42             # required within [run]
+stdout = "…"                 # optional; exact match
+timeout-seconds = 10         # optional; default 10
+
+# Zero or more expected diagnostics.
+[[diagnostics]]
+severity = "error"           # severity name from the diagnostic model, e.g. "error", "warning", "note"
+code = "…"                   # optional; exact match when given
+message = "…"                # required; see matching rules
+line = 2                     # required; one-based line of the primary label start
+column = 5                   # required; one-based column of the primary label start
+```
+
+- Positions refer to the start of the diagnostic's primary label in the fixture's `.bs` file, displayed one-based. Columns count Unicode scalar values, matching the line index semantics of `backseat-base`.
+- `outcome = "failure"` requires at least one expected diagnostic with `severity = "error"`. This pins the expected failure.
+- A failing run is one where the compiler reports failure. A compiler crash or internal compiler error is never an expected outcome.
+- The program runs with empty standard input, without network access and with the given timeout. Exceeding the timeout fails the fixture. Standard error is not compared.
+- Unknown keys, wrong types and contradictory combinations (e.g. `[run]` with `outcome = "failure"`) are harness errors that name the fixture file. This prevents a misspelled key from silently disabling a check.
+
+### 4. Matching rules
+
+- `message` matches if it is a case-sensitive **substring** of the observed message. Fixtures do not depend on exact wording, while still identifying the diagnostic.
+- The diagnostic list is **exhaustive** for top-level diagnostics: every observed diagnostic must match exactly one expected entry, and every expected entry must match exactly one observed diagnostic. Unexpected extra diagnostics, including warnings, fail the fixture. Attached notes, help texts and secondary labels are not compared.
+- Matching is independent of emission order.
+- All mismatches of a fixture are reported together, with the fixture path, expected and observed values.
+
+### 5. Harness mechanics
+
+- The harness is a `publish = false` test-support library crate, `crates/backseat-fixtures`, used as a dev-dependency. It handles discovery, expectation parsing and comparison. It does not invoke the compiler: callers supply a function that produces an observed outcome (compile success or failure, structured diagnostics, and exit status or stdout when run).
+- Each consuming crate registers a test target with `harness = false` that calls the harness with its outcome function. The harness's own self-tests use dedicated fixtures inside the harness crate, not the repository `tests/` tree.
+- Per-fixture reporting uses [`libtest-mimic`](https://crates.io/crates/libtest-mimic). Each fixture is one trial named by its test name, so `cargo test` shows per-fixture results and supports standard filtering, `--list`, `--ignored` and `--exact`.
+- Expectation files are parsed with `serde` and `toml`, with unknown fields rejected.
+- Discovery walks the fixture root in sorted path order, so results are deterministic.
+- The fixture root is located relative to `CARGO_MANIFEST_DIR`, so tests run under `cargo test --workspace --locked` from any working directory.
+
+### 6. Relationship to `insta` snapshots
+
+Program-level fixtures express behavior through explicit expectations (outcome, exit status, diagnostic severity, message, location). They do not snapshot entire output.
+
+Use `insta` snapshots for structured output whose full content is worth reviewing: token, CST, AST, BIR and LLVM IR dumps, and rendered terminal diagnostics. These are ordinary snapshot tests, separate from the fixture TOML format. Snapshot changes are reviewed as behavioral changes ([development §7](../architecture/development.md#7-testing-strategy)). A fixture may later gain a dump snapshot option through an amendment to this record, if a concrete need appears.
+
+### Example: passing program with exit status
+
+`tests/codegen/answer.bs` (the [Milestone 1 reference program](../architecture/roadmap.md#reference-program)):
+
+```text
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    answer()
+}
+```
+
+`tests/codegen/answer.toml`:
+
+```toml
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42
+```
+
+### Example: expected diagnostic
+
+`tests/semantics/unresolved-call.bs`:
+
+```text
+function main() ~> I32 {
+    missing()
+}
+```
+
+`tests/semantics/unresolved-call.toml`:
+
+```toml
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "missing"
+line = 2
+column = 5
+```
+
+The exact diagnostic message is chosen by the compiler implementation. The substring `missing` (the unresolved name) pins this fixture to the intended diagnostic, independent of wording.
+
+## Alternatives
+
+- **Inline comment annotations** (as in rustc `compiletest` / `ui_test`). Expectations sit next to the code, but this depends on comment syntax, which is not yet specified. It also mixes test metadata into source that the formatter and CST round-trip tests must preserve. Rejected for now. It can be reconsidered once comment syntax is decided.
+- **Directory per fixture with a metadata file.** This scales to multi-file programs, but doubles the number of paths for the common single-file case. It is deferred as the likely extension for multi-file fixtures.
+- **Full-output snapshots only** (e.g. snapshotting compiler stderr and exit status). Easy to add, but it couples tests to message wording and rendering. It invites blind snapshot acceptance and does not state which failure the test is about. `insta` is reserved for structured dumps instead.
+- **Other metadata formats** (JSON, YAML, custom). JSON is noisy for hand-written files and lacks comments. YAML has error-prone typing. A custom format needs its own parser. TOML is already familiar from Cargo.
+- **`datatest-stable`** instead of `libtest-mimic`. It is built on `libtest-mimic` and generates one test per matching file, but pairing `.bs` files with sidecar files and reporting unpaired files would be awkward. Using `libtest-mimic` directly keeps discovery under the harness's control at similar dependency cost.
+- **Plain `harness = false` test without a reporting crate.** No extra dependency, but it reimplements filtering, listing and per-test reporting. Rejected.
+- **Non-exhaustive diagnostic matching** (only listed diagnostics must appear). This lets cascading or spurious diagnostics pass unnoticed, which conflicts with avoiding duplicate cascading diagnostics ([development §6](../architecture/development.md#6-diagnostics)). Rejected.
+- **Exact message matching.** Precise, but every wording improvement would require editing fixtures. Rejected in favor of substrings. An exact-match option can be added later if needed.
+
+## Consequences
+
+- #24 implements `crates/backseat-fixtures` with dependencies on `libtest-mimic`, `serde` and `toml`. Each dependency still needs justification in that pull request.
+- Milestone 1 adds a `harness = false` test target (e.g. in the driver or CLI crate) that supplies an outcome function. Its `.bs` fixtures go under `tests/<category>/`.
+- Diagnostic positions in fixtures depend on the one-based display form of the `backseat-base` line index (#17), and severity names depend on the diagnostic model (#18).
+- Fixture authors cannot express multi-file programs, stderr or dump expectations yet. Each needs a later amendment or decision record.
+- If comment syntax is later decided, inline annotations remain a possible future alternative. Switching would require a superseding record.
