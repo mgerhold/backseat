@@ -9,5 +9,5 @@ Error: partly broken locations
    │     ┬  
    │     ╰── still shown
    │ 
-   │ Note: cannot show the location of the primary label "beyond the end": span range 4..50 exceeds the length of file FileId(0) (11 bytes)
+   │ Note: cannot show the location of the primary label "beyond the end": span bytes 4..50 exceed the length of `main.bs` (11 bytes)
 ───╯

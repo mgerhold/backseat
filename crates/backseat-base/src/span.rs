@@ -1,5 +1,6 @@
 //! Spans: a byte range within a specific source file.
 
+use std::fmt;
 use std::ops::Range;
 
 use text_size::{TextRange, TextSize};
@@ -75,16 +76,17 @@ impl SourceMap {
 #[non_exhaustive]
 pub enum SpanError {
     /// The span refers to a file that is not part of the source map.
-    #[error("span refers to unknown file {file:?}")]
+    #[error("span refers to unknown {file}")]
     UnknownFile {
         /// The unknown file ID.
         file: FileId,
     },
     /// The span's range ends beyond the end of the file.
     #[error(
-        "span range {:?} exceeds the length of file {:?} ({file_len:?} bytes)",
-        .span.range(),
-        .span.file()
+        "span bytes {} exceed the length of {} ({} bytes)",
+        ByteRange(.span.range()),
+        .span.file(),
+        u32::from(*.file_len)
     )]
     OutOfBounds {
         /// The offending span.
@@ -95,8 +97,9 @@ pub enum SpanError {
     /// A boundary of the span's range lies inside a multi-byte UTF-8
     /// character.
     #[error(
-        "span range {:?} in file {:?} has offset {offset:?}, which is not on a UTF-8 character boundary",
-        .span.range(),
+        "offset {} of span bytes {} in {} is not on a UTF-8 character boundary",
+        u32::from(*.offset),
+        ByteRange(.span.range()),
         .span.file()
     )]
     NotCharBoundary {
@@ -105,6 +108,20 @@ pub enum SpanError {
         /// The first boundary that is not a character boundary.
         offset: TextSize,
     },
+}
+
+/// Formats a byte range as `start..end`, e.g. `5..6`.
+struct ByteRange(TextRange);
+
+impl fmt::Display for ByteRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}..{}",
+            u32::from(self.0.start()),
+            u32::from(self.0.end())
+        )
+    }
 }
 
 #[cfg(test)]
@@ -247,14 +264,14 @@ mod tests {
         let error = sources.resolve(Span::new(file, range(0, 5))).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "span range 0..5 exceeds the length of file FileId(0) (2 bytes)"
+            "span bytes 0..5 exceed the length of file #0 (2 bytes)"
         );
         let error = sources.resolve(Span::new(file, range(1, 2))).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "span range 1..2 in file FileId(0) has offset 1, which is not on a UTF-8 character boundary"
+            "offset 1 of span bytes 1..2 in file #0 is not on a UTF-8 character boundary"
         );
         let unknown = SpanError::UnknownFile { file };
-        assert_eq!(unknown.to_string(), "span refers to unknown file FileId(0)");
+        assert_eq!(unknown.to_string(), "span refers to unknown file #0");
     }
 }
