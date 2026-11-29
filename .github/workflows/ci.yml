@@ -66,6 +66,16 @@ jobs:
       - name: cargo clippy
         run: nix develop --no-update-lock-file --command cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # Rustdoc lints are only checked by `cargo doc`. The first run checks links in the docs
+      # of private items, the second that public docs do not link to private items
+      # (decision record 0003).
+      - name: cargo doc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          nix develop --no-update-lock-file --command cargo doc --workspace --no-deps --locked --document-private-items
+          nix develop --no-update-lock-file --command cargo doc --workspace --no-deps --locked
+
       - name: cargo build
         run: nix develop --no-update-lock-file --command cargo build --workspace --locked
 
