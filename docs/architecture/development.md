@@ -138,7 +138,7 @@ Commit both `flake.lock` and `Cargo.lock`. CI uses the same pinned environment a
 
 ### 4.1 Entering the environment
 
-Expected setup once milestone 0 is implemented:
+The repository's `flake.nix` provides the development shell; the toolchain versions are recorded in [decision 0001](../decisions/0001-toolchain-versions.md). With Nix installed and flakes enabled (`experimental-features = nix-command flakes`), enter it with:
 
 ```sh
 nix develop
@@ -150,7 +150,7 @@ For automatic shell activation, the repository contains a minimal `.envrc`:
 use flake
 ```
 
-With direnv and its Nix integration installed and the shell hook configured, review and authorize it:
+With direnv installed and its shell hook configured, review and authorize it. [`nix-direnv`](https://github.com/nix-community/nix-direnv) is recommended because it caches the environment and keeps it from being garbage-collected, but it is not required; plain direnv's built-in `use flake` works too:
 
 ```sh
 direnv allow
