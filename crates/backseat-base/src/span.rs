@@ -1,5 +1,7 @@
 //! Spans: a byte range within a specific source file.
 
+use std::ops::Range;
+
 use text_size::{TextRange, TextSize};
 
 use crate::source::{FileId, SourceMap};
@@ -8,23 +10,28 @@ use crate::source::{FileId, SourceMap};
 /// [`FileId`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Span {
+    /// The file the span refers to.
     file: FileId,
+    /// The byte range within the file.
     range: TextRange,
 }
 
 impl Span {
     /// Creates a span covering `range` in `file`.
-    pub fn new(file: FileId, range: TextRange) -> Self {
+    #[must_use]
+    pub const fn new(file: FileId, range: TextRange) -> Self {
         Self { file, range }
     }
 
     /// The file the span refers to.
-    pub fn file(self) -> FileId {
+    #[must_use]
+    pub const fn file(self) -> FileId {
         self.file
     }
 
     /// The byte range within the file.
-    pub fn range(self) -> TextRange {
+    #[must_use]
+    pub const fn range(self) -> TextRange {
         self.range
     }
 }
@@ -54,8 +61,12 @@ impl SourceMap {
                 return Err(SpanError::NotCharBoundary { span, offset });
             }
         }
-        // All checks above passed, so indexing cannot panic.
-        Ok(&text[range])
+        // The checks above guarantee that `get` succeeds.
+        text.get(Range::<usize>::from(range))
+            .ok_or(SpanError::OutOfBounds {
+                span,
+                file_len: file.len(),
+            })
     }
 }
 

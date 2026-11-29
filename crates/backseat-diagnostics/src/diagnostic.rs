@@ -17,7 +17,8 @@ pub enum Severity {
 impl Severity {
     /// Stable lowercase name of the severity (`"error"`, `"warning"` or
     /// `"note"`), e.g. for test expectations.
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Error => "error",
             Self::Warning => "warning",
@@ -40,6 +41,7 @@ impl DiagnosticCode {
     }
 
     /// The textual form of the code.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -60,13 +62,16 @@ impl From<String> for DiagnosticCode {
 /// The main location of a diagnostic, with an optional message.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PrimaryLabel {
+    /// The labeled location.
     span: Span,
+    /// Optional message shown at the location.
     message: Option<String>,
 }
 
 impl PrimaryLabel {
     /// Creates a primary label without a message.
-    pub fn new(span: Span) -> Self {
+    #[must_use]
+    pub const fn new(span: Span) -> Self {
         Self {
             span,
             message: None,
@@ -82,11 +87,13 @@ impl PrimaryLabel {
     }
 
     /// The labeled location.
-    pub fn span(&self) -> Span {
+    #[must_use]
+    pub const fn span(&self) -> Span {
         self.span
     }
 
     /// The label's message, if any.
+    #[must_use]
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
     }
@@ -97,7 +104,9 @@ impl PrimaryLabel {
 /// The span may refer to a different file than the primary label.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SecondaryLabel {
+    /// The labeled location.
     span: Span,
+    /// Message shown at the location.
     message: String,
 }
 
@@ -111,11 +120,13 @@ impl SecondaryLabel {
     }
 
     /// The labeled location.
-    pub fn span(&self) -> Span {
+    #[must_use]
+    pub const fn span(&self) -> Span {
         self.span
     }
 
     /// The label's message.
+    #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -129,12 +140,19 @@ impl SecondaryLabel {
 /// for the model.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Diagnostic {
+    /// How severe the diagnostic is.
     severity: Severity,
+    /// The main message.
     message: String,
+    /// Optional stable diagnostic code.
     code: Option<DiagnosticCode>,
+    /// The main location, if the diagnostic has one.
     primary_label: Option<PrimaryLabel>,
+    /// Additional related locations, in the order they were added.
     secondary_labels: Vec<SecondaryLabel>,
+    /// Notes, in the order they were added.
     notes: Vec<String>,
+    /// Help texts, in the order they were added.
     help: Vec<String>,
 }
 
@@ -219,36 +237,43 @@ impl Diagnostic {
     }
 
     /// The severity.
-    pub fn severity(&self) -> Severity {
+    #[must_use]
+    pub const fn severity(&self) -> Severity {
         self.severity
     }
 
     /// The main message.
+    #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
 
     /// The diagnostic code, if any.
-    pub fn code(&self) -> Option<&DiagnosticCode> {
+    #[must_use]
+    pub const fn code(&self) -> Option<&DiagnosticCode> {
         self.code.as_ref()
     }
 
     /// The primary label, or `None` if the diagnostic has no source location.
-    pub fn primary_label(&self) -> Option<&PrimaryLabel> {
+    #[must_use]
+    pub const fn primary_label(&self) -> Option<&PrimaryLabel> {
         self.primary_label.as_ref()
     }
 
     /// The secondary labels in the order they were added.
+    #[must_use]
     pub fn secondary_labels(&self) -> &[SecondaryLabel] {
         &self.secondary_labels
     }
 
     /// The notes in the order they were added.
+    #[must_use]
     pub fn notes(&self) -> &[String] {
         &self.notes
     }
 
     /// The help messages in the order they were added.
+    #[must_use]
     pub fn help(&self) -> &[String] {
         &self.help
     }
@@ -324,9 +349,9 @@ mod tests {
         assert_eq!(diagnostic.message(), "cannot find a linker");
         assert_eq!(diagnostic.code(), None);
         assert_eq!(diagnostic.primary_label(), None);
-        assert!(diagnostic.secondary_labels().is_empty());
+        assert_eq!(diagnostic.secondary_labels(), []);
         assert_eq!(diagnostic.notes(), ["searched the directories in `PATH`"]);
-        assert!(diagnostic.help().is_empty());
+        assert_eq!(diagnostic.help(), Vec::<String>::new());
     }
 
     #[test]

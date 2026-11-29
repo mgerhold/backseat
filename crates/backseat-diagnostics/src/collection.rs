@@ -8,11 +8,13 @@ use crate::diagnostic::{Diagnostic, Severity};
 /// yields them in the order they were pushed.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Diagnostics {
+    /// The diagnostics in emission order.
     diagnostics: Vec<Diagnostic>,
 }
 
 impl Diagnostics {
     /// Creates an empty collection.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -23,6 +25,7 @@ impl Diagnostics {
     }
 
     /// The diagnostics in emission order.
+    #[must_use]
     pub fn as_slice(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
@@ -33,21 +36,25 @@ impl Diagnostics {
     }
 
     /// Consumes the collection and returns the diagnostics in emission order.
+    #[must_use]
     pub fn into_vec(self) -> Vec<Diagnostic> {
         self.diagnostics
     }
 
     /// Total number of diagnostics.
-    pub fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.diagnostics.len()
     }
 
     /// Returns `true` if no diagnostic has been emitted.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.diagnostics.is_empty()
     }
 
     /// Returns `true` if at least one diagnostic has [`Severity::Error`].
+    #[must_use]
     pub fn has_errors(&self) -> bool {
         self.diagnostics
             .iter()
@@ -55,6 +62,7 @@ impl Diagnostics {
     }
 
     /// Number of diagnostics with the given severity.
+    #[must_use]
     pub fn count(&self, severity: Severity) -> usize {
         self.diagnostics
             .iter()

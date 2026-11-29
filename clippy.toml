@@ -1,0 +1,6 @@
+# Test code may panic: a panic is how a test fails (decision record 0003).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true

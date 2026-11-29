@@ -46,6 +46,7 @@ pub fn linked_llvm_version() -> LlvmVersion {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("LLVM module verification failed: {message}")]
 pub struct VerificationError {
+    /// The diagnostic text produced by the LLVM verifier.
     message: String,
 }
 

@@ -4,10 +4,11 @@
 //! See the crate documentation for the line and column semantics.
 
 use std::fmt;
+use std::ops::Range;
 
 use text_size::{TextRange, TextSize};
 
-use crate::source::{FileId, SourceFile, SourceMap};
+use crate::source::{FileId, SourceFile, SourceMap, to_u32};
 use crate::span::Span;
 
 /// A zero-based line/column position in a source file.
@@ -20,23 +21,28 @@ use crate::span::Span;
 /// `line:column`, so `LineCol::new(0, 0)` is displayed as `1:1`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct LineCol {
+    /// Zero-based line number.
     line: u32,
+    /// Zero-based column in Unicode scalar values.
     column: u32,
 }
 
 impl LineCol {
     /// Creates a position from a zero-based line and a zero-based column.
-    pub fn new(line: u32, column: u32) -> Self {
+    #[must_use]
+    pub const fn new(line: u32, column: u32) -> Self {
         Self { line, column }
     }
 
     /// Zero-based line number.
-    pub fn line(self) -> u32 {
+    #[must_use]
+    pub const fn line(self) -> u32 {
         self.line
     }
 
     /// Zero-based column in Unicode scalar values (`char`s).
-    pub fn column(self) -> u32 {
+    #[must_use]
+    pub const fn column(self) -> u32 {
         self.column
     }
 }
@@ -55,18 +61,22 @@ impl fmt::Display for LineCol {
 /// [`SourceMap::line_col_range`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LineColRange {
+    /// Position of the first byte of the span.
     start: LineCol,
+    /// Position one past the last byte of the span.
     end: LineCol,
 }
 
 impl LineColRange {
     /// Position of the first byte of the span.
-    pub fn start(self) -> LineCol {
+    #[must_use]
+    pub const fn start(self) -> LineCol {
         self.start
     }
 
     /// Position one past the last byte of the span.
-    pub fn end(self) -> LineCol {
+    #[must_use]
+    pub const fn end(self) -> LineCol {
         self.end
     }
 }
@@ -84,37 +94,38 @@ impl LineIndex {
     pub(crate) fn new(text: &str) -> Self {
         let line_starts = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(index, _)| index + 1))
-            // `text` fits in `u32` (checked by `SourceMap::add`), and so does
-            // every offset up to and including its length.
-            .map(|offset| TextSize::new(offset as u32))
+            .map(|offset| TextSize::new(to_u32(offset)))
             .collect();
         Self { line_starts }
     }
 
     /// Number of lines; always at least one.
-    fn line_count(&self) -> usize {
+    const fn line_count(&self) -> usize {
         self.line_starts.len()
     }
 
-    /// Byte range of the content of line `line` (without its terminator).
-    fn line_content(&self, text: &str, line: usize) -> TextRange {
-        let start = self.line_starts[line];
+    /// Byte range of the content of line `line` (without its terminator), or
+    /// `None` if the line does not exist.
+    fn line_content(&self, text: &str, line: usize) -> Option<TextRange> {
+        let start = *self.line_starts.get(line)?;
         let end = match self.line_starts.get(line + 1) {
             Some(&next) => {
                 // The line ends with `\n`, possibly preceded by `\r`.
                 let mut end = usize::from(next) - 1;
-                if end > usize::from(start) && text.as_bytes()[end - 1] == b'\r' {
+                if end > usize::from(start) && text.as_bytes().get(end - 1) == Some(&b'\r') {
                     end -= 1;
                 }
-                TextSize::new(end as u32)
+                TextSize::new(to_u32(end))
             }
-            None => TextSize::new(text.len() as u32),
+            None => TextSize::new(to_u32(text.len())),
         };
-        TextRange::new(start, end)
+        Some(TextRange::new(start, end))
     }
 
+    /// Converts `offset` to a line/column position; see
+    /// [`SourceFile::line_col`].
     fn line_col(&self, text: &str, offset: TextSize) -> Result<LineCol, OffsetError> {
-        let file_len = TextSize::new(text.len() as u32);
+        let file_len = TextSize::new(to_u32(text.len()));
         if offset > file_len {
             return Err(OffsetError::OutOfBounds { offset, file_len });
         }
@@ -124,50 +135,56 @@ impl LineIndex {
         // The first entry is `0 <= offset`, so the partition point is at
         // least one.
         let line = self.line_starts.partition_point(|&start| start <= offset) - 1;
-        let content = self.line_content(text, line);
+        // `line` is a valid index and `offset` is a character boundary, so
+        // the `OutOfBounds` fallbacks below are unreachable.
+        let out_of_bounds = OffsetError::OutOfBounds { offset, file_len };
+        let content = self.line_content(text, line).ok_or(out_of_bounds)?;
         if offset > content.end() {
             // Offsets in a `\n` terminator belong to the next line, so only
             // the offset between `\r` and `\n` of a CRLF can get here.
             return Err(OffsetError::InsideCrlf { offset });
         }
-        let column = text[TextRange::new(content.start(), offset)]
+        let column = text
+            .get(Range::<usize>::from(TextRange::new(
+                content.start(),
+                offset,
+            )))
+            .ok_or(out_of_bounds)?
             .chars()
             .count();
-        // At most `u32::MAX` lines and columns fit in a file of at most
-        // `u32::MAX` bytes.
-        Ok(LineCol::new(line as u32, column as u32))
+        Ok(LineCol::new(to_u32(line), to_u32(column)))
     }
 
+    /// Converts `line_col` to a byte offset; see [`SourceFile::offset`].
     fn offset(&self, text: &str, line_col: LineCol) -> Result<TextSize, LineColError> {
-        let line_count = self.line_count();
+        let line_out_of_bounds = LineColError::LineOutOfBounds {
+            line_col,
+            line_count: to_u32(self.line_count()),
+        };
         let line = line_col.line as usize;
-        if line >= line_count {
-            return Err(LineColError::LineOutOfBounds {
-                line_col,
-                line_count: line_count as u32,
-            });
-        }
-        let content = self.line_content(text, line);
-        let line_text = &text[content];
+        let content = self.line_content(text, line).ok_or(line_out_of_bounds)?;
+        // Line contents always start and end at character boundaries.
+        let line_text = text
+            .get(Range::<usize>::from(content))
+            .ok_or(line_out_of_bounds)?;
         let mut chars = line_text.char_indices().map(|(index, _)| index);
         let column = line_col.column as usize;
-        let index = match chars.nth(column) {
-            Some(index) => index,
-            None => {
-                // `nth` consumed all characters, so the column is at or past
-                // the end of the line.
-                let line_len = line_text.chars().count();
-                if column == line_len {
-                    line_text.len()
-                } else {
-                    return Err(LineColError::ColumnOutOfBounds {
-                        line_col,
-                        line_len: line_len as u32,
-                    });
-                }
+        let index = if let Some(index) = chars.nth(column) {
+            index
+        } else {
+            // `nth` consumed all characters, so the column is at or past
+            // the end of the line.
+            let line_len = line_text.chars().count();
+            if column == line_len {
+                line_text.len()
+            } else {
+                return Err(LineColError::ColumnOutOfBounds {
+                    line_col,
+                    line_len: to_u32(line_len),
+                });
             }
         };
-        Ok(content.start() + TextSize::new(index as u32))
+        Ok(content.start() + TextSize::new(to_u32(index)))
     }
 }
 
@@ -206,7 +223,8 @@ impl SourceFile {
     /// A file with `n` line terminators has `n + 1` lines, so an empty file
     /// has one line and a file ending with a terminator has an empty last
     /// line.
-    pub fn line_count(&self) -> usize {
+    #[must_use]
+    pub const fn line_count(&self) -> usize {
         self.line_index().line_count()
     }
 }
@@ -251,6 +269,7 @@ impl SourceMap {
         })
     }
 
+    /// Looks up `file`, or returns [`PositionError::UnknownFile`].
     fn file(&self, file: FileId) -> Result<&SourceFile, PositionError> {
         self.get(file).ok_or(PositionError::UnknownFile { file })
     }
@@ -566,7 +585,7 @@ mod tests {
         let mut previous = None;
         let mut checked = 0;
         for index in 0..=text.len() {
-            let o = offset(index as u32);
+            let o = offset(u32::try_from(index).unwrap());
             let bytes = text.as_bytes();
             let inside_crlf = index > 0
                 && index < bytes.len()

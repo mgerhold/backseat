@@ -1,4 +1,5 @@
 //! Smoke tests that check that the pinned LLVM is linked and usable through Inkwell.
+#![cfg(test)]
 
 use backseat_codegen_llvm::{LLVM_MAJOR_VERSION, linked_llvm_version, verify_module};
 use inkwell::context::Context;

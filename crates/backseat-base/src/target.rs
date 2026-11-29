@@ -62,9 +62,13 @@ pub enum Endianness {
 /// which are intentionally missing.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Target {
+    /// Canonical target triple, e.g. `x86_64-unknown-linux-gnu`.
     triple: &'static str,
+    /// Size of a pointer in bytes.
     pointer_size: u64,
+    /// ABI alignment of a pointer in bytes.
     pointer_alignment: u64,
+    /// Byte order of the target.
     endianness: Endianness,
 }
 
@@ -74,6 +78,7 @@ impl Target {
 
     /// The `x86_64-unknown-linux-gnu` target: 8-byte pointers with 8-byte
     /// alignment, little endian.
+    #[must_use]
     pub const fn x86_64_unknown_linux_gnu() -> Self {
         Self {
             triple: X86_64_UNKNOWN_LINUX_GNU,
@@ -102,21 +107,25 @@ impl Target {
     }
 
     /// The canonical target triple, e.g. `x86_64-unknown-linux-gnu`.
+    #[must_use]
     pub const fn triple(&self) -> &'static str {
         self.triple
     }
 
     /// The size of a pointer in bytes.
+    #[must_use]
     pub const fn pointer_size(&self) -> u64 {
         self.pointer_size
     }
 
     /// The ABI alignment of a pointer in bytes.
+    #[must_use]
     pub const fn pointer_alignment(&self) -> u64 {
         self.pointer_alignment
     }
 
     /// The byte order of multi-byte values.
+    #[must_use]
     pub const fn endianness(&self) -> Endianness {
         self.endianness
     }
@@ -145,11 +154,13 @@ impl FromStr for Target {
     supported = Target::SUPPORTED_TRIPLES.join(", ")
 )]
 pub struct UnsupportedTargetError {
+    /// The rejected triple, as given.
     triple: String,
 }
 
 impl UnsupportedTargetError {
     /// The rejected triple, exactly as given.
+    #[must_use]
     pub fn triple(&self) -> &str {
         &self.triple
     }
