@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (pending approval by the project owner).
+*Accepted* (approved by the project owner, 2026-11-29): `cargo-llvm-cov`, a 90 % total line coverage floor, no external service. Branch coverage via a nightly toolchain was considered and deferred (see Alternatives).
 
 ## Context
 
