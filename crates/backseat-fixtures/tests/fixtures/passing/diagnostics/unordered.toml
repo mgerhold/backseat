@@ -1,0 +1,16 @@
+[compile]
+outcome = "failure"
+
+# Listed in a different order than the stub emits them.
+[[diagnostics]]
+severity = "warning"
+message = "unused variable"
+line = 3
+column = 3
+
+[[diagnostics]]
+severity = "error"
+code = "E0001"
+message = "`missing`"
+line = 2
+column = 5

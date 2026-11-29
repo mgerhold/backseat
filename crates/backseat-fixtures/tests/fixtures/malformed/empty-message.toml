@@ -1,0 +1,14 @@
+[compile]
+outcome = "success"
+
+[[diagnostics]]
+severity = "warning"
+message = "unused"
+line = 1
+column = 1
+
+[[diagnostics]]
+severity = "warning"
+message = ""
+line = 1
+column = 1

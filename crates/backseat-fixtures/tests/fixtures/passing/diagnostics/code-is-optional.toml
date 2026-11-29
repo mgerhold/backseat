@@ -1,0 +1,8 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "mismatched"
+line = 1
+column = 1

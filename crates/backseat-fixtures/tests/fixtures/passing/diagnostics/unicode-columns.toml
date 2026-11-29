@@ -1,0 +1,8 @@
+[compile]
+outcome = "success"
+
+[[diagnostics]]
+severity = "note"
+message = "characters"
+line = 1
+column = 5

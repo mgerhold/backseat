@@ -1,0 +1,320 @@
+//! The expectation file format of a fixture (decision record 0002, §3).
+
+use std::fmt;
+use std::num::{NonZeroU32, NonZeroU64};
+use std::time::Duration;
+
+use backseat_diagnostics::Severity;
+use serde::{Deserialize, Deserializer};
+
+/// Default value of `timeout-seconds` in a `[run]` table.
+const DEFAULT_TIMEOUT_SECONDS: NonZeroU64 = match NonZeroU64::new(10) {
+    Some(seconds) => seconds,
+    None => NonZeroU64::MIN,
+};
+
+/// Severities that expectation files can name, in the order they are listed
+/// in error messages.
+const SEVERITIES: [Severity; 3] = [Severity::Error, Severity::Warning, Severity::Note];
+
+/// Whether compilation succeeds or fails, as expected by a fixture or as
+/// observed by an outcome function.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CompileOutcome {
+    /// The compiler reported success.
+    Success,
+    /// The compiler reported failure.
+    Failure,
+}
+
+impl CompileOutcome {
+    /// The name used in expectation files (`"success"` or `"failure"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failure => "failure",
+        }
+    }
+}
+
+impl fmt::Display for CompileOutcome {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// The parsed and validated expectations of one fixture.
+///
+/// Created by [`Expectations::parse`] from the contents of a fixture's
+/// `.toml` file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Expectations {
+    /// Expected compile outcome (`[compile] outcome`).
+    compile: CompileOutcome,
+    /// Expected program execution (`[run]`), if the program is to be run.
+    run: Option<RunExpectation>,
+    /// Expected top-level diagnostics (`[[diagnostics]]`), in file order.
+    diagnostics: Vec<ExpectedDiagnostic>,
+}
+
+impl Expectations {
+    /// Parses and validates the contents of an expectation file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ExpectationError`] if the text is not valid TOML, has
+    /// unknown keys, missing required keys or values of the wrong type or
+    /// range, or if the expectations contradict each other.
+    pub fn parse(text: &str) -> Result<Self, ExpectationError> {
+        let raw: RawExpectations = toml::from_str(text)?;
+        let expectations = Self {
+            compile: raw.compile.outcome.into(),
+            run: raw.run,
+            diagnostics: raw.diagnostics,
+        };
+        expectations.validate()?;
+        Ok(expectations)
+    }
+
+    /// Checks the rules that span several keys.
+    fn validate(&self) -> Result<(), ExpectationError> {
+        if let Some(index) = self
+            .diagnostics
+            .iter()
+            .position(|diagnostic| diagnostic.message.is_empty())
+        {
+            return Err(ExpectationError::EmptyMessage { index });
+        }
+        let expects_error = self
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error);
+        match self.compile {
+            CompileOutcome::Failure if self.run.is_some() => Err(ExpectationError::RunAfterFailure),
+            CompileOutcome::Failure if !expects_error => Err(ExpectationError::FailureWithoutError),
+            CompileOutcome::Success if expects_error => Err(ExpectationError::ErrorWithSuccess),
+            CompileOutcome::Failure | CompileOutcome::Success => Ok(()),
+        }
+    }
+
+    /// Expected compile outcome.
+    #[must_use]
+    pub const fn compile(&self) -> CompileOutcome {
+        self.compile
+    }
+
+    /// Expected program execution, or `None` if the fixture is only
+    /// compiled.
+    ///
+    /// An outcome function builds and runs the program if and only if this
+    /// returns `Some`, with the given timeout.
+    #[must_use]
+    pub const fn run(&self) -> Option<&RunExpectation> {
+        self.run.as_ref()
+    }
+
+    /// Expected top-level diagnostics in the order of the expectation file.
+    #[must_use]
+    pub fn diagnostics(&self) -> &[ExpectedDiagnostic] {
+        &self.diagnostics
+    }
+}
+
+/// Error returned by [`Expectations::parse`].
+#[derive(Debug, thiserror::Error)]
+pub enum ExpectationError {
+    /// The text is not valid TOML or does not match the schema (unknown
+    /// key, missing key, wrong type or invalid value).
+    #[error("{0}")]
+    Syntax(#[from] toml::de::Error),
+    /// A `[run]` table is given with `outcome = "failure"`.
+    #[error("`[run]` is only allowed with `outcome = \"success\"`")]
+    RunAfterFailure,
+    /// `outcome = "failure"` without an expected error diagnostic.
+    #[error(
+        "`outcome = \"failure\"` requires at least one `[[diagnostics]]` entry with `severity = \"error\"`"
+    )]
+    FailureWithoutError,
+    /// An expected error diagnostic with `outcome = "success"`.
+    #[error(
+        "`outcome = \"success\"` contradicts the expected `[[diagnostics]]` entry with `severity = \"error\"`"
+    )]
+    ErrorWithSuccess,
+    /// An expected diagnostic has an empty `message`, which would match
+    /// every message.
+    #[error("`message` of `[[diagnostics]]` entry {} must not be empty", .index + 1)]
+    EmptyMessage {
+        /// Zero-based index of the entry in the file.
+        index: usize,
+    },
+}
+
+/// The expected execution of a successfully compiled program (`[run]`).
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct RunExpectation {
+    /// Expected exit status.
+    exit_status: i32,
+    /// Expected standard output, compared exactly, if given.
+    #[serde(default)]
+    stdout: Option<String>,
+    /// Time limit of the execution in seconds.
+    #[serde(default = "default_timeout_seconds")]
+    timeout_seconds: NonZeroU64,
+}
+
+impl RunExpectation {
+    /// Expected exit status (`exit-status`).
+    #[must_use]
+    pub const fn exit_status(&self) -> i32 {
+        self.exit_status
+    }
+
+    /// Expected standard output (`stdout`), or `None` if it is not compared.
+    #[must_use]
+    pub fn stdout(&self) -> Option<&str> {
+        self.stdout.as_deref()
+    }
+
+    /// Time limit of the execution (`timeout-seconds`, default 10 seconds).
+    ///
+    /// The outcome function enforces it and reports
+    /// [`Termination::TimedOut`](crate::Termination::TimedOut) when it is
+    /// exceeded.
+    #[must_use]
+    pub const fn timeout(&self) -> Duration {
+        Duration::from_secs(self.timeout_seconds.get())
+    }
+}
+
+/// Returns the default of `timeout-seconds` for `serde`.
+const fn default_timeout_seconds() -> NonZeroU64 {
+    DEFAULT_TIMEOUT_SECONDS
+}
+
+/// One expected top-level diagnostic (`[[diagnostics]]`).
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedDiagnostic {
+    /// Expected severity.
+    #[serde(deserialize_with = "deserialize_severity")]
+    severity: Severity,
+    /// Expected diagnostic code, compared exactly, if given.
+    #[serde(default)]
+    code: Option<String>,
+    /// Case-sensitive substring of the expected message.
+    message: String,
+    /// One-based line of the start of the primary label.
+    line: NonZeroU32,
+    /// One-based column (in Unicode scalar values) of the start of the
+    /// primary label.
+    column: NonZeroU32,
+}
+
+impl ExpectedDiagnostic {
+    /// Expected severity.
+    #[must_use]
+    pub const fn severity(&self) -> Severity {
+        self.severity
+    }
+
+    /// Expected diagnostic code, or `None` if the code is not compared.
+    #[must_use]
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
+
+    /// Case-sensitive substring that the observed message must contain.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// One-based line of the start of the primary label.
+    #[must_use]
+    pub const fn line(&self) -> NonZeroU32 {
+        self.line
+    }
+
+    /// One-based column of the start of the primary label, counted in
+    /// Unicode scalar values.
+    #[must_use]
+    pub const fn column(&self) -> NonZeroU32 {
+        self.column
+    }
+}
+
+impl fmt::Display for ExpectedDiagnostic {
+    /// Formats the expectation as `severity[code] containing "message" at line:column`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.severity.as_str())?;
+        if let Some(code) = &self.code {
+            write!(formatter, "[{code}]")?;
+        }
+        write!(
+            formatter,
+            " containing {:?} at {}:{}",
+            self.message, self.line, self.column
+        )
+    }
+}
+
+/// Deserializes a severity from its name (see [`Severity::as_str`]).
+fn deserialize_severity<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Severity, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    SEVERITIES
+        .into_iter()
+        .find(|severity| severity.as_str() == name)
+        .ok_or_else(|| {
+            let expected: Vec<String> = SEVERITIES
+                .iter()
+                .map(|severity| format!("`{}`", severity.as_str()))
+                .collect();
+            serde::de::Error::custom(format!(
+                "unknown severity `{name}`, expected one of {}",
+                expected.join(", ")
+            ))
+        })
+}
+
+/// The top level of an expectation file, before validation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawExpectations {
+    /// The `[compile]` table.
+    compile: RawCompile,
+    /// The optional `[run]` table.
+    #[serde(default)]
+    run: Option<RunExpectation>,
+    /// The `[[diagnostics]]` entries.
+    #[serde(default)]
+    diagnostics: Vec<ExpectedDiagnostic>,
+}
+
+/// The `[compile]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCompile {
+    /// The expected compile outcome.
+    outcome: RawOutcome,
+}
+
+/// The value of `[compile] outcome`.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawOutcome {
+    /// `"success"`.
+    Success,
+    /// `"failure"`.
+    Failure,
+}
+
+impl From<RawOutcome> for CompileOutcome {
+    fn from(outcome: RawOutcome) -> Self {
+        match outcome {
+            RawOutcome::Success => Self::Success,
+            RawOutcome::Failure => Self::Failure,
+        }
+    }
+}

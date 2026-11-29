@@ -1,0 +1,1 @@
+^error[E0042]: mismatched return type

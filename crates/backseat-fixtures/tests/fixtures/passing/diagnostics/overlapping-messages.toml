@@ -1,0 +1,17 @@
+[compile]
+outcome = "failure"
+
+# Both observed messages contain "expected `x`". Assigning the first entry to
+# the first observed diagnostic would leave the second entry unmatched; the
+# harness must find the one-to-one assignment.
+[[diagnostics]]
+severity = "error"
+message = "expected `x`"
+line = 1
+column = 1
+
+[[diagnostics]]
+severity = "error"
+message = "expected `x` or `y`"
+line = 1
+column = 1

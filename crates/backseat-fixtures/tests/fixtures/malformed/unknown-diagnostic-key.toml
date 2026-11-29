@@ -1,0 +1,9 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "missing"
+line = 1
+column = 1
+span = 3

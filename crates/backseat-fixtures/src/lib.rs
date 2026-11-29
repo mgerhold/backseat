@@ -1,0 +1,211 @@
+//! Test harness for program-level Backseat fixtures.
+//!
+//! This crate implements the fixture convention of
+//! [decision record 0002](https://github.com/mgerhold/backseat/blob/main/docs/decisions/0002-test-fixture-conventions.md):
+//! it discovers fixtures, parses their expectations and compares them with
+//! an observed outcome. It never invokes the compiler: the consuming test
+//! target supplies an *outcome function* that compiles (and, if requested,
+//! runs) a fixture and reports what happened as an [`ObservedOutcome`].
+//! Every fixture becomes one [`libtest_mimic`] trial named by its test name,
+//! so `cargo test` reports each fixture separately and supports the usual
+//! filtering, `--list`, `--ignored` and `--exact`.
+//!
+//! # Fixtures
+//!
+//! A fixture is a Backseat source file and an expectation file with the same
+//! stem in the same directory below a fixture root:
+//!
+//! ```text
+//! tests/codegen/answer.bs      # Backseat source
+//! tests/codegen/answer.toml    # expectations
+//! ```
+//!
+//! The test name is the path relative to the root without extension, with
+//! `/` separators (`codegen/answer`). Every component must be lowercase
+//! kebab-case. A `.bs` file without its `.toml` file, or vice versa, fails
+//! the fixture. Files with other extensions are ignored. Fixtures are
+//! discovered recursively and run in sorted order, compared component by
+//! component ([`discover`]).
+//!
+//! ## Expectation file
+//!
+//! ```toml
+//! # Required. Whether compilation is expected to succeed or fail.
+//! [compile]
+//! outcome = "success"          # "success" | "failure"
+//!
+//! # Optional; only allowed with outcome = "success".
+//! # If present, the program is built and executed.
+//! [run]
+//! exit-status = 42             # required within [run]
+//! stdout = "hello\n"           # optional; exact match
+//! timeout-seconds = 10         # optional; positive; default 10
+//!
+//! # Zero or more expected top-level diagnostics.
+//! [[diagnostics]]
+//! severity = "error"           # "error" | "warning" | "note"
+//! code = "E0001"               # optional; exact match when given
+//! message = "missing"          # required, non-empty; case-sensitive substring
+//! line = 2                     # required; one-based line of the primary label start
+//! column = 5                   # required; one-based column (Unicode scalar values)
+//! ```
+//!
+//! The harness rejects, naming the `.toml` file: invalid TOML, unknown keys,
+//! missing required keys, values of the wrong type, `line`, `column` or
+//! `timeout-seconds` of zero, unknown severities, an empty `message`, a
+//! `[run]` table with `outcome = "failure"`, `outcome = "failure"` without an
+//! expected `error` diagnostic, and an expected `error` diagnostic with
+//! `outcome = "success"`.
+//!
+//! ## Matching rules
+//!
+//! - The compile outcome must be equal.
+//! - With `[run]`, the program must have exited with `exit-status` (a
+//!   timeout or abnormal termination is a mismatch) and, if given, written
+//!   exactly `stdout`. Without `[run]`, the program must not have been run.
+//! - The diagnostic list is exhaustive and order-independent: expected and
+//!   observed top-level diagnostics are matched one to one, where a pair
+//!   matches if severity, code (if expected) and position are equal and the
+//!   expected message is a substring of the observed one. Unmatched entries
+//!   on either side are mismatches. Notes, help texts and secondary labels
+//!   are not compared.
+//! - All mismatches of a fixture are reported together, with the fixture
+//!   path and the expected and observed values.
+//!
+//! # Adding a fixture
+//!
+//! 1. Pick the category directory below the fixture root (e.g.
+//!    `tests/semantics/`; create it with its first fixture) and a lowercase
+//!    kebab-case name.
+//! 2. Write the program to `<name>.bs`. Keep negative fixtures small, so
+//!    they fail for exactly one reason.
+//! 3. Write `<name>.toml` with the expected outcome. A failing fixture lists
+//!    every diagnostic the compiler reports, including warnings.
+//! 4. Run `cargo test --workspace --locked` and check that the new test name
+//!    appears and passes. List it with
+//!    `cargo test -p <crate> --test <target> -- --list`.
+//!
+//! # Plugging in an outcome function
+//!
+//! A consuming crate (in Milestone 1 the driver or the CLI crate) adds this
+//! crate as a dev-dependency and registers a test target without the
+//! standard test harness:
+//!
+//! ```toml
+//! [dev-dependencies]
+//! backseat-fixtures = { path = "../backseat-fixtures" }
+//!
+//! [[test]]
+//! name = "fixtures"
+//! path = "tests/fixtures.rs"
+//! harness = false
+//! ```
+//!
+//! `tests/fixtures.rs` locates the fixture root relative to
+//! `CARGO_MANIFEST_DIR` and passes its outcome function to [`run`]:
+//!
+//! ```no_run
+//! use std::path::Path;
+//! use std::process::ExitCode;
+//!
+//! use backseat_base::SourceMap;
+//! use backseat_diagnostics::Diagnostics;
+//! use backseat_fixtures::{CompileOutcome, Fixture, ObservedOutcome};
+//!
+//! fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, String> {
+//!     let mut sources = SourceMap::new();
+//!     let file = sources
+//!         .add(fixture.name(), fixture.source())
+//!         .map_err(|error| error.to_string())?;
+//!     // Compile `file` here and collect its diagnostics. If
+//!     // `fixture.expectations().run()` is `Some`, also build and run the
+//!     // program with its timeout and attach an `ObservedRun` with
+//!     // `ObservedOutcome::with_run`.
+//!     let diagnostics = Diagnostics::new();
+//!     Ok(ObservedOutcome::new(
+//!         CompileOutcome::Success,
+//!         sources,
+//!         file,
+//!         diagnostics,
+//!     ))
+//! }
+//!
+//! fn main() -> ExitCode {
+//!     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
+//!     backseat_fixtures::run(&root, outcome)
+//! }
+//! ```
+//!
+//! An outcome function returns `Err` only if it cannot determine an
+//! outcome, e.g. because the compiler crashed or reported an internal error;
+//! this fails the fixture, since a crash is never an expected outcome. A
+//! panic inside the outcome function also fails just that fixture.
+//!
+//! The self-tests of this crate (`tests/self_test.rs`) are a working example
+//! with a stub outcome function.
+
+mod compare;
+mod discovery;
+mod expectations;
+mod fixture;
+mod observed;
+
+use std::fmt;
+use std::io::{self, Write as _};
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use libtest_mimic::{Arguments, Trial};
+
+pub use compare::{Mismatch, ObservedDiagnostic, ObservedLocation, compare, observed_diagnostics};
+pub use discovery::{DiscoveredFixture, DiscoveryError, discover};
+pub use expectations::{
+    CompileOutcome, ExpectationError, Expectations, ExpectedDiagnostic, RunExpectation,
+};
+pub use fixture::{Fixture, FixtureError};
+pub use observed::{ObservedOutcome, ObservedRun, Termination};
+
+/// Discovers the fixtures below `root` and creates one trial per fixture
+/// that checks it with `outcome`.
+///
+/// # Errors
+///
+/// Returns a [`DiscoveryError`] if `root` cannot be walked; see
+/// [`discover`].
+pub fn trials<F, E>(root: &Path, outcome: F) -> Result<Vec<Trial>, DiscoveryError>
+where
+    F: Fn(&Fixture) -> Result<ObservedOutcome, E> + Send + Sync + 'static,
+    E: fmt::Display,
+{
+    let outcome = Arc::new(outcome);
+    Ok(discover(root)?
+        .into_iter()
+        .map(|fixture| {
+            let outcome = Arc::clone(&outcome);
+            Trial::test(fixture.name().to_owned(), move || {
+                fixture.run(|fixture| outcome(fixture)).map_err(Into::into)
+            })
+        })
+        .collect())
+}
+
+/// Runs all fixtures below `root` with `outcome`, using the command-line
+/// arguments of the test process, and returns the process exit code.
+///
+/// This is the whole body of a fixture test target's `main` function; see
+/// the [crate documentation](crate#plugging-in-an-outcome-function).
+pub fn run<F, E>(root: &Path, outcome: F) -> ExitCode
+where
+    F: Fn(&Fixture) -> Result<ObservedOutcome, E> + Send + Sync + 'static,
+    E: fmt::Display,
+{
+    match trials(root, outcome) {
+        Ok(trials) => libtest_mimic::run(&Arguments::from_args(), trials).exit_code(),
+        Err(error) => {
+            // Nothing sensible remains to be done if standard error is closed.
+            let _ = writeln!(io::stderr(), "error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

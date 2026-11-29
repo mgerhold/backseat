@@ -1,0 +1,2 @@
+^error: cannot find function `missing`
+^warning: unused variable `x`

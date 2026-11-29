@@ -1,0 +1,27 @@
+[package]
+name = "backseat-fixtures"
+description = "Test harness for program-level Backseat fixtures: discovery, expectation parsing and comparison"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+backseat-base = { path = "../backseat-base" }
+backseat-diagnostics = { path = "../backseat-diagnostics" }
+# Per-fixture reporting with the standard `cargo test` command-line interface (decision record 0002).
+libtest-mimic = "0.8.2"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror.workspace = true
+# Only parsing into `serde` types is needed, not writing TOML.
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+
+# The self-tests run the harness on dedicated fixtures with a stub outcome function.
+[[test]]
+name = "self-test"
+path = "tests/self_test.rs"
+harness = false
+
+[lints]
+workspace = true
