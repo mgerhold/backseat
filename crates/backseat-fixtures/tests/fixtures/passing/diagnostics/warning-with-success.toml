@@ -1,0 +1,8 @@
+[compile]
+outcome = "success"
+
+[[diagnostics]]
+severity = "warning"
+message = "unused variable `x`"
+line = 1
+column = 1

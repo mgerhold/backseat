@@ -1,0 +1,11 @@
+[compile]
+outcome = "failure"
+
+[run]
+exit-status = 1
+
+[[diagnostics]]
+severity = "error"
+message = "missing"
+line = 1
+column = 1

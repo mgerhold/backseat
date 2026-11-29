@@ -1,0 +1,6 @@
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0
+timeout-seconds = 1

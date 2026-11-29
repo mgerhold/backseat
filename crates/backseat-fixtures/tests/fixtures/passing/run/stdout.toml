@@ -1,0 +1,7 @@
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0
+stdout = "hello\nworld\n"
+timeout-seconds = 1

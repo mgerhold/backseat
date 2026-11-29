@@ -1,0 +1,5 @@
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0

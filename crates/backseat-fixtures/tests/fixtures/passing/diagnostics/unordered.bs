@@ -1,0 +1,4 @@
+function main() ~> I32 {
+    ^error[E0001]: cannot find function `missing`
+  ^warning: unused variable `x`
+}

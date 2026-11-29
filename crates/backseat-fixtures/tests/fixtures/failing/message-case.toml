@@ -1,0 +1,9 @@
+[compile]
+outcome = "failure"
+
+# Substring matching is case-sensitive.
+[[diagnostics]]
+severity = "error"
+message = "Cannot"
+line = 1
+column = 1

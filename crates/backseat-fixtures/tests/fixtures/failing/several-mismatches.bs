@@ -1,0 +1,3 @@
+exit 1
+print goodbye
+^warning: unused variable `y`

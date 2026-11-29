@@ -1,0 +1,15 @@
+[compile]
+outcome = "failure"
+
+# One observed diagnostic cannot satisfy two expectations.
+[[diagnostics]]
+severity = "error"
+message = "missing"
+line = 1
+column = 1
+
+[[diagnostics]]
+severity = "error"
+message = "missing"
+line = 1
+column = 1

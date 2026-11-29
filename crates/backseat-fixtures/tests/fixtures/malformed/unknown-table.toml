@@ -1,0 +1,5 @@
+[compile]
+outcome = "success"
+
+[runs]
+exit-status = 42

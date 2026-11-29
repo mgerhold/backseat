@@ -1,0 +1,5 @@
+[compile]
+outcome = "success"
+
+[run]
+stdout = ""
