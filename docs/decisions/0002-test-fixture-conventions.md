@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted (approved by the project owner, 2026-11-29)
 
 ## Context
 
