@@ -38,7 +38,8 @@ backseat/
 │   ├── backseat-ide/
 │   ├── backseat-lsp/
 │   ├── backseat-driver/
-│   └── backseat-cli/
+│   ├── backseat-cli/
+│   └── backseat-fixtures/
 ├── library/
 │   ├── core/
 │   └── std/
@@ -64,7 +65,7 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fourteen crates immediately. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+This is the intended destination, not a requirement to create fifteen crates immediately. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
 
 ### 2.1 Crate responsibilities
 
@@ -84,6 +85,7 @@ This is the intended destination, not a requirement to create fourteen crates im
 | `lsp` | Language Server Protocol adapter and document synchronization |
 | `driver` | Build configuration, compiler orchestration, linking and artifact production |
 | `cli` | Unified command-line interface, command dispatch and terminal presentation |
+| `fixtures` | Test-support harness for program-level fixtures (discovery, expectation parsing, comparison); `publish = false`, used only as a dev-dependency ([decision 0002](../decisions/0002-test-fixture-conventions.md)) |
 
 Ownership checking, layout analysis and other large subsystems may initially reside within `sema`; extract them only when their interfaces justify a crate boundary.
 
@@ -254,6 +256,8 @@ Use `insta` snapshots where inspecting structured output helps. Do not replace m
 ### 7.1 Fixture conventions (proposed)
 
 Use `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata for output, exit status, required diagnostics and relevant configuration. Define the concrete convention in milestone 0. Keep negative cases small and focused; a test for an ownership error should not pass merely because parsing failed first.
+
+The concrete convention is defined in [decision 0002](../decisions/0002-test-fixture-conventions.md) and implemented by the `backseat-fixtures` crate. Its crate documentation (`cargo doc -p backseat-fixtures --open`) explains the expectation format, how to add a fixture and how a test target plugs in its outcome function.
 
 Tests should be reproducible without network access or interactive input. External capabilities needed by tests should use explicit policies and controlled temporary resources. Set time or instruction bounds for potentially nonterminating test programs.
 
