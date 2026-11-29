@@ -202,7 +202,11 @@ fn invalid_spans() {
         .with_secondary_label(span(file, 0, 100), "beyond the end")
         .with_help("this diagnostic has no drawable label");
 
-    insta::assert_snapshot!(render(&sources, &diagnostic));
+    let output = render(&sources, &diagnostic);
+
+    assert!(!output.contains("FileId("));
+    assert_eq!(output.matches("`main.bs`").count(), 2);
+    insta::assert_snapshot!(output);
 }
 
 #[test]
@@ -217,6 +221,7 @@ fn invalid_primary_span_with_valid_secondary_label() {
 
     assert!(output.contains("main.bs:1:5"));
     assert!(output.contains("still shown"));
+    assert!(output.contains("exceed the length of `main.bs`"));
     insta::assert_snapshot!(output);
 }
 

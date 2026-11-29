@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::ops::Range;
 
 use ariadne::{Cache, Color, Config, Fmt, Label, Report, ReportKind, Source};
-use backseat_base::{FileId, SourceMap, Span, SpanError};
+use backseat_base::{FileId, SourceFile, SourceMap, Span, SpanError, TextRange};
 
 use crate::diagnostic::{Diagnostic, Severity};
 
@@ -376,8 +376,9 @@ impl<'d> PreparedDiagnostic<'d> {
                 let message = message
                     .map(|message| format!(" \"{message}\""))
                     .unwrap_or_default();
+                let reason = unresolvable_reason(self.cache.sources, &error);
                 self.extra_notes.push(format!(
-                    "cannot show the location of the {role} label{message}: {error}"
+                    "cannot show the location of the {role} label{message}: {reason}"
                 ));
             }
         }
@@ -462,6 +463,48 @@ impl<'a> Cache<Option<FileId>> for SourceCache<'a> {
     }
 }
 
+/// Explains why a span cannot be resolved, naming its file by its display
+/// name rather than by its [`FileId`].
+///
+/// Byte ranges and offsets stay visible, since an unresolvable span is
+/// usually a compiler bug that they help to find.
+fn unresolvable_reason(sources: &SourceMap, error: &SpanError) -> String {
+    let name = |span: Span| sources.get(span.file()).map(SourceFile::name);
+    match *error {
+        SpanError::UnknownFile { .. } => {
+            "the span refers to a file that is not part of the source map".to_owned()
+        }
+        SpanError::OutOfBounds { span, file_len } => name(span).map_or_else(
+            || error.to_string(),
+            |name| {
+                format!(
+                    "span bytes {} exceed the length of `{name}` ({} bytes)",
+                    byte_range(span.range()),
+                    u32::from(file_len)
+                )
+            },
+        ),
+        SpanError::NotCharBoundary { span, offset } => name(span).map_or_else(
+            || error.to_string(),
+            |name| {
+                format!(
+                    "offset {} of span bytes {} in `{name}` is not on a UTF-8 character boundary",
+                    u32::from(offset),
+                    byte_range(span.range())
+                )
+            },
+        ),
+        // Future variants: their message does not expose internal
+        // representations either.
+        _ => error.to_string(),
+    }
+}
+
+/// Formats a byte range as `start..end`, e.g. `5..6`.
+fn byte_range(range: TextRange) -> String {
+    format!("{}..{}", u32::from(range.start()), u32::from(range.end()))
+}
+
 /// Number of characters in `text` before byte offset `byte`, which must be a
 /// character boundary.
 fn char_offset(text: &str, byte: usize) -> usize {
@@ -495,7 +538,56 @@ fn normalize_line_breaks(text: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
+    use backseat_base::TextSize;
+
     use super::*;
+
+    /// Span of the byte range `start..end` in `file`.
+    fn span(file: FileId, start: u32, end: u32) -> Span {
+        Span::new(
+            file,
+            TextRange::new(TextSize::new(start), TextSize::new(end)),
+        )
+    }
+
+    #[test]
+    fn unresolvable_reason_names_known_files() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", "ä").unwrap();
+        let error = |span| sources.resolve(span).unwrap_err();
+
+        assert_eq!(
+            unresolvable_reason(&sources, &error(span(file, 0, 5))),
+            "span bytes 0..5 exceed the length of `main.bs` (2 bytes)"
+        );
+        assert_eq!(
+            unresolvable_reason(&sources, &error(span(file, 1, 2))),
+            "offset 1 of span bytes 1..2 in `main.bs` is not on a UTF-8 character boundary"
+        );
+    }
+
+    #[test]
+    fn unresolvable_reason_does_not_expose_unknown_file_ids() {
+        let mut other = SourceMap::new();
+        let file = other.add("main.bs", "ä").unwrap();
+        let error = |span| other.resolve(span).unwrap_err();
+        let sources = SourceMap::new();
+
+        assert_eq!(
+            unresolvable_reason(&sources, &SpanError::UnknownFile { file }),
+            "the span refers to a file that is not part of the source map"
+        );
+        // Range errors of a file that is missing from the given map fall back
+        // to the error's own message, which names the file by number.
+        assert_eq!(
+            unresolvable_reason(&sources, &error(span(file, 0, 5))),
+            "span bytes 0..5 exceed the length of file #0 (2 bytes)"
+        );
+        assert_eq!(
+            unresolvable_reason(&sources, &error(span(file, 1, 2))),
+            "offset 1 of span bytes 1..2 in file #0 is not on a UTF-8 character boundary"
+        );
+    }
 
     #[test]
     fn char_offset_counts_characters_before_a_byte_offset() {

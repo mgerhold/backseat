@@ -1,5 +1,7 @@
 //! Source files, file IDs and the source map that owns them.
 
+use std::fmt;
+
 use text_size::TextSize;
 
 use crate::line_index::LineIndex;
@@ -11,6 +13,17 @@ use crate::line_index::LineIndex;
 /// were added.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct FileId(u32);
+
+/// Formats the ID as `file #<n>`, e.g. `file #0` for the first file added to
+/// a source map.
+///
+/// The ID does not identify a file on its own; prefer [`SourceFile::name`]
+/// when the source map is available.
+impl fmt::Display for FileId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "file #{}", self.0)
+    }
+}
 
 /// A source file: a display name and its full text.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -255,6 +268,15 @@ mod tests {
         assert_eq!(text_len(u32::MAX as usize), Some(TextSize::new(u32::MAX)));
         #[cfg(target_pointer_width = "64")]
         assert_eq!(text_len(u32::MAX as usize + 1), None);
+    }
+
+    #[test]
+    fn file_id_display() {
+        let mut sources = SourceMap::new();
+        let first = sources.add("a.bs", "").unwrap();
+        let second = sources.add("b.bs", "").unwrap();
+        assert_eq!(first.to_string(), "file #0");
+        assert_eq!(second.to_string(), "file #1");
     }
 
     #[test]

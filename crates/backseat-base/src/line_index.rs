@@ -280,7 +280,11 @@ impl SourceMap {
 #[non_exhaustive]
 pub enum OffsetError {
     /// The offset is beyond the end of the file.
-    #[error("offset {offset:?} is beyond the end of the file ({file_len:?} bytes)")]
+    #[error(
+        "offset {} is beyond the end of the file ({} bytes)",
+        u32::from(*.offset),
+        u32::from(*.file_len)
+    )]
     OutOfBounds {
         /// The offending offset.
         offset: TextSize,
@@ -288,14 +292,14 @@ pub enum OffsetError {
         file_len: TextSize,
     },
     /// The offset lies inside a multi-byte UTF-8 character.
-    #[error("offset {offset:?} is not on a UTF-8 character boundary")]
+    #[error("offset {} is not on a UTF-8 character boundary", u32::from(*.offset))]
     NotCharBoundary {
         /// The offending offset.
         offset: TextSize,
     },
     /// The offset lies between the `\r` and the `\n` of a CRLF line
     /// terminator.
-    #[error("offset {offset:?} lies inside a CRLF line terminator")]
+    #[error("offset {} lies inside a CRLF line terminator", u32::from(*.offset))]
     InsideCrlf {
         /// The offending offset.
         offset: TextSize,
@@ -333,7 +337,7 @@ pub enum LineColError {
 #[non_exhaustive]
 pub enum PositionError {
     /// The file is not part of the source map.
-    #[error("unknown file {file:?}")]
+    #[error("unknown {file}")]
     UnknownFile {
         /// The unknown file ID.
         file: FileId,
@@ -712,7 +716,7 @@ mod tests {
         let id = sources.add("a.bs", "").unwrap();
         assert_eq!(
             PositionError::UnknownFile { file: id }.to_string(),
-            "unknown file FileId(0)"
+            "unknown file #0"
         );
         assert_eq!(
             PositionError::from(OffsetError::InsideCrlf { offset: offset(2) }).to_string(),
