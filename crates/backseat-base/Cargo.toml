@@ -1,6 +1,6 @@
 [package]
 name = "backseat-base"
-description = "Shared source file model, text ranges and spans of the Backseat toolchain"
+description = "Shared source file model, text ranges, spans and line/column positions of the Backseat toolchain"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
