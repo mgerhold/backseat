@@ -1,0 +1,412 @@
+//! A single diagnostic and its parts.
+
+use backseat_base::Span;
+
+/// How serious a diagnostic is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum Severity {
+    /// A problem that makes the compilation fail.
+    Error,
+    /// A likely problem that does not make the compilation fail.
+    Warning,
+    /// Informational message.
+    Note,
+}
+
+impl Severity {
+    /// Stable lowercase name of the severity (`"error"`, `"warning"` or
+    /// `"note"`), e.g. for test expectations.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+            Self::Note => "note",
+        }
+    }
+}
+
+/// Stable identifier of a kind of diagnostic.
+///
+/// The code is an opaque string; no catalog or numbering scheme exists yet,
+/// and the content is not validated.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct DiagnosticCode(String);
+
+impl DiagnosticCode {
+    /// Creates a code from its textual form.
+    pub fn new(code: impl Into<String>) -> Self {
+        Self(code.into())
+    }
+
+    /// The textual form of the code.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for DiagnosticCode {
+    fn from(code: &str) -> Self {
+        Self::new(code)
+    }
+}
+
+impl From<String> for DiagnosticCode {
+    fn from(code: String) -> Self {
+        Self::new(code)
+    }
+}
+
+/// The main location of a diagnostic, with an optional message.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PrimaryLabel {
+    span: Span,
+    message: Option<String>,
+}
+
+impl PrimaryLabel {
+    /// Creates a primary label without a message.
+    pub fn new(span: Span) -> Self {
+        Self {
+            span,
+            message: None,
+        }
+    }
+
+    /// Creates a primary label with a message.
+    pub fn with_message(span: Span, message: impl Into<String>) -> Self {
+        Self {
+            span,
+            message: Some(message.into()),
+        }
+    }
+
+    /// The labeled location.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    /// The label's message, if any.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+}
+
+/// An additional location related to a diagnostic, with a message.
+///
+/// The span may refer to a different file than the primary label.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SecondaryLabel {
+    span: Span,
+    message: String,
+}
+
+impl SecondaryLabel {
+    /// Creates a secondary label.
+    pub fn new(span: Span, message: impl Into<String>) -> Self {
+        Self {
+            span,
+            message: message.into(),
+        }
+    }
+
+    /// The labeled location.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    /// The label's message.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// A structured, renderer-independent diagnostic.
+///
+/// Create one with [`Diagnostic::error`], [`Diagnostic::warning`],
+/// [`Diagnostic::note`] or [`Diagnostic::new`] and add the optional parts
+/// with the chained `with_*` methods. See the [crate documentation](crate)
+/// for the model.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Diagnostic {
+    severity: Severity,
+    message: String,
+    code: Option<DiagnosticCode>,
+    primary_label: Option<PrimaryLabel>,
+    secondary_labels: Vec<SecondaryLabel>,
+    notes: Vec<String>,
+    help: Vec<String>,
+}
+
+impl Diagnostic {
+    /// Creates a diagnostic with the given severity and message and no other
+    /// parts.
+    pub fn new(severity: Severity, message: impl Into<String>) -> Self {
+        Self {
+            severity,
+            message: message.into(),
+            code: None,
+            primary_label: None,
+            secondary_labels: Vec::new(),
+            notes: Vec::new(),
+            help: Vec::new(),
+        }
+    }
+
+    /// Creates an error diagnostic.
+    pub fn error(message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, message)
+    }
+
+    /// Creates a warning diagnostic.
+    pub fn warning(message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, message)
+    }
+
+    /// Creates a note diagnostic.
+    pub fn note(message: impl Into<String>) -> Self {
+        Self::new(Severity::Note, message)
+    }
+
+    /// Sets the diagnostic code, replacing any previous code.
+    #[must_use]
+    pub fn with_code(mut self, code: impl Into<DiagnosticCode>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
+
+    /// Sets the primary label, replacing any previous primary label.
+    #[must_use]
+    pub fn with_primary_label(mut self, label: PrimaryLabel) -> Self {
+        self.primary_label = Some(label);
+        self
+    }
+
+    /// Sets a primary label without a message at `span`, replacing any
+    /// previous primary label.
+    #[must_use]
+    pub fn with_primary_span(self, span: Span) -> Self {
+        self.with_primary_label(PrimaryLabel::new(span))
+    }
+
+    /// Sets a primary label with a message at `span`, replacing any previous
+    /// primary label.
+    #[must_use]
+    pub fn with_primary_label_message(self, span: Span, message: impl Into<String>) -> Self {
+        self.with_primary_label(PrimaryLabel::with_message(span, message))
+    }
+
+    /// Appends a secondary label.
+    #[must_use]
+    pub fn with_secondary_label(mut self, span: Span, message: impl Into<String>) -> Self {
+        self.secondary_labels
+            .push(SecondaryLabel::new(span, message));
+        self
+    }
+
+    /// Appends a note.
+    #[must_use]
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.notes.push(note.into());
+        self
+    }
+
+    /// Appends a help message.
+    #[must_use]
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help.push(help.into());
+        self
+    }
+
+    /// The severity.
+    pub fn severity(&self) -> Severity {
+        self.severity
+    }
+
+    /// The main message.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The diagnostic code, if any.
+    pub fn code(&self) -> Option<&DiagnosticCode> {
+        self.code.as_ref()
+    }
+
+    /// The primary label, or `None` if the diagnostic has no source location.
+    pub fn primary_label(&self) -> Option<&PrimaryLabel> {
+        self.primary_label.as_ref()
+    }
+
+    /// The secondary labels in the order they were added.
+    pub fn secondary_labels(&self) -> &[SecondaryLabel] {
+        &self.secondary_labels
+    }
+
+    /// The notes in the order they were added.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// The help messages in the order they were added.
+    pub fn help(&self) -> &[String] {
+        &self.help
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use backseat_base::{SourceMap, TextRange, TextSize};
+
+    use super::*;
+
+    fn span(file: backseat_base::FileId, start: u32, end: u32) -> Span {
+        Span::new(
+            file,
+            TextRange::new(TextSize::new(start), TextSize::new(end)),
+        )
+    }
+
+    #[test]
+    fn error_with_all_parts_exposes_each_field() {
+        let mut sources = SourceMap::new();
+        let main = sources
+            .add("main.bs", "function main() ~> I32 {\n    answer()\n}\n")
+            .unwrap();
+        let lib = sources
+            .add("lib.bs", "function answer() ~> Bool {\n    true\n}\n")
+            .unwrap();
+        let call = span(main, 29, 37);
+        let return_type = span(lib, 21, 25);
+
+        let diagnostic = Diagnostic::error("mismatched return type")
+            .with_code("type-mismatch")
+            .with_primary_label_message(call, "expected `I32`, found `Bool`")
+            .with_secondary_label(return_type, "return type declared here")
+            .with_note("`main` must return `I32`")
+            .with_help("change the return type of `answer` to `I32`");
+
+        assert_eq!(diagnostic.severity(), Severity::Error);
+        assert_eq!(diagnostic.message(), "mismatched return type");
+        assert_eq!(
+            diagnostic.code(),
+            Some(&DiagnosticCode::new("type-mismatch"))
+        );
+        assert_eq!(diagnostic.code().unwrap().as_str(), "type-mismatch");
+
+        let primary = diagnostic.primary_label().unwrap();
+        assert_eq!(primary.span(), call);
+        assert_eq!(primary.message(), Some("expected `I32`, found `Bool`"));
+        assert_eq!(sources.resolve(primary.span()).unwrap(), "answer()");
+
+        let [secondary] = diagnostic.secondary_labels() else {
+            panic!("expected exactly one secondary label");
+        };
+        assert_eq!(secondary.span(), return_type);
+        assert_eq!(secondary.span().file(), lib);
+        assert_ne!(secondary.span().file(), primary.span().file());
+        assert_eq!(secondary.message(), "return type declared here");
+        assert_eq!(sources.resolve(secondary.span()).unwrap(), "Bool");
+
+        assert_eq!(diagnostic.notes(), ["`main` must return `I32`"]);
+        assert_eq!(
+            diagnostic.help(),
+            ["change the return type of `answer` to `I32`"]
+        );
+    }
+
+    #[test]
+    fn diagnostic_without_primary_label() {
+        let diagnostic = Diagnostic::error("cannot find a linker")
+            .with_note("searched the directories in `PATH`");
+
+        assert_eq!(diagnostic.severity(), Severity::Error);
+        assert_eq!(diagnostic.message(), "cannot find a linker");
+        assert_eq!(diagnostic.code(), None);
+        assert_eq!(diagnostic.primary_label(), None);
+        assert!(diagnostic.secondary_labels().is_empty());
+        assert_eq!(diagnostic.notes(), ["searched the directories in `PATH`"]);
+        assert!(diagnostic.help().is_empty());
+    }
+
+    #[test]
+    fn primary_label_message_is_optional() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", "x").unwrap();
+
+        let diagnostic = Diagnostic::warning("unused value").with_primary_span(span(file, 0, 1));
+
+        let primary = diagnostic.primary_label().unwrap();
+        assert_eq!(primary.span(), span(file, 0, 1));
+        assert_eq!(primary.message(), None);
+    }
+
+    #[test]
+    fn repeated_parts_are_kept_in_order_and_singular_parts_are_replaced() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", "abc").unwrap();
+
+        let diagnostic = Diagnostic::note("info")
+            .with_code("first")
+            .with_code(String::from("second"))
+            .with_primary_span(span(file, 0, 1))
+            .with_primary_label(PrimaryLabel::with_message(span(file, 1, 2), "here"))
+            .with_secondary_label(span(file, 0, 1), "one")
+            .with_secondary_label(span(file, 2, 3), "two")
+            .with_note("note one")
+            .with_note("note two")
+            .with_help("help one")
+            .with_help("help two");
+
+        assert_eq!(diagnostic.code().unwrap().as_str(), "second");
+        assert_eq!(
+            diagnostic.primary_label(),
+            Some(&PrimaryLabel::with_message(span(file, 1, 2), "here"))
+        );
+        assert_eq!(
+            diagnostic.secondary_labels(),
+            [
+                SecondaryLabel::new(span(file, 0, 1), "one"),
+                SecondaryLabel::new(span(file, 2, 3), "two"),
+            ]
+        );
+        assert_eq!(diagnostic.notes(), ["note one", "note two"]);
+        assert_eq!(diagnostic.help(), ["help one", "help two"]);
+    }
+
+    #[test]
+    fn constructors_set_severity() {
+        assert_eq!(Diagnostic::error("e").severity(), Severity::Error);
+        assert_eq!(Diagnostic::warning("w").severity(), Severity::Warning);
+        assert_eq!(Diagnostic::note("n").severity(), Severity::Note);
+        assert_eq!(
+            Diagnostic::new(Severity::Warning, "w"),
+            Diagnostic::warning("w")
+        );
+    }
+
+    #[test]
+    fn severity_names_are_stable() {
+        assert_eq!(Severity::Error.as_str(), "error");
+        assert_eq!(Severity::Warning.as_str(), "warning");
+        assert_eq!(Severity::Note.as_str(), "note");
+    }
+
+    #[test]
+    fn diagnostic_clones_compare_equal() {
+        let diagnostic = Diagnostic::error("e").with_help("h");
+        assert_eq!(diagnostic.clone(), diagnostic);
+        assert_ne!(diagnostic, Diagnostic::error("e"));
+    }
+
+    #[test]
+    fn types_are_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Severity>();
+        assert_send_sync::<DiagnosticCode>();
+        assert_send_sync::<PrimaryLabel>();
+        assert_send_sync::<SecondaryLabel>();
+        assert_send_sync::<Diagnostic>();
+        assert_send_sync::<crate::Diagnostics>();
+    }
+}
