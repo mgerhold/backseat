@@ -4,6 +4,7 @@
   # The exact revision is pinned in flake.lock. See docs/decisions/0001-toolchain-versions.md
   # for the chosen versions and the update procedure.
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+  inputs.flake-utils.url = "github:numtide/flake-utils";
 
   outputs =
     { nixpkgs, ... }:
