@@ -1,0 +1,298 @@
+# Backseat — Development Guide
+
+**Status:** Initial development baseline; repository layout and conventions are proposals unless identified as agreed  
+**Date:** 2026-11-29  
+**Related documents:** [Architecture](architecture.md) · [Roadmap](roadmap.md)
+
+## 1. Scope
+
+Backseat's compiler, interpreter, standard library and developer tools are maintained in one repository. The implementation language is Rust, with a Cargo workspace. The agreed development environment uses Nix Flakes and direnv. The initial supported compilation target is x86-64 Linux.
+
+This guide describes the intended setup. It is not a claim that the repository, tooling or CI already exists. Exact dependency versions and concrete configuration files will be selected and validated during milestone 0.
+
+## 2. Repository layout
+
+The proposed target structure is:
+
+```text
+backseat/
+├── Cargo.toml
+├── Cargo.lock
+├── flake.nix
+├── flake.lock
+├── .envrc
+├── .github/
+│   └── workflows/
+├── crates/
+│   ├── backseat-base/
+│   ├── backseat-diagnostics/
+│   ├── backseat-syntax/
+│   ├── backseat-ast/
+│   ├── backseat-ir/
+│   ├── backseat-sema/
+│   ├── backseat-interpreter/
+│   ├── backseat-codegen-llvm/
+│   ├── backseat-fmt/
+│   ├── backseat-lint/
+│   ├── backseat-ide/
+│   ├── backseat-lsp/
+│   ├── backseat-driver/
+│   └── backseat-cli/
+├── library/
+│   ├── core/
+│   └── std/
+├── editors/
+│   └── vscode/
+├── tests/
+│   ├── syntax/
+│   ├── semantics/
+│   ├── comptime/
+│   ├── ownership/
+│   ├── codegen/
+│   ├── formatter/
+│   ├── ide/
+│   └── integration/
+├── examples/
+├── benchmarks/
+└── docs/
+    ├── language/
+    ├── architecture/
+    │   ├── architecture.md
+    │   ├── roadmap.md
+    │   └── development.md
+    └── decisions/
+```
+
+This is the intended destination, not a requirement to create fourteen crates immediately. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+
+### 2.1 Crate responsibilities
+
+| Crate (prefix `backseat-`) | Responsibility |
+| --- | --- |
+| `base` | Shared source file model, text ranges, common IDs and interning |
+| `diagnostics` | Structured diagnostic model and rendering integration; Ariadne for terminal output |
+| `syntax` | Handwritten lexer, staged parser, configurable Pratt parsing and lossless CST |
+| `ast` | Transformable AST, node storage, provenance and transaction primitives |
+| `ir` | BIR definitions, structural validation and debug output |
+| `sema` | Semantic database, queries, resolution, checking, reflection, lifecycle orchestration and ownership analysis |
+| `interpreter` | Checked BIR evaluation, execution state, virtual memory and host interface |
+| `codegen-llvm` | LLVM lowering, LLVM verifier, target-specific backend work and object emission |
+| `fmt` | Source formatting using shared syntax and operator configuration |
+| `lint` | Optional syntax-based and semantic lint rules |
+| `ide` | Editor-independent analysis, navigation, completion, hover and refactoring services |
+| `lsp` | Language Server Protocol adapter and document synchronization |
+| `driver` | Build configuration, compiler orchestration, linking and artifact production |
+| `cli` | Unified command-line interface, command dispatch and terminal presentation |
+
+Ownership checking, layout analysis and other large subsystems may initially reside within `sema`; extract them only when their interfaces justify a crate boundary.
+
+### 2.2 Dependency boundaries
+
+The following are architectural constraints:
+
+- Only `backseat-codegen-llvm` directly depends on LLVM bindings. LLVM-specific types do not appear in the shared AST, BIR, interpreter or semantic interfaces.
+- The interpreter depends on shared representations and a compiler host interface, not the concrete semantic database. The semantic engine provides the implementation of this interface.
+- The formatter uses the shared lexer/parser/CST and operator configuration; it does not depend on executing user compile-time code.
+- IDE services consume source and semantic APIs. The LSP layer adapts those services to the protocol; it is not the owner of the language model.
+- Structured diagnostics are independent of their rendering target. Neither terminal presentation nor LSP transport determines the compiler's internal error representation.
+- Mandatory language checks belong to the semantic engine. Optional style or quality rules belong to the linter.
+
+Prefer thin applications over duplicated infrastructure. A combined CLI can include LLVM-dependent commands while formatter and language-server libraries and eventual standalone binaries remain buildable without LLVM. The precise binary/feature arrangement remains an implementation choice.
+
+## 3. Technologies
+
+The following technology choices reflect the architecture discussion. All external packages must be evaluated for actual compatibility when introduced; no exact versions have been selected yet.
+
+| Component | Technology | Status |
+| --- | --- | --- |
+| Implementation | Rust | Agreed |
+| Build and workspace | Cargo | Agreed |
+| Environment | Nix Flakes + direnv (`nix-direnv` recommended) | Agreed environment; integration recommendation |
+| Terminal diagnostics | Ariadne | Agreed, from the start |
+| CST | Rowan | Recommended |
+| Lexer | Handwritten | Accepted direction |
+| Parser | Recursive descent + configurable Pratt parser | Agreed |
+| AST storage | Specialized ID-based arenas, ECS-inspired | Agreed; no generic ECS framework |
+| Incremental computation | Internal query interfaces; Salsa evaluation later | Agreed; Salsa not an initial dependency |
+| LLVM interface | Inkwell; `llvm-sys` where required | Agreed |
+| LSP transport | `tower-lsp-server` | Candidate, to validate |
+| CLI | `clap` | Recommended |
+| Instrumentation | `tracing` | Recommended |
+| Snapshot testing | `insta` | Recommended |
+| First editor integration | VS Code | Proposed |
+
+Introduce dependencies when their first vertical slice needs them, rather than installing every candidate during workspace initialization. Record decisions involving library substitution, architectural impact or significant maintenance cost.
+
+## 4. Reproducible development environment
+
+The Nix flake should pin the compatible versions of:
+
+- Rust, Cargo, rustfmt, Clippy and rust-analyzer.
+- LLVM, Clang and LLD; include the headers and native build tools needed by the selected Rust bindings.
+- Debugging and profiling tools as required.
+- Node.js and editor-extension dependencies when VS Code integration begins.
+
+The LLVM major version and corresponding Inkwell feature selection must match. Configure the workspace to use the LLVM installation provided by Nix, not an unrelated system installation. Add environment variables such as the version-specific `LLVM_SYS_<major>_PREFIX` only where required by the chosen binding configuration.
+
+Commit both `flake.lock` and `Cargo.lock`. CI uses the same pinned environment as local development. Avoid undocumented host dependencies. Prefer a single development shell initially; splitting shells or adding more platforms is deferred until useful.
+
+### 4.1 Entering the environment
+
+Expected setup once milestone 0 is implemented:
+
+```sh
+nix develop
+```
+
+For automatic shell activation, the repository contains a minimal `.envrc`:
+
+```sh
+use flake
+```
+
+With direnv and its Nix integration installed and the shell hook configured, review and authorize it:
+
+```sh
+direnv allow
+```
+
+A developer can use `nix develop` directly without direnv. The initial supported development/build configuration is native x86-64 Linux. Other host and target environments have not yet been committed to.
+
+### 4.2 Common Rust commands
+
+The following are intended baseline commands once the workspace is available:
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+Use the locked dependency graph in CI. The exact feature matrix and Clippy policy can be adjusted as the workspace evolves; the command above proposes a warnings-as-errors baseline.
+
+## 5. CLI and developer-facing tooling
+
+The Backseat source file extension is **`.bs`** and the program entry point is **`main()`**. The intended unified CLI is `backseat`. Command spellings other than the fixed language conventions are provisional.
+
+| Command | Intended purpose |
+| --- | --- |
+| `backseat build` | Compile and link a program |
+| `backseat run` | Build and execute a program |
+| `backseat check` | Analyze a program without native code generation |
+| `backseat test` | Execute Backseat-language tests when the test mechanism is implemented |
+| `backseat fmt` | Format Backseat source code |
+| `backseat lint` | Run optional lint checks |
+| `backseat lsp` | Start the language server |
+
+The CLI is a thin application over reusable libraries. A standalone language server or formatter may be distributed later without changing their shared implementation.
+
+### 5.1 Inspecting the compiler
+
+Expose internal representations early, for example:
+
+```sh
+backseat dump tokens examples/answer.bs
+backseat dump cst examples/answer.bs
+backseat dump ast examples/answer.bs
+backseat dump bir examples/answer.bs
+backseat dump llvm-ir examples/answer.bs
+```
+
+The output is intended for development and tests; its format is not a stable public interface initially. Make dumps deterministic enough for snapshot tests by avoiding unstable pointer addresses and accidental hash iteration order. Include provenance and generated-node identity where useful.
+
+Use structured `tracing` instrumentation for phase transitions, semantic query execution, invalidation and interpreter activity. Keep logging separate from compiler diagnostics. The language server must not emit ordinary logs on a stream reserved for protocol messages.
+
+### 5.2 Editor integration
+
+The language server grows with the compiler: syntax diagnostics and document symbols first; navigation and references with name resolution; hover and completion with type checking; generated declaration inspection with metaprogramming; ownership diagnostics and refactoring as relevant analyses mature.
+
+The server operates on the editor's current document versions, including unsaved edits. Protocol-specific text position conversion belongs at the LSP boundary. Cancellation and resource limits become important as compile-time execution is introduced. Normal editor analysis must not grant arbitrary external capabilities to interpreted code.
+
+The formatter should be usable even for incomplete source. It preserves comments, uses the relevant fixed operator grammar and avoids guessing expression grouping when grammar information is unavailable. Format changes must be idempotent and preserve program meaning for the supported subset.
+
+## 6. Diagnostics
+
+Use Ariadne to print readable compiler diagnostics in the terminal from the first milestone. Keep the compiler's structured model independent of Ariadne. A proposed minimal diagnostic carries:
+
+- Severity and a message, with an optional stable diagnostic identifier.
+- Primary source location and additional labeled locations.
+- Notes, help text and related information.
+- Optional structured suggested edits when supported.
+- Provenance connecting generated code to its source or transformation when available.
+
+Source spans refer to compiler-owned source files and ranges. Terminal and LSP rendering convert these to their respective presentation conventions. Internal IDs and source offsets should have a consistent, documented representation, with Unicode and multi-file cases tested explicitly.
+
+Invalid user input should produce a recoverable diagnostic, not a Rust panic. Distinguish invalid source, blocked or failed compile-time evaluation, environmental/toolchain errors and genuine internal compiler invariant violations. Avoid duplicate cascading diagnostics where the originating error can explain downstream failures.
+
+The exact Rust diagnostic types, code numbering and public formatting conventions remain open. Test diagnostic semantics (severity, message and spans) separately from terminal appearance.
+
+## 7. Testing strategy
+
+Compiler development requires whole-program fixtures as well as ordinary Rust unit tests. Keep focused unit tests alongside implementation code. Use a shared fixture harness for program-level tests, initially in the workspace or a dedicated test package as appropriate. The repository-wide `tests/` directories are fixture organization; Cargo will not automatically discover them without a test target or harness.
+
+| Test category | Purpose |
+| --- | --- |
+| Rust unit tests | Validate isolated algorithms, data structures and interfaces |
+| Syntax snapshots | Tokens, CST structure, losslessness and error recovery |
+| Semantic tests | Name resolution, typing, visibility, effects and conformance |
+| AST snapshots | Transformations, generated declarations, provenance and transactions |
+| BIR snapshots | Control flow, places, ownership operations and cleanup |
+| Compile-pass / compile-fail | Accepted and rejected Backseat programs with expected diagnostics |
+| Compile-time execution | Interpreter behavior, capability restrictions and resource limits |
+| Native execution | Build, link, run and verify exit status or observable output |
+| Differential execution | Compare interpreted and compiled behavior for the same supported program |
+| Formatter tests | Comment preservation, idempotence and semantic preservation |
+| IDE tests | Queries, incomplete input, edits, invalidation and protocol behavior |
+| Fuzzing (later) | Ensure malformed source cannot easily crash or hang the frontend |
+
+Use `insta` snapshots where inspecting structured output helps. Do not replace meaningful semantic assertions with indiscriminate snapshotting. Snapshot changes must be reviewed as behavioral changes, rather than blindly accepted.
+
+### 7.1 Fixture conventions (proposed)
+
+Use `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata for output, exit status, required diagnostics and relevant configuration. Define the concrete convention in milestone 0. Keep negative cases small and focused; a test for an ownership error should not pass merely because parsing failed first.
+
+Tests should be reproducible without network access or interactive input. External capabilities needed by tests should use explicit policies and controlled temporary resources. Set time or instruction bounds for potentially nonterminating test programs.
+
+## 8. CI and contribution conventions
+
+Use GitHub Actions for the initial CI workflow, running inside the pinned Nix environment. The proposed baseline includes Rust formatting checks, Clippy, workspace builds and tests, native LLVM smoke tests and representative end-to-end Backseat programs. Add formatter, interpreter, LSP and differential suites when those components exist. Pin third-party CI actions to reviewed immutable revisions where practical.
+
+Suggested development conventions:
+
+- Use idiomatic Rust and workspace-wide formatting. Prefer explicit domain-specific IDs and types over loosely typed integers or strings at subsystem boundaries.
+- Keep `unsafe` narrowly scoped and document the invariants it relies on, particularly around foreign interfaces.
+- Keep dependency directions explicit; do not make a frontend crate depend on code generation for convenience.
+- Implement the smallest useful vertical slice first. Avoid scaffolding speculative features or generic frameworks without a concrete use case.
+- Include regression tests for fixed bugs and both positive and negative examples for new language behavior.
+- Keep changes focused, with tests passing. Review compiler dumps and diagnostics when behavior changes.
+- Update design documentation when introducing or changing language semantics, architectural invariants or agreed implementation decisions.
+
+These contribution conventions are recommendations, not an established branch, release, licensing or governance policy. Those policies can be defined separately when needed.
+
+## 9. Documentation and decision records
+
+Maintain a distinction between:
+
+- **Language design:** what Backseat means and guarantees; language syntax and semantics.
+- **Architecture:** how the implementation is structured and which invariants it preserves.
+- **Roadmap:** which vertical slices to implement and how to verify them.
+- **Development:** repository organization, tooling and contributor workflows.
+- **Decision records:** rationale for significant choices, alternatives, status and consequences.
+
+A proposed decision-record format is a short Markdown document containing context, decision, alternatives, consequences and status. Record decisions when they are made; avoid treating a proposed library, an illustrative example or an unresolved design question as an accepted language rule.
+
+The initial language design record is dated 2026-11-29. The architecture document captures subsequent decisions resolving its high-level architectural questions. Keep the language record and architecture synchronized when a later decision affects both (including the fixed early operator grammar, `.bs` extension and `main()` entry point).
+
+## 10. Initial setup checklist
+
+- [ ] Create Cargo workspace and initial crates.
+- [ ] Create and lock Nix flake; configure direnv.
+- [ ] Select and verify compatible LLVM, Inkwell, Clang and LLD versions.
+- [ ] Introduce source management, structured diagnostics and Ariadne.
+- [ ] Establish CI and fixture harness.
+- [ ] Add language and architecture documents to the repository.
+- [ ] Validate the milestone 0 acceptance criteria in the roadmap.
+- [ ] Implement the first native executable vertical slice.
+
+The checklist describes future repository work. No implementation or environment validation has been performed by preparing this guide.

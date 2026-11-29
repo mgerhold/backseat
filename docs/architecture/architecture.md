@@ -1,0 +1,256 @@
+# Backseat — Compiler and Toolchain Architecture
+
+**Status:** Agreed architectural baseline, with explicitly marked implementation proposals and open details  
+**Date:** 2026-11-29  
+**Related documents:** [Roadmap](roadmap.md) · [Development](development.md)
+
+## 1. Scope and design principles
+
+This document records the implementation architecture agreed upon in the Backseat project discussions. The [language design record](../language/language-design-decisions.md) (consolidated 2026-11-29) remains the reference for language semantics. This document resolves the architectural direction of the questions in its sections 24–25.1, but does not settle every detail of those questions.
+
+Backseat is a compiled, statically typed systems programming language with first-class compile-time execution, reflection, code generation, explicit ownership and borrowing, deterministic destruction, and library-defined language extensions. The implementation is written in Rust and targets LLVM. The compiler and its tools are developed together in a Cargo workspace.
+
+The central architectural principle is that **Backseat is shared language infrastructure with a compiler as its primary consumer**. The language server, formatter and linter must reuse appropriate components rather than implementing independent parsers or semantic models.
+
+Further principles:
+
+- Treat compile-time execution and AST transformation as integral parts of semantic analysis, not a preliminary macro pass.
+- Keep source-oriented representations separate from the evolving semantic program.
+- Preserve language-level ownership and lifetime information until analysis and cleanup lowering have completed.
+- Design for incremental computation and error recovery from the beginning, but prioritize correctness over optimization.
+- Develop through small vertical slices, validating the complete pipeline early.
+- Keep the irreducible language core small and implement library features in Backseat wherever practical.
+
+## 2. System overview
+
+```mermaid
+flowchart TD
+    CLI[Compiler CLI / driver] --> SEMA
+    LSP[Language server] --> IDE[IDE services]
+    IDE --> SEMA
+    IDE --> SYN
+    FMT[Formatter] --> SYN
+    LINT[Linter] --> SYN
+    LINT --> SEMA
+    SYN[Source management, lexer, parser, CST] --> AST[Transformable AST]
+    SEMA[Semantic engine / compilation orchestration] <--> AST
+    SEMA --> BIR[Checked Backseat IR]
+    SEMA <--> VM[BIR interpreter]
+    BIR --> VM
+    BIR --> LLVM[LLVM backend]
+    LLVM --> NATIVE[Object files and native artifacts]
+    CLI --> LLVM
+```
+
+The arrows show conceptual information flow and service use, not a literal Cargo dependency graph. In particular, the interpreter interacts with semantic services through a host interface, rather than depending directly on the semantic engine. Only the LLVM backend directly depends on LLVM.
+
+The compiler driver orchestrates build configuration, source discovery, semantic processing, code generation and linking. The language server uses shared semantic services without invoking the compiler executable or parsing its terminal output. The formatter uses the original source syntax and does not format the transformed program.
+
+## 3. Internal representations
+
+**Decision 1 — Agreed:** Use CST, AST, BIR and LLVM IR. Do not introduce additional representations without a concrete need.
+
+| Representation | Responsibilities | Main consumers |
+| --- | --- | --- |
+| Concrete Syntax Tree (CST) | Lossless original source, including tokens, whitespace, comments and syntax errors | Parser, formatter, IDE |
+| Abstract Syntax Tree (AST) | Transformable declarations, expressions, types, attributes, node identities and provenance | Semantic analysis, reflection and metaprogramming |
+| Backseat Intermediate Representation (BIR) | Typed control flow, explicit ownership operations, places, storage and cleanup | Static analyses, interpreter, LLVM backend |
+| LLVM IR | Machine-oriented operations, concrete layout and calling conventions | LLVM verifier, optimizer and native code generation |
+
+### 3.1 CST
+
+The CST is immutable, lossless and error-tolerant. It represents the actual source text, independently of compile-time transformations. Structural sharing is desirable; Rowan is the recommended initial implementation technology.
+
+Incomplete or invalid source must remain representable. Lexical and syntax errors are reported through structured diagnostics. Source ranges support editor navigation and formatter operation. The parser must support unresolved token groups during the early structural parsing phase.
+
+### 3.2 AST
+
+The AST is a separate, transformable program representation. It supports generated declarations, reflection handles, partial construction, stable identities and transactional mutation. It is not simply a typed wrapper around the immutable CST.
+
+Resolved names, types and other derived semantic information are kept separately in revision-aware semantic state. Every AST node needs provenance sufficient to associate diagnostics with original source, generated code or the transformation responsible for its creation.
+
+### 3.3 BIR
+
+BIR is typed and control-flow based. The initial proposed representation uses basic blocks, mutable local variables and places (including projections such as fields), rather than requiring SSA. It must retain the information necessary for:
+
+- Ownership transfers, copies, shared and exclusive borrows, and reborrows.
+- Initialization, partial initialization, partial moves and reinitialization.
+- Control-flow-sensitive lifetime and ownership analyses.
+- Storage lifetime, deterministic destruction and cleanup on applicable exit paths.
+- Calls, branches and return values.
+
+Illustrative BIR (not a defined textual syntax):
+
+```text
+function example(%0: Resource) -> I32 {
+    local %1: Resource
+    local %2: Resource@
+    local %3: I32
+    bb0:
+        storage_live %1
+        %1 = move %0
+        %2 = borrow_shared %1
+        %3 = call Resource::read(%2)
+        drop %1
+        storage_dead %1
+        return %3
+}
+```
+
+BIR construction, ownership checking and cleanup elaboration can operate on successive states of the same representation. Only appropriately checked, executable BIR may be interpreted or lowered to LLVM. The exact pass order, dataflow algorithms and lifetime representation remain open. LLVM handles machine-level optimization and can construct SSA for suitable local storage.
+
+### 3.4 LLVM IR
+
+LLVM-specific operations and types remain confined to the backend. Language-level checking happens before LLVM lowering; LLVM is not responsible for enforcing Backseat ownership or borrow rules. Target-dependent layout and ABI decisions are represented explicitly through compiler-owned interfaces.
+
+## 4. Compile-time interpreter
+
+**Decision 2 — Agreed:** Interpret checked BIR directly using a virtual execution environment and a compiler host interface. Do not initially introduce a separate bytecode IR or JIT.
+
+Ordinary functions that are valid in both execution contexts share BIR semantics. The interpreter and native backend may support different capabilities: compiler reflection operations, for instance, are compile-time-only. Differential tests compare behavior where both execution paths are applicable.
+
+The interpreter manages its own frames, values, allocations and references. Backseat pointers must not be interpreted as arbitrary Rust host pointers. Operations whose semantics depend on the target must use the configured target, rather than accidentally using the host's layout or endianness.
+
+Compile-time-only values include type information, reflection handles and token sequences. Only eligible values may be transferred to runtime; the exact eligibility contract remains a language-design detail.
+
+### 4.1 Compiler host interface
+
+The interpreter uses an interface provided by the semantic engine for compiler-related operations, such as requesting a checked function body, querying reflected information, evaluating semantic dependencies and making authorized AST changes. The interpreter must not depend on the concrete semantic database implementation.
+
+The host enforces effect policies, permissions and AST-edit capabilities. A request can trigger further semantic analysis or checked BIR generation. Illegal dependency cycles must be diagnosed rather than recursing indefinitely. Reflection of incomplete or invalid declarations returns recoverable errors where specified by the language.
+
+The exact Rust trait, value representation and reentrant evaluation mechanism are deferred to implementation. This interface is also the boundary for controlled access to external resources.
+
+## 5. Compilation model
+
+**Decision 3 — Agreed:** Use hybrid sequential orchestration and demand-driven semantic evaluation.
+
+The compiler explicitly schedules operations whose order is semantically observable. Semantic information is computed on demand, subject to visibility, permissions, lifecycle restrictions and the required order of state-changing actions.
+
+Conceptual orchestration:
+
+1. Discover the file-based module hierarchy and early syntax configuration.
+2. Establish module-specific operator environments and finish expression parsing as required.
+3. Run all module initialization phases exactly once before ordinary declaration processing. The language does not specify their relative order; an implementation may choose a deterministic order.
+4. Process declarations sequentially within each module or class, executing compile-time blocks and lifecycle hooks at their prescribed points. Semantic dependencies can suspend one module and advance another.
+5. Validate declarations and conformance at their appropriate checkpoints and finalization boundaries.
+6. Generate native code from the required checked BIR function instances and link artifacts.
+
+These are orchestration stages, not globally isolated compiler passes. For example, a type expression may require executing a function whose name resolution, type checking and BIR generation must happen during declaration processing. The scheduler cannot bypass language-level construction or visibility rules to satisfy such a dependency.
+
+## 6. Semantic state management
+
+**Decision 4 — Agreed:** Use a central revision-aware semantic database with well-defined query interfaces, dependency tracking and explicitly coordinated state-changing actions.
+
+| Semantic queries | State-changing actions |
+| --- | --- |
+| Resolve a name | Inject or modify a declaration |
+| Determine an expression's type | Create a fresh nominal type |
+| Determine type layout | Register a hook |
+| Check conformance | Execute an effectful compile-time block |
+| Obtain checked BIR | Perform permitted external effects |
+
+A query result is reusable only for the semantic state and dependencies under which it is valid. Actions are scheduled and tracked; ordinary query invalidation must not silently replay observable effects or create a new nominal type where identity should have been preserved.
+
+A query may require compile-time evaluation. The query/action separation therefore does not imply that every query can be implemented as a simple pure function. Evaluation identity, transaction context and observable action scheduling must be accounted for explicitly. Pure computations may also have identity-sensitive results, such as fresh nominal types; they must not be memoized solely because they lack external side effects.
+
+The first implementation may conservatively invalidate semantic results. The concrete dependency graph, caching strategy and evaluation keys remain implementation details.
+
+## 7. AST storage and transactions
+
+**Decision 5 — Agreed:** Use specialized, ECS-inspired, ID-based AST storage with stable identities, transactional edits and separate semantic information. Do not adopt a general-purpose ECS framework.
+
+AST nodes and semantic entities refer to each other primarily through typed IDs instead of interconnected Rust references. An arena or comparable ID-based store owns the node data. Relationships and edits are validated through dedicated APIs.
+
+The following language guarantees must be preserved:
+
+- Renaming or moving an AST node does not change its identity.
+- Removal or replacement detaches the original as an independently owned AST value; a replacement has its own identity.
+- Compile-time reflection can observe partially constructed declarations.
+- Temporary semantic invalidity is allowed during edits; affected queries return recoverable errors.
+- All modifications respect module ownership, lifecycle and edit capabilities.
+
+Each `comptime` block defines an AST transaction. Changes are visible to queries inside the transaction. Successful execution commits the changes; an uncaught error rolls them back, preserving the original subtree in an error wrapper for diagnostics and tooling. Temporary semantic invalidity does not by itself cause rollback. External side effects are not rolled back.
+
+Query results must not leak incorrectly between the transactional view and committed state. Commit and rollback must correctly update or discard affected derived information. The choice between a change journal, copy-on-write, snapshots or another mechanism is open. The language guarantee of stable identity across AST edits does not by itself require retaining every ID across arbitrary editor revisions or separate compiler processes.
+
+## 8. Extensible parsing
+
+**Decision 6 — Agreed:** Use staged parsing with a handwritten recursive-descent parser and a configurable Pratt expression parser. All operator grammar is fixed per module after the early parsing phase.
+
+The stages are:
+
+1. Structural parsing: discover module declarations, imports, prelude configuration and relevant token groups; preserve unresolved expression tokens where necessary.
+2. Operator environment construction: resolve activated operator declarations, symbols, precedence, associativity and fixity. Syntax declarations must be discoverable without arbitrary Backseat execution.
+3. Expression parsing: use the resolved module-specific operator registry to parse expressions.
+
+Compile-time code may generate expressions using registered operators and implement their semantic transformations. It may not introduce new operator grammar halfway through ordinary module processing. Core syntax, library-defined operator parsing and operator semantic expansion are distinct concerns.
+
+The formatter must use a suitable operator environment without executing arbitrary user code. The exact early grammar, operator declaration syntax, activation rules and tokenization of user-defined symbols need specification. An incomplete operator environment in an editor must be handled conservatively with error recovery rather than guessed semantic structure.
+
+## 9. Incremental computation
+
+**Decision 7 — Agreed:** Design for incremental analysis from the beginning; prioritize correctness, initially permit conservative invalidation, and defer the Salsa decision.
+
+Incrementality has three distinct levels:
+
+- **Syntactic:** reuse unaffected source and syntax information where practical.
+- **Semantic:** cache query results with dependencies and revision context.
+- **Native code generation:** later reuse code generation work for unaffected functions or compilation units.
+
+Semantic queries, cache storage and invalidation are behind internal abstractions. Compile-time action scheduling is distinct from query recomputation. Editing source can require rebuilding a semantic state; any replay of externally observable actions must follow the execution policy and language semantics rather than being an incidental cache behavior.
+
+Evaluate Salsa after representative examples exist for transactional AST changes, reflection, identity-sensitive type factories and cyclic semantic dependencies. Salsa is not an initial required dependency. Persistent compilation caches and incremental native code generation are deferred.
+
+## 10. Modules and dependency scheduling
+
+**Decision 8 — Agreed:** Track module relationships separately from declaration-level semantic dependencies, with an initially single-threaded deterministic scheduler.
+
+Circular imports are permitted in principle. Circular compile-time evaluation dependencies are errors. An import does not automatically require a module to have finalized. Declaration availability, resolved semantic information and finalization are distinct states.
+
+All modules are discovered and initialized before ordinary processing. Module lifecycle states follow the language design (`NotStarted`, `Processing`, `Finalized`). Sequential declaration processing may be suspended while another module advances to satisfy a dependency. The scheduler must preserve the relative order of declarations and hooks within each module and respect applicable mutation restrictions.
+
+Track active evaluation dependencies and report the full relevant chain when a required dependency cannot be resolved due to a cycle. Do not confuse ordinary recursion or legal circular imports with an illegal semantic evaluation cycle. Exported immutable compile-time bindings remain lazy and deterministic as specified in the language design.
+
+The exact cross-module visibility rules for declarations that have not yet been constructed, the precise checkpoint model and some type/concept resolution cycle rules remain open. Parallel module processing is deferred.
+
+## 11. Native backend and target model
+
+**Decision 9 — Agreed:** Use Inkwell as the primary LLVM interface in the dedicated backend crate. Use `llvm-sys` directly where necessary. Run the LLVM verifier on generated IR. Pin compatible toolchain versions through Nix and Cargo.
+
+**Decision 10 — Agreed:** Initially support native x86-64 Linux. Make host and target distinct concepts and keep the target configuration explicit.
+
+The initial target triple is `x86_64-unknown-linux-gnu`. The target model supplies relevant pointer sizes and alignments, endianness, layouts, ABI and calling conventions. Both native lowering and target-dependent compile-time operations must use it. Windows, macOS, AArch64 and bare-metal targets are deferred. A general backend abstraction is not needed until there is a concrete second backend or another clear use case.
+
+The compiler emits object code and links an executable in the initial vertical slice. ABI details, FFI, advanced object layout and runtime failure handling will be specified as needed. The program entry point is `main()` and Backseat source files use `.bs`; supported entry-point signatures beyond the initial example are not yet specified.
+
+## 12. Shared tooling, diagnostics and execution policy
+
+Diagnostics have a renderer-independent structured representation. Ariadne renders terminal diagnostics from the beginning; the language server converts them to LSP diagnostics. Generated code diagnostics need source provenance and, when appropriate, related locations identifying the transformation.
+
+The language server is a protocol adapter over reusable IDE services. The formatter operates on source syntax, and the linter can consume both syntax and semantic queries. Mandatory language rules are compiler errors, not configurable lint rules.
+
+**Proposed policy details:** IDE analysis must not automatically grant arbitrary compile-time access to the machine. Pure computation, reflection and permitted AST transformations can run with bounded resources. External filesystem access is restricted; network access and interactive input are disabled for normal IDE analysis. Explicit trusted builds may grant capabilities according to a permission policy. Limits, cancellation and unavailable-capability diagnostics should be added with the interpreter rather than retrofitted later. An incomplete semantic result is preferable to a frozen editor or silently assuming a generated declaration exists.
+
+The exact permission/effect taxonomy and enforcement implementation remain open.
+
+## 13. Standard library and runtime boundary
+
+The implementation separates irreducible compiler intrinsics, foundational Backseat library facilities (`core`) and higher-level standard library facilities (`std`). Operators, concepts, patterns and derives should use the intended library mechanisms wherever practical. Early provisional bootstrap mechanisms must be isolated and documented rather than silently becoming permanent language semantics.
+
+Introduce a native runtime only where needed for platform integration, allocation or failure handling. Do not require a separate Backseat runtime for programs that do not use such facilities. The precise library module hierarchy and runtime ABI remain open.
+
+## 14. Remaining architecture work
+
+The ten decisions above establish the overall architecture. The following still require concrete designs during the indicated roadmap slices:
+
+| Open detail | Earliest relevant slice |
+| --- | --- |
+| CST/AST lowering API, BIR instruction definitions, entry-point ABI | 1 |
+| Interpreter values, target model, host interface, permissions and budgets | 2 |
+| AST transaction mechanism, evaluation identity, semantic invalidation, lifecycle/checkpoint and cross-module visibility rules | 3 |
+| Declarative operator syntax, activation, tokenization and parsing bootstrap | Basic scaffolding in 1; full proof in 4 |
+| Ownership dataflow, lifetime constraints, cleanup elaboration | BIR groundwork in 1; full proof in 5 |
+| Salsa suitability | After representative metaprogramming and library-extension examples |
+
+Implementation choices may be refined as evidence emerges. Changes to agreed architectural decisions should be recorded explicitly rather than treated as incidental implementation details.

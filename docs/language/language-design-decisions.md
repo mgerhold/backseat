@@ -1,0 +1,594 @@
+# Backseat — Language Design Decisions
+
+**Status:** Working design record  
+**Last consolidated:** 2026-11-29  
+**Scope:** Decisions made in the Backseat design discussions to date. This is a design baseline, not a finished language specification.
+
+> **How to read this document**
+>
+> - **Decided** means we have agreed on the semantic direction or rule.
+> - **Provisional** means the example spelling, API, or specific mechanism is illustrative and can change.
+> - **Open** means we have not settled the issue, or the feature still needs a precise specification.
+>
+> Unless explicitly marked otherwise, statements in the numbered sections below are **decided design directions**. All code snippets are illustrative; several are deliberately not guaranteed to parse as written.
+
+## 1. Goals and overall philosophy
+
+- Backseat is a **compiled, statically typed, systems programming language** combining selected strengths of modern C++ and Rust.
+- It also has an **interpreter for compile-time execution**; using a JIT is an implementation option, not a language requirement.
+- The language is **expression-oriented**.
+- **Value semantics**, explicit references, destructive moves, deterministic destruction, and borrow checking are fundamental.
+- Compile-time reflection, token manipulation, AST transformations, and code generation are **first-class design goals from the beginning**, not optional afterthoughts.
+- Object-oriented programming, implementation inheritance, and virtual dispatch are supported.
+- There is **no separate built-in generic/type-parameter system** in the conventional C++/Rust sense. Compile-time parameters, type factories, and concepts serve the intended use cases.
+- Keep the **compiler's irreducible language core small**. Put operators, patterns, type utilities, derives, and many abstractions in libraries when practical.
+- Prefer explicit, understandable semantics over pervasive implicit conversions or hidden machinery.
+
+## 2. Surface syntax and naming
+
+### 2.1 Core spellings
+
+| Purpose | Current spelling |
+| --- | --- |
+| Function declaration | `function` |
+| Return type | `~>` |
+| Binding | `let` |
+| Mutable binding | `let mutable` |
+| Mutable qualifier | `mutable` |
+| Current object | `this` |
+| Current enclosing class/type | `Self` |
+| Immutable reference expression | `value@` |
+| Mutable reference expression | `value@mutable` |
+| Immutable reference type | `T@` |
+| Mutable reference type | `T@mutable` |
+| Safe reference dereference | `reference!` |
+| Compile-time evaluation | `comptime { ... }` or `comptime expression` |
+| Compile-time-only binding | `comptime let` |
+| Class instance dispatch | `virtual` / `override` / `final` |
+| Import from module | `import` |
+| Expose module declaration | `export` |
+| Class member access | `public`, `protected`, `private` |
+
+- Type names start with **uppercase** letters; ordinary values and functions start with **lowercase** letters.
+- Compile-time functions or facilities that **produce a type** use uppercase names, e.g. `Array`, `TypeOf`, `ReturnTypeOf`.
+- Enum variants use uppercase names.
+- Boolean operators use **words**: `and`, `or`, `not`.
+- No **function or method overloading**. Member names must resolve unambiguously.
+- The assignment operator is a fixed core construct; other operators can generally be provided by libraries.
+
+### 2.2 Receiver syntax
+
+Instance methods explicitly declare their receiver. A method without a receiver is static.
+
+```rust
+class Counter {
+    function read(this@) ~> I32 { /* ... */ }
+    function increment(this@mutable) { /* ... */ }
+    function consume(this) { /* ... */ }
+
+    function create() ~> Self { /* static method */ }
+}
+```
+
+- `this` consumes the receiver by value.
+- `this@` borrows it immutably.
+- `this@mutable` borrows it mutably.
+- Ordinary calls do **not** silently borrow or dereference values to fit a receiver or parameter.
+- Some **library-defined operators**, including a callable-object invocation operator, may deliberately expand to code that performs borrowing.
+
+## 3. Values, ownership, and moves
+
+- Classes have **value semantics**. Values are not inherently heap-allocated or reference-like.
+- Moving an owned value is **destructive**: the source is no longer a usable initialized value.
+- Copying is **opt-in**, via a concept or generated capability (the precise standard-library name remains provisional).
+- A type with a **custom destructor cannot be copyable**.
+- A **whole-object move from an immutable binding** is allowed, subject to ownership rules.
+- **Partial moves** of fields are allowed only from mutable objects and are forbidden for classes with custom destructors.
+- A partially moved field may be reinitialized, restoring the enclosing object's complete state.
+- Moving out an entire inherited base subobject is forbidden; implicit slicing is not allowed.
+- Lifetime and initialization checks apply statically, including to partially moved or partially initialized objects.
+
+## 4. References and borrowing
+
+- Safe references are **non-null** and governed by a borrow checker.
+- `T@` is an immutable reference. It is freely copyable, subject to the lifetime of the referent.
+- `T@mutable` is an exclusive mutable reference. It is **move-only**, but can be **reborrowed**.
+- Mutable references can be **implicitly reborrowed as immutable references** in all relevant contexts.
+- The compiler does not implicitly borrow an ordinary value or implicitly dereference a reference for an **ordinary function or method call**.
+- Explicit postfix operations are used to make those actions visible:
+
+```rust
+person@.greet();          // method with this@ receiver
+person@mutable.update();  // method with this@mutable receiver
+let name = person_ref!.name;
+```
+
+- The borrow checker follows Rust-like ownership/lifetime principles, including non-lexical borrow lifetimes as a design direction.
+- Temporary values may be borrowed, with lifetime extension where proven safe.
+- Temporaries may also be mutably borrowed when safe.
+- Borrowed values must not outlive their referents.
+- Lifetimes are part of types when needed to express references and relationships between borrows.
+- Follow **Rust-style lifetime elision** for trivial function signatures: one input lifetime can determine the relevant output lifetime; otherwise require explicit annotations to express relationships. Exact lifetime annotation syntax is **open**.
+- This lifetime-elision rule also applies to **opaque return types that capture borrowed data**.
+
+### 4.1 Comparing references
+
+- Equality using `==` applies to values only when the relevant equality concept is satisfied; it is **not an identity comparison for references**.
+- References do **not** directly support `==`.
+- The standard-library operation `std::refers_to_same(a, b)` compares whether two references designate the **same subobject**.
+- Its arguments must have **identical reference types**; it does not implicitly upcast references to perform the comparison.
+
+## 5. Initialization and destruction
+
+- Objects may be **declared before full initialization**, including under immutable bindings.
+- Fields can be initialized one by one in declaration order. Already initialized fields may be used safely before the whole object is complete.
+- Instance methods require a **fully initialized receiver**.
+- Constructors are **ordinary static functions** returning `Self`; object construction uses a `Self { field: value }`-style initializer.
+- Inherited bases must be explicitly initialized before fields, in their required order.
+- Initialization order is fixed by declarations and must be respected by the initializer.
+- Destruction runs in the **reverse of initialization order**, including base subobjects.
+- Compiler-generated cleanup also handles **partially initialized objects** correctly.
+- A class can have **at most one destructor**.
+- A destructor is written with dedicated `destructor` syntax. It has an implicitly mutable receiver; no separate virtual destructor mechanism.
+- Destructors are **infallible**. Their effects are tracked/inferred like other functions.
+- Destruction occurs regardless of whether the original binding was immutable.
+- An owned value can be destroyed early through an ordinary consuming standard-library function, provisionally `std::destroy(value)`.
+
+```rust
+class Resource {
+    destructor {
+        // Cleanup; implicit mutable receiver
+    }
+}
+```
+
+## 6. Classes, members, and inheritance
+
+- **Class members are private by default**.
+- The class access modifiers are `private`, `protected`, and `public`.
+- Private access is **class-private**, not module-private, except for the special test privilege described later.
+- Only **public inheritance** is supported.
+- **Multiple implementation inheritance** is supported.
+- There is no separate built-in `interface` construct.
+- Inheritance and member lookup cannot silently hide an inherited declaration.
+- Conflicting inherited member names from unrelated origins are diagnosed when the class is finalized, **even if a member is private**.
+- A **diamond involving stateful shared base subobjects is rejected**.
+- A diamond through a **stateless base** is allowed, represented once.
+- A derived class cannot move out an inherited base subobject as a separate value.
+
+### 6.1 Virtual methods
+
+- Virtual methods are introduced with `virtual`.
+- Overriding a virtual method requires an explicit `override`.
+- `final` on a method denotes a final override; redundant `final override` is not necessary.
+- Introducing a method as `virtual final` is not allowed.
+- `final class` is supported.
+- `abstract function` implies virtual and makes a class abstract if not implemented.
+- `abstract override` is allowed.
+- Overrides must use the **same receiver and parameter types**.
+- Reference return types may be **covariant** when the subtype relationship permits it.
+- If unrelated inheritance paths contribute competing overrides of the same original virtual method, the most-derived class must explicitly resolve the conflict.
+- An explicitly qualified base-method call **bypasses dynamic dispatch**.
+- Virtual methods may borrow their receivers (`this@`, `this@mutable`) but **cannot consume `this`**.
+
+## 7. Thin references, virtual references, and runtime type checking
+
+- Safe references to an exact static type may use a **thin representation**.
+- Dynamic dispatch uses an explicit **fat virtual reference**, provisionally `Animal@virtual` or `Animal@virtual mutable`.
+- Only classes with virtual methods may be used as virtual class references.
+- When the full derived type is known, a reference can be **implicitly upcast to a virtual base reference**.
+- A thin reference to an already-erased base, such as `Animal@`, **cannot subsequently be promoted** to a fat virtual reference: the required dynamic-type information is lost.
+- Runtime-checked downcasts and cross-casts return an `Optional` reference of the appropriate mutability and lifetime. The result is a thin reference to the checked target type.
+- Runtime type information is intended to be **lightweight**, supplying what checked conversion and dynamic dispatch need without assuming a heavyweight universal RTTI system.
+- Runtime type matching integrates with `match` through a **standard-library-defined pattern**, not a new special-purpose `is` keyword.
+
+```rust
+match animal {
+    Is(Dog, dog) => dog.bark(),
+    Is(Cat, cat) => cat.meow(),
+    _ => {}
+}
+```
+
+*`Is` and the syntax above are provisional.*
+
+### 7.1 Concept-constrained dynamic references
+
+- References may carry additional concept guarantees, with provisional syntax such as:
+
+```rust
+Animal@virtual(std::Sendable, Serializable("to_json"))
+```
+
+- This is not limited to marker concepts. A concept may specify **callable operations** available through a dynamically dispatched reference.
+- Such operations can be dynamically dispatched even if they are **not virtual methods declared on the base class**, provided the concept explicitly exposes them and the required metadata is available.
+- Concept-provided callable names share the ordinary method namespace; ambiguities are errors.
+- Concept constraints may also be applied to **non-polymorphic references**.
+
+## 8. Enums, variants, and pattern matching
+
+- Algebraic enums / tagged unions are **built-in**.
+- Each variant has its **own nominal type** as well as being a member of its parent enum.
+- Variants can be named and used as types, and implicitly converted to the enclosing enum. Conversion in the opposite direction must be checked.
+- Pattern matching narrows an enum to the selected variant.
+- Variants may define methods. Parent-enum methods are also available on variants.
+- Variant methods may not hide/collide with inherited parent-enum method names, and there is no virtual override relationship between them.
+- Enum variants can be extended by authorized compile-time hooks **until enum finalization**, but not afterwards.
+- The compiler may optimize the enum representation; explicit representation/layout facilities are needed for interop.
+- `match` must be **exhaustive** where exhaustiveness is statically checkable, even if its result is discarded; `_` is the fallback/wildcard.
+- Matching an **owned value** follows move/copy semantics for payloads.
+- Matching `value@` or `value@mutable` borrows payloads with matching mutability.
+- There is **no implicit Rust-style binding-mode magic** as the initial design: the chosen scrutinee form determines ownership/borrowing.
+- Destructuring is available for classes where member visibility permits it.
+- `let` patterns must be **irrefutable**; conditional matching uses `if let` or `while let`.
+- Guards and `or` alternatives are supported, with consistent bindings required across alternatives.
+- **Library-defined patterns** are implemented through AST transformations.
+- Custom patterns must be **pure** and do not count as exhaustive unless exhaustiveness can be established.
+
+## 9. Functions, calls, and closures
+
+- Functions use `function`; return types use `~>`.
+- Return types may be inferred at the definition site in suitable cases, akin to a constrained C++ `auto` model, rather than a fully generalized inference system.
+- Function and method **overloading is not supported**.
+- Ordinary function/method arguments are not silently borrowed or dereferenced.
+- Function pointers carry relevant **effect guarantees**.
+
+### 9.1 Lambdas and captures
+
+- Each lambda expression creates a **distinct anonymous nominal class/type**.
+- Captures are **automatic by value** by default, using copies or moves as appropriate.
+- Captured fields are immutable by default, even if the source binding is mutable.
+- An explicit capture list can override capture expressions and mutability, including explicit borrows:
+
+```rust
+[counter = counter@mutable, snapshot = compute()] () => {
+    /* ... */
+}
+
+[mutable counter = counter] () => {
+    /* mutate captured counter */
+}
+```
+
+- The compiler derives the closure's call receiver from its behavior, analogous to Rust's `Fn`, `FnMut`, and `FnOnce`: immutable borrow, mutable borrow, or consuming call.
+- A **library-defined call operator** lets users write `callback()` and can expand into the correct explicit borrow/reborrow. A mutable binding is needed when invoking a closure that mutates its captures.
+- Non-capturing lambdas can implicitly convert to compatible typed function pointers, respecting effect guarantees.
+
+## 10. Type expressions, type factories, and inference
+
+- **Types are first-class compile-time values**.
+- A type name in compile-time code can denote a reflected type value (e.g. `TypeInfo`).
+- Type positions are **implicitly compile-time contexts**:
+
+```rust
+let items: Array(I32, 10);
+```
+
+- Parameterized types are produced by **compile-time type factories**, rather than a dedicated generics feature.
+- A user-defined type factory produces a **fresh nominal type on each invocation** unless sharing is explicitly arranged.
+- Shared identity is possible using a **standard-library memoization facility**, provisionally `std::comptime::memoize(FreshArray)`, usable across modules.
+- Memoization is explicit, keyed to the callable/factory; keys require well-defined equality/hash behavior, and memoized results must be suitable for caching/copying.
+- Function specialization can use compile-time parameters. Library-provided deduction mechanisms may infer such parameters from runtime argument types where feasible.
+- Integer literals initially have a **fixed default type** (provisionally `I32`), with context-sensitive conversion where the expected type is known.
+- There is no generalized implicit conversion of arbitrary values merely to satisfy an argument type.
+- Standard fixed-size arrays are intended to be constructed via facilities such as `Array(I32,10)::new()`, `::filled_with(...)`, and `::generated_by(...)`, subject to concept requirements.
+
+## 11. Concepts, conformance, and generated behavior
+
+- Concepts are **library-created, first-class compile-time constraint objects**, not a separate large generic language subsystem.
+- Concepts can be **parameterized**.
+- Concept predicates can apply to reflected types **or other reflected entities**, such as methods, expressions, and modules. This is not restricted to types.
+- Concepts provide **constraints and guarantees**, not default method implementations by themselves.
+- **Generated implementations/derives are separate transformations**.
+- Concepts can support both **structural satisfaction** and **explicit opt-in conformance**; those distinctions are inspectable.
+- For explicit conformance, use an **orphan rule**: the current module must own either the type or the concept.
+- A derived class normally inherits explicit conformance but must still satisfy the concept's conditions.
+- The compiler-recognized thread-safety concepts `std::Sendable` and `std::Shareable` are exceptions: **each derived class must opt in explicitly**.
+- Concepts define which member visibilities are acceptable for satisfaction.
+- Explicit conformance checks occur at an appropriate **finalization/checkpoint**, not while a declaration is legitimately incomplete.
+- Without overloading, method-name conventions may support parameterized method requirements; there is no special per-concept method mapping mechanism.
+- Some semantic promises that cannot be generally proven (e.g. cancellation safety) may need an **explicit unsafe opt-in**.
+- Equality/hash concepts and derivation can use ordinary attributes and compile-time AST generation.
+
+## 12. Opaque return types
+
+- Functions can return an **opaque type constrained by concepts**, with provisional syntax:
+
+```rust
+export function make_predicate() ~> opaque(Callable(I32, Bool)) {
+    let threshold = 10;
+    (value: I32) => value > threshold
+}
+```
+
+- Opaque types provide **static abstraction**, not automatic type erasure or dynamic dispatch.
+- Each opaque return declaration introduces a **distinct nominal opaque identity**, even if another function has the same constraints and hidden concrete type.
+- **Each compile-time specialization** of the declaration may have a different hidden concrete type. Repeated use of the same specialization yields the same opaque type identity.
+- Each specialization must resolve to **exactly one concrete underlying type**. Multiple return branches cannot implicitly synthesize a union or polymorphic wrapper. A compile-time condition may eliminate branches through specialization.
+- Consumers can use **only capabilities explicitly exposed** by the declared concepts, even if the hidden concrete type supports more.
+- This restriction includes copyability, `Sendable`, `Shareable`, etc. **Moving** remains supported because all owned values are movable under the language's ownership rules.
+- Lifetimes of captured references must be expressed in the API, using Rust-style elision in trivial cases and explicit annotations otherwise.
+- An opaque return type can be **named and reused elsewhere using reflection**, rather than inventing a separate nominal opaque-type declaration feature.
+- For example, a prelude type-producing helper can give the returned opaque identity:
+
+```rust
+export function create_token() ~> opaque(TokenConcept) { /* ... */ }
+
+export comptime let Token = ReturnTypeOf(create_token);
+
+export function consume_token(token: Token) { /* ... */ }
+```
+
+*The `opaque(...)` spelling, constraint syntax, and exact helper signatures remain provisional.*
+
+## 13. Reflection and type inspection
+
+- Reflection returns a general `std::MetaInfo` value or equivalent base reflection abstraction, with **specialized reflected information** such as `TypeInfo`, `ClassInfo`, `FunctionInfo`, `FieldInfo`, and `ModuleInfo`.
+- The caller may need to **pattern-match** the general reflection result to establish that it is a particular kind of entity before accessing kind-specific properties.
+- Reflection has both **read-only semantic inspection** and **authorized AST-editing** facilities.
+- The expression `reflect(I32)` and the compile-time value of the type name itself can yield the same reflected type information; a lint may flag redundant use.
+- The standard library/prelude should provide shortcuts such as:
+  - `ReturnTypeOf(function)` — returns a function's declared return type;
+  - `TypeOf(expression)` — returns the static type of an **unevaluated expression**.
+- `TypeOf` is intended as a **library-defined AST transformation**, not a new intrinsic keyword like C++ `decltype`.
+- **`TypeOf` never executes the expression it inspects.** It does not move, copy, or borrow runtime values merely to inspect the type.
+- However, compile-time evaluation **necessary to determine the expression's type** is permitted under the ordinary compile-time permission and effect rules:
+
+```rust
+comptime let T = TypeOf(create_array(comptime calculate_size()));
+```
+
+- The outer `create_array(...)` call is not executed. The inner `calculate_size()` may execute at compile time if required to resolve the type.
+
+## 14. Compile-time execution and runtime boundary
+
+- `comptime { ... }` is an **expression** as well as an execution context.
+- A standalone `comptime` expression evaluates at compile time, including when written within an otherwise runtime function.
+- `comptime let` declares a **compile-time-only binding**, available to subsequent compile-time code within lexical scope.
+- Ordinary runtime code cannot directly access a compile-time-only binding; values must cross the boundary through an **explicit `comptime` expression/transfer**.
+- Only values suitable for transferring between compile-time and runtime may cross that boundary (a concept/guarantee is envisaged).
+- Nested **lexical `comptime` blocks are forbidden**, keeping the execution model and AST transactions understandable.
+- Compile-time execution may call ordinary functions where their effects and permissions permit it.
+- Compile-time code may, when explicitly authorized, interact with the environment or request **interactive input**.
+- Permissions are restricted by default: filesystem, networking, allocation and other relevant capabilities are controlled by an explicit permission/effect policy.
+- The compiler does **not** arbitrarily execute side-effecting functions just because an expression happens to be constant.
+- Automatic constant evaluation is permitted for specifically marked/eligible functions, including appropriate standard-library primitives.
+- A compile-time interpreter is required; optional JIT compilation is an implementation strategy.
+
+## 15. Token sequences, ASTs, and generated declarations
+
+- Compile-time code can create, inspect, combine, transform, and reuse **token sequences**.
+- `inject(...)` is presented as a compile-time-only **function/intrinsic**, not special statement syntax; it can only be called from within `comptime` execution.
+- When a helper called by compile-time code injects declarations, insertion happens at the **originating compile-time call site**.
+- Duplicate declarations injected into one class or module are errors.
+- Identifier handling uses a mixed model:
+  - Ordinary generated identifiers resolve at the **injection site**.
+  - **Explicitly bound identifiers** preserve their generation-site referents (hygiene where requested).
+- AST nodes and reflection handles can be manipulated through ordinary compile-time APIs. General AST handles can be inspected/pattern-matched to concrete AST node kinds.
+- Full structural editing is intended, including changing function bodies and adding, removing, or replacing entire declarations/classes.
+- An AST node maintains **stable identity across editing operations** such as rename or movement.
+- Removing/replacing a node **detaches the original** into an independently owned AST value; its replacement gets a new identity.
+- ASTs may temporarily be **semantically invalid** during a transformation. Semantic queries then return **recoverable errors** instead of forcing an immediate rollback.
+- One `comptime` block is one **AST-edit transaction**.
+- If compile-time execution fails with an **uncaught error**, its AST changes are rolled back; the compiler preserves the original subtree inside a diagnostic/error wrapper for tooling.
+- **External side effects are not rolled back** by an AST transaction.
+- No automatic rollback occurs merely because the AST is temporarily semantically invalid.
+- The compiler validates declarations at well-defined **checkpoints/finalization phases**.
+
+## 16. Classes, modules, and lifecycle hooks
+
+- Compile-time hooks may observe and customize **class and module lifecycle events**.
+- Hook registration is **explicit opt-in**, using compile-time library calls and reflected class/module handles rather than magic implicit behavior.
+- Hooks execute in their **registration order** and apply only to **future events**, not retrospectively.
+- A class is built **sequentially**: each compile-time block sees declarations already introduced, and `reflect(Self)` can inspect a **partially built** class.
+- Module reflection tracks lifecycle state, conceptually **NotStarted → Processing → Finalized**.
+- A module has a dedicated **early initialization phase**; exact preamble syntax is not yet fixed.
+- All modules are discovered first. Each module initializes **exactly once**, in an **unspecified order**; **all module initialization completes before ordinary processing** starts.
+- Initialization is intentionally narrow: it is intended for setup/hook registration, not arbitrary AST edits or filesystem/network/environment side effects.
+- Initialization can register hooks **only for its own module**; cross-module hook registration is not allowed.
+- Hook and AST mutation permissions must respect module ownership and capabilities.
+
+## 17. Modules, imports, visibility, and tests
+
+- Modules are **file-based** and form a hierarchy. Parent modules explicitly declare child modules and their visibility.
+- Imports use **explicit module paths**; re-exports are supported.
+- Circular module imports are allowed in principle, but circular **compile-time evaluation dependencies** are errors.
+- Module-level declarations are **module-private by default**.
+- The keyword **`export`**, not `public`, exposes a top-level declaration to other modules: it is the counterpart to `import`.
+- `public`, `protected`, and `private` control **class member** visibility, not module export.
+- Exporting a class automatically makes its **public members** usable wherever the class is accessible. Members do **not** additionally need `export`.
+- An exported API **must not expose inaccessible types** anywhere in its public signature, including through nested parameter/return types. The compiler rejects such APIs.
+
+```rust
+export class Point {
+    x: I32; // private by default
+
+    public function get_x(this@) ~> I32 {
+        this!.x
+    }
+}
+
+class InternalHelper { /* only this module */ }
+```
+
+- Read-only reflection of private declarations is allowed where the reflection model permits inspection, but **editing another module's AST** requires an explicit, appropriate capability.
+- AST-edit capabilities are **fine-grained, delegatable, narrowable, and non-copyable**. Finalized modules remain inspectable but cannot be edited; unauthorized edit attempts yield recoverable errors.
+- Immutable exported `comptime let` declarations are evaluated **lazily and deterministically**, without dependence on module initialization order. Circular evaluation is diagnosed.
+- `[[test]]` code receives special access to `private` and `protected` members **only within its own file-based module**. The privilege does not bypass the type system or borrow checker.
+
+## 18. Attributes and source transformations
+
+- Attributes are **first-class, reflectable AST nodes** rather than a fixed compiler-owned catalog.
+- Compile-time libraries and hooks can inspect attributes and generate/transform code based on them.
+- A data-class-style facility can be provided by the standard library, provisionally `[[std::dataclass]]`.
+- Such a transformation may make fields public by default while **respecting members explicitly declared private**.
+- Attributes/derives may also produce equality, hashing, constructors, or other repetitive implementations.
+- The compiler still needs a defined phase for attributes and transformations to run, but their feature-specific behavior should normally live in libraries.
+
+## 19. Operators, patterns, and the prelude
+
+- A small set of syntactic/semantic operations remain **core**: assignment, member access, namespacing, reference formation, safe dereference, and other parsing essentials.
+- Most arithmetic/comparison/logical/index/call operators are **standard-library-defined** using functions plus AST transformations, while preserving required evaluation behavior.
+- Operator transformations can implement **lazy evaluation and control flow** (e.g. short-circuiting `and`/`or`).
+- Operators can have user-defined symbols, precedence, associativity, and **explicit activation**. The compiler/parser needs enough information to parse them before expansion.
+- Library-defined operators can deliberately insert explicit borrows or dereferences, even though ordinary calls do not do so implicitly.
+- Checked indexing is standard-library policy: an immutable array indexes to something like `Optional(I32@)` and a mutable array to `Optional(I32@mutable)`.
+- Indexing through a reference uses explicit dereference where appropriate (e.g. `reference![5]`).
+- Library-defined `?`-style propagation for `Optional` and `Result` is intended via AST transformations.
+- Custom match patterns are also standard-library transformations; downcast patterns use this approach.
+
+### 19.1 Prelude rules
+
+- A **default standard prelude** is active automatically, eliminating routine `std::` qualification for common items, concepts, operators, and patterns.
+- Modules can **disable, replace, or extend** that prelude explicitly.
+- Additional third-party preludes must be **explicitly activated**; they are not implicitly imported by merely importing a library.
+- Explicit imports take precedence over names provided by preludes.
+- Conflicting **explicit imports** are errors unless explicitly resolved.
+- Conflicting names from **multiple activated preludes** are also errors unless resolved explicitly.
+- Fully qualified paths remain available regardless of prelude contents.
+- Prelude configuration syntax is **provisional**; the concept is settled.
+
+## 20. Errors, optional values, and arithmetic
+
+- Recoverable outcomes use **`Result(T, E)`** and **`Optional(T)`**, with no general language-level exception mechanism.
+- A value of type `T` can implicitly become the successful result of `Result(T, E)` **in a function return expression only**. This conversion is not generally applied to arguments or assignments.
+- `?`-style propagation is a library-provided AST transformation rather than mandatory core syntax/semantics.
+- For integers, **checked arithmetic** is favored for operations where failure is possible. Integer overflow and integer division can yield `Optional`-style results, with explicit wrapping/saturating alternatives.
+- There is no automatic lifting of `Optional` through arbitrary arithmetic; propagation is explicit.
+- Indexing is checked, returning an optional reference/value as appropriate.
+- `Optional(T@)` may use the null-pointer representation niche internally even though safe references themselves are never null.
+- Out-of-memory handling is allocator-specific: fallible `try_new`-style facilities return `Result` when appropriate, while an infallible allocation path may invoke a configurable failure handler (e.g. abort/retry).
+- The exact status and semantics of **panics** are still open.
+
+## 21. Memory management, low-level operations, and pinning
+
+### 21.1 Allocators and ownership wrappers
+
+- Heap ownership is a **library abstraction**, not a special owning pointer syntax in the language core.
+- A generalized owner, provisionally `Owned(T, Allocator)`, supports different allocator strategies.
+- `Heap(T)` can be an alias using the default allocator.
+- An allocator may be owned or borrowed, subject to ordinary ownership and lifetime rules.
+- Safe standard-library abstractions may encapsulate unsafe internals.
+- Dereferencing an owning wrapper with `!` borrows the contained value; it does **not** silently move the value out.
+- Moving the contained value out uses a deliberate consuming operation (provisionally `.move()`).
+
+### 21.2 Unsafe pointers
+
+- Raw pointers are distinct from safe references and may be null or dangling.
+- Mutable/writable and immutable/read-only pointer capabilities are distinguished.
+- Raw pointers **do not** use the safe reference `!` dereference operator.
+- Low-level pointer actions use explicit methods, e.g. `.read()`, `.write()`, `.offset()`.
+- Pointer arithmetic without memory access need not automatically be unsafe; dereferencing or forging a reference from a raw pointer is unsafe.
+- Both **anchored and unanchored** raw-pointer-to-reference conversions are possible only through unsafe operations, with appropriate lifetime obligations.
+- Calling an `unsafe function` requires an `unsafe` context, but an unsafe function's own body still requires **explicit unsafe blocks** for unsafe operations.
+- `unsafe` permits specific otherwise-forbidden operations; it does **not** disable ordinary type checking or borrow checking.
+
+### 21.3 Interior mutability, volatile, and pinning
+
+- Interior mutability can be implemented with a **compiler-recognized** primitive, provisionally `InteriorMutable(T)`.
+- The primitive can be safely constructed and expose safe mutable access through an exclusive reference; raw interior access may be provided but still requires unsafe usage.
+- Higher-level `Cell`, mutex, and allocator abstractions can be built on these facilities.
+- **Volatile access is distinct** from interior mutability.
+- Pinning should be available as a **library abstraction with unsafe internals**: a pinned object cannot move, although its handle may move.
+- Selectively pinned fields, generated safe projections, and safe self-referential construction APIs are desired; specialized unsafe code may be necessary inside the library.
+
+## 22. Effects and purity
+
+- The compiler tracks a **small fundamental set of effects**; libraries may add descriptive effect guarantees/concepts.
+- Effects are generally **inferred**, while explicit contracts can constrain APIs, function pointers, virtual methods, and abstract methods.
+- A function described as **pure** may allocate and mutate local owned state, provided it does not create observable side effects or mutate caller-owned references.
+- Destructor effects contribute to the effects of the code that can cause destruction.
+- A virtual override may have **fewer** effects than its base contract, but cannot introduce effects forbidden by that contract.
+- Abstract methods need an explicit effect contract where none can be inferred from an implementation.
+- Higher-order specialized functions can preserve caller-specific effect information (**effect polymorphism**).
+- There is **no planned general algebraic effect-handler mechanism**.
+- Automatic compile-time evaluation observes effect/permission limits.
+- Explicit memoization of pure computations is possible only when identity and other observable semantics remain preserved.
+
+## 23. Async and concurrency direction
+
+- Async syntax and behavior can be largely provided through **library-driven AST transformations** that generate futures/state machines.
+- The default standard-library future model is **lazy**: the future does not begin executing merely because it was created.
+- Destroying an unfinished future **cancels it by destruction/cleanup**; cancellation does not roll back arbitrary side effects.
+- A semantic `CancelSafe`-like concept can gate operations such as select/race when needed.
+- Alternative libraries may implement **eager** futures or other models.
+- Thread-safety contracts include explicit `std::Sendable` / `std::Shareable` conformance and must respect ownership/lifetime rules.
+
+## 24. Compilation and intermediate representations: established constraints
+
+These are requirements for an implementation, **not yet a fully chosen pipeline**:
+
+- Parsing must support an extensible set of library-defined operators, including precedence and activation.
+- Compile-time code must be able to inspect a **partially constructed class/module**.
+- Injected or modified declarations can affect later name resolution and semantic analysis.
+- Semantic queries against temporarily invalid or incomplete ASTs must report **recoverable errors**.
+- Finalization/checkpoints must validate finished declarations and conformance.
+- Module initialization occurs before ordinary module processing, but module processing and cross-module dependencies need a well-defined ordering model.
+- Type factories, compile-time specialization, and reflection must preserve the identity rules documented above.
+- Runtime lowering must accommodate value semantics, partial initialization, deterministic destruction, borrows, thin/fat references, inheritance, and virtual dispatch.
+
+**Decided:** compilation uses a hybrid model — sequential declaration construction within modules plus demand-driven compile-time dependency evaluation/specialization. This has been accepted as an architectural decision; see [architecture, §5 (Decision 3)](../architecture/architecture.md#5-compilation-model).
+
+## 25. Open questions and non-blocking details
+
+The following are explicitly **not** settled simply by this document:
+
+### 25.1 Architectural questions and their resolution status
+
+> **Note:** The [architecture document](../architecture/architecture.md) has since recorded decisions addressing these questions and is authoritative for them. The annotations below name the relevant decisions and the details that remain open; see [architecture §14](../architecture/architecture.md#14-remaining-architecture-work) for the remaining architecture work.
+
+1. **Compilation pipeline:** exact dependency graph and ordering of parsing, declaration construction, name resolution, type resolution, compile-time evaluation, semantic checkpoints, and code generation.
+   *Status: direction decided, details open.* Decision 3 ([§5](../architecture/architecture.md#5-compilation-model)), with Decisions 6 ([§8](../architecture/architecture.md#8-extensible-parsing)) and 8 ([§10](../architecture/architecture.md#10-modules-and-dependency-scheduling)), adopts hybrid sequential orchestration with demand-driven semantic evaluation, staged parsing, and module discovery/initialization before ordinary processing. Open: the exact checkpoint/lifecycle model and cross-module visibility rules.
+2. **Compile-time interpreter representation:** whether to interpret AST directly, use a dedicated typed/partly typed IR, or a combination; how compile-time execution requests further semantic analysis.
+   *Status: direction decided, details open.* Decision 2 ([§4, §4.1](../architecture/architecture.md#4-compile-time-interpreter)), with Decision 1 ([§3](../architecture/architecture.md#3-internal-representations)), interprets checked BIR directly through a virtual execution environment and a compiler host interface, with no separate bytecode or JIT initially. Open: interpreter value representation, the host-interface trait, reentrant evaluation, and permissions and budgets ([§12](../architecture/architecture.md#12-shared-tooling-diagnostics-and-execution-policy)).
+3. **Borrow-checker internal model:** the exact control-flow/dataflow representation for moves, reborrows, non-lexical lifetimes, partial initialization, and destruction.
+   *Status: largely open.* Decision 1 ([§3.3](../architecture/architecture.md#33-bir)) only fixes that analyses operate on typed, control-flow-based BIR (basic blocks, locals, places) retaining ownership, borrow, initialization and cleanup information, without requiring SSA. Open: dataflow algorithms, lifetime constraint representation, pass order, and cleanup elaboration.
+4. **Parser/operator integration:** how prelude/module activation makes operator precedence and library patterns known before parsing and expansion.
+   *Status: direction decided, details open.* Decision 6 ([§8](../architecture/architecture.md#8-extensible-parsing)) adopts staged parsing: structural parse, then an operator environment built from activated declarations without arbitrary execution, then configurable Pratt expression parsing, with the grammar fixed per module after the early phase. Open: the early grammar, operator declaration syntax, activation rules, and tokenization of user-defined symbols.
+5. **IR and lowering boundaries:** the minimum representations needed to keep AST rewrites, semantic analysis, and machine-level lowering separable.
+   *Status: direction decided, details open.* Decisions 1 ([§3](../architecture/architecture.md#3-internal-representations)), 5 ([§7](../architecture/architecture.md#7-ast-storage-and-transactions)) and 9 ([§11](../architecture/architecture.md#11-native-backend-and-target-model), [§3.4](../architecture/architecture.md#34-llvm-ir)) fix CST, AST, BIR and LLVM IR with no further representations without concrete need, a separate ID-based transformable AST, and LLVM confined to the backend. Open: the CST→AST lowering API, BIR instruction definitions, and the entry-point ABI.
+6. **Cross-module type and concept resolution:** precise finalization and cycle/error behavior, including generated types and lazily evaluated exported compile-time constants.
+   *Status: direction decided, details open.* Decisions 8 ([§10](../architecture/architecture.md#10-modules-and-dependency-scheduling)), 4 ([§6](../architecture/architecture.md#6-semantic-state-management)) and 7 ([§9](../architecture/architecture.md#9-incremental-computation)) track module relationships separately from declaration-level dependencies, use a deterministic single-threaded scheduler and a revision-aware semantic database, and diagnose cycles with their dependency chain. Open: precise finalization/checkpoint rules, visibility of not-yet-constructed declarations, and type/concept resolution cycle rules.
+
+### 25.2 Syntax or library API details that can be refined during development
+
+- Exact syntax for **lifetime annotations** and complex lifetime relationships.
+- Exact spelling/order for qualified virtual references and concept-constrained references.
+- Spelling of `opaque(...)`, its lifetime constraints, and generic concept lists.
+- `TypeOf`, `ReturnTypeOf`, `Is`, and other prelude helper signatures.
+- Exact module preamble, `prelude` directive, hook-registration APIs, and submodule declaration syntax.
+- Final destructor body/receiver syntax and base-initializer spelling.
+- AST/reflection concrete class hierarchy, capability API, and error wrapper representation.
+- Exact class/enum/class-pattern syntax, and source conventions for library-defined patterns.
+- Names and complete contracts for `Copyable`, `Callable`, `Sendable`, `Shareable`, allocator wrappers, and array builders.
+- Exact effect taxonomy, permission profiles, and optional constant-evaluation annotations.
+- Panic behavior and detailed runtime failure/abort policies.
+- ABI, object layout, dynamic dispatch metadata, linker/interop rules, and optimization strategy.
+
+### 25.3 Features to implement incrementally rather than blocking the first compiler
+
+- Full multiple-inheritance and virtual-dispatch machinery.
+- Advanced dynamic concept dispatch and opaque return abstractions.
+- Full derive/attribute ecosystem and sophisticated operator/pattern libraries.
+- Custom allocators, unsafe pointers, pinning, and interior mutability.
+- Async, actors, cancellation-safety abstractions, and concurrency primitives.
+- Comprehensive effect/permission analysis and optimization.
+- A large standard library and robust incremental compilation.
+
+---
+
+## 26. Suggested first implementation milestones (proposal, not a language decision)
+
+1. **Compiler skeleton:** lexer, parser, AST, basic diagnostics, file-based modules, declaration lookup, ordinary functions and primitive values.
+2. **Minimal metaprogramming proof:** compile-time execution, first-class types, reflection of simple declarations, token/AST injection, and deterministic finalization.
+3. **Ownership proof:** move checking, references, reborrows, control-flow lifetime checking, and destructor insertion for simple classes.
+4. **Library-extension proof:** one library-defined operator, one pattern or AST transformation, and prelude activation.
+5. **Expand the type system:** concepts, richer classes, inheritance, polymorphic references, and more complete reflection.
+
+This order is a **practical development proposal**, not an agreed design commitment. In particular, metaprogramming should be validated early because it strongly influences the compiler architecture.
+
+---
+
+## 27. Guiding design invariant
+
+**Backseat should make ownership, type relationships, and effects explicit while keeping metaprogramming powerful enough that most higher-level language conveniences can live in libraries.** The compiler must therefore treat compile-time execution, reflection, and AST construction as core parts of semantic analysis—not merely as a macro preprocessor bolted onto an otherwise finished language.

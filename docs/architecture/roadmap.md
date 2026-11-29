@@ -1,0 +1,236 @@
+# Backseat — Implementation Roadmap
+
+**Status:** Proposed milestone plan; vertical-slice strategy agreed  
+**Date:** 2026-11-29  
+**Related documents:** [Architecture](architecture.md) · [Development](development.md)
+
+## 1. Strategy
+
+Develop the compiler and tooling in vertical slices. Each slice must produce an observable, tested capability spanning the relevant layers rather than completing one compiler subsystem in isolation. The first native program deliberately avoids features that would require extensive language or standard-library infrastructure. Metaprogramming is then validated early because it strongly influences the compiler architecture.
+
+The milestone ordering and acceptance criteria below are proposed planning details, not new language decisions. They refine the earlier roadmap in section 26 of the language design record. Within each milestone, small changes should remain buildable and testable. Unsupported features must produce diagnostics or remain explicitly outside the supported subset; do not silently implement conflicting temporary semantics.
+
+| Milestone | Outcome | Main architectural risk addressed |
+| --- | --- | --- |
+| 0 | Reproducible project skeleton | Toolchain and test infrastructure |
+| 1 | First native executable | Complete source-to-native pipeline |
+| 2 | Compile-time execution | Shared BIR semantics and interpreter boundary |
+| 3 | Metaprogramming proof | Transactional state, reflection and semantic dependencies |
+| 4 | Library-defined language extension | Configurable grammar and transformation bootstrap |
+| 5 | Ownership and borrowing proof | Sound control-flow and destruction model |
+| 6 | Language expansion | Rich type system, libraries and runtime capabilities |
+
+## 2. Milestone 0 — Project infrastructure
+
+**Goal:** A reproducible Rust workspace ready for the first implementation slice.
+
+### Deliverables
+
+- Cargo workspace with the first necessary crates and a minimal unified CLI.
+- Pinned Nix flake and direnv setup with Rust, LLVM, Clang and LLD; compatible Inkwell configuration.
+- Structured diagnostic types and Ariadne terminal renderer.
+- Shared source file and text-range abstractions.
+- Initial test harness, CI configuration and project documentation.
+- Explicit initial target configuration for x86-64 Linux; no multi-target support required yet.
+
+### Acceptance criteria
+
+- A developer with Nix can enter the environment via `nix develop`; direnv can activate the same environment.
+- The workspace builds and runs tests using the pinned environment locally and in CI.
+- A backend smoke test constructs and verifies a minimal LLVM module, confirming the Rust bindings link against the selected LLVM version.
+- A diagnostic smoke test displays an annotated source error using Ariadne; diagnostic data can also be inspected without terminal rendering.
+- The CLI supports basic help/version output and gives a nonzero exit status for invalid invocation.
+- Both lockfiles are committed. Formatting, Clippy and tests run in CI.
+
+## 3. Milestone 1 — First native executable
+
+**Goal:** Compile and run a minimal Backseat program through CST, AST, BIR and LLVM IR.
+
+### Reference program
+
+`examples/answer.bs`:
+
+```text
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    answer()
+}
+```
+
+Expected workflow (proposed CLI spelling):
+
+```sh
+backseat build examples/answer.bs
+./answer
+echo $?
+# 42
+```
+
+The source extension `.bs` and entry-point name `main()` are agreed. For this initial slice, the supported entry point is a zero-argument function returning `I32`, with its return value exposed as the process exit status for this example. This is the proposed first supported signature, not a complete specification of entry-point or exit-code semantics.
+
+### Deliverables
+
+- Handwritten lexer, structural parser and lossless CST with basic recovery; a minimal expression parser with the planned configurable-parser boundary.
+- Separate AST and stable node IDs with source provenance.
+- Primitive `I32`, integer literals, ordinary zero-argument functions, calls and implicit tail-expression returns.
+- Minimal name resolution, type checking and query interfaces. Initially use conservative invalidation and a single source file; a full module scheduler is not required for this program.
+- Typed BIR for constants, calls and returns, with room for later places and ownership operations.
+- LLVM lowering, verifier, object emission and native linking through the driver.
+- Initial `check`, `build`, internal dump and formatting commands.
+- Basic LSP server with document synchronization, syntax diagnostics and document symbols; reuse the shared source and parsing libraries. Additional semantic tooling can follow the relevant slices.
+
+### Acceptance criteria
+
+- The reference program builds successfully and exits with status 42 on x86-64 Linux.
+- Invalid syntax, an unresolved function call and a return type mismatch produce structured diagnostics and a failing compiler exit status rather than a crash. Out-of-range `I32` literals are rejected where applicable.
+- CST round-tripping preserves original source, including whitespace and comments.
+- CST, AST, BIR and LLVM IR can be inspected with debug commands or test harnesses.
+- Formatting the supported subset is idempotent and preserves its syntax meaning and comments; incomplete or unsupported syntax is handled conservatively.
+- The language server reports syntax errors for an open `.bs` document and updates them after an edit without requiring LLVM code generation.
+
+### Explicitly out of scope
+
+General arithmetic operators, variables, classes, references, full module processing, type factories, reflection, the standard library, allocation and I/O. Some infrastructure for these features is anticipated, but they are not required to run the reference program.
+
+## 4. Milestone 2 — Compile-time execution
+
+**Goal:** Execute the same ordinary checked BIR function at compile time and runtime.
+
+Illustrative program using established compile-time syntax:
+
+```text
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    comptime answer()
+}
+```
+
+Add a second example using `comptime let` and explicit value transfer to runtime. Exact test spellings must follow the supported language subset.
+
+### Deliverables
+
+- BIR interpreter with typed values, call frames and a virtual execution environment; allocation/reference operations are added when supported.
+- Compile-time expressions and compile-time-only bindings.
+- Explicit transfer of eligible values to runtime, initially `I32`.
+- Compiler host interface for requesting checked BIR and later semantic operations.
+- Minimal execution policy, instruction/call-depth budgets and cancellation hooks suitable for IDE use.
+- Structured evaluation failures and compile-time source locations.
+
+### Acceptance criteria
+
+- The compile-time example produces the same exit status as its runtime counterpart; the runtime body contains the resulting constant rather than a call to `answer` at that site.
+- Differential tests cover supported functions in both interpreter and native backend.
+- Direct runtime access to a compile-time-only binding is rejected.
+- Recursive or otherwise nonterminating evaluation is bounded by the configured execution budget and reports a recoverable diagnostic.
+- Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly.
+
+No JIT or separate bytecode format is required. Full virtual memory semantics need only grow with supported BIR operations.
+
+## 5. Milestone 3 — Metaprogramming proof of concept
+
+**Goal:** Generate, inspect and modify declarations at compile time and subsequently compile the resulting program.
+
+### Deliverables
+
+- First-class compile-time type values and basic reflection handles.
+- Minimal type factory support preserving fresh nominal identity; explicit sharing/memoization tested once a minimal facility exists.
+- Token sequence construction and `inject(...)` using the originating compile-time call site.
+- Stable AST IDs, provenance, capability-checked edits and transactions with rollback.
+- Revision-aware semantic database and dependency invalidation, initially conservative.
+- File-based module discovery, imports, initialization, lifecycle state, sequential declaration scheduling and declaration-level dependency tracking.
+- Minimal class/module lifecycle hooks and partial declaration reflection sufficient to validate the design.
+- Basic IDE navigation/hover for supported declarations, including source provenance of generated declarations where feasible.
+
+### Acceptance criteria
+
+- A compile-time block injects a function; a later declaration resolves and calls it, and the generated native program runs correctly.
+- A helper invoked by a compile-time block injects at that originating call site.
+- Reflection observes the declarations introduced so far in a partially constructed class or module.
+- A rename or move preserves AST node identity. Replacement receives a distinct identity and detaches the original node.
+- A semantic query sees modifications within an active transaction. A temporary semantic inconsistency is recoverable; an uncaught execution error rolls back changes and retains the original subtree for tooling.
+- Queries after rollback or commit cannot return stale results from the wrong revision or transaction.
+- Independent factory invocations yield distinct nominal types unless sharing was explicitly requested; invalidation does not accidentally change identity or replay observable actions within the same evaluation.
+- Legal circular imports are accepted in the supported subset; an actual circular compile-time dependency produces a diagnostic with the dependency chain.
+- Module initialization precedes ordinary processing and hooks execute in registration order for future events only.
+- IDE analysis can cancel or report a blocked evaluation without hanging or silently granting external permissions.
+
+Before implementing the complete scheduler, specify the minimum cross-module declaration visibility and checkpoint rules required by these examples. Define a minimal reflection and injection API without treating provisional language spellings as settled.
+
+## 6. Milestone 4 — Library-defined language extensions
+
+**Goal:** Implement at least one meaningful language convenience in Backseat itself rather than hardcoding it in Rust.
+
+### Deliverables
+
+- Declarative operator syntax metadata and explicit activation/prelude handling.
+- Staged parsing with module-specific operator environments and configurable Pratt expression parsing.
+- One library-defined operator with semantic transformation; preferably also one pattern or attribute transformation.
+- Minimal `core` library and initial compiler-recognized intrinsics needed for the example.
+- Formatter and editor integration using the operator environment without executing arbitrary user code.
+- Explicit handling of injection-site names and generation-site bound identifiers in the supported subset.
+
+### Acceptance criteria
+
+- An activated library operator parses according to its declared precedence, associativity and fixity.
+- A generated expression can use that operator, and semantic transformation produces valid checked BIR.
+- An inactive or conflicting operator is diagnosed appropriately. Attempts to modify module grammar after the early parsing phase are rejected.
+- The formatter preserves operator grouping and remains idempotent without executing arbitrary code.
+- A representative library transformation can be traced to its source and diagnosed when invalid.
+- The example is implemented through the intended extension mechanism, with any necessary compiler intrinsic narrowly documented.
+
+The full operator/pattern ecosystem is not required. Once milestones 3–4 provide representative transactional and identity-sensitive examples, evaluate Salsa against them. Document the result of that evaluation before adopting it.
+
+## 7. Milestone 5 — Ownership and borrowing proof
+
+**Goal:** Implement a meaningful memory-safe subset with value-semantic classes and control-flow-sensitive ownership.
+
+Ownership constructs should be anticipated in BIR from milestone 1. This milestone implements the proof rather than introducing ownership semantics for the first time into an incompatible representation.
+
+### Deliverables
+
+- Simple value-semantic classes, local bindings, field access and initialization.
+- Destructive moves, explicit copy eligibility and move-path/partial initialization tracking.
+- Explicit shared and mutable references, dereference and reborrows.
+- Control-flow-sensitive borrow checking with non-lexical lifetimes for the supported subset.
+- Deterministic destruction, cleanup elaboration and partial-initialization cleanup.
+- Relevant diagnostic spans for move sites, borrow sites, conflicts and last uses.
+- Matching interpreter and LLVM behavior for supported ownership operations.
+
+### Acceptance criteria
+
+- A valid move transfers ownership; use-after-move is rejected. Copyable values behave according to their opt-in guarantee; a custom destructor precludes copying.
+- Conflicting mutable/shared borrows and references that outlive their referents are rejected.
+- A borrow can end at its last relevant use, permitting a later valid conflicting operation. Mutable-to-immutable reborrowing follows the agreed semantics.
+- Field moves, reinitialization and partial initialization are checked, including restrictions for immutable objects and custom destructors.
+- Destructors and generated cleanup run exactly where required, in reverse initialization order, with no double destruction of moved values.
+- Compile-pass and compile-fail tests cover control-flow joins, and execution tests observe deterministic cleanup. Interpreter/native differential tests cover supported cases.
+
+The precise dataflow, lifetime constraint model and cleanup elaboration design must be documented before implementing the full proof. The first ownership slice does not establish support for all of Backseat's safety guarantees or complex inheritance cases.
+
+## 8. Milestone 6 — Language expansion
+
+**Goal:** Expand the validated architecture incrementally toward the language design baseline. This is a sequence of future vertical slices, not one monolithic implementation phase.
+
+Candidate workstreams, with ordering to be refined as prerequisites become clear:
+
+- Richer enums, match and destructuring; `Optional` and `Result`; checked arithmetic and library propagation operators.
+- Concepts, conformance, type factories and opaque return identities.
+- Multiple inheritance, virtual references, layout, dynamic dispatch and checked casts.
+- Effects, permission policies and compile-time library facilities.
+- Unsafe pointers, allocation, interior mutability, pinning and runtime integration.
+- Closures, library-based async transformation, concurrency and cancellation semantics.
+- Broader standard library, tooling, incremental performance and additional target platforms.
+
+Each subsequent slice requires concrete language semantics, positive and negative tests, relevant tooling support, and a documented executable or inspectable example before being considered complete.
+
+## 9. Cross-cutting completion rules
+
+For each slice, keep shared representations and tools aligned. At a minimum, supported syntax should be handled consistently by the compiler, formatter and IDE; compiler errors must remain available as structured diagnostics; unsupported cases must not produce silently incorrect results. New semantic behavior should have focused regression tests and an end-to-end example where appropriate. Design changes must be recorded in the language or architecture documents according to their scope.
+
+No delivery dates or effort estimates are implied by this roadmap. Package management, distribution, optimized builds, production hardening and extensive platform coverage are intentionally outside the initial milestones.

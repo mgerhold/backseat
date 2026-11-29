@@ -1,0 +1,15 @@
+# Cargo build output
+/target
+
+# direnv state
+.direnv/
+
+# Nix build result links
+result
+result-*
+
+# JetBrains IDE settings
+.idea/
+
+# Windows download metadata
+*:Zone.Identifier

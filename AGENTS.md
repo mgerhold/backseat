@@ -1,0 +1,76 @@
+# Instructions for coding agents
+
+These instructions apply to every task in this repository. They link to the design documents instead of restating them; read the linked sections when a task touches them.
+
+## 1. Authoritative sources
+
+- [Language design record](docs/language/language-design-decisions.md) — the reference for language **semantics**.
+- [Architecture](docs/architecture/architecture.md) — the reference for **implementation structure** and architectural invariants.
+- [Roadmap](docs/architecture/roadmap.md) — vertical slices and their acceptance criteria.
+- [Development guide](docs/architecture/development.md) — repository layout, tooling, testing and conventions.
+- [Decision records](docs/decisions/) — rationale for significant later decisions.
+
+Distinguish **agreed decisions** (marked *Decided* / *Agreed*), **proposals** (marked *Proposed*, *Recommended*, *Candidate* or *Provisional*, and illustrative examples) and **open questions** (marked *Open*). Do not treat a proposal, an illustrative snippet or an open question as an accepted rule.
+
+## 2. Established constraints and technology decisions
+
+- Rust, organized as a single Cargo workspace monorepo ([development §1–§3](docs/architecture/development.md#3-technologies)).
+- Reproducible environment via Nix Flakes + direnv ([development §4](docs/architecture/development.md#4-reproducible-development-environment)).
+- Inkwell is the primary LLVM interface (`llvm-sys` only where necessary); LLVM is confined to `backseat-codegen-llvm` ([architecture §11](docs/architecture/architecture.md#11-native-backend-and-target-model)).
+- Diagnostics are structured and independent of presentation; terminal output is rendered with Ariadne ([architecture §12](docs/architecture/architecture.md#12-shared-tooling-diagnostics-and-execution-policy), [development §6](docs/architecture/development.md#6-diagnostics)).
+- The target configuration is explicit (initially `x86_64-unknown-linux-gnu`); host and target are distinct concepts ([architecture §11](docs/architecture/architecture.md#11-native-backend-and-target-model)).
+- No initial Salsa dependency ([architecture §9](docs/architecture/architecture.md#9-incremental-computation)).
+- No general-purpose ECS framework; AST storage is specialized and ID-based ([architecture §7](docs/architecture/architecture.md#7-ast-storage-and-transactions)).
+- Respect the crate dependency boundaries in [development §2.2](docs/architecture/development.md#22-dependency-boundaries).
+
+Where tooling described here does not exist yet in the repository, the rule still applies once it is introduced; do not assume it is already in place.
+
+## 3. Vertical-slice strategy
+
+Implement the smallest useful slice that satisfies the task. Do not create speculative crates, directories, abstractions or future language features ([roadmap §1](docs/architecture/roadmap.md#1-strategy), [development §2](docs/architecture/development.md#2-repository-layout)).
+
+## 4. Task discipline
+
+- Work on exactly one GitHub task issue at a time.
+- Implement only what the issue specifies.
+- Out-of-scope findings become new issues or notes in the pull request, not extra code.
+
+## 5. Task dependencies
+
+Before starting, check the issue's "blocked by" relationships and its *Dependencies* section. Do not start while a blocking issue is still open unless a maintainer explicitly says so.
+
+## 6. Branches and pull requests
+
+- One branch and one pull request per task.
+- Branch name: `<issue-number>-<short-kebab-slug>`, e.g. `123-lexer-skeleton`.
+- The PR description references the task with `Closes #<number>`, lists how each acceptance criterion was verified, and names every new dependency with its justification.
+- Never push directly to `main`.
+
+## 7. Quality gates
+
+Before requesting review, run the following inside the pinned environment (`nix develop` or direnv) once the workspace and environment exist:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+- Add tests with every change.
+- Update documentation affected by the change.
+- Commit lockfile changes (`Cargo.lock`, `flake.lock`).
+- Review snapshot changes as behavioral changes; never accept them blindly.
+
+## 8. Uncertainty and conflicts
+
+If requirements conflict with each other or with the design documents, or the task depends on an unresolved architectural or language question, stop and report it on the issue or pull request instead of guessing. Agreed decisions are changed only with explicit maintainer authorization, and the change is recorded in the design documents or in a [decision record](docs/decisions/).
+
+## 9. External dependencies and abstractions
+
+- Add an external crate only when the current task needs it.
+- Prefer small, explicit domain types (e.g. typed IDs) over loosely typed integers or strings.
+- Do not introduce generic frameworks without a concrete use case.
+
+## 10. Reporting
+
+The PR description reports limitations, deviations from the task specification and unresolved questions.
