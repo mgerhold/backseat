@@ -59,8 +59,16 @@ Before requesting review, run the following inside the pinned environment (`nix 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --document-private-items
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo test --workspace --locked
 ```
+
+- Lints ([decision 0003](docs/decisions/0003-workspace-lints.md)) are strict and enforced in CI:
+  - No `unwrap`, `expect`, `panic!`, `unreachable!` or unchecked indexing/slicing outside tests; return errors or use `get()` instead. `clippy.toml` allows them in test code.
+  - Every integration test file (`tests/*.rs`) starts with `#![cfg(test)]` (after its `//!` docs), so its helper functions count as test code.
+  - Document private items too (`missing_docs_in_private_items`).
+  - Local exceptions use `#[expect(<lint>, reason = "…")]` on the smallest possible item; never `#[allow]` and never crate-level allows. Do not change `[workspace.lints]` or `clippy.toml` without amending the decision record.
 
 - Add tests with every change.
 - Coverage ([development §7.2](docs/architecture/development.md#72-test-coverage), [decision 0004](docs/decisions/0004-test-coverage.md)): the CI **Coverage** job fails below 90 % total line coverage (`cargo llvm-cov --workspace --locked --fail-under-lines 90`). Check its job summary for uncovered new code and cover it with tests that check behavior; never add tests that only execute lines to raise the number. Name intentionally uncovered code with a reason in the PR description.

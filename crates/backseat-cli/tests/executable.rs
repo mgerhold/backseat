@@ -1,4 +1,5 @@
 //! Tests that run the built `backseat` executable.
+#![cfg(test)]
 
 use std::process::{Command, Output};
 

@@ -15,36 +15,44 @@ pub struct FileId(u32);
 /// A source file: a display name and its full text.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SourceFile {
+    /// Display name, see [`SourceFile::name`].
     name: String,
+    /// Full text of the file.
     text: String,
+    /// Length of `text` in bytes, at most `u32::MAX`.
     len: TextSize,
+    /// Line start offsets of `text`, for line/column conversion.
     line_index: LineIndex,
 }
 
 impl SourceFile {
     /// Display name of the file, e.g. a path, an editor buffer name or a test
     /// name. It does not have to refer to an existing file.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// Full text of the file.
+    #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
 
     /// Length of the text in bytes, which is also the end-of-file offset.
-    pub fn len(&self) -> TextSize {
+    #[must_use]
+    pub const fn len(&self) -> TextSize {
         self.len
     }
 
     /// Returns `true` if the file has no text.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
 
     /// Line index of the text, computed when the file was added.
-    pub(crate) fn line_index(&self) -> &LineIndex {
+    pub(crate) const fn line_index(&self) -> &LineIndex {
         &self.line_index
     }
 }
@@ -55,11 +63,13 @@ impl SourceFile {
 /// [`FileId`] it returns stays valid for the lifetime of the map.
 #[derive(Clone, Default, Debug)]
 pub struct SourceMap {
+    /// All files, indexed by the value of their [`FileId`].
     files: Vec<SourceFile>,
 }
 
 impl SourceMap {
     /// Creates an empty source map.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -97,6 +107,7 @@ impl SourceMap {
 
     /// Looks up the file with the given ID, or returns `None` if this map
     /// has no such file.
+    #[must_use]
     pub fn get(&self, id: FileId) -> Option<&SourceFile> {
         // A `u32` always fits in `usize` on supported (32- and 64-bit) targets.
         self.files.get(id.0 as usize)
@@ -104,20 +115,21 @@ impl SourceMap {
 
     /// Iterates over all files in insertion order (ascending [`FileId`]).
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (FileId, &SourceFile)> {
-        // Every index fits in `u32` because `add` checks it.
         self.files
             .iter()
             .enumerate()
-            .map(|(index, file)| (FileId(index as u32), file))
+            .map(|(index, file)| (FileId(to_u32(index)), file))
     }
 
     /// Number of files in the map.
-    pub fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.files.len()
     }
 
     /// Returns `true` if no file has been added.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.files.is_empty()
     }
 }
@@ -125,6 +137,24 @@ impl SourceMap {
 /// Converts a byte length to a [`TextSize`], or `None` if it does not fit.
 fn text_len(len: usize) -> Option<TextSize> {
     u32::try_from(len).ok().map(TextSize::new)
+}
+
+/// Converts a value that is bounded by the size of a source file (a byte
+/// offset, a line or column number, a line count) or by the number of files
+/// in a source map to `u32`.
+///
+/// [`SourceMap::add`] rejects files longer than `u32::MAX` bytes and stops
+/// assigning IDs after `u32::MAX` files, so every such value fits.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "callers only pass values bounded by the u32 limits enforced in SourceMap::add"
+)]
+pub(crate) fn to_u32(value: usize) -> u32 {
+    debug_assert!(
+        u32::try_from(value).is_ok(),
+        "value {value} exceeds the u32 limits of the source map"
+    );
+    value as u32
 }
 
 /// Error returned by [`SourceMap::add`].

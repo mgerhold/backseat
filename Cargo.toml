@@ -13,11 +13,62 @@ publish = false
 [workspace.dependencies]
 thiserror = "2.0.21"
 
+# Lint configuration: see docs/decisions/0003-workspace-lints.md.
 [workspace.lints.rust]
-# `unsafe` must be allowed explicitly where it is needed, keeping it narrowly scoped.
 unsafe_code = "warn"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unnameable_types = "warn"
+unused_qualifications = "warn"
+unused_lifetimes = "warn"
+redundant_lifetimes = "warn"
+unused_import_braces = "warn"
+unused_macro_rules = "warn"
+unit_bindings = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+non_ascii_idents = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.rustdoc]
+missing_crate_level_docs = "warn"
+unescaped_backticks = "warn"
 
 [workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+
+# Exceptions from the groups above (see decision record 0003).
+redundant_pub_crate = "allow" # contradicts `rust::unreachable_pub`
+
+# Selected `restriction` lints (the group itself is never enabled).
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+clone_on_ref_ptr = "warn"
 dbg_macro = "warn"
+exit = "warn"
+expect_used = "warn"
+get_unwrap = "warn"
+indexing_slicing = "warn"
+missing_docs_in_private_items = "warn"
+mod_module_files = "warn"
+multiple_unsafe_ops_per_block = "warn"
+panic = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+rc_mutex = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+str_to_string = "warn"
+string_slice = "warn"
 todo = "warn"
+try_err = "warn"
 undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+unreachable = "warn"
+unwrap_used = "warn"
+verbose_file_reads = "warn"
+wildcard_enum_match_arm = "warn"

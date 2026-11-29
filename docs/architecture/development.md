@@ -168,9 +168,11 @@ cargo build --workspace --locked
 cargo test --workspace --locked
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --document-private-items
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-Use the locked dependency graph in CI. The exact feature matrix and Clippy policy can be adjusted as the workspace evolves; the command above proposes a warnings-as-errors baseline.
+Use the locked dependency graph in CI. The lint configuration (`[workspace.lints]` in `Cargo.toml` and `clippy.toml`) is defined by [decision 0003](../decisions/0003-workspace-lints.md); change it only by amending that record.
 
 ## 5. CLI and developer-facing tooling
 
@@ -282,10 +284,11 @@ Use GitHub Actions for the initial CI workflow, running inside the pinned Nix en
 
 1. `nix flake check --no-update-lock-file` and `git diff --exit-code flake.lock`: fails if the flake needs lock file changes that were not committed.
 2. `cargo fmt --all -- --check`
-3. `cargo clippy --workspace --all-targets --locked -- -D warnings`
-4. `cargo build --workspace --locked`
-5. `cargo test --workspace --locked`
-6. A final check that the steps left the working tree unmodified.
+3. `cargo clippy --workspace --all-targets --locked -- -D warnings`, with the lint configuration from [decision 0003](../decisions/0003-workspace-lints.md)
+4. `cargo doc --workspace --no-deps --locked`, once with and once without `--document-private-items`, both with `RUSTDOCFLAGS="-D warnings"` (rustdoc lints and broken intra-doc links)
+5. `cargo build --workspace --locked`
+6. `cargo test --workspace --locked`
+7. A final check that the steps left the working tree unmodified.
 
 `--locked` makes Cargo fail if `Cargo.lock` is missing or out of date, and `--no-update-lock-file` (passed to every `nix` command) does the same for `flake.lock`. The job sets `INSTA_UPDATE=no`, so `insta` never writes or accepts snapshots and a snapshot mismatch fails the test. The workflow needs no secrets and its token is limited to `contents: read`. All actions are pinned to full commit SHAs with the release tag in a comment; update the SHA and the comment together. Cargo's registry and `target/` are cached with `actions/cache`, keyed on `flake.lock` and the Cargo manifests; the Nix store itself is not cached and is fetched from `cache.nixos.org`. A new push to a pull request cancels the older runs for it.
 
@@ -299,6 +302,8 @@ git diff --exit-code flake.lock
 export INSTA_UPDATE=no
 nix develop --no-update-lock-file --command cargo fmt --all -- --check
 nix develop --no-update-lock-file --command cargo clippy --workspace --all-targets --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" nix develop --no-update-lock-file --command cargo doc --workspace --no-deps --locked --document-private-items
+RUSTDOCFLAGS="-D warnings" nix develop --no-update-lock-file --command cargo doc --workspace --no-deps --locked
 nix develop --no-update-lock-file --command cargo build --workspace --locked
 nix develop --no-update-lock-file --command cargo test --workspace --locked
 git status --porcelain   # must print nothing
