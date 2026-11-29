@@ -1,0 +1,15 @@
+[package]
+name = "backseat-cli"
+description = "Unified command-line interface of the Backseat toolchain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "backseat"
+path = "src/main.rs"
+
+[lints]
+workspace = true

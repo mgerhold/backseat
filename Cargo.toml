@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+repository = "https://github.com/mgerhold/backseat"
+publish = false
+
+# Versions of external dependencies shared by several crates.
+[workspace.dependencies]
+
+[workspace.lints.rust]
+# `unsafe` must be allowed explicitly where it is needed, keeping it narrowly scoped.
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
