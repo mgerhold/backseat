@@ -1,0 +1,73 @@
+name: Commit policy
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  no-fixup-commits:
+    name: No fixup commits
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Reject fixup commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bad_commits="$(
+            git log \
+              --format='%h %s' \
+              "$BASE_SHA..$HEAD_SHA" |
+            grep -E '^[0-9a-f]+ (fixup|squash|amend)! ' || true
+          )"
+
+          if [[ -n "$bad_commits" ]]; then
+            echo "Autosquash commits must be squashed before merging:"
+            echo "$bad_commits"
+            exit 1
+          fi
+
+  conventional-commits:
+    name: Conventional commit messages
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      # Merge commits are skipped. Fixup commits are reported by the job above as well.
+      - name: Check commit subjects
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pattern='^[0-9a-f]+ (build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9][a-z0-9-]*\))?!?: [^ ].*$'
+
+          bad_commits="$(
+            git log \
+              --no-merges \
+              --format='%h %s' \
+              "$BASE_SHA..$HEAD_SHA" |
+            grep -vE "$pattern" || true
+          )"
+
+          if [[ -n "$bad_commits" ]]; then
+            echo "These commit subjects do not follow Conventional Commits"
+            echo "(<type>[(<scope>)][!]: <description>, see AGENTS.md):"
+            echo "$bad_commits"
+            exit 1
+          fi
