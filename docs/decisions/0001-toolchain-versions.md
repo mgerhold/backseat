@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (2026-11-29). Becomes *Accepted* after project-owner approval.
+*Accepted* (approved by the project owner, 2026-11-29). The owner explicitly accepted the beta `nixos-26.11` branch, `rust-version = "1.99"` and the `target-x86` Inkwell feature.
 
 ## Context
 
