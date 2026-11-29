@@ -1,0 +1,58 @@
+# Automated dependency updates. See docs/architecture/development.md §8.3 for the workflow
+# and docs/decisions/0001-toolchain-versions.md for the coordinated toolchain update.
+#
+# Each prefix ends with ")", so Dependabot appends ": " and the resulting subjects
+# (e.g. "build(deps): bump clap from 4.6.10 to 4.6.11") pass the commit policy workflow.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: quarterly
+    commit-message:
+      prefix: build(deps)
+    groups:
+      # Compatible updates in one pull request. Breaking updates (including 0.y -> 0.(y+1),
+      # which Dependabot treats as major for Cargo) get their own pull requests.
+      cargo-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # Inkwell and llvm-sys are tied to the LLVM major from the Nix flake. Breaking
+      # updates are applied manually together with nixpkgs and LLVM (decision 0001).
+      - dependency-name: inkwell
+        update-types:
+          - version-update:semver-major
+      - dependency-name: llvm-sys
+        update-types:
+          - version-update:semver-major
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: quarterly
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: nix
+    directory: /
+    schedule:
+      interval: quarterly
+    commit-message:
+      prefix: build(nix)
+    ignore:
+      # Only update flake.lock within the pinned release branch (nixos-26.11). Dependabot
+      # would otherwise propose switching flake.nix to a newer nixos-YY.MM branch, which
+      # is a manual, coordinated update (decision 0001). The versions are matched against
+      # the branch's YY.MM; ">= 26.12" covers every later release branch.
+      - dependency-name: nixpkgs
+        versions:
+          - ">= 26.12"

@@ -22,6 +22,7 @@ backseat/
 ├── flake.lock
 ├── .envrc
 ├── .github/
+│   ├── dependabot.yml
 │   └── workflows/
 ├── crates/
 │   ├── backseat-base/
@@ -299,6 +300,24 @@ Suggested development conventions:
 - Update design documentation when introducing or changing language semantics, architectural invariants or agreed implementation decisions.
 
 These contribution conventions are recommendations, not an established branch, release, licensing or governance policy. Those policies can be defined separately when needed.
+
+### 8.3 Dependency updates
+
+[`.github/dependabot.yml`](../../.github/dependabot.yml) makes Dependabot open version-update pull requests once per quarter for three ecosystems, all from the repository root:
+
+| Ecosystem | Updates | Commit prefix | Grouping |
+| --- | --- | --- | --- |
+| `cargo` | `Cargo.toml` / `Cargo.lock` of the whole workspace (direct dependencies) | `build(deps)` | minor and patch updates in one pull request; breaking updates separately |
+| `github-actions` | the SHA pins in `.github/workflows/` and their version comments | `ci(deps)` | all updates in one pull request |
+| `nix` | `flake.lock` (the `nixpkgs` revision) | `build(nix)` | single input |
+
+The prefixes end with `)`, so Dependabot adds `: ` and its commit subjects (for example `build(deps): bump clap from 4.6.10 to 4.6.11`) pass the [commit policy workflow](../../.github/workflows/commit-policy.yml). Dependabot pull requests run the normal CI, which validates them in the pinned environment.
+
+Toolchain updates stay coordinated as described in [decision 0001](../decisions/0001-toolchain-versions.md#update-procedure):
+
+- Breaking (semver-major) updates of `inkwell` and `llvm-sys` are ignored, because they belong to an LLVM major change. Compatible updates within the current release line are proposed normally.
+- For `nixpkgs`, Dependabot only moves `flake.lock` to a newer revision of the pinned branch (`nixos-26.11`). Proposals to switch `flake.nix` to a newer `nixos-YY.MM` branch are ignored (`versions: [">= 26.12"]`). Switching branches or LLVM majors remains a manual update that follows the procedure in decision 0001.
+- A `nixpkgs` revision bump can still change the `rustc` or LLVM minor version within the branch. Before merging such a pull request, check the versions (step 2 of the procedure) and, if the `rustc` minor version changed, update `rust-version` on the same branch (step 4).
 
 ## 9. Documentation and decision records
 
