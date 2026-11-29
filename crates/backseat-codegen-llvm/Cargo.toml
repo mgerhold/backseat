@@ -1,0 +1,17 @@
+[package]
+name = "backseat-codegen-llvm"
+description = "LLVM backend of the Backseat compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Version, features and linking mode follow docs/decisions/0001-toolchain-versions.md: dynamic
+# linking against the Nix LLVM, which llvm-sys finds through `LLVM_SYS_231_PREFIX` from the flake.
+inkwell = { version = "0.11.0", default-features = false, features = ["llvm23-1-force-dynamic", "target-x86"] }
+thiserror.workspace = true
+
+[lints]
+workspace = true
