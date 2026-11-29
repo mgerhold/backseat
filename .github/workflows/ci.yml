@@ -83,3 +83,110 @@ jobs:
             git diff
             exit 1
           fi
+
+  # Runs the tests again with source-based coverage instrumentation (cargo-llvm-cov). It is a
+  # separate job so that it runs in parallel with `Rust checks` and does not slow it down; see
+  # docs/decisions/0004-test-coverage.md.
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      INSTA_UPDATE: "no"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+
+      - name: Enter development shell
+        run: nix develop --no-update-lock-file --command cargo llvm-cov --version
+
+      # A separate key prefix: the instrumented build lives in target/llvm-cov-target and
+      # shares no artifacts with the `Rust checks` cache.
+      - name: Cache Cargo artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: coverage-${{ runner.os }}-${{ hashFiles('flake.lock') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            coverage-${{ runner.os }}-${{ hashFiles('flake.lock') }}-
+
+      # The same command as in development §7.2. It runs all test targets, prints the
+      # per-file table and fails if total line coverage is below the floor.
+      - name: cargo llvm-cov
+        run: |
+          set -o pipefail
+          mkdir -p target/coverage
+          nix develop --no-update-lock-file --command \
+            cargo llvm-cov --workspace --locked --fail-under-lines 90 2>&1 | tee target/coverage/test-output.log
+
+      # Reuses the profile data of the previous step; nothing is rebuilt or rerun.
+      - name: Coverage reports
+        if: ${{ !cancelled() }}
+        run: |
+          nix develop --no-update-lock-file --command \
+            cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
+          nix develop --no-update-lock-file --command \
+            cargo llvm-cov report --html --output-dir target/coverage
+          nix develop --no-update-lock-file --command \
+            cargo llvm-cov report --json --summary-only --output-path target/coverage/summary.json
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## Coverage"
+            echo
+            echo "Source-based coverage measured with \`cargo llvm-cov --workspace --locked --fail-under-lines 90\`."
+            echo
+            echo "| File | Lines | Regions | Functions |"
+            echo "| --- | ---: | ---: | ---: |"
+            jq -r --arg root "$PWD/crates/" '
+              def cell: "\(.covered)/\(.count) (\(.percent * 100 | round / 100) %)";
+              (.data[0].files[]
+                | "| `\(.filename | ltrimstr($root))` | \(.summary.lines | cell) | \(.summary.regions | cell) | \(.summary.functions | cell) |"),
+              (.data[0].totals
+                | "| **Total** | **\(.lines | cell)** | **\(.regions | cell)** | **\(.functions | cell)** |")
+            ' target/coverage/summary.json
+            echo
+            echo "<details><summary>Measured test targets</summary>"
+            echo
+            echo '```text'
+            sed -e 's/\x1b\[[0-9;]*m//g' target/coverage/test-output.log | grep -E '^ *Running ' | sed -e 's/^ *//'
+            echo '```'
+            echo
+            echo "</details>"
+            echo
+            echo "The HTML report (\`html/index.html\`) and \`lcov.info\` are in the \`coverage-report\` artifact of this run."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: target/coverage/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Check for modified files
+        run: |
+          changes="$(git status --porcelain)"
+          if [[ -n "$changes" ]]; then
+            echo "The coverage run modified the working tree:"
+            echo "$changes"
+            git diff
+            exit 1
+          fi
