@@ -65,7 +65,7 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir` and `backseat-ast`. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir`, `backseat-ast` and `backseat-syntax` (so far with the lexer). Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
 
 ### 2.1 Crate responsibilities
 
@@ -113,7 +113,7 @@ The following technology choices reflect the architecture discussion. All extern
 | Environment | Nix Flakes + direnv (`nix-direnv` recommended) | Agreed environment; integration recommendation |
 | Terminal diagnostics | Ariadne | Agreed, from the start; in use (`backseat-diagnostics`) |
 | CST | Rowan | Recommended |
-| Lexer | Handwritten | Accepted direction |
+| Lexer | Handwritten | Accepted direction; in use (`backseat-syntax`) |
 | Parser | Recursive descent + configurable Pratt parser | Agreed |
 | AST storage | Specialized ID-based arenas, ECS-inspired | Agreed; no generic ECS framework |
 | Incremental computation | Internal query interfaces; Salsa evaluation later | Agreed; Salsa not an initial dependency |
@@ -121,7 +121,7 @@ The following technology choices reflect the architecture discussion. All extern
 | LSP transport and protocol types | `lsp-server` + `gen-lsp-types`; position encoding negotiated in the order UTF-8, UTF-32, UTF-16, full document synchronization, `backseat lsp` over stdio | Agreed ([decision 0007](../decisions/0007-lsp-library.md)); replaces the earlier candidate `tower-lsp-server` |
 | CLI | `clap` | Recommended; in use (`backseat-cli`) |
 | Instrumentation | `tracing` | Recommended |
-| Snapshot testing | `insta` | Recommended; in use (`backseat-diagnostics`) |
+| Snapshot testing | `insta` | Recommended; in use (`backseat-diagnostics`, `backseat-ir`, `backseat-syntax`) |
 | First editor integration | VS Code | Proposed |
 
 Introduce dependencies when their first vertical slice needs them, rather than installing every candidate during workspace initialization. Record decisions involving library substitution, architectural impact or significant maintenance cost.
