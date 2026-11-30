@@ -1,0 +1,22 @@
+---
+source: crates/backseat-ir/tests/dump.rs
+expression: program.dump()
+---
+function fn0 add(%1: I32, %2: I32) ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const -1: I32
+        return
+}
+
+function fn1 caller(%1: I32) ~> I32 {
+    local %0: I32 // return place
+    local %2: function fn0
+    local %3: I32
+    bb0:
+        %2 = const fn0
+        %3 = call const fn0(const 1: I32, const 2: I32) on_return bb1
+    bb1:
+        %0 = const 3: I32
+        return
+}

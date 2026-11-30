@@ -82,7 +82,7 @@ BIR is typed and control-flow based. The initial proposed representation uses ba
 Illustrative BIR (not a defined textual syntax):
 
 ```text
-function example(%0: Resource) -> I32 {
+function example(%0: Resource) ~> I32 {
     local %1: Resource
     local %2: Resource@
     local %3: I32
@@ -98,6 +98,39 @@ function example(%0: Resource) -> I32 {
 ```
 
 BIR construction, ownership checking and cleanup elaboration can operate on successive states of the same representation. Only appropriately checked, executable BIR may be interpreted or lowered to LLVM. The exact pass order, dataflow algorithms and lifetime representation remain open. LLVM handles machine-level optimization and can construct SSA for suitable local storage.
+
+#### Milestone 1 BIR subset
+
+*Agreed* (approved by the project owner in the pull request for #74, 2026-11-30). The `backseat-ir` crate defines the instruction set needed for constants, calls and returns; its crate documentation is the detailed reference.
+
+- **Program and functions.** A program is a table of functions referenced by typed function IDs (`fn0`, `fn1`, …), not by name. A function has a name, typed locals and basic blocks. Local `%0` is the **return place**; locals `%1` to `%n` are the **parameters** (none in Milestone 1, but representable); further locals follow. The signature is given by these locals. Execution starts at the entry block `bb0`.
+- **Types.** `I32`, and for each function the type of a reference to that function. The latter is the type of a function constant, e.g. a callee; it carries no data and is not a function pointer type.
+- **Places and operands.** A place is a whole local; projections (fields, later dereferences) will be added as a list of projection elements applied to the local. An operand is a constant (an `I32` value or a function reference). Reading a place will be added as separate operand kinds (e.g. copy and move) once the ownership semantics define them.
+- **Statements.** `place = operand` (assignment).
+- **Terminators.** `return` returns the value of the return place. `place = call callee(args) on_return target` calls the callee, stores its return value in the place and continues at the target block.
+- **Calls are terminators**, as in Rust's MIR: a call is a control-flow edge out of the function and back. This leaves room for further edges (e.g. a cleanup path if the callee fails, once panic semantics are decided; the dump would show it next to `on_return`, for example as `on_unwind`), lets ownership analyses treat the destination as initialized only on the edge to the target block, and gives the interpreter a block boundary at which a frame is suspended. The cost is one extra block per call.
+- **Source spans.** Statements and terminators carry an optional source span for diagnostics.
+- **Validation.** A structural validator checks that every function has an entry block, every block has a terminator, all referenced locals, blocks and functions exist, stored values (including call results) have the type of their place, and calls pass one argument of the matching type per callee parameter. It does not check initialization or ownership.
+- **Dump.** A deterministic text form for debugging and snapshot tests (later `backseat dump bir`); it is not parsed back. The reference program reads:
+
+```text
+function fn0 answer() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+
+function fn1 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn0() on_return bb1
+    bb1:
+        return
+}
+```
+
+The subset extends to ownership operations without restructuring. New operand kinds express copies and moves of places; new statement and value kinds express borrows (`borrow_shared`, `borrow_exclusive`, reborrows), storage markers (`storage_live`, `storage_dead`) and drops; place projections express fields and partial moves. Drops that can run user code may become terminators like calls. Cleanup paths become additional successor blocks of calls and drops.
 
 ### 3.4 LLVM IR
 
@@ -248,7 +281,7 @@ The ten decisions above establish the overall architecture. The following still 
 
 | Open detail | Earliest relevant slice |
 | --- | --- |
-| CST/AST lowering API, BIR instruction definitions (entry-point ABI and linking: [decision 0006](../decisions/0006-entry-point-and-linking.md)) | 1 |
+| CST/AST lowering API, BIR instruction definitions (Milestone 1 subset agreed in §3.3; entry-point ABI and linking: [decision 0006](../decisions/0006-entry-point-and-linking.md)) | 1 |
 | Interpreter values, target model, host interface, permissions and budgets | 2 |
 | AST transaction mechanism, evaluation identity, semantic invalidation, lifecycle/checkpoint and cross-module visibility rules | 3 |
 | Declarative operator syntax, activation, tokenization and parsing bootstrap | Basic scaffolding in 1; full proof in 4 |

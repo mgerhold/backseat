@@ -1,0 +1,16 @@
+---
+source: crates/backseat-ir/tests/dump.rs
+expression: program.dump()
+---
+function fn0 empty() ~> I32 {
+    local %0: I32 // return place
+}
+
+function fn1 broken() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %7 = const 0: I32
+        %0 = call const fn9() on_return bb1
+    bb1:
+        <missing terminator>
+}
