@@ -1,0 +1,437 @@
+# 0008 — Formatting rules for the Milestone 1 subset
+
+## Status
+
+*Accepted* (approved by the project owner, 2026-11-30). The owner gave preferences before drafting (issue #82, comment "Owner preferences") on indentation, line endings, blank lines between declarations, the layout of function bodies, comments, the line width, trailing commas, the behavior with syntax errors and configuration, and decided further details while the record was drafted: the final newline and trailing whitespace, blank lines at the start and end of the file and inside bodies, how the width is measured, how nested calls are split, where the closing parenthesis goes, what makes a function erroneous, and how multi-line block comments move. In review of the draft, the owner decided the formatting of files without elements, the precedence of byte-for-byte regions at the file boundaries, comments after `{`, inline comments at line breaks, continuation lines, trailing comments in the width check, the blank line between functions separated by comments, the definition of leading comments and which diagnostic labels count, and finally comments after the `(` of a call and comments on the same line before `function`. The owner accepted the remaining details as proposed. The column "Source" in the overview records where each answer came from.
+
+Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended when the syntax grows (parameters, statements, operators, user-defined syntax), and they must not be read as long-term formatting policy. The other rules are intended to remain valid.
+
+## Context
+
+Milestone 1 delivers a `backseat fmt` command ([roadmap §3](../architecture/roadmap.md#3-milestone-1--first-native-executable), deliverables). Its acceptance criterion reads: "Formatting the supported subset is idempotent and preserves its syntax meaning and comments; incomplete or unsupported syntax is handled conservatively."
+
+Constraints:
+
+- The formatter operates on source syntax ([architecture §12](../architecture/architecture.md#12-shared-tooling-diagnostics-and-execution-policy)). It uses the shared lexer, parser and CST and the operator configuration, does not execute user code and builds without LLVM ([development §2.2](../architecture/development.md#22-dependency-boundaries)). It runs no semantic analysis, so semantic errors (unresolved names, arity, type mismatches, out-of-range literals) do not affect formatting.
+- The syntax is exactly the subset of [decision 0005](0005-milestone-1-grammar.md): `//` line comments and nesting `/* */` block comments ([§1](0005-milestone-1-grammar.md#1-comments)); whitespace is space, tab, `\n` and `\r\n` and has no meaning other than separating tokens ([§2](0005-milestone-1-grammar.md#2-whitespace-and-line-terminators)); a file is a sequence of `function name() ~> Type { … }` declarations whose body holds at most one tail expression made of integer literals, names and calls with comma-separated arguments; a trailing comma after the last argument is valid, a comma in an empty list is not ([§8](0005-milestone-1-grammar.md#8-grammar)). Everything else (`Punct` tokens, `_`, parameters, parenthesized expressions, a second expression in a body, malformed literals, lone `\r`, …) is a lexical or syntax error.
+- [Decision 0005 §6](0005-milestone-1-grammar.md#6-integer-literals) left open whether the formatter normalizes the case of hexadecimal digits.
+- The implementing task [#83](https://github.com/mgerhold/backseat/issues/83) needs rules that can be tested one by one, an idempotence test and a test that the non-trivia token sequence and all comments are preserved. The CST task [#68](https://github.com/mgerhold/backseat/issues/68) documents which node owns leading and trailing trivia.
+- Columns of the line index of `backseat-base` count Unicode scalar values ([crate docs](../../crates/backseat-base/src/lib.rs)).
+
+## Decision
+
+### Overview
+
+| # | Question | Rule | Source |
+| --- | --- | --- | --- |
+| 1 | Indentation | 4 spaces per level, never tabs | owner |
+| 2 | Line endings | normalize to LF | owner |
+| 2 | Final newline, trailing whitespace | exactly one final `\n`, also for an empty file; trailing whitespace removed from all lines, including lines inside block comments | owner |
+| 3 | Blank lines between declarations | exactly one | owner |
+| 3 | Blank lines at the start and end of the file | all removed | owner |
+| 3 | Blank lines inside bodies | one or more between comments and the expression become exactly one; none directly after `{` or before `}` | owner |
+| 3 | Blank lines between functions separated by comments | if the gap has none, the blank line goes directly after the first function | owner |
+| 3 | Blank lines elsewhere (top-level comments, split argument lists) | the body rule applied by analogy ([§3](#3-blank-lines)) | proposed |
+| 4 | Function bodies | always multi-line; truly empty body is `{ }`; a comment-only body is multi-line; a comment after `{` never stays on the `{` line | owner |
+| 4 | Spacing in headers and calls | `function name() ~> Type {`; `f(a, b)` ([§4](#4-function-declarations-and-bodies)) | proposed |
+| 5 | Comments | keep their position, normalize spacing; trailing comments one space after the code; contents unchanged except trailing whitespace and the shift of following lines | owner |
+| 5 | Multi-line block comments | following lines move by the same number of columns as the first line, never below column 1 | owner |
+| 5 | Comments at line breaks | inline comments at a layout line break move with the next element, except before `)` or `}`; comments that force a line break where the layout has none start a continuation line one level deeper | owner |
+| 5 | Comment placement details | classification by line position ([§5](#5-comments)) | proposed |
+| 5 | Comment after `(` | starts the first argument line and forces the split layout, as after `{` ([§5](#5-comments)) | owner |
+| 6 | Line width | 100 columns, measured in Unicode scalar values | owner |
+| 6 | Calls that do not fit | split one argument per line with a trailing comma, outermost call first; `)` on its own line at the indentation of the line that contains the call | owner |
+| 6 | Trailing commas | by layout; an author's trailing comma forces the split layout | owner |
+| 6 | Trailing comments in the width check | not counted | owner |
+| 6 | Headers | never split because of the width ([§4](#4-function-declarations-and-bodies)) | proposed |
+| 7 | Syntax errors | format valid functions only; erroneous functions, erroneous text between functions and their surrounding whitespace stay byte-for-byte, also at the start and end of the file; diagnostics reported, exit status 1 | owner |
+| 7 | Erroneous function | any label (primary or secondary) of a lexical or syntax diagnostic overlapping the function including its leading comments (own-line comments directly above, up to the first blank line) | owner |
+| 8 | Configuration | none | owner |
+| 9 | Guarantees | idempotence; non-trivia tokens unchanged except added trailing commas; comment text unchanged except whitespace at line ends and starts | proposed |
+
+### Formatting model
+
+The rules below are stated on the token sequence of [decision 0005 §8](0005-milestone-1-grammar.md#tokens), so they do not depend on the trivia attachment rule that #68 chooses:
+
+- The formatter reads the file into the lossless CST and its lexical and syntax diagnostics. It then emits the **elements** of every valid function, that is its non-trivia tokens and its comments, in their original order. Between two consecutive elements it writes a **separator**: nothing, one space, a line break, or a line break followed by one blank line. Each line break is followed by the indentation of the next line.
+- **Whitespace of the input is discarded and regenerated**, with one exception: whether a comment starts and ends a line in the input, and whether a blank line is next to it, is kept ([§5](#5-comments), [§3](#3-blank-lines)). Line breaks and spaces between two non-trivia tokens with no comment between them carry no information and are never preserved.
+- The **text of tokens is never changed**. In particular, the case of hexadecimal digits, digit separators and literal prefixes stay as written (this answers the question left open in [decision 0005 §6](0005-milestone-1-grammar.md#valid-forms)). The only token the formatter ever adds is a trailing comma in a split argument list ([§6](#6-line-width-calls-and-trailing-commas)); it never removes, reorders or merges tokens.
+- Each layout separator between two tokens is at least what keeps them two tokens. The formatter never writes two tokens next to each other where the lexer would read them as one (in the subset, the only adjacencies without a space are around `(`, `)` and before `,`, none of which can merge).
+- **Indentation levels:** top-level elements are at level 0. The contents of a body are one level deeper than the line with its `{`; the arguments of a split call are one level deeper than the line with its `(`. A line break that a comment forces where the layout has none (for example inside a header) starts a **continuation line**, one level deeper than the first line of the construct (owner; provisional).
+
+### 1. Indentation
+
+Four spaces per indentation level (owner). The formatter never writes a tab outside comments. Tabs and spaces at the start of input lines are discarded together with all other whitespace.
+
+### 2. Line endings, final newline and trailing whitespace
+
+- **Line endings** are normalized to LF (owner). This includes the line terminators inside multi-line block comments: a `\r\n` in a comment becomes `\n`. The terminator is not part of the comment text in any meaningful sense, and a mixed result would contradict the rule.
+- **Final newline:** every formatted file ends with exactly one `\n` (owner). This includes a file that contains no element at all (empty or only whitespace), which is formatted to a single `\n` (owner).
+- **Trailing whitespace** (spaces and tabs before a line terminator or the end of the file) is removed from every line (owner). This includes the end of line comments, whose token in decision 0005 extends up to the terminator, and every line inside a multi-line block comment. This is the only change the formatter makes to the text of a comment besides the shift of [§5](#5-comments).
+- Text kept byte-for-byte because of a syntax error ([§7](#7-syntax-errors)) is exempt from all three rules, also at the start and end of the file (owner). Until the errors are fixed, a file can therefore keep CRLF line endings, trailing whitespace or a missing final newline inside such text, next to formatted LF text.
+
+### 3. Blank lines
+
+- **Between two top-level functions:** exactly one blank line (owner).
+- **Start and end of the file:** all blank lines are removed (owner). The first element is on line 1; the last line ends with the single final `\n`.
+- **Inside a body:** one or more blank lines between two elements of the body contents (comments and the tail expression) become exactly one; there is no blank line directly after the line with `{` or directly before the line with `}` (owner). Since a body has at most one expression, such blank lines are always next to a comment.
+- **Comments between two functions** (owner): one or more blank lines between two of these elements become exactly one. If the gap between the two functions contains no blank line, one is inserted directly after the first function (after its trailing comment, if any), so that the comments stay attached to the function that follows them, which is where they usually belong. This keeps "exactly one blank line between declarations" without moving comments.
+- **Comments at the start or end of the file** (proposed): blank lines between them follow the same rule; blank lines before the first and after the last element are removed.
+- **Split argument lists** (proposed, by analogy with bodies): one or more blank lines next to a comment become exactly one; none directly after the line with `(` or directly before the line with `)`.
+- Blank lines that are not next to a comment (for example between `{` and `42`) are removed, except the one between functions.
+
+### 4. Function declarations and bodies
+
+**Header** (proposed spacing; the header form is fixed by decision 0005):
+
+```text
+function name() ~> Type {
+```
+
+One space after `function`, no space between the name and `(`, nothing between `(` and `)`, one space on both sides of `~>`, one space before `{`. The header is never split because of the width; it contains no list in Milestone 1 (provisional: parameter lists will need a split rule).
+
+**Body** (owner):
+
+- A body with a tail expression or with comments is always multi-line: the header line ends with `{`, the contents follow at the next indentation level, and `}` stands alone at the indentation of the header's line.
+- A **truly empty body** (no expression and no comment between the braces) is written on the header line with a single space between the braces: `function main() ~> I32 { }`.
+- A **comment-only body** is multi-line, with each comment on its own indented line, as in a body with an expression.
+- A comment after `{` never stays on the `{` line (owner): it belongs to the body and goes on its own line inside it, even if it was on the `{` line in the input. `{ // TODO` followed by `}` is a comment-only body.
+
+**Calls** (proposed spacing): no space between the callee and `(`, none after `(` or before `)`, none before `,` and one space after `,` in the flat layout. `f()` stays `f()`. The split layout is in [§6](#6-line-width-calls-and-trailing-commas).
+
+### 5. Comments
+
+**Owner rules.** Comments keep their position and their spacing is normalized:
+
+- A comment on its own line is re-indented to the level of its surroundings.
+- A trailing comment stays on its line, separated from the code before it by exactly one space. The exception is a comment after `{`, which always moves into the body ([§4](#4-function-declarations-and-bodies)).
+- Comments in unusual places (between `function` and the name, between the name and `(`, between `)` and `~>`, before `{`, between a callee and `(`, between arguments) stay where they are, separated from their neighbors by single spaces. A comment that shares a line with code gets exactly one space on each side, including next to `(`, `)` and `,`: `f( /* none */ )`, `a /* note */ ,`.
+- The contents of a block comment are never changed, except that trailing whitespace is removed from its lines ([§2](#2-line-endings-final-newline-and-trailing-whitespace)) and that the lines after the first move with the first line (below).
+- **Multi-line block comments:** if the first line of the comment (the `/*`) moves by N columns, every following line of the comment moves by the same N columns, so its inner layout is preserved. Moving right prepends N spaces; moving left removes up to N whitespace characters from the start of the line, and never more than the line has (a line is never moved below column 1). Lines that are empty after removing trailing whitespace stay empty. Leading tabs count as one column each, consistent with [§6](#6-line-width-calls-and-trailing-commas).
+- Comments are never reflowed, wrapped, joined, split or moved past a non-trivia token. A comment longer than the line width stays as it is.
+
+**Placement details.** The classification is proposed; the rules for inline comments at line breaks, comments after `{` and continuation lines are owner decisions. Each comment is classified by its position in the input, where "element" means a non-trivia token or another comment:
+
+| Class | In the input | In the output |
+| --- | --- | --- |
+| own-line | only whitespace before it on its line, and it ends the line (a line comment always ends its line) | on its own line, at the current indentation level |
+| trailing | an element before it on its line, and it ends the line | at the end of the line of the preceding element, one space after it; after an opening delimiter, on its own line (below) |
+| leading | only whitespace before it on its line, an element after it on the same line | starts a line at the current level; the following element follows after one space |
+| inline | elements before and after it on the same line | between its neighbors, one space on each side |
+
+- A sequence of comments is classified pairwise: between two comments there is a line break exactly when the input has one.
+- **Inline comments and layout line breaks** (owner): if the layout puts a line break between the neighbors of an inline comment and the input has no line break in that gap, the comment moves with the following element to the start of its line, except when the following element is a closing `}` or `)`; then it stays at the end of the preceding element's line. Examples: `{ /* c */ 42 }` gives the content line `/* c */ 42`; `42 /* c */ }` gives the content line `42 /* c */`; `f(aaa, /* c */ bbb)` split gives the argument line `/* c */ bbb,`.
+- **Opening delimiters:** nothing follows a `{` on its line (owner): every comment after it belongs to the body contents, and the first of them starts the first content line, so `{ /* c */ }` and `{ // c` followed by `}` are both comment-only bodies. The same applies to the `(` of a call (owner): `f( // c` followed by an argument becomes `f(`, then `// c` on the first argument line. A call is split in this case anyway, because the line comment forces it.
+- **Comments that force line breaks:** a line comment, or an own-line, trailing or leading comment, forces the line break that the table describes. Where the layout has no line break (inside a header, between a callee and `(`), the code after the break goes on a continuation line, one level deeper (owner; [Formatting model](#formatting-model)). Inside an argument list, such a comment, or a block comment that itself contains a line break, forces the split layout of that call ([§6](#6-line-width-calls-and-trailing-commas)), because the flat layout cannot keep it in place.
+
+### 6. Line width, calls and trailing commas
+
+**Width** (owner): the maximum line width is **100 columns**. A line's width is the number of Unicode scalar values (`char`s) on it, excluding the line terminator, the same unit as the columns of the line index. No display-width table (East Asian wide characters, combining marks) is used; a tab counts as one column. A line of exactly 100 columns fits.
+
+**Call layouts:**
+
+- **Flat:** `callee(a, b, c)`, no trailing comma.
+- **Split:** `callee(` ends the line; each argument follows on its own line one level deeper, each followed by a comma, including the last; `)` stands on its own line at the indentation of the line that contains the call (owner). Whatever follows the call (`,` when it is itself an argument, the `(` of a chained call) follows the `)` directly.
+
+```text
+callee(
+    a,
+    b,
+)
+```
+
+**Choice of layout** (owner: outermost first). Layouts are chosen from the outermost call inwards. A call is laid out flat when all of the following hold, and split otherwise:
+
+1. its argument list has no trailing comma written by the author (owner: an author's trailing comma forces, or keeps, the split layout, even if the call would fit);
+2. its argument list contains no comment that forces a line break ([§5](#5-comments)) and no call that is split because of rule 1 or 2 (a flat call cannot contain a line break);
+3. its flat text, together with the text before it on its line and the token that must follow it on the same line (`,` or `(`), ends at or before column 100. A trailing comment after that is not counted (owner).
+
+Once a call is split, each argument is laid out on its own line, and an argument that is a call is split further only if it still does not fit there. In a chain such as `f(1)(2)`, the outer call is the last suffix; its callee `f(1)` is laid out by the same rules with `(` as the token that must follow it.
+
+**Trailing commas** (owner, consistent with the trailing comma rule of [decision 0005 §8](0005-milestone-1-grammar.md#syntax)): there is no trailing comma in the flat layout and always one in the split layout. Since an author's trailing comma forces the split layout, the formatter only ever **adds** a comma (when it splits a call without one) and never removes one. The added comma follows the last token of the last argument directly, before any comment: `answer() // c` as the last argument becomes `answer(), // c`. An empty argument list never gets a comma (`f(,)` is a syntax error).
+
+Lines can still exceed 100 columns where no call can be split: long headers, a long name or literal, long comments, and argument lines that are too long even when split. This is accepted.
+
+### 7. Syntax errors
+
+**Owner rules.** Functions without syntax errors are formatted; erroneous functions and erroneous text between functions are kept byte-for-byte. A function is **erroneous** if any lexical or syntax diagnostic has a span that overlaps the function, including its leading comments; the function and its surrounding whitespace are then kept byte-for-byte. Text outside functions that has errors is kept as well.
+
+**Details** (owner where marked, otherwise proposed):
+
+- **Leading comments** of a function (owner) are the own-line comments ([§5](#5-comments)) directly above its `function` keyword, walking backwards up to the first blank line, the first non-trivia token or the start of the file.
+- A comment on the same line before `function` (`/* c */ function main() ~> I32 {`) is not a leading comment and not part of the extent (owner). It is formatted as an ordinary comment and stays on the `function` line; if it carries its own diagnostic, it is erroneous text outside functions (kept byte-for-byte together with the whitespace up to `function`), and the function itself is still formatted.
+- The **extent** of a function is the range from the start of its first leading comment (or `function`) to the end of the `}` that closes its body, or to the end of the CST function node if the body is not closed.
+- A diagnostic **overlaps** an extent if any of its labels, primary or secondary (owner), intersects it; a zero-length label counts if it lies within the extent or at one of its ends.
+- **Erroneous text outside functions** is every maximal run of non-trivia tokens that does not belong to a function node (stray tokens), and every comment outside a function extent that carries a diagnostic (for example a bidirectional formatting character).
+- A **verbatim region** is the extent of an erroneous function or of erroneous text, extended on both sides over the adjacent whitespace up to the neighboring element or the start or end of the file. Verbatim regions that are separated only by trivia are merged into one, so the trivia between them is kept as well. A file that ends inside an erroneous construct (an unclosed `{`, an unterminated block comment) has a verbatim region up to the end of the file.
+- Text in a verbatim region is copied unchanged: its line endings, indentation, trailing whitespace and blank lines are not touched, also when the region touches the start or end of the file (owner). Everything else is formatted as usual; a valid function next to a verbatim region is formatted, and the separator rules of [§3](#3-blank-lines) are not applied at the borders of a verbatim region (its surrounding whitespace is part of it).
+- The CST structure that decides which functions exist (recovery at the next `function` keyword or `}`, [decision 0005 §10](0005-milestone-1-grammar.md#10-stage-split-and-core-operator-environment)) depends only on non-trivia tokens, not on whitespace. Formatting the valid functions therefore cannot change how the erroneous parts are parsed, which keeps partial formatting idempotent.
+
+**Command behavior** (owner, with proposed details):
+
+- `backseat fmt <files>` formats each file and writes the result back. A file is rewritten only if its text changes (proposed). If any file has lexical or syntax diagnostics, the command still writes the partially formatted result, reports the diagnostics (rendered like the compiler's, [development §6](../architecture/development.md#6-diagnostics)) and exits with status 1.
+- `backseat fmt --check <files>` writes nothing. It reports every file that would change and the diagnostics of every file with errors, and exits with status 1 if there is at least one of either.
+- Otherwise the exit status is 0. Usage errors exit with status 2, as for every command ([development §5](../architecture/development.md#5-cli-and-developer-facing-tooling)). A file that cannot be read or is not valid UTF-8 is reported, left unchanged and makes the command exit with status 1 (proposed).
+- Semantic diagnostics are never computed or reported by `backseat fmt`.
+
+### 8. Configuration
+
+None in Milestone 1 (owner): no configuration file, no command-line options that change the layout, and no comments that disable formatting for a region. Each of these can be added later without changing the default layout.
+
+### 9. Guarantees and how #83 tests them
+
+Let `fmt` be the formatting function and `x` any input text.
+
+1. **Idempotence:** `fmt(fmt(x)) == fmt(x)`. Every layout decision depends only on the non-trivia tokens, on comment texts and on whether line breaks and blank lines are next to comments; the formatter's output reproduces each of these, and an added trailing comma selects the split layout that caused it. #83 tests this over every formatter test input, every `.bs` file in the repository and every prefix of the reference program (prefixes cover erroneous input).
+2. **Non-trivia tokens:** the sequence of non-trivia tokens (kind and text) of `fmt(x)` equals that of `x`, except that `,` tokens may be inserted directly before the `)` of a non-empty argument list. #83 tests this by removing every `,` that is directly followed by `)` from both sequences and comparing them, and by checking that, outside verbatim regions, every `,` before `)` in the output ends its line apart from comments (it belongs to a split list). Since whitespace has no syntactic meaning ([decision 0005 §2](0005-milestone-1-grammar.md#2-whitespace-and-line-terminators)) and a trailing comma is optional, this guarantees that the syntax meaning is preserved.
+3. **Comments:** the sequence of comment texts is unchanged after normalizing both sides in the same way: `\r\n` becomes `\n`, and whitespace is removed from the end of each line and from the start of every line after the first. #83 compares these sequences.
+4. **Verbatim regions:** each verbatim region of `x` occurs unchanged, in order, in `fmt(x)`, and the lexical and syntax diagnostics of `fmt(x)` have the same messages, in the same order, as those of `x`.
+5. **Output form** of a file without errors: only LF line endings, no trailing whitespace, no tab outside comments, no blank line at the start or end, exactly one final `\n` (a file without elements is a single `\n`).
+
+Before/after tests cover each rule of [§1–§8](#1-indentation), including the examples below.
+
+### Examples
+
+Line and column numbers are one-based. The examples show the exact output.
+
+**Reference program** (already formatted; `fmt` leaves it unchanged):
+
+```text
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    answer()
+}
+```
+
+**Commented example.** Before:
+
+```text
+// The answer, computed the long way.
+function   answer( )~>I32{42}
+function main ( ) ~> I32
+{
+        // Delegate to `answer`.
+    answer( )   // trailing comment
+
+
+}
+```
+
+After:
+
+```text
+// The answer, computed the long way.
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    // Delegate to `answer`.
+    answer() // trailing comment
+}
+```
+
+The leading comment stays above `answer` at level 0. Header spacing is normalized and `{` joins the header line. Both bodies become multi-line. Exactly one blank line separates the functions. The own-line comment is re-indented to level 1, the trailing comment keeps its line with one space before it, and the blank lines before `}` are removed.
+
+**Empty body.** `function main() ~> I32 {}` and
+
+```text
+function main() ~> I32 {
+
+}
+```
+
+both become `function main() ~> I32 { }`. (The missing tail expression is a semantic error, which the formatter does not report.)
+
+**Comment-only body.** `function main() ~> I32 { /* nothing yet */ }` becomes:
+
+```text
+function main() ~> I32 {
+    /* nothing yet */
+}
+```
+
+A comment on the `{` line moves into the body as well:
+
+```text
+function main() ~> I32 { // TODO
+}
+```
+
+becomes
+
+```text
+function main() ~> I32 {
+    // TODO
+}
+```
+
+An empty or whitespace-only file becomes a file containing a single `\n`.
+
+**Comments in unusual positions.** Before:
+
+```text
+function/* kw */main/* name */(/* params */)~>/* type */I32/* body */{
+    answer/* callee */(/* args */)
+}
+```
+
+After (single spaces around every comment):
+
+```text
+function /* kw */ main /* name */ ( /* params */ ) ~> /* type */ I32 /* body */ {
+    answer /* callee */ ( /* args */ )
+}
+```
+
+A line comment inside the header forces a continuation line:
+
+```text
+function main() // explains the return type
+~> I32 { 42 }
+```
+
+becomes
+
+```text
+function main() // explains the return type
+    ~> I32 {
+    42
+}
+```
+
+A multi-line block comment whose first line moves left by 4 columns moves all its lines:
+
+```text
+function main() ~> I32 {
+        /* first
+           second */
+    42
+}
+```
+
+becomes
+
+```text
+function main() ~> I32 {
+    /* first
+       second */
+    42
+}
+```
+
+**Call split at 100 columns.** The tail expression line below is 101 columns wide:
+
+```text
+function main() ~> I32 {
+    combine_all_values(first_contribution_value, second_contribution_value, third_contribution_value)
+}
+```
+
+It becomes (trailing comma added):
+
+```text
+function main() ~> I32 {
+    combine_all_values(
+        first_contribution_value,
+        second_contribution_value,
+        third_contribution_value,
+    )
+}
+```
+
+With `third_contributionvalue` the line is exactly 100 columns wide and stays flat. (Arity is a semantic error and does not matter to the formatter.)
+
+**Nested calls, outermost first.** `outer_combination(inner_lookup(alpha_value, beta_value), second_inner_lookup(gamma_value, delta_value))` in a body is 107 columns wide. The outer call is split; each inner call then fits on its own line and stays flat:
+
+```text
+    outer_combination(
+        inner_lookup(alpha_value, beta_value),
+        second_inner_lookup(gamma_value, delta_value),
+    )
+```
+
+If an inner call still does not fit after the outer split, it is split as well, one level deeper:
+
+```text
+    outer(
+        short,
+        build_structure(
+            first_component_identifier,
+            second_component_identifier,
+            third_component_identifier,
+        ),
+    )
+```
+
+**Short call kept split by the author's trailing comma.** `combine(answer(), answer(),)` and
+
+```text
+    combine(
+        answer(),
+        answer(),
+    )
+```
+
+both give the second form. Without the trailing comma, the split input
+
+```text
+    combine(
+        answer(),
+        answer()
+    )
+```
+
+becomes `combine(answer(), answer())`.
+
+**CRLF input.** The bytes `function answer() ~> I32 {\r\n    42\r\n}\r\n` become `function answer() ~> I32 {\n    42\n}\n`. A block comment `/* a\r\n   b */` becomes `/* a\n   b */`.
+
+**One valid and one erroneous function.** Before:
+
+```text
+function answer()~>I32{42}
+
+function main() I32 {
+  answer( )
+}
+```
+
+After:
+
+```text
+function answer() ~> I32 {
+    42
+}
+
+function main() I32 {
+  answer( )
+}
+```
+
+`answer` is formatted. `main` has the syntax error "expected `~>`, found `I32`" (primary label at 3:17 in the input), so it is kept byte-for-byte together with the whitespace around it (the blank line before it and the final line break). `backseat fmt` writes this result, reports the diagnostic and exits with status 1; `backseat fmt --check` reports that the file would change and the diagnostic, writes nothing and exits with status 1.
+
+## Alternatives
+
+- **Leaving a file with syntax errors completely unchanged** (the conservative default of many formatters, and the wording of #83's requirement 4): simplest and safest, but an editor's format-on-save would stop working for the whole file while one function is being edited. Rejected by the owner's preference for formatting valid functions only.
+- **Formatting around errors at a finer granularity than functions** (for example the header of a function whose body has an error): more output is normalized, but the formatter would have to trust the recovered structure of an erroneous function. Function granularity matches the recovery points of decision 0005 and is provisional.
+- **Preserving the author's line breaks between tokens** (gofmt style): fewer surprises in edge cases, but the output then depends on the input layout, and the owner chose layout by width with the trailing comma as the only explicit signal.
+- **Trailing comma removal or "keep as written"**: removing an author's comma would contradict the owner's rule that it forces the split layout; keeping commas as written would make the flat or split decision depend on two signals instead of one.
+- **Display width** (the `unicode-width` crate) instead of scalar values: closer to what a terminal shows for wide characters, but it adds a dependency and a second column unit next to the line index. Rejected by the owner.
+- **Re-indenting only the first line of a multi-line block comment** (leaving the following lines in place): changes nothing inside the comment, but breaks its inner alignment whenever the comment moves. Rejected by the owner in favor of moving all lines by the same amount.
+- **Keeping trailing whitespace inside block comments** (strictly unchanged contents): trailing whitespace is invisible and editors usually strip it anyway; keeping it would make the "no trailing whitespace" property depend on comments. Rejected by the owner.
+- **Formatting a file without elements to the empty file** (no newline): saves one byte, but makes an exception to the final newline rule. Rejected by the owner.
+- **Keeping a trailing comment on the `{` line** (as for other trailing comments): treats `{` like any other token, but then `{ // TODO` followed by `}` would not look like the comment-only body that `{ /* TODO */ }` becomes. Rejected by the owner.
+- **Counting trailing comments in the width check** (rustfmt reports such lines): a longer comment could then split code without making the comment line shorter in most cases, and editing a comment would reflow code. Prettier does not measure trailing comments either.
+- **Normalizing integer literals** (hexadecimal digit case, separators): would change token text and make guarantee 2 weaker; it can be offered later as a lint or a configured rule.
+- **A tab indentation or a two-space indentation, a width of 80 or no width limit, configuration in Milestone 1, format-disabling comments**: rejected by the owner's preferences or not needed by the subset.
+
+## Consequences
+
+- #83 implements [§1–§9](#1-indentation) in `backseat-fmt` and the `backseat fmt` command. Its requirement 4 ("files with syntax errors give diagnostics, stay unchanged") predates the owner's preference: with this record, files with errors are partially formatted and written, as [§7](#7-syntax-errors) describes. The issue text needs to be updated accordingly.
+- The formatter depends on the CST of #68 for function extents, body braces and the diagnostics' spans, and on the expression parser of #69 with the core operator environment for call structure. It needs no particular trivia attachment rule, only access to the trivia between two consecutive non-trivia tokens. It relies on recovery being independent of whitespace, which decision 0005 already implies.
+- The call layout is provisional: calls become library-defined operators in Milestone 4, where the formatter uses the operator environment ([roadmap §6](../architecture/roadmap.md#6-milestone-4--library-defined-language-extensions)). The rules for headers (never split), continuation lines, the single tail expression per body and function-granular partial formatting are provisional as well and will be revisited with parameters, statements and operators.
+- Indentation, LF line endings, the final newline, the width of 100 columns in scalar values, the comment rules, the trailing comma rule and the guarantees are intended to remain valid.
+- [Development §5](../architecture/development.md#5-cli-and-developer-facing-tooling) links this record from the `backseat fmt` row.
