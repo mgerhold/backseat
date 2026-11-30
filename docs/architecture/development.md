@@ -187,7 +187,7 @@ The Backseat source file extension is **`.bs`** and the program entry point is *
 | `backseat run` | Build and execute a program |
 | `backseat check` | Analyze a program without native code generation |
 | `backseat test` | Execute Backseat-language tests when the test mechanism is implemented |
-| `backseat fmt` | Format Backseat source code (rules: [decision 0008](../decisions/0008-formatting-rules.md), proposed) |
+| `backseat fmt` | Format Backseat source code (rules: [decision 0008](../decisions/0008-formatting-rules.md)) |
 | `backseat lint` | Run optional lint checks |
 | `backseat lsp` | Start the language server |
 
