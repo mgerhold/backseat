@@ -11,6 +11,7 @@ publish = false
 
 # Versions of external dependencies shared by several crates.
 [workspace.dependencies]
+insta = { version = "1.49.0", default-features = false }
 thiserror = "2.0.21"
 
 # Lint configuration: see docs/decisions/0003-workspace-lints.md.

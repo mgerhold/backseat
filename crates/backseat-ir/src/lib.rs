@@ -1,0 +1,107 @@
+//! The Backseat Intermediate Representation (BIR): data types, structural
+//! validator and textual dump.
+//!
+//! BIR is typed and control-flow based: functions consist of typed locals
+//! and basic blocks of statements ended by a terminator; it does not require
+//! SSA (architecture document §3.3). This crate defines the Milestone 1
+//! subset: constants, direct calls and returns.
+//!
+//! # Structure
+//!
+//! - A [`Program`] is a table of [`Function`]s referenced by [`FuncId`].
+//! - A [`Function`] has typed locals referenced by [`LocalId`]: the return
+//!   place `%0`, then one local per parameter (`%1` to `%n`), then all other
+//!   locals. Its basic blocks are referenced by [`BlockId`]; execution
+//!   starts at the entry block `bb0`.
+//! - A [`BasicBlock`] holds [`Statement`]s and ends with a [`Terminator`].
+//!   Both carry an optional source [`Span`](backseat_base::Span).
+//! - The only statement is an assignment of an [`Operand`] to a [`Place`].
+//!   The terminators are `return`, which returns the value of the return
+//!   place, and a call, which stores the callee's return value in a place
+//!   and continues at a target block.
+//! - Types ([`Type`]) are `I32` and the per-function type of a function
+//!   reference, the type of a function [`Constant`] such as a callee.
+//!
+//! Construction does not enforce the structural rules, so a BIR program can
+//! be built step by step and inspected while incomplete.
+//! [`Program::validate`] checks the rules and reports every violation as a
+//! [`ValidationError`].
+//!
+//! # Dump format
+//!
+//! [`Program::dump`] produces a deterministic text for debugging and
+//! snapshot tests. The reference program
+//!
+//! ```text
+//! function answer() ~> I32 {
+//!     42
+//! }
+//!
+//! function main() ~> I32 {
+//!     answer()
+//! }
+//! ```
+//!
+//! corresponds to this BIR:
+//!
+//! ```
+//! use backseat_ir::{BasicBlock, BlockId, Constant, Function, LocalId, Program, Statement, Terminator, Type};
+//!
+//! let mut program = Program::new();
+//!
+//! let mut answer = Function::new("answer", [], Type::I32)?;
+//! answer.add_block(BasicBlock::with_terminator(
+//!     vec![Statement::assign(LocalId::RETURN_PLACE.into(), Constant::I32(42).into())],
+//!     Terminator::return_(),
+//! ))?;
+//! let answer = program.add_function(answer)?;
+//!
+//! let mut main = Function::new("main", [], Type::I32)?;
+//! main.add_block(BasicBlock::with_terminator(
+//!     Vec::new(),
+//!     Terminator::call(answer, Vec::new(), LocalId::RETURN_PLACE.into(), BlockId::new(1)),
+//! ))?;
+//! main.add_block(BasicBlock::with_terminator(Vec::new(), Terminator::return_()))?;
+//! program.add_function(main)?;
+//!
+//! assert_eq!(program.validate(), Ok(()));
+//! assert_eq!(
+//!     program.dump(),
+//!     "\
+//! function fn0 answer() ~> I32 {
+//!     local %0: I32 // return place
+//!     bb0:
+//!         %0 = const 42: I32
+//!         return
+//! }
+//!
+//! function fn1 main() ~> I32 {
+//!     local %0: I32 // return place
+//!     bb0:
+//!         %0 = call const fn0() on_return bb1
+//!     bb1:
+//!         return
+//! }
+//! "
+//! );
+//! # Ok::<(), backseat_ir::CapacityError>(())
+//! ```
+//!
+//! Parameters are listed in the function header (`function fn2 f(%1: I32)
+//! ~> I32`), all other locals after the return place. Source spans are not
+//! shown.
+
+mod dump;
+mod id;
+mod instruction;
+mod program;
+mod ty;
+mod validate;
+
+pub use id::{BlockId, FuncId, LocalId};
+pub use instruction::{
+    BasicBlock, Operand, Place, Statement, StatementKind, Terminator, TerminatorKind,
+};
+pub use program::{CapacityError, Function, LocalDecl, Program};
+pub use ty::{Constant, Type};
+pub use validate::{Location, Position, ValidationError};
