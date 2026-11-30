@@ -207,6 +207,8 @@ Each `comptime` block defines an AST transaction. Changes are visible to queries
 
 Query results must not leak incorrectly between the transactional view and committed state. Commit and rollback must correctly update or discard affected derived information. The choice between a change journal, copy-on-write, snapshots or another mechanism is open. The language guarantee of stable identity across AST edits does not by itself require retaining every ID across arbitrary editor revisions or separate compiler processes.
 
+The `backseat-ast` crate implements the Milestone 1 storage: one arena per node kind with typed IDs and a separate provenance column, children allocated before their parents, and edits only through methods of the store. Removal, replacement and transactions are not implemented yet. Its crate documentation describes the ID scheme and storage design.
+
 ## 8. Extensible parsing
 
 **Decision 6 — Agreed:** Use staged parsing with a handwritten recursive-descent parser and a configurable Pratt expression parser. All operator grammar is fixed per module after the early parsing phase.

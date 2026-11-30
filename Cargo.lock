@@ -69,6 +69,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "backseat-ast"
+version = "0.1.0"
+dependencies = [
+ "backseat-base",
+ "insta",
+ "thiserror",
+]
+
+[[package]]
 name = "backseat-base"
 version = "0.1.0"
 dependencies = [

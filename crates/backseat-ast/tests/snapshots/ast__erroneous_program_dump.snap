@@ -1,0 +1,25 @@
+---
+source: crates/backseat-ast/tests/ast.rs
+expression: erroneous_ast(&source).dump()
+---
+file @ file #0 0..92
+  function: fn0 @ 0..28
+    name: <missing>
+    params: params0 @ 9..11
+    return type: type0 error @ 15..15
+    body: block0 @ 15..28
+      tail: expr0 error @ 21..26
+  function: fn1 @ 30..53
+    name: "f" @ 39..40
+    params: params1 @ 40..42
+    return type: type1 name "i32" @ 46..49
+    body: block1 @ 50..53
+  function: fn2 @ 55..91
+    name: "g" @ 64..65
+    params: params2 @ 65..67
+    return type: type2 name "I32" @ 71..74
+    body: block2 @ 75..91
+      tail: expr4 call @ 81..89
+        callee: expr1 name "f" @ 81..82
+        argument: expr2 int 1 @ 83..84
+        argument: expr3 name "f" @ 86..87
