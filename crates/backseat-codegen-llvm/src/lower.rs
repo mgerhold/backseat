@@ -1,0 +1,651 @@
+//! Lowering of BIR programs to verified LLVM modules.
+//!
+//! The lowering scheme is documented on [`lower_program`].
+
+use std::fmt::Display;
+
+use backseat_base::Target;
+use backseat_ir::{
+    BlockId, Constant, FuncId, Function, LocalId, Operand, Place, Program, StatementKind,
+    Terminator, TerminatorKind, Type, ValidationError,
+};
+use inkwell::basic_block::BasicBlock as LlvmBlock;
+use inkwell::builder::Builder;
+use inkwell::context::Context;
+use inkwell::module::{Linkage, Module};
+use inkwell::types::{BasicMetadataTypeEnum, IntType};
+use inkwell::values::{BasicMetadataValueEnum, FunctionValue, IntValue, PointerValue};
+
+use crate::target_machine::{TargetMachine, TargetMachineError};
+use crate::{VerificationError, verify_module};
+
+/// The source name of the Backseat entry point.
+const MAIN_NAME: &str = "main";
+
+/// The LLVM name of the Backseat `main` function (decision 0006, §3).
+const BACKSEAT_MAIN_SYMBOL: &str = "backseat.main";
+
+/// The LLVM name of the generated C-ABI entry-point wrapper (decision 0006, §1).
+const ENTRY_POINT_SYMBOL: &str = "main";
+
+/// Owns the LLVM state that lowered modules live in.
+///
+/// Create one context per compilation and pass it to [`lower_program`]; the returned
+/// [`LlvmModule`] borrows it. A context is not thread-safe and cannot be sent to another thread.
+#[derive(Debug)]
+pub struct LlvmContext {
+    /// The underlying LLVM context.
+    context: Context,
+}
+
+impl LlvmContext {
+    /// Creates a new, empty LLVM context.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            context: Context::create(),
+        }
+    }
+}
+
+impl Default for LlvmContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A verified LLVM module produced by [`lower_program`].
+///
+/// The module has passed the LLVM verifier; an unverified module is never returned.
+#[derive(Debug)]
+pub struct LlvmModule<'ctx> {
+    /// The verified LLVM module.
+    module: Module<'ctx>,
+}
+
+impl LlvmModule<'_> {
+    /// The textual LLVM IR of the module, e.g. for snapshot tests and `backseat dump llvm-ir`.
+    ///
+    /// The text is deterministic for the same program, target and module name. The target
+    /// triple and data layout it contains come from the explicit target, never from the host.
+    #[must_use]
+    pub fn llvm_ir(&self) -> String {
+        self.module.print_to_string().to_string()
+    }
+}
+
+/// Lowering a BIR program to LLVM IR failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LoweringError {
+    /// The program violates structural BIR rules; see [`Program::validate`].
+    #[error("cannot lower an invalid BIR program: {}", join(.errors))]
+    InvalidProgram {
+        /// Every violation reported by the validator.
+        errors: Vec<ValidationError>,
+    },
+    /// The program has no function named `main`, so the entry-point wrapper cannot be generated.
+    #[error("cannot lower a program without a `main` function")]
+    MissingMain,
+    /// The function named `main` does not have the signature `() ~> I32` that the entry-point
+    /// wrapper calls.
+    #[error("cannot lower `main` ({function}): its signature must be `() ~> I32`")]
+    InvalidMainSignature {
+        /// The function named `main`.
+        function: FuncId,
+    },
+    /// A function has a parameter or return type that lowering does not support yet.
+    #[error("cannot lower {function}: parameters and return values of type {ty} are not supported")]
+    UnsupportedSignature {
+        /// The function with the unsupported signature.
+        function: FuncId,
+        /// The unsupported parameter or return type.
+        ty: Type,
+    },
+    /// LLVM did not add a function under the requested name, e.g. because two functions have
+    /// the same name or the name contains a NUL character. This is an internal error: name
+    /// resolution rejects duplicate functions.
+    #[error("LLVM renamed the function `{expected}` to `{actual}`")]
+    SymbolRenamed {
+        /// The requested LLVM name.
+        expected: String,
+        /// The name LLVM gave the function.
+        actual: String,
+    },
+    /// The LLVM target machine for the target could not be created.
+    #[error(transparent)]
+    TargetMachine(#[from] TargetMachineError),
+    /// The LLVM verifier rejected the generated module.
+    #[error(transparent)]
+    Verification(#[from] VerificationError),
+    /// An internal invariant of the lowering was violated, e.g. an LLVM builder operation
+    /// failed. This indicates a compiler bug.
+    #[error("internal error during LLVM lowering: {message}")]
+    Internal {
+        /// Description of the violated invariant.
+        message: String,
+    },
+}
+
+/// Joins validation errors with `"; "` for [`LoweringError::InvalidProgram`].
+fn join(errors: &[ValidationError]) -> String {
+    errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Creates a [`LoweringError::Internal`] from any error message.
+fn internal(message: impl Display) -> LoweringError {
+    LoweringError::Internal {
+        message: message.to_string(),
+    }
+}
+
+/// Lowers `program` to a verified LLVM module for `target`.
+///
+/// The module is created in `context` and named `module_name`, which LLVM also uses as the
+/// source file name; pass the source file's name without directories (decision 0006, §5). The
+/// module carries the target triple and data layout of `target`.
+///
+/// # Lowering scheme
+///
+/// - Each BIR function becomes an LLVM function with internal linkage, the C calling convention
+///   and no function attributes, named after the BIR function. The Backseat `main` is named
+///   `backseat.main` instead, and a C-ABI wrapper `define i32 @main()` with external linkage
+///   calls it and returns its result. This wrapper is the only externally visible symbol
+///   (`docs/decisions/0006-entry-point-and-linking.md`, §1 and §3). Any renaming by LLVM (e.g.
+///   `answer.1` for a second function named `answer`) is reported as
+///   [`LoweringError::SymbolRenamed`].
+/// - `I32` maps to `i32`. Values of a function reference type ([`Type::Function`]) carry no data,
+///   so locals of such a type get no storage and assignments to them are dropped. Parameters and
+///   return values of such a type are not supported yet.
+/// - Every local `%k` of type `I32` (the return place `%0`, the parameters and all other locals)
+///   gets an `alloca` named `_k` in an extra entry block `start`, which also stores each incoming
+///   parameter `argk` in its local and then branches to `bb0`. The extra block is needed because
+///   LLVM's entry block must not have predecessors, while a BIR terminator may jump back to
+///   `bb0`. LLVM can promote the allocas to SSA values later.
+/// - Each BIR block `bbk` becomes an LLVM block `bbk`. An assignment becomes a `store`, `return`
+///   loads the return place and returns it, and a call terminator becomes an LLVM `call` whose
+///   result is stored in the destination, followed by a branch to the call's target block.
+///
+/// # Validation
+///
+/// The program does not have to be validated beforehand: this function runs
+/// [`Program::validate`] first and reports violations as [`LoweringError::InvalidProgram`]. It
+/// does not perform semantic checks such as initialization or entry-point validation beyond
+/// what the wrapper needs: `main` must exist and have the signature `() ~> I32`.
+///
+/// # Errors
+///
+/// - [`LoweringError::InvalidProgram`] if the program violates structural BIR rules.
+/// - [`LoweringError::MissingMain`] or [`LoweringError::InvalidMainSignature`] if the entry-point
+///   wrapper cannot be generated. These cases are normally reported earlier by the entry-point
+///   check of semantic analysis.
+/// - [`LoweringError::UnsupportedSignature`] if a function has a parameter or return value of a
+///   function reference type.
+/// - [`LoweringError::SymbolRenamed`] if two functions get the same LLVM name.
+/// - [`LoweringError::TargetMachine`] if the LLVM target machine cannot be created.
+/// - [`LoweringError::Verification`] if the LLVM verifier rejects the module.
+/// - [`LoweringError::Internal`] if an internal invariant is violated.
+pub fn lower_program<'ctx>(
+    context: &'ctx LlvmContext,
+    program: &Program,
+    target: Target,
+    module_name: &str,
+) -> Result<LlvmModule<'ctx>, LoweringError> {
+    program
+        .validate()
+        .map_err(|errors| LoweringError::InvalidProgram { errors })?;
+    let main = find_main(program)?;
+    let machine = TargetMachine::new(target)?;
+    let module = machine.create_module(&context.context, module_name);
+    Lowerer::new(&context.context, &module, program).lower(main)?;
+    verify_module(&module)?;
+    Ok(LlvmModule { module })
+}
+
+/// Finds the function named `main` and checks that the entry-point wrapper can call it.
+fn find_main(program: &Program) -> Result<FuncId, LoweringError> {
+    let (id, main) = program
+        .functions()
+        .find(|(_, function)| function.name() == MAIN_NAME)
+        .ok_or(LoweringError::MissingMain)?;
+    if main.param_types().next().is_some() || main.return_type() != Type::I32 {
+        return Err(LoweringError::InvalidMainSignature { function: id });
+    }
+    Ok(id)
+}
+
+/// Checks that LLVM gave `function` exactly the name `expected`.
+fn check_name(function: FunctionValue<'_>, expected: &str) -> Result<(), LoweringError> {
+    let actual = function.get_name().to_bytes();
+    if actual == expected.as_bytes() {
+        Ok(())
+    } else {
+        Err(LoweringError::SymbolRenamed {
+            expected: expected.to_owned(),
+            actual: String::from_utf8_lossy(actual).into_owned(),
+        })
+    }
+}
+
+/// The LLVM name of the storage of `local`.
+fn local_name(local: LocalId) -> String {
+    format!("_{}", local.index())
+}
+
+/// The state shared by the lowering of all functions of one program.
+struct Lowerer<'a, 'ctx> {
+    /// The LLVM context of the module.
+    context: &'ctx Context,
+    /// The module that receives the functions.
+    module: &'a Module<'ctx>,
+    /// The instruction builder.
+    builder: Builder<'ctx>,
+    /// The program being lowered.
+    program: &'a Program,
+    /// The LLVM function of each BIR function, indexed by [`FuncId`]; filled by
+    /// [`declare_functions`](Self::declare_functions).
+    functions: Vec<FunctionValue<'ctx>>,
+}
+
+impl<'a, 'ctx> Lowerer<'a, 'ctx> {
+    /// Creates a lowerer that adds the functions of `program` to `module`.
+    fn new(context: &'ctx Context, module: &'a Module<'ctx>, program: &'a Program) -> Self {
+        Self {
+            context,
+            module,
+            builder: context.create_builder(),
+            program,
+            functions: Vec::new(),
+        }
+    }
+
+    /// The LLVM type of `I32`.
+    fn i32_type(&self) -> IntType<'ctx> {
+        self.context.i32_type()
+    }
+
+    /// Lowers all functions of the program and adds the entry-point wrapper, which calls the
+    /// Backseat `main` function `main`.
+    fn lower(mut self, main: FuncId) -> Result<(), LoweringError> {
+        self.declare_functions(main)?;
+        for ((_, function), &value) in self.program.functions().zip(&self.functions) {
+            self.define_function(function, value)?;
+        }
+        self.define_entry_point(main)
+    }
+
+    /// Adds an LLVM function declaration for every BIR function.
+    fn declare_functions(&mut self, main: FuncId) -> Result<(), LoweringError> {
+        for (id, function) in self.program.functions() {
+            let return_type = self.signature_type(id, function.return_type())?;
+            let param_types = function
+                .param_types()
+                .map(|ty| self.signature_type(id, ty).map(Into::into))
+                .collect::<Result<Vec<BasicMetadataTypeEnum<'ctx>>, _>>()?;
+            let name = if id == main {
+                BACKSEAT_MAIN_SYMBOL
+            } else {
+                function.name()
+            };
+            let value = self.module.add_function(
+                name,
+                return_type.fn_type(&param_types, false),
+                Some(Linkage::Internal),
+            );
+            check_name(value, name)?;
+            self.functions.push(value);
+        }
+        Ok(())
+    }
+
+    /// The LLVM type of a parameter or the return value of `function`.
+    fn signature_type(&self, function: FuncId, ty: Type) -> Result<IntType<'ctx>, LoweringError> {
+        match ty {
+            Type::I32 => Ok(self.i32_type()),
+            Type::Function(_) => Err(LoweringError::UnsupportedSignature { function, ty }),
+        }
+    }
+
+    /// Generates the body of `value` from the BIR function `function`.
+    fn define_function(
+        &self,
+        function: &Function,
+        value: FunctionValue<'ctx>,
+    ) -> Result<(), LoweringError> {
+        let start = self.context.append_basic_block(value, "start");
+        let blocks: Vec<LlvmBlock<'ctx>> = function
+            .blocks()
+            .map(|(id, _)| self.context.append_basic_block(value, &id.to_string()))
+            .collect();
+        let body = FunctionBody {
+            lowerer: self,
+            slots: self.allocate_locals(function, start)?,
+            blocks,
+        };
+        body.store_params(function, value)?;
+        body.branch(BlockId::ENTRY)?;
+        for ((_, block), &llvm_block) in function.blocks().zip(&body.blocks) {
+            self.builder.position_at_end(llvm_block);
+            for statement in &block.statements {
+                match statement.kind {
+                    StatementKind::Assign { place, value } => body.assign(place, value)?,
+                }
+            }
+            let terminator = block
+                .terminator
+                .as_ref()
+                .ok_or_else(|| internal("a basic block has no terminator"))?;
+            body.terminator(terminator)?;
+        }
+        Ok(())
+    }
+
+    /// Allocates storage for every local of `function` in the block `start` and leaves the
+    /// builder positioned at its end.
+    fn allocate_locals(
+        &self,
+        function: &Function,
+        start: LlvmBlock<'ctx>,
+    ) -> Result<Vec<Option<PointerValue<'ctx>>>, LoweringError> {
+        self.builder.position_at_end(start);
+        function
+            .locals()
+            .map(|(local, decl)| match decl.ty() {
+                Type::I32 => self
+                    .builder
+                    .build_alloca(self.i32_type(), &local_name(local))
+                    .map(Some)
+                    .map_err(internal),
+                Type::Function(_) => Ok(None),
+            })
+            .collect()
+    }
+
+    /// Adds the C-ABI wrapper `i32 main()`, which calls the Backseat `main` function `main` and
+    /// returns its result (decision 0006, §1).
+    fn define_entry_point(&self, main: FuncId) -> Result<(), LoweringError> {
+        let callee = self.function(main)?;
+        let wrapper = self.module.add_function(
+            ENTRY_POINT_SYMBOL,
+            self.i32_type().fn_type(&[], false),
+            Some(Linkage::External),
+        );
+        check_name(wrapper, ENTRY_POINT_SYMBOL)?;
+        self.builder
+            .position_at_end(self.context.append_basic_block(wrapper, "start"));
+        let result = self
+            .builder
+            .build_call(callee, &[], "result")
+            .map_err(internal)?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| internal("the Backseat `main` returns no value"))?;
+        self.builder.build_return(Some(&result)).map_err(internal)?;
+        Ok(())
+    }
+
+    /// The LLVM function of the BIR function `id`.
+    fn function(&self, id: FuncId) -> Result<FunctionValue<'ctx>, LoweringError> {
+        usize::try_from(id.index())
+            .ok()
+            .and_then(|index| self.functions.get(index))
+            .copied()
+            .ok_or_else(|| internal(format!("unknown function {id}")))
+    }
+}
+
+/// The state of lowering the body of one function.
+struct FunctionBody<'l, 'a, 'ctx> {
+    /// The program-wide lowering state.
+    lowerer: &'l Lowerer<'a, 'ctx>,
+    /// The storage of each local, indexed by [`LocalId`]; `None` for locals without data.
+    slots: Vec<Option<PointerValue<'ctx>>>,
+    /// The LLVM block of each BIR block, indexed by [`BlockId`].
+    blocks: Vec<LlvmBlock<'ctx>>,
+}
+
+impl<'ctx> FunctionBody<'_, '_, 'ctx> {
+    /// The instruction builder.
+    const fn builder(&self) -> &Builder<'ctx> {
+        &self.lowerer.builder
+    }
+
+    /// The storage of `local`, or `None` if the local carries no data.
+    fn slot(&self, local: LocalId) -> Result<Option<PointerValue<'ctx>>, LoweringError> {
+        usize::try_from(local.index())
+            .ok()
+            .and_then(|index| self.slots.get(index))
+            .copied()
+            .ok_or_else(|| internal(format!("unknown local {local}")))
+    }
+
+    /// The storage of `local`, which must carry data.
+    fn data_slot(&self, local: LocalId) -> Result<PointerValue<'ctx>, LoweringError> {
+        self.slot(local)?
+            .ok_or_else(|| internal(format!("local {local} has no storage")))
+    }
+
+    /// Stores the incoming parameters of `value` in the storage of the parameter locals.
+    fn store_params(
+        &self,
+        function: &Function,
+        value: FunctionValue<'ctx>,
+    ) -> Result<(), LoweringError> {
+        for (local, param) in function.params().zip(value.get_param_iter()) {
+            param.set_name(&format!("arg{}", local.index()));
+            self.builder()
+                .build_store(self.data_slot(local)?, param)
+                .map_err(internal)?;
+        }
+        Ok(())
+    }
+
+    /// Lowers the assignment `place = value`.
+    fn assign(&self, place: Place, value: Operand) -> Result<(), LoweringError> {
+        match (self.slot(place.local())?, value) {
+            (Some(slot), Operand::Constant(Constant::I32(_))) => {
+                self.builder()
+                    .build_store(slot, self.i32_operand(value)?)
+                    .map_err(internal)?;
+                Ok(())
+            }
+            // Function references carry no data.
+            (None, Operand::Constant(Constant::Function(_))) => Ok(()),
+            _ => Err(internal(format!(
+                "cannot store {value} in {place}: types differ"
+            ))),
+        }
+    }
+
+    /// The LLVM value of the `I32` operand `operand`.
+    fn i32_operand(&self, operand: Operand) -> Result<IntValue<'ctx>, LoweringError> {
+        match operand {
+            Operand::Constant(Constant::I32(value)) => Ok(self
+                .lowerer
+                .i32_type()
+                .const_int(u64::from(value.cast_unsigned()), false)),
+            Operand::Constant(Constant::Function(_)) => {
+                Err(internal(format!("{operand} is not an I32 value")))
+            }
+        }
+    }
+
+    /// Lowers `terminator`.
+    fn terminator(&self, terminator: &Terminator) -> Result<(), LoweringError> {
+        match &terminator.kind {
+            TerminatorKind::Return => {
+                let value = self
+                    .builder()
+                    .build_load(
+                        self.lowerer.i32_type(),
+                        self.data_slot(LocalId::RETURN_PLACE)?,
+                        "result",
+                    )
+                    .map_err(internal)?;
+                self.builder()
+                    .build_return(Some(&value))
+                    .map_err(internal)?;
+            }
+            TerminatorKind::Call {
+                callee,
+                args,
+                destination,
+                target,
+            } => {
+                let Operand::Constant(Constant::Function(callee)) = *callee else {
+                    return Err(internal(format!("cannot call {callee}")));
+                };
+                let args = args
+                    .iter()
+                    .map(|&arg| self.i32_operand(arg).map(Into::into))
+                    .collect::<Result<Vec<BasicMetadataValueEnum<'ctx>>, _>>()?;
+                let result = self
+                    .builder()
+                    .build_call(self.lowerer.function(callee)?, &args, "call")
+                    .map_err(internal)?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| internal(format!("{callee} returns no value")))?;
+                self.builder()
+                    .build_store(self.data_slot(destination.local())?, result)
+                    .map_err(internal)?;
+                self.branch(*target)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Branches to the LLVM block of the BIR block `target`.
+    fn branch(&self, target: BlockId) -> Result<(), LoweringError> {
+        let block = usize::try_from(target.index())
+            .ok()
+            .and_then(|index| self.blocks.get(index))
+            .copied()
+            .ok_or_else(|| internal(format!("unknown block {target}")))?;
+        self.builder()
+            .build_unconditional_branch(block)
+            .map_err(internal)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use backseat_ir::{BasicBlock, Statement};
+
+    use super::*;
+
+    /// Lowers `program` without validating it first and returns the error.
+    ///
+    /// [`lower_program`] always validates, so this checks that lowering reports internal errors
+    /// instead of panicking if it is ever given invalid BIR.
+    fn lower_unvalidated(program: &Program) -> LoweringError {
+        let context = LlvmContext::default();
+        let machine = TargetMachine::new(Target::x86_64_unknown_linux_gnu()).unwrap();
+        let module = machine.create_module(&context.context, "test.bs");
+        let main = find_main(program).unwrap();
+        Lowerer::new(&context.context, &module, program)
+            .lower(main)
+            .expect_err("lowering invalid BIR should fail")
+    }
+
+    /// A program with a single function `main() ~> I32` whose entry block is `block`, followed
+    /// by a block `bb1` that returns.
+    fn main_with_block(block: BasicBlock) -> Program {
+        let mut main = Function::new(MAIN_NAME, [], Type::I32).unwrap();
+        main.add_block(block).unwrap();
+        main.add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::return_(),
+        ))
+        .unwrap();
+        let mut program = Program::new();
+        program.add_function(main).unwrap();
+        program
+    }
+
+    /// Asserts that `error` is an internal error with the message `expected`.
+    fn assert_internal(error: &LoweringError, expected: &str) {
+        assert_eq!(
+            error,
+            &LoweringError::Internal {
+                message: expected.to_owned(),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("internal error during LLVM lowering: {expected}")
+        );
+    }
+
+    #[test]
+    fn mistyped_assignment_is_an_internal_error() {
+        let program = main_with_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::Function(FuncId::new(0)).into(),
+            )],
+            Terminator::return_(),
+        ));
+
+        assert_internal(
+            &lower_unvalidated(&program),
+            "cannot store const fn0 in %0: types differ",
+        );
+    }
+
+    #[test]
+    fn mistyped_argument_is_an_internal_error() {
+        let program = main_with_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::call(
+                FuncId::new(0),
+                vec![Constant::Function(FuncId::new(0)).into()],
+                LocalId::RETURN_PLACE.into(),
+                BlockId::new(1),
+            ),
+        ));
+
+        assert_internal(
+            &lower_unvalidated(&program),
+            "const fn0 is not an I32 value",
+        );
+    }
+
+    #[test]
+    fn calling_an_integer_is_an_internal_error() {
+        let program = main_with_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::new(TerminatorKind::Call {
+                callee: Constant::I32(1).into(),
+                args: Vec::new(),
+                destination: LocalId::RETURN_PLACE.into(),
+                target: BlockId::new(1),
+            }),
+        ));
+
+        assert_internal(&lower_unvalidated(&program), "cannot call const 1: I32");
+    }
+
+    #[test]
+    fn unknown_callee_and_block_are_internal_errors() {
+        let call = |callee, target| {
+            main_with_block(BasicBlock::with_terminator(
+                Vec::new(),
+                Terminator::call(callee, Vec::new(), LocalId::RETURN_PLACE.into(), target),
+            ))
+        };
+
+        assert_internal(
+            &lower_unvalidated(&call(FuncId::new(5), BlockId::new(1))),
+            "unknown function fn5",
+        );
+        assert_internal(
+            &lower_unvalidated(&call(FuncId::new(0), BlockId::new(9))),
+            "unknown block bb9",
+        );
+    }
+}
