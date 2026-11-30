@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (awaiting project-owner review). The owner gave preferences before drafting (issue #66, comment "Owner preferences") on comments, keywords, `I32`, integer literal forms, the identifier character set, the naming convention, bare function names and call arguments. This record adopts them and proposes the remaining details. In review, the owner decided the trailing comma rule for comma-separated lists ([§8](#8-grammar)).
+*Accepted* (approved by the project owner, 2026-11-30). The owner gave preferences before drafting (issue #66, comment "Owner preferences") on comments, keywords, `I32`, integer literal forms, the identifier character set, the naming convention, bare function names and call arguments, decided the trailing comma rule for comma-separated lists ([§8](#8-grammar)) in review, and accepted the remaining details as proposed. The column "Source" in the summary below records where each answer came from.
 
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended by the decisions of the features that need them, and they must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
@@ -226,7 +226,7 @@ arguments      = expression , { "," , expression } , [ "," ] ;
 
 A block without a tail expression (empty, or only trivia such as a comment) is syntactically valid. In a function declared `~> I32` it is a **semantic** error reported by type checking:
 
-- Message (proposed wording): "missing tail expression: function `main` must return a value of type `I32`".
+- Message (initial wording): "missing tail expression: function `main` must return a value of type `I32`".
 - Primary label: the closing `}` of the block, with the label text "expected a value of type `I32` before here". Secondary label: the return type, "return type declared here".
 
 The wording says nothing about a unit type or about what an empty block evaluates to; this is left to the decision that introduces statements or a unit type. Since every Milestone 1 function must return `I32`, an empty body is always an error in Milestone 1.
@@ -257,7 +257,7 @@ Literals and names are atoms of the Pratt parser, not operators. Without the cal
 
 The reference program is derived from the grammar as `source_file` → two `function_decl`s; the token group of `answer` is `INT` (`42`), and that of `main` is `IDENT` (`answer`) followed by the `call_suffix` `()` without arguments. `I32` resolves through the built-in scope, `42` is in range, `answer` resolves to the function declared above (declaration order does not matter, #72), and both tail expressions have type `I32`.
 
-One example per error class of the roadmap and this record follows. Message texts are proposed wordings; the stage, the class and the primary label position are what this record decides. Line and column are one-based, as in [decision 0002](0002-test-fixture-conventions.md).
+One example per error class of the roadmap and this record follows. Message texts are the initial wordings and may be refined by the implementation; the stage, the class and the primary label position are what this record decides. Line and column are one-based, as in [decision 0002](0002-test-fixture-conventions.md).
 
 **Invalid syntax** (missing `~>`):
 
@@ -398,7 +398,7 @@ Further examples for the lexical rules:
 
 - #67 (lexer), #68 (structural parser) and #69 (expression parser) implement [§1–§8](#1-comments) and [§10](#10-stage-split-and-core-operator-environment); #70 and #71 store and compute unbounded literal values and treat malformed literals as error expressions; #72 implements the provisional built-in scope of [§5](#5-i32); #73 implements the range rule, bare function names, arity, return types and the missing tail expression ([§6](#6-integer-literals), [§8](#8-grammar), [§9](#9-body-without-a-tail-expression)); #82 formats the comment forms of [§1](#1-comments).
 - The lexer needs Unicode tables for XID_Start/XID_Continue and an NFC check. Candidate crates are [`unicode-ident`](https://crates.io/crates/unicode-ident) and [`unicode-normalization`](https://crates.io/crates/unicode-normalization); #67 adds and justifies them.
-- The [language design record §2.3](../language/language-design-decisions.md#23-lexical-structure) summarizes the lexical rules and [§9](../language/language-design-decisions.md#9-functions-calls-and-closures) the bare function name rule, marked as proposed until this record is accepted. The [architecture document §8](../architecture/architecture.md#8-extensible-parsing) links this record for the Milestone 1 early grammar and core operator environment.
+- The [language design record §2.3](../language/language-design-decisions.md#23-lexical-structure) summarizes the lexical rules and [§9](../language/language-design-decisions.md#9-functions-calls-and-closures) the bare function name rule. The [architecture document §8](../architecture/architecture.md#8-extensible-parsing) links this record for the Milestone 1 early grammar and core operator environment.
 - Provisional rules to revisit with the features that replace them: the built-in scope and single-namespace lookup (core library and prelude), the type of integer literals and the absence of suffixes (further integer types), the empty parameter list, the required return type and the single-identifier type expression (parameters, return type inference, type expressions), the absence of statements and separators, the core operator environment (operator declarations, Milestone 4), doc comments, the byte order mark and the lone `_`.
 - Keywords are added with their features, so programs that use future keywords as names will break; this is accepted before a stable release.
 - Confusable and invisible characters in identifiers are not detected until the linter exists; a follow-up issue for UTS #39 lints is recommended when the linter is planned.

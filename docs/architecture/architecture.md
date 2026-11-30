@@ -186,7 +186,7 @@ The stages are:
 
 Compile-time code may generate expressions using registered operators and implement their semantic transformations. It may not introduce new operator grammar halfway through ordinary module processing. Core syntax, library-defined operator parsing and operator semantic expansion are distinct concerns.
 
-The formatter must use a suitable operator environment without executing arbitrary user code. The exact early grammar, operator declaration syntax, activation rules and tokenization of user-defined symbols need specification. For Milestone 1, [decision 0005](../decisions/0005-milestone-1-grammar.md) (*Proposed*) specifies the early grammar of the subset, the fixed core operator environment (postfix call) and the tokenization of symbol characters as single-character tokens, which leaves the tokenization of user-defined symbols to Milestone 4. An incomplete operator environment in an editor must be handled conservatively with error recovery rather than guessed semantic structure.
+The formatter must use a suitable operator environment without executing arbitrary user code. The exact early grammar, operator declaration syntax, activation rules and tokenization of user-defined symbols need specification. For Milestone 1, [decision 0005](../decisions/0005-milestone-1-grammar.md) specifies the early grammar of the subset, the fixed core operator environment (postfix call) and the tokenization of symbol characters as single-character tokens, which leaves the tokenization of user-defined symbols to Milestone 4. An incomplete operator environment in an editor must be handled conservatively with error recovery rather than guessed semantic structure.
 
 ## 9. Incremental computation
 
