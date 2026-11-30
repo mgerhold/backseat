@@ -1,0 +1,18 @@
+[package]
+name = "backseat-ast"
+description = "Transformable Backseat AST: ID-based node storage, source provenance and debug dump"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+backseat-base = { path = "../backseat-base" }
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+---
+source: crates/backseat-ast/tests/ast.rs
+expression: ast.dump()
+---
+file @ file #0 0..77
+  function: fn0 @ 0..35
+    name: "answer" @ 9..15
+    params: params0 @ 15..17
+    return type: type0 name "I32" @ 21..24
+    body: block0 @ 25..35
+      tail: expr0 int 42 @ 31..33
+  function: fn1 @ 37..76
+    name: "main" @ 46..50
+    params: params1 @ 50..52
+    return type: type1 name "I32" @ 56..59
+    body: block1 @ 60..76
+      tail: expr2 call @ 66..74
+        callee: expr1 name "answer" @ 66..72
