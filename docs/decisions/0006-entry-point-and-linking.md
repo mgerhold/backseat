@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (2026-11-30). The project owner gave these preferences before the draft (issue #76): a generated C-ABI `main` wrapper, internal linkage with plain names for all Backseat functions, and the executable in the current directory by default. The owner also asked for a broader linker investigation before a linking strategy is proposed. Everything else in this record is a proposal until the owner accepts it.
+*Accepted* (approved by the project owner, 2026-11-30). The owner gave these preferences before the draft (issue #76): a generated C-ABI `main` wrapper, internal linkage with plain names for all Backseat functions, and the executable in the current directory by default, and asked for a broader linker investigation before a linking strategy was proposed. In review, the owner decided that the driver removes `NIX_LDFLAGS` from the linker environment, deferred the libcall naming rule and portable executables ([#93](https://github.com/mgerhold/backseat/issues/93)), asked for diagnostic codes for the entry-point diagnostics, and accepted the remaining details as proposed.
 
 ## Context
 
@@ -67,7 +67,7 @@ Further findings:
 ### 2. Accepted signatures and diagnostics
 
 - Milestone 1 accepts exactly one entry-point signature: `function main() ~> I32` (no parameters, declared return type `I32`). `main` is otherwise an ordinary function and may also be called from Backseat code.
-- Entry-point validation is a separate semantic query (#73) that runs after name resolution and type checking of signatures. Because every Milestone 1 program is an executable, **both `check` and `build` run it**: `check` fails exactly when `build` would fail for a semantic reason. Diagnostics (wording is a proposal; tests check message substrings):
+- Entry-point validation is a separate semantic query (#73) that runs after name resolution and type checking of signatures. Because every Milestone 1 program is an executable, **both `check` and `build` run it**: `check` fails exactly when `build` would fail for a semantic reason. Diagnostics (initial wording, may be refined by the implementation; tests check message substrings and codes):
 
   | Code | Case | Message | Primary label |
   | --- | --- | --- | --- |
@@ -169,4 +169,4 @@ Rationale:
 - #80 adds `-o` and the default output path. #87 can rely on the modulo-256 rule (2 147 483 647 → exit status 255).
 - Executables built in the Nix environment depend on the Nix store glibc path; portable executables are decided in [#93](https://github.com/mgerhold/backseat/issues/93). Portability, static linking, alternative linkers and LLD as a library can be revisited without changing the entry-point and naming rules.
 - Before any feature that can make LLVM emit libcalls, a mangling or reserved-prefix rule for Backseat functions must be decided (deferred by the owner).
-- Once accepted, the exit-status rule and the accepted `main` signature should also be reflected in the language design record when the entry-point specification is written.
+- The exit-status rule and the accepted `main` signature should also be reflected in the language design record when the entry-point specification is written.
