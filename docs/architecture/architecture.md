@@ -224,6 +224,8 @@ The initial target triple is `x86_64-unknown-linux-gnu`. The target model suppli
 
 The compiler emits object code and links an executable in the initial vertical slice. ABI details, FFI, advanced object layout and runtime failure handling will be specified as needed. The program entry point is `main()` and Backseat source files use `.bs`; supported entry-point signatures beyond the initial example are not yet specified.
 
+For the initial slice, [decision 0006](../decisions/0006-entry-point-and-linking.md) fixes the entry-point ABI (a generated C-ABI `main` wrapper around the Backseat `main`; exit status = low 8 bits of the `I32` result), internal linkage with plain symbol names, the object settings (generic `x86-64` CPU, PIC, default code model, no optimization) and native linking (`clang --target=… -fuse-ld=lld` as linker driver, dynamically against glibc, overridable with `BACKSEAT_LINKER`).
+
 ## 12. Shared tooling, diagnostics and execution policy
 
 Diagnostics have a renderer-independent structured representation. Ariadne renders terminal diagnostics from the beginning; the language server converts them to LSP diagnostics. Generated code diagnostics need source provenance and, when appropriate, related locations identifying the transformation.
@@ -246,7 +248,7 @@ The ten decisions above establish the overall architecture. The following still 
 
 | Open detail | Earliest relevant slice |
 | --- | --- |
-| CST/AST lowering API, BIR instruction definitions, entry-point ABI | 1 |
+| CST/AST lowering API, BIR instruction definitions (entry-point ABI and linking: [decision 0006](../decisions/0006-entry-point-and-linking.md)) | 1 |
 | Interpreter values, target model, host interface, permissions and budgets | 2 |
 | AST transaction mechanism, evaluation identity, semantic invalidation, lifecycle/checkpoint and cross-module visibility rules | 3 |
 | Declarative operator syntax, activation, tokenization and parsing bootstrap | Basic scaffolding in 1; full proof in 4 |
