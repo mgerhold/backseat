@@ -1,0 +1,5 @@
+---
+source: crates/backseat-syntax/tests/dump.rs
+expression: "render(\"\")"
+---
+--- diagnostics ---

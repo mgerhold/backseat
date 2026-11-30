@@ -1,0 +1,43 @@
+---
+source: crates/backseat-syntax/tests/dump.rs
+expression: render(text)
+---
+IntLiteral@0..2 "0x"
+Whitespace@2..3 " "
+IntLiteral@3..8 "0b102"
+Whitespace@8..9 " "
+IntLiteral@9..13 "0X1F"
+Whitespace@13..14 " "
+IntLiteral@14..20 "1__000"
+Whitespace@20..21 " "
+IntLiteral@21..27 "1_000_"
+Whitespace@27..28 " "
+IntLiteral@28..33 "0x_FF"
+Whitespace@33..34 " "
+IntLiteral@34..37 "007"
+Whitespace@37..38 " "
+IntLiteral@38..40 "08"
+Whitespace@40..41 " "
+IntLiteral@41..45 "42u8"
+Whitespace@45..46 " "
+IntLiteral@46..50 "0x1g"
+Whitespace@50..51 " "
+IntLiteral@51..55 "42é"
+Whitespace@55..56 " "
+IntLiteral@56..57 "1"
+Punct@57..58 "."
+IntLiteral@58..59 "5"
+--- diagnostics ---
+error: missing digits after `0x` @ 0..2 "0x"
+error: invalid digit `2` in binary literal @ 7..8 "2"
+error: uppercase prefix `0X`; use `0x` @ 9..11 "0X"
+error: `_` is only allowed between digits @ 15..16 "_"
+error: `_` is only allowed between digits @ 26..27 "_"
+error: `_` is only allowed between digits @ 30..31 "_"
+error: leading zeros are not allowed in decimal literals; use `0o7` for an octal value @ 34..37 "007"
+  help: use `7` for a decimal value
+error: leading zeros are not allowed in decimal literals @ 38..40 "08"
+  help: use `8` instead
+error: integer literal suffixes are not supported @ 43..45 "u8"
+error: integer literal suffixes are not supported @ 49..50 "g"
+error: integer literal suffixes are not supported @ 53..55 "é"

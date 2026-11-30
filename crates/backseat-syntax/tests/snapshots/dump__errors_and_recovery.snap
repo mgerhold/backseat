@@ -1,0 +1,36 @@
+---
+source: crates/backseat-syntax/tests/dump.rs
+expression: render(text)
+---
+Error@0..3 "\u{FEFF}"
+FunctionKw@3..11 "function"
+Whitespace@11..12 " "
+Ident@12..16 "main"
+LParen@16..17 "("
+RParen@17..18 ")"
+Whitespace@18..19 " "
+Arrow@19..21 "~>"
+Whitespace@21..22 " "
+Ident@22..25 "I32"
+Whitespace@25..26 " "
+LBrace@26..27 "{"
+Error@27..28 "\r"
+Whitespace@28..29 " "
+IntLiteral@29..31 "42"
+Error@31..32 "\u{0000}"
+Whitespace@32..33 " "
+BlockComment@33..42 "/* \u{202E} */"
+Whitespace@42..43 " "
+RBrace@43..44 "}"
+Whitespace@44..45 "\n"
+BlockComment@45..66 "/* /* unterminated */"
+--- diagnostics ---
+error: byte order mark is not allowed @ 0..3 "\u{feff}"
+  help: save the file as UTF-8 without a byte order mark
+error: lone carriage return; use `\n` or `\r\n` line endings @ 27..28 "\r"
+  help: a carriage return (U+000D) is only allowed directly before a line feed (U+000A)
+error: unexpected character U+0000 @ 31..32 "\0"
+error: bidirectional formatting character U+202E in a comment @ 36..39 "\u{202e}"
+  note: bidirectional formatting characters can make source text appear different from how the compiler reads it (CVE-2021-42574)
+error: unterminated block comment @ 45..47 "/*"
+  help: close the comment with `*/`

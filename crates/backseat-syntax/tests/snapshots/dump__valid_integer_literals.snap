@@ -1,0 +1,28 @@
+---
+source: crates/backseat-syntax/tests/dump.rs
+expression: render(text)
+---
+IntLiteral@0..1 "0"
+Whitespace@1..2 " "
+IntLiteral@2..4 "42"
+Whitespace@4..5 " "
+IntLiteral@5..10 "1_000"
+Whitespace@10..11 " "
+IntLiteral@11..21 "2147483648"
+Whitespace@21..22 " "
+IntLiteral@22..33 "0x7FFF_FFFF"
+Whitespace@33..34 " "
+IntLiteral@34..38 "0xff"
+Whitespace@38..39 " "
+IntLiteral@39..45 "0xFfAa"
+Whitespace@45..46 " "
+IntLiteral@46..52 "0x00FF"
+Whitespace@52..53 " "
+IntLiteral@53..57 "0o17"
+Whitespace@57..58 " "
+IntLiteral@58..63 "0o0_7"
+Whitespace@63..64 " "
+IntLiteral@64..70 "0b0001"
+Whitespace@70..71 " "
+IntLiteral@71..82 "0b1010_1010"
+--- diagnostics ---
