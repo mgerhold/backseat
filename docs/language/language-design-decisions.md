@@ -76,6 +76,17 @@ class Counter {
 - Ordinary calls do **not** silently borrow or dereference values to fit a receiver or parameter.
 - Some **library-defined operators**, including a callable-object invocation operator, may deliberately expand to code that performs borrowing.
 
+### 2.3 Lexical structure
+
+> **Status: Proposed.** The rules in this section are proposed in [decision 0005](../decisions/0005-milestone-1-grammar.md), which is awaiting project-owner acceptance. They are not binding until that record is *Accepted*. The record is authoritative for the details, the full grammar of the Milestone 1 subset and the rules marked provisional there (literal type, built-in `I32` scope, empty parameter lists, absence of statements and separators).
+
+- **Source text** is UTF-8. Whitespace is space, tab, `\n` and `\r\n`; a lone `\r`, other Unicode whitespace and a byte order mark are errors (the byte order mark provisionally).
+- **Comments:** `//` line comments up to the end of the line, and `/* */` block comments, which **nest**. Doc comments are not specified yet; `///` and `/** */` are ordinary comments for now.
+- **Identifiers** follow Unicode UAX #31 (XID_Start or `_`, then XID_Continue) and must be in Unicode Normalization Form C; names are compared by their exact text. A lone `_` is not an identifier. The uppercase/lowercase naming convention of [§2.1](#21-core-spellings) is not enforced by the lexer or parser; whether and where it is enforced is decided when types become declarable.
+- **Keywords** are reserved only when the feature that uses them is introduced; currently only `function` is reserved. `I32` is an ordinary name, not a keyword.
+- **Integer literals** are decimal, hexadecimal (`0x`), octal (`0o`) or binary (`0b`), with lowercase prefixes, `_` allowed only between two digits, and no leading zeros in decimal literals. Malformed literals are lexical errors. Whether a literal's value fits its type is checked by semantic analysis, not by the lexer.
+- **Symbol characters** that are not core punctuation are lexed as single-character tokens; how they combine into user-defined operators is decided with operator declarations ([§19](#19-operators-patterns-and-the-prelude)).
+
 ## 3. Values, ownership, and moves
 
 - Classes have **value semantics**. Values are not inherently heap-allocated or reference-like.
@@ -232,6 +243,7 @@ Animal@virtual(std::Sendable, Serializable("to_json"))
 - Function and method **overloading is not supported**.
 - Ordinary function/method arguments are not silently borrowed or dereferenced.
 - Function pointers carry relevant **effect guarantees**.
+- *Proposed in [decision 0005](../decisions/0005-milestone-1-grammar.md#8-grammar), pending project-owner acceptance:* a function's name used without a call is a valid expression that denotes the function as a value of a function type; it is never called implicitly. `function main() ~> I32 { answer }` is therefore a type mismatch, not a syntax error.
 
 ### 9.1 Lambdas and captures
 
