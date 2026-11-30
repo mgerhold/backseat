@@ -118,7 +118,7 @@ The following technology choices reflect the architecture discussion. All extern
 | AST storage | Specialized ID-based arenas, ECS-inspired | Agreed; no generic ECS framework |
 | Incremental computation | Internal query interfaces; Salsa evaluation later | Agreed; Salsa not an initial dependency |
 | LLVM interface | Inkwell; `llvm-sys` where required | Agreed; in use (`backseat-codegen-llvm`, [decision 0001](../decisions/0001-toolchain-versions.md)) |
-| LSP transport and protocol types | `lsp-server` + `gen-lsp-types`; UTF-8 position encoding negotiated with UTF-16 fallback, full document synchronization, `backseat lsp` over stdio | Proposed ([decision 0007](../decisions/0007-lsp-library.md)); replaces the earlier candidate `tower-lsp-server` |
+| LSP transport and protocol types | `lsp-server` + `gen-lsp-types`; position encoding negotiated in the order UTF-8, UTF-32, UTF-16, full document synchronization, `backseat lsp` over stdio | Agreed ([decision 0007](../decisions/0007-lsp-library.md)); replaces the earlier candidate `tower-lsp-server` |
 | CLI | `clap` | Recommended; in use (`backseat-cli`) |
 | Instrumentation | `tracing` | Recommended |
 | Snapshot testing | `insta` | Recommended; in use (`backseat-diagnostics`) |

@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (2026-11-30). Waiting for the project owner's decision on the library, the position encoding, the document synchronization mode and the launch model.
+*Accepted* (approved by the project owner, 2026-11-30): `lsp-server` with `gen-lsp-types`, position encoding negotiated in the order UTF-8, UTF-32, UTF-16, full document synchronization, and `backseat lsp` over stdio (accepting and ignoring `--stdio`). The owner gave the position-encoding preference before drafting (issue #84) and decided UTF-32 support, the `--stdio` flag, the absence of a logger and the handling of a lone `\r` in review.
 
 ## Context
 
@@ -106,5 +106,4 @@ The server is started with **`backseat lsp`** and speaks LSP over **stdin/stdout
 - Both libraries are pre-1.0 and had several breaking releases in 2026, so updates may need small code changes. The LSP types stay confined to `backseat-lsp`, which keeps such changes local. `lsp-server` itself is independent of the types crate.
 - `lsp-server` panics if its internal channel is closed while it sends during initialization (`unwrap` in `initialize_finish`). This only happens if the client disconnects mid-handshake; Backseat code itself stays free of panics.
 - LSP also treats a lone `\r` as a line terminator, while `backseat-base` does not. Since [decision 0005](0005-milestone-1-grammar.md) makes every lone `\r` a lexical error, line numbers agree for every document without lexical errors. In a document that contains a lone `\r`, the editor counts one more line after each one. So that diagnostics still appear on the right characters, the position conversion in #86 counts a lone `\r` as a line break, as LSP does (owner decision); this conversion is confined to `backseat-lsp`.
-- Owner decisions needed before this record can become *Accepted*: the library, the position-encoding policy, full synchronization for Milestone 1 and the `backseat lsp` stdio launch.
-- [Development §3](../architecture/development.md#3-technologies) lists the outcome as *Proposed*; on acceptance its status changes to *Agreed*.
+- [Development §3](../architecture/development.md#3-technologies) lists the outcome as *Agreed*.
