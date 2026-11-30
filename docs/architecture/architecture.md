@@ -101,7 +101,7 @@ BIR construction, ownership checking and cleanup elaboration can operate on succ
 
 #### Milestone 1 BIR subset
 
-*Proposed* (pending owner approval in the pull request for #74). The `backseat-ir` crate defines the instruction set needed for constants, calls and returns; its crate documentation is the detailed reference.
+*Agreed* (approved by the project owner in the pull request for #74, 2026-11-30). The `backseat-ir` crate defines the instruction set needed for constants, calls and returns; its crate documentation is the detailed reference.
 
 - **Program and functions.** A program is a table of functions referenced by typed function IDs (`fn0`, `fn1`, …), not by name. A function has a name, typed locals and basic blocks. Local `%0` is the **return place**; locals `%1` to `%n` are the **parameters** (none in Milestone 1, but representable); further locals follow. The signature is given by these locals. Execution starts at the entry block `bb0`.
 - **Types.** `I32`, and for each function the type of a reference to that function. The latter is the type of a function constant, e.g. a callee; it carries no data and is not a function pointer type.
@@ -281,7 +281,7 @@ The ten decisions above establish the overall architecture. The following still 
 
 | Open detail | Earliest relevant slice |
 | --- | --- |
-| CST/AST lowering API, BIR instruction definitions (Milestone 1 subset proposed in §3.3; entry-point ABI and linking: [decision 0006](../decisions/0006-entry-point-and-linking.md)) | 1 |
+| CST/AST lowering API, BIR instruction definitions (Milestone 1 subset agreed in §3.3; entry-point ABI and linking: [decision 0006](../decisions/0006-entry-point-and-linking.md)) | 1 |
 | Interpreter values, target model, host interface, permissions and budgets | 2 |
 | AST transaction mechanism, evaluation identity, semantic invalidation, lifecycle/checkpoint and cross-module visibility rules | 3 |
 | Declarative operator syntax, activation, tokenization and parsing bootstrap | Basic scaffolding in 1; full proof in 4 |
