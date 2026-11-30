@@ -1,0 +1,432 @@
+//! Tests of lowering hand-built BIR programs to LLVM IR through the public API.
+//!
+//! The programs are built by hand, independent of BIR construction by semantic analysis. The
+//! textual LLVM IR is compared with reviewed `insta` snapshots in `tests/snapshots/`. Every
+//! successfully lowered module has passed the LLVM verifier.
+#![cfg(test)]
+
+use backseat_base::Target;
+use backseat_codegen_llvm::{LlvmContext, LoweringError, lower_program};
+use backseat_ir::{
+    BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Program, Statement, Terminator, Type,
+};
+
+/// Lowers `program` for `x86_64-unknown-linux-gnu` into a module named `test.bs` and returns
+/// its textual LLVM IR.
+fn lower(program: &Program) -> Result<String, LoweringError> {
+    let context = LlvmContext::new();
+    let module = lower_program(
+        &context,
+        program,
+        Target::x86_64_unknown_linux_gnu(),
+        "test.bs",
+    )?;
+    Ok(module.llvm_ir())
+}
+
+/// Lowers `program` and returns the error, failing if lowering succeeds.
+fn lowering_error(program: &Program) -> LoweringError {
+    lower(program).expect_err("lowering should fail")
+}
+
+/// A function `name() ~> I32` whose body returns `value`.
+fn constant_function(name: &str, value: i32) -> Function {
+    let mut function = Function::new(name, [], Type::I32).unwrap();
+    function
+        .add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::I32(value).into(),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+    function
+}
+
+/// A function `name() ~> I32` whose body returns the result of calling `callee()`.
+fn forwarding_function(name: &str, callee: FuncId) -> Function {
+    let mut function = Function::new(name, [], Type::I32).unwrap();
+    function
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::call(
+                callee,
+                Vec::new(),
+                LocalId::RETURN_PLACE.into(),
+                BlockId::new(1),
+            ),
+        ))
+        .unwrap();
+    function
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::return_(),
+        ))
+        .unwrap();
+    function
+}
+
+/// The BIR of the Milestone 1 reference program `examples/answer.bs`:
+///
+/// ```text
+/// function answer() ~> I32 {
+///     42
+/// }
+///
+/// function main() ~> I32 {
+///     answer()
+/// }
+/// ```
+fn reference_program() -> Program {
+    let mut program = Program::new();
+    let answer = program
+        .add_function(constant_function("answer", 42))
+        .unwrap();
+    program
+        .add_function(forwarding_function("main", answer))
+        .unwrap();
+    program
+}
+
+#[test]
+fn reference_program_llvm_ir() {
+    let context = LlvmContext::new();
+    let module = lower_program(
+        &context,
+        &reference_program(),
+        Target::x86_64_unknown_linux_gnu(),
+        "answer.bs",
+    )
+    .unwrap();
+
+    insta::assert_snapshot!(module.llvm_ir());
+}
+
+#[test]
+fn lowering_is_deterministic() {
+    let program = reference_program();
+
+    assert_eq!(lower(&program).unwrap(), lower(&program).unwrap());
+}
+
+#[test]
+fn nested_calls() {
+    // `main` calls `three`, which calls `two`, which calls `one`.
+    let mut program = Program::new();
+    let one = program.add_function(constant_function("one", 1)).unwrap();
+    let two = program
+        .add_function(forwarding_function("two", one))
+        .unwrap();
+    let three = program
+        .add_function(forwarding_function("three", two))
+        .unwrap();
+    program
+        .add_function(forwarding_function("main", three))
+        .unwrap();
+
+    insta::assert_snapshot!(lower(&program).unwrap());
+}
+
+#[test]
+fn main_may_be_called_and_defined_before_its_callers() {
+    // `main` is fn0 and also called by `other`, so calls to it use `backseat.main`.
+    let mut program = Program::new();
+    let main = program.add_function(constant_function("main", 7)).unwrap();
+    program
+        .add_function(forwarding_function("other", main))
+        .unwrap();
+
+    let ir = lower(&program).unwrap();
+
+    assert!(ir.contains("define internal i32 @backseat.main()"), "{ir}");
+    assert!(ir.contains("call i32 @backseat.main()"), "{ir}");
+    assert!(ir.contains("define i32 @main()"), "{ir}");
+}
+
+#[test]
+fn parameters_locals_and_arguments() {
+    let mut program = Program::new();
+    let mut add = Function::new("add", [Type::I32, Type::I32], Type::I32).unwrap();
+    add.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::I32(-1).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let add = program.add_function(add).unwrap();
+
+    // A local of a function reference type carries no data and gets no storage.
+    let mut main = Function::new("main", [], Type::I32).unwrap();
+    let reference = main.add_local(Type::Function(add)).unwrap();
+    let result = main.add_local(Type::I32).unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            reference.into(),
+            Constant::Function(add).into(),
+        )],
+        Terminator::call(
+            add,
+            vec![Constant::I32(1).into(), Constant::I32(i32::MIN).into()],
+            result.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::I32(3).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(main).unwrap();
+
+    insta::assert_snapshot!(lower(&program).unwrap());
+}
+
+#[test]
+fn call_may_return_to_the_entry_block() {
+    // `bb0: %0 = call main() on_return bb0`: LLVM's entry block must not have predecessors, so
+    // lowering adds a separate `start` block.
+    let mut program = Program::new();
+    let mut main = Function::new("main", [], Type::I32).unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(
+            FuncId::new(0),
+            Vec::new(),
+            LocalId::RETURN_PLACE.into(),
+            BlockId::ENTRY,
+        ),
+    ))
+    .unwrap();
+    program.add_function(main).unwrap();
+
+    let ir = lower(&program).unwrap();
+
+    assert!(ir.contains("br label %bb0"), "{ir}");
+}
+
+#[test]
+fn invalid_program_is_rejected_with_validation_errors() {
+    let mut program = reference_program();
+    program
+        .add_function(Function::new("empty", [], Type::I32).unwrap())
+        .unwrap();
+
+    let error = lowering_error(&program);
+
+    let LoweringError::InvalidProgram { errors } = &error else {
+        panic!("unexpected error: {error}");
+    };
+    assert_eq!(Err(errors.clone()), program.validate());
+    assert_eq!(
+        error.to_string(),
+        "cannot lower an invalid BIR program: fn2 has no entry block"
+    );
+}
+
+#[test]
+fn all_validation_errors_are_reported() {
+    let mut program = reference_program();
+    program
+        .add_function(Function::new("empty", [], Type::I32).unwrap())
+        .unwrap();
+    program
+        .add_function(Function::new("other", [], Type::I32).unwrap())
+        .unwrap();
+
+    assert_eq!(
+        lowering_error(&program).to_string(),
+        "cannot lower an invalid BIR program: fn2 has no entry block; fn3 has no entry block"
+    );
+}
+
+#[test]
+fn program_without_main_is_rejected() {
+    let mut program = Program::new();
+    program
+        .add_function(constant_function("answer", 42))
+        .unwrap();
+
+    let error = lowering_error(&program);
+
+    assert_eq!(error, LoweringError::MissingMain);
+    assert_eq!(
+        error.to_string(),
+        "cannot lower a program without a `main` function"
+    );
+    assert_eq!(lowering_error(&Program::new()), LoweringError::MissingMain);
+}
+
+#[test]
+fn main_with_parameters_is_rejected() {
+    let mut program = Program::new();
+    let mut main = Function::new("main", [Type::I32], Type::I32).unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let main = program.add_function(main).unwrap();
+
+    let error = lowering_error(&program);
+
+    assert_eq!(
+        error,
+        LoweringError::InvalidMainSignature { function: main }
+    );
+    assert_eq!(
+        error.to_string(),
+        "cannot lower `main` (fn0): its signature must be `() ~> I32`"
+    );
+}
+
+#[test]
+fn main_with_function_reference_result_is_rejected() {
+    let mut program = Program::new();
+    let mut main = Function::new("main", [], Type::Function(FuncId::new(0))).unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::Function(FuncId::new(0)).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let main = program.add_function(main).unwrap();
+
+    assert_eq!(
+        lowering_error(&program),
+        LoweringError::InvalidMainSignature { function: main }
+    );
+}
+
+#[test]
+fn function_reference_parameter_is_unsupported() {
+    let mut program = reference_program();
+    let mut takes_function =
+        Function::new("f", [Type::Function(FuncId::new(0))], Type::I32).unwrap();
+    takes_function
+        .add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::I32(0).into(),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+    let takes_function = program.add_function(takes_function).unwrap();
+
+    let error = lowering_error(&program);
+
+    assert_eq!(
+        error,
+        LoweringError::UnsupportedSignature {
+            function: takes_function,
+            ty: Type::Function(FuncId::new(0)),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "cannot lower fn2: parameters and return values of type function fn0 are not supported"
+    );
+}
+
+#[test]
+fn duplicate_function_names_are_rejected() {
+    let mut program = reference_program();
+    program
+        .add_function(constant_function("answer", 0))
+        .unwrap();
+
+    let error = lowering_error(&program);
+
+    assert_eq!(
+        error,
+        LoweringError::SymbolRenamed {
+            expected: "answer".to_owned(),
+            actual: "answer.1".to_owned(),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "LLVM renamed the function `answer` to `answer.1`"
+    );
+}
+
+#[test]
+fn duplicate_main_functions_are_rejected() {
+    let mut program = reference_program();
+    program.add_function(constant_function("main", 0)).unwrap();
+
+    assert_eq!(
+        lowering_error(&program),
+        LoweringError::SymbolRenamed {
+            expected: "main".to_owned(),
+            actual: "main.1".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn function_named_like_the_renamed_main_is_rejected() {
+    let mut program = reference_program();
+    program
+        .add_function(constant_function("backseat.main", 0))
+        .unwrap();
+
+    assert_eq!(
+        lowering_error(&program),
+        LoweringError::SymbolRenamed {
+            expected: "backseat.main".to_owned(),
+            actual: "backseat.main.1".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn name_with_nul_character_is_rejected() {
+    let mut program = reference_program();
+    program.add_function(constant_function("a\0b", 0)).unwrap();
+
+    assert_eq!(
+        lowering_error(&program),
+        LoweringError::SymbolRenamed {
+            expected: "a\0b".to_owned(),
+            actual: "a".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn verifier_failure_is_reported_instead_of_the_module() {
+    // Names starting with `llvm.` are reserved for intrinsics, which must not be defined.
+    let mut program = reference_program();
+    program
+        .add_function(constant_function("llvm.backseat.test", 0))
+        .unwrap();
+
+    let error = lowering_error(&program);
+
+    let LoweringError::Verification(verification) = &error else {
+        panic!("unexpected error: {error}");
+    };
+    assert!(
+        verification
+            .message()
+            .contains("llvm intrinsics cannot be defined"),
+        "unexpected verifier message: {}",
+        verification.message()
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("LLVM module verification failed: "),
+        "{error}"
+    );
+}

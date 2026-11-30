@@ -50,8 +50,8 @@ fn initialize_x86() {
 /// An LLVM target machine configured from a compiler-owned [`Target`].
 ///
 /// Creating it checks that the pointer size and endianness of the machine's data layout match
-/// the compiler target. Use [`create_module`](Self::create_module) to create modules that carry
-/// the machine's target triple and data layout.
+/// the compiler target. [`lower_program`](crate::lower_program) uses it to create modules that
+/// carry the machine's target triple and data layout.
 ///
 /// # Provisional defaults
 ///
@@ -98,16 +98,10 @@ impl TargetMachine {
         self.target
     }
 
-    /// The underlying Inkwell target machine.
-    #[must_use]
-    pub const fn llvm_target_machine(&self) -> &LlvmTargetMachine {
-        &self.machine
-    }
-
     /// Creates an empty module named `name` in `context` whose target triple and data layout are
     /// taken from this target machine.
     #[must_use]
-    pub fn create_module<'ctx>(&self, context: &'ctx Context, name: &str) -> Module<'ctx> {
+    pub(crate) fn create_module<'ctx>(&self, context: &'ctx Context, name: &str) -> Module<'ctx> {
         let module = context.create_module(name);
         module.set_triple(&self.machine.get_triple());
         module.set_data_layout(&self.machine.get_target_data().get_data_layout());
@@ -162,7 +156,7 @@ fn create_llvm_target_machine(
 ///
 /// Returns a [`DataLayoutMismatchError`] describing both views if the pointer size or the
 /// endianness differs. A mismatch is an internal invariant violation, not a user error.
-pub fn check_data_layout(
+pub(crate) fn check_data_layout(
     target_data: &TargetData,
     expected_pointer_size: u64,
     expected_endianness: Endianness,
@@ -256,6 +250,104 @@ pub enum TargetMachineError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Creates the target machine for `x86_64-unknown-linux-gnu`.
+    fn x86_64_linux_machine() -> TargetMachine {
+        TargetMachine::new(Target::x86_64_unknown_linux_gnu()).unwrap()
+    }
+
+    #[test]
+    fn target_machine_matches_compiler_target() {
+        let machine = x86_64_linux_machine();
+
+        assert_eq!(machine.target(), Target::x86_64_unknown_linux_gnu());
+        assert_eq!(
+            machine.machine.get_triple().as_str().to_str(),
+            Ok("x86_64-unknown-linux-gnu")
+        );
+        assert_eq!(machine.machine.get_cpu().to_str(), Ok("x86-64"));
+        assert_eq!(machine.machine.get_feature_string().to_str(), Ok(""));
+    }
+
+    #[test]
+    fn created_module_has_target_triple_and_data_layout() {
+        let context = Context::create();
+        let machine = x86_64_linux_machine();
+        let module = machine.create_module(&context, "answer");
+
+        assert_eq!(
+            module.get_triple().as_str().to_str(),
+            Ok("x86_64-unknown-linux-gnu")
+        );
+        let data_layout = module.get_data_layout();
+        let data_layout = data_layout.as_str().to_str().unwrap();
+        assert_eq!(
+            data_layout,
+            machine
+                .machine
+                .get_target_data()
+                .get_data_layout()
+                .as_str()
+                .to_str()
+                .unwrap()
+        );
+        let layout = TargetData::create(data_layout);
+        assert_eq!(layout.get_pointer_byte_size(None) * 8, 64);
+        assert_eq!(layout.get_byte_ordering(), ByteOrdering::LittleEndian);
+    }
+
+    #[test]
+    fn consistent_data_layout_passes_check() {
+        let target = Target::x86_64_unknown_linux_gnu();
+        let target_data = x86_64_linux_machine().machine.get_target_data();
+
+        assert_eq!(
+            check_data_layout(&target_data, target.pointer_size(), target.endianness()),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn inconsistent_pointer_size_is_reported_as_error() {
+        let target_data = x86_64_linux_machine().machine.get_target_data();
+
+        let error = check_data_layout(&target_data, 4, Endianness::Little)
+            .expect_err("x86-64 has 8-byte pointers");
+
+        assert_eq!(error.expected_pointer_size(), 4);
+        assert_eq!(error.actual_pointer_size(), 8);
+        assert_eq!(error.expected_endianness(), Endianness::Little);
+        assert_eq!(error.actual_endianness(), Endianness::Little);
+        assert_eq!(
+            error.to_string(),
+            "LLVM data layout does not match the target configuration: expected 4-byte pointers and \
+             Little endianness, LLVM uses 8-byte pointers and Little endianness"
+        );
+    }
+
+    #[test]
+    fn inconsistent_endianness_is_reported_as_error() {
+        let target_data = x86_64_linux_machine().machine.get_target_data();
+
+        let error = check_data_layout(&target_data, 8, Endianness::Big)
+            .expect_err("x86-64 is little endian");
+
+        assert_eq!(error.expected_endianness(), Endianness::Big);
+        assert_eq!(error.actual_endianness(), Endianness::Little);
+        assert_eq!(error.expected_pointer_size(), error.actual_pointer_size());
+    }
+
+    #[test]
+    fn big_endian_data_layout_is_mapped_to_big_endianness() {
+        let target = Target::x86_64_unknown_linux_gnu();
+        let target_data = TargetData::create("E-p:32:32");
+
+        let error = check_data_layout(&target_data, target.pointer_size(), target.endianness())
+            .expect_err("a big-endian 32-bit layout does not match x86-64");
+
+        assert_eq!(error.actual_pointer_size(), 4);
+        assert_eq!(error.actual_endianness(), Endianness::Big);
+    }
 
     #[test]
     fn uninitialized_target_lookup_is_reported_as_error() {

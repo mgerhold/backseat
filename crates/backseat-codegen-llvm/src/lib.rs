@@ -1,25 +1,63 @@
 //! LLVM backend of the Backseat compiler.
 //!
 //! This is the only crate that depends on LLVM bindings (Inkwell); LLVM-specific types must not
-//! leak into the shared compiler interfaces. So far the crate provides:
+//! leak into the shared compiler interfaces, so the public API of this crate contains no Inkwell
+//! or `llvm-sys` types. So far the crate provides:
 //!
-//! - the LLVM target machine for a compiler-owned target configuration
-//!   ([`backseat_base::Target`]), modules configured with its target triple and data layout, and
-//!   a consistency check between LLVM's data layout and the compiler's target facts (see
-//!   [`TargetMachine`] and [`check_data_layout`]);
-//! - running the LLVM verifier on a module ([`verify_module`]);
+//! - lowering a BIR program ([`backseat_ir::Program`]) to a verified LLVM module for a
+//!   compiler-owned target configuration ([`backseat_base::Target`]) and printing its textual
+//!   LLVM IR (see [`lower_program`]); the symbol names, linkage and entry-point wrapper follow
+//!   `docs/decisions/0006-entry-point-and-linking.md`;
+//! - the LLVM target machine for a target, which checks LLVM's data layout against the
+//!   compiler's target facts (see [`TargetMachine`]);
 //! - reporting the linked LLVM version ([`linked_llvm_version`]).
 //!
-//! Lowering and object emission are not implemented yet.
+//! Object emission is not implemented yet.
+//!
+//! # Example
+//!
+//! Lowering the BIR of the reference program
+//! `function answer() ~> I32 { 42 }` / `function main() ~> I32 { answer() }`:
+//!
+//! ```
+//! use backseat_base::Target;
+//! use backseat_codegen_llvm::{LlvmContext, lower_program};
+//! use backseat_ir::{BasicBlock, BlockId, Constant, Function, LocalId, Program, Statement, Terminator, Type};
+//!
+//! let mut program = Program::new();
+//! let mut answer = Function::new("answer", [], Type::I32)?;
+//! answer.add_block(BasicBlock::with_terminator(
+//!     vec![Statement::assign(LocalId::RETURN_PLACE.into(), Constant::I32(42).into())],
+//!     Terminator::return_(),
+//! ))?;
+//! let answer = program.add_function(answer)?;
+//! let mut main = Function::new("main", [], Type::I32)?;
+//! main.add_block(BasicBlock::with_terminator(
+//!     Vec::new(),
+//!     Terminator::call(answer, Vec::new(), LocalId::RETURN_PLACE.into(), BlockId::new(1)),
+//! ))?;
+//! main.add_block(BasicBlock::with_terminator(Vec::new(), Terminator::return_()))?;
+//! program.add_function(main)?;
+//!
+//! let context = LlvmContext::new();
+//! let module = lower_program(&context, &program, Target::x86_64_unknown_linux_gnu(), "answer.bs")?;
+//! let ir = module.llvm_ir();
+//! assert!(ir.contains("define internal i32 @answer()"));
+//! assert!(ir.contains("define internal i32 @backseat.main()"));
+//! assert!(ir.contains("define i32 @main()"));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
+mod lower;
 mod target_machine;
 
 use std::fmt;
 
 use inkwell::module::Module;
 
+pub use lower::{LlvmContext, LlvmModule, LoweringError, lower_program};
 pub use target_machine::{
-    CPU, DataLayoutMismatchError, FEATURES, TargetMachine, TargetMachineError, check_data_layout,
+    CPU, DataLayoutMismatchError, FEATURES, TargetMachine, TargetMachineError,
 };
 
 /// The LLVM major version that this crate is built against, as decided in
@@ -77,8 +115,64 @@ impl VerificationError {
 /// # Errors
 ///
 /// Returns a [`VerificationError`] with the verifier's diagnostic text if the module is invalid.
-pub fn verify_module(module: &Module<'_>) -> Result<(), VerificationError> {
+pub(crate) fn verify_module(module: &Module<'_>) -> Result<(), VerificationError> {
     module.verify().map_err(|message| VerificationError {
         message: message.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use inkwell::context::Context;
+
+    use super::*;
+
+    #[test]
+    fn hand_built_reference_module_passes_verification() {
+        let context = Context::create();
+        let module = context.create_module("answer");
+        let builder = context.create_builder();
+        let i32_type = context.i32_type();
+        let function_type = i32_type.fn_type(&[], false);
+
+        let answer = module.add_function("answer", function_type, None);
+        builder.position_at_end(context.append_basic_block(answer, "entry"));
+        builder
+            .build_return(Some(&i32_type.const_int(42, false)))
+            .unwrap();
+        let main = module.add_function("main", function_type, None);
+        builder.position_at_end(context.append_basic_block(main, "entry"));
+        let result = builder
+            .build_call(answer, &[], "result")
+            .unwrap()
+            .try_as_basic_value()
+            .expect_basic("`answer` should return a value");
+        builder.build_return(Some(&result)).unwrap();
+
+        assert_eq!(verify_module(&module), Ok(()));
+    }
+
+    #[test]
+    fn block_without_terminator_is_rejected() {
+        let context = Context::create();
+        let module = context.create_module("malformed");
+        let function_type = context.i32_type().fn_type(&[], false);
+        let function = module.add_function("malformed", function_type, None);
+        context.append_basic_block(function, "entry");
+
+        let error =
+            verify_module(&module).expect_err("a block without terminator should be rejected");
+
+        assert!(
+            error.message().contains("does not have terminator"),
+            "unexpected verifier message: {}",
+            error.message()
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("LLVM module verification failed: "),
+            "{error}"
+        );
+    }
 }

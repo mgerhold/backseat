@@ -97,7 +97,9 @@ name = "backseat-codegen-llvm"
 version = "0.1.0"
 dependencies = [
  "backseat-base",
+ "backseat-ir",
  "inkwell",
+ "insta",
  "thiserror",
 ]
 
