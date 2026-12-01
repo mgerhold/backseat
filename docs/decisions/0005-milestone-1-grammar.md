@@ -8,6 +8,8 @@ Amended 2026-11-30 (approved by the project owner): clarifications of literal an
 
 Amended 2026-12-01 (approved by the project owner): header recovery rules of the structural parser found while implementing it (#68): recovery also resumes at the next expected header item, only the first problem of a function header is reported, and a parameter list without `)` reports only the missing `)`; see [§10](#10-stage-split-and-core-operator-environment).
 
+Amended 2026-12-01 (approved by the project owner): expression recovery rules found while implementing the expression parser (#69): only the first problem of a body is reported, dedicated messages for `;`, `(` and `{` in bodies, the ", found …" suffix of expected-token messages and a nesting depth limit for expressions; see [§8](#8-grammar), [§10](#10-stage-split-and-core-operator-environment) and the [examples](#examples).
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended by the decisions of the features that need them, and they must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
 ## Context
@@ -224,12 +226,12 @@ arguments      = expression , { "," , expression } , [ "," ] ;
 - **Source file:** zero or more function declarations. An empty file is syntactically valid; whether an executable needs `main` is decided by the entry-point decision ([#76](https://github.com/mgerhold/backseat/issues/76)).
 - **Function declaration:** the parameter list must be empty (provisional). Any token between `(` and `)` is a syntax error ("parameters are not supported yet"), after which the parser resumes at the `)`. The return type is required (provisional); a missing `~>` or type is a syntax error. Return type inference ([language design record §9](../language/language-design-decisions.md#9-functions-calls-and-closures)) and functions without a return type come later and only make currently rejected forms valid.
 - **Type expression (provisional):** a single identifier. Types are compile-time values in the language design ([§10](../language/language-design-decisions.md#10-type-expressions-type-factories-and-inference)), so later type expressions (`Array(I32, 3)`) will need a richer grammar, possibly via the expression stage.
-- **Block:** contains at most one expression, the **tail expression**, which is the function's result. There are no statements and **no separators** in Milestone 1: `;` is a `Punct` and therefore rejected, and two expressions in a row (`{ 1 2 }`) are a syntax error ("expected `}`"). The meaning of `;`, statements and `{ 42; }` is decided with the features that introduce them. An empty block is syntactically valid ([§9](#9-body-without-a-tail-expression)).
+- **Block:** contains at most one expression, the **tail expression**, which is the function's result. There are no statements and **no separators** in Milestone 1: `;` is a `Punct` and therefore rejected, and two expressions in a row (`{ 1 2 }`) are a syntax error ("expected `}`"). *Amendment:* a `;` anywhere in a body (after the tail expression as in `{ 42; }`, alone, or inside an argument list) has the dedicated message "`;` is not supported yet; the last expression of a body is its value", labeled on the `;`; every other `Punct` is an unsupported operator. The meaning of `;`, statements and `{ 42; }` is decided with the features that introduce them. An empty block is syntactically valid ([§9](#9-body-without-a-tail-expression)).
 - **Expressions:** an integer literal, a name, or a call.
   - **Bare function names are valid expressions** (owner decision). A name that resolves to a function denotes that function as a value of a function type; it is not called implicitly. `function main() ~> I32 { answer }` is therefore a return type mismatch, not a syntax error.
   - **Calls** are a postfix operation on any expression. `answer()` calls `answer`; `answer()()` is syntactically valid and rejected semantically because `answer()` has type `I32`, which is not callable; `42()` is rejected semantically in the same way.
   - **Call arguments are parsed** as comma-separated expressions (owner decision) and rejected by semantic analysis with an arity error, because every Milestone 1 function has zero parameters. A trailing comma is allowed (`f(1,)`, see below); an empty argument list containing a comma (`f(,)`) and an empty argument (`f(1,,2)`, `f(,1)`) are syntax errors.
-  - Parenthesized expressions (`(42)`), operators and nested blocks are not part of Milestone 1 and are syntax errors.
+  - Parenthesized expressions (`(42)`), operators and nested blocks are not part of Milestone 1 and are syntax errors. *Amendment:* where an expression is expected, a `(` reports "parenthesized expressions are not supported yet" and a `{` reports "nested blocks are not supported yet", labeled on the `(` or `{`; any other `Punct` reports "unsupported operator `-`", as after an expression.
 - **Trailing commas** (owner decision): every built-in comma-separated list allows an optional comma after its last element, and an empty list contains no comma. In Milestone 1 this applies to call arguments (`f(1,)` is valid, `f(,)` is not). The rule is intended to remain valid and applies to every built-in list-like construct introduced later, such as parameter lists (a trailing comma after the last parameter is valid, `function f(,)` is not), so that adding, removing and reordering elements of multi-line lists changes only one line each.
 
 ### 9. Body without a tail expression
@@ -262,6 +264,13 @@ The wording says nothing about a unit type or about what an empty block evaluate
 Literals and names are atoms of the Pratt parser, not operators. Without the call entry, `answer()` is rejected ("unsupported operator `(`"), which shows that the call grammar comes from the environment (#69).
 
 **Stage 3 — expression parsing (#69)** parses each token group according to `block_contents`. The group is empty or contains exactly one expression. Any remaining token (a second expression, a `Punct`, a stray `)` or `{`) is a syntax error with an error node; at most one such diagnostic is reported per group.
+
+*Amendment:* recovery and diagnostics of the expression stage follow these rules:
+
+- **Only the first problem of a body is reported**, as for function headers; further problems in the same body are reported once the first one is fixed. Characters that the lexer reported (`Error` tokens) are skipped without a syntax diagnostic and count as that first problem. If the body is not closed, its end is not reported again, because the structural parser reports the unclosed `{`.
+- Inside an argument list, an erroneous argument is skipped up to the next `,` or `)` outside parentheses and braces, and parsing continues there. If the body ends first, the open argument lists end without `)`.
+- **Expected-token messages name the token found**, like those of the structural parser: "expected an expression or `)`, found `,`", "expected `,` or `)`, found `2`", "expected `}`, found `2`", "expected an expression or `}`, found `_`". At the end of a body, the token found is the `}` that closes it, which carries the label.
+- **Nesting depth limit:** the tree of an expression may be at most 256 nodes high. Each call adds a level to its callee and two levels (the call and its argument list) to its arguments, so `f(f(…f()…))` can nest 128 calls and `f()()…` can chain 255. A call beyond the limit is reported as "expression is nested too deeply" on its `(`, and the rest of the body is skipped. The limit keeps hostile input from overflowing the stack in tree operations that recurse over the depth.
 
 ### Error classes and where they are reported
 
@@ -346,10 +355,15 @@ Further examples for the lexical rules:
 | lone `\r` | lexical: "lone carriage return; use `\n` or `\r\n` line endings", label on the `\r` (amendment) |
 | `answer(1)` | semantic: "function `answer` takes 0 arguments but 1 argument was supplied", label on the argument list |
 | `answer(1,)` | semantic: the same arity error; the trailing comma is valid |
-| `answer(,)` | syntax: "expected an expression or `)`", label on `,` |
+| `answer(,)` | syntax: "expected an expression or `)`, found `,`", label on `,` (amendment: ", found …") |
 | `answer()()` | semantic: "`answer()` of type `I32` is not callable", label on `answer()` |
 | `/* /* */` at end of file | lexical: "unterminated block comment", label on the first `/*` |
 | `1 + 2` | syntax: "unsupported operator `+`", label on `+` |
+| `42;` | syntax: "`;` is not supported yet; the last expression of a body is its value", label on `;` (amendment) |
+| `1 2` | syntax: "expected `}`, found `2`", label on `2` (amendment: ", found …") |
+| `(42)` | syntax: "parenthesized expressions are not supported yet", label on `(` (amendment) |
+| `{ 42 }` | syntax: "nested blocks are not supported yet", label on the inner `{` (amendment) |
+| `f(f(…f(1)…))`, 129 nested calls | syntax: "expression is nested too deeply", label on the `(` of the 128th call (amendment) |
 
 ## Alternatives
 
