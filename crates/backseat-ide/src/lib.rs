@@ -1,0 +1,121 @@
+//! Editor-independent IDE services of the Backseat toolchain.
+//!
+//! This crate owns the documents that an editor has open and the analysis
+//! of them. It knows nothing about a particular editor protocol: the
+//! language server (`backseat-lsp`) adapts these services to the Language
+//! Server Protocol and converts identifiers and positions at its boundary
+//! (decision record 0007, `docs/decisions/0007-lsp-library.md`). The crate
+//! depends only on `backseat-base`, `backseat-diagnostics` and
+//! `backseat-syntax`, and builds without LLVM.
+//!
+//! Milestone 1 offers three services for an open document:
+//!
+//! - the **document store** ([`DocumentStore`]): open a document with an
+//!   identifier, a text and a version, replace its full text with a newer
+//!   version, and close it;
+//! - **syntax diagnostics** ([`Document::diagnostics`]): the lexical,
+//!   structural and expression diagnostics of [`backseat_syntax::parse`], as
+//!   structured [`Diagnostic`](backseat_diagnostics::Diagnostic)s;
+//! - **document symbols** ([`Document::symbols`]): the functions of the
+//!   document with their names, full ranges and name ranges.
+//!
+//! # Documents
+//!
+//! - **Identifiers** ([`DocumentId`]) are opaque strings chosen by the
+//!   caller, e.g. the URI of an editor buffer. The store only compares them;
+//!   it neither parses nor normalizes them, so the language server maps
+//!   protocol URIs to identifiers (and back) by using the URI string itself.
+//!   The identifier is also the display name of the document's source file.
+//! - **Versions** ([`DocumentVersion`]) are `i32` values chosen by the
+//!   caller, as in LSP. Every change must carry a strictly greater version
+//!   than the current one; a change with an equal or smaller version is
+//!   rejected with [`DocumentError::VersionNotIncreasing`] and leaves the
+//!   document unchanged.
+//! - **Synchronization** is full: a change replaces the whole text. There
+//!   are no incremental edits, because there is no incremental reparsing
+//!   (decision record 0007, §3).
+//! - **Errors** are returned, never panics: opening a document that is
+//!   already open ([`DocumentError::AlreadyOpen`]), changing, closing or
+//!   querying a document that is not open ([`DocumentError::NotOpen`]), a
+//!   non-increasing version, and a text longer than `u32::MAX` bytes, the
+//!   maximum size of a source file. A failed operation leaves the store
+//!   unchanged.
+//!
+//! # Source maps
+//!
+//! Every [`Document`] owns its own [`SourceMap`](backseat_base::SourceMap)
+//! with exactly one file, the current text, and a change replaces the
+//! document together with its source map. A source map never removes
+//! files, so one map shared by all documents would grow with every change;
+//! a map per document version is dropped with that version, so memory stays
+//! proportional to the open texts. The spans of the diagnostics and symbols
+//! of a document refer to [`Document::file`] in [`Document::source_map`],
+//! which also converts them to line/column positions
+//! ([`SourceMap::line_col_range`](backseat_base::SourceMap::line_col_range)).
+//! File IDs are therefore only meaningful together with the document (and
+//! the version) they come from. Cross-file analysis, which needs one source
+//! map for several files, is not part of Milestone 1.
+//!
+//! # Analysis
+//!
+//! Syntax analysis is **eager**: opening or changing a document parses the
+//! new text on the caller's thread, and queries only read the result
+//! (document symbols are collected from the stored CST on request). Parsing
+//! one file is fast and cannot be canceled, which matches decision record
+//! 0007: Milestone 1 handles every message on the language server's main
+//! loop. A [`Document`] is an immutable snapshot of one version, and it is
+//! `Send + Sync`, so later semantic analysis can run on a cloned snapshot on
+//! a worker thread with a cancellation flag owned by this crate; that API is
+//! decided with the first semantic feature.
+//!
+//! # Document symbols
+//!
+//! Every function of the CST with a name becomes a [`DocumentSymbol`] of
+//! kind [`SymbolKind::Function`], in source order. Its spans refer to the
+//! document's file:
+//!
+//! - The **full span** ([`DocumentSymbol::full_span`]) is the range of the
+//!   `Function` node. By the CST trivia attachment rule (architecture §3.1),
+//!   a function node starts with the `function` keyword and ends with its
+//!   last token, so the full span **excludes comments above the function**
+//!   and the whitespace around it. If the body is not closed, the function
+//!   extends to the end of the file.
+//! - The **name span** ([`DocumentSymbol::name_span`]) is the range of the
+//!   name token; it lies within the full span. An editor selects it when the
+//!   symbol is chosen.
+//!
+//! A function without a name (e.g. `function () ~> I32 { 0 }`) has no
+//! symbol: an editor needs a non-empty name, and a placeholder would show a
+//! name that is not in the source. The syntax diagnostics report the
+//! missing name.
+//!
+//! # Example
+//!
+//! ```
+//! use backseat_ide::{DocumentId, DocumentStore, DocumentVersion};
+//!
+//! let mut store = DocumentStore::new();
+//! let id = DocumentId::new("file:///answer.bs");
+//!
+//! let document = store.open(id.clone(), "function answer() ~> I32 { 42 ", DocumentVersion::new(1))?;
+//! let messages: Vec<_> = document.diagnostics().iter().map(|d| d.message()).collect();
+//! assert_eq!(messages, ["unclosed `{`"]);
+//!
+//! let document = store.change(&id, "function answer() ~> I32 { 42 }", DocumentVersion::new(2))?;
+//! assert!(document.diagnostics().is_empty());
+//!
+//! let symbols = document.symbols();
+//! assert_eq!(symbols.len(), 1);
+//! assert_eq!(symbols[0].name(), "answer");
+//! assert_eq!(document.source_map().resolve(symbols[0].name_span())?, "answer");
+//!
+//! store.close(&id)?;
+//! assert!(store.document(&id).is_err());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod document;
+mod symbols;
+
+pub use document::{Document, DocumentError, DocumentId, DocumentStore, DocumentVersion};
+pub use symbols::{DocumentSymbol, SymbolKind};

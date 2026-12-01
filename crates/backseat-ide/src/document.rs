@@ -1,0 +1,376 @@
+//! Open documents, their identifiers and versions, and the store that owns
+//! them.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::fmt;
+
+use backseat_base::{AddFileError, FileId, SourceFile, SourceMap};
+use backseat_diagnostics::Diagnostics;
+use backseat_syntax::{Parse, TextTooLargeError, parse};
+
+use crate::symbols::{DocumentSymbol, document_symbols};
+
+/// Opaque, editor-independent identifier of a document, e.g. the URI of an
+/// editor buffer.
+///
+/// Two identifiers are equal if their strings are equal; the string is
+/// neither parsed nor normalized. It is also the display name of the
+/// document's source file.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct DocumentId(String);
+
+impl DocumentId {
+    /// Creates an identifier from its string.
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// The string of the identifier.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for DocumentId {
+    fn from(id: String) -> Self {
+        Self(id)
+    }
+}
+
+impl From<&str> for DocumentId {
+    fn from(id: &str) -> Self {
+        Self::new(id)
+    }
+}
+
+/// Formats the identifier as its string.
+impl fmt::Display for DocumentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Version of a document, chosen by the caller.
+///
+/// Versions are `i32` values, like LSP versions, so the language server
+/// converts them without loss. Each change of a document must carry a
+/// strictly greater version than the current one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct DocumentVersion(i32);
+
+impl DocumentVersion {
+    /// Creates a version from its number.
+    #[must_use]
+    pub const fn new(version: i32) -> Self {
+        Self(version)
+    }
+
+    /// The number of the version.
+    #[must_use]
+    pub const fn get(self) -> i32 {
+        self.0
+    }
+}
+
+/// Formats the version as its number.
+impl fmt::Display for DocumentVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// One version of an open document: its text and the result of its syntax
+/// analysis.
+///
+/// A document is an immutable snapshot: a change replaces it with a new
+/// document. It owns a [`SourceMap`] with exactly one file, the text of
+/// this version; the spans of its diagnostics and symbols refer to that
+/// file ([`Document::file`]).
+#[derive(Clone, Debug)]
+pub struct Document {
+    /// Identifier of the document.
+    id: DocumentId,
+    /// Version of this text.
+    version: DocumentVersion,
+    /// Source map with the text as its only file.
+    sources: SourceMap,
+    /// The file of the text in `sources`.
+    file: FileId,
+    /// The full CST and the syntax diagnostics of the text.
+    parse: Parse,
+}
+
+impl Document {
+    /// Creates the document `id` with `text` at `version` and parses it.
+    fn new(id: DocumentId, text: &str, version: DocumentVersion) -> Result<Self, DocumentError> {
+        let mut sources = SourceMap::new();
+        // The source map keeps its own copy of the text.
+        let file = sources
+            .add(id.as_str(), text)
+            .map_err(|source| DocumentError::SourceFile {
+                id: id.clone(),
+                source,
+            })?;
+        let parse = parse(file, text).map_err(|source| DocumentError::Parse {
+            id: id.clone(),
+            source,
+        })?;
+        Ok(Self {
+            id,
+            version,
+            sources,
+            file,
+            parse,
+        })
+    }
+
+    /// The identifier of the document.
+    #[must_use]
+    pub const fn id(&self) -> &DocumentId {
+        &self.id
+    }
+
+    /// The version of this text.
+    #[must_use]
+    pub const fn version(&self) -> DocumentVersion {
+        self.version
+    }
+
+    /// The full text of the document.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        // The file was added in `Document::new`, so the lookup always
+        // succeeds.
+        self.sources.get(self.file).map_or("", SourceFile::text)
+    }
+
+    /// The source map of this version, which contains the text as its only
+    /// file. It resolves the spans of the diagnostics and symbols and
+    /// converts them to line/column positions.
+    #[must_use]
+    pub const fn source_map(&self) -> &SourceMap {
+        &self.sources
+    }
+
+    /// The file of the text in [`Document::source_map`]; the spans of the
+    /// diagnostics and symbols refer to it.
+    #[must_use]
+    pub const fn file(&self) -> FileId {
+        self.file
+    }
+
+    /// The syntax diagnostics of all parsing stages (lexical, structural and
+    /// expression diagnostics), ordered by the start of their primary
+    /// labels; see [`Parse::diagnostics`].
+    #[must_use]
+    pub const fn diagnostics(&self) -> &Diagnostics {
+        self.parse.diagnostics()
+    }
+
+    /// The document symbols: one per function with a name, in source order.
+    /// See the [crate documentation](crate#document-symbols) for their
+    /// spans.
+    #[must_use]
+    pub fn symbols(&self) -> Vec<DocumentSymbol> {
+        document_symbols(&self.parse)
+    }
+}
+
+/// The open documents, by identifier.
+#[derive(Clone, Default, Debug)]
+pub struct DocumentStore {
+    /// The current version of each open document.
+    documents: HashMap<DocumentId, Document>,
+}
+
+impl DocumentStore {
+    /// Creates a store without open documents.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Opens the document `id` with `text` at `version`, parses it and
+    /// returns it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DocumentError::AlreadyOpen`] if `id` is already open (the
+    /// open document stays unchanged), and [`DocumentError::SourceFile`] or
+    /// [`DocumentError::Parse`] if the text is longer than `u32::MAX` bytes.
+    pub fn open(
+        &mut self,
+        id: DocumentId,
+        text: &str,
+        version: DocumentVersion,
+    ) -> Result<&Document, DocumentError> {
+        match self.documents.entry(id) {
+            Entry::Occupied(entry) => Err(DocumentError::AlreadyOpen(entry.key().clone())),
+            Entry::Vacant(entry) => {
+                let document = Document::new(entry.key().clone(), text, version)?;
+                Ok(entry.insert(document))
+            }
+        }
+    }
+
+    /// Replaces the full text of the open document `id` with `text` at
+    /// `version`, parses it and returns the new version of the document.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DocumentError::NotOpen`] if `id` is not open,
+    /// [`DocumentError::VersionNotIncreasing`] if `version` is not greater
+    /// than the current version, and [`DocumentError::SourceFile`] or
+    /// [`DocumentError::Parse`] if the text is longer than `u32::MAX` bytes.
+    /// In each case, the document stays unchanged.
+    pub fn change(
+        &mut self,
+        id: &DocumentId,
+        text: &str,
+        version: DocumentVersion,
+    ) -> Result<&Document, DocumentError> {
+        let document = self
+            .documents
+            .get_mut(id)
+            .ok_or_else(|| DocumentError::NotOpen(id.clone()))?;
+        if version <= document.version {
+            return Err(DocumentError::VersionNotIncreasing {
+                id: id.clone(),
+                current: document.version,
+                new: version,
+            });
+        }
+        *document = Document::new(id.clone(), text, version)?;
+        Ok(document)
+    }
+
+    /// Closes the document `id` and drops its text and analysis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DocumentError::NotOpen`] if `id` is not open.
+    pub fn close(&mut self, id: &DocumentId) -> Result<(), DocumentError> {
+        self.documents
+            .remove(id)
+            .map(|_| ())
+            .ok_or_else(|| DocumentError::NotOpen(id.clone()))
+    }
+
+    /// The current version of the open document `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DocumentError::NotOpen`] if `id` is not open.
+    pub fn document(&self, id: &DocumentId) -> Result<&Document, DocumentError> {
+        self.documents
+            .get(id)
+            .ok_or_else(|| DocumentError::NotOpen(id.clone()))
+    }
+}
+
+/// Error returned by the operations of a [`DocumentStore`].
+#[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum DocumentError {
+    /// The document is already open.
+    #[error("document `{0}` is already open")]
+    AlreadyOpen(DocumentId),
+    /// The document is not open.
+    #[error("document `{0}` is not open")]
+    NotOpen(DocumentId),
+    /// A change does not have a greater version than the current one.
+    #[error("document `{id}` is at version {current}, so it cannot change to version {new}")]
+    VersionNotIncreasing {
+        /// The document.
+        id: DocumentId,
+        /// The current version of the document.
+        current: DocumentVersion,
+        /// The rejected version of the change.
+        new: DocumentVersion,
+    },
+    /// The text cannot be stored as a source file, because it is longer
+    /// than `u32::MAX` bytes.
+    #[error("the text of document `{id}` cannot be stored as a source file")]
+    SourceFile {
+        /// The document.
+        id: DocumentId,
+        /// The reason.
+        source: AddFileError,
+    },
+    /// The text cannot be parsed, because it is longer than `u32::MAX`
+    /// bytes.
+    #[error("the text of document `{id}` cannot be parsed")]
+    Parse {
+        /// The document.
+        id: DocumentId,
+        /// The reason.
+        source: TextTooLargeError,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers_compare_their_strings() {
+        let id = DocumentId::new("file:///a.bs");
+        assert_eq!(id, DocumentId::from("file:///a.bs"));
+        assert_eq!(id, DocumentId::from("file:///a.bs".to_owned()));
+        assert_ne!(id, DocumentId::from("file:///A.bs"));
+        assert_eq!(id.as_str(), "file:///a.bs");
+        assert_eq!(id.to_string(), "file:///a.bs");
+    }
+
+    #[test]
+    fn versions_are_ordered_numbers() {
+        assert!(DocumentVersion::new(-1) < DocumentVersion::new(0));
+        assert_eq!(DocumentVersion::new(7).get(), 7);
+        assert_eq!(DocumentVersion::new(-3).to_string(), "-3");
+    }
+
+    #[test]
+    fn error_messages() {
+        let id = DocumentId::new("a.bs");
+        assert_eq!(
+            DocumentError::AlreadyOpen(id.clone()).to_string(),
+            "document `a.bs` is already open"
+        );
+        assert_eq!(
+            DocumentError::NotOpen(id.clone()).to_string(),
+            "document `a.bs` is not open"
+        );
+        assert_eq!(
+            DocumentError::VersionNotIncreasing {
+                id: id.clone(),
+                current: DocumentVersion::new(3),
+                new: DocumentVersion::new(2),
+            }
+            .to_string(),
+            "document `a.bs` is at version 3, so it cannot change to version 2"
+        );
+        let error = DocumentError::SourceFile {
+            id,
+            source: AddFileError::TooManyFiles,
+        };
+        assert_eq!(
+            error.to_string(),
+            "the text of document `a.bs` cannot be stored as a source file"
+        );
+        assert_eq!(
+            std::error::Error::source(&error).map(ToString::to_string),
+            Some("too many source files (all file IDs are in use)".to_owned())
+        );
+    }
+
+    #[test]
+    fn documents_can_be_shared_with_worker_threads() {
+        /// Compiles only if `T` is `Send + Sync`.
+        const fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Document>();
+        assert_send_sync::<DocumentStore>();
+    }
+}
