@@ -2,7 +2,9 @@
 //!
 //! The lexer takes a maximal sequence that starts with an ASCII digit and
 //! continues with `XID_Continue` characters as one token, and [`check`] then
-//! finds the first problem from left to right, if any.
+//! finds the first problem from left to right, if any. [`digits`] gives the
+//! base and the digits of a valid literal, from which later stages compute
+//! its value.
 
 use std::ops::Range;
 
@@ -27,6 +29,16 @@ impl Base {
             Self::Octal => matches!(c, '0'..='7'),
             Self::Decimal => c.is_ascii_digit(),
             Self::Hexadecimal => c.is_ascii_hexdigit(),
+        }
+    }
+
+    /// The radix of the base, e.g. `2` for binary.
+    const fn radix(self) -> u32 {
+        match self {
+            Self::Binary => 2,
+            Self::Octal => 8,
+            Self::Decimal => 10,
+            Self::Hexadecimal => 16,
         }
     }
 
@@ -83,6 +95,56 @@ pub(crate) enum Malformed {
         /// The suffix.
         range: Range<usize>,
     },
+}
+
+/// The digits of a valid integer literal, without its base prefix and
+/// digit separators, together with its radix (decision 0005, §6).
+///
+/// The value of the literal is the number that the digits denote in the
+/// radix; it is unbounded. Obtain it from a CST literal with
+/// [`Literal::digits`](crate::cst::Literal::digits).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct IntLiteralDigits {
+    /// The radix: 2, 8, 10 or 16.
+    radix: u32,
+    /// The digits, at least one, each valid in the radix.
+    digits: String,
+}
+
+impl IntLiteralDigits {
+    /// The radix of the literal: 2 (`0b`), 8 (`0o`), 10 (no prefix) or 16
+    /// (`0x`).
+    #[must_use]
+    pub const fn radix(&self) -> u32 {
+        self.radix
+    }
+
+    /// The digits of the literal without prefix and separators, e.g. `"FF"`
+    /// for `0xF_F`. There is at least one digit, and every digit is valid in
+    /// the [radix](Self::radix); hexadecimal digits keep their case, and
+    /// leading zeros after a prefix are kept.
+    #[must_use]
+    pub fn digits(&self) -> &str {
+        &self.digits
+    }
+}
+
+/// Returns the radix and digits of the integer literal token `text`, or
+/// `None` if the literal is malformed (then [`check`] reports its problem).
+pub(crate) fn digits(text: &str) -> Option<IntLiteralDigits> {
+    if check(text).is_some() {
+        return None;
+    }
+    let (base, digits) = match text.get(..2) {
+        Some("0x") => (Base::Hexadecimal, text.get(2..)?),
+        Some("0o") => (Base::Octal, text.get(2..)?),
+        Some("0b") => (Base::Binary, text.get(2..)?),
+        _ => (Base::Decimal, text),
+    };
+    Some(IntLiteralDigits {
+        radix: base.radix(),
+        digits: digits.chars().filter(|&c| c != '_').collect(),
+    })
 }
 
 /// Checks an integer literal token, which starts with an ASCII digit, and
@@ -329,6 +391,33 @@ mod tests {
                 }),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn digits_of_valid_literals() {
+        for (text, radix, expected) in [
+            ("0", 10, "0"),
+            ("42", 10, "42"),
+            ("1_000", 10, "1000"),
+            ("0x00Ff", 16, "00Ff"),
+            ("0xFFFF_FFFF", 16, "FFFFFFFF"),
+            ("0o0_7", 8, "07"),
+            ("0b1010_1010", 2, "10101010"),
+        ] {
+            let digits = digits(text).unwrap();
+            assert_eq!(
+                (digits.radix(), digits.digits()),
+                (radix, expected),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_literals_have_no_digits() {
+        for text in ["0x", "0X1F", "007", "1__000", "0b102", "42u8", "0_"] {
+            assert_eq!(digits(text), None, "{text}");
         }
     }
 

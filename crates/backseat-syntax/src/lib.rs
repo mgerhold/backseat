@@ -32,7 +32,9 @@
 //! - **Integer literals** ([`SyntaxKind::IntLiteral`]) are maximal sequences
 //!   that start with an ASCII digit and continue with `XID_Continue`
 //!   characters. Malformed literals keep this kind and get one diagnostic.
-//!   Values are neither computed nor range-checked here.
+//!   Values are neither computed nor range-checked here;
+//!   [`cst::Literal::digits`] gives the radix and the digits of a valid
+//!   literal ([`IntLiteralDigits`]), from which lowering computes its value.
 //! - **Punctuation** is `(`, `)`, `{`, `}`, `,` and `~>`; every other ASCII
 //!   symbol character is a single-character [`SyntaxKind::Punct`].
 //! - **Any other character** outside comments is unexpected; a maximal run
@@ -379,6 +381,7 @@ mod syntax_kind;
 
 pub use cst::{BackseatLanguage, SyntaxElement, SyntaxNode, SyntaxToken};
 pub use lexer::{Lexed, TextTooLargeError, Token, lex};
+pub use literal::IntLiteralDigits;
 pub use operator::{
     Associativity, Fixity, Operator, OperatorEnvironment, OperatorForm, Precedence,
 };
