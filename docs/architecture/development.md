@@ -65,7 +65,7 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir`, `backseat-ast`, `backseat-syntax` (so far with the lexer, the structural parser and the CST) and `backseat-ide` (document store, syntax diagnostics and document symbols). Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir`, `backseat-ast`, `backseat-syntax` (so far with the lexer, the structural parser and the CST), `backseat-ide` (document store, syntax diagnostics and document symbols) and `backseat-sema` (so far the semantic database skeleton for one file and name resolution). Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
 
 ### 2.1 Crate responsibilities
 
@@ -231,7 +231,22 @@ Source spans refer to compiler-owned source files and ranges. Terminal and LSP r
 
 Invalid user input should produce a recoverable diagnostic, not a Rust panic. Distinguish invalid source, blocked or failed compile-time evaluation, environmental/toolchain errors and genuine internal compiler invariant violations. Avoid duplicate cascading diagnostics where the originating error can explain downstream failures.
 
-The initial diagnostic model is implemented in `backseat-diagnostics`, including terminal rendering with Ariadne; code numbering and public formatting conventions remain open. Test diagnostic semantics (severity, message and spans) separately from terminal appearance.
+The initial diagnostic model is implemented in `backseat-diagnostics`, including terminal rendering with Ariadne; the general code numbering scheme, a diagnostic catalog and public formatting conventions remain open. Test diagnostic semantics (severity, message and spans) separately from terminal appearance.
+
+### 6.1 Diagnostic codes
+
+The codes assigned so far follow the format of [decision 0006 §2](../decisions/0006-entry-point-and-linking.md#2-accepted-signatures-and-diagnostics): `E` followed by four decimal digits, assigned once in order of introduction and never reused or given a different meaning. If the open numbering decision chooses a different format, these codes are renamed with it.
+
+| Code | Meaning | Defined / reported by |
+| --- | --- | --- |
+| `E0001` | no `main` function found | decision 0006; entry-point validation in `backseat-sema` (#73) |
+| `E0002` | `main` has parameters | decision 0006; entry-point validation in `backseat-sema` (#73) |
+| `E0003` | `main` does not return `I32` | decision 0006; entry-point validation in `backseat-sema` (#73) |
+| `E0004` | a function is defined more than once | `backseat-sema` name resolution (#72) |
+| `E0005` | a name in an expression is not declared | `backseat-sema` name resolution (#72) |
+| `E0006` | a type name is not declared | `backseat-sema` name resolution (#72) |
+| `E0007` | a name in type position does not denote a type | `backseat-sema` name resolution (#72) |
+| `E0008` | a name in an expression denotes a type, not a value | `backseat-sema` name resolution (#72) |
 
 ## 7. Testing strategy
 
