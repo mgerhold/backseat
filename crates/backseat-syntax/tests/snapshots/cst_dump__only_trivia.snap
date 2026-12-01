@@ -1,0 +1,11 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"  // comment\\n/* block */\\r\\n\")"
+---
+SourceFile@0..26
+  Whitespace@0..2 "  "
+  LineComment@2..12 "// comment"
+  Whitespace@12..13 "\n"
+  BlockComment@13..24 "/* block */"
+  Whitespace@24..26 "\r\n"
+--- diagnostics ---

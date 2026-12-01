@@ -1,0 +1,48 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"function main() ~> I32 42 }\\nfunction b() ~> I32 { 2 }\")"
+---
+SourceFile@0..53
+  Function@0..27
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..22
+      Arrow@16..18 "~>"
+      Whitespace@18..19 " "
+      TypeName@19..22
+        Ident@19..22 "I32"
+    Whitespace@22..23 " "
+    ErrorNode@23..25
+      IntLiteral@23..25 "42"
+    Whitespace@25..26 " "
+    ErrorNode@26..27
+      RBrace@26..27 "}"
+  Whitespace@27..28 "\n"
+  Function@28..53
+    FunctionKw@28..36 "function"
+    Whitespace@36..37 " "
+    Ident@37..38 "b"
+    ParameterList@38..40
+      LParen@38..39 "("
+      RParen@39..40 ")"
+    Whitespace@40..41 " "
+    ReturnType@41..47
+      Arrow@41..43 "~>"
+      Whitespace@43..44 " "
+      TypeName@44..47
+        Ident@44..47 "I32"
+    Whitespace@47..48 " "
+    Block@48..53
+      LBrace@48..49 "{"
+      TokenGroup@49..52
+        Whitespace@49..50 " "
+        IntLiteral@50..51 "2"
+        Whitespace@51..52 " "
+      RBrace@52..53 "}"
+--- diagnostics ---
+error: expected `{`, found `42` @ 23..25 "42"

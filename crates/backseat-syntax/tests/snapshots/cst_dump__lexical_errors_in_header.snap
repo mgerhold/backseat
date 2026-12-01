@@ -1,0 +1,54 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"function main€() ~> I32 { 0x }\\nfunction ma€in() ~> I32 {}\")"
+---
+SourceFile@0..61
+  Function@0..32
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ErrorNode@13..16
+      Error@13..16 "€"
+    ParameterList@16..18
+      LParen@16..17 "("
+      RParen@17..18 ")"
+    Whitespace@18..19 " "
+    ReturnType@19..25
+      Arrow@19..21 "~>"
+      Whitespace@21..22 " "
+      TypeName@22..25
+        Ident@22..25 "I32"
+    Whitespace@25..26 " "
+    Block@26..32
+      LBrace@26..27 "{"
+      TokenGroup@27..31
+        Whitespace@27..28 " "
+        IntLiteral@28..30 "0x"
+        Whitespace@30..31 " "
+      RBrace@31..32 "}"
+  Whitespace@32..33 "\n"
+  Function@33..61
+    FunctionKw@33..41 "function"
+    Whitespace@41..42 " "
+    Ident@42..44 "ma"
+    ErrorNode@44..47
+      Error@44..47 "€"
+    ReturnType@47..49
+      TypeName@47..49
+        Ident@47..49 "in"
+    ErrorNode@49..58
+      LParen@49..50 "("
+      RParen@50..51 ")"
+      Whitespace@51..52 " "
+      Arrow@52..54 "~>"
+      Whitespace@54..55 " "
+      Ident@55..58 "I32"
+    Whitespace@58..59 " "
+    Block@59..61
+      LBrace@59..60 "{"
+      TokenGroup@60..60
+      RBrace@60..61 "}"
+--- diagnostics ---
+error: unexpected character `€` (U+20AC) @ 13..16 "€"
+error: missing digits after `0x` @ 28..30 "0x"
+error: unexpected character `€` (U+20AC) @ 44..47 "€"

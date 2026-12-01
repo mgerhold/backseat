@@ -1,0 +1,46 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: render(text)
+---
+SourceFile@0..75
+  Function@0..75
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..15 "answer"
+    ParameterList@15..17
+      LParen@15..16 "("
+      RParen@16..17 ")"
+    Whitespace@17..18 " "
+    ReturnType@18..24
+      Arrow@18..20 "~>"
+      Whitespace@20..21 " "
+      TypeName@21..24
+        Ident@21..24 "I32"
+    Whitespace@24..25 " "
+    Block@25..75
+      LBrace@25..26 "{"
+      TokenGroup@26..75
+        Whitespace@26..31 "\n    "
+        IntLiteral@31..33 "42"
+        Whitespace@33..35 "\n\n"
+        FunctionKw@35..43 "function"
+        Whitespace@43..44 " "
+        Ident@44..48 "main"
+        LParen@48..49 "("
+        RParen@49..50 ")"
+        Whitespace@50..51 " "
+        Arrow@51..53 "~>"
+        Whitespace@53..54 " "
+        Ident@54..57 "I32"
+        Whitespace@57..58 " "
+        LBrace@58..59 "{"
+        Whitespace@59..64 "\n    "
+        Ident@64..70 "answer"
+        LParen@70..71 "("
+        RParen@71..72 ")"
+        Whitespace@72..73 "\n"
+        RBrace@73..74 "}"
+        Whitespace@74..75 "\n"
+--- diagnostics ---
+error: unclosed `{` @ 25..26 "{"
+  help: add a `}` that closes the body

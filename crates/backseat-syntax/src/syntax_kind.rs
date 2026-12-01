@@ -1,11 +1,14 @@
-//! The kinds of tokens (and, later, CST nodes).
+//! The kinds of tokens and CST nodes.
 
-/// The kind of a token produced by the [lexer](crate::lex).
+/// The kind of a token produced by the [lexer](crate::lex) or of a node of
+/// the [CST](crate::cst).
 ///
 /// The enum is `#[repr(u16)]` with dense discriminants starting at `0`, so
-/// that the structural parser can extend it with CST node kinds and convert
-/// it to and from Rowan's raw `u16` kind. The variants correspond to the
-/// token kinds of decision 0005, §8.
+/// that it converts to and from Rowan's raw `u16` kind
+/// ([`BackseatLanguage`](crate::BackseatLanguage)). The token variants
+/// (up to and including [`Error`](Self::Error)) correspond to the token kinds
+/// of decision 0005, §8; the node variants follow (see
+/// [`is_node`](Self::is_node)).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(u16)]
 pub enum SyntaxKind {
@@ -43,6 +46,26 @@ pub enum SyntaxKind {
     /// A maximal run of unexpected characters, a lone `\r` (not followed
     /// by `\n`) or a byte order mark at the start of the file.
     Error,
+
+    // Node kinds. Keep `Error` the last token kind (see `is_node`).
+    /// The root node: the whole source file.
+    SourceFile,
+    /// A function declaration, from its `function` keyword to the end of
+    /// its body.
+    Function,
+    /// The parameter list `(` `)` of a function declaration.
+    ParameterList,
+    /// The return type of a function declaration: `~>` and the type.
+    ReturnType,
+    /// A type expression, which is a single identifier in Milestone 1.
+    TypeName,
+    /// The body of a function: `{`, the unresolved token group and `}`.
+    Block,
+    /// The unresolved tokens of a body: every token (including trivia)
+    /// between the `{` and the matching `}` (or the end of the file).
+    TokenGroup,
+    /// Tokens that the parser skipped during error recovery.
+    ErrorNode,
 }
 
 impl SyntaxKind {
@@ -56,7 +79,20 @@ impl SyntaxKind {
         )
     }
 
-    /// The stable name of the kind as used in token dumps, e.g.
+    /// Whether this is the kind of a CST node rather than of a token.
+    #[must_use]
+    pub const fn is_node(self) -> bool {
+        self as u16 > Self::Error as u16
+    }
+
+    /// The kind whose raw value is `raw` (see `From<SyntaxKind> for u16`),
+    /// or `None` if there is no such kind.
+    #[must_use]
+    pub fn from_raw(raw: u16) -> Option<Self> {
+        ALL.get(usize::from(raw)).copied()
+    }
+
+    /// The stable name of the kind as used in token and CST dumps, e.g.
     /// `"FunctionKw"`.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -76,9 +112,44 @@ impl SyntaxKind {
             Self::Arrow => "Arrow",
             Self::Punct => "Punct",
             Self::Error => "Error",
+            Self::SourceFile => "SourceFile",
+            Self::Function => "Function",
+            Self::ParameterList => "ParameterList",
+            Self::ReturnType => "ReturnType",
+            Self::TypeName => "TypeName",
+            Self::Block => "Block",
+            Self::TokenGroup => "TokenGroup",
+            Self::ErrorNode => "ErrorNode",
         }
     }
 }
+
+/// All kinds in declaration order, i.e. indexed by their raw value.
+const ALL: [SyntaxKind; 23] = [
+    SyntaxKind::Whitespace,
+    SyntaxKind::LineComment,
+    SyntaxKind::BlockComment,
+    SyntaxKind::Ident,
+    SyntaxKind::FunctionKw,
+    SyntaxKind::Underscore,
+    SyntaxKind::IntLiteral,
+    SyntaxKind::LParen,
+    SyntaxKind::RParen,
+    SyntaxKind::LBrace,
+    SyntaxKind::RBrace,
+    SyntaxKind::Comma,
+    SyntaxKind::Arrow,
+    SyntaxKind::Punct,
+    SyntaxKind::Error,
+    SyntaxKind::SourceFile,
+    SyntaxKind::Function,
+    SyntaxKind::ParameterList,
+    SyntaxKind::ReturnType,
+    SyntaxKind::TypeName,
+    SyntaxKind::Block,
+    SyntaxKind::TokenGroup,
+    SyntaxKind::ErrorNode,
+];
 
 impl From<SyntaxKind> for u16 {
     fn from(kind: SyntaxKind) -> Self {
@@ -89,25 +160,6 @@ impl From<SyntaxKind> for u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// All kinds in declaration order.
-    const ALL: [SyntaxKind; 15] = [
-        SyntaxKind::Whitespace,
-        SyntaxKind::LineComment,
-        SyntaxKind::BlockComment,
-        SyntaxKind::Ident,
-        SyntaxKind::FunctionKw,
-        SyntaxKind::Underscore,
-        SyntaxKind::IntLiteral,
-        SyntaxKind::LParen,
-        SyntaxKind::RParen,
-        SyntaxKind::LBrace,
-        SyntaxKind::RBrace,
-        SyntaxKind::Comma,
-        SyntaxKind::Arrow,
-        SyntaxKind::Punct,
-        SyntaxKind::Error,
-    ];
 
     #[test]
     fn raw_kinds_are_dense_from_zero() {
@@ -121,6 +173,33 @@ mod tests {
         for kind in ALL {
             assert_eq!(kind.name(), format!("{kind:?}"));
         }
+    }
+
+    #[test]
+    fn raw_kinds_round_trip() {
+        for kind in ALL {
+            assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
+        }
+        assert_eq!(SyntaxKind::from_raw(23), None);
+        assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
+    }
+
+    #[test]
+    fn node_kinds_follow_the_token_kinds() {
+        let nodes: Vec<_> = ALL.into_iter().filter(|kind| kind.is_node()).collect();
+        assert_eq!(
+            nodes,
+            [
+                SyntaxKind::SourceFile,
+                SyntaxKind::Function,
+                SyntaxKind::ParameterList,
+                SyntaxKind::ReturnType,
+                SyntaxKind::TypeName,
+                SyntaxKind::Block,
+                SyntaxKind::TokenGroup,
+                SyntaxKind::ErrorNode,
+            ]
+        );
     }
 
     #[test]

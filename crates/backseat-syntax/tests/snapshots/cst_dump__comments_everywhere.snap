@@ -1,0 +1,64 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: render(text)
+---
+SourceFile@0..187
+  LineComment@0..10 "// leading"
+  Whitespace@10..11 "\n"
+  Function@11..92
+    FunctionKw@11..19 "function"
+    BlockComment@19..26 "/* a */"
+    Ident@26..32 "answer"
+    BlockComment@32..39 "/* b */"
+    ParameterList@39..48
+      LParen@39..40 "("
+      BlockComment@40..47 "/* c */"
+      RParen@47..48 ")"
+    BlockComment@48..55 "/* d */"
+    ReturnType@55..67
+      Arrow@55..57 "~>"
+      BlockComment@57..64 "/* e */"
+      TypeName@64..67
+        Ident@64..67 "I32"
+    BlockComment@67..74 "/* f */"
+    Block@74..92
+      LBrace@74..75 "{"
+      TokenGroup@75..91
+        BlockComment@75..82 "/* g */"
+        IntLiteral@82..84 "42"
+        BlockComment@84..91 "/* h */"
+      RBrace@91..92 "}"
+  LineComment@92..96 "// i"
+  Whitespace@96..97 "\n"
+  BlockComment@97..110 "/* between */"
+  Whitespace@110..111 "\n"
+  Function@111..177
+    FunctionKw@111..119 "function"
+    Whitespace@119..120 " "
+    Ident@120..124 "main"
+    ParameterList@124..126
+      LParen@124..125 "("
+      RParen@125..126 ")"
+    Whitespace@126..127 " "
+    ReturnType@127..133
+      Arrow@127..129 "~>"
+      Whitespace@129..130 " "
+      TypeName@130..133
+        Ident@130..133 "I32"
+    Whitespace@133..134 " "
+    Block@134..177
+      LBrace@134..135 "{"
+      TokenGroup@135..176
+        Whitespace@135..136 " "
+        LineComment@136..150 "// after brace"
+        Whitespace@150..155 "\n    "
+        Ident@155..161 "answer"
+        LParen@161..162 "("
+        RParen@162..163 ")"
+        Whitespace@163..164 " "
+        LineComment@164..175 "// trailing"
+        Whitespace@175..176 "\n"
+      RBrace@176..177 "}"
+  Whitespace@177..178 " "
+  BlockComment@178..187 "/* end */"
+--- diagnostics ---
