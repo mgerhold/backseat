@@ -8,11 +8,12 @@
 //!   compiler-owned target configuration ([`backseat_base::Target`]) and printing its textual
 //!   LLVM IR (see [`lower_program`]); the symbol names, linkage and entry-point wrapper follow
 //!   `docs/decisions/0006-entry-point-and-linking.md`;
+//! - emitting a lowered module as a relocatable object file, to memory or to a file, with the
+//!   object settings of decision 0006 (see [`LlvmModule::object_code`] and
+//!   [`LlvmModule::write_object`]);
 //! - the LLVM target machine for a target, which checks LLVM's data layout against the
 //!   compiler's target facts (see [`TargetMachine`]);
 //! - reporting the linked LLVM version ([`linked_llvm_version`]).
-//!
-//! Object emission is not implemented yet.
 //!
 //! # Example
 //!
@@ -45,10 +46,14 @@
 //! assert!(ir.contains("define internal i32 @answer()"));
 //! assert!(ir.contains("define internal i32 @backseat.main()"));
 //! assert!(ir.contains("define i32 @main()"));
+//!
+//! let object = module.object_code()?;
+//! assert!(object.starts_with(b"\x7fELF"));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 mod lower;
+mod object;
 mod target_machine;
 
 use std::fmt;
@@ -56,6 +61,7 @@ use std::fmt;
 use inkwell::module::Module;
 
 pub use lower::{LlvmContext, LlvmModule, LoweringError, lower_program};
+pub use object::ObjectEmissionError;
 pub use target_machine::{
     CPU, DataLayoutMismatchError, FEATURES, TargetMachine, TargetMachineError,
 };

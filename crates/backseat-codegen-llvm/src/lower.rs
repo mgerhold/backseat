@@ -56,11 +56,15 @@ impl Default for LlvmContext {
 
 /// A verified LLVM module produced by [`lower_program`].
 ///
-/// The module has passed the LLVM verifier; an unverified module is never returned.
+/// The module has passed the LLVM verifier; an unverified module is never returned. It keeps
+/// the target machine that it was created for, which emits its object code (see
+/// [`object_code`](Self::object_code) and [`write_object`](Self::write_object)).
 #[derive(Debug)]
 pub struct LlvmModule<'ctx> {
     /// The verified LLVM module.
-    module: Module<'ctx>,
+    pub(crate) module: Module<'ctx>,
+    /// The target machine whose triple and data layout the module carries.
+    pub(crate) machine: TargetMachine,
 }
 
 impl LlvmModule<'_> {
@@ -202,7 +206,7 @@ pub fn lower_program<'ctx>(
     let module = machine.create_module(&context.context, module_name);
     Lowerer::new(&context.context, &module, program).lower(main)?;
     verify_module(&module)?;
-    Ok(LlvmModule { module })
+    Ok(LlvmModule { module, machine })
 }
 
 /// Finds the function named `main` and checks that the entry-point wrapper can call it.

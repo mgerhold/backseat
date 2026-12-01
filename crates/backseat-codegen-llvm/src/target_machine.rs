@@ -8,23 +8,27 @@
 //! The settings of the target machine are documented on [`TargetMachine`].
 //!
 //! Only the LLVM x86 target is initialized, and only the components needed to create a target
-//! machine (target, target info and machine code layer).
+//! machine and emit object code (target, target info, machine code layer and asm printer).
 
 use std::sync::Once;
 
 use backseat_base::{Endianness, Target};
+
+use crate::ObjectEmissionError;
 use inkwell::OptimizationLevel;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::targets::{
-    ByteOrdering, CodeModel, InitializationConfig, RelocMode, Target as LlvmTarget, TargetData,
-    TargetMachine as LlvmTargetMachine, TargetTriple,
+    ByteOrdering, CodeModel, FileType, InitializationConfig, RelocMode, Target as LlvmTarget,
+    TargetData, TargetMachine as LlvmTargetMachine, TargetTriple,
 };
 
-/// The generic CPU baseline used for code generation (provisional default).
+/// The generic CPU baseline used for code generation
+/// (`docs/decisions/0006-entry-point-and-linking.md`, §5).
 pub const CPU: &str = "x86-64";
 
-/// The target features enabled on top of [`CPU`] (provisional default: none).
+/// The target features enabled on top of [`CPU`]: none
+/// (`docs/decisions/0006-entry-point-and-linking.md`, §5).
 pub const FEATURES: &str = "";
 
 /// Ensures that the LLVM x86 target is initialized at most once per process.
@@ -32,13 +36,14 @@ static INITIALIZE_X86: Once = Once::new();
 
 /// Initializes the LLVM x86 target, which is the only target the compiler supports.
 ///
-/// Only the components needed to create a target machine are initialized; other targets are
-/// never initialized.
+/// Only the components needed to create a target machine and emit object code are initialized;
+/// other targets are never initialized. Object emission needs the asm printer: without it, LLVM
+/// reports ``TargetMachine can't emit a file of this type`` (decision 0006, §5).
 fn initialize_x86() {
     INITIALIZE_X86.call_once(|| {
         LlvmTarget::initialize_x86(&InitializationConfig {
             asm_parser: false,
-            asm_printer: false,
+            asm_printer: true,
             base: true,
             disassembler: false,
             info: true,
@@ -51,13 +56,14 @@ fn initialize_x86() {
 ///
 /// Creating it checks that the pointer size and endianness of the machine's data layout match
 /// the compiler target. [`lower_program`](crate::lower_program) uses it to create modules that
-/// carry the machine's target triple and data layout.
+/// carry the machine's target triple and data layout, and [`LlvmModule`](crate::LlvmModule)
+/// uses it to emit object code.
 ///
-/// # Provisional defaults
+/// # Settings
 ///
-/// The target machine is created with the following settings. They are provisional defaults for
-/// the initial `x86_64-unknown-linux-gnu` target and will be revisited when Milestone 1 emits
-/// object code:
+/// The target machine is created with the object settings of
+/// `docs/decisions/0006-entry-point-and-linking.md` (§5) for the initial
+/// `x86_64-unknown-linux-gnu` target:
 ///
 /// - CPU: the generic baseline [`CPU`] (`x86-64`), with no extra target features
 ///   ([`FEATURES`] is empty). Nothing is derived from the host CPU.
@@ -75,8 +81,8 @@ pub struct TargetMachine {
 }
 
 impl TargetMachine {
-    /// Creates the LLVM target machine for `target`, using the
-    /// [provisional defaults](Self#provisional-defaults).
+    /// Creates the LLVM target machine for `target`, using the [settings](Self#settings) of
+    /// decision 0006.
     ///
     /// # Errors
     ///
@@ -106,6 +112,24 @@ impl TargetMachine {
         module.set_triple(&self.machine.get_triple());
         module.set_data_layout(&self.machine.get_target_data().get_data_layout());
         module
+    }
+
+    /// Emits `module` as an object file to a memory buffer and returns its bytes.
+    ///
+    /// `module` must have been created by [`create_module`](Self::create_module) of this
+    /// machine and must have passed the LLVM verifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ObjectEmissionError::Emission`] with LLVM's message if LLVM fails to emit the
+    /// object.
+    pub(crate) fn emit_object(&self, module: &Module<'_>) -> Result<Vec<u8>, ObjectEmissionError> {
+        self.machine
+            .write_to_memory_buffer(module, FileType::Object)
+            .map(|buffer| buffer.as_slice().to_vec())
+            .map_err(|message| ObjectEmissionError::Emission {
+                message: message.to_string(),
+            })
     }
 }
 
