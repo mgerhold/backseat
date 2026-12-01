@@ -63,6 +63,8 @@ The CST is immutable, lossless and error-tolerant. It represents the actual sour
 
 Incomplete or invalid source must remain representable. Lexical and syntax errors are reported through structured diagnostics. Source ranges support editor navigation and formatter operation. The parser must support unresolved token groups during the early structural parsing phase.
 
+For Milestone 1, `backseat-syntax` builds the CST with Rowan (#68); its [crate documentation](../../crates/backseat-syntax/src/lib.rs) is the detailed reference for the node kinds, the error recovery and the **trivia attachment rule**: a function body's token group owns all tokens between its braces, and every other node starts and ends with a non-trivia token, so trivia between nodes belongs to the innermost enclosing node (comments above a function belong to the source file node). The node structure therefore depends only on non-trivia tokens, as the formatter's partial formatting requires ([decision 0008 §7](../decisions/0008-formatting-rules.md#7-syntax-errors)).
+
 ### 3.2 AST
 
 The AST is a separate, transformable program representation. It supports generated declarations, reflection handles, partial construction, stable identities and transactional mutation. It is not simply a typed wrapper around the immutable CST.
