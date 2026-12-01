@@ -1,12 +1,13 @@
-//! Snapshot tests of the CST dump: each input is parsed, and its CST dump
-//! together with its diagnostics is compared with a reviewed `insta`
+//! Snapshot tests of the structural CST dump: each input is parsed by the
+//! structural parser alone (`parse_structure`), and its CST dump together
+//! with its diagnostics is compared with a reviewed `insta`
 //! snapshot in `tests/snapshots/`. Every input also round-trips.
 #![cfg(test)]
 
 use std::fmt::Write as _;
 
 use backseat_base::SourceMap;
-use backseat_syntax::parse;
+use backseat_syntax::parse_structure;
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
 const REFERENCE_PROGRAM: &str =
@@ -17,7 +18,7 @@ const REFERENCE_PROGRAM: &str =
 fn render(text: &str) -> String {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
-    let parse = parse(file, text).unwrap();
+    let parse = parse_structure(file, text).unwrap();
     assert_eq!(parse.syntax().to_string(), text, "not lossless");
     let mut output = parse.dump();
     output.push_str("--- diagnostics ---\n");

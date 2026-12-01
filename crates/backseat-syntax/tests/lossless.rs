@@ -1,9 +1,10 @@
-//! Losslessness and robustness of the lexer and the structural parser over
-//! a corpus of valid, invalid and generated inputs: the concatenated token
-//! texts and the CST text equal the input, the tokens and the CST are
-//! well-formed and follow the trivia attachment rule, every diagnostic span
-//! lies within the input, the CST structure does not depend on trivia, and
-//! neither lexing nor parsing panics (a panic fails the test).
+//! Losslessness and robustness of the lexer, the structural parser and the
+//! expression stage over a corpus of valid, invalid and generated inputs:
+//! the concatenated token texts and the CST text (of the structural and of
+//! the full CST) equal the input, the tokens and the CSTs are well-formed and
+//! follow the trivia attachment rule, every diagnostic span lies within the
+//! input, the CST structure does not depend on trivia, the CST depth is
+//! bounded, and neither lexing nor parsing panics (a panic fails the test).
 //!
 //! Generated inputs come from a fixed-seed pseudo-random generator, so the
 //! corpus is deterministic and failures are reproducible.
@@ -11,8 +12,11 @@
 
 use backseat_base::{FileId, SourceMap, TextRange, TextSize};
 use backseat_diagnostics::Severity;
-use backseat_syntax::cst::{AstNode as _, Block};
-use backseat_syntax::{Parse, SyntaxKind, SyntaxNode, lex, parse};
+use backseat_syntax::cst::{AstNode as _, Block, Expr};
+use backseat_syntax::{
+    OperatorEnvironment, Parse, SyntaxKind, SyntaxNode, lex, parse, parse_structure,
+    parse_with_environment,
+};
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
 const REFERENCE_PROGRAM: &str =
@@ -72,6 +76,33 @@ const CORPUS: &[&str] = &[
     "function main) ~> }",
     "} } { { function",
     "// leading\nfunction/* a */answer/* b */(/* c */)/* d */~>/* e */I32/* f */{/* g */42/* h */}// i\n",
+    // Expressions.
+    "function main() ~> I32 { answer }",
+    "function main() ~> I32 { f()() }",
+    "function main() ~> I32 { 42() }",
+    "function main() ~> I32 { f(1, g(x), h()(2),) }",
+    "function main() ~> I32 {\n    f( // c\n        a, /* d */\n        b,\n    ) // e\n}",
+    "function main() ~> I32 { answer(,) }",
+    "function main() ~> I32 { f(1,,2) }",
+    "function main() ~> I32 { f(,1) }",
+    "function main() ~> I32 { 1 + 2 }",
+    "function main() ~> I32 { f(1 + 2, 3) }",
+    "function main() ~> I32 { -1 }",
+    "function main() ~> I32 { 42; }",
+    "function main() ~> I32 { ; f(;, 1;) }",
+    "function main() ~> I32 { 1 2 }",
+    "function main() ~> I32 { (42) }",
+    "function main() ~> I32 { f((1, 2), { 3, ) }, 4) }",
+    "function main() ~> I32 { { 42 } }",
+    "function main() ~> I32 { f { 42 } }",
+    "function main() ~> I32 { f()) }",
+    "function main() ~> I32 { _ }",
+    "function main() ~> I32 { f(1 2) }",
+    "function main() ~> I32 { f(g(1 }",
+    "function main() ~> I32 { f(1, }",
+    "function main() ~> I32 { f(a€b) € }",
+    "function main() ~> I32 { function f() ~> I32 {} }",
+    "function main() ~> I32 { ~> , ) }",
 ];
 
 /// Lexes `text` in `file` and checks every invariant of the result.
@@ -117,10 +148,93 @@ fn check(file: FileId, text: &str) {
     check_cst(file, text);
 }
 
-/// Parses `text` in `file` and checks every invariant of the CST and the
-/// diagnostics.
+/// The parsing entry points: the structural parser alone, both stages with
+/// the core environment and both stages without operators.
+fn parsers() -> [fn(FileId, &str) -> Parse; 3] {
+    [
+        |file, text| parse_structure(file, text).unwrap(),
+        |file, text| parse(file, text).unwrap(),
+        |file, text| parse_with_environment(file, text, &OperatorEnvironment::new()).unwrap(),
+    ]
+}
+
+/// The maximum depth of a CST node below the root: a token group is at depth
+/// 3, and the tree of an expression is at most 256 nodes high.
+const MAX_NODE_DEPTH: usize = 3 + 256;
+
+/// Parses `text` in `file` with every entry point and checks every invariant
+/// of the CSTs and the diagnostics.
 fn check_cst(file: FileId, text: &str) {
-    let parse = parse(file, text).unwrap();
+    let [structure, full, no_operators] = parsers().map(|parser| parser(file, text));
+    for parse in [&structure, &full, &no_operators] {
+        check_parse(file, text, parse);
+    }
+    for parse in [&full, &no_operators] {
+        check_expressions(text, parse);
+        // The expression stage adds diagnostics to those of the structural
+        // parser, which keep their order.
+        let mut all = parse.diagnostics().iter().peekable();
+        for diagnostic in structure.diagnostics() {
+            while all.next_if(|other| *other != diagnostic).is_some() {}
+            assert_eq!(all.next(), Some(diagnostic), "missing in {text:?}");
+        }
+    }
+    // Parsing is deterministic.
+    for (parser, parse) in parsers()
+        .into_iter()
+        .zip([&structure, &full, &no_operators])
+    {
+        let again = parser(file, text);
+        assert_eq!(again.green(), parse.green());
+        assert_eq!(again.diagnostics(), parse.diagnostics());
+    }
+}
+
+/// Checks the expression nodes of `parse`, a full CST: every token group
+/// contains at most one expression, before any error node, and only
+/// expression nodes and error nodes; the expression nodes have the expected
+/// children; and no node is deeper than [`MAX_NODE_DEPTH`].
+fn check_expressions(text: &str, parse: &Parse) {
+    for group in parse
+        .syntax()
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::TokenGroup)
+    {
+        let kinds: Vec<_> = group.children().map(|node| node.kind()).collect();
+        let valid = match kinds.as_slice() {
+            [] | [SyntaxKind::ErrorNode] => true,
+            [expression] | [expression, SyntaxKind::ErrorNode] => Expr::can_cast(*expression),
+            _ => false,
+        };
+        assert!(valid, "token group children {kinds:?} in {text:?}");
+    }
+    for node in parse.syntax().descendants() {
+        let children: Vec<_> = node.children().map(|child| child.kind()).collect();
+        let kind = node.kind();
+        if matches!(kind, SyntaxKind::Literal | SyntaxKind::NameRef) {
+            assert_eq!(children, [], "{text:?}");
+        } else if kind == SyntaxKind::Call {
+            assert_eq!(children.len(), 2, "{text:?}");
+            assert!(Expr::can_cast(children[0]), "{text:?}");
+            assert_eq!(children[1], SyntaxKind::ArgumentList, "{text:?}");
+        } else if kind == SyntaxKind::ArgumentList {
+            assert!(
+                children
+                    .iter()
+                    .all(|&kind| Expr::can_cast(kind) || kind == SyntaxKind::ErrorNode),
+                "{text:?}"
+            );
+        } else if kind == SyntaxKind::ErrorNode {
+            assert_eq!(children, [], "{text:?}");
+        }
+        let depth = node.ancestors().count() - 1;
+        assert!(depth <= MAX_NODE_DEPTH, "node too deep in {text:?}");
+    }
+}
+
+/// Checks every invariant of `parse`, the CST of `text` in `file`, and its
+/// diagnostics.
+fn check_parse(file: FileId, text: &str, parse: &Parse) {
     let root = parse.syntax();
     assert_eq!(root.kind(), SyntaxKind::SourceFile);
 
@@ -177,11 +291,6 @@ fn check_cst(file: FileId, text: &str) {
         assert!(range.start() >= previous_start, "unordered in {text:?}");
         previous_start = range.start();
     }
-
-    // Parsing is deterministic.
-    let again = backseat_syntax::parse(file, text).unwrap();
-    assert_eq!(again.green(), parse.green());
-    assert_eq!(again.diagnostics(), parse.diagnostics());
 }
 
 /// Checks the trivia attachment rule for `node`: a token group may start
@@ -192,28 +301,21 @@ fn check_trivia_attachment(node: &SyntaxNode, text: &str) {
     if matches!(node.kind(), SyntaxKind::SourceFile | SyntaxKind::TokenGroup) {
         return;
     }
-    let mut tokens = node
-        .descendants_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token);
-    let Some(first) = tokens.next() else {
+    let Some(first) = node.first_token() else {
         panic!("empty {:?} node in {text:?}", node.kind());
     };
-    let last = tokens.last().unwrap_or_else(|| first.clone());
     assert!(
         !first.kind().is_trivia(),
         "{node:?} starts with trivia in {text:?}"
     );
-    let unclosed_body = node
-        .descendants()
-        .filter_map(Block::cast)
-        .any(|block| block.r_brace().is_none());
-    if unclosed_body {
+    // `last_token` is `None` if the node ends with an empty token group.
+    if node.last_token().is_none_or(|last| last.kind().is_trivia()) {
+        let unclosed_body = node
+            .descendants()
+            .filter_map(Block::cast)
+            .any(|block| block.r_brace().is_none());
+        assert!(unclosed_body, "{node:?} ends with trivia in {text:?}");
         assert_eq!(usize::from(node.text_range().end()), text.len());
-    } else {
-        assert!(
-            !last.kind().is_trivia(),
-            "{node:?} ends with trivia in {text:?}"
-        );
     }
 }
 
@@ -262,9 +364,23 @@ fn check_trivia_independence(file: FileId, text: &str) {
             }
         })
         .collect();
+    for parser in parsers() {
+        check_trivia_independence_of(file, text, &canonical, &trivia, parser);
+    }
+}
+
+/// Checks that `parser` produces the same CST structure and messages of the
+/// diagnostics outside `trivia` for `text` and for `canonical`, the text
+/// with every trivia token replaced by a space.
+fn check_trivia_independence_of(
+    file: FileId,
+    text: &str,
+    canonical: &str,
+    trivia: &[TextRange],
+    parser: fn(FileId, &str) -> Parse,
+) {
     let messages = |text: &str, trivia: &[TextRange]| -> Vec<String> {
-        parse(file, text)
-            .unwrap()
+        parser(file, text)
             .diagnostics()
             .iter()
             .filter(|diagnostic| {
@@ -277,15 +393,11 @@ fn check_trivia_independence(file: FileId, text: &str) {
             .collect()
     };
     assert_eq!(
-        skeleton(&parse(file, text).unwrap()),
-        skeleton(&parse(file, &canonical).unwrap()),
+        skeleton(&parser(file, text)),
+        skeleton(&parser(file, canonical)),
         "{text:?}"
     );
-    assert_eq!(
-        messages(text, &trivia),
-        messages(&canonical, &[]),
-        "{text:?}"
-    );
+    assert_eq!(messages(text, trivia), messages(canonical, &[]), "{text:?}");
 }
 
 /// A file ID for the tests. The lexer only uses it for diagnostic spans, so
@@ -424,6 +536,58 @@ fn generated_arbitrary_characters() {
             .collect();
         check(file, &text);
     }
+}
+
+/// Fragments of bodies, combined at random to produce inputs close to
+/// valid and invalid expressions.
+const EXPRESSION_FRAGMENTS: &[&str] = &[
+    "f", "answer", "42", "0x", "(", "(", ")", ")", ",", ",", " ", "\n", "+", ";", "_", "{", "}",
+    "// c\n", "/* c */", "€", "f(", "g()", "1,", "~>",
+];
+
+#[test]
+fn generated_expression_sequences() {
+    let file = file_id();
+    let mut rng = Rng(0x8CB9_2BA7_2F3D_8DD7);
+    for _ in 0..5_000 {
+        let len = rng.below(16);
+        let body: String = (0..len)
+            .map(|_| EXPRESSION_FRAGMENTS[rng.below(EXPRESSION_FRAGMENTS.len())])
+            .collect();
+        let text = format!("function main() ~> I32 {{ {body} }}");
+        check(file, &text);
+        check_trivia_independence(file, &text);
+        // Also as an unclosed body.
+        check(file, &format!("function main() ~> I32 {{ {body}"));
+    }
+}
+
+#[test]
+fn deeply_nested_expressions() {
+    let file = file_id();
+    for depth in [126, 127, 128, 129, 255, 256, 257, 20_000] {
+        let calls = format!("{}{}", "f(".repeat(depth), ")".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {calls} }}"));
+        check(file, &format!("function main() ~> I32 {{ {calls}"));
+        let chain = format!("f{}", "()".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {chain} }}"));
+        let arguments = format!("f({})", "f(1, ".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {arguments} }}"));
+        let mixed = format!("{}{}", "f()(".repeat(depth), ")".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {mixed} }}"));
+    }
+    check(
+        file,
+        &format!("function main() ~> I32 {{ {} }}", "(".repeat(100_000)),
+    );
+    check(
+        file,
+        &format!("function main() ~> I32 {{ f{} }}", ")".repeat(100_000)),
+    );
+    check(
+        file,
+        &format!("function main() ~> I32 {{ f({}) }}", ",".repeat(100_000)),
+    );
 }
 
 #[test]

@@ -61,10 +61,21 @@ pub enum SyntaxKind {
     TypeName,
     /// The body of a function: `{`, the unresolved token group and `}`.
     Block,
-    /// The unresolved tokens of a body: every token (including trivia)
-    /// between the `{` and the matching `}` (or the end of the file).
+    /// The contents of a body: every token (including trivia) between the
+    /// `{` and the matching `}` (or the end of the file). After structural
+    /// parsing, these are unresolved tokens; the expression stage parses them
+    /// into at most one expression and error nodes.
     TokenGroup,
-    /// Tokens that the parser skipped during error recovery.
+    /// An integer literal expression.
+    Literal,
+    /// A name used as an expression.
+    NameRef,
+    /// A call: the callee expression followed by an argument list.
+    Call,
+    /// The argument list of a call: `(`, the argument expressions separated
+    /// by `,` (with an optional trailing `,`), and `)`.
+    ArgumentList,
+    /// Tokens that a parsing stage skipped during error recovery.
     ErrorNode,
 }
 
@@ -119,13 +130,17 @@ impl SyntaxKind {
             Self::TypeName => "TypeName",
             Self::Block => "Block",
             Self::TokenGroup => "TokenGroup",
+            Self::Literal => "Literal",
+            Self::NameRef => "NameRef",
+            Self::Call => "Call",
+            Self::ArgumentList => "ArgumentList",
             Self::ErrorNode => "ErrorNode",
         }
     }
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 23] = [
+const ALL: [SyntaxKind; 27] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -148,6 +163,10 @@ const ALL: [SyntaxKind; 23] = [
     SyntaxKind::TypeName,
     SyntaxKind::Block,
     SyntaxKind::TokenGroup,
+    SyntaxKind::Literal,
+    SyntaxKind::NameRef,
+    SyntaxKind::Call,
+    SyntaxKind::ArgumentList,
     SyntaxKind::ErrorNode,
 ];
 
@@ -180,7 +199,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(23), None);
+        assert_eq!(SyntaxKind::from_raw(27), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -197,6 +216,10 @@ mod tests {
                 SyntaxKind::TypeName,
                 SyntaxKind::Block,
                 SyntaxKind::TokenGroup,
+                SyntaxKind::Literal,
+                SyntaxKind::NameRef,
+                SyntaxKind::Call,
+                SyntaxKind::ArgumentList,
                 SyntaxKind::ErrorNode,
             ]
         );

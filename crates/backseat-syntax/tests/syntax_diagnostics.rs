@@ -6,14 +6,14 @@
 
 use backseat_base::SourceMap;
 use backseat_diagnostics::{Diagnostic, Severity};
-use backseat_syntax::parse;
+use backseat_syntax::parse_structure;
 
 /// Parses `text` and returns its diagnostics, after checking that every
 /// diagnostic is an error with a primary label in the parsed file.
 fn diagnostics(text: &str) -> Vec<Diagnostic> {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
-    let parse = parse(file, text).unwrap();
+    let parse = parse_structure(file, text).unwrap();
     let diagnostics = parse.diagnostics().as_slice().to_vec();
     for diagnostic in &diagnostics {
         assert_eq!(diagnostic.severity(), Severity::Error);

@@ -114,11 +114,87 @@ typed_node!(
 );
 
 typed_node!(
-    /// The unresolved token group of a body ([`SyntaxKind::TokenGroup`]):
-    /// every token, including trivia, between the `{` and the matching `}`
-    /// or the end of the file.
+    /// The contents of a body ([`SyntaxKind::TokenGroup`]): every token,
+    /// including trivia, between the `{` and the matching `}` or the end of
+    /// the file.
+    ///
+    /// In the structural CST, these are unresolved tokens; in the
+    /// full CST, they are at most one expression (the tail expression),
+    /// trivia and an error node for tokens after the expression.
     TokenGroup
 );
+
+typed_node!(
+    /// An integer literal expression ([`SyntaxKind::Literal`]), valid or
+    /// malformed.
+    Literal
+);
+
+typed_node!(
+    /// A name used as an expression ([`SyntaxKind::NameRef`]).
+    NameRef
+);
+
+typed_node!(
+    /// A call ([`SyntaxKind::Call`]): the callee expression followed by an
+    /// argument list, e.g. `answer()`.
+    Call
+);
+
+typed_node!(
+    /// The argument list of a call ([`SyntaxKind::ArgumentList`]): `(`, the
+    /// arguments separated by `,` with an optional trailing `,`, and `)`.
+    ///
+    /// Tokens skipped during error recovery are in error nodes between the
+    /// arguments.
+    ArgumentList
+);
+
+/// An expression: a literal, a name or a call.
+///
+/// Error nodes are not expressions: where the expression stage finds no
+/// valid expression, the tree has an [`SyntaxKind::ErrorNode`] or nothing.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Expr {
+    /// An integer literal.
+    Literal(Literal),
+    /// A name.
+    NameRef(NameRef),
+    /// A call.
+    Call(Call),
+}
+
+impl AstNode for Expr {
+    type Language = BackseatLanguage;
+
+    fn can_cast(kind: SyntaxKind) -> bool {
+        matches!(
+            kind,
+            SyntaxKind::Literal | SyntaxKind::NameRef | SyntaxKind::Call
+        )
+    }
+
+    fn cast(syntax: SyntaxNode) -> Option<Self> {
+        let kind = syntax.kind();
+        if kind == SyntaxKind::Literal {
+            Some(Self::Literal(Literal { syntax }))
+        } else if kind == SyntaxKind::NameRef {
+            Some(Self::NameRef(NameRef { syntax }))
+        } else if kind == SyntaxKind::Call {
+            Some(Self::Call(Call { syntax }))
+        } else {
+            None
+        }
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        match self {
+            Self::Literal(literal) => &literal.syntax,
+            Self::NameRef(name) => &name.syntax,
+            Self::Call(call) => &call.syntax,
+        }
+    }
+}
 
 impl SourceFile {
     /// The function declarations, in source order.
@@ -214,14 +290,80 @@ impl Block {
     pub fn r_brace(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::RBrace)
     }
+
+    /// The tail expression of the body, which is missing in an empty body,
+    /// in the structural CST and if the body does not start with a valid
+    /// expression.
+    #[must_use]
+    pub fn tail_expression(&self) -> Option<Expr> {
+        self.token_group()?.expression()
+    }
 }
 
 impl TokenGroup {
-    /// The tokens of the group in source order, including trivia.
+    /// The tokens of the group in source order, including trivia and the
+    /// tokens inside expression and error nodes.
     pub fn tokens(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
         self.syntax
-            .children_with_tokens()
+            .descendants_with_tokens()
             .filter_map(rowan::NodeOrToken::into_token)
+    }
+
+    /// The expression of the group (the tail expression of the body); see
+    /// [`Block::tail_expression`].
+    #[must_use]
+    pub fn expression(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+}
+
+impl Literal {
+    /// The integer literal token.
+    #[must_use]
+    pub fn int_literal(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::IntLiteral)
+    }
+}
+
+impl NameRef {
+    /// The identifier token.
+    #[must_use]
+    pub fn ident(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+}
+
+impl Call {
+    /// The callee, the expression before the argument list. For `f()()`, the
+    /// callee of the outer call is the call `f()`.
+    #[must_use]
+    pub fn callee(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+
+    /// The argument list.
+    #[must_use]
+    pub fn argument_list(&self) -> Option<ArgumentList> {
+        child_node(&self.syntax)
+    }
+}
+
+impl ArgumentList {
+    /// The opening `(`.
+    #[must_use]
+    pub fn l_paren(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::LParen)
+    }
+
+    /// The arguments, in source order.
+    pub fn arguments(&self) -> impl Iterator<Item = Expr> + use<> {
+        self.syntax.children().filter_map(Expr::cast)
+    }
+
+    /// The closing `)`, which is missing if the body ends before it.
+    #[must_use]
+    pub fn r_paren(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::RParen)
     }
 }
 
