@@ -17,6 +17,7 @@ pub use rowan::ast::AstNode;
 
 use crate::SyntaxKind;
 use crate::lexer::escape;
+use crate::literal::{self, IntLiteralDigits};
 
 /// The Rowan [`Language`](rowan::Language) of the Backseat CST: its kinds
 /// are [`SyntaxKind`]s.
@@ -322,6 +323,14 @@ impl Literal {
     #[must_use]
     pub fn int_literal(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::IntLiteral)
+    }
+
+    /// The radix and the digits of the literal, without base prefix and
+    /// digit separators, or `None` if the literal is malformed (the lexer
+    /// reported it) or the token is missing.
+    #[must_use]
+    pub fn digits(&self) -> Option<IntLiteralDigits> {
+        literal::digits(self.int_literal()?.text())
     }
 }
 

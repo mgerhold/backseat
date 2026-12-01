@@ -71,6 +71,8 @@ The AST is a separate, transformable program representation. It supports generat
 
 Resolved names, types and other derived semantic information are kept separately in revision-aware semantic state. Every AST node needs provenance sufficient to associate diagnostics with original source, generated code or the transformation responsible for its creation.
 
+*Agreed* (approved by the project owner in the pull request for #71, 2026-12-01): for Milestone 1, `backseat-ast` (which depends on `backseat-syntax`) lowers a file with `lower(&Parse) -> Result<Ast, AstError>` (#71): from the full CST of `backseat_syntax::parse` to a new, independent AST whose nodes carry the spans of their CST nodes as provenance. Lowering is error tolerant and reports no diagnostics of its own: every problem it meets was reported by the lexer or parser, so it lowers erroneous or incomplete source to error nodes (a malformed literal, an expression next to an error node, an incomplete call or body) or absent optional parts (a missing function name), which semantic analysis does not report again. Its [crate documentation](../../crates/backseat-ast/src/lib.rs) is the detailed reference for the lowering rules.
+
 ### 3.3 BIR
 
 BIR is typed and control-flow based. The initial proposed representation uses basic blocks, mutable local variables and places (including projections such as fields), rather than requiring SSA. It must retain the information necessary for:
@@ -285,7 +287,7 @@ The ten decisions above establish the overall architecture. The following still 
 
 | Open detail | Earliest relevant slice |
 | --- | --- |
-| CST/AST lowering API, BIR instruction definitions (Milestone 1 subset agreed in §3.3; entry-point ABI and linking: [decision 0006](../decisions/0006-entry-point-and-linking.md)) | 1 |
+| CST/AST lowering API (Milestone 1 lowering agreed in §3.2), BIR instruction definitions (Milestone 1 subset agreed in §3.3; entry-point ABI and linking: [decision 0006](../decisions/0006-entry-point-and-linking.md)) | 1 |
 | Interpreter values, target model, host interface, permissions and budgets | 2 |
 | AST transaction mechanism, evaluation identity, semantic invalidation, lifecycle/checkpoint and cross-module visibility rules | 3 |
 | Declarative operator syntax, activation, tokenization and parsing bootstrap | Basic scaffolding in 1; full proof in 4 |

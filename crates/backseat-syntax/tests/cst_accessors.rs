@@ -399,3 +399,33 @@ fn expression_casts_check_the_kind() {
         }
     }
 }
+
+#[test]
+fn literal_digits_strip_prefix_and_separators() {
+    for (contents, radix, digits) in [
+        ("4_2", 10, "42"),
+        ("0x00_fF", 16, "00fF"),
+        ("0o5_2", 8, "52"),
+        ("0b10_1010", 2, "101010"),
+    ] {
+        let Some(Expr::Literal(literal)) = tail_of(contents) else {
+            panic!("expected a literal: {contents}");
+        };
+        let literal_digits = literal.digits().unwrap();
+        assert_eq!(
+            (literal_digits.radix(), literal_digits.digits()),
+            (radix, digits),
+            "{contents}"
+        );
+    }
+}
+
+#[test]
+fn malformed_literals_have_no_digits() {
+    for contents in ["007", "0x", "1__0", "42u8", "0X1F", "0b102"] {
+        let Some(Expr::Literal(literal)) = tail_of(contents) else {
+            panic!("expected a literal: {contents}");
+        };
+        assert_eq!(literal.digits(), None, "{contents}");
+    }
+}

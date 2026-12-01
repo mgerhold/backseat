@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 backseat-base = { path = "../backseat-base" }
+# The CST that the AST is lowered from (architecture §3.2).
+backseat-syntax = { path = "../backseat-syntax" }
 thiserror.workspace = true
 
 [dev-dependencies]

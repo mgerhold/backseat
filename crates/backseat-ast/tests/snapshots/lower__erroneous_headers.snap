@@ -1,0 +1,135 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+assertion_line: 130
+expression: "render_all(&[\"function () ~> I32 { 42 }\", \"function main ~> I32 { 42 }\",\n\"function main(x, y: I32) ~> I32 { 42 }\", \"function main() I32 { 42 }\",\n\"function main() ~> { 42 }\", \"function main() { 42 }\",\n\"function main() ~> I32 42 }\", \"function main(\", \"function\",\n\"42 function main() ~> I32 { 42 } +\",])"
+---
+--- source ---
+function () ~> I32 { 42 }
+--- ast ---
+file @ file #0 0..25
+  function: fn0 @ 0..25
+    name: <missing>
+    params: params0 @ 9..11
+    return type: type0 name "I32" @ 15..18
+    body: block0 @ 19..25
+      tail: expr0 int 42 @ 21..23
+--- syntax diagnostics ---
+expected a function name, found `(` @ 9..10
+
+--- source ---
+function main ~> I32 { 42 }
+--- ast ---
+file @ file #0 0..27
+  function: fn0 @ 0..27
+    name: "main" @ 9..13
+    params: params0 @ 13..13
+    return type: type0 name "I32" @ 17..20
+    body: block0 @ 21..27
+      tail: expr0 int 42 @ 23..25
+--- syntax diagnostics ---
+expected `(`, found `~>` @ 14..16
+
+--- source ---
+function main(x, y: I32) ~> I32 { 42 }
+--- ast ---
+file @ file #0 0..38
+  function: fn0 @ 0..38
+    name: "main" @ 9..13
+    params: params0 @ 13..24
+    return type: type0 name "I32" @ 28..31
+    body: block0 @ 32..38
+      tail: expr0 int 42 @ 34..36
+--- syntax diagnostics ---
+parameters are not supported yet @ 14..23
+
+--- source ---
+function main() I32 { 42 }
+--- ast ---
+file @ file #0 0..26
+  function: fn0 @ 0..26
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 16..19
+    body: block0 @ 20..26
+      tail: expr0 int 42 @ 22..24
+--- syntax diagnostics ---
+expected `~>`, found `I32` @ 16..19
+
+--- source ---
+function main() ~> { 42 }
+--- ast ---
+file @ file #0 0..25
+  function: fn0 @ 0..25
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 error @ 18..18
+    body: block0 @ 19..25
+      tail: expr0 int 42 @ 21..23
+--- syntax diagnostics ---
+expected a type name, found `{` @ 19..20
+
+--- source ---
+function main() { 42 }
+--- ast ---
+file @ file #0 0..22
+  function: fn0 @ 0..22
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 error @ 15..15
+    body: block0 @ 16..22
+      tail: expr0 int 42 @ 18..20
+--- syntax diagnostics ---
+expected `~>`, found `{` @ 16..17
+
+--- source ---
+function main() ~> I32 42 }
+--- ast ---
+file @ file #0 0..27
+  function: fn0 @ 0..27
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 27..27
+      tail: expr0 error @ 27..27
+--- syntax diagnostics ---
+expected `{`, found `42` @ 23..25
+
+--- source ---
+function main(
+--- ast ---
+file @ file #0 0..14
+  function: fn0 @ 0..14
+    name: "main" @ 9..13
+    params: params0 @ 13..14
+    return type: type0 error @ 14..14
+    body: block0 @ 14..14
+      tail: expr0 error @ 14..14
+--- syntax diagnostics ---
+expected `)`, found end of file @ 14..14
+
+--- source ---
+function
+--- ast ---
+file @ file #0 0..8
+  function: fn0 @ 0..8
+    name: <missing>
+    params: params0 @ 8..8
+    return type: type0 error @ 8..8
+    body: block0 @ 8..8
+      tail: expr0 error @ 8..8
+--- syntax diagnostics ---
+expected a function name, found end of file @ 8..8
+
+--- source ---
+42 function main() ~> I32 { 42 } +
+--- ast ---
+file @ file #0 0..34
+  function: fn0 @ 3..32
+    name: "main" @ 12..16
+    params: params0 @ 16..18
+    return type: type0 name "I32" @ 22..25
+    body: block0 @ 26..32
+      tail: expr0 int 42 @ 28..30
+--- syntax diagnostics ---
+expected `function`, found `42` @ 0..2
+expected `function`, found `+` @ 33..34
