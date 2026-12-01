@@ -1,0 +1,17 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+assertion_line: 125
+expression: "render_all(&[\"\", \"// only a comment\\n\"])"
+---
+--- source ---
+
+--- ast ---
+file @ file #0 0..0
+--- syntax diagnostics ---
+
+--- source ---
+// only a comment
+
+--- ast ---
+file @ file #0 0..18
+--- syntax diagnostics ---

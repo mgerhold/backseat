@@ -20,6 +20,9 @@
 //! stored in the AST; semantic analysis keeps it separately, keyed by node
 //! IDs (architecture document §6).
 //!
+//! [`lower`](lower()) builds the AST of a source file from its CST (see
+//! [Lowering](#lowering)).
+//!
 //! # Storage
 //!
 //! An [`Ast`] value owns all nodes of one source file. Following Decision 5
@@ -84,6 +87,110 @@
 //! non-negative integer. The AST does not check its range: whether
 //! `2147483648` fits `I32` is decided by type checking. Malformed literals
 //! have no value; lowering turns them into [`Expr::Error`].
+//!
+//! # Lowering
+//!
+//! [`lower`](lower()) turns the full CST of one file, as returned by
+//! [`backseat_syntax::parse`], into a new [`Ast`]:
+//!
+//! ```text
+//! pub fn lower(parse: &backseat_syntax::Parse) -> Result<Ast, AstError>
+//! ```
+//!
+//! The result does not refer to the CST; the provenance of every node holds
+//! the span of the CST node it was lowered from, in the file of the
+//! [`Parse`](backseat_syntax::Parse). The only error is a full node arena
+//! ([`AstError::TooManyNodes`]).
+//!
+//! ## Diagnostics
+//!
+//! Lowering **reports no diagnostics** and returns none. Every problem it
+//! meets in the CST is a lexical or syntax error that the parser has
+//! already reported in [`Parse::diagnostics`](backseat_syntax::Parse::diagnostics),
+//! and lowering finds no problems of its own. Instead, it lowers erroneous
+//! source to error nodes, which semantic analysis does not report again.
+//! Tools report the parse diagnostics together with those of later stages.
+//!
+//! ## Rules
+//!
+//! - **File root:** its provenance is the whole file. Each function node of
+//!   the CST becomes a [`Function`], in source order; tokens the parser
+//!   skipped between functions are not lowered.
+//! - **Spans:** a node's provenance is the range of its CST node, which by
+//!   the trivia attachment rule of `backseat-syntax` starts and ends with a
+//!   non-trivia token: a function's span excludes the comments above it,
+//!   and a block's span is the `{` up to the `}`. A function name
+//!   ([`Ident`]) has the span of its identifier token.
+//! - **Missing function parts.** A function whose name is missing is
+//!   lowered with the name `None`: it stays in the AST, so that its body is
+//!   still analyzed, but semantic analysis does not declare it. A missing
+//!   parameter list becomes an empty [`ParamList`], and a parameter list
+//!   with (unsupported, already reported) contents is empty as well. A
+//!   missing return type or type name becomes [`TypeExpr::Error`]. A
+//!   missing body becomes a [`Block`] whose tail is an [`Expr::Error`], so
+//!   that type checking does not report a missing tail expression on top of
+//!   the syntax error. The span of a missing part is empty and lies directly
+//!   after the last non-trivia element before it (in the function, or in
+//!   the return type for a missing type name).
+//! - **Expression segments.** The contents of a body and each argument of
+//!   a call (the elements between `(`, `,` and `)`) are lowered as a
+//!   segment: a segment of only trivia has no expression (a body without a
+//!   tail, an empty argument such as in `f(,)`, which is omitted), a segment
+//!   that is exactly one expression node is that expression, and **any
+//!   other segment is one [`Expr::Error`]** that spans its non-trivia
+//!   elements. In particular, a valid expression next to an error node is
+//!   not kept: `{ 1 + 2 }`, `{ 42; }` and `{ 1 2 }` have an error tail, and
+//!   `f(1 + 2, 3)` has the arguments error and `3`. This keeps semantic
+//!   analysis from reporting problems of an expression whose source the
+//!   user is likely to change while fixing the syntax error (`{ answer; }`
+//!   is not also a type mismatch), while the rest of the body, such as the
+//!   call to `f` and its argument count, is still analyzed.
+//! - **Incomplete expressions:** the tail of a body without `}` and a call
+//!   whose argument list has no `)` are error expressions, because their
+//!   source is incomplete; the parser reported the missing `}` or `)`.
+//! - **Literals:** a valid integer literal becomes [`Expr::IntLiteral`]
+//!   with the value of its digits in its base, without prefix and
+//!   separators (decision 0005-milestone-1-grammar, §6), computed by
+//!   [`IntValue::from_str_radix`] without any bound. A malformed literal,
+//!   which the lexer reported, becomes [`Expr::Error`].
+//! - **Names and calls:** a name reference becomes [`Expr::Name`] and a
+//!   call [`Expr::Call`] with its callee and arguments in source order.
+//!
+//! Expressions are lowered with an explicit stack instead of recursion,
+//! so deeply nested calls cannot overflow the call stack.
+//!
+//! ```
+//! use backseat_ast::{Expr, lower};
+//! use backseat_base::SourceMap;
+//!
+//! let text = "function main() ~> I32 { answer(1 + 2) }\nfunction () ~> I32 { 0x2A }";
+//! let mut sources = SourceMap::new();
+//! let file = sources.add("main.bs", text)?;
+//! let parse = backseat_syntax::parse(file, text)?;
+//! assert_eq!(parse.diagnostics().len(), 2); // `+` and the missing name
+//!
+//! let ast = lower(&parse)?;
+//! assert_eq!(
+//!     ast.dump(),
+//!     r#"file @ file #0 0..68
+//!   function: fn0 @ 0..40
+//!     name: "main" @ 9..13
+//!     params: params0 @ 13..15
+//!     return type: type0 name "I32" @ 19..22
+//!     body: block0 @ 23..40
+//!       tail: expr2 call @ 25..38
+//!         callee: expr0 name "answer" @ 25..31
+//!         argument: expr1 error @ 32..37
+//!   function: fn1 @ 41..68
+//!     name: <missing>
+//!     params: params1 @ 50..52
+//!     return type: type1 name "I32" @ 56..59
+//!     body: block1 @ 60..68
+//!       tail: expr3 int 42 @ 62..66
+//! "#
+//! );
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 //!
 //! # Dump format
 //!
@@ -165,11 +272,13 @@ mod ast;
 mod dump;
 mod id;
 mod int_value;
+mod lower;
 mod node;
 mod provenance;
 
 pub use ast::{Ast, AstError};
 pub use id::{BlockId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, TypeExprId};
 pub use int_value::{IntValue, ParseIntValueError};
+pub use lower::lower;
 pub use node::{Block, Expr, Function, Ident, ParamList, TypeExpr};
 pub use provenance::Provenance;

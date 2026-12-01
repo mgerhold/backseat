@@ -1,0 +1,27 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+assertion_line: 120
+expression: render(RICH_PROGRAM)
+---
+--- source ---
+// leading comment
+function /* a */ answer /* b */ ( /* c */ ) /* d */ ~> /* e */ I32 /* f */ {
+    // tail
+    f /* g */ ( /* h */ 0x2A /* i */ , g()() , ) /* j */
+}
+// trailing comment
+
+--- ast ---
+file @ file #0 0..187
+  function: fn0 @ 19..166
+    name: "answer" @ 36..42
+    params: params0 @ 51..62
+    return type: type0 name "I32" @ 82..85
+    body: block0 @ 94..166
+      tail: expr5 call @ 112..156
+        callee: expr0 name "f" @ 112..113
+        argument: expr1 int 42 @ 132..136
+        argument: expr4 call @ 147..152
+          callee: expr3 call @ 147..150
+            callee: expr2 name "g" @ 147..148
+--- syntax diagnostics ---

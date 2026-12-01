@@ -1,0 +1,122 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+assertion_line: 146
+expression: "render_all(&[\"function main() ~> I32 { 1 + 2 }\",\n\"function main() ~> I32 { 42; }\", \"function main() ~> I32 { 1 2 }\",\n\"function main() ~> I32 { + }\", \"function main() ~> I32 { € }\",\n\"function main() ~> I32 { (42) }\", \"function main() ~> I32 {\",\n\"function main() ~> I32 {\\n    answer()\\n\", \"function main() ~> I32 {}\\n\",])"
+---
+--- source ---
+function main() ~> I32 { 1 + 2 }
+--- ast ---
+file @ file #0 0..32
+  function: fn0 @ 0..32
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..32
+      tail: expr0 error @ 25..30
+--- syntax diagnostics ---
+unsupported operator `+` @ 27..28
+
+--- source ---
+function main() ~> I32 { 42; }
+--- ast ---
+file @ file #0 0..30
+  function: fn0 @ 0..30
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..30
+      tail: expr0 error @ 25..28
+--- syntax diagnostics ---
+`;` is not supported yet; the last expression of a body is its value @ 27..28
+
+--- source ---
+function main() ~> I32 { 1 2 }
+--- ast ---
+file @ file #0 0..30
+  function: fn0 @ 0..30
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..30
+      tail: expr0 error @ 25..28
+--- syntax diagnostics ---
+expected `}`, found `2` @ 27..28
+
+--- source ---
+function main() ~> I32 { + }
+--- ast ---
+file @ file #0 0..28
+  function: fn0 @ 0..28
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..28
+      tail: expr0 error @ 25..26
+--- syntax diagnostics ---
+unsupported operator `+` @ 25..26
+
+--- source ---
+function main() ~> I32 { € }
+--- ast ---
+file @ file #0 0..30
+  function: fn0 @ 0..30
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..30
+      tail: expr0 error @ 25..28
+--- syntax diagnostics ---
+unexpected character `€` (U+20AC) @ 25..28
+
+--- source ---
+function main() ~> I32 { (42) }
+--- ast ---
+file @ file #0 0..31
+  function: fn0 @ 0..31
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..31
+      tail: expr0 error @ 25..29
+--- syntax diagnostics ---
+parenthesized expressions are not supported yet @ 25..26
+
+--- source ---
+function main() ~> I32 {
+--- ast ---
+file @ file #0 0..24
+  function: fn0 @ 0..24
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..24
+      tail: expr0 error @ 24..24
+--- syntax diagnostics ---
+unclosed `{` @ 23..24
+
+--- source ---
+function main() ~> I32 {
+    answer()
+
+--- ast ---
+file @ file #0 0..38
+  function: fn0 @ 0..38
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..38
+      tail: expr0 error @ 29..37
+--- syntax diagnostics ---
+unclosed `{` @ 23..24
+
+--- source ---
+function main() ~> I32 {}
+
+--- ast ---
+file @ file #0 0..26
+  function: fn0 @ 0..25
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..25
+--- syntax diagnostics ---

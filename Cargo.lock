@@ -79,6 +79,7 @@ name = "backseat-ast"
 version = "0.1.0"
 dependencies = [
  "backseat-base",
+ "backseat-syntax",
  "insta",
  "thiserror",
 ]

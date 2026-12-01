@@ -1,0 +1,326 @@
+//! Lowering of the full CST of `backseat-syntax` to the AST.
+//!
+//! See the [crate documentation](crate#lowering) for the rules.
+
+use std::vec;
+
+use backseat_base::{FileId, Span, TextRange, TextSize};
+use backseat_syntax::cst::{self, AstNode};
+use backseat_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode};
+
+use crate::ast::{Ast, AstError};
+use crate::id::{BlockId, ExprId, ParamListId, TypeExprId};
+use crate::int_value::IntValue;
+use crate::node::{Block, Expr, Function, Ident, ParamList, TypeExpr};
+use crate::provenance::Provenance;
+
+/// Lowers the CST of a parsed file to an AST.
+///
+/// `parse` should be the full CST returned by
+/// [`backseat_syntax::parse`], in which the expression stage has parsed the
+/// bodies. Lowering is error tolerant: it accepts the CST of every input,
+/// never panics and turns error nodes and missing parts into error nodes or
+/// absent optional parts of the AST, as described in the
+/// [crate documentation](crate#lowering).
+///
+/// Lowering reports **no diagnostics**: every problem of the CST is a
+/// lexical or syntax error that [`Parse::diagnostics`] already contains, and
+/// lowering finds no others. Consumers report `parse.diagnostics()`
+/// together with the diagnostics of later stages.
+///
+/// # Errors
+///
+/// Returns [`AstError::TooManyNodes`] if the file has more nodes of a kind
+/// than the AST can address (`u32::MAX`); since every node except those
+/// for missing parts covers at least one byte of the file, this is not
+/// expected in practice.
+pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
+    let source_file = parse.source_file();
+    let mut lowerer = Lowerer {
+        file: parse.file(),
+        ast: Ast::new(Provenance::Source(Span::new(
+            parse.file(),
+            source_file.syntax().text_range(),
+        ))),
+    };
+    for function in source_file.functions() {
+        lowerer.function(&function)?;
+    }
+    Ok(lowerer.ast)
+}
+
+/// The state of a lowering: the AST built so far and the file whose spans
+/// the provenance refers to.
+struct Lowerer {
+    /// The parsed file.
+    file: FileId,
+    /// The AST under construction.
+    ast: Ast,
+}
+
+/// An expression that remains to be lowered.
+enum Operand {
+    /// An expression node of the CST.
+    Expr(cst::Expr),
+    /// Erroneous or incomplete source, lowered to [`Expr::Error`] with
+    /// this range.
+    Error(TextRange),
+}
+
+/// A call whose callee or arguments are being lowered.
+struct PendingCall {
+    /// The range of the call node.
+    range: TextRange,
+    /// The lowered callee, once it is lowered.
+    callee: Option<ExprId>,
+    /// The arguments lowered so far.
+    args: Vec<ExprId>,
+    /// The arguments that remain to be lowered, in source order.
+    remaining: vec::IntoIter<Operand>,
+}
+
+impl Lowerer {
+    /// Source provenance of `range` in the lowered file.
+    const fn source(&self, range: TextRange) -> Provenance {
+        Provenance::Source(Span::new(self.file, range))
+    }
+
+    /// Lowers a function declaration and adds it to the file root.
+    fn function(&mut self, function: &cst::Function) -> Result<(), AstError> {
+        let syntax = function.syntax();
+        let return_type = function.return_type();
+        let body = function.body();
+        let start_of = |node: Option<&SyntaxNode>| node.map(|node| node.text_range().start());
+
+        let name = function
+            .name()
+            .map(|token| Ident::new(token.text(), self.source(token.text_range())));
+
+        let params_range = function.parameter_list().map_or_else(
+            || {
+                let next = start_of(return_type.as_ref().map(AstNode::syntax))
+                    .or_else(|| start_of(body.as_ref().map(AstNode::syntax)));
+                gap(syntax, next)
+            },
+            |params| params.syntax().text_range(),
+        );
+        let params = self.param_list(params_range)?;
+
+        let return_type = match &return_type {
+            Some(return_type) => self.return_type(return_type)?,
+            None => self.alloc_type_expr(
+                TypeExpr::Error,
+                gap(syntax, start_of(body.as_ref().map(AstNode::syntax))),
+            )?,
+        };
+
+        let body = if let Some(block) = &body {
+            self.block(block)?
+        } else {
+            // A function without a body ended early at a header error; the
+            // error tail keeps type checking from also reporting a missing
+            // tail expression.
+            let range = gap(syntax, None);
+            let tail = self.lower_expr(Operand::Error(range))?;
+            self.alloc_block(Some(tail), range)?
+        };
+
+        self.ast.add_function(
+            Function::new(name, params, return_type, body),
+            self.source(syntax.text_range()),
+        )?;
+        Ok(())
+    }
+
+    /// Allocates an empty parameter list with the range.
+    fn param_list(&mut self, range: TextRange) -> Result<ParamListId, AstError> {
+        let provenance = self.source(range);
+        self.ast.alloc_param_list(ParamList::new(), provenance)
+    }
+
+    /// Allocates a type expression with the range.
+    fn alloc_type_expr(
+        &mut self,
+        type_expr: TypeExpr,
+        range: TextRange,
+    ) -> Result<TypeExprId, AstError> {
+        let provenance = self.source(range);
+        self.ast.alloc_type_expr(type_expr, provenance)
+    }
+
+    /// Allocates a block with the tail expression and range.
+    fn alloc_block(&mut self, tail: Option<ExprId>, range: TextRange) -> Result<BlockId, AstError> {
+        let provenance = self.source(range);
+        self.ast.alloc_block(Block::new(tail), provenance)
+    }
+
+    /// Lowers the type of a return type node: a type name, or an error if
+    /// the type name is missing.
+    fn return_type(&mut self, return_type: &cst::ReturnType) -> Result<TypeExprId, AstError> {
+        let name = return_type
+            .type_name()
+            .and_then(|type_name| Some((type_name.ident()?, type_name.syntax().text_range())));
+        match name {
+            Some((ident, range)) => {
+                self.alloc_type_expr(TypeExpr::Name(ident.text().to_owned()), range)
+            }
+            None => self.alloc_type_expr(TypeExpr::Error, gap(return_type.syntax(), None)),
+        }
+    }
+
+    /// Lowers a body.
+    fn block(&mut self, block: &cst::Block) -> Result<BlockId, AstError> {
+        let range = block.syntax().text_range();
+        let contents: Vec<SyntaxElement> = block
+            .token_group()
+            .map(|group| group.syntax().children_with_tokens().collect())
+            .unwrap_or_default();
+        let mut tail = segment(&contents);
+        if block.r_brace().is_none() {
+            // An unclosed body is incomplete; the parser reported it.
+            let contents_range = match tail {
+                Some(Operand::Expr(ref expr)) => expr.syntax().text_range(),
+                Some(Operand::Error(range)) => range,
+                None => TextRange::empty(range.end()),
+            };
+            tail = Some(Operand::Error(contents_range));
+        }
+        let tail = tail.map(|tail| self.lower_expr(tail)).transpose()?;
+        self.alloc_block(tail, range)
+    }
+
+    /// Lowers an expression and returns its ID.
+    ///
+    /// Calls nest arbitrarily deeply in their callees and arguments, so the
+    /// expression tree is lowered with an explicit stack of pending calls
+    /// instead of recursion. Children are allocated before their parents.
+    fn lower_expr(&mut self, operand: Operand) -> Result<ExprId, AstError> {
+        let mut pending: Vec<PendingCall> = Vec::new();
+        let mut next = operand;
+        loop {
+            // Descend into `next` until a leaf (or an erroneous call) is
+            // lowered.
+            let (expr, range) = match next {
+                Operand::Error(range) => (Expr::Error, range),
+                Operand::Expr(cst::Expr::Literal(literal)) => {
+                    let value = literal.digits().and_then(|digits| {
+                        IntValue::from_str_radix(digits.digits(), digits.radix()).ok()
+                    });
+                    (
+                        value.map_or(Expr::Error, Expr::IntLiteral),
+                        literal.syntax().text_range(),
+                    )
+                }
+                Operand::Expr(cst::Expr::NameRef(name)) => (
+                    name.ident()
+                        .map_or(Expr::Error, |ident| Expr::Name(ident.text().to_owned())),
+                    name.syntax().text_range(),
+                ),
+                Operand::Expr(cst::Expr::Call(call)) => {
+                    let range = call.syntax().text_range();
+                    if let Some((callee, args)) = call_parts(&call) {
+                        pending.push(PendingCall {
+                            range,
+                            callee: None,
+                            args: Vec::new(),
+                            remaining: args.into_iter(),
+                        });
+                        next = Operand::Expr(callee);
+                        continue;
+                    }
+                    (Expr::Error, range)
+                }
+            };
+            let mut done = self.ast.alloc_expr(expr, self.source(range))?;
+
+            // Ascend: hand the lowered expression to the call that waits for
+            // it, and allocate every call whose parts are complete.
+            loop {
+                let Some(mut call) = pending.pop() else {
+                    return Ok(done);
+                };
+                // The callee comes first, then the arguments.
+                let callee = match call.callee {
+                    None => {
+                        call.callee = Some(done);
+                        done
+                    }
+                    Some(callee) => {
+                        call.args.push(done);
+                        callee
+                    }
+                };
+                if let Some(operand) = call.remaining.next() {
+                    pending.push(call);
+                    next = operand;
+                    break;
+                }
+                let expr = Expr::Call {
+                    callee,
+                    args: call.args,
+                };
+                done = self.ast.alloc_expr(expr, self.source(call.range))?;
+            }
+        }
+    }
+}
+
+/// The callee and the argument operands of a complete call, or `None` if
+/// the call is incomplete: its callee or argument list is missing, or the
+/// argument list has no `)`.
+fn call_parts(call: &cst::Call) -> Option<(cst::Expr, Vec<Operand>)> {
+    let callee = call.callee()?;
+    let argument_list = call.argument_list()?;
+    argument_list.r_paren()?;
+    let mut args = Vec::new();
+    let mut current = Vec::new();
+    for element in argument_list.syntax().children_with_tokens() {
+        let kind = element.kind();
+        if kind == SyntaxKind::Comma {
+            args.extend(segment(&std::mem::take(&mut current)));
+        } else if kind != SyntaxKind::LParen && kind != SyntaxKind::RParen {
+            current.push(element);
+        }
+    }
+    args.extend(segment(&current));
+    Some((callee, args))
+}
+
+/// Lowers a segment of an expression context: the contents of a body or
+/// one argument of a call.
+///
+/// An empty segment (only trivia) has no expression. A segment that is
+/// exactly one expression node is that expression. Any other segment
+/// contains erroneous source (an error node, possibly next to an
+/// expression, or tokens the expression stage did not parse); it becomes an
+/// error expression that covers its non-trivia elements.
+fn segment(elements: &[SyntaxElement]) -> Option<Operand> {
+    let mut significant = elements
+        .iter()
+        .filter(|element| !element.kind().is_trivia());
+    let first = significant.next()?;
+    let last = significant.next_back();
+    if last.is_none()
+        && let Some(expr) = first.as_node().cloned().and_then(cst::Expr::cast)
+    {
+        return Some(Operand::Expr(expr));
+    }
+    let start = first.text_range().start();
+    let end = last.unwrap_or(first).text_range().end();
+    Some(Operand::Error(TextRange::new(start, end)))
+}
+
+/// The empty range for a missing part of `parent`: directly after the last
+/// non-trivia child of `parent` that ends at or before `before`, or after
+/// all of them if `before` is `None`. Without such a child, the range is at
+/// the start of `parent`.
+fn gap(parent: &SyntaxNode, before: Option<TextSize>) -> TextRange {
+    let end = parent
+        .children_with_tokens()
+        .filter(|element| !element.kind().is_trivia())
+        .map(|element| element.text_range().end())
+        .take_while(|&end| before.is_none_or(|before| end <= before))
+        .last()
+        .unwrap_or_else(|| parent.text_range().start());
+    TextRange::empty(end)
+}
