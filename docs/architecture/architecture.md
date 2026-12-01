@@ -269,6 +269,8 @@ Diagnostics have a renderer-independent structured representation. Ariadne rende
 
 The language server is a protocol adapter over reusable IDE services. The formatter operates on source syntax, and the linter can consume both syntax and semantic queries. Mandatory language rules are compiler errors, not configurable lint rules.
 
+For Milestone 1, `backseat-ide` (#85) owns the open documents (identified by opaque strings, replaced in full by each change with a strictly increasing version) and parses each version eagerly; each document version owns a single-file source map, so repeated changes do not grow a shared map. It provides the syntax diagnostics and the document symbols (functions with their full and name spans) of a document; its [crate documentation](../../crates/backseat-ide/src/lib.rs) is the detailed reference.
+
 **Proposed policy details:** IDE analysis must not automatically grant arbitrary compile-time access to the machine. Pure computation, reflection and permitted AST transformations can run with bounded resources. External filesystem access is restricted; network access and interactive input are disabled for normal IDE analysis. Explicit trusted builds may grant capabilities according to a permission policy. Limits, cancellation and unavailable-capability diagnostics should be added with the interpreter rather than retrofitted later. An incomplete semantic result is preferable to a frozen editor or silently assuming a generated declaration exists.
 
 The exact permission/effect taxonomy and enforcement implementation remain open.
