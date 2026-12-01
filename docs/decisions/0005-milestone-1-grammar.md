@@ -6,6 +6,8 @@
 
 Amended 2026-11-30 (approved by the project owner): clarifications of literal and byte-order-mark edge cases found while implementing the lexer (#67), and a dedicated message for a lone `\r`; see [§2](#2-whitespace-and-line-terminators), [§6](#6-integer-literals) and [§7](#7-punctuation-and-symbol-characters).
 
+Amended 2026-12-01 (approved by the project owner): header recovery rules of the structural parser found while implementing it (#68): recovery also resumes at the next expected header item, only the first problem of a function header is reported, and a parameter list without `)` reports only the missing `)`; see [§10](#10-stage-split-and-core-operator-environment).
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended by the decisions of the features that need them, and they must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
 ## Context
@@ -242,6 +244,14 @@ The wording says nothing about a unit type or about what an empty block evaluate
 ### 10. Stage split and core operator environment
 
 **Stage 1 — structural parsing (#68)** handles everything outside function bodies: `function`, the name, the parameter list, `~>`, the type expression and the braces of the body. The **unresolved token group** of a function is every token (including trivia) between the body's `{` and the `}` that matches it. To find the matching `}`, the structural parser counts only `{` and `}` tokens; parentheses are matched by the expression stage, so a stray `(` cannot swallow the rest of the file. If the file ends before the matching `}`, the structural parser reports "unclosed `{`" with the primary label on the opening `{`, and the group extends to the end of the file. Recovery after other structural errors resynchronizes at the next `function` keyword or `}` (#68).
+
+*Amendment:* recovery in a **function header** (the name, `(`, `)`, `~>`, the type expression and the `{` of the body) follows these rules:
+
+- If an expected header item is not found and the next token is a later header item, the expected item is **missing** and parsing continues with that token. For example, `function main() I32 { 42 }` reports "expected `~>`, found `I32`" and still parses `I32` as the return type, and `function main() { 42 }` reports only the missing `~>`.
+- Any other unexpected token is skipped, together with the following tokens up to the next expected header item, so parsing **resumes at the next expected header item** as well: `function main() ~> I32 + 1 { 42 }` reports "expected `{`, found `+`" and keeps the body. The next `function` keyword, a `}` and the end of the file still end the function early, as above.
+- **Only the first problem of a function header is reported**; further problems in the same header are reported once the first one is fixed. Parameters ("parameters are not supported yet", [§8](#8-grammar)) and an unclosed `{` are reported separately, because their recovery is exact.
+- If no `)` follows the tokens after `(` before a `{`, a `}`, the next `function` keyword or the end of the file, the tokens need not be parameters, so only the missing `)` is reported: `function main(x ~> I32 {` reports "expected `)`, found `{`".
+- If the function ends before the token that is found (the next `function` keyword or the end of the file), the primary label is empty and directly after the last token of the function, so that it lies within the function ([decision 0008 §7](0008-formatting-rules.md#7-syntax-errors)).
 
 **Stage 2 — operator environment.** In Milestone 1 there are no operator declarations; the environment is the fixed **core environment** below, passed to the expression parser as data ([#69](https://github.com/mgerhold/backseat/issues/69)). It is provisional: in Milestone 4 the call operator is expected to come from a library ([language design record §19](../language/language-design-decisions.md#19-operators-patterns-and-the-prelude)).
 
