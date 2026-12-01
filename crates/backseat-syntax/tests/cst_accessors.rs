@@ -1,12 +1,14 @@
 //! Tests of the typed CST accessors: they find the parts of complete
-//! declarations and return `None` for the parts that erroneous input lacks.
+//! declarations and expressions and return `None` for the parts that
+//! erroneous input lacks.
 #![cfg(test)]
 
 use backseat_base::SourceMap;
 use backseat_syntax::cst::{
-    AstNode as _, Block, Function, ParameterList, ReturnType, SourceFile, TokenGroup, TypeName,
+    ArgumentList, AstNode as _, Block, Call, Expr, Function, Literal, NameRef, ParameterList,
+    ReturnType, SourceFile, TokenGroup, TypeName,
 };
-use backseat_syntax::{BackseatLanguage, Parse, SyntaxKind, SyntaxToken, parse};
+use backseat_syntax::{BackseatLanguage, Parse, SyntaxKind, SyntaxToken, parse, parse_structure};
 use rowan::Language as _;
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
@@ -222,4 +224,178 @@ fn language_converts_raw_kinds() {
         BackseatLanguage::kind_from_raw(rowan::SyntaxKind(u16::MAX)),
         SyntaxKind::ErrorNode
     );
+}
+
+/// The tail expression of the only function of `text`.
+fn tail(text: &str) -> Option<Expr> {
+    let [function] = functions(text).try_into().unwrap();
+    function.body().unwrap().tail_expression()
+}
+
+/// The tail expression of a function `main` with the body `contents`.
+fn tail_of(contents: &str) -> Option<Expr> {
+    tail(&format!("function main() ~> I32 {{ {contents} }}"))
+}
+
+/// The call `expression`, after checking that it is one.
+fn call(expression: Option<Expr>) -> Call {
+    match expression {
+        Some(Expr::Call(call)) => call,
+        other => panic!("expected a call, got {other:?}"),
+    }
+}
+
+/// A short description of `expression` for comparisons: the literal or the
+/// name, or `callee(arguments)` for a call.
+fn describe(expression: &Expr) -> String {
+    match expression {
+        Expr::Literal(literal) => text(literal.int_literal()).unwrap(),
+        Expr::NameRef(name) => text(name.ident()).unwrap(),
+        Expr::Call(call) => {
+            let arguments: Vec<_> = call
+                .argument_list()
+                .unwrap()
+                .arguments()
+                .map(|argument| describe(&argument))
+                .collect();
+            format!(
+                "{}({})",
+                describe(&call.callee().unwrap()),
+                arguments.join(", ")
+            )
+        }
+    }
+}
+
+#[test]
+fn reference_program_expressions() {
+    let functions = functions(REFERENCE_PROGRAM);
+    let [answer, main] = functions.as_slice() else {
+        panic!("expected two functions, got {functions:?}");
+    };
+    let Some(Expr::Literal(literal)) = answer.body().unwrap().tail_expression() else {
+        panic!("expected a literal");
+    };
+    assert_eq!(text(literal.int_literal()), Some("42".to_owned()));
+    assert_eq!(literal.syntax().to_string(), "42");
+
+    let call = call(main.body().unwrap().tail_expression());
+    let Some(Expr::NameRef(callee)) = call.callee() else {
+        panic!("expected a name as callee");
+    };
+    assert_eq!(text(callee.ident()), Some("answer".to_owned()));
+    let arguments = call.argument_list().unwrap();
+    assert_eq!(text(arguments.l_paren()), Some("(".to_owned()));
+    assert_eq!(text(arguments.r_paren()), Some(")".to_owned()));
+    assert_eq!(arguments.arguments().count(), 0);
+    assert_eq!(
+        main.body().unwrap().token_group().unwrap().expression(),
+        Some(Expr::Call(call))
+    );
+}
+
+#[test]
+fn expressions_have_the_expected_structure() {
+    for (contents, expected) in [
+        ("answer", "answer"),
+        ("0x2A", "0x2A"),
+        ("f()()", "f()()"),
+        ("42()", "42()"),
+        ("f(1, g(x), h()(2),)", "f(1, g(x), h()(2))"),
+        ("f /* c */ ( // d\n a, )", "f(a)"),
+    ] {
+        let expression = tail_of(contents).unwrap();
+        assert_eq!(describe(&expression), expected, "{contents:?}");
+        assert_eq!(expression.syntax().to_string(), contents, "{contents:?}");
+    }
+}
+
+#[test]
+fn chained_calls_associate_to_the_left() {
+    let outer = call(tail_of("f(1)(2)"));
+    let inner = call(outer.callee());
+    assert_eq!(inner.syntax().to_string(), "f(1)");
+    let arguments: Vec<_> = outer
+        .argument_list()
+        .unwrap()
+        .arguments()
+        .map(|argument| describe(&argument))
+        .collect();
+    assert_eq!(arguments, ["2"]);
+}
+
+#[test]
+fn missing_expression_parts_are_none() {
+    // No tail expression.
+    assert_eq!(tail("function main() ~> I32 {}"), None);
+    assert_eq!(tail_of("/* only a comment */"), None);
+    assert_eq!(tail_of("+ 1"), None);
+    assert_eq!(tail_of("(42)"), None);
+    // In the structural CST, bodies are unresolved.
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", REFERENCE_PROGRAM).unwrap();
+    let structure = parse_structure(file, REFERENCE_PROGRAM).unwrap();
+    for function in structure.source_file().functions() {
+        assert_eq!(function.body().unwrap().tail_expression(), None);
+    }
+    // No `)`.
+    let unclosed = call(tail_of("f(1"));
+    let arguments = unclosed.argument_list().unwrap();
+    assert_eq!(arguments.r_paren(), None);
+    assert_eq!(arguments.arguments().count(), 1);
+    // A missing argument is absent; error nodes are not arguments.
+    let arguments: Vec<_> = call(tail_of("f(,1, 2 + 3, 4)"))
+        .argument_list()
+        .unwrap()
+        .arguments()
+        .map(|argument| describe(&argument))
+        .collect();
+    assert_eq!(arguments, ["1", "2", "4"]);
+    // The expression stays when tokens follow it.
+    assert_eq!(describe(&tail_of("1 + 2").unwrap()), "1");
+}
+
+#[test]
+fn token_groups_contain_all_tokens_of_the_body() {
+    let group = functions("function main() ~> I32 { f(1, x) + 2 }")[0]
+        .body()
+        .unwrap()
+        .token_group()
+        .unwrap();
+    assert_eq!(
+        group_texts(&group),
+        [
+            " ", "f", "(", "1", ",", " ", "x", ")", " ", "+", " ", "2", " "
+        ]
+    );
+}
+
+#[test]
+fn expression_casts_check_the_kind() {
+    let call = call(tail_of("f(1)"));
+    let callee = call.callee().unwrap().syntax().clone();
+    let argument_list = call.argument_list().unwrap().syntax().clone();
+    let literal = argument_list.first_child().unwrap();
+    let nodes = [call.syntax().clone(), callee, argument_list, literal];
+    for node in nodes {
+        let kind = node.kind();
+        assert_eq!(Call::cast(node.clone()).is_some(), kind == SyntaxKind::Call);
+        assert_eq!(
+            NameRef::cast(node.clone()).is_some(),
+            kind == SyntaxKind::NameRef
+        );
+        assert_eq!(
+            Literal::cast(node.clone()).is_some(),
+            kind == SyntaxKind::Literal
+        );
+        assert_eq!(
+            ArgumentList::cast(node.clone()).is_some(),
+            kind == SyntaxKind::ArgumentList
+        );
+        let expression = Expr::cast(node.clone());
+        assert_eq!(expression.is_some(), kind != SyntaxKind::ArgumentList);
+        if let Some(expression) = expression {
+            assert_eq!(expression.syntax(), &node);
+        }
+    }
 }

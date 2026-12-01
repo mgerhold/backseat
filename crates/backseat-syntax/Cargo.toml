@@ -1,6 +1,6 @@
 [package]
 name = "backseat-syntax"
-description = "Handwritten lossless lexer, structural parser and Rowan CST of the Backseat language"
+description = "Handwritten lossless lexer, structural and expression parsers and Rowan CST of the Backseat language"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

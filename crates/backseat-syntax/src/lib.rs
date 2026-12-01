@@ -1,7 +1,14 @@
 //! Syntax of the Backseat language. Currently this crate contains the
-//! handwritten, lossless lexer of the Milestone 1 subset and the structural
-//! parser, which builds the lossless, error-tolerant concrete syntax tree
-//! (CST) with [Rowan](https://docs.rs/rowan); the expression parser follows.
+//! handwritten, lossless lexer of the Milestone 1 subset, the structural
+//! parser and the configurable expression parser, which together build the
+//! lossless, error-tolerant concrete syntax tree (CST) with
+//! [Rowan](https://docs.rs/rowan).
+//!
+//! [`parse`] is the entry point for the later stages and tools: it runs both
+//! parsing stages with the core operator environment and returns the full
+//! CST. [`parse_structure`] runs only the structural parser, and
+//! [`parse_with_environment`] runs both stages with another
+//! [`OperatorEnvironment`].
 //!
 //! # Lexer
 //!
@@ -88,11 +95,12 @@
 //!
 //! # Structural parser
 //!
-//! [`parse`] lexes a source text and parses it with a handwritten parser
-//! into a lossless CST ([`Parse`]), the first of the parsing stages of
-//! decision record 0005, §10. It handles everything outside function
+//! [`parse_structure`] lexes a source text and parses it with a handwritten
+//! parser into a lossless CST ([`Parse`]), the first of the parsing stages
+//! of decision record 0005, §10. It handles everything outside function
 //! bodies; the contents of a body stay an unresolved token group for the
-//! expression stage. The grammar is that of decision 0005, §8:
+//! [expression stage](#expression-parser). The grammar is that of decision
+//! 0005, §8:
 //!
 //! ```text
 //! source_file   = { function_decl } ;
@@ -104,8 +112,9 @@
 //! ## Tree shape
 //!
 //! The node kinds are the [`SyntaxKind`]s after [`SyntaxKind::Error`]
-//! ([`SyntaxKind::is_node`]); [`cst`] has a typed view of each. The CST of
-//! the reference program's first function, without trivia, is:
+//! ([`SyntaxKind::is_node`]); [`cst`] has a typed view of each. The
+//! structural CST of the reference program's first function, without trivia,
+//! is:
 //!
 //! ```text
 //! SourceFile
@@ -138,7 +147,8 @@
 //!
 //! - A **token group** owns every token between the `{` and the matching `}`
 //!   of its body, including the trivia directly after `{` and directly
-//!   before `}`. If the body is not closed, the group, and with it the
+//!   before `}`. The nodes that the expression stage adds inside it follow
+//!   the next rule. If the body is not closed, the group, and with it the
 //!   block and the function, extends to the end of the file, including the
 //!   trailing trivia.
 //! - **Every other node starts with its first non-trivia token and ends
@@ -148,7 +158,10 @@
 //!   belongs to the `SourceFile` node, so a comment above a function is not
 //!   part of the `Function` node; trivia between `function` and the name
 //!   belongs to the `Function` node, and trivia between `~>` and the type
-//!   to the `ReturnType` node.
+//!   to the `ReturnType` node. In the full CST, trivia between a callee and
+//!   its `(` belongs to the `Call` node, trivia inside the parentheses
+//!   (after `(`, around `,`, before `)`) to the `ArgumentList` node, and
+//!   trivia before and after the tail expression to the token group.
 //!
 //! As a consequence, the node structure, the node ranges without their
 //! trivia and the syntax diagnostics depend only on the non-trivia tokens:
@@ -206,13 +219,13 @@
 //!
 //! ```
 //! use backseat_base::SourceMap;
-//! use backseat_syntax::parse;
+//! use backseat_syntax::parse_structure;
 //!
 //! let mut sources = SourceMap::new();
 //! let text = "function answer() ~> I32 { 42 }";
 //! let file = sources.add("answer.bs", text)?;
 //!
-//! let parse = parse(file, text)?;
+//! let parse = parse_structure(file, text)?;
 //! assert!(parse.diagnostics().is_empty());
 //! assert_eq!(parse.syntax().to_string(), text);
 //!
@@ -225,14 +238,149 @@
 //! # use backseat_syntax::cst::AstNode as _;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! # Expression parser
+//!
+//! The expression stage is the third parsing stage of decision record 0005,
+//! §10 (the second is the construction of the operator environment, which
+//! is fixed in Milestone 1). It is a Pratt parser: literals and names are
+//! its atoms, and every operator comes from the [`OperatorEnvironment`]
+//! passed to it. [`parse`] uses the
+//! [core environment](OperatorEnvironment::core), which contains only the
+//! postfix call. The stage parses the token group of every body according to
+//! the expression grammar of decision 0005, §8:
+//!
+//! ```text
+//! block_contents = [ expression ] ;
+//! expression     = primary , { call_suffix } ;
+//! primary        = INT | IDENT ;
+//! call_suffix    = "(" , [ arguments ] , ")" ;
+//! arguments      = expression , { "," , expression } , [ "," ] ;
+//! ```
+//!
+//! ## Tree shape
+//!
+//! The token group node stays and contains the parsed nodes: at most one
+//! expression, the tail expression, and an error node for any tokens after
+//! it. An expression is a [`SyntaxKind::Literal`] node (around an
+//! [`SyntaxKind::IntLiteral`] token, valid or malformed), a
+//! [`SyntaxKind::NameRef`] node (around an [`SyntaxKind::Ident`] token) or a
+//! [`SyntaxKind::Call`] node, which contains the callee expression and a
+//! [`SyntaxKind::ArgumentList`] node with the `(`, the argument expressions,
+//! the `,` tokens and the `)`. Chained calls nest to the left: in `f()()`,
+//! the callee of the outer call is the call `f()`. The token group of `main`
+//! in the reference program, without trivia, is:
+//!
+//! ```text
+//! TokenGroup
+//!   Call
+//!     NameRef
+//!       Ident "answer"
+//!     ArgumentList
+//!       LParen "("
+//!       RParen ")"
+//! ```
+//!
+//! Missing parts are absent: an empty body has no expression, `f(,)` has an
+//! argument list with only `(`, `,` and `)`, and an argument list that the
+//! body ends in lacks its `)`. Skipped tokens are wrapped in
+//! [`SyntaxKind::ErrorNode`]s; error nodes are not expressions
+//! ([`cst::Expr`]).
+//!
+//! ## Error recovery
+//!
+//! - **After the tail expression,** or if the body does not start with an
+//!   expression, all remaining tokens form one error node.
+//! - **Inside an argument list,** the tokens of an erroneous argument, up to
+//!   the next `,` or `)` outside parentheses and braces, form one error
+//!   node, and parsing continues after them. If the body ends first, the
+//!   open argument lists end there without `)`.
+//! - **Only the first problem of a body is reported**, as for function
+//!   headers. Tokens of kind [`SyntaxKind::Error`], which the lexer
+//!   reported, are skipped without a diagnostic and count as that first
+//!   problem. If the body is not closed, the structural parser reports the
+//!   unclosed `{`, and the end of the body is not reported again.
+//!
+//! The messages are:
+//!
+//! - "unsupported operator `+`" for a `Punct` token other than `;` where an
+//!   expression or an operator may stand, and for a `(` after an expression
+//!   if the environment has no call operator;
+//! - "`;` is not supported yet; the last expression of a body is its value"
+//!   for a `;` anywhere in a body;
+//! - "parenthesized expressions are not supported yet" and "nested blocks
+//!   are not supported yet" for a `(` or `{` where an expression is
+//!   expected;
+//! - "expected an expression or `)`, found …" (e.g. `f(,)`), "expected an
+//!   expression or `}`, found …", "expected `,` or `)`, found …" and
+//!   "expected `}`, found …" (e.g. a second expression) for other tokens.
+//!
+//! The primary label is on the token found; at the end of a body, it is on
+//! the `}` that closes the body.
+//!
+//! ## Depth limit
+//!
+//! The expression parser does not recurse either: open argument lists are
+//! kept on an explicit stack. Rowan, however, drops and compares trees
+//! recursively, so the height of an expression's tree is limited to 256
+//! nodes. Each call adds a level to its callee and two levels to its
+//! arguments, so `f(f(…f()…))` can nest 128 calls and `f()()…` can chain
+//! 255 calls. A call beyond the limit is reported as "expression is nested
+//! too deeply" on its `(`, and the rest of the body forms one error node.
+//!
+//! ## Diagnostics order
+//!
+//! [`Parse::diagnostics`] combines the diagnostics of all stages, ordered by
+//! the start of their primary labels; at equal offsets, lexical diagnostics
+//! come first, then structural ones, then those of the expression stage.
+//!
+//! ## Example
+//!
+//! ```
+//! use backseat_base::SourceMap;
+//! use backseat_syntax::cst::Expr;
+//! use backseat_syntax::{OperatorEnvironment, parse, parse_with_environment};
+//!
+//! let mut sources = SourceMap::new();
+//! let text = "function main() ~> I32 { answer() }";
+//! let file = sources.add("main.bs", text)?;
+//!
+//! let parse = parse(file, text)?;
+//! assert!(parse.diagnostics().is_empty());
+//! assert_eq!(parse.syntax().to_string(), text);
+//!
+//! let function = parse.source_file().functions().next().unwrap();
+//! assert_eq!(function.name().unwrap().text(), "main");
+//! let return_type = function.return_type().unwrap().type_name().unwrap();
+//! assert_eq!(return_type.ident().unwrap().text(), "I32");
+//! let Some(Expr::Call(call)) = function.body().unwrap().tail_expression() else {
+//!     panic!("expected a call");
+//! };
+//! let Some(Expr::NameRef(callee)) = call.callee() else {
+//!     panic!("expected a name");
+//! };
+//! assert_eq!(callee.ident().unwrap().text(), "answer");
+//! assert_eq!(call.argument_list().unwrap().arguments().count(), 0);
+//!
+//! // Without the call operator, the call is rejected.
+//! let parse = parse_with_environment(file, text, &OperatorEnvironment::new())?;
+//! let messages: Vec<_> = parse.diagnostics().iter().map(|d| d.message()).collect();
+//! assert_eq!(messages, ["unsupported operator `(`"]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 pub mod cst;
+mod expression;
 mod lexer;
 mod literal;
+mod operator;
 mod parser;
 mod syntax_kind;
 
 pub use cst::{BackseatLanguage, SyntaxElement, SyntaxNode, SyntaxToken};
 pub use lexer::{Lexed, TextTooLargeError, Token, lex};
-pub use parser::{Parse, parse};
+pub use operator::{
+    Associativity, Fixity, Operator, OperatorEnvironment, OperatorForm, Precedence,
+};
+pub use parser::{Parse, parse, parse_structure, parse_with_environment};
 pub use syntax_kind::SyntaxKind;

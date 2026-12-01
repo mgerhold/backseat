@@ -1,17 +1,25 @@
-//! The handwritten structural parser, which builds the lossless CST.
+//! The handwritten structural parser, which builds the lossless CST, and the
+//! entry points that run it alone or together with the expression stage.
 
 use backseat_base::{FileId, Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, Diagnostics};
 use rowan::{GreenNode, GreenNodeBuilder, Language as _};
 
-use crate::SyntaxKind;
 use crate::cst::{self, BackseatLanguage, SourceFile, SyntaxNode};
+use crate::expression::parse_expressions;
 use crate::lexer::{Lexed, TextTooLargeError, Token, lex};
+use crate::{OperatorEnvironment, SyntaxKind};
 
 /// The result of parsing a source text: the lossless CST and the lexical and
 /// syntax diagnostics.
+///
+/// [`parse`] and [`parse_with_environment`] return the full CST, in which the
+/// expression stage has parsed the bodies; [`parse_structure`] returns the
+/// structural CST, in which they are unresolved token groups.
 #[derive(Clone, Debug)]
 pub struct Parse {
+    /// The parsed file, which the diagnostic spans refer to.
+    file: FileId,
     /// The root of the CST, a [`SyntaxKind::SourceFile`] node.
     green: GreenNode,
     /// The lexical and syntax diagnostics, ordered by the start of their
@@ -20,6 +28,28 @@ pub struct Parse {
 }
 
 impl Parse {
+    /// The file that was parsed; the diagnostic spans refer to it.
+    #[must_use]
+    pub const fn file(&self) -> FileId {
+        self.file
+    }
+
+    /// Combines `green`, a CST of `file`, with `diagnostics`, which are
+    /// sorted as described in [`Parse::diagnostics`].
+    pub(crate) fn new(file: FileId, green: GreenNode, mut diagnostics: Vec<Diagnostic>) -> Self {
+        // A stable sort keeps the order of diagnostics at equal offsets.
+        diagnostics.sort_by_key(|diagnostic| {
+            diagnostic
+                .primary_label()
+                .map(|label| label.span().range().start())
+        });
+        Self {
+            file,
+            green,
+            diagnostics: diagnostics.into_iter().collect(),
+        }
+    }
+
     /// The immutable green tree of the CST.
     #[must_use]
     pub const fn green(&self) -> &GreenNode {
@@ -43,7 +73,8 @@ impl Parse {
 
     /// The lexical and syntax diagnostics. All of them are errors with a
     /// primary label. They are ordered by the start offset of their primary
-    /// labels; at equal offsets, lexical diagnostics come first, and
+    /// labels; at equal offsets, lexical diagnostics come first, then those
+    /// of the structural parser and then those of the expression stage, and
     /// otherwise the order in which they were reported is kept.
     #[must_use]
     pub const fn diagnostics(&self) -> &Diagnostics {
@@ -64,9 +95,52 @@ impl Parse {
     }
 }
 
-/// Lexes and parses `text`, the text of the file `file`, into a lossless CST
+/// Lexes and parses `text`, the text of the file `file`, into the full,
+/// lossless CST with the [core operator environment](OperatorEnvironment::core)
 /// and reports lexical and syntax errors as diagnostics whose spans refer to
 /// `file`.
+///
+/// This is the entry point for the later compiler stages and tools. It runs
+/// the [structural parser](parse_structure) and then the
+/// [expression stage](crate#expression-parser) on every body; see
+/// [`parse_with_environment`] for another operator environment.
+///
+/// Parsing never fails on invalid input: the CST of every input contains
+/// every token, so its text equals the input, and every error is reported
+/// as an error diagnostic while parsing continues.
+///
+/// # Errors
+///
+/// Returns a [`TextTooLargeError`] if `text` is longer than `u32::MAX`
+/// bytes, the maximum size of a source file.
+pub fn parse(file: FileId, text: &str) -> Result<Parse, TextTooLargeError> {
+    parse_with_environment(file, text, &OperatorEnvironment::core())
+}
+
+/// Like [`parse`], but parses the expressions in the bodies with the
+/// operators of `environment` instead of the core environment.
+///
+/// # Errors
+///
+/// Returns a [`TextTooLargeError`] if `text` is longer than `u32::MAX`
+/// bytes, the maximum size of a source file.
+pub fn parse_with_environment(
+    file: FileId,
+    text: &str,
+    environment: &OperatorEnvironment,
+) -> Result<Parse, TextTooLargeError> {
+    Ok(parse_expressions(
+        &parse_structure(file, text)?,
+        environment,
+    ))
+}
+
+/// Lexes `text`, the text of the file `file`, and runs only the structural
+/// parser, the first parsing stage.
+///
+/// The result is the structural CST, in which the contents of every body
+/// are an unresolved token group, and the lexical and structural syntax
+/// diagnostics.
 ///
 /// Parsing never fails on invalid input: the CST of every input contains
 /// every token, so its text equals the input, and every error is reported
@@ -78,7 +152,7 @@ impl Parse {
 ///
 /// Returns a [`TextTooLargeError`] if `text` is longer than `u32::MAX`
 /// bytes, the maximum size of a source file.
-pub fn parse(file: FileId, text: &str) -> Result<Parse, TextTooLargeError> {
+pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeError> {
     let lexed = lex(file, text)?;
     let mut parser = Parser {
         file,
@@ -94,17 +168,7 @@ pub fn parse(file: FileId, text: &str) -> Result<Parse, TextTooLargeError> {
 
     let mut diagnostics: Vec<Diagnostic> = lexed.diagnostics().iter().cloned().collect();
     diagnostics.extend(parser.diagnostics);
-    // A stable sort keeps lexical diagnostics before syntax diagnostics at
-    // equal offsets.
-    diagnostics.sort_by_key(|diagnostic| {
-        diagnostic
-            .primary_label()
-            .map(|label| label.span().range().start())
-    });
-    Ok(Parse {
-        green,
-        diagnostics: diagnostics.into_iter().collect(),
-    })
+    Ok(Parse::new(file, green, diagnostics))
 }
 
 /// An element of a function header, in the order of the grammar
@@ -484,10 +548,7 @@ impl Parser<'_, '_> {
     fn describe(&self, token: Option<Token>) -> String {
         token.map_or_else(
             || "end of file".to_owned(),
-            |token| match self.lexed.token_text(token) {
-                "`" => "`` ` ``".to_owned(),
-                text => format!("`{text}`"),
-            },
+            |token| quote(self.lexed.token_text(token)),
         )
     }
 
@@ -569,7 +630,16 @@ const fn ends_parameters(kind: SyntaxKind) -> bool {
     )
 }
 
+/// The token text `text` quoted in backticks for a message, e.g. `` `+` ``.
+pub(crate) fn quote(text: &str) -> String {
+    if text == "`" {
+        "`` ` ``".to_owned()
+    } else {
+        format!("`{text}`")
+    }
+}
+
 /// The raw Rowan kind of `kind`.
-fn raw(kind: SyntaxKind) -> rowan::SyntaxKind {
+pub(crate) fn raw(kind: SyntaxKind) -> rowan::SyntaxKind {
     BackseatLanguage::kind_to_raw(kind)
 }

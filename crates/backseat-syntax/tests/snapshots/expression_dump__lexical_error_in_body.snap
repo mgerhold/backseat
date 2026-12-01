@@ -1,0 +1,42 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render_body(\"f(a€b) €\")"
+---
+SourceFile@0..39
+  Function@0..39
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..22
+      Arrow@16..18 "~>"
+      Whitespace@18..19 " "
+      TypeName@19..22
+        Ident@19..22 "I32"
+    Whitespace@22..23 " "
+    Block@23..39
+      LBrace@23..24 "{"
+      TokenGroup@24..38
+        Whitespace@24..25 " "
+        Call@25..33
+          NameRef@25..26
+            Ident@25..26 "f"
+          ArgumentList@26..33
+            LParen@26..27 "("
+            NameRef@27..28
+              Ident@27..28 "a"
+            ErrorNode@28..32
+              Error@28..31 "€"
+              Ident@31..32 "b"
+            RParen@32..33 ")"
+        Whitespace@33..34 " "
+        ErrorNode@34..37
+          Error@34..37 "€"
+        Whitespace@37..38 " "
+      RBrace@38..39 "}"
+--- diagnostics ---
+error: unexpected character `€` (U+20AC) @ 28..31 "€"
+error: unexpected character `€` (U+20AC) @ 34..37 "€"
