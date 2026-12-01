@@ -151,6 +151,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "backseat-sema"
+version = "0.1.0"
+dependencies = [
+ "backseat-ast",
+ "backseat-base",
+ "backseat-diagnostics",
+ "backseat-syntax",
+]
+
+[[package]]
 name = "backseat-syntax"
 version = "0.1.0"
 dependencies = [

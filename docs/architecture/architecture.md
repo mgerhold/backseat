@@ -193,6 +193,8 @@ A query may require compile-time evaluation. The query/action separation therefo
 
 The first implementation may conservatively invalidate semantic results. The concrete dependency graph, caching strategy and evaluation keys remain implementation details.
 
+*Agreed* (approved by the project owner in the pull request for #72, 2026-12-01): for Milestone 1, `backseat-sema` (#72) implements the database for a single file. `Database` owns one input, the file's AST, with a revision; replacing the input increments the revision and discards all derived results, with no dependency tracking. Queries are `&self` methods (declared functions, name lookup in the single namespace of [decision 0005 §5](../decisions/0005-milestone-1-grammar.md#5-i32), name and type resolution, function signatures, the file's semantic diagnostics); the file scope and the diagnostics are memoized per revision on first use, the other queries are recomputed. How results are stored is private to the database, so finer invalidation or Salsa can replace it without changing the query interface. Diagnostics are returned by one query for the whole file, in AST order (source order for a lowered file). Its [crate documentation](../../crates/backseat-sema/src/lib.rs) is the detailed reference.
+
 ## 7. AST storage and transactions
 
 **Decision 5 — Agreed:** Use specialized, ECS-inspired, ID-based AST storage with stable identities, transactional edits and separate semantic information. Do not adopt a general-purpose ECS framework.
