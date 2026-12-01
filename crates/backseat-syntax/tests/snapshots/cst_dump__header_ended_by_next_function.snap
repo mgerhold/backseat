@@ -1,0 +1,35 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"function main(\\nfunction b() ~> I32 { 2 }\")"
+---
+SourceFile@0..40
+  Function@0..14
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..14
+      LParen@13..14 "("
+  Whitespace@14..15 "\n"
+  Function@15..40
+    FunctionKw@15..23 "function"
+    Whitespace@23..24 " "
+    Ident@24..25 "b"
+    ParameterList@25..27
+      LParen@25..26 "("
+      RParen@26..27 ")"
+    Whitespace@27..28 " "
+    ReturnType@28..34
+      Arrow@28..30 "~>"
+      Whitespace@30..31 " "
+      TypeName@31..34
+        Ident@31..34 "I32"
+    Whitespace@34..35 " "
+    Block@35..40
+      LBrace@35..36 "{"
+      TokenGroup@36..39
+        Whitespace@36..37 " "
+        IntLiteral@37..38 "2"
+        Whitespace@38..39 " "
+      RBrace@39..40 "}"
+--- diagnostics ---
+error: expected `)`, found `function` @ 14..14 ""

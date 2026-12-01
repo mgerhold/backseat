@@ -618,8 +618,8 @@ fn describe_run(text: &str) -> String {
     description
 }
 
-/// Escapes a token text for [`Lexed::dump`].
-fn escape(text: &str) -> String {
+/// Escapes a token text for [`Lexed::dump`] and the CST dump.
+pub(crate) fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

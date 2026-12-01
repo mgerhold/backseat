@@ -1,6 +1,6 @@
 [package]
 name = "backseat-syntax"
-description = "Handwritten lossless lexer of the Backseat language"
+description = "Handwritten lossless lexer, structural parser and Rowan CST of the Backseat language"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
+# Lossless, immutable CST (architecture §3.1, development §3).
+rowan = "0.17.0"
 thiserror.workspace = true
 # XID_Start/XID_Continue tables for identifiers (UAX #31, decision 0005 §3).
 unicode-ident = "1.0.27"

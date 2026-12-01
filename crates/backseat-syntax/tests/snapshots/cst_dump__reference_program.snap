@@ -1,0 +1,52 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: render(REFERENCE_PROGRAM)
+---
+SourceFile@0..77
+  Function@0..35
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..15 "answer"
+    ParameterList@15..17
+      LParen@15..16 "("
+      RParen@16..17 ")"
+    Whitespace@17..18 " "
+    ReturnType@18..24
+      Arrow@18..20 "~>"
+      Whitespace@20..21 " "
+      TypeName@21..24
+        Ident@21..24 "I32"
+    Whitespace@24..25 " "
+    Block@25..35
+      LBrace@25..26 "{"
+      TokenGroup@26..34
+        Whitespace@26..31 "\n    "
+        IntLiteral@31..33 "42"
+        Whitespace@33..34 "\n"
+      RBrace@34..35 "}"
+  Whitespace@35..37 "\n\n"
+  Function@37..76
+    FunctionKw@37..45 "function"
+    Whitespace@45..46 " "
+    Ident@46..50 "main"
+    ParameterList@50..52
+      LParen@50..51 "("
+      RParen@51..52 ")"
+    Whitespace@52..53 " "
+    ReturnType@53..59
+      Arrow@53..55 "~>"
+      Whitespace@55..56 " "
+      TypeName@56..59
+        Ident@56..59 "I32"
+    Whitespace@59..60 " "
+    Block@60..76
+      LBrace@60..61 "{"
+      TokenGroup@61..75
+        Whitespace@61..66 "\n    "
+        Ident@66..72 "answer"
+        LParen@72..73 "("
+        RParen@73..74 ")"
+        Whitespace@74..75 "\n"
+      RBrace@75..76 "}"
+  Whitespace@76..77 "\n"
+--- diagnostics ---

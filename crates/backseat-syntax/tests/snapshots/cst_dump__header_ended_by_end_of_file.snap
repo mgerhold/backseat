@@ -1,0 +1,20 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"function main() ~> // no type yet\\n\")"
+---
+SourceFile@0..34
+  Function@0..18
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..18
+      Arrow@16..18 "~>"
+  Whitespace@18..19 " "
+  LineComment@19..33 "// no type yet"
+  Whitespace@33..34 "\n"
+--- diagnostics ---
+error: expected a type name, found end of file @ 18..18 ""

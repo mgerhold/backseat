@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"\")"
+---
+SourceFile@0..0
+--- diagnostics ---

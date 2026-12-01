@@ -1,15 +1,18 @@
-//! Losslessness and robustness of the lexer over a corpus of valid, invalid
-//! and generated inputs: the concatenated token texts equal the input, the
-//! tokens are well-formed, every diagnostic span lies within the input, and
-//! lexing does not panic (a panic fails the test).
+//! Losslessness and robustness of the lexer and the structural parser over
+//! a corpus of valid, invalid and generated inputs: the concatenated token
+//! texts and the CST text equal the input, the tokens and the CST are
+//! well-formed and follow the trivia attachment rule, every diagnostic span
+//! lies within the input, the CST structure does not depend on trivia, and
+//! neither lexing nor parsing panics (a panic fails the test).
 //!
 //! Generated inputs come from a fixed-seed pseudo-random generator, so the
 //! corpus is deterministic and failures are reproducible.
 #![cfg(test)]
 
-use backseat_base::{FileId, SourceMap, TextSize};
+use backseat_base::{FileId, SourceMap, TextRange, TextSize};
 use backseat_diagnostics::Severity;
-use backseat_syntax::lex;
+use backseat_syntax::cst::{AstNode as _, Block};
+use backseat_syntax::{Parse, SyntaxKind, SyntaxNode, lex, parse};
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
 const REFERENCE_PROGRAM: &str =
@@ -53,6 +56,22 @@ const CORPUS: &[&str] = &[
     "// \u{202E} \u{2066}\n/* \u{202A}\r */",
     "٣ x٣ \u{301}",
     "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+    // Structural errors.
+    "function answer() ~> I32 {\n    42\n\nfunction main() ~> I32 {\n    answer()\n}\n",
+    "function main() ~> {\n    42\n}\n",
+    "function main() {\n    42\n}\n",
+    "function main(x, y: I32) ~> I32 { 42 }",
+    "function main(x ~> I32 { 42 }",
+    "function a() ~> I32 { 1 }\n+ 1 }\nfunction b() ~> I32 { 2 }\n",
+    "function main() ~> I32 + 1 { 42 }",
+    "function main() ~> I32 42 }\nfunction b() ~> I32 { 2 }",
+    "function main(\nfunction b() ~> I32 { 2 }",
+    "function function main() ~> I32 {}",
+    "function main main() ~> I32 {}",
+    "function ma€in() ~> I32 { 0x }",
+    "function main) ~> }",
+    "} } { { function",
+    "// leading\nfunction/* a */answer/* b */(/* c */)/* d */~>/* e */I32/* f */{/* g */42/* h */}// i\n",
 ];
 
 /// Lexes `text` in `file` and checks every invariant of the result.
@@ -94,6 +113,179 @@ fn check(file: FileId, text: &str) {
     let again = lex(file, text).unwrap();
     assert_eq!(again.tokens(), lexed.tokens());
     assert_eq!(again.diagnostics(), lexed.diagnostics());
+
+    check_cst(file, text);
+}
+
+/// Parses `text` in `file` and checks every invariant of the CST and the
+/// diagnostics.
+fn check_cst(file: FileId, text: &str) {
+    let parse = parse(file, text).unwrap();
+    let root = parse.syntax();
+    assert_eq!(root.kind(), SyntaxKind::SourceFile);
+
+    // Losslessness: the CST text is the input, and its tokens are the
+    // lexer's tokens.
+    assert_eq!(root.to_string(), text, "CST not lossless");
+    let lexed = lex(file, text).unwrap();
+    let cst_tokens: Vec<_> = root
+        .descendants_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token)
+        .map(|token| (token.kind(), token.text_range()))
+        .collect();
+    let lexer_tokens: Vec<_> = lexed
+        .tokens()
+        .iter()
+        .map(|token| (token.kind(), token.range()))
+        .collect();
+    assert_eq!(cst_tokens, lexer_tokens, "CST tokens differ in {text:?}");
+
+    // Node and token kinds are used as intended, and the trivia attachment
+    // rule holds.
+    for element in root.descendants_with_tokens() {
+        assert_eq!(element.kind().is_node(), element.as_node().is_some());
+    }
+    for node in root.descendants() {
+        check_trivia_attachment(&node, text);
+    }
+
+    // The lexical diagnostics are included, and every diagnostic is an
+    // error whose primary label lies within the input on character
+    // boundaries, in order. Syntax diagnostics may have empty labels.
+    let mut lexical = lexed.diagnostics().as_slice().to_vec();
+    lexical.sort_by_key(|diagnostic| diagnostic.primary_label().unwrap().span().range().start());
+    let mut lexical = lexical.iter().peekable();
+    for diagnostic in parse.diagnostics() {
+        if lexical.peek() == Some(&diagnostic) {
+            lexical.next();
+        }
+    }
+    assert_eq!(
+        lexical.next(),
+        None,
+        "lexical diagnostic missing in {text:?}"
+    );
+    let mut previous_start = TextSize::new(0);
+    for diagnostic in parse.diagnostics() {
+        assert_eq!(diagnostic.severity(), Severity::Error);
+        let span = diagnostic.primary_label().unwrap().span();
+        assert_eq!(span.file(), file);
+        let range = span.range();
+        assert!(usize::from(range.end()) <= text.len());
+        assert!(text.is_char_boundary(range.start().into()));
+        assert!(text.is_char_boundary(range.end().into()));
+        assert!(range.start() >= previous_start, "unordered in {text:?}");
+        previous_start = range.start();
+    }
+
+    // Parsing is deterministic.
+    let again = backseat_syntax::parse(file, text).unwrap();
+    assert_eq!(again.green(), parse.green());
+    assert_eq!(again.diagnostics(), parse.diagnostics());
+}
+
+/// Checks the trivia attachment rule for `node`: a token group may start
+/// and end with trivia; every other node except the root starts with a
+/// non-trivia token and ends with one, unless it ends with an unclosed body,
+/// which extends to the end of the file.
+fn check_trivia_attachment(node: &SyntaxNode, text: &str) {
+    if matches!(node.kind(), SyntaxKind::SourceFile | SyntaxKind::TokenGroup) {
+        return;
+    }
+    let mut tokens = node
+        .descendants_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token);
+    let Some(first) = tokens.next() else {
+        panic!("empty {:?} node in {text:?}", node.kind());
+    };
+    let last = tokens.last().unwrap_or_else(|| first.clone());
+    assert!(
+        !first.kind().is_trivia(),
+        "{node:?} starts with trivia in {text:?}"
+    );
+    let unclosed_body = node
+        .descendants()
+        .filter_map(Block::cast)
+        .any(|block| block.r_brace().is_none());
+    if unclosed_body {
+        assert_eq!(usize::from(node.text_range().end()), text.len());
+    } else {
+        assert!(
+            !last.kind().is_trivia(),
+            "{node:?} ends with trivia in {text:?}"
+        );
+    }
+}
+
+/// The structure of a CST without trivia: the node kinds (entered and left)
+/// and the non-trivia tokens with their texts, in preorder.
+fn skeleton(parse: &Parse) -> Vec<String> {
+    parse
+        .syntax()
+        .preorder_with_tokens()
+        .filter_map(|event| match event {
+            rowan::WalkEvent::Enter(rowan::NodeOrToken::Node(node)) => {
+                Some(format!("{:?}", node.kind()))
+            }
+            rowan::WalkEvent::Leave(rowan::NodeOrToken::Node(_)) => Some("end".to_owned()),
+            rowan::WalkEvent::Enter(rowan::NodeOrToken::Token(token))
+                if !token.kind().is_trivia() =>
+            {
+                Some(format!("{:?} {:?}", token.kind(), token.text()))
+            }
+            rowan::WalkEvent::Enter(rowan::NodeOrToken::Token(_))
+            | rowan::WalkEvent::Leave(rowan::NodeOrToken::Token(_)) => None,
+        })
+        .collect()
+}
+
+/// Checks that the CST structure and the messages of the diagnostics
+/// outside trivia do not change when every trivia token of `text` is
+/// replaced by a single space (decision 0008, §7: which functions exist
+/// depends only on non-trivia tokens).
+fn check_trivia_independence(file: FileId, text: &str) {
+    let lexed = lex(file, text).unwrap();
+    let trivia: Vec<TextRange> = lexed
+        .tokens()
+        .iter()
+        .filter(|token| token.kind().is_trivia())
+        .map(|token| token.range())
+        .collect();
+    let canonical: String = lexed
+        .tokens()
+        .iter()
+        .map(|&token| {
+            if token.kind().is_trivia() {
+                " "
+            } else {
+                lexed.token_text(token)
+            }
+        })
+        .collect();
+    let messages = |text: &str, trivia: &[TextRange]| -> Vec<String> {
+        parse(file, text)
+            .unwrap()
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| {
+                let range = diagnostic.primary_label().unwrap().span().range();
+                !trivia
+                    .iter()
+                    .any(|token| !range.is_empty() && token.contains_range(range))
+            })
+            .map(|diagnostic| diagnostic.message().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        skeleton(&parse(file, text).unwrap()),
+        skeleton(&parse(file, &canonical).unwrap()),
+        "{text:?}"
+    );
+    assert_eq!(
+        messages(text, &trivia),
+        messages(&canonical, &[]),
+        "{text:?}"
+    );
 }
 
 /// A file ID for the tests. The lexer only uses it for diagnostic spans, so
@@ -121,6 +313,16 @@ fn corpus_and_all_its_prefixes() {
     let file = file_id();
     for text in CORPUS {
         check_prefixes(file, text);
+    }
+}
+
+#[test]
+fn cst_structure_does_not_depend_on_trivia() {
+    let file = file_id();
+    for text in CORPUS.iter().copied().chain([REFERENCE_PROGRAM]) {
+        for (end, _) in text.char_indices().chain([(text.len(), ' ')]) {
+            check_trivia_independence(file, text.get(..end).unwrap());
+        }
     }
 }
 
@@ -163,6 +365,46 @@ fn generated_fragment_sequences() {
     }
 }
 
+/// Fragments of function declarations, combined at random to produce
+/// inputs close to valid declarations.
+const STRUCTURAL_FRAGMENTS: &[&str] = &[
+    "function",
+    " ",
+    " ",
+    "\n",
+    "main",
+    "I32",
+    "(",
+    ")",
+    "~>",
+    "{",
+    "}",
+    "42",
+    "answer()",
+    "+",
+    ",",
+    "_",
+    "// c\n",
+    "/* c */",
+    "€",
+    "function main() ~> I32 {",
+    "function f() ~> I32 { 1 }",
+];
+
+#[test]
+fn generated_structural_sequences() {
+    let file = file_id();
+    let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+    for _ in 0..5_000 {
+        let len = rng.below(16);
+        let text: String = (0..len)
+            .map(|_| STRUCTURAL_FRAGMENTS[rng.below(STRUCTURAL_FRAGMENTS.len())])
+            .collect();
+        check(file, &text);
+        check_trivia_independence(file, &text);
+    }
+}
+
 #[test]
 fn generated_arbitrary_characters() {
     let file = file_id();
@@ -197,4 +439,12 @@ fn large_inputs_do_not_overflow_the_stack() {
     check(file, &"€".repeat(100_000));
     check(file, &"x".repeat(100_000));
     check(file, &"\r".repeat(100_000));
+    check(
+        file,
+        &format!("function main() ~> I32 {}", "{".repeat(100_000)),
+    );
+    check(file, &"}".repeat(100_000));
+    check(file, &"function ".repeat(100_000));
+    check(file, &format!("function main({}", "(".repeat(100_000)));
+    check(file, &"function main() ~> I32 {}\n".repeat(10_000));
 }

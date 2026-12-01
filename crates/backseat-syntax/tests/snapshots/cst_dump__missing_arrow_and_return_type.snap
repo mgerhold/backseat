@@ -1,0 +1,23 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"function main() {\\n    42\\n}\\n\")"
+---
+SourceFile@0..27
+  Function@0..26
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    Block@16..26
+      LBrace@16..17 "{"
+      TokenGroup@17..25
+        Whitespace@17..22 "\n    "
+        IntLiteral@22..24 "42"
+        Whitespace@24..25 "\n"
+      RBrace@25..26 "}"
+  Whitespace@26..27 "\n"
+--- diagnostics ---
+error: expected `~>`, found `{` @ 16..17 "{"

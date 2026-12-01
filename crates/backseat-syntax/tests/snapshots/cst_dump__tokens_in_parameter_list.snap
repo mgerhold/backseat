@@ -1,0 +1,37 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"function main(x, y: I32) ~> I32 { 42 }\")"
+---
+SourceFile@0..38
+  Function@0..38
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..24
+      LParen@13..14 "("
+      ErrorNode@14..23
+        Ident@14..15 "x"
+        Comma@15..16 ","
+        Whitespace@16..17 " "
+        Ident@17..18 "y"
+        Punct@18..19 ":"
+        Whitespace@19..20 " "
+        Ident@20..23 "I32"
+      RParen@23..24 ")"
+    Whitespace@24..25 " "
+    ReturnType@25..31
+      Arrow@25..27 "~>"
+      Whitespace@27..28 " "
+      TypeName@28..31
+        Ident@28..31 "I32"
+    Whitespace@31..32 " "
+    Block@32..38
+      LBrace@32..33 "{"
+      TokenGroup@33..37
+        Whitespace@33..34 " "
+        IntLiteral@34..36 "42"
+        Whitespace@36..37 " "
+      RBrace@37..38 "}"
+--- diagnostics ---
+error: parameters are not supported yet @ 14..23 "x, y: I32"
+  help: Milestone 1 supports only functions without parameters: `()`
