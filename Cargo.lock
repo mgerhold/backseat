@@ -131,6 +131,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "backseat-ide"
+version = "0.1.0"
+dependencies = [
+ "backseat-base",
+ "backseat-diagnostics",
+ "backseat-syntax",
+ "thiserror",
+]
+
+[[package]]
 name = "backseat-ir"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,17 @@
+[package]
+name = "backseat-ide"
+description = "Editor-independent IDE services of the Backseat toolchain: open documents, syntax diagnostics and document symbols"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+backseat-base = { path = "../backseat-base" }
+backseat-diagnostics = { path = "../backseat-diagnostics" }
+backseat-syntax = { path = "../backseat-syntax" }
+thiserror.workspace = true
+
+[lints]
+workspace = true
