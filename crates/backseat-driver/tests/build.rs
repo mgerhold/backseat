@@ -1,0 +1,602 @@
+//! End-to-end tests of building executables through the driver API: source → parse → AST →
+//! `Database::bir` → `backseat_codegen_llvm::lower_program` (with the LLVM verifier) → object →
+//! link with `clang -fuse-ld=lld` (decision 0006-entry-point-and-linking), followed by running
+//! the executable.
+//!
+//! The tests need `clang` and `ld.lld` on `PATH`, as provided by the Nix dev shell. Every build
+//! writes into a fresh temporary directory and puts its own temporary files under a separate,
+//! initially empty directory, so the tests can check that nothing is left behind. Executables are
+//! run with a timeout. The linked executables are inspected with a minimal ELF64 reader in this
+//! file (dynamic section only), so no tool such as `readelf` is needed.
+#![cfg(test)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use backseat_driver::{BuildOptions, BuildOutcome, Compilation, DriverError, LinkerDriver};
+use tempfile::TempDir;
+
+/// The Milestone 1 reference program `examples/answer.bs`.
+const REFERENCE_PROGRAM: &str =
+    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+
+/// The longest time an executable built by a test may run.
+const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A source file and the directories of one build: the output directory, which holds the
+/// source file, and the root of the driver's temporary directories.
+struct Project {
+    /// The directory that holds the source file and the executable.
+    dir: TempDir,
+    /// The directory passed as [`BuildOptions::temp_root`].
+    temp_root: TempDir,
+    /// The path of the source file.
+    source: PathBuf,
+}
+
+impl Project {
+    /// Writes `text` to the source file `name` in a fresh directory.
+    fn new(name: &str, text: &str) -> Self {
+        let dir = TempDir::new().unwrap();
+        let temp_root = TempDir::new().unwrap();
+        let source = dir.path().join(name);
+        std::fs::write(&source, text).unwrap();
+        Self {
+            dir,
+            temp_root,
+            source,
+        }
+    }
+
+    /// The path `name` in the project directory.
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Build options with the default linker driver that write the executable to `output`.
+    fn options(&self, output: impl Into<PathBuf>) -> BuildOptions {
+        BuildOptions {
+            output: Some(output.into()),
+            temp_root: Some(self.temp_root.path().to_owned()),
+            ..BuildOptions::default()
+        }
+    }
+
+    /// Loads and builds the source file with `options`.
+    fn build(&self, options: &BuildOptions) -> Result<BuildOutcome, DriverError> {
+        Compilation::load(&self.source).unwrap().build(options)
+    }
+
+    /// The names of the files in the project directory, sorted.
+    fn files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Asserts that no temporary directory is left behind.
+    fn assert_temp_root_empty(&self) {
+        let leftovers: Vec<_> = std::fs::read_dir(self.temp_root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temporary files left behind: {leftovers:?}"
+        );
+    }
+}
+
+/// Builds `text` and returns the project and the path of the executable `program`.
+fn build_executable(text: &str) -> (Project, PathBuf) {
+    let project = Project::new("program.bs", text);
+    let output = project.path("program");
+    let outcome = project.build(&project.options(&output)).unwrap();
+    assert_eq!(outcome, BuildOutcome::Executable(output.clone()));
+    project.assert_temp_root_empty();
+    (project, output)
+}
+
+/// Runs `executable` without arguments, with closed standard input, and returns its exit
+/// status. Fails the test if it runs longer than [`RUN_TIMEOUT`].
+fn run(executable: &Path) -> ExitStatus {
+    let mut child = Command::new(executable)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if start.elapsed() > RUN_TIMEOUT {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!(
+                "{} did not exit within {RUN_TIMEOUT:?}",
+                executable.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Builds `text`, runs the executable and returns its exit code.
+fn exit_code(text: &str) -> i32 {
+    let (_project, executable) = build_executable(text);
+    run(&executable).code().unwrap()
+}
+
+#[test]
+fn reference_program_exits_with_42() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    let output = project.path("answer");
+
+    let outcome = project.build(&project.options(&output)).unwrap();
+
+    assert_eq!(outcome, BuildOutcome::Executable(output.clone()));
+    assert_eq!(run(&output).code(), Some(42));
+    // Only the source file and the executable exist: nothing else is written next to them.
+    assert_eq!(project.files(), ["answer", "answer.bs"]);
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn call_chain_across_functions() {
+    let text = "\
+function main() ~> I32 { three() }
+function three() ~> I32 { two() }
+function two() ~> I32 { one() }
+function one() ~> I32 { 0x2A }
+";
+    assert_eq!(exit_code(text), 42);
+}
+
+#[test]
+fn literals_in_every_base() {
+    let program = |literal: &str| format!("function main() ~> I32 {{ {literal} }}\n");
+    for (literal, expected) in [
+        ("7", 7),
+        ("0x2a", 42),
+        ("0o52", 42),
+        ("0b10_1010", 42),
+        ("0", 0),
+        // The exit status is the value modulo 256 (decision 0006, §1).
+        ("256", 0),
+        ("2_147_483_647", 255),
+        ("0x7FFF_FFFF", 255),
+    ] {
+        assert_eq!(exit_code(&program(literal)), expected, "{literal}");
+    }
+}
+
+#[test]
+fn main_may_be_called_from_backseat_code() {
+    let text = "\
+function main() ~> I32 { forward() }
+function forward() ~> I32 { 3 }
+";
+    assert_eq!(exit_code(text), 3);
+}
+
+// Constants of the ELF specification (System V ABI, generic and x86-64 supplements).
+
+/// `ET_DYN` (shared object, also used for position-independent executables).
+const ET_DYN: u16 = 3;
+/// `EM_X86_64`.
+const EM_X86_64: u16 = 62;
+/// `PT_DYNAMIC`.
+const PT_DYNAMIC: u32 = 2;
+/// `PT_INTERP`.
+const PT_INTERP: u32 = 3;
+/// `DT_NULL`.
+const DT_NULL: u64 = 0;
+/// `DT_NEEDED`.
+const DT_NEEDED: u64 = 1;
+/// `DT_STRTAB`.
+const DT_STRTAB: u64 = 5;
+/// `DT_RPATH`.
+const DT_RPATH: u64 = 15;
+/// `DT_RUNPATH`.
+const DT_RUNPATH: u64 = 29;
+/// `DT_FLAGS_1`.
+const DT_FLAGS_1: u64 = 0x6fff_fffb;
+/// `DF_1_PIE`.
+const DF_1_PIE: u64 = 0x0800_0000;
+
+/// Reads a little-endian `u16` at `offset`.
+fn u16_at(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+}
+
+/// Reads a little-endian `u32` at `offset`.
+fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+/// Reads a little-endian `u64` at `offset`.
+fn u64_at(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+}
+
+/// Converts a file offset or size from the ELF file to `usize`.
+fn to_usize(value: u64) -> usize {
+    usize::try_from(value).unwrap()
+}
+
+/// A program header (segment) of an ELF64 file.
+struct Segment {
+    /// `p_type`.
+    kind: u32,
+    /// `p_offset`.
+    offset: usize,
+    /// `p_vaddr`.
+    address: u64,
+    /// `p_filesz`.
+    size: usize,
+}
+
+/// The program headers of the little-endian ELF64 file `elf`.
+fn segments(elf: &[u8]) -> Vec<Segment> {
+    let table = to_usize(u64_at(elf, 0x20)); // e_phoff
+    let entry_size = usize::from(u16_at(elf, 0x36)); // e_phentsize
+    let count = usize::from(u16_at(elf, 0x38)); // e_phnum
+    (0..count)
+        .map(|index| {
+            let header = table + index * entry_size;
+            Segment {
+                kind: u32_at(elf, header),
+                offset: to_usize(u64_at(elf, header + 0x08)),
+                address: u64_at(elf, header + 0x10),
+                size: to_usize(u64_at(elf, header + 0x20)),
+            }
+        })
+        .collect()
+}
+
+/// The file offset of the virtual address `address`, which lies in one of `segments`.
+fn file_offset(segments: &[Segment], address: u64) -> usize {
+    let segment = segments
+        .iter()
+        .filter(|segment| segment.kind == 1) // PT_LOAD
+        .find(|segment| {
+            segment.address <= address && address < segment.address + segment.size as u64
+        })
+        .unwrap_or_else(|| panic!("address {address:#x} is not in a loaded segment"));
+    segment.offset + to_usize(address - segment.address)
+}
+
+/// Reads the NUL-terminated string at `offset`.
+fn string_at(bytes: &[u8], offset: usize) -> String {
+    let rest = &bytes[offset..];
+    let end = rest.iter().position(|&byte| byte == 0).unwrap();
+    String::from_utf8(rest[..end].to_vec()).unwrap()
+}
+
+/// The entries of the dynamic section of the ELF64 file `elf`, as `(d_tag, d_val)` pairs up to
+/// (excluding) `DT_NULL`.
+fn dynamic_entries(elf: &[u8], segments: &[Segment]) -> Vec<(u64, u64)> {
+    let dynamic = segments
+        .iter()
+        .find(|segment| segment.kind == PT_DYNAMIC)
+        .expect("a dynamically linked executable has a dynamic segment");
+    elf[dynamic.offset..dynamic.offset + dynamic.size]
+        .as_chunks::<16>() // size of an Elf64_Dyn
+        .0
+        .iter()
+        .map(|entry| (u64_at(entry, 0), u64_at(entry, 8)))
+        .take_while(|&(tag, _)| tag != DT_NULL)
+        .collect()
+}
+
+#[test]
+fn executable_is_pie_linked_against_libc_without_runpath() {
+    let (_project, executable) = build_executable(REFERENCE_PROGRAM);
+    let elf = std::fs::read(&executable).unwrap();
+
+    assert_eq!(&elf[..4], b"\x7fELF", "ELF magic");
+    assert_eq!(u16_at(&elf, 0x10), ET_DYN, "e_type of a PIE");
+    assert_eq!(u16_at(&elf, 0x12), EM_X86_64, "e_machine");
+    let segments = segments(&elf);
+    let interpreter = segments
+        .iter()
+        .find(|segment| segment.kind == PT_INTERP)
+        .expect("a dynamically linked executable has a program interpreter");
+    assert!(
+        string_at(&elf, interpreter.offset).ends_with("/ld-linux-x86-64.so.2"),
+        "{}",
+        string_at(&elf, interpreter.offset)
+    );
+
+    let entries = dynamic_entries(&elf, &segments);
+    // The driver removes `NIX_LDFLAGS` from the linker's environment, so the Nix
+    // `clang-wrapper` adds no `-rpath` (decision 0006, §7), and LLD adds none of its own.
+    assert!(
+        !entries
+            .iter()
+            .any(|(tag, _)| *tag == DT_RUNPATH || *tag == DT_RPATH),
+        "unexpected RUNPATH/RPATH entries"
+    );
+    let flags = entries
+        .iter()
+        .find(|(tag, _)| *tag == DT_FLAGS_1)
+        .map_or(0, |&(_, value)| value);
+    assert_ne!(flags & DF_1_PIE, 0, "DT_FLAGS_1 contains DF_1_PIE");
+    let strtab = entries
+        .iter()
+        .find(|(tag, _)| *tag == DT_STRTAB)
+        .map(|&(_, address)| file_offset(&segments, address))
+        .unwrap();
+    let needed: Vec<String> = entries
+        .iter()
+        .filter(|(tag, _)| *tag == DT_NEEDED)
+        .map(|&(_, offset)| string_at(&elf, strtab + to_usize(offset)))
+        .collect();
+    assert_eq!(needed, ["libc.so.6"]);
+}
+
+#[test]
+fn failing_program_returns_diagnostics_and_writes_nothing() {
+    let project = Project::new(
+        "mismatch.bs",
+        "function answer() ~> I32 { 42 }\nfunction main() ~> I32 { answer }\n",
+    );
+    let output = project.path("mismatch");
+    let compilation = Compilation::load(&project.source).unwrap();
+
+    let outcome = compilation.build(&project.options(&output)).unwrap();
+
+    assert_eq!(outcome, BuildOutcome::HasErrors);
+    let codes: Vec<_> = compilation
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
+        .collect();
+    assert_eq!(codes, [Some("E0012".to_owned())]);
+    assert!(!output.exists());
+    assert_eq!(project.files(), ["mismatch.bs"]);
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn syntax_error_stops_before_llvm_and_linking() {
+    let project = Project::new("broken.bs", "function main() ~> I32 { 42\n");
+    let compilation = Compilation::load(&project.source).unwrap();
+    // A missing linker driver would fail the build if the driver tried to link.
+    let options = BuildOptions {
+        linker: LinkerDriver::new(project.path("no-such-linker")),
+        ..project.options(project.path("broken"))
+    };
+
+    assert_eq!(
+        compilation.build(&options).unwrap(),
+        BuildOutcome::HasErrors
+    );
+    assert!(compilation.has_errors());
+    assert_eq!(project.files(), ["broken.bs"]);
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn missing_linker_path_is_structured_error() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    let linker = project.path("missing").join("clang");
+    let output = project.path("answer");
+    let options = BuildOptions {
+        linker: LinkerDriver::new(&linker),
+        ..project.options(&output)
+    };
+
+    let error = project.build(&options).unwrap_err();
+
+    assert!(
+        matches!(&error, DriverError::LinkerNotFound { program } if *program == linker),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "linker driver `{}` not found; install Clang and LLD or set BACKSEAT_LINKER",
+            linker.display()
+        )
+    );
+    assert!(!output.exists());
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn missing_linker_name_is_structured_error() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    let options = BuildOptions {
+        linker: LinkerDriver::new("backseat-test-no-such-linker-driver"),
+        ..project.options(project.path("answer"))
+    };
+
+    let error = project.build(&options).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "linker driver `backseat-test-no-such-linker-driver` not found; install Clang and LLD or set BACKSEAT_LINKER"
+    );
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn unexecutable_linker_is_spawn_error() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    // A directory cannot be executed.
+    let linker = project.path("linker-dir");
+    std::fs::create_dir(&linker).unwrap();
+    let options = BuildOptions {
+        linker: LinkerDriver::new(&linker),
+        ..project.options(project.path("answer"))
+    };
+
+    let error = project.build(&options).unwrap_err();
+
+    let DriverError::LinkerSpawn { program, source } = &error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(program, linker.as_os_str());
+    assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(
+        error.to_string().starts_with(&format!(
+            "cannot run the linker driver `{}`: ",
+            linker.display()
+        )),
+        "{error}"
+    );
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn linker_failure_reports_command_status_and_stderr() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    // LLD cannot create the output in a directory that does not exist.
+    let output = project.path("missing-directory").join("answer");
+
+    let error = project.build(&project.options(&output)).unwrap_err();
+
+    let DriverError::LinkerFailed {
+        command,
+        status,
+        stderr,
+    } = &error
+    else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert!(!status.success());
+    assert!(
+        command.starts_with("clang --target=x86_64-unknown-linux-gnu -fuse-ld=lld -pie -o "),
+        "{command}"
+    );
+    assert!(command.contains(&output.display().to_string()), "{command}");
+    assert!(
+        Path::new(command)
+            .extension()
+            .is_some_and(|extension| extension == "o"),
+        "{command}"
+    );
+    assert!(
+        stderr.contains(&output.display().to_string()),
+        "the linker's stderr names the output: {stderr}"
+    );
+    let message = error.to_string();
+    assert!(message.starts_with("linking failed ("), "{message}");
+    assert!(message.contains(stderr.as_str()), "{message}");
+    assert!(!output.exists());
+    assert_eq!(project.files(), ["answer.bs"]);
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn output_equal_to_input_is_rejected() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    // The same file through a different spelling of its path.
+    let output = project.dir.path().join(".").join("answer.bs");
+
+    let error = project.build(&project.options(&output)).unwrap_err();
+
+    assert!(
+        matches!(&error, DriverError::OutputIsInput { path } if *path == output),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the output path {} is the source file itself; specify a different output path",
+            output.display()
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(&project.source).unwrap(),
+        REFERENCE_PROGRAM
+    );
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn output_through_symbolic_link_to_input_is_rejected() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    let link = project.path("answer");
+    std::os::unix::fs::symlink(&project.source, &link).unwrap();
+
+    let error = project.build(&project.options(&link)).unwrap_err();
+
+    assert!(
+        matches!(error, DriverError::OutputIsInput { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&project.source).unwrap(),
+        REFERENCE_PROGRAM
+    );
+}
+
+#[test]
+fn existing_output_is_replaced() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    let output = project.path("answer");
+    std::fs::write(&output, "stale").unwrap();
+
+    project.build(&project.options(&output)).unwrap();
+
+    assert_eq!(run(&output).code(), Some(42));
+}
+
+#[test]
+fn default_output_path_is_derived_from_source_name() {
+    // A missing linker driver keeps the build from writing the default output `./answer` into the
+    // working directory; the failure happens after the output path was derived and checked.
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    let options = BuildOptions {
+        linker: LinkerDriver::new(project.path("no-such-linker")),
+        output: None,
+        ..project.options(PathBuf::new())
+    };
+
+    let error = project.build(&options).unwrap_err();
+
+    assert!(
+        matches!(error, DriverError::LinkerNotFound { .. }),
+        "{error:?}"
+    );
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn unusable_temp_root_is_reported() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    let root = project.path("missing-temp-root");
+    let output = project.path("answer");
+    let options = BuildOptions {
+        temp_root: Some(root.clone()),
+        ..project.options(&output)
+    };
+
+    let error = project.build(&options).unwrap_err();
+
+    let DriverError::CreateTempDir {
+        root: error_root,
+        source,
+    } = &error
+    else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(error_root, &root);
+    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+    assert!(
+        error.to_string().starts_with(&format!(
+            "cannot create a temporary directory in {}: ",
+            root.display()
+        )),
+        "{error}"
+    );
+    assert!(!output.exists());
+}

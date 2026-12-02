@@ -1,0 +1,203 @@
+//! Tests of checking a source file through the driver API: loading, diagnostics and the source
+//! map they refer to. Checking does no LLVM work and needs no linker.
+#![cfg(test)]
+
+use std::path::{Path, PathBuf};
+
+use backseat_diagnostics::DiagnosticCode;
+use backseat_driver::{Compilation, DriverError};
+use tempfile::TempDir;
+
+/// The Milestone 1 reference program `examples/answer.bs`.
+const REFERENCE_PROGRAM: &str =
+    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+
+/// Writes `contents` to the file `name` in `dir` and returns its path.
+fn write_file(dir: &TempDir, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
+    let path = dir.path().join(name);
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+#[test]
+fn valid_file_has_no_diagnostics() {
+    let dir = TempDir::new().unwrap();
+    let path = write_file(&dir, "answer.bs", REFERENCE_PROGRAM);
+
+    let compilation = Compilation::load(&path).unwrap();
+
+    assert_eq!(compilation.diagnostics(), []);
+    assert!(!compilation.has_errors());
+    assert_eq!(compilation.path(), path);
+    let file = compilation.sources().get(compilation.file()).unwrap();
+    assert_eq!(file.name(), path.display().to_string());
+    assert_eq!(file.text(), REFERENCE_PROGRAM);
+    assert_eq!(compilation.parse().file(), compilation.file());
+    assert_eq!(compilation.database().source_text(), REFERENCE_PROGRAM);
+}
+
+#[test]
+fn invalid_file_reports_syntax_and_semantic_diagnostics() {
+    let dir = TempDir::new().unwrap();
+    // A syntax error (missing `~>`) and an unresolved call.
+    let path = write_file(
+        &dir,
+        "invalid.bs",
+        "function answer() I32 { 42 }\nfunction main() ~> I32 { missing() }\n",
+    );
+
+    let compilation = Compilation::load(&path).unwrap();
+
+    assert!(compilation.has_errors());
+    let diagnostics = compilation.diagnostics();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message().contains("expected `~>`")),
+        "{diagnostics:#?}"
+    );
+    let unresolved = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.message() == "cannot find `missing` in this file")
+        .unwrap_or_else(|| panic!("{diagnostics:#?}"));
+    assert_eq!(unresolved.code().map(DiagnosticCode::as_str), Some("E0005"));
+    // The spans refer to the compilation's source map.
+    let span = unresolved.primary_label().unwrap().span();
+    assert_eq!(span.file(), compilation.file());
+    let file = compilation.sources().get(span.file()).unwrap();
+    let range = span.range();
+    assert_eq!(
+        file.text()
+            .get(usize::from(range.start())..usize::from(range.end())),
+        Some("missing")
+    );
+}
+
+#[test]
+fn missing_entry_point_is_reported_by_check() {
+    let dir = TempDir::new().unwrap();
+    let path = write_file(&dir, "lib.bs", "function answer() ~> I32 { 42 }\n");
+
+    let compilation = Compilation::load(&path).unwrap();
+
+    let codes: Vec<_> = compilation
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
+        .collect();
+    assert_eq!(codes, [Some("E0001".to_owned())]);
+}
+
+#[test]
+fn missing_file_is_read_error() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("missing.bs");
+
+    let error = Compilation::load(&path).unwrap_err();
+
+    let DriverError::ReadInput {
+        path: error_path,
+        source,
+    } = &error
+    else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(error_path, &path);
+    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+    assert!(
+        error
+            .to_string()
+            .starts_with(&format!("cannot read the source file {}: ", path.display())),
+        "{error}"
+    );
+}
+
+#[test]
+fn directory_is_read_error() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("directory.bs");
+    std::fs::create_dir(&path).unwrap();
+
+    let error = Compilation::load(&path).unwrap_err();
+
+    assert!(
+        matches!(&error, DriverError::ReadInput { path: error_path, .. } if *error_path == path),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn invalid_utf8_is_reported() {
+    let dir = TempDir::new().unwrap();
+    let path = write_file(
+        &dir,
+        "latin1.bs",
+        b"function main() ~> I32 { 42 } // \xE4\n",
+    );
+
+    let error = Compilation::load(&path).unwrap_err();
+
+    let DriverError::InvalidUtf8 {
+        path: error_path,
+        source,
+    } = &error
+    else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(error_path, &path);
+    assert_eq!(source.valid_up_to(), 33);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the source file {} is not valid UTF-8: invalid utf-8 sequence of 1 bytes from index 33",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn input_without_bs_extension_is_rejected() {
+    let dir = TempDir::new().unwrap();
+    // A valid program under a name without the exact extension `.bs`. The extension is checked
+    // before the file is read, so a missing file is reported the same way.
+    for name in [
+        "prog.txt",
+        "answer",
+        "answer.BS",
+        "answer.bs.txt",
+        ".bs",
+        "missing.rs",
+    ] {
+        let path = dir.path().join(name);
+        if name != "missing.rs" {
+            std::fs::write(&path, REFERENCE_PROGRAM).unwrap();
+        }
+
+        let error = Compilation::load(&path).unwrap_err();
+
+        assert!(
+            matches!(&error, DriverError::NotBackseatSource { path: error_path } if *error_path == path),
+            "{name}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "expected a Backseat source file with the extension `.bs`, found `{}`",
+                path.display()
+            )
+        );
+    }
+}
+
+#[test]
+fn relative_path_is_reported_as_given() {
+    // The manifest directory of this crate is the working directory of integration tests.
+    let path = Path::new("tests/prog.txt");
+
+    let error = Compilation::load(path).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "expected a Backseat source file with the extension `.bs`, found `tests/prog.txt`"
+    );
+}
