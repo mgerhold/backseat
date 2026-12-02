@@ -1,0 +1,116 @@
+//! The command-line syntax of `backseat`: the top-level options and one variant of [`Command`]
+//! per subcommand.
+//!
+//! A new subcommand (e.g. `dump`, `fmt` or `lsp`) is added as a variant of [`Command`] with its
+//! own argument struct and dispatched in `main.rs`.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+/// The help section that documents the exit statuses, shown by `--help` of the executable and of
+/// every subcommand.
+const EXIT_STATUS_HELP: &str = "\
+Exit status:
+  0  success (warnings allowed), including printing help or version
+  1  compile errors, I/O errors (e.g. an unreadable input file), linker failures and internal
+     compiler errors
+  2  invalid command line (usage error)";
+
+/// The `backseat` command line.
+#[derive(Debug, Parser)]
+#[command(
+    name = "backseat",
+    version,
+    about = "The Backseat toolchain",
+    long_about = None,
+    after_help = EXIT_STATUS_HELP
+)]
+pub(crate) struct Cli {
+    /// When to color diagnostics and errors on stderr: `auto` (only if stderr is a terminal and
+    /// `NO_COLOR` is unset or empty, see <https://no-color.org>), `always` or `never`
+    #[arg(
+        long,
+        value_enum,
+        value_name = "WHEN",
+        default_value_t = ColorChoice::Auto,
+        hide_possible_values = true,
+        global = true
+    )]
+    pub(crate) color: ColorChoice,
+
+    /// The subcommand to run; without one, the help text is printed.
+    #[command(subcommand)]
+    pub(crate) command: Option<Command>,
+}
+
+/// The subcommands of `backseat`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Analyze a source file and report its diagnostics, without generating code.
+    #[command(after_help = EXIT_STATUS_HELP)]
+    Check(CheckArgs),
+    /// Compile and link a source file into a native executable.
+    ///
+    /// Prints nothing on success except warnings.
+    #[command(after_help = EXIT_STATUS_HELP)]
+    Build(BuildArgs),
+}
+
+/// The arguments of `backseat check`.
+#[derive(Debug, Args)]
+pub(crate) struct CheckArgs {
+    /// The Backseat source file (extension `.bs`).
+    #[arg(value_name = "FILE")]
+    pub(crate) file: PathBuf,
+}
+
+/// The arguments of `backseat build`.
+#[derive(Debug, Args)]
+pub(crate) struct BuildArgs {
+    /// The Backseat source file (extension `.bs`).
+    #[arg(value_name = "FILE")]
+    pub(crate) file: PathBuf,
+
+    /// The path of the executable, relative to the working directory [default: the file name
+    /// without `.bs`, in the working directory].
+    #[arg(short, long, value_name = "PATH")]
+    pub(crate) output: Option<PathBuf>,
+}
+
+/// The value of `--color`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub(crate) enum ColorChoice {
+    /// Color if stderr is a terminal and `NO_COLOR` is not set.
+    Auto,
+    /// Always color.
+    Always,
+    /// Never color.
+    Never,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn command_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn color_option_is_accepted_before_and_after_the_subcommand() {
+        let before =
+            Cli::try_parse_from(["backseat", "--color", "never", "check", "a.bs"]).unwrap();
+        let after = Cli::try_parse_from(["backseat", "check", "a.bs", "--color", "never"]).unwrap();
+        assert_eq!(before.color, ColorChoice::Never);
+        assert_eq!(after.color, ColorChoice::Never);
+    }
+
+    #[test]
+    fn color_defaults_to_auto() {
+        let cli = Cli::try_parse_from(["backseat", "check", "a.bs"]).unwrap();
+        assert_eq!(cli.color, ColorChoice::Auto);
+    }
+}

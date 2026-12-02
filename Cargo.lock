@@ -96,7 +96,12 @@ dependencies = [
 name = "backseat-cli"
 version = "0.1.0"
 dependencies = [
+ "backseat-base",
+ "backseat-diagnostics",
+ "backseat-driver",
  "clap",
+ "insta",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,0 +1,19 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: stderr(&output)
+---
+Error: expected `~>`, found `I32`
+   ╭─[ invalid.bs:1:19 ]
+   │
+ 1 │ function answer() I32 { 42 }
+   │                   ─┬─  
+   │                    ╰─── 
+───╯
+[E0005] Error: cannot find `missing` in this file
+   ╭─[ invalid.bs:2:26 ]
+   │
+ 2 │ function main() ~> I32 { missing() }
+   │                          ───┬───  
+   │                             ╰───── not declared
+───╯
+Error: could not compile `invalid.bs` due to 2 errors

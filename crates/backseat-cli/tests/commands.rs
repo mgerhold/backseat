@@ -1,0 +1,421 @@
+//! Tests of `backseat check` and `backseat build` that run the built executable.
+//!
+//! Every test works in a fresh temporary directory, which is the working directory of the
+//! executable, and passes the source file by a relative path, so diagnostics show a stable file
+//! name. The environment variables the CLI reads (`BACKSEAT_LINKER`, `NO_COLOR`) are set or
+//! removed explicitly for every child process. Building needs `clang` and `ld.lld` on `PATH`, as
+//! provided by the Nix dev shell.
+#![cfg(test)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+
+/// The Milestone 1 reference program `examples/answer.bs`.
+const REFERENCE_PROGRAM: &str =
+    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+
+/// A program with a syntax error and a semantic error.
+const INVALID_PROGRAM: &str =
+    "function answer() I32 { 42 }\nfunction main() ~> I32 { missing() }\n";
+
+/// Exit status for compile errors, I/O errors and linker failures.
+const EXIT_FAILURE: i32 = 1;
+
+/// Exit status for an invalid command line.
+const EXIT_USAGE: i32 = 2;
+
+/// The longest time an executable built by a test may run.
+const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The escape sequence that starts every ANSI color sequence.
+const ESCAPE: char = '\u{1b}';
+
+/// A temporary working directory for the `backseat` executable.
+struct Workspace {
+    /// The directory; removed when the workspace is dropped.
+    dir: TempDir,
+}
+
+impl Workspace {
+    /// Creates an empty workspace.
+    fn new() -> Self {
+        Self {
+            dir: TempDir::new().unwrap(),
+        }
+    }
+
+    /// Creates a workspace with the source file `name` containing `text`.
+    fn with_file(name: &str, text: &str) -> Self {
+        let workspace = Self::new();
+        std::fs::write(workspace.path(name), text).unwrap();
+        workspace
+    }
+
+    /// The path `name` in the workspace.
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// The names of the files in the workspace, sorted.
+    fn files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A command that runs `backseat` with `args` in the workspace, with `BACKSEAT_LINKER` and
+    /// `NO_COLOR` removed from its environment.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_backseat"));
+        command
+            .args(args)
+            .current_dir(self.dir.path())
+            .env_remove("BACKSEAT_LINKER")
+            .env_remove("NO_COLOR")
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Runs `backseat` with `args` in the workspace (see [`command`](Self::command)).
+    fn backseat(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+/// Asserts that `output` succeeded and printed nothing.
+fn assert_silent_success(output: &Output) {
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
+    assert_eq!(stdout(output), "");
+    assert_eq!(stderr(output), "");
+}
+
+/// Asserts that `output` failed with exit status 1, printed nothing to stdout and an error
+/// containing `message` to stderr, and returns stderr.
+fn assert_failure(output: &Output, message: &str) -> String {
+    assert_eq!(
+        output.status.code(),
+        Some(EXIT_FAILURE),
+        "unexpected exit status"
+    );
+    assert_eq!(stdout(output), "");
+    let error = stderr(output);
+    assert!(error.starts_with("Error: "), "missing error:\n{error}");
+    assert!(error.contains(message), "expected `{message}` in:\n{error}");
+    assert!(!error.contains("panicked"), "unexpected panic:\n{error}");
+    error
+}
+
+/// Runs `executable` and returns its exit status. Fails the test if it runs longer than
+/// [`RUN_TIMEOUT`].
+fn run(executable: &Path) -> ExitStatus {
+    let mut child = Command::new(executable)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if start.elapsed() > RUN_TIMEOUT {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!(
+                "{} did not exit within {RUN_TIMEOUT:?}",
+                executable.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn check_accepts_valid_file_silently() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    assert_silent_success(&workspace.backseat(&["check", "answer.bs"]));
+    assert_eq!(
+        workspace.files(),
+        ["answer.bs"],
+        "check must not write files"
+    );
+}
+
+#[test]
+fn check_reports_diagnostics_of_invalid_file() {
+    let workspace = Workspace::with_file("invalid.bs", INVALID_PROGRAM);
+    let output = workspace.backseat(&["check", "invalid.bs"]);
+    assert_eq!(output.status.code(), Some(EXIT_FAILURE));
+    assert_eq!(stdout(&output), "");
+    insta::assert_snapshot!(stderr(&output));
+}
+
+#[test]
+fn build_writes_executable_to_default_output() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    assert_silent_success(&workspace.backseat(&["build", "answer.bs"]));
+    assert_eq!(workspace.files(), ["answer", "answer.bs"]);
+    assert_eq!(run(&workspace.path("answer")).code(), Some(42));
+}
+
+#[test]
+fn build_derives_default_output_in_working_directory() {
+    let workspace = Workspace::new();
+    std::fs::create_dir(workspace.path("src")).unwrap();
+    std::fs::write(workspace.path("src/answer.bs"), REFERENCE_PROGRAM).unwrap();
+    assert_silent_success(&workspace.backseat(&["build", "src/answer.bs"]));
+    assert_eq!(workspace.files(), ["answer", "src"]);
+    assert_eq!(run(&workspace.path("answer")).code(), Some(42));
+}
+
+#[test]
+fn build_writes_executable_to_short_output_option() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    assert_silent_success(&workspace.backseat(&["build", "answer.bs", "-o", "program"]));
+    assert_eq!(workspace.files(), ["answer.bs", "program"]);
+    assert_eq!(run(&workspace.path("program")).code(), Some(42));
+}
+
+#[test]
+fn build_writes_executable_to_long_output_option() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let output = workspace.path("program");
+    let output = output.to_str().unwrap();
+    assert_silent_success(&workspace.backseat(&["build", "--output", output, "answer.bs"]));
+    assert_eq!(workspace.files(), ["answer.bs", "program"]);
+    assert_eq!(run(&workspace.path("program")).code(), Some(42));
+}
+
+#[test]
+fn build_of_invalid_file_reports_diagnostics_and_writes_nothing() {
+    let workspace = Workspace::with_file("invalid.bs", INVALID_PROGRAM);
+    let build = workspace.backseat(&["build", "invalid.bs"]);
+    assert_eq!(build.status.code(), Some(EXIT_FAILURE));
+    assert_eq!(stdout(&build), "");
+    let check = workspace.backseat(&["check", "invalid.bs"]);
+    assert_eq!(
+        stderr(&build),
+        stderr(&check),
+        "build and check report the same"
+    );
+    assert_eq!(workspace.files(), ["invalid.bs"]);
+}
+
+#[test]
+fn build_rejects_output_that_is_the_input() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let output = workspace.backseat(&["build", "answer.bs", "-o", "answer.bs"]);
+    assert_failure(&output, "is the source file itself");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path("answer.bs")).unwrap(),
+        REFERENCE_PROGRAM
+    );
+}
+
+#[test]
+fn build_uses_linker_from_environment() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let output = workspace
+        .command(&["build", "answer.bs"])
+        .env("BACKSEAT_LINKER", "backseat-no-such-linker")
+        .output()
+        .unwrap();
+    assert_failure(
+        &output,
+        "linker driver `backseat-no-such-linker` not found; install Clang and LLD or set \
+         BACKSEAT_LINKER",
+    );
+    assert_eq!(workspace.files(), ["answer.bs"]);
+}
+
+#[test]
+fn empty_linker_variable_selects_default_linker() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let output = workspace
+        .command(&["build", "answer.bs"])
+        .env("BACKSEAT_LINKER", "")
+        .output()
+        .unwrap();
+    assert_silent_success(&output);
+    assert_eq!(run(&workspace.path("answer")).code(), Some(42));
+}
+
+#[test]
+fn missing_input_file_is_an_error() {
+    let workspace = Workspace::new();
+    for command in ["check", "build"] {
+        let output = workspace.backseat(&[command, "missing.bs"]);
+        let error = assert_failure(&output, "cannot read the source file missing.bs");
+        assert_eq!(error.lines().count(), 1, "{error}");
+    }
+    assert_eq!(workspace.files(), Vec::<String>::new());
+}
+
+#[test]
+fn input_without_bs_extension_is_an_error() {
+    let workspace = Workspace::with_file("answer.txt", REFERENCE_PROGRAM);
+    for command in ["check", "build"] {
+        let output = workspace.backseat(&[command, "answer.txt"]);
+        assert_eq!(
+            assert_failure(&output, "answer.txt"),
+            "Error: expected a Backseat source file with the extension `.bs`, found \
+             `answer.txt`\n"
+        );
+    }
+    assert_eq!(workspace.files(), ["answer.txt"]);
+}
+
+#[test]
+fn unreadable_input_is_an_error() {
+    let workspace = Workspace::new();
+    std::fs::create_dir(workspace.path("dir.bs")).unwrap();
+    assert_failure(
+        &workspace.backseat(&["check", "dir.bs"]),
+        "cannot read the source file dir.bs",
+    );
+    std::fs::write(workspace.path("binary.bs"), [0xff, 0xfe]).unwrap();
+    assert_failure(
+        &workspace.backseat(&["check", "binary.bs"]),
+        "the source file binary.bs is not valid UTF-8",
+    );
+}
+
+#[test]
+fn color_always_colors_diagnostics_and_errors() {
+    let workspace = Workspace::with_file("invalid.bs", INVALID_PROGRAM);
+    for args in [
+        ["--color", "always", "check", "invalid.bs"],
+        ["check", "invalid.bs", "--color", "always"],
+        ["--color", "always", "check", "missing.bs"],
+    ] {
+        let output = workspace.backseat(&args);
+        assert_eq!(output.status.code(), Some(EXIT_FAILURE));
+        assert!(stderr(&output).contains(ESCAPE), "{args:?}");
+    }
+}
+
+#[test]
+fn color_always_ignores_no_color() {
+    let workspace = Workspace::with_file("invalid.bs", INVALID_PROGRAM);
+    let output = workspace
+        .command(&["check", "--color", "always", "invalid.bs"])
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(stderr(&output).contains(ESCAPE));
+}
+
+#[test]
+fn color_never_and_auto_without_terminal_do_not_color() {
+    let workspace = Workspace::with_file("invalid.bs", INVALID_PROGRAM);
+    let plain = stderr(&workspace.backseat(&["check", "invalid.bs"]));
+    assert!(!plain.contains(ESCAPE));
+    for color in ["never", "auto"] {
+        let output = workspace.backseat(&["check", "--color", color, "invalid.bs"]);
+        assert_eq!(stderr(&output), plain, "--color {color}");
+        let output = workspace.backseat(&["check", "--color", color, "missing.bs"]);
+        assert!(!stderr(&output).contains(ESCAPE), "--color {color}");
+    }
+}
+
+#[test]
+fn usage_errors_exit_with_status_2() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    for args in [
+        &["check"][..],
+        &["build"],
+        &["check", "answer.bs", "extra.bs"],
+        &["build", "answer.bs", "-o"],
+        &["build", "answer.bs", "--output"],
+        &["check", "answer.bs", "-o", "out"],
+        &["check", "answer.bs", "--color", "sometimes"],
+        &["--color", "check", "answer.bs"],
+    ] {
+        let output = workspace.backseat(args);
+        assert_eq!(output.status.code(), Some(EXIT_USAGE), "{args:?}");
+        assert_eq!(stdout(&output), "", "{args:?}");
+        assert!(stderr(&output).starts_with("error:"), "{args:?}");
+    }
+    assert_eq!(workspace.files(), ["answer.bs"]);
+}
+
+#[test]
+fn help_documents_commands_options_and_exit_statuses() {
+    let workspace = Workspace::new();
+    let help = stdout(&workspace.backseat(&["--help"]));
+    for expected in [
+        "check",
+        "build",
+        "--color <WHEN>",
+        "Exit status:",
+        "  1  compile errors",
+    ] {
+        assert!(help.contains(expected), "missing `{expected}`:\n{help}");
+    }
+    for command in ["check", "build"] {
+        let output = workspace.backseat(&[command, "--help"]);
+        assert_eq!(output.status.code(), Some(0));
+        let help = stdout(&output);
+        for expected in ["<FILE>", "--color", "NO_COLOR", "Exit status:"] {
+            assert!(help.contains(expected), "missing `{expected}`:\n{help}");
+        }
+    }
+    let help = stdout(&workspace.backseat(&["build", "--help"]));
+    assert!(help.contains("-o, --output <PATH>"), "{help}");
+}
+
+#[test]
+fn compile_failure_ends_with_summary_of_error_count() {
+    let workspace = Workspace::new();
+    std::fs::create_dir(workspace.path("src")).unwrap();
+    std::fs::write(
+        workspace.path("src/lib.bs"),
+        "function answer() ~> I32 { 42 }\n",
+    )
+    .unwrap();
+    for command in ["check", "build"] {
+        let output = workspace.backseat(&[command, "src/lib.bs"]);
+        assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{command}");
+        let error = stderr(&output);
+        assert!(error.starts_with("[E0001] Error: "), "{command}:\n{error}");
+        assert!(
+            error.ends_with("\nError: could not compile `src/lib.bs` due to 1 error\n"),
+            "{command}:\n{error}"
+        );
+    }
+    let workspace = Workspace::with_file("invalid.bs", INVALID_PROGRAM);
+    let error = stderr(&workspace.backseat(&["build", "invalid.bs"]));
+    assert!(
+        error.ends_with("\nError: could not compile `invalid.bs` due to 2 errors\n"),
+        "{error}"
+    );
+}
+
+#[test]
+fn failures_outside_the_program_print_no_summary() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let output = workspace
+        .command(&["build", "answer.bs"])
+        .env("BACKSEAT_LINKER", "backseat-no-such-linker")
+        .output()
+        .unwrap();
+    let error = assert_failure(&output, "not found");
+    assert!(!error.contains("could not compile"), "{error}");
+    let error = assert_failure(&workspace.backseat(&["check", "missing.bs"]), "cannot read");
+    assert!(!error.contains("could not compile"), "{error}");
+}
