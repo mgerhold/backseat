@@ -1,0 +1,39 @@
+//! The formatter builds without LLVM (development guide §2.2): the dependency tree of
+//! `backseat-fmt`, as printed by `cargo tree`, contains neither `inkwell` nor `llvm-sys`.
+#![cfg(test)]
+
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn dependency_tree_contains_no_llvm_bindings() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "--prefix",
+            "none",
+            "--edges",
+            "all",
+        ])
+        .args(["--package", "backseat-fmt", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "cargo tree failed: {stderr}");
+
+    let tree = String::from_utf8(output.stdout).unwrap();
+    let packages: Vec<&str> = tree
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    // The tree is not empty: it lists the crate and its dependencies.
+    assert!(packages.contains(&"backseat-fmt"), "{tree}");
+    assert!(packages.contains(&"backseat-syntax"), "{tree}");
+    for forbidden in ["inkwell", "llvm-sys"] {
+        assert!(!packages.contains(&forbidden), "{forbidden} in:\n{tree}");
+    }
+}
