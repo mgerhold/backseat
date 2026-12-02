@@ -12,6 +12,7 @@ backseat-ast = { path = "../backseat-ast" }
 backseat-base = { path = "../backseat-base" }
 backseat-codegen-llvm = { path = "../backseat-codegen-llvm" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
+backseat-ir = { path = "../backseat-ir" }
 backseat-sema = { path = "../backseat-sema" }
 backseat-syntax = { path = "../backseat-syntax" }
 tempfile.workspace = true
