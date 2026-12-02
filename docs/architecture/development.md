@@ -65,7 +65,7 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir`, `backseat-ast`, `backseat-syntax` (so far with the lexer, the structural parser and the CST), `backseat-ide` (document store, syntax diagnostics and document symbols) and `backseat-sema` (so far the semantic database skeleton for one file and name resolution). Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir`, `backseat-ast`, `backseat-syntax` (so far with the lexer, the structural parser and the CST), `backseat-ide` (document store, syntax diagnostics and document symbols) and `backseat-sema` (so far the semantic database skeleton for one file, name resolution, type checking and entry-point validation). Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
 
 ### 2.1 Crate responsibilities
 
@@ -240,13 +240,18 @@ The codes assigned so far follow the format of [decision 0006 §2](../decisions/
 | Code | Meaning | Defined / reported by |
 | --- | --- | --- |
 | `E0001` | no `main` function found | decision 0006; entry-point validation in `backseat-sema` (#73) |
-| `E0002` | `main` has parameters | decision 0006; entry-point validation in `backseat-sema` (#73) |
-| `E0003` | `main` does not return `I32` | decision 0006; entry-point validation in `backseat-sema` (#73) |
+| `E0002` | `main` has parameters | decision 0006; reserved until parameters exist (the parser rejects them, so a Milestone 1 AST has none) |
+| `E0003` | `main` does not return `I32` | decision 0006; entry-point validation in `backseat-sema` (#73); cannot occur yet, since `I32` is the only type a type expression can denote |
 | `E0004` | a function is defined more than once | `backseat-sema` name resolution (#72) |
 | `E0005` | a name in an expression is not declared | `backseat-sema` name resolution (#72) |
 | `E0006` | a type name is not declared | `backseat-sema` name resolution (#72) |
 | `E0007` | a name in type position does not denote a type | `backseat-sema` name resolution (#72) |
 | `E0008` | a name in an expression denotes a type, not a value | `backseat-sema` name resolution (#72) |
+| `E0009` | an integer literal is out of range for `I32` | `backseat-sema` type checking (#73) |
+| `E0010` | a call has the wrong number of arguments | `backseat-sema` type checking (#73) |
+| `E0011` | a called value is not a function | `backseat-sema` type checking (#73) |
+| `E0012` | a tail expression's type differs from the declared return type | `backseat-sema` type checking (#73) |
+| `E0013` | a body has no tail expression | `backseat-sema` type checking (#73) |
 
 ## 7. Testing strategy
 
