@@ -6,6 +6,8 @@ Accepted (approved by the project owner, 2026-11-29)
 
 Amended 2026-11-29 (approved by the project owner): stricter validation of fixture names and expectations, as implemented by the fixture harness (#24); see §1 and §3.
 
+Amended 2026-12-02 (approved by the project owner): fixtures without `[run]` are built into an executable (lowered, emitted and linked) but not run, so back-end errors fail them (#87); see §3. The `.bs` files of `tests/syntax/line-endings/` keep their line endings verbatim (`.gitattributes`), all other `.bs` files are checked out with LF line endings; see §1.
+
 ## Context
 
 [Development §7.1](../architecture/development.md#71-fixture-conventions) proposes `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata, and requires the concrete convention to be defined in Milestone 0. Cargo does not discover the repository-level `tests/` directories without a test target or harness ([development §7](../architecture/development.md#7-testing-strategy)).
@@ -23,6 +25,8 @@ Constraints:
 ### 1. Location and layout
 
 Fixtures live under the repository-level `tests/` directory, grouped by the categories proposed in [development §2](../architecture/development.md#2-repository-layout) (`syntax`, `semantics`, `comptime`, `ownership`, `codegen`, `formatter`, `ide`, `integration`). Create a category directory only when its first fixture is added. Further subdirectories within a category are allowed.
+
+The repository's `.gitattributes` checks out every `.bs` file with LF line endings, so positions and behavior do not depend on `core.autocrlf`. The exception is `tests/syntax/line-endings/`, whose `.bs` files keep their bytes verbatim (for CRLF and lone carriage return fixtures).
 
 A fixture is a pair of files with the same stem in the same directory:
 
@@ -48,7 +52,8 @@ outcome = "success"          # "success" | "failure"
 
 # Optional; only allowed with outcome = "success".
 # If present, the program is built and executed.
-# If absent, the fixture is only compiled (no native execution).
+# If absent, the program is built into an executable but not run
+# (no native execution); a program with errors is not built.
 [run]
 exit-status = 42             # required within [run]
 stdout = "…"                 # optional; exact match
