@@ -1,0 +1,11 @@
+# A lone carriage return in a line comment is an error too, so text after it cannot look like
+# code in editors that treat `\r` as a line break (decision 0005 §2).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = 'lone carriage return; use `\n` or `\r\n` line endings'
+line = 1
+column = 13

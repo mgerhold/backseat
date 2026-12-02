@@ -1,0 +1,7 @@
+# Hexadecimal digits may be lowercase or uppercase (decision 0005 §6).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

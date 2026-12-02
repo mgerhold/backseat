@@ -1,0 +1,8 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "`;` is not supported yet; the last expression of a body is its value"
+line = 2
+column = 7

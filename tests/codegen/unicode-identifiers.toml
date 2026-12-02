@@ -1,0 +1,7 @@
+# Identifiers follow Unicode XID (decision 0005 §3).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 5

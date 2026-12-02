@@ -1,0 +1,9 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0010"
+message = "function `answer` takes 0 arguments but 1 argument was supplied"
+line = 6
+column = 11

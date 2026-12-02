@@ -1,0 +1,9 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "function `answer` is defined more than once"
+line = 5
+column = 10

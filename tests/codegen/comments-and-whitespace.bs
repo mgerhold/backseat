@@ -1,0 +1,10 @@
+// A line comment before the first function.
+/* A block comment /* with a nested block comment */ that continues. */
+function/* between tokens */answer	( ) ~>I32{42}
+
+		function   main ( )
+    ~> I32 // a line comment after the return type
+{
+    /* before */ answer /* between */ ( /* inside */ ) // after
+}
+// A line comment at the end of the file without a line terminator.

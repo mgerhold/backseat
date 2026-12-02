@@ -1,0 +1,8 @@
+# Comments (line and nested block comments) and whitespace (spaces, tabs, line breaks)
+# may appear between any two tokens (decision 0005 §1, §2).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

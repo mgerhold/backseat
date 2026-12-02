@@ -1,0 +1,7 @@
+# `function` is the only keyword; other spellings are ordinary identifiers (decision 0005 §4).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 3

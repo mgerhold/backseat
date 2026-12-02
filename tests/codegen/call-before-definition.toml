@@ -1,0 +1,7 @@
+# Declaration order does not matter: `main` calls a function defined after it.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 7

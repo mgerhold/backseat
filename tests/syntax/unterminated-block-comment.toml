@@ -1,0 +1,8 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "unterminated block comment"
+line = 4
+column = 1

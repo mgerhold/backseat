@@ -1,0 +1,11 @@
+# The range check is independent of the base (decision 0005 §6).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0009"
+message = "integer literal `0x8000_0000` is out of range for `I32`"
+line = 2
+column = 5

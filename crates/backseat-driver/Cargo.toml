@@ -17,5 +17,15 @@ backseat-syntax = { path = "../backseat-syntax" }
 tempfile.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+backseat-fixtures = { path = "../backseat-fixtures" }
+
+# The program-level fixtures under the repository's `tests/` directory (decision record 0002),
+# compiled and run through the driver API. `backseat-fixtures` provides the test harness.
+[[test]]
+name = "fixtures"
+path = "tests/fixtures.rs"
+harness = false
+
 [lints]
 workspace = true

@@ -1,0 +1,8 @@
+# The largest valid literal, 2^31 - 1 (decision 0005 §6). The exit status is the value
+# modulo 256 (decision 0006 §1).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 255

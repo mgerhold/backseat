@@ -1,0 +1,11 @@
+function answer() ~> I32 {
+    1
+}
+
+function answer() ~> I32 {
+    2
+}
+
+function main() ~> I32 {
+    answer()
+}

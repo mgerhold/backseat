@@ -1,0 +1,10 @@
+# Invalid syntax: the return type arrow is missing (decision 0005, examples).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "expected `~>`, found `I32`"
+line = 1
+column = 17

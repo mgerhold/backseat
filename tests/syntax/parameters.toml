@@ -1,0 +1,10 @@
+# Parameters are a syntax error, so `main` with parameters (E0002) cannot occur.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "parameters are not supported yet"
+line = 1
+column = 15

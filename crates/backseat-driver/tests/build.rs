@@ -148,6 +148,28 @@ fn reference_program_exits_with_42() {
 }
 
 #[test]
+fn reference_example_builds_and_exits_with_42() {
+    // The example in the repository, read from its own path (not a copy), so that changes to it
+    // are tested.
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/answer.bs");
+    let dir = TempDir::new().unwrap();
+    let output = dir.path().join("answer");
+    let options = BuildOptions {
+        output: Some(output.clone()),
+        temp_root: Some(dir.path().to_owned()),
+        ..BuildOptions::default()
+    };
+
+    let outcome = Compilation::load(&example)
+        .unwrap()
+        .build(&options)
+        .unwrap();
+
+    assert_eq!(outcome, BuildOutcome::Executable(output.clone()));
+    assert_eq!(run(&output).code(), Some(42));
+}
+
+#[test]
 fn call_chain_across_functions() {
     let text = "\
 function main() ~> I32 { three() }

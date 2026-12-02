@@ -1,0 +1,11 @@
+# Diagnostic positions in a file with CRLF line endings: `\r\n` is one line terminator, so the
+# `;` is at line 2, column 7.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "`;` is not supported yet; the last expression of a body is its value"
+line = 2
+column = 7

@@ -1,0 +1,8 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "expected an expression or `)`, found `,`"
+line = 6
+column = 12

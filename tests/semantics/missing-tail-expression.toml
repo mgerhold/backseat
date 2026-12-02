@@ -1,0 +1,9 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0013"
+message = "missing tail expression: function `main` must return a value of type `I32`"
+line = 3
+column = 1
