@@ -99,6 +99,7 @@ dependencies = [
  "backseat-base",
  "backseat-diagnostics",
  "backseat-driver",
+ "backseat-fmt",
  "backseat-lsp",
  "clap",
  "insta",

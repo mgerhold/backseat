@@ -12,6 +12,9 @@
 //! - `backseat lsp [--stdio]` runs the language server over stdin and stdout; `--stdio` is
 //!   accepted and ignored (decision 0007-lsp-library). It exits with status 0 after the client's
 //!   `shutdown` and `exit`, and with status 1 otherwise.
+//! - `backseat fmt <FILE>... [--check]` formats source files in place (decision
+//!   0008-formatting-rules); with `--check`, it writes nothing and fails if a file would be
+//!   reformatted. Files with syntax errors are partially formatted, and the errors are reported.
 //!
 //! Without a command, the help text is printed. Diagnostics and error messages go to stderr,
 //! colored according to the global option `--color auto|always|never` (default `auto`: only if
@@ -21,13 +24,15 @@
 //!
 //! - [`EXIT_SUCCESS`] (0): success, also with warnings, or help or version was printed.
 //! - [`EXIT_FAILURE`] (1): the program has errors, or the input could not be read, the output
-//!   could not be produced, linking failed or an internal compiler error occurred.
+//!   could not be produced, linking failed or an internal compiler error occurred; for `fmt`,
+//!   also: a file has syntax errors, or (with `--check`) a file would be reformatted.
 //! - [`EXIT_USAGE`] (2): the command line was invalid (unknown command, unknown option, missing
 //!   or unexpected argument); an error message is printed to stderr.
 
 mod args;
 mod color;
 mod commands;
+mod formatter;
 mod lsp;
 
 use std::ffi::OsString;
@@ -89,6 +94,7 @@ where
             commands::dump(&args, color, &mut std::io::stdout().lock(), &mut stderr)
         }
         Command::Lsp(_) => lsp::lsp(color, &mut stderr),
+        Command::Fmt(args) => formatter::fmt(&args, color, &mut stderr),
     };
     ExitCode::from(match outcome {
         Outcome::Success => EXIT_SUCCESS,
