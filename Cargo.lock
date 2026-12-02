@@ -132,6 +132,7 @@ dependencies = [
  "backseat-base",
  "backseat-codegen-llvm",
  "backseat-diagnostics",
+ "backseat-fixtures",
  "backseat-sema",
  "backseat-syntax",
  "tempfile",
