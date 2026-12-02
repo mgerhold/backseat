@@ -4,6 +4,8 @@
 
 *Accepted* (approved by the project owner, 2026-11-30). The owner gave these preferences before the draft (issue #76): a generated C-ABI `main` wrapper, internal linkage with plain names for all Backseat functions, and the executable in the current directory by default, and asked for a broader linker investigation before a linking strategy was proposed. In review, the owner decided that the driver removes `NIX_LDFLAGS` from the linker environment, deferred the libcall naming rule and portable executables ([#93](https://github.com/mgerhold/backseat/issues/93)), asked for diagnostic codes for the entry-point diagnostics, and accepted the remaining details as proposed.
 
+Amended 2026-12-02 (approved by the project owner): inputs must have the extension `.bs`; an explicit `-o` naming the input is rejected as well; an empty `BACKSEAT_LINKER` counts as unset (#79); see [§7](#7-linker-discovery-and-environment) and [§8](#8-output-and-temporary-files).
+
 ## Context
 
 Milestone 1 ([roadmap §3](../architecture/roadmap.md#3-milestone-1--first-native-executable)) must turn the reference program
@@ -128,7 +130,7 @@ Rationale:
 
 ### 7. Linker discovery and environment
 
-- The linker driver is the program `clang`, looked up on `PATH`. The environment variable **`BACKSEAT_LINKER`** overrides it (a program name or path). `CC` is not used, because the dev shell sets it to `gcc`. The driver API takes the linker driver as an explicit configuration value, so tests can point it at a missing path (#79). A CLI option is not added in Milestone 1.
+- The linker driver is the program `clang`, looked up on `PATH`. The environment variable **`BACKSEAT_LINKER`** overrides it (a program name or path). An empty `BACKSEAT_LINKER` counts as unset (amendment, #79). `CC` is not used, because the dev shell sets it to `gcc`. The driver API takes the linker driver as an explicit configuration value, so tests can point it at a missing path (#79). A CLI option is not added in Milestone 1.
 - Missing linker driver: a structured error naming the program that was tried and the override variable (for example ``linker driver `clang` not found; install Clang and LLD or set BACKSEAT_LINKER``). Missing LLD is reported through the clang failure above (stderr included).
 - The flake already provides `clang` and `lld`, so no new package is needed. CI needs nothing else, because it already runs every command inside `nix develop`.
 - **The driver removes `NIX_LDFLAGS`** (owner decision) from the environment of the linker process, so that the Nix `clang-wrapper` does not add the dev shell's `-rpath <checkout>/outputs/out/lib` and executables get no `RUNPATH` that depends on the directory where the shell was started. This works wherever the compiler runs, without a flake setting. Verified inside `nix develop`: linking with `NIX_LDFLAGS` set produces that `RUNPATH`; linking the same object with `env -u NIX_LDFLAGS` produces none, and the executable still exits with 42, also under `env -i`. The driver leaves all other variables unchanged. A test in #79 asserts that a linked executable has no `RUNPATH`.
@@ -136,9 +138,10 @@ Rationale:
 
 ### 8. Output and temporary files
 
+- Input: the source file must have the extension `.bs`, compared exactly and case-sensitively (`answer.BS` and `answer` are rejected). The driver checks this when it loads the input, so `check`, `build` and `dump` accept the same files, and reports a structured error otherwise (for example ``expected a Backseat source file with the extension `.bs`, found `prog.txt` ``) (amendment, #79).
 - Default output: `./<stem>` in the **current working directory**, where `<stem>` is the source file name without its `.bs` extension (`backseat build examples/answer.bs` → `./answer`). `-o <path>` overrides this, relative to the working directory.
-- If the derived output path would be the input file itself (for example an input without an extension), the driver reports an error instead of overwriting the source.
-- The object file is written to a fresh, uniquely named temporary directory under the system temporary directory (`std::env::temp_dir()`, which honors `TMPDIR`), and the directory is removed after linking, whether linking succeeded or failed. Nothing is written next to the source or the output. (A crate such as `tempfile` may be added and justified in #79.) An option to keep intermediate files is not part of Milestone 1.
+- If the output path is the input file itself, the driver reports an error instead of overwriting the source. This applies to an explicit `-o` as well as to the derived path (amendment, #79). The comparison resolves symbolic links and different spellings of the same path; since inputs end in `.bs`, the derived path can only be the input through a symbolic link.
+- The object file is written to a fresh, uniquely named temporary directory under the system temporary directory (`std::env::temp_dir()`, which honors `TMPDIR`), and the directory is removed after linking, whether linking succeeded or failed. Nothing is written next to the source or the output. (#79 uses the `tempfile` crate for this.) An option to keep intermediate files is not part of Milestone 1.
 - If a build has errors, no object and no executable is produced. LLD writes the output through a temporary file and a rename, so a failed link leaves no partial executable.
 
 ## Alternatives
