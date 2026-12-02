@@ -14,7 +14,7 @@ backseat-codegen-llvm = { path = "../backseat-codegen-llvm" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
 backseat-sema = { path = "../backseat-sema" }
 backseat-syntax = { path = "../backseat-syntax" }
-tempfile = "3.27.0"
+tempfile.workspace = true
 thiserror.workspace = true
 
 [lints]

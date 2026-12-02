@@ -1,38 +1,45 @@
 //! The `backseat` executable: the unified command-line interface of the Backseat toolchain.
 //!
-//! No commands exist yet. The executable prints its help text when invoked without arguments,
-//! supports `--help` and `--version`, and rejects every other invocation as a usage error.
+//! Commands:
+//!
+//! - `backseat check <FILE>` analyzes a source file and reports its diagnostics.
+//! - `backseat build <FILE> [-o|--output <PATH>]` compiles and links a source file into a native
+//!   executable (default output: the file name without `.bs`, in the working directory). It
+//!   prints nothing on success except warnings. The linker driver is `clang`, or the value of
+//!   `BACKSEAT_LINKER` if it is set and not empty (decision 0006-entry-point-and-linking).
+//!
+//! Without a command, the help text is printed. Diagnostics and error messages go to stderr,
+//! colored according to the global option `--color auto|always|never` (default `auto`: only if
+//! stderr is a terminal and `NO_COLOR` is unset or empty).
 //!
 //! Exit statuses:
 //!
-//! - [`EXIT_SUCCESS`] (0): help or version was printed.
-//! - [`EXIT_USAGE`] (2): the command line was invalid (unknown command, unknown option or
-//!   unexpected argument); an error message is printed to stderr.
+//! - [`EXIT_SUCCESS`] (0): success, also with warnings, or help or version was printed.
+//! - [`EXIT_FAILURE`] (1): the program has errors, or the input could not be read, the output
+//!   could not be produced, linking failed or an internal compiler error occurred.
+//! - [`EXIT_USAGE`] (2): the command line was invalid (unknown command, unknown option, missing
+//!   or unexpected argument); an error message is printed to stderr.
+
+mod args;
+mod color;
+mod commands;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser};
 
+use crate::args::{Cli, Command};
+use crate::commands::Outcome;
+
 /// Exit status for a successful invocation, including printing help or version.
 const EXIT_SUCCESS: u8 = 0;
 
+/// Exit status for compile errors, I/O errors, linker failures and internal compiler errors.
+const EXIT_FAILURE: u8 = 1;
+
 /// Exit status for an invalid command line (the conventional usage-error status).
 const EXIT_USAGE: u8 = 2;
-
-/// The `backseat` command line.
-///
-/// Subcommands are added later as a `#[command(subcommand)] command: Option<Command>` field;
-/// [`run`] then dispatches on it and keeps printing help when no command is given.
-#[derive(Debug, Parser)]
-#[command(
-    name = "backseat",
-    version,
-    about = "The Backseat toolchain",
-    long_about = None,
-    after_help = "Exit status:\n  0  success, including printing help or version\n  2  invalid command line (usage error)"
-)]
-struct Cli {}
 
 fn main() -> ExitCode {
     run(std::env::args_os())
@@ -45,7 +52,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let Cli {} = match Cli::try_parse_from(args) {
+    let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(error) => {
             // Help and version requests are reported as "errors" that print to stdout.
@@ -60,19 +67,21 @@ where
         }
     };
 
-    // No command was given: print the help text to stdout and succeed. (clap's
-    // `arg_required_else_help` would print to stderr with a usage-error status instead.)
-    let _ = Cli::command().print_help();
-    ExitCode::from(EXIT_SUCCESS)
-}
+    let Some(command) = cli.command else {
+        // No command was given: print the help text to stdout and succeed. (clap's
+        // `arg_required_else_help` would print to stderr with a usage-error status instead.)
+        let _ = Cli::command().print_help();
+        return ExitCode::from(EXIT_SUCCESS);
+    };
 
-#[cfg(test)]
-mod tests {
-    use super::Cli;
-    use clap::CommandFactory;
-
-    #[test]
-    fn command_definition_is_valid() {
-        Cli::command().debug_assert();
-    }
+    let color = color::color_mode(cli.color);
+    let mut stderr = std::io::stderr().lock();
+    let outcome = match command {
+        Command::Check(args) => commands::check(&args, color, &mut stderr),
+        Command::Build(args) => commands::build(&args, color, &mut stderr),
+    };
+    ExitCode::from(match outcome {
+        Outcome::Success => EXIT_SUCCESS,
+        Outcome::Failure => EXIT_FAILURE,
+    })
 }
