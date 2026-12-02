@@ -76,7 +76,7 @@ This is the intended destination, not a requirement to create fifteen crates imm
 | `syntax` | Handwritten lexer, staged parser, configurable Pratt parsing and lossless CST |
 | `ast` | Transformable AST, node storage, provenance, lowering from the CST and transaction primitives |
 | `ir` | BIR definitions, structural validation and debug output |
-| `sema` | Semantic database, queries, resolution, checking, reflection, lifecycle orchestration and ownership analysis |
+| `sema` | Semantic database, queries, resolution, checking, BIR construction, reflection, lifecycle orchestration and ownership analysis |
 | `interpreter` | Checked BIR evaluation, execution state, virtual memory and host interface |
 | `codegen-llvm` | LLVM lowering, LLVM verifier, target-specific backend work and object emission |
 | `fmt` | Source formatting using shared syntax and operator configuration |
