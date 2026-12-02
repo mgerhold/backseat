@@ -65,7 +65,7 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir`, `backseat-ast`, `backseat-syntax` (so far with the lexer, the structural parser and the CST), `backseat-ide` (document store, syntax diagnostics and document symbols), `backseat-sema` (so far the semantic database skeleton for one file, name resolution, type checking, entry-point validation and BIR construction) and `backseat-driver` (checking and building one source file, native linking with `clang -fuse-ld=lld` per [decision 0006](../decisions/0006-entry-point-and-linking.md); its tests need `clang` and `ld.lld` from the dev shell). Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir`, `backseat-ast`, `backseat-syntax` (so far with the lexer, the structural parser and the CST), `backseat-ide` (document store, syntax diagnostics and document symbols), `backseat-lsp` (the language server over `backseat-ide`, [decision 0007](../decisions/0007-lsp-library.md)), `backseat-sema` (so far the semantic database skeleton for one file, name resolution, type checking, entry-point validation and BIR construction) and `backseat-driver` (checking and building one source file, native linking with `clang -fuse-ld=lld` per [decision 0006](../decisions/0006-entry-point-and-linking.md); its tests need `clang` and `ld.lld` from the dev shell). Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
 
 ### 2.1 Crate responsibilities
 
@@ -118,7 +118,7 @@ The following technology choices reflect the architecture discussion. All extern
 | AST storage | Specialized ID-based arenas, ECS-inspired | Agreed; no generic ECS framework |
 | Incremental computation | Internal query interfaces; Salsa evaluation later | Agreed; Salsa not an initial dependency |
 | LLVM interface | Inkwell; `llvm-sys` where required | Agreed; in use (`backseat-codegen-llvm`, [decision 0001](../decisions/0001-toolchain-versions.md)) |
-| LSP transport and protocol types | `lsp-server` + `gen-lsp-types`; position encoding negotiated in the order UTF-8, UTF-32, UTF-16, full document synchronization, `backseat lsp` over stdio | Agreed ([decision 0007](../decisions/0007-lsp-library.md)); replaces the earlier candidate `tower-lsp-server` |
+| LSP transport and protocol types | `lsp-server` + `gen-lsp-types`; position encoding negotiated in the order UTF-8, UTF-32, UTF-16, full document synchronization, `backseat lsp` over stdio | Agreed ([decision 0007](../decisions/0007-lsp-library.md)); replaces the earlier candidate `tower-lsp-server`; in use (`backseat-lsp`) |
 | CLI | `clap` | Recommended; in use (`backseat-cli`) |
 | Instrumentation | `tracing` | Recommended |
 | Snapshot testing | `insta` | Recommended; in use (`backseat-diagnostics`, `backseat-ir`, `backseat-syntax`) |
@@ -179,7 +179,7 @@ Use the locked dependency graph in CI. The lint configuration (`[workspace.lints
 
 ## 5. CLI and developer-facing tooling
 
-The Backseat source file extension is **`.bs`** and the program entry point is **`main()`**. The unified CLI is `backseat` (crate `backseat-cli`). It implements `--help` (also shown without arguments), `--version`, the commands `check` and `build` (#80) and the internal command `dump` (#81); the other commands below are intended and not implemented yet. Command spellings other than the fixed language conventions and the implemented commands are provisional.
+The Backseat source file extension is **`.bs`** and the program entry point is **`main()`**. The unified CLI is `backseat` (crate `backseat-cli`). It implements `--help` (also shown without arguments), `--version`, the commands `check` and `build` (#80), the internal command `dump` (#81) and `lsp` (#86); the other commands below are intended and not implemented yet. Command spellings other than the fixed language conventions and the implemented commands are provisional.
 
 | Command | Purpose | Status |
 | --- | --- | --- |
@@ -190,9 +190,11 @@ The Backseat source file extension is **`.bs`** and the program entry point is *
 | `backseat test` | Execute Backseat-language tests when the test mechanism is implemented | Intended |
 | `backseat fmt` | Format Backseat source code (rules: [decision 0008](../decisions/0008-formatting-rules.md)) | Intended |
 | `backseat lint` | Run optional lint checks | Intended |
-| `backseat lsp` | Start the language server | Intended |
+| `backseat lsp [--stdio]` | Start the language server | Implemented |
 
 `check` and `build` take one source file with the extension `.bs`. `build` writes the executable to `-o`/`--output` (relative to the working directory) or by default to the file name without `.bs` in the working directory, and links with `clang` or the program named by a non-empty `BACKSEAT_LINKER` ([decision 0006 §7–§8](../decisions/0006-entry-point-and-linking.md#8-output-and-temporary-files)). Both commands print nothing on success except warnings. Diagnostics and error messages go to stderr only, rendered with the Ariadne renderer of `backseat-diagnostics`; errors that are not diagnostics of the program (an unreadable input file, a linker failure, an internal compiler error) are rendered in the same format without a source excerpt, and internal compiler errors carry a note that they are a compiler bug. If a command fails because of errors in the program, the diagnostics are followed by a summary in the same format, ``Error: could not compile `<file>` due to <n> error(s)``, where `<file>` is the path as given on the command line and `<n>` counts only error diagnostics; successful commands and failures outside the program (such as a missing input file or a linker failure) print no summary.
+
+`lsp` runs the language server of `backseat-lsp` over stdin and stdout ([decision 0007 §4](../decisions/0007-lsp-library.md#4-launch)); it accepts and ignores `--stdio`, which editor clients append. Stdout carries only protocol messages, and the server sets up no logger; problems with a document notification are reported to the client as `window/logMessage`. It exits with status 0 after the client's `shutdown` and `exit`, and with status 1 after an `exit` without `shutdown` or if the client closes stdin without `exit` (then with an error message on stderr). The supported messages, the diagnostic conversion and the position encodings are documented in the [crate documentation](../../crates/backseat-lsp/src/lib.rs).
 
 Color is controlled by the global option `--color auto|always|never` (default `auto`). `auto` colors stderr only if it is a terminal and the environment variable `NO_COLOR` is unset or empty ([no-color.org](https://no-color.org)); `always` and `never` ignore both. Help, version and usage errors are printed by `clap`, which applies its own terminal detection.
 
