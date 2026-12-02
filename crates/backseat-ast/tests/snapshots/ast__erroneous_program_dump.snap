@@ -1,5 +1,6 @@
 ---
 source: crates/backseat-ast/tests/ast.rs
+assertion_line: 298
 expression: erroneous_ast(&source).dump()
 ---
 file @ file #0 0..92
@@ -21,5 +22,6 @@ file @ file #0 0..92
     body: block2 @ 75..91
       tail: expr4 call @ 81..89
         callee: expr1 name "f" @ 81..82
-        argument: expr2 int 1 @ 83..84
-        argument: expr3 name "f" @ 86..87
+        arguments: list @ 82..89
+          argument: expr2 int 1 @ 83..84
+          argument: expr3 name "f" @ 86..87

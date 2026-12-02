@@ -1,6 +1,6 @@
 ---
 source: crates/backseat-ast/tests/lower.rs
-assertion_line: 120
+assertion_line: 123
 expression: render(RICH_PROGRAM)
 ---
 --- source ---
@@ -20,8 +20,11 @@ file @ file #0 0..187
     body: block0 @ 94..166
       tail: expr5 call @ 112..156
         callee: expr0 name "f" @ 112..113
-        argument: expr1 int 42 @ 132..136
-        argument: expr4 call @ 147..152
-          callee: expr3 call @ 147..150
-            callee: expr2 name "g" @ 147..148
+        arguments: list @ 122..156
+          argument: expr1 int 42 @ 132..136
+          argument: expr4 call @ 147..152
+            callee: expr3 call @ 147..150
+              callee: expr2 name "g" @ 147..148
+              arguments: list @ 148..150
+            arguments: list @ 150..152
 --- syntax diagnostics ---

@@ -1,6 +1,6 @@
 ---
 source: crates/backseat-ast/tests/lower.rs
-assertion_line: 161
+assertion_line: 164
 expression: "render_all(&[\"function main() ~> I32 { f(1 + 2, 3) }\",\n\"function main() ~> I32 { f(a€b) }\", \"function main() ~> I32 { f(1 2) }\",\n\"function main() ~> I32 { f(,) }\", \"function main() ~> I32 { f(1,,2) }\",\n\"function main() ~> I32 { f(1,) }\", \"function main() ~> I32 { f(1 }\",\n\"function main() ~> I32 { f(g(1) }\",\n\"function main() ~> I32 { answer()() }\",])"
 ---
 --- source ---
@@ -14,8 +14,9 @@ file @ file #0 0..38
     body: block0 @ 23..38
       tail: expr3 call @ 25..36
         callee: expr0 name "f" @ 25..26
-        argument: expr1 error @ 27..32
-        argument: expr2 int 3 @ 34..35
+        arguments: malformed list @ 26..36
+          argument: expr1 error @ 27..32
+          argument: expr2 int 3 @ 34..35
 --- syntax diagnostics ---
 unsupported operator `+` @ 29..30
 
@@ -30,7 +31,8 @@ file @ file #0 0..35
     body: block0 @ 23..35
       tail: expr2 call @ 25..33
         callee: expr0 name "f" @ 25..26
-        argument: expr1 error @ 27..32
+        arguments: malformed list @ 26..33
+          argument: expr1 error @ 27..32
 --- syntax diagnostics ---
 unexpected character `€` (U+20AC) @ 28..31
 
@@ -45,7 +47,8 @@ file @ file #0 0..33
     body: block0 @ 23..33
       tail: expr2 call @ 25..31
         callee: expr0 name "f" @ 25..26
-        argument: expr1 error @ 27..30
+        arguments: malformed list @ 26..31
+          argument: expr1 error @ 27..30
 --- syntax diagnostics ---
 expected `,` or `)`, found `2` @ 29..30
 
@@ -60,6 +63,7 @@ file @ file #0 0..31
     body: block0 @ 23..31
       tail: expr1 call @ 25..29
         callee: expr0 name "f" @ 25..26
+        arguments: malformed list @ 26..29
 --- syntax diagnostics ---
 expected an expression or `)`, found `,` @ 27..28
 
@@ -74,8 +78,9 @@ file @ file #0 0..34
     body: block0 @ 23..34
       tail: expr3 call @ 25..32
         callee: expr0 name "f" @ 25..26
-        argument: expr1 int 1 @ 27..28
-        argument: expr2 int 2 @ 30..31
+        arguments: malformed list @ 26..32
+          argument: expr1 int 1 @ 27..28
+          argument: expr2 int 2 @ 30..31
 --- syntax diagnostics ---
 expected an expression or `)`, found `,` @ 29..30
 
@@ -90,7 +95,8 @@ file @ file #0 0..32
     body: block0 @ 23..32
       tail: expr2 call @ 25..30
         callee: expr0 name "f" @ 25..26
-        argument: expr1 int 1 @ 27..28
+        arguments: list @ 26..30
+          argument: expr1 int 1 @ 27..28
 --- syntax diagnostics ---
 
 --- source ---
@@ -131,4 +137,6 @@ file @ file #0 0..37
       tail: expr2 call @ 25..35
         callee: expr1 call @ 25..33
           callee: expr0 name "answer" @ 25..31
+          arguments: list @ 31..33
+        arguments: list @ 33..35
 --- syntax diagnostics ---

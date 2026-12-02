@@ -29,7 +29,7 @@ impl Analyzed {
         let file = sources.add("test.bs", text).unwrap();
         let parse = backseat_syntax::parse(file, text).unwrap();
         let syntax_errors = parse.diagnostics().len();
-        let db = Database::new(lower(&parse).unwrap());
+        let db = Database::new(text, lower(&parse).unwrap());
         Self {
             sources,
             db,
@@ -62,6 +62,18 @@ impl Analyzed {
         let diagnostics = self.db.diagnostics();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
         &diagnostics[0]
+    }
+
+    /// The name resolution diagnostics (codes `E0004` to `E0008`), without
+    /// those of type checking and entry-point validation.
+    fn resolution_diagnostics(&self) -> Vec<&Diagnostic> {
+        self.db
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| {
+                Self::code(diagnostic).is_some_and(|code| ("E0004"..="E0008").contains(&code))
+            })
+            .collect()
     }
 
     /// The declared function with the given name.
@@ -131,13 +143,14 @@ fn a_call_before_the_definition_resolves() {
 #[test]
 fn bare_function_names_and_arguments_resolve() {
     // Bare names and call arguments are resolved; whether they type-check is
-    // decided by type checking (#73).
+    // decided by type checking.
     let analyzed = Analyzed::new(
         "function f() ~> I32 { g(f, g()(h), 1) }\nfunction g() ~> I32 { 0 }\nfunction h() ~> I32 { h }",
     );
     let db = &analyzed.db;
     assert_eq!(analyzed.syntax_errors, 0);
-    assert!(db.diagnostics().is_empty(), "{:#?}", db.diagnostics());
+    let resolution = analyzed.resolution_diagnostics();
+    assert!(resolution.is_empty(), "{resolution:#?}");
     let [f, g, h] = ["f", "g", "h"].map(|name| analyzed.function(name));
     let resolved: Vec<_> = analyzed
         .names_in(f)
@@ -268,13 +281,17 @@ fn a_function_named_i32_shadows_the_built_in_type() {
 #[test]
 fn a_type_used_as_a_value_is_reported_at_each_use() {
     // A bare type name and a called type name; neither has a value, and the
-    // call around the second one causes no further diagnostic.
+    // call around the second one causes no further diagnostic. (The call of
+    // `f` has too many arguments, which type checking reports.)
     let text = "function main() ~> I32 { f(I32, I32()) }\nfunction f() ~> I32 { 0 }";
     let analyzed = Analyzed::new(text);
     let db = &analyzed.db;
-    let diagnostics = db.diagnostics();
+    let diagnostics = analyzed.resolution_diagnostics();
     assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
-    let starts: Vec<_> = diagnostics.iter().map(Analyzed::primary_start).collect();
+    let starts: Vec<_> = diagnostics
+        .iter()
+        .map(|&diagnostic| Analyzed::primary_start(diagnostic))
+        .collect();
     assert_eq!(starts, [27, 32]);
     for diagnostic in diagnostics {
         assert!(
@@ -400,14 +417,14 @@ fn a_function_without_a_name_is_still_resolved() {
 
 #[test]
 fn diagnostics_are_in_source_order() {
-    let text = "function f() ~> T { x(y) }\nfunction f() ~> U { z }";
+    let text = "function main() ~> T { x(y) }\nfunction main() ~> U { z }";
     let analyzed = Analyzed::new(text);
     let diagnostics = analyzed.db.diagnostics();
     let texts: Vec<_> = diagnostics
         .iter()
         .map(|diagnostic| analyzed.primary_text(diagnostic))
         .collect();
-    assert_eq!(texts, ["T", "x", "y", "f", "U", "z"]);
+    assert_eq!(texts, ["T", "x", "y", "main", "U", "z"]);
     let starts: Vec<_> = diagnostics.iter().map(Analyzed::primary_start).collect();
     assert!(starts.is_sorted(), "{starts:?}");
 }
@@ -433,7 +450,7 @@ fn queries_on_ids_of_other_nodes_return_nothing() {
     let Expr::Call { args, .. } = ast.expr(call).unwrap() else {
         panic!("expected a call");
     };
-    let literal = args[1];
+    let literal = args.as_slice()[1];
 
     assert_eq!(large.db.resolve_name(call), None);
     assert_eq!(large.db.resolve_name(literal), None);

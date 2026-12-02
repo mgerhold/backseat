@@ -1,18 +1,31 @@
 //! The semantic representation of types.
 
+use backseat_ast::FunctionId;
+
 /// A type, as semantic analysis sees it.
 ///
 /// Types are derived semantic information: a type expression of the AST
 /// such as `I32` is only a name, and [`Database::resolve_type`](crate::Database::resolve_type)
 /// determines the type it denotes.
 ///
-/// Milestone 1 has a single real type, [`Type::I32`]. Function types for
-/// bare function names used as values are added by type checking (#73).
+/// Milestone 1 has a single type that a type expression can denote,
+/// [`Type::I32`]. Bare function names used as values have a
+/// [function type](Type::Function) (decision 0005-milestone-1-grammar, §8).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
     /// The 32-bit signed integer type `I32`, provided by the provisional
     /// built-in scope (see the [crate documentation](crate#built-in-scope)).
     I32,
+    /// The type of a bare function name: the function itself as a value.
+    ///
+    /// Each declared function has its own function type, identified by the
+    /// function, so that diagnostics can name it ("function `answer`"); a
+    /// call of a value of this type has the function's declared return
+    /// type. There is no syntax for function types yet, so no type
+    /// expression denotes one. How function types are written, and whether
+    /// they are compared structurally, is decided together with that
+    /// syntax.
+    Function(FunctionId),
     /// The type of something whose type could not be determined because of
     /// an error that has already been reported, such as an unknown type name
     /// or an error node of the AST.

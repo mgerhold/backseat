@@ -368,7 +368,7 @@ fn deeply_nested_calls_lower() {
             while let Some(Expr::Call { callee, args }) = ast.expr(current) {
                 depth += 1;
                 current = if nested {
-                    args.first().copied().unwrap_or(*callee)
+                    args.as_slice().first().copied().unwrap_or(*callee)
                 } else {
                     *callee
                 };

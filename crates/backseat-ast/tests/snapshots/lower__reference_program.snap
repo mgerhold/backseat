@@ -1,6 +1,6 @@
 ---
 source: crates/backseat-ast/tests/lower.rs
-assertion_line: 115
+assertion_line: 118
 expression: render(REFERENCE_PROGRAM)
 ---
 --- source ---
@@ -27,4 +27,5 @@ file @ file #0 0..77
     body: block1 @ 60..76
       tail: expr2 call @ 66..74
         callee: expr1 name "answer" @ 66..72
+        arguments: list @ 72..74
 --- syntax diagnostics ---

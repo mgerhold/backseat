@@ -1,0 +1,109 @@
+//! Tests of entry-point validation (decision 0006-entry-point-and-linking,
+//! §2): the diagnostics with their messages, codes and label positions,
+//! and their place among the diagnostics of the file.
+#![cfg(test)]
+
+use backseat_ast::lower;
+use backseat_base::{SourceMap, TextSize};
+use backseat_diagnostics::{Diagnostic, DiagnosticCode};
+use backseat_sema::Database;
+
+/// The Milestone 1 reference program `examples/answer.bs`.
+const REFERENCE_PROGRAM: &str =
+    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+
+/// Parses and lowers `text` into a new database; also returns the source
+/// map and the number of syntax diagnostics.
+fn analyze(text: &str) -> (SourceMap, Database, usize) {
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let parse = backseat_syntax::parse(file, text).unwrap();
+    let syntax_errors = parse.diagnostics().len();
+    (
+        sources,
+        Database::new(text, lower(&parse).unwrap()),
+        syntax_errors,
+    )
+}
+
+/// The codes of `diagnostics`.
+fn codes(diagnostics: &[Diagnostic]) -> Vec<&str> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code().map(DiagnosticCode::as_str).unwrap())
+        .collect()
+}
+
+#[test]
+fn the_reference_program_has_a_valid_entry_point() {
+    let (_, db, _) = analyze(REFERENCE_PROGRAM);
+    assert_eq!(db.entry_point_diagnostics(), []);
+}
+
+#[test]
+fn a_file_without_main_is_reported_at_the_end_of_the_file() {
+    let text = "function answer() ~> I32 {\n    42\n}\n";
+    let (sources, db, syntax_errors) = analyze(text);
+    assert_eq!(syntax_errors, 0);
+    let [diagnostic] = db.entry_point_diagnostics() else {
+        panic!(
+            "expected one diagnostic: {:#?}",
+            db.entry_point_diagnostics()
+        );
+    };
+    assert_eq!(diagnostic.message(), "no `main` function found");
+    assert_eq!(codes(db.entry_point_diagnostics()), ["E0001"]);
+    assert_eq!(diagnostic.help(), ["add `function main() ~> I32 { … }`"]);
+    let span = diagnostic.primary_label().unwrap().span();
+    assert!(span.range().is_empty());
+    assert_eq!(span.range().start(), TextSize::of(text));
+    let line_col = sources.line_col(span.file(), span.range().start()).unwrap();
+    assert_eq!((line_col.line() + 1, line_col.column() + 1), (4, 1));
+    // `diagnostics` includes the entry-point diagnostics.
+    assert_eq!(db.diagnostics(), db.entry_point_diagnostics());
+}
+
+#[test]
+fn entry_point_diagnostics_follow_the_other_diagnostics() {
+    let (_, db, _) = analyze("function answer() ~> I32 { missing }");
+    assert_eq!(codes(db.diagnostics()), ["E0005", "E0001"]);
+}
+
+#[test]
+fn an_erroneous_return_type_of_main_is_not_reported_again() {
+    // Unknown type, a function as type and a missing return type (a syntax
+    // error): no entry-point diagnostic.
+    for text in [
+        "function main() ~> i32 { 42 }",
+        "function main() ~> main { 42 }",
+        "function main() { 42 }",
+    ] {
+        let (_, db, _) = analyze(text);
+        assert_eq!(db.entry_point_diagnostics(), [], "{text}");
+    }
+}
+
+#[test]
+fn a_duplicate_main_is_reported_by_the_duplicate_check() {
+    let (_, db, _) = analyze("function main() ~> I32 { 1 }\nfunction main() ~> I32 { 2 }");
+    assert_eq!(db.entry_point_diagnostics(), []);
+    assert_eq!(codes(db.diagnostics()), ["E0004"]);
+}
+
+#[test]
+fn a_function_without_a_name_may_be_main() {
+    // The missing name is a syntax error; the function may be the intended
+    // `main`, so a missing `main` is not reported.
+    let (_, db, syntax_errors) = analyze("function () ~> I32 { 1 }");
+    assert_eq!(syntax_errors, 1);
+    assert_eq!(db.diagnostics(), []);
+}
+
+#[test]
+fn parameters_of_main_are_a_syntax_error_only() {
+    // The parser rejects parameters and the AST has none, so `E0002` cannot
+    // occur in Milestone 1.
+    let (_, db, syntax_errors) = analyze("function main(x) ~> I32 { 0 }");
+    assert_eq!(syntax_errors, 1);
+    assert_eq!(db.diagnostics(), []);
+}

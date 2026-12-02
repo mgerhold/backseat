@@ -144,7 +144,12 @@
 //!   analysis from reporting problems of an expression whose source the
 //!   user is likely to change while fixing the syntax error (`{ answer; }`
 //!   is not also a type mismatch), while the rest of the body, such as the
-//!   call to `f` and its argument count, is still analyzed.
+//!   call to `f`, is still analyzed. An argument list with an empty
+//!   argument (other than after a trailing comma) or an argument that is
+//!   not exactly one expression is marked as **malformed**
+//!   ([`ArgumentList::is_malformed`]), because the number of its arguments
+//!   may differ from the intended one; semantic analysis does not check its
+//!   argument count.
 //! - **Incomplete expressions:** the tail of a body without `}` and a call
 //!   whose argument list has no `)` are error expressions, because their
 //!   source is incomplete; the parser reported the missing `}` or `)`.
@@ -154,7 +159,8 @@
 //!   [`IntValue::from_str_radix`] without any bound. A malformed literal,
 //!   which the lexer reported, becomes [`Expr::Error`].
 //! - **Names and calls:** a name reference becomes [`Expr::Name`] and a
-//!   call [`Expr::Call`] with its callee and arguments in source order.
+//!   call [`Expr::Call`] with its callee and its [`ArgumentList`]: the
+//!   arguments in source order and the span from `(` to `)`.
 //!
 //! Expressions are lowered with an explicit stack instead of recursion,
 //! so deeply nested calls cannot overflow the call stack.
@@ -180,7 +186,8 @@
 //!     body: block0 @ 23..40
 //!       tail: expr2 call @ 25..38
 //!         callee: expr0 name "answer" @ 25..31
-//!         argument: expr1 error @ 32..37
+//!         arguments: malformed list @ 31..38
+//!           argument: expr1 error @ 32..37
 //!   function: fn1 @ 41..68
 //!     name: <missing>
 //!     params: params1 @ 50..52
@@ -199,9 +206,11 @@
 //! function declarations is one line, indented by two spaces per level:
 //! `<role>: <id> <details> @ <start>..<end>`. The role is the node's place
 //! in its parent (`function`, `name`, `params`, `return type`, `body`,
-//! `tail`, `callee`, `argument`), the details show the node's kind and data
-//! (`int 42`, `name "answer"`, `call`, `error`), and the byte range is the
-//! node's source span. The file ID is shown only on the root line and for
+//! `tail`, `callee`, `arguments`, `argument`), the details show the node's
+//! kind and data (`int 42`, `name "answer"`, `call`, `list` or
+//! `malformed list` for an argument list, `error`), and the byte range is
+//! the node's source span. A call's argument list is a line of its own
+//! below the callee, with the arguments as its children. The file ID is shown only on the root line and for
 //! spans in a different file. A block without a tail expression has no
 //! child line; a missing name is shown as `<missing>`.
 //!
@@ -220,7 +229,9 @@
 //! is represented by this AST:
 //!
 //! ```
-//! use backseat_ast::{Ast, Block, Expr, Function, Ident, IntValue, ParamList, Provenance, TypeExpr};
+//! use backseat_ast::{
+//!     ArgumentList, Ast, Block, Expr, Function, Ident, IntValue, ParamList, Provenance, TypeExpr,
+//! };
 //! use backseat_base::{SourceMap, Span, TextRange, TextSize};
 //!
 //! let text = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
@@ -242,7 +253,8 @@
 //! let params = ast.alloc_param_list(ParamList::new(), source(50, 52))?;
 //! let return_type = ast.alloc_type_expr(TypeExpr::Name("I32".into()), source(56, 59))?;
 //! let callee = ast.alloc_expr(Expr::Name("answer".into()), source(66, 72))?;
-//! let tail = ast.alloc_expr(Expr::Call { callee, args: Vec::new() }, source(66, 74))?;
+//! let args = ArgumentList::new(Vec::new(), source(72, 74));
+//! let tail = ast.alloc_expr(Expr::Call { callee, args }, source(66, 74))?;
 //! let body = ast.alloc_block(Block::new(Some(tail)), source(60, 76))?;
 //! let name = Ident::new("main", source(46, 50));
 //! ast.add_function(Function::new(Some(name), params, return_type, body), source(37, 76))?;
@@ -263,6 +275,7 @@
 //!     body: block1 @ 60..76
 //!       tail: expr2 call @ 66..74
 //!         callee: expr1 name "answer" @ 66..72
+//!         arguments: list @ 72..74
 //! "#
 //! );
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -280,5 +293,5 @@ pub use ast::{Ast, AstError};
 pub use id::{BlockId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, TypeExprId};
 pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::lower;
-pub use node::{Block, Expr, Function, Ident, ParamList, TypeExpr};
+pub use node::{ArgumentList, Block, Expr, Function, Ident, ParamList, TypeExpr};
 pub use provenance::Provenance;

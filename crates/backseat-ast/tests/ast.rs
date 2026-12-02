@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use backseat_ast::{
-    Ast, AstError, Block, BlockId, Expr, ExprId, Function, FunctionId, Ident, IntValue, NodeId,
-    ParamList, ParamListId, ParseIntValueError, Provenance, TypeExpr, TypeExprId,
+    ArgumentList, Ast, AstError, Block, BlockId, Expr, ExprId, Function, FunctionId, Ident,
+    IntValue, NodeId, ParamList, ParamListId, ParseIntValueError, Provenance, TypeExpr, TypeExprId,
 };
 use backseat_base::{FileId, SourceMap, Span, TextRange, TextSize};
 
@@ -145,7 +145,7 @@ fn reference_ast(source: &Source) -> (Ast, ReferenceIds) {
         .alloc_expr(
             Expr::Call {
                 callee,
-                args: Vec::new(),
+                args: ArgumentList::new(Vec::new(), source.nth("()", 2)),
             },
             source.nth("answer()", 1),
         )
@@ -260,7 +260,10 @@ fn erroneous_ast(source: &Source) -> Ast {
         .alloc_expr(
             Expr::Call {
                 callee,
-                args: vec![one, bare],
+                args: ArgumentList::new(
+                    vec![one, bare],
+                    source.range(call_start + 1, call_start + 8),
+                ),
             },
             source.nth("f(1, f,)", 0),
         )
@@ -354,7 +357,7 @@ fn deeply_nested_calls_dump_without_overflowing_the_stack() {
             .alloc_expr(
                 Expr::Call {
                     callee: expr,
-                    args: Vec::new(),
+                    args: ArgumentList::new(Vec::new(), source.whole()),
                 },
                 source.whole(),
             )
@@ -376,9 +379,11 @@ fn deeply_nested_calls_dump_without_overflowing_the_stack() {
     .unwrap();
 
     let dump = ast.dump();
-    // Root, function, name, params, return type, body, the calls and `f`.
-    assert_eq!(dump.lines().count(), 6 + DEPTH + 1);
-    assert!(dump.ends_with("callee: expr0 name \"f\" @ 0..1\n"));
+    // Root, function, name, params, return type, body, the calls with
+    // their argument lists and `f`.
+    assert_eq!(dump.lines().count(), 6 + 2 * DEPTH + 1);
+    assert!(dump.contains("callee: expr0 name \"f\" @ 0..1\n"));
+    assert!(dump.ends_with("arguments: list @ 0..1\n"));
 }
 
 #[test]
@@ -412,7 +417,7 @@ fn renaming_a_function_keeps_its_id_and_the_references_to_it() {
         ast.expr(ids.call),
         Some(&Expr::Call {
             callee: ids.callee,
-            args: Vec::new()
+            args: ArgumentList::new(Vec::new(), source.nth("()", 2))
         })
     );
     assert_eq!(ast.expr(ids.callee), Some(&Expr::Name("answer".into())));
@@ -608,7 +613,7 @@ fn references_to_unknown_nodes_are_rejected() {
         ast.alloc_expr(
             Expr::Call {
                 callee: ids.call,
-                args: Vec::new()
+                args: ArgumentList::new(Vec::new(), source.whole())
             },
             source.whole()
         ),
@@ -620,7 +625,7 @@ fn references_to_unknown_nodes_are_rejected() {
         ast.alloc_expr(
             Expr::Call {
                 callee,
-                args: vec![callee, ids.call]
+                args: ArgumentList::new(vec![callee, ids.call], source.whole())
             },
             source.whole()
         ),

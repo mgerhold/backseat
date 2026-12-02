@@ -11,7 +11,7 @@ use backseat_base::FileId;
 
 use crate::ast::Ast;
 use crate::id::{BlockId, ExprId, FunctionId, ParamListId, TypeExprId};
-use crate::node::{Expr, Ident, TypeExpr};
+use crate::node::{ArgumentList, Expr, Ident, TypeExpr};
 use crate::provenance::Provenance;
 
 impl Ast {
@@ -49,6 +49,8 @@ enum Node<'ast> {
     Block(BlockId),
     /// An expression.
     Expr(ExprId),
+    /// The argument list of a call.
+    Arguments(&'ast ArgumentList),
 }
 
 /// Formats the AST as its [dump](Ast::dump).
@@ -132,14 +134,23 @@ impl fmt::Display for Ast {
                         Some(Expr::Call { callee, args }) => {
                             f.write_str(" call")?;
                             child("callee", Node::Expr(*callee));
-                            for arg in args {
-                                child("argument", Node::Expr(*arg));
-                            }
+                            child("arguments", Node::Arguments(args));
                         }
                         Some(Expr::Error) => f.write_str(" error")?,
                         None => {}
                     }
                     self.provenance(id)
+                }
+                Node::Arguments(args) => {
+                    f.write_str(if args.is_malformed() {
+                        "malformed list"
+                    } else {
+                        "list"
+                    })?;
+                    for arg in args {
+                        child("argument", Node::Expr(*arg));
+                    }
+                    Some(args.provenance())
                 }
             };
             write_provenance(f, provenance, root_file)?;

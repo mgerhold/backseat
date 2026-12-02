@@ -1,6 +1,6 @@
 ---
 source: crates/backseat-ast/tests/lower.rs
-assertion_line: 176
+assertion_line: 179
 expression: "render(\"function main() ~> I32 { f(007, 0x, 1__0, 42u8, 0X1F, 0b102, 42) }\")"
 ---
 --- source ---
@@ -14,13 +14,14 @@ file @ file #0 0..66
     body: block0 @ 23..66
       tail: expr8 call @ 25..64
         callee: expr0 name "f" @ 25..26
-        argument: expr1 error @ 27..30
-        argument: expr2 error @ 32..34
-        argument: expr3 error @ 36..40
-        argument: expr4 error @ 42..46
-        argument: expr5 error @ 48..52
-        argument: expr6 error @ 54..59
-        argument: expr7 int 42 @ 61..63
+        arguments: list @ 26..64
+          argument: expr1 error @ 27..30
+          argument: expr2 error @ 32..34
+          argument: expr3 error @ 36..40
+          argument: expr4 error @ 42..46
+          argument: expr5 error @ 48..52
+          argument: expr6 error @ 54..59
+          argument: expr7 int 42 @ 61..63
 --- syntax diagnostics ---
 leading zeros are not allowed in decimal literals; use `0o7` for an octal value @ 27..30
 missing digits after `0x` @ 32..34
