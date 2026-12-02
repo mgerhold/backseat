@@ -46,7 +46,11 @@ The full list, including the documentation and coverage checks, is in [AGENTS.md
 ```sh
 cargo run -q -p backseat-cli -- --help
 cargo run -q -p backseat-cli -- --version
+cargo run -q -p backseat-cli -- check program.bs   # report diagnostics
+cargo run -q -p backseat-cli -- build program.bs   # writes ./program (or -o <path>)
 ```
+
+Exit statuses: 0 success, 1 compile, I/O or link errors, 2 usage errors (details in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling)).
 
 The built executable is `target/debug/backseat`.
 
