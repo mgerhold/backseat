@@ -433,7 +433,7 @@ fn queries_on_ids_of_other_nodes_return_nothing() {
     let Expr::Call { args, .. } = ast.expr(call).unwrap() else {
         panic!("expected a call");
     };
-    let literal = args[1];
+    let literal = args.as_slice()[1];
 
     assert_eq!(large.db.resolve_name(call), None);
     assert_eq!(large.db.resolve_name(literal), None);

@@ -1,5 +1,6 @@
 ---
 source: crates/backseat-ast/tests/ast.rs
+assertion_line: 292
 expression: ast.dump()
 ---
 file @ file #0 0..77
@@ -16,3 +17,4 @@ file @ file #0 0..77
     body: block1 @ 60..76
       tail: expr2 call @ 66..74
         callee: expr1 name "answer" @ 66..72
+        arguments: list @ 72..74

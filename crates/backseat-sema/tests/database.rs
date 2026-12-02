@@ -3,7 +3,9 @@
 //! expressions.
 #![cfg(test)]
 
-use backseat_ast::{Ast, Block, Expr, Function, Ident, ParamList, Provenance, TypeExpr, lower};
+use backseat_ast::{
+    ArgumentList, Ast, Block, Expr, Function, Ident, ParamList, Provenance, TypeExpr, lower,
+};
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_sema::{Database, Definition, Type};
 
@@ -92,7 +94,7 @@ fn deeply_nested_calls_do_not_overflow_the_stack() {
             .alloc_expr(
                 Expr::Call {
                     callee,
-                    args: vec![expr],
+                    args: ArgumentList::new(vec![expr], source.clone()),
                 },
                 source.clone(),
             )

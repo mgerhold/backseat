@@ -11,7 +11,7 @@ use backseat_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode};
 use crate::ast::{Ast, AstError};
 use crate::id::{BlockId, ExprId, ParamListId, TypeExprId};
 use crate::int_value::IntValue;
-use crate::node::{Block, Expr, Function, Ident, ParamList, TypeExpr};
+use crate::node::{ArgumentList, Block, Expr, Function, Ident, ParamList, TypeExpr};
 use crate::provenance::Provenance;
 
 /// Lowers the CST of a parsed file to an AST.
@@ -71,6 +71,10 @@ enum Operand {
 struct PendingCall {
     /// The range of the call node.
     range: TextRange,
+    /// The range of the argument list, from `(` to `)`.
+    args_range: TextRange,
+    /// Whether the argument list is malformed.
+    malformed: bool,
     /// The lowered callee, once it is lowered.
     callee: Option<ExprId>,
     /// The arguments lowered so far.
@@ -218,9 +222,17 @@ impl Lowerer {
                 ),
                 Operand::Expr(cst::Expr::Call(call)) => {
                     let range = call.syntax().text_range();
-                    if let Some((callee, args)) = call_parts(&call) {
+                    if let Some(parts) = call_parts(&call) {
+                        let CallParts {
+                            callee,
+                            args,
+                            args_range,
+                            malformed,
+                        } = parts;
                         pending.push(PendingCall {
                             range,
+                            args_range,
+                            malformed,
                             callee: None,
                             args: Vec::new(),
                             remaining: args.into_iter(),
@@ -255,35 +267,61 @@ impl Lowerer {
                     next = operand;
                     break;
                 }
-                let expr = Expr::Call {
-                    callee,
-                    args: call.args,
+                let provenance = self.source(call.args_range);
+                let args = if call.malformed {
+                    ArgumentList::malformed(call.args, provenance)
+                } else {
+                    ArgumentList::new(call.args, provenance)
                 };
+                let expr = Expr::Call { callee, args };
                 done = self.ast.alloc_expr(expr, self.source(call.range))?;
             }
         }
     }
 }
 
-/// The callee and the argument operands of a complete call, or `None` if
-/// the call is incomplete: its callee or argument list is missing, or the
-/// argument list has no `)`.
-fn call_parts(call: &cst::Call) -> Option<(cst::Expr, Vec<Operand>)> {
+/// The parts of a complete call.
+struct CallParts {
+    /// The callee.
+    callee: cst::Expr,
+    /// The argument operands in source order.
+    args: Vec<Operand>,
+    /// The range of the argument list, from `(` to `)`.
+    args_range: TextRange,
+    /// Whether the argument list is [malformed](ArgumentList#malformed).
+    malformed: bool,
+}
+
+/// The parts of a complete call, or `None` if the call is incomplete: its
+/// callee or argument list is missing, or the argument list has no `)`.
+fn call_parts(call: &cst::Call) -> Option<CallParts> {
     let callee = call.callee()?;
     let argument_list = call.argument_list()?;
     argument_list.r_paren()?;
-    let mut args = Vec::new();
+    let mut segments = Vec::new();
     let mut current = Vec::new();
     for element in argument_list.syntax().children_with_tokens() {
         let kind = element.kind();
         if kind == SyntaxKind::Comma {
-            args.extend(segment(&std::mem::take(&mut current)));
+            segments.push(segment(&std::mem::take(&mut current)));
         } else if kind != SyntaxKind::LParen && kind != SyntaxKind::RParen {
             current.push(element);
         }
     }
-    args.extend(segment(&current));
-    Some((callee, args))
+    let last = segment(&current);
+    // An empty last segment after a comma is a trailing comma, which is
+    // valid; every other segment must be exactly one expression.
+    let malformed = segments
+        .iter()
+        .any(|segment| !matches!(segment, Some(Operand::Expr(_))))
+        || matches!(last, Some(Operand::Error(_)));
+    let args = segments.into_iter().chain([last]).flatten().collect();
+    Some(CallParts {
+        callee,
+        args,
+        args_range: argument_list.syntax().text_range(),
+        malformed,
+    })
 }
 
 /// Lowers a segment of an expression context: the contents of a body or
