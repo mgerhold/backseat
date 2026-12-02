@@ -1,0 +1,6 @@
+# Backseat sources are checked out with LF line endings on every platform, so fixture
+# positions and behavior do not depend on `core.autocrlf`.
+*.bs text eol=lf
+
+# The line-ending fixtures keep their bytes verbatim (CRLF, lone carriage returns).
+tests/syntax/line-endings/*.bs -text

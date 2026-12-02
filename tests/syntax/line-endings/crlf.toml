@@ -1,0 +1,8 @@
+# The reference program with CRLF line endings (decision 0005 §2). The `.bs` files of this
+# directory keep their bytes verbatim (`.gitattributes`).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

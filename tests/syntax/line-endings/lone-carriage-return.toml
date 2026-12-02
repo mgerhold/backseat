@@ -1,0 +1,11 @@
+# A lone carriage return is a lexical error with a dedicated message (decision 0005 §2). The
+# line index does not treat it as a line terminator, so `42` stays on line 1.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = 'lone carriage return; use `\n` or `\r\n` line endings'
+line = 1
+column = 25
