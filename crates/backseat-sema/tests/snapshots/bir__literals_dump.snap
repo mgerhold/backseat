@@ -1,0 +1,67 @@
+---
+source: crates/backseat-sema/tests/bir.rs
+expression: dump(LITERALS)
+---
+function fn0 decimal() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+
+function fn1 hexadecimal() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+
+function fn2 octal() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+
+function fn3 binary() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+
+function fn4 zero() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 0: I32
+        return
+}
+
+function fn5 max_decimal() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 2147483647: I32
+        return
+}
+
+function fn6 max_hexadecimal() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 2147483647: I32
+        return
+}
+
+function fn7 leading_zeros() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 1: I32
+        return
+}
+
+function fn8 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn0() on_return bb1
+    bb1:
+        return
+}

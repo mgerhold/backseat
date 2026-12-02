@@ -1,6 +1,6 @@
 [package]
 name = "backseat-sema"
-description = "Semantic analysis of the Backseat compiler: revision-aware semantic database, queries and name resolution"
+description = "Semantic analysis of the Backseat compiler: revision-aware semantic database, queries, name resolution, type checking and BIR construction"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +11,13 @@ publish.workspace = true
 backseat-ast = { path = "../backseat-ast" }
 backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
+backseat-ir = { path = "../backseat-ir" }
+thiserror.workspace = true
 
 [dev-dependencies]
 # Tests build their ASTs from source text by parsing and lowering it.
 backseat-syntax = { path = "../backseat-syntax" }
+insta.workspace = true
 
 [lints]
 workspace = true

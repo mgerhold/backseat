@@ -189,7 +189,7 @@
 //! let mut sources = SourceMap::new();
 //! let file = sources.add("main.bs", text)?;
 //! let parse = backseat_syntax::parse(file, text)?;
-//! let db = Database::new(text, lower(&parse)?);
+//! let db = Database::new(text, lower(&parse)?, parse.diagnostics().clone());
 //!
 //! let [main, answer] = db.declared_functions() else { unreachable!() };
 //! assert_eq!(db.lookup("answer"), Some(Definition::Function(*answer)));
@@ -203,6 +203,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod bir;
 mod builtins;
 mod database;
 mod entry_point;
@@ -211,5 +212,6 @@ mod scope;
 mod ty;
 mod typeck;
 
+pub use bir::{BirBuildError, CheckedBir};
 pub use database::{Database, Definition, FunctionSignature, Revision};
 pub use ty::Type;

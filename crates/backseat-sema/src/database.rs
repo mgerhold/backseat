@@ -6,8 +6,10 @@ use std::sync::OnceLock;
 
 use backseat_ast::{Ast, Expr, ExprId, FunctionId, TypeExpr, TypeExprId};
 use backseat_base::Span;
-use backseat_diagnostics::Diagnostic;
+use backseat_diagnostics::{Diagnostic, Diagnostics, Severity};
+use backseat_ir::Program;
 
+use crate::bir::{self, BirBuildError, CheckedBir};
 use crate::builtins;
 use crate::entry_point;
 use crate::resolve;
@@ -91,13 +93,17 @@ struct Derived {
     /// The diagnostics of entry-point validation.
     entry_point_diagnostics: OnceLock<Vec<Diagnostic>>,
     /// The semantic diagnostics of the file.
+    semantic_diagnostics: OnceLock<Vec<Diagnostic>>,
+    /// The syntax and semantic diagnostics of the file.
     diagnostics: OnceLock<Vec<Diagnostic>>,
+    /// The BIR program of the file, or `None` if the file has errors.
+    bir: OnceLock<Option<Result<Program, BirBuildError>>>,
 }
 
 /// The semantic database of one source file.
 ///
-/// It owns the input, the file's source text and its [`Ast`], together
-/// with its [`Revision`], and answers semantic queries about it. See the
+/// It owns the input, the file's source text, its [`Ast`] and its syntax
+/// diagnostics, together with its [`Revision`], and answers semantic queries about it. See the
 /// [crate documentation](crate) for the design and an example.
 #[derive(Debug)]
 pub struct Database {
@@ -105,6 +111,8 @@ pub struct Database {
     text: String,
     /// The AST of the file, lowered from `text`.
     ast: Ast,
+    /// The lexical and syntax diagnostics of parsing `text`.
+    syntax_diagnostics: Diagnostics,
     /// The revision of the input.
     revision: Revision,
     /// Results derived from the input in the current revision.
@@ -113,29 +121,44 @@ pub struct Database {
 
 impl Database {
     /// Creates a database whose input is the file with the source text
-    /// `text` and the AST `ast` lowered from it.
+    /// `text`, the AST `ast` lowered from it and the diagnostics
+    /// `syntax_diagnostics` of parsing it: the lexical, structural and
+    /// expression diagnostics, as returned by
+    /// `backseat_syntax::Parse::diagnostics`.
     ///
     /// The spans of the AST's provenance must refer to `text`; diagnostic
-    /// messages quote the text they cover.
+    /// messages quote the text they cover. The syntax diagnostics must be
+    /// those of the parse that `ast` was lowered from: the database reports
+    /// them in [`diagnostics`](Self::diagnostics) and relies on them for the
+    /// error-recovery artifacts of the AST (error nodes, functions without
+    /// a name), which semantic analysis does not report again.
     #[must_use]
-    pub fn new(text: impl Into<String>, ast: Ast) -> Self {
+    pub fn new(text: impl Into<String>, ast: Ast, syntax_diagnostics: Diagnostics) -> Self {
         Self {
             text: text.into(),
             ast,
+            syntax_diagnostics,
             revision: Revision::INITIAL,
             derived: Derived::default(),
         }
     }
 
-    /// Replaces the input with the source text `text` and the AST `ast`
-    /// lowered from it.
+    /// Replaces the input with the source text `text`, the AST `ast`
+    /// lowered from it and the diagnostics `syntax_diagnostics` of parsing
+    /// it (see [`new`](Self::new)).
     ///
     /// The revision is incremented and all derived results are discarded
     /// (conservative invalidation), so subsequent queries answer for the
     /// new input.
-    pub fn set_input(&mut self, text: impl Into<String>, ast: Ast) {
+    pub fn set_input(
+        &mut self,
+        text: impl Into<String>,
+        ast: Ast,
+        syntax_diagnostics: Diagnostics,
+    ) {
         self.text = text.into();
         self.ast = ast;
+        self.syntax_diagnostics = syntax_diagnostics;
         self.revision = self.revision.next();
         self.derived = Derived::default();
     }
@@ -150,6 +173,12 @@ impl Database {
     #[must_use]
     pub const fn ast(&self) -> &Ast {
         &self.ast
+    }
+
+    /// The input: the lexical and syntax diagnostics of the file, as given.
+    #[must_use]
+    pub const fn syntax_diagnostics(&self) -> &Diagnostics {
+        &self.syntax_diagnostics
     }
 
     /// The input: the source text of the file.
@@ -248,7 +277,7 @@ impl Database {
             .get_or_init(|| entry_point::diagnostics(self))
     }
 
-    /// All semantic diagnostics of the file, in a deterministic order.
+    /// The semantic diagnostics of the file, in a deterministic order.
     ///
     /// The diagnostics of name resolution, type checking and
     /// [entry-point validation](Self::entry_point_diagnostics) are sorted by
@@ -258,22 +287,82 @@ impl Database {
     /// function its name, return type and body, then the entry point), and
     /// diagnostics without a primary label come last. See the
     /// [crate documentation](crate#diagnostics) for the reported problems.
+    ///
+    /// Tools report all diagnostics of a file with
+    /// [`diagnostics`](Self::diagnostics), which includes these.
     #[must_use]
-    pub fn diagnostics(&self) -> &[Diagnostic] {
-        self.derived.diagnostics.get_or_init(|| {
+    pub fn semantic_diagnostics(&self) -> &[Diagnostic] {
+        self.derived.semantic_diagnostics.get_or_init(|| {
             let mut diagnostics = Vec::new();
             for (id, function) in self.ast.functions() {
                 resolve::check_declaration(self, id, function, &mut diagnostics);
                 typeck::check_body(self, function, &mut diagnostics);
             }
             diagnostics.extend_from_slice(self.entry_point_diagnostics());
-            diagnostics.sort_by_key(|diagnostic| {
-                diagnostic.primary_label().map_or((true, None), |label| {
-                    (false, Some(label.span().range().start()))
-                })
-            });
+            sort_by_position(&mut diagnostics);
             diagnostics
         })
+    }
+
+    /// All diagnostics of the file: the [syntax diagnostics](Self::syntax_diagnostics)
+    /// of the input and the [semantic diagnostics](Self::semantic_diagnostics),
+    /// merged into one list.
+    ///
+    /// The list is sorted by the start of the primary label, which for a
+    /// lowered file is source order. The sort is stable, with the syntax
+    /// diagnostics before the semantic ones: at the same position, syntax
+    /// diagnostics come first (in their given order), then semantic
+    /// diagnostics (in the order of
+    /// [`semantic_diagnostics`](Self::semantic_diagnostics)); diagnostics
+    /// without a primary label come last.
+    #[must_use]
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        self.derived.diagnostics.get_or_init(|| {
+            let mut diagnostics = self.syntax_diagnostics.as_slice().to_vec();
+            diagnostics.extend_from_slice(self.semantic_diagnostics());
+            sort_by_position(&mut diagnostics);
+            diagnostics
+        })
+    }
+
+    /// Whether the file has errors: a [diagnostic](Self::diagnostics) of
+    /// severity [`Severity::Error`], syntax or semantic.
+    #[must_use]
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.severity() == Severity::Error)
+    }
+
+    /// The checked BIR program of the file, built from the checked AST (see
+    /// [`CheckedBir`]).
+    ///
+    /// The result is [`CheckedBir::HasErrors`] if the file has any error,
+    /// syntax or semantic ([`has_errors`](Self::has_errors)); the errors are
+    /// reported by [`diagnostics`](Self::diagnostics). Otherwise it is
+    /// [`CheckedBir::Built`] with the program, which has one function per
+    /// function of the file, in declaration order and with the same names
+    /// (see the [crate documentation](crate#bir-construction) for the
+    /// mapping), and always passes [`Program::validate`]. If BIR
+    /// construction finds a violated invariant, such as a problem that
+    /// semantic analysis should have reported or BIR that does not pass the
+    /// validator, the result is [`CheckedBir::InternalError`]: a compiler
+    /// bug, not a problem of the program.
+    ///
+    /// Only the BIR of a file without errors is built, so every caller gets
+    /// checked, executable BIR (architecture document §3.3). The result is
+    /// memoized per revision.
+    #[must_use]
+    pub fn bir(&self) -> CheckedBir<'_> {
+        let result = self
+            .derived
+            .bir
+            .get_or_init(|| (!self.has_errors()).then(|| bir::build(self)));
+        match result {
+            Some(Ok(program)) => CheckedBir::Built(program),
+            Some(Err(error)) => CheckedBir::InternalError(error.clone()),
+            None => CheckedBir::HasErrors,
+        }
     }
 
     /// The source text that `span` covers, or `None` if the span is not in
@@ -310,6 +399,16 @@ impl Database {
             .scope
             .get_or_init(|| FileScope::build(&self.ast))
     }
+}
+
+/// Sorts `diagnostics` stably by the start of their primary label;
+/// diagnostics without a primary label come last.
+fn sort_by_position(diagnostics: &mut [Diagnostic]) {
+    diagnostics.sort_by_key(|diagnostic| {
+        diagnostic.primary_label().map_or((true, None), |label| {
+            (false, Some(label.span().range().start()))
+        })
+    });
 }
 
 #[cfg(test)]

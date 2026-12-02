@@ -1,0 +1,34 @@
+---
+source: crates/backseat-sema/tests/bir.rs
+expression: dump(CALL_CHAIN)
+---
+function fn0 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn1() on_return bb1
+    bb1:
+        return
+}
+
+function fn1 three() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn2() on_return bb1
+    bb1:
+        return
+}
+
+function fn2 two() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn3() on_return bb1
+    bb1:
+        return
+}
+
+function fn3 one() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}

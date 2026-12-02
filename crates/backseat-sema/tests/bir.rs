@@ -1,0 +1,272 @@
+//! Tests of BIR construction: BIR dumps of error-free files compared with
+//! reviewed `insta` snapshots in `tests/snapshots/`, source spans, files
+//! without BIR and memoization. ASTs are built by parsing and lowering
+//! source text. Every built program is checked with the BIR validator.
+//!
+//! Lowering the built BIR to LLVM IR is checked end to end by the driver
+//! tests (#79), so this crate does not depend on the LLVM backend.
+#![cfg(test)]
+
+use backseat_ast::{Ast, Block, Expr, Function, Ident, ParamList, Provenance, TypeExpr, lower};
+use backseat_base::{SourceMap, Span, TextRange, TextSize};
+use backseat_diagnostics::Diagnostics;
+use backseat_ir::{Program, StatementKind, TerminatorKind};
+use backseat_sema::{BirBuildError, CheckedBir, Database};
+
+/// The Milestone 1 reference program `examples/answer.bs`.
+const REFERENCE_PROGRAM: &str =
+    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+
+/// A chain of calls through several functions, each called before its
+/// definition.
+const CALL_CHAIN: &str = "\
+function main() ~> I32 { three() }
+function three() ~> I32 { two() }
+function two() ~> I32 { one() }
+function one() ~> I32 { 0x2A }
+";
+
+/// Integer literals in every base, with digit separators and at the limits
+/// of the range of `I32`.
+const LITERALS: &str = "\
+function decimal() ~> I32 { 42 }
+function hexadecimal() ~> I32 { 0x2a }
+function octal() ~> I32 { 0o52 }
+function binary() ~> I32 { 0b10_1010 }
+function zero() ~> I32 { 0 }
+function max_decimal() ~> I32 { 2_147_483_647 }
+function max_hexadecimal() ~> I32 { 0x7FFF_FFFF }
+function leading_zeros() ~> I32 { 0x0000_0001 }
+function main() ~> I32 { decimal() }
+";
+
+/// A parsed and lowered file with its database.
+struct Analyzed {
+    /// The source map that holds the file.
+    sources: SourceMap,
+    /// The database whose input is the file's AST.
+    db: Database,
+    /// The number of syntax diagnostics.
+    syntax_errors: usize,
+}
+
+impl Analyzed {
+    /// Parses and lowers `text` into a new database.
+    fn new(text: &str) -> Self {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        let syntax_errors = parse.diagnostics().len();
+        let db = Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone());
+        Self {
+            sources,
+            db,
+            syntax_errors,
+        }
+    }
+
+    /// Parses and lowers the error-free file `text` and returns it with its
+    /// BIR program, which must pass the validator.
+    fn error_free(text: &str) -> (Self, Program) {
+        let analyzed = Self::new(text);
+        assert_eq!(analyzed.syntax_errors, 0, "{text}");
+        assert!(
+            analyzed.db.diagnostics().is_empty(),
+            "{text}: {:#?}",
+            analyzed.db.diagnostics()
+        );
+        let CheckedBir::Built(program) = analyzed.db.bir() else {
+            panic!("{text} should have BIR: {:?}", analyzed.db.bir());
+        };
+        let program = program.clone();
+        assert_eq!(program.validate(), Ok(()));
+        (analyzed, program)
+    }
+
+    /// The source text of `span`.
+    fn text(&self, span: Option<Span>) -> &str {
+        self.sources.resolve(span.expect("a span")).unwrap()
+    }
+}
+
+/// The BIR dump of the error-free file `text`.
+fn dump(text: &str) -> String {
+    Analyzed::error_free(text).1.dump()
+}
+
+#[test]
+fn reference_program_dump() {
+    insta::assert_snapshot!(dump(REFERENCE_PROGRAM));
+}
+
+#[test]
+fn call_chain_dump() {
+    insta::assert_snapshot!(dump(CALL_CHAIN));
+}
+
+#[test]
+fn literals_dump() {
+    insta::assert_snapshot!(dump(LITERALS));
+}
+
+#[test]
+fn functions_follow_declaration_order_and_names() {
+    let (analyzed, program) = Analyzed::error_free(CALL_CHAIN);
+    let names: Vec<_> = program
+        .functions()
+        .map(|(_, function)| function.name())
+        .collect();
+    assert_eq!(names, ["main", "three", "two", "one"]);
+    assert_eq!(analyzed.db.declared_functions().len(), names.len());
+}
+
+#[test]
+fn instructions_carry_source_spans() {
+    let (analyzed, program) = Analyzed::error_free(REFERENCE_PROGRAM);
+    let [(_, answer), (_, main)] = program.functions().collect::<Vec<_>>()[..] else {
+        panic!("expected two functions");
+    };
+
+    // `answer`: the literal is assigned to the return place and returned.
+    let [(_, block)] = answer.blocks().collect::<Vec<_>>()[..] else {
+        panic!("expected one block");
+    };
+    let [statement] = &block.statements[..] else {
+        panic!("expected one statement");
+    };
+    assert!(matches!(statement.kind, StatementKind::Assign { .. }));
+    assert_eq!(analyzed.text(statement.span), "42");
+    let terminator = block.terminator.as_ref().unwrap();
+    assert_eq!(terminator.kind, TerminatorKind::Return);
+    assert_eq!(analyzed.text(terminator.span), "42");
+
+    // `main`: the call and the return of its result both cover the call.
+    let [(_, call), (_, exit)] = main.blocks().collect::<Vec<_>>()[..] else {
+        panic!("expected two blocks");
+    };
+    let call = call.terminator.as_ref().unwrap();
+    assert!(matches!(call.kind, TerminatorKind::Call { .. }));
+    assert_eq!(analyzed.text(call.span), "answer()");
+    let exit = exit.terminator.as_ref().unwrap();
+    assert_eq!(exit.kind, TerminatorKind::Return);
+    assert_eq!(analyzed.text(exit.span), "answer()");
+}
+
+#[test]
+fn files_with_semantic_diagnostics_have_no_bir() {
+    for text in [
+        // Missing `main` (E0001).
+        "function answer() ~> I32 { 42 }",
+        // Duplicate function (E0004).
+        "function main() ~> I32 { 1 }\nfunction main() ~> I32 { 2 }",
+        // Unresolved name (E0005).
+        "function main() ~> I32 { answer() }",
+        // Unknown type (E0006).
+        "function main() ~> i32 { 42 }",
+        // Type as value (E0008).
+        "function main() ~> I32 { I32 }",
+        // Literal out of range (E0009).
+        "function main() ~> I32 { 0x8000_0000 }",
+        // Wrong argument count (E0010).
+        "function main() ~> I32 { main(1) }",
+        // Not callable (E0011).
+        "function main() ~> I32 { 42() }",
+        // Mismatched types (E0012).
+        "function main() ~> I32 { main }",
+        // Missing tail expression (E0013).
+        "function main() ~> I32 {}",
+        // An error in a function other than `main`.
+        "function main() ~> I32 { 1 }\nfunction other() ~> I32 { missing }",
+    ] {
+        let analyzed = Analyzed::new(text);
+        assert_eq!(analyzed.syntax_errors, 0, "{text}");
+        assert!(!analyzed.db.semantic_diagnostics().is_empty(), "{text}");
+        assert!(analyzed.db.has_errors(), "{text}");
+        assert_eq!(analyzed.db.bir(), CheckedBir::HasErrors, "{text}");
+    }
+}
+
+#[test]
+fn files_with_syntax_diagnostics_have_no_bir() {
+    for text in [
+        // A malformed literal becomes an error node.
+        "function main() ~> I32 { 0x }",
+        // A malformed callee.
+        "function main() ~> I32 { 0x() }",
+        // A function without a name.
+        "function main() ~> I32 { 1 }\nfunction () ~> I32 { 2 }",
+        // A missing return type.
+        "function main() ~> { 1 }",
+        // A malformed argument list.
+        "function main() ~> I32 { main(,) }",
+        // The parser drops the parameter and leaves no trace in the AST.
+        "function main(x) ~> I32 { 42 }",
+        // The parser reports the `;` and keeps the tail expression.
+        "function main() ~> I32 { 42; }",
+    ] {
+        let analyzed = Analyzed::new(text);
+        assert!(analyzed.syntax_errors > 0, "{text}");
+        assert_eq!(
+            analyzed.db.semantic_diagnostics(),
+            [],
+            "{text} should have no semantic diagnostics"
+        );
+        assert!(analyzed.db.has_errors(), "{text}");
+        assert_eq!(analyzed.db.bir(), CheckedBir::HasErrors, "{text}");
+    }
+}
+
+#[test]
+fn error_nodes_without_syntax_diagnostics_are_internal_errors() {
+    // An AST with an error node, given to the database without the syntax
+    // diagnostics that belong to it.
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", "").unwrap();
+    let source = Provenance::Source(Span::new(
+        file,
+        TextRange::new(TextSize::new(0), TextSize::new(0)),
+    ));
+    let mut ast = Ast::new(source.clone());
+    let tail = ast.alloc_expr(Expr::Error, source.clone()).unwrap();
+    let body = ast
+        .alloc_block(Block::new(Some(tail)), source.clone())
+        .unwrap();
+    let params = ast
+        .alloc_param_list(ParamList::new(), source.clone())
+        .unwrap();
+    let return_type = ast
+        .alloc_type_expr(TypeExpr::Name("I32".into()), source.clone())
+        .unwrap();
+    let name = Ident::new("main", source.clone());
+    ast.add_function(Function::new(Some(name), params, return_type, body), source)
+        .unwrap();
+
+    let db = Database::new("", ast, Diagnostics::new());
+    assert_eq!(db.diagnostics(), []);
+    assert_eq!(
+        db.bir(),
+        CheckedBir::InternalError(BirBuildError::ErrorRecoveryArtifact { node: tail.into() })
+    );
+}
+
+#[test]
+fn bir_is_memoized_per_revision() {
+    let mut analyzed = Analyzed::new(REFERENCE_PROGRAM);
+    let CheckedBir::Built(first) = analyzed.db.bir() else {
+        panic!("expected BIR");
+    };
+    let CheckedBir::Built(second) = analyzed.db.bir() else {
+        panic!("expected BIR");
+    };
+    assert!(std::ptr::eq(first, second));
+
+    // Replacing the input discards the BIR.
+    let text = "function main() ~> I32 { missing() }";
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let parse = backseat_syntax::parse(file, text).unwrap();
+    analyzed
+        .db
+        .set_input(text, lower(&parse).unwrap(), parse.diagnostics().clone());
+    assert_eq!(analyzed.db.bir(), CheckedBir::HasErrors);
+}
