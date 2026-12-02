@@ -1,0 +1,345 @@
+//! Tests of `backseat dump` that run the built executable.
+//!
+//! Every test works in a fresh temporary directory, which is the working directory of the
+//! executable, and passes the source file by a relative path, so diagnostics and the LLVM module
+//! name are stable. `NO_COLOR` is removed from the environment of every child process. The
+//! snapshots of the reference program's dumps are behavior: review every change by hand.
+#![cfg(test)]
+
+use std::fmt::Write as _;
+use std::process::{Command, Output, Stdio};
+
+use tempfile::TempDir;
+
+/// The Milestone 1 reference program `examples/answer.bs`.
+const REFERENCE_PROGRAM: &str =
+    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+
+/// A program with a syntax error and a semantic error.
+const INVALID_PROGRAM: &str =
+    "function answer() I32 { 42 }\nfunction main() ~> I32 { missing() }\n";
+
+/// A program with a lexical error (`042`), a syntax error (missing `~>`) and a semantic error
+/// (`missing`).
+const MIXED_ERRORS_PROGRAM: &str =
+    "function answer() I32 { 042 }\nfunction main() ~> I32 { missing() }\n";
+
+/// A program whose only error is semantic: an unresolved name.
+const SEMANTIC_ERROR_PROGRAM: &str = "function main() ~> I32 { missing() }\n";
+
+/// The message of the lexical error in [`MIXED_ERRORS_PROGRAM`].
+const LEXICAL_ERROR: &str = "leading zeros are not allowed in decimal literals";
+
+/// The message of the syntax error in [`MIXED_ERRORS_PROGRAM`].
+const SYNTAX_ERROR: &str = "expected `~>`";
+
+/// The message of the semantic error in [`MIXED_ERRORS_PROGRAM`].
+const SEMANTIC_ERROR: &str = "cannot find `missing`";
+
+/// Every stage of `backseat dump`.
+const STAGES: [&str; 5] = ["tokens", "cst", "ast", "bir", "llvm-ir"];
+
+/// Exit status for compile errors and I/O errors.
+const EXIT_FAILURE: i32 = 1;
+
+/// Exit status for an invalid command line.
+const EXIT_USAGE: i32 = 2;
+
+/// The summary that ends the diagnostics of [`INVALID_PROGRAM`].
+const INVALID_SUMMARY: &str = "\nError: could not compile `invalid.bs` due to 2 errors\n";
+
+/// A temporary working directory with one source file.
+struct Workspace {
+    /// The directory; removed when the workspace is dropped.
+    dir: TempDir,
+}
+
+impl Workspace {
+    /// Creates a workspace with the source file `name` containing `text`.
+    fn with_file(name: &str, text: &str) -> Self {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(name), text).unwrap();
+        Self { dir }
+    }
+
+    /// The names of the files in the workspace, sorted.
+    fn files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A command that runs `backseat` with `args` in the workspace, with `NO_COLOR` removed
+    /// from its environment.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_backseat"));
+        command
+            .args(args)
+            .current_dir(self.dir.path())
+            .env_remove("NO_COLOR")
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Runs `backseat` with `args` in the workspace (see [`command`](Self::command)).
+    fn backseat(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+/// Runs `backseat dump <stage> answer.bs` on the reference program, asserts that it succeeded
+/// with nothing on stderr and returns stdout.
+fn dump_reference_program(stage: &str) -> String {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let output = workspace.backseat(&["dump", stage, "answer.bs"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "", "{stage}");
+    assert_eq!(
+        workspace.files(),
+        ["answer.bs"],
+        "dump must not write files"
+    );
+    stdout(&output)
+}
+
+#[test]
+fn dumps_tokens_of_reference_program() {
+    insta::assert_snapshot!(dump_reference_program("tokens"));
+}
+
+#[test]
+fn dumps_cst_of_reference_program() {
+    insta::assert_snapshot!(dump_reference_program("cst"));
+}
+
+#[test]
+fn dumps_ast_of_reference_program() {
+    insta::assert_snapshot!(dump_reference_program("ast"));
+}
+
+#[test]
+fn dumps_bir_of_reference_program() {
+    insta::assert_snapshot!(dump_reference_program("bir"));
+}
+
+#[test]
+fn dumps_llvm_ir_of_reference_program() {
+    insta::assert_snapshot!(dump_reference_program("llvm-ir"));
+}
+
+#[test]
+fn bir_and_llvm_ir_of_invalid_file_print_only_diagnostics() {
+    let workspace = Workspace::with_file("invalid.bs", INVALID_PROGRAM);
+    let check = stderr(&workspace.backseat(&["check", "invalid.bs"]));
+    for stage in ["bir", "llvm-ir"] {
+        let output = workspace.backseat(&["dump", stage, "invalid.bs"]);
+        assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{stage}");
+        assert_eq!(stdout(&output), "", "{stage}");
+        let error = stderr(&output);
+        assert_eq!(error, check, "{stage}: dump and check report the same");
+        assert!(error.ends_with(INVALID_SUMMARY), "{stage}:\n{error}");
+    }
+}
+
+#[test]
+fn syntax_stages_of_invalid_file_print_dump_and_their_diagnostics() {
+    let workspace = Workspace::with_file("invalid.bs", MIXED_ERRORS_PROGRAM);
+    for (stage, expected, shown, hidden, errors) in [
+        (
+            "tokens",
+            "IntLiteral@24..27 \"042\"",
+            &[LEXICAL_ERROR][..],
+            &[SYNTAX_ERROR, SEMANTIC_ERROR][..],
+            "1 error",
+        ),
+        // The return type without `~>` that the parser recovered.
+        (
+            "cst",
+            "    ReturnType@18..21\n      TypeName@18..21\n",
+            &[LEXICAL_ERROR, SYNTAX_ERROR],
+            &[SEMANTIC_ERROR],
+            "2 errors",
+        ),
+        (
+            "ast",
+            "callee: expr1 name \"missing\" @ 55..62",
+            &[LEXICAL_ERROR, SYNTAX_ERROR],
+            &[SEMANTIC_ERROR],
+            "2 errors",
+        ),
+    ] {
+        let output = workspace.backseat(&["dump", stage, "invalid.bs"]);
+        assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{stage}");
+        let dump = stdout(&output);
+        assert!(dump.contains(expected), "{stage}: `{expected}` in:\n{dump}");
+        let error = stderr(&output);
+        for message in shown {
+            assert!(error.contains(message), "{stage}: `{message}` in:\n{error}");
+        }
+        for message in hidden {
+            assert!(
+                !error.contains(message),
+                "{stage}: `{message}` in:\n{error}"
+            );
+        }
+        assert!(
+            error.ends_with(&format!(
+                "\nError: could not compile `invalid.bs` due to {errors}\n"
+            )),
+            "{stage}:\n{error}"
+        );
+    }
+    let error = stderr(&workspace.backseat(&["dump", "bir", "invalid.bs"]));
+    for message in [LEXICAL_ERROR, SYNTAX_ERROR, SEMANTIC_ERROR] {
+        assert!(error.contains(message), "bir: `{message}` in:\n{error}");
+    }
+}
+
+#[test]
+fn semantic_errors_do_not_affect_syntax_stages() {
+    let workspace = Workspace::with_file("unresolved.bs", SEMANTIC_ERROR_PROGRAM);
+    for stage in ["tokens", "cst", "ast"] {
+        let output = workspace.backseat(&["dump", stage, "unresolved.bs"]);
+        assert_eq!(output.status.code(), Some(0), "{stage}");
+        assert_eq!(stderr(&output), "", "{stage}");
+        assert!(stdout(&output).contains("missing"), "{stage}");
+    }
+    for stage in ["bir", "llvm-ir"] {
+        let output = workspace.backseat(&["dump", stage, "unresolved.bs"]);
+        assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{stage}");
+        assert_eq!(stdout(&output), "", "{stage}");
+        assert!(stderr(&output).contains(SEMANTIC_ERROR), "{stage}");
+    }
+}
+
+#[test]
+fn lexical_error_fails_token_dump() {
+    let workspace = Workspace::with_file("octal.bs", "function main() ~> I32 { 042 }\n");
+    let output = workspace.backseat(&["dump", "tokens", "octal.bs"]);
+    assert_eq!(output.status.code(), Some(EXIT_FAILURE));
+    assert!(stdout(&output).contains("IntLiteral@25..28 \"042\""));
+    let error = stderr(&output);
+    assert!(
+        error.starts_with(&format!("Error: {LEXICAL_ERROR}")),
+        "{error}"
+    );
+    assert!(
+        error.ends_with("\nError: could not compile `octal.bs` due to 1 error\n"),
+        "{error}"
+    );
+}
+
+#[test]
+fn closed_stdout_ends_dump_quietly() {
+    // The dump is far larger than a pipe buffer, so writing it blocks until the read end is
+    // closed and then fails with a broken pipe.
+    let mut program = String::new();
+    for index in 0..2000 {
+        writeln!(program, "function f{index}() ~> I32 {{ {index} }}").unwrap();
+    }
+    program.push_str("function main() ~> I32 { f0() }\n");
+    let workspace = Workspace::with_file("large.bs", &program);
+    let mut child = workspace
+        .command(&["dump", "tokens", "large.bs"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+}
+
+#[test]
+fn other_stdout_write_errors_are_reported() {
+    // Writing to `/dev/full` (Linux) fails with "no space left on device".
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = workspace
+        .command(&["dump", "tokens", "answer.bs"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(EXIT_FAILURE));
+    let error = stderr(&output);
+    assert!(
+        error.starts_with("Error: cannot write the dump to stdout: "),
+        "{error}"
+    );
+    assert_eq!(error.lines().count(), 1, "{error}");
+}
+
+#[test]
+fn usage_errors_exit_with_status_2() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    for args in [
+        &["dump"][..],
+        &["dump", "answer.bs"],
+        &["dump", "tokens"],
+        &["dump", "hir", "answer.bs"],
+        &["dump", "llvm_ir", "answer.bs"],
+        &["dump", "ast", "answer.bs", "extra.bs"],
+    ] {
+        let output = workspace.backseat(args);
+        assert_eq!(output.status.code(), Some(EXIT_USAGE), "{args:?}");
+        assert_eq!(stdout(&output), "", "{args:?}");
+        assert!(stderr(&output).starts_with("error:"), "{args:?}");
+    }
+}
+
+#[test]
+fn input_errors_exit_with_status_1() {
+    let workspace = Workspace::with_file("answer.txt", REFERENCE_PROGRAM);
+    for stage in STAGES {
+        let output = workspace.backseat(&["dump", stage, "answer.txt"]);
+        assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{stage}");
+        assert_eq!(stdout(&output), "", "{stage}");
+        assert_eq!(
+            stderr(&output),
+            "Error: expected a Backseat source file with the extension `.bs`, found \
+             `answer.txt`\n",
+            "{stage}"
+        );
+        let output = workspace.backseat(&["dump", stage, "missing.bs"]);
+        assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{stage}");
+        assert_eq!(stdout(&output), "", "{stage}");
+        assert!(
+            stderr(&output).starts_with("Error: cannot read the source file missing.bs"),
+            "{stage}"
+        );
+    }
+}
+
+#[test]
+fn help_lists_dump_as_internal() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let help = stdout(&workspace.backseat(&["--help"]));
+    assert!(
+        help.contains("dump   (internal) Print an intermediate representation"),
+        "{help}"
+    );
+    let output = workspace.backseat(&["dump", "--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    let help = stdout(&output);
+    for expected in ["<STAGE>", "<FILE>", "Exit status:"]
+        .into_iter()
+        .chain(STAGES)
+    {
+        assert!(help.contains(expected), "missing `{expected}`:\n{help}");
+    }
+}

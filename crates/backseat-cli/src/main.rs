@@ -7,6 +7,8 @@
 //!   executable (default output: the file name without `.bs`, in the working directory). It
 //!   prints nothing on success except warnings. The linker driver is `clang`, or the value of
 //!   `BACKSEAT_LINKER` if it is set and not empty (decision 0006-entry-point-and-linking).
+//! - `backseat dump <tokens|cst|ast|bir|llvm-ir> <FILE>` (internal, for debugging) prints an
+//!   intermediate representation of a source file to stdout.
 //!
 //! Without a command, the help text is printed. Diagnostics and error messages go to stderr,
 //! colored according to the global option `--color auto|always|never` (default `auto`: only if
@@ -79,6 +81,9 @@ where
     let outcome = match command {
         Command::Check(args) => commands::check(&args, color, &mut stderr),
         Command::Build(args) => commands::build(&args, color, &mut stderr),
+        Command::Dump(args) => {
+            commands::dump(&args, color, &mut std::io::stdout().lock(), &mut stderr)
+        }
     };
     ExitCode::from(match outcome {
         Outcome::Success => EXIT_SUCCESS,

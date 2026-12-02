@@ -1,7 +1,7 @@
 //! The command-line syntax of `backseat`: the top-level options and one variant of [`Command`]
 //! per subcommand.
 //!
-//! A new subcommand (e.g. `dump`, `fmt` or `lsp`) is added as a variant of [`Command`] with its
+//! A new subcommand (e.g. `fmt` or `lsp`) is added as a variant of [`Command`] with its
 //! own argument struct and dispatched in `main.rs`.
 
 use std::path::PathBuf;
@@ -55,6 +55,14 @@ pub(crate) enum Command {
     /// Prints nothing on success except warnings.
     #[command(after_help = EXIT_STATUS_HELP)]
     Build(BuildArgs),
+    /// (internal) Print an intermediate representation of a source file for debugging.
+    ///
+    /// The dump goes to stdout; its format is not a stable interface. Only the diagnostics of the
+    /// stage are shown on stderr and decide the exit status: lexical for tokens, lexical and
+    /// syntax for CST and AST, all for BIR and LLVM IR. Tokens, CST and AST are printed also for
+    /// a file with errors (exit status 1); BIR and LLVM IR need a file without errors.
+    #[command(after_help = EXIT_STATUS_HELP)]
+    Dump(DumpArgs),
 }
 
 /// The arguments of `backseat check`.
@@ -76,6 +84,33 @@ pub(crate) struct BuildArgs {
     /// without `.bs`, in the working directory].
     #[arg(short, long, value_name = "PATH")]
     pub(crate) output: Option<PathBuf>,
+}
+
+/// The arguments of `backseat dump`.
+#[derive(Debug, Args)]
+pub(crate) struct DumpArgs {
+    /// The intermediate representation to print.
+    #[arg(value_enum, value_name = "STAGE")]
+    pub(crate) stage: DumpStage,
+
+    /// The Backseat source file (extension `.bs`).
+    #[arg(value_name = "FILE")]
+    pub(crate) file: PathBuf,
+}
+
+/// The `<STAGE>` argument of `backseat dump`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub(crate) enum DumpStage {
+    /// The tokens of the lexer.
+    Tokens,
+    /// The concrete syntax tree.
+    Cst,
+    /// The abstract syntax tree.
+    Ast,
+    /// The Backseat intermediate representation (needs a file without errors).
+    Bir,
+    /// The LLVM IR (needs a file without errors).
+    LlvmIr,
 }
 
 /// The value of `--color`.
@@ -106,6 +141,24 @@ mod tests {
         let after = Cli::try_parse_from(["backseat", "check", "a.bs", "--color", "never"]).unwrap();
         assert_eq!(before.color, ColorChoice::Never);
         assert_eq!(after.color, ColorChoice::Never);
+    }
+
+    #[test]
+    fn dump_accepts_every_stage() {
+        for (name, stage) in [
+            ("tokens", DumpStage::Tokens),
+            ("cst", DumpStage::Cst),
+            ("ast", DumpStage::Ast),
+            ("bir", DumpStage::Bir),
+            ("llvm-ir", DumpStage::LlvmIr),
+        ] {
+            let cli = Cli::try_parse_from(["backseat", "dump", name, "a.bs"]).unwrap();
+            let Some(Command::Dump(args)) = cli.command else {
+                panic!("not a dump command: {cli:?}");
+            };
+            assert_eq!(args.stage, stage);
+            assert_eq!(args.file, PathBuf::from("a.bs"));
+        }
     }
 
     #[test]

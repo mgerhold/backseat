@@ -1,0 +1,40 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_reference_program(\"llvm-ir\")"
+---
+; ModuleID = 'answer.bs'
+source_filename = "answer.bs"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu"
+
+define internal i32 @answer() {
+start:
+  %_0 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  store i32 42, ptr %_0, align 4
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define internal i32 @backseat.main() {
+start:
+  %_0 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %call = call i32 @answer()
+  store i32 %call, ptr %_0, align 4
+  br label %bb1
+
+bb1:                                              ; preds = %bb0
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define i32 @main() {
+start:
+  %result = call i32 @backseat.main()
+  ret i32 %result
+}
