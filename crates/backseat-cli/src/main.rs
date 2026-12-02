@@ -9,6 +9,9 @@
 //!   `BACKSEAT_LINKER` if it is set and not empty (decision 0006-entry-point-and-linking).
 //! - `backseat dump <tokens|cst|ast|bir|llvm-ir> <FILE>` (internal, for debugging) prints an
 //!   intermediate representation of a source file to stdout.
+//! - `backseat lsp [--stdio]` runs the language server over stdin and stdout; `--stdio` is
+//!   accepted and ignored (decision 0007-lsp-library). It exits with status 0 after the client's
+//!   `shutdown` and `exit`, and with status 1 otherwise.
 //!
 //! Without a command, the help text is printed. Diagnostics and error messages go to stderr,
 //! colored according to the global option `--color auto|always|never` (default `auto`: only if
@@ -25,6 +28,7 @@
 mod args;
 mod color;
 mod commands;
+mod lsp;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -84,6 +88,7 @@ where
         Command::Dump(args) => {
             commands::dump(&args, color, &mut std::io::stdout().lock(), &mut stderr)
         }
+        Command::Lsp(_) => lsp::lsp(color, &mut stderr),
     };
     ExitCode::from(match outcome {
         Outcome::Success => EXIT_SUCCESS,

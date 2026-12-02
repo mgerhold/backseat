@@ -63,6 +63,12 @@ pub(crate) enum Command {
     /// a file with errors (exit status 1); BIR and LLVM IR need a file without errors.
     #[command(after_help = EXIT_STATUS_HELP)]
     Dump(DumpArgs),
+    /// Start the language server, which speaks the Language Server Protocol over stdin and
+    /// stdout.
+    ///
+    /// Writes nothing but protocol messages to stdout.
+    #[command(after_help = LSP_EXIT_STATUS_HELP)]
+    Lsp(LspArgs),
 }
 
 /// The arguments of `backseat check`.
@@ -113,6 +119,26 @@ pub(crate) enum DumpStage {
     LlvmIr,
 }
 
+/// The help section that documents the exit statuses of `backseat lsp`.
+const LSP_EXIT_STATUS_HELP: &str = "\
+Exit status:
+  0  the client sent `shutdown` and then `exit`; also when printing help
+  1  the client sent `exit` without `shutdown`, or closed the connection without `exit`
+  2  invalid command line (usage error)";
+
+/// The arguments of `backseat lsp`.
+#[derive(Debug, Args)]
+pub(crate) struct LspArgs {
+    /// Use stdin and stdout, the only transport (accepted for editor clients that pass it, and
+    /// ignored).
+    #[arg(long)]
+    #[expect(
+        dead_code,
+        reason = "the flag is accepted and ignored (decision 0007, §4)"
+    )]
+    pub(crate) stdio: bool,
+}
+
 /// The value of `--color`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
 pub(crate) enum ColorChoice {
@@ -159,6 +185,15 @@ mod tests {
             assert_eq!(args.stage, stage);
             assert_eq!(args.file, PathBuf::from("a.bs"));
         }
+    }
+
+    #[test]
+    fn lsp_accepts_and_ignores_the_stdio_flag() {
+        for args in [&["backseat", "lsp"][..], &["backseat", "lsp", "--stdio"]] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(matches!(cli.command, Some(Command::Lsp(_))), "{args:?}");
+        }
+        assert!(Cli::try_parse_from(["backseat", "lsp", "--socket"]).is_err());
     }
 
     #[test]
