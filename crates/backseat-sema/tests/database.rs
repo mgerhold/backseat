@@ -7,23 +7,28 @@ use backseat_ast::{
     ArgumentList, Ast, Block, Expr, Function, Ident, ParamList, Provenance, TypeExpr, lower,
 };
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
+use backseat_diagnostics::{Diagnostic, Diagnostics};
 use backseat_sema::{Database, Definition, Type};
 
-/// Parses and lowers `text` as a file named `test.bs`.
-fn lower_text(text: &str) -> Ast {
+/// Parses and lowers `text` as a file named `test.bs`; returns the AST and
+/// the syntax diagnostics.
+fn lower_text(text: &str) -> (Ast, Diagnostics) {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
-    lower(&backseat_syntax::parse(file, text).unwrap()).unwrap()
+    let parse = backseat_syntax::parse(file, text).unwrap();
+    (lower(&parse).unwrap(), parse.diagnostics().clone())
 }
 
 /// A database whose input is the file `text`.
 fn database(text: &str) -> Database {
-    Database::new(text, lower_text(text))
+    let (ast, syntax_diagnostics) = lower_text(text);
+    Database::new(text, ast, syntax_diagnostics)
 }
 
 /// Replaces the input of `db` with the file `text`.
 fn set_input(db: &mut Database, text: &str) {
-    db.set_input(text, lower_text(text));
+    let (ast, syntax_diagnostics) = lower_text(text);
+    db.set_input(text, ast, syntax_diagnostics);
 }
 
 #[test]
@@ -139,7 +144,7 @@ fn deeply_nested_calls_do_not_overflow_the_stack() {
     ast.add_function(Function::new(Some(name), params, return_type, body), source)
         .unwrap();
 
-    let db = Database::new("", ast);
+    let db = Database::new("", ast, Diagnostics::new());
     assert_eq!(db.type_of(nested), Some(Type::I32));
     assert_eq!(db.type_of(tail), Some(Type::Error));
 
@@ -173,10 +178,61 @@ fn the_source_text_is_part_of_the_input() {
     assert_eq!(diagnostic.message(), "`0x2A` of type `I32` is not callable");
 
     // A text that does not cover the AST's spans cannot be quoted.
-    db.set_input("", lower_text(text));
+    let (ast, syntax_diagnostics) = lower_text(text);
+    db.set_input("", ast, syntax_diagnostics);
     assert_eq!(db.source_text(), "");
     let [diagnostic] = db.diagnostics() else {
         panic!("expected one diagnostic: {:#?}", db.diagnostics());
     };
     assert_eq!(diagnostic.message(), "`…` of type `I32` is not callable");
+}
+
+#[test]
+fn diagnostics_merge_syntax_and_semantic_diagnostics_in_source_order() {
+    // The syntax error `;` (at 34) follows the unresolved name (at 25).
+    let db = database("function main() ~> I32 { missing(1;) }");
+    let messages: Vec<_> = db.diagnostics().iter().map(Diagnostic::message).collect();
+    assert_eq!(
+        messages,
+        [
+            "cannot find `missing` in this file",
+            "`;` is not supported yet; the last expression of a body is its value",
+        ]
+    );
+    assert_eq!(db.syntax_diagnostics().len(), 1);
+    assert_eq!(db.semantic_diagnostics().len(), 1);
+    assert!(db.has_errors());
+}
+
+#[test]
+fn syntax_diagnostics_precede_semantic_diagnostics_at_the_same_position() {
+    // Both the missing body and the missing `main` are reported at the end
+    // of the file.
+    let db = database("function f() ~> I32");
+    let messages: Vec<_> = db.diagnostics().iter().map(Diagnostic::message).collect();
+    assert_eq!(
+        messages,
+        [
+            "expected `{`, found end of file",
+            "no `main` function found"
+        ]
+    );
+}
+
+#[test]
+fn diagnostics_without_a_primary_label_come_last() {
+    // A syntax diagnostic without a label, given with the input.
+    let text = "function main() ~> I32 { missing }";
+    let (ast, _) = lower_text(text);
+    let unlabeled = Diagnostic::error("unlabeled");
+    let db = Database::new(text, ast, std::iter::once(unlabeled.clone()).collect());
+    assert_eq!(db.diagnostics().len(), 2);
+    assert_eq!(db.diagnostics()[1], unlabeled);
+}
+
+#[test]
+fn a_file_without_diagnostics_has_no_errors() {
+    let db = database("function main() ~> I32 { 0 }");
+    assert_eq!(db.diagnostics(), []);
+    assert!(!db.has_errors());
 }

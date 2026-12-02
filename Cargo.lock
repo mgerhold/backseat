@@ -157,7 +157,10 @@ dependencies = [
  "backseat-ast",
  "backseat-base",
  "backseat-diagnostics",
+ "backseat-ir",
  "backseat-syntax",
+ "insta",
+ "thiserror",
 ]
 
 [[package]]

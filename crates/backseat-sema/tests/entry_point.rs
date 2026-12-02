@@ -21,7 +21,7 @@ fn analyze(text: &str) -> (SourceMap, Database, usize) {
     let syntax_errors = parse.diagnostics().len();
     (
         sources,
-        Database::new(text, lower(&parse).unwrap()),
+        Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone()),
         syntax_errors,
     )
 }
@@ -96,7 +96,8 @@ fn a_function_without_a_name_may_be_main() {
     // `main`, so a missing `main` is not reported.
     let (_, db, syntax_errors) = analyze("function () ~> I32 { 1 }");
     assert_eq!(syntax_errors, 1);
-    assert_eq!(db.diagnostics(), []);
+    assert_eq!(db.semantic_diagnostics(), []);
+    assert_eq!(db.diagnostics(), db.syntax_diagnostics().as_slice());
 }
 
 #[test]
@@ -105,5 +106,6 @@ fn parameters_of_main_are_a_syntax_error_only() {
     // occur in Milestone 1.
     let (_, db, syntax_errors) = analyze("function main(x) ~> I32 { 0 }");
     assert_eq!(syntax_errors, 1);
-    assert_eq!(db.diagnostics(), []);
+    assert_eq!(db.semantic_diagnostics(), []);
+    assert_eq!(db.diagnostics(), db.syntax_diagnostics().as_slice());
 }

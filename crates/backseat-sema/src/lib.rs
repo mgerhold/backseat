@@ -1,19 +1,24 @@
 //! Semantic analysis of Backseat programs: the revision-aware semantic
-//! database, its queries, name resolution, type checking and entry-point
-//! validation.
+//! database, its queries, name resolution, type checking, entry-point
+//! validation and BIR construction.
 //!
 //! This crate implements the Milestone 1 skeleton of Decision 4
-//! (architecture document §6) for a single source file. BIR construction
-//! (#75) builds on the same database as a further query.
+//! (architecture document §6) for a single source file.
 //!
 //! # Database
 //!
-//! A [`Database`] owns its **input**, the source text of one file and its
+//! A [`Database`] owns its **input**, the source text of one file, its
 //! [`Ast`](backseat_ast::Ast) (produced from the text by
-//! [`backseat_ast::lower`]), together with a [`Revision`]. The text is part
+//! [`backseat_ast::lower`]) and the syntax diagnostics of parsing the text
+//! (`backseat_syntax::Parse::diagnostics`: lexical, structural and
+//! expression diagnostics), together with a [`Revision`]. The text is part
 //! of the input so that diagnostic messages can quote source code exactly
 //! as written (`` `0x2A()` of type `I32` is not callable``), via the spans
-//! of the AST's provenance. Semantic information is never stored in the
+//! of the AST's provenance. The syntax diagnostics are part of it so that
+//! the database knows whether the file is free of errors: it reports them
+//! together with the semantic diagnostics, and it builds BIR only for a
+//! file without any error. [`Database::new`] and [`Database::set_input`]
+//! take the three parts of the input as separate arguments. Semantic information is never stored in the
 //! AST (architecture document §3.2); the database derives it from the input
 //! and keeps it separately, keyed by node IDs.
 //!
@@ -24,8 +29,8 @@
 //!   and no result survives an input change.
 //! - **Memoization:** within a revision, the scope of the file (its
 //!   declared functions), the types of all expressions, the entry-point
-//!   diagnostics and the diagnostics are computed on first use and
-//!   memoized; the other queries are cheap lookups on top of the scope and
+//!   diagnostics, the semantic and all diagnostics and the BIR program are
+//!   computed on first use and memoized; the other queries are cheap lookups on top of the scope and
 //!   are recomputed on each call. Queries take `&self`; only input changes
 //!   need `&mut self`. How results are stored is private to the database, so
 //!   it can change (finer invalidation, Salsa, architecture document §9)
@@ -45,7 +50,12 @@
 //! - [`Database::type_of`]: the [`Type`] of an expression in a body.
 //! - [`Database::entry_point_diagnostics`]: the diagnostics of entry-point
 //!   validation.
-//! - [`Database::diagnostics`]: all semantic diagnostics of the file.
+//! - [`Database::semantic_diagnostics`]: the semantic diagnostics of the
+//!   file.
+//! - [`Database::diagnostics`]: all diagnostics of the file, syntax and
+//!   semantic, merged in source order.
+//! - [`Database::has_errors`]: whether the file has any error.
+//! - [`Database::bir`]: the checked BIR program of an error-free file.
 //!
 //! # Name resolution
 //!
@@ -125,11 +135,18 @@
 //!
 //! # Diagnostics
 //!
-//! [`Database::diagnostics`] returns every semantic diagnostic of the file,
-//! memoized per revision and sorted by the start of the primary label
-//! (stable, so diagnostics at the same position keep the order in which
-//! they are found; diagnostics without a primary label come last). For a
-//! lowered file this is source order. Entry-point validation reports:
+//! [`Database::diagnostics`] returns all diagnostics of the file in one
+//! list: the syntax diagnostics of the input and the semantic diagnostics.
+//! It is memoized per revision and sorted by the start of the primary
+//! label, which for a lowered file is source order. The sort is stable,
+//! with the syntax diagnostics first: at the same position, syntax
+//! diagnostics come before semantic ones, each keeping its own order, and
+//! diagnostics without a primary label come last.
+//! [`Database::semantic_diagnostics`] returns only the semantic ones,
+//! sorted the same way (at the same position in the order in which they
+//! are found).
+//!
+//! Entry-point validation reports:
 //!
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
@@ -173,23 +190,95 @@
 //! Each problem is reported once, where it occurs: every use of an
 //! unresolved name or of a type as a value is one diagnostic, and nothing
 //! else is reported because of it ([`Database::resolve_name`] returns no
-//! value for it, so type checking gives it the error type). Error nodes of the AST and missing function names have been
-//! reported by the lexer or parser and produce no semantic diagnostic.
-//! Syntax diagnostics are not included; tools report them together with
-//! these.
+//! value for it, so type checking gives it the error type). Error nodes of
+//! the AST and missing function names have been reported by the lexer or
+//! parser and produce no semantic diagnostic; their syntax diagnostics are
+//! part of [`Database::diagnostics`].
+//!
+//! # BIR construction
+//!
+//! [`Database::bir`] builds the BIR program ([`backseat_ir::Program`]) of
+//! a file without errors from its checked AST, the input for LLVM lowering
+//! and later for the interpreter. Its result is a [`CheckedBir`]:
+//!
+//! - [`CheckedBir::Built`]: the file has no errors, and this is its BIR.
+//! - [`CheckedBir::HasErrors`]: the file has errors, syntax or semantic
+//!   ([`Database::has_errors`]), so there is no BIR; the errors are in
+//!   [`Database::diagnostics`].
+//! - [`CheckedBir::InternalError`]: BIR construction found a violated
+//!   invariant ([`BirBuildError`]), a compiler bug.
+//!
+//! Since the syntax diagnostics are part of the input, "checked BIR" means
+//! the same for every caller: BIR is only built for a file without any
+//! error, and every built program may be lowered. An error-recovery
+//! artifact in the AST of such a file (an error node, a function without a
+//! name, an erroneous return type or a malformed argument list) means that
+//! the syntax diagnostics do not belong to the AST; it is the internal
+//! error [`BirBuildError::ErrorRecoveryArtifact`].
+//!
+//! The mapping:
+//!
+//! - **Functions:** one BIR function per function of the file, in
+//!   declaration order and with the same name, so `FuncId` `fnN` is the
+//!   `N`-th function of the file. Since an error-free file has no duplicate
+//!   names, the names are unique. Milestone 1 functions have no parameters,
+//!   so each BIR function has only its return place `%0`.
+//! - **Integer literals** become `I32` constants. Type checking has
+//!   checked their range; a literal out of range is an internal error.
+//! - **Calls** become call terminators (`%0 = call const fn1() on_return
+//!   bb1`) whose callee is the constant of the called function; the code
+//!   after the call continues in a fresh block. In an error-free file the
+//!   callee is always a name that denotes a function and there are no
+//!   arguments; anything else is an internal error.
+//! - **Tail expressions** are evaluated into the return place, and the
+//!   block where their evaluation ends is terminated with `return`.
+//!
+//! The only Milestone 1 expression that can contain another expression is a
+//! call, whose callee is a name and whose argument list is empty in an
+//! error-free file. Every tail expression is therefore a literal, assigned
+//! to `%0`, or a call that stores its result in `%0` directly, and no
+//! temporary locals are needed. Bare function names as values are rejected
+//! by type checking and are an internal error here.
+//!
+//! **Spans:** every statement and terminator carries the source span of the
+//! expression it is built from (the AST provenance): an assignment and a
+//! call the span of the literal or call, the `return` the span of the tail
+//! expression.
+//!
+//! **Validation:** the built program is checked with
+//! [`Program::validate`](backseat_ir::Program::validate); a violation is
+//! the internal error [`BirBuildError::InvalidBir`]. The BIR of the
+//! reference program is:
+//!
+//! ```text
+//! function fn0 answer() ~> I32 {
+//!     local %0: I32 // return place
+//!     bb0:
+//!         %0 = const 42: I32
+//!         return
+//! }
+//!
+//! function fn1 main() ~> I32 {
+//!     local %0: I32 // return place
+//!     bb0:
+//!         %0 = call const fn0() on_return bb1
+//!     bb1:
+//!         return
+//! }
+//! ```
 //!
 //! # Example
 //!
 //! ```
 //! use backseat_ast::lower;
 //! use backseat_base::SourceMap;
-//! use backseat_sema::{Database, Definition, Type};
+//! use backseat_sema::{CheckedBir, Database, Definition, Type};
 //!
 //! let text = "function main() ~> I32 { answer() }\nfunction answer() ~> I32 { missing }";
 //! let mut sources = SourceMap::new();
 //! let file = sources.add("main.bs", text)?;
 //! let parse = backseat_syntax::parse(file, text)?;
-//! let db = Database::new(text, lower(&parse)?);
+//! let db = Database::new(text, lower(&parse)?, parse.diagnostics().clone());
 //!
 //! let [main, answer] = db.declared_functions() else { unreachable!() };
 //! assert_eq!(db.lookup("answer"), Some(Definition::Function(*answer)));
@@ -200,9 +289,13 @@
 //! assert_eq!(diagnostic.message(), "cannot find `missing` in this file");
 //! assert_eq!(diagnostic.code().map(|code| code.as_str()), Some("E0005"));
 //! assert_eq!(sources.resolve(diagnostic.primary_label().unwrap().span())?, "missing");
+//!
+//! // A file with errors has no BIR.
+//! assert_eq!(db.bir(), CheckedBir::HasErrors);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod bir;
 mod builtins;
 mod database;
 mod entry_point;
@@ -211,5 +304,6 @@ mod scope;
 mod ty;
 mod typeck;
 
+pub use bir::{BirBuildError, CheckedBir};
 pub use database::{Database, Definition, FunctionSignature, Revision};
 pub use ty::Type;

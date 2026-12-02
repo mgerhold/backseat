@@ -84,10 +84,8 @@ mod tests {
         let text = "function main() ~> I32 { 0 }";
         let mut sources = SourceMap::new();
         let file = sources.add("test.bs", text).unwrap();
-        let db = Database::new(
-            text,
-            lower(&backseat_syntax::parse(file, text).unwrap()).unwrap(),
-        );
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        let db = Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone());
         let [main] = db.declared_functions() else {
             panic!("expected one function");
         };
