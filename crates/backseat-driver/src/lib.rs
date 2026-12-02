@@ -1,0 +1,88 @@
+//! Compiler driver of the Backseat toolchain: build configuration, orchestration of the
+//! compilation pipeline, native linking and artifact production.
+//!
+//! The driver runs the stages of the other crates in order: reading the source file, parsing
+//! (`backseat-syntax`), lowering to the AST (`backseat-ast`), semantic analysis and BIR
+//! construction (`backseat-sema`), LLVM lowering and object emission (`backseat-codegen-llvm`)
+//! and linking with an external linker driver. It does not render diagnostics: they stay
+//! structured, and applications such as the CLI render them with the [`SourceMap`] of the
+//! compilation (`backseat_diagnostics::Renderer`).
+//!
+//! [`SourceMap`]: backseat_base::SourceMap
+//!
+//! # API
+//!
+//! - **Check:** [`Compilation::load`] reads and analyzes one source file (its name must end in
+//!   `.bs`, see [`DriverError::NotBackseatSource`]);
+//!   [`Compilation::diagnostics`] returns its syntax and semantic diagnostics, and
+//!   [`Compilation::sources`] and [`Compilation::file`] the source map and file they refer to.
+//!   Checking does no LLVM work.
+//! - **Build:** [`Compilation::build`] compiles the file to a native executable with
+//!   [`BuildOptions`] and returns [`BuildOutcome::Executable`] with the path of the executable,
+//!   or [`BuildOutcome::HasErrors`] if the file has errors. A file with errors is never lowered
+//!   to LLVM IR and produces no file.
+//! - **Errors:** problems that are not errors in the program, such as an unreadable source file,
+//!   a missing or failing linker or a compiler bug, are reported as [`DriverError`].
+//!
+//! The intermediate representations are reachable through [`Compilation::parse`] (CST) and
+//! [`Compilation::database`] (semantic queries and BIR).
+//!
+//! # Configuration
+//!
+//! [`BuildOptions`] holds the [target](backseat_base::Target) (always explicit; the default is
+//! `x86_64-unknown-linux-gnu`, never the host), the [linker driver](LinkerDriver), the output
+//! path and the directory for temporary files. The driver reads no environment variable on its
+//! own, except `TMPDIR` through [`std::env::temp_dir`] for temporary files. The linker override
+//! `BACKSEAT_LINKER` of decision 0006 is read by [`LinkerDriver::from_environment`], which
+//! applications call to fill [`BuildOptions::linker`]; tests pass the linker driver explicitly.
+//!
+//! # Linking and output
+//!
+//! Linking and output follow `docs/decisions/0006-entry-point-and-linking.md` (§6–§8):
+//!
+//! - The object file is linked with
+//!   `<linker> --target=<triple> -fuse-ld=lld -pie -o <output> <object>`, where the triple comes
+//!   from the target and the linker driver defaults to `clang` on `PATH`. The executable links
+//!   dynamically against glibc.
+//! - The linker process inherits the environment without `NIX_LDFLAGS`, so that the Nix
+//!   `clang-wrapper` adds no `RUNPATH` that names the dev shell's directory. All other variables
+//!   are passed unchanged.
+//! - The linker's standard output and standard error are captured. A missing linker driver is
+//!   [`DriverError::LinkerNotFound`], naming the program and `BACKSEAT_LINKER`; a non-zero exit
+//!   status is [`DriverError::LinkerFailed`] with the command, the exit status and the standard
+//!   error output.
+//! - The default output path is the source file's name without `.bs` in the current
+//!   working directory ([`default_output_path`]); [`BuildOptions::output`] overrides it. An
+//!   output path that is the source file itself is rejected ([`DriverError::OutputIsInput`]).
+//! - The object file is written to a fresh, uniquely named directory under the system temporary
+//!   directory, which is removed after linking, whether linking succeeded or failed.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use backseat_driver::{BuildOptions, BuildOutcome, Compilation, LinkerDriver};
+//!
+//! let compilation = Compilation::load("examples/answer.bs")?;
+//! let options = BuildOptions {
+//!     linker: LinkerDriver::from_environment(),
+//!     ..BuildOptions::default()
+//! };
+//! match compilation.build(&options)? {
+//!     BuildOutcome::Executable(path) => println!("built {}", path.display()),
+//!     BuildOutcome::HasErrors => {
+//!         for diagnostic in compilation.diagnostics() {
+//!             eprintln!("error: {}", diagnostic.message());
+//!         }
+//!     }
+//! }
+//! # Ok::<(), backseat_driver::DriverError>(())
+//! ```
+
+mod compilation;
+mod config;
+mod error;
+mod link;
+
+pub use compilation::{BuildOutcome, Compilation, default_output_path};
+pub use config::{BuildOptions, DEFAULT_LINKER_DRIVER, LINKER_OVERRIDE_VARIABLE, LinkerDriver};
+pub use error::{DriverError, InternalError};

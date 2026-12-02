@@ -120,6 +120,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "backseat-driver"
+version = "0.1.0"
+dependencies = [
+ "backseat-ast",
+ "backseat-base",
+ "backseat-codegen-llvm",
+ "backseat-diagnostics",
+ "backseat-sema",
+ "backseat-syntax",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "backseat-fixtures"
 version = "0.1.0"
 dependencies = [

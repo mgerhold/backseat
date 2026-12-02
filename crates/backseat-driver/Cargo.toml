@@ -1,0 +1,21 @@
+[package]
+name = "backseat-driver"
+description = "Compiler driver of the Backseat toolchain: build configuration, compilation pipeline, native linking and artifact production"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+backseat-ast = { path = "../backseat-ast" }
+backseat-base = { path = "../backseat-base" }
+backseat-codegen-llvm = { path = "../backseat-codegen-llvm" }
+backseat-diagnostics = { path = "../backseat-diagnostics" }
+backseat-sema = { path = "../backseat-sema" }
+backseat-syntax = { path = "../backseat-syntax" }
+tempfile = "3.27.0"
+thiserror.workspace = true
+
+[lints]
+workspace = true
