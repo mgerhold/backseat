@@ -1,26 +1,30 @@
 //! Semantic analysis of Backseat programs: the revision-aware semantic
-//! database, its queries and name resolution.
+//! database, its queries, name resolution, type checking and entry-point
+//! validation.
 //!
 //! This crate implements the Milestone 1 skeleton of Decision 4
-//! (architecture document §6) for a single source file. Type checking
-//! (#73) and BIR construction (#75) build on the same database as further
-//! queries.
+//! (architecture document §6) for a single source file. BIR construction
+//! (#75) builds on the same database as a further query.
 //!
 //! # Database
 //!
-//! A [`Database`] owns its **input**, the [`Ast`](backseat_ast::Ast) of one
-//! file (produced by [`backseat_ast::lower`]), together with a
-//! [`Revision`]. Semantic information is never stored in the AST
-//! (architecture document §3.2); the database derives it from the input and
-//! keeps it separately, keyed by node IDs.
+//! A [`Database`] owns its **input**, the source text of one file and its
+//! [`Ast`](backseat_ast::Ast) (produced from the text by
+//! [`backseat_ast::lower`]), together with a [`Revision`]. The text is part
+//! of the input so that diagnostic messages can quote source code exactly
+//! as written (`` `0x2A()` of type `I32` is not callable``), via the spans
+//! of the AST's provenance. Semantic information is never stored in the
+//! AST (architecture document §3.2); the database derives it from the input
+//! and keeps it separately, keyed by node IDs.
 //!
-//! - **Input changes:** [`Database::set_ast`] replaces the input, increments
+//! - **Input changes:** [`Database::set_input`] replaces the input, increments
 //!   the revision and discards *all* derived results. This is the
 //!   conservative invalidation that the first implementation may use
 //!   (architecture document §6, §9): there is no dependency tracking yet,
 //!   and no result survives an input change.
 //! - **Memoization:** within a revision, the scope of the file (its
-//!   declared functions) and the diagnostics are computed on first use and
+//!   declared functions), the types of all expressions, the entry-point
+//!   diagnostics and the diagnostics are computed on first use and
 //!   memoized; the other queries are cheap lookups on top of the scope and
 //!   are recomputed on each call. Queries take `&self`; only input changes
 //!   need `&mut self`. How results are stored is private to the database, so
@@ -38,6 +42,9 @@
 //! - [`Database::resolve_name`]: the value a name expression refers to.
 //! - [`Database::resolve_type`]: the [`Type`] a type expression denotes.
 //! - [`Database::function_signature`]: a function's [`FunctionSignature`].
+//! - [`Database::type_of`]: the [`Type`] of an expression in a body.
+//! - [`Database::entry_point_diagnostics`]: the diagnostics of entry-point
+//!   validation.
 //! - [`Database::diagnostics`]: all semantic diagnostics of the file.
 //!
 //! # Name resolution
@@ -63,17 +70,79 @@
 //!
 //! # Types
 //!
-//! [`Type`] is the semantic type representation: [`Type::I32`] and the
-//! error type [`Type::Error`], which stands for anything whose type could
-//! not be determined because of an already reported error and suppresses
-//! follow-up diagnostics.
+//! [`Type`] is the semantic type representation: [`Type::I32`], the
+//! function types [`Type::Function`] of bare function names (one per
+//! declared function, displayed as "function `answer`" because there is no
+//! syntax for function types yet), and the error type [`Type::Error`],
+//! which stands for anything whose type could not be determined because of
+//! an already reported error and suppresses follow-up diagnostics.
+//!
+//! # Type checking
+//!
+//! Every expression of every body has a type ([`Database::type_of`]),
+//! inferred bottom-up (decision 0005-milestone-1-grammar, §6, §8, §9):
+//!
+//! - An integer literal has type `I32` if its value is at most
+//!   2 147 483 647 (in any base); a larger value is reported at the literal
+//!   and the literal has the error type. Values are unbounded, so
+//!   arbitrarily long literals are handled without overflow.
+//! - A name that denotes a function has the function's [`Type::Function`];
+//!   it is not called implicitly. A name without a value (unresolved, or a
+//!   type) has the error type.
+//! - A call of a function has the function's declared return type, also
+//!   when the argument count is wrong. A call of anything else (an `I32`
+//!   value) is reported as not callable and has the error type, as does a
+//!   call whose callee has the error type. Arguments are type-checked
+//!   like any other expression. Milestone 1 functions have no parameters,
+//!   so a call with arguments has the wrong argument count, unless its
+//!   argument list is [malformed](backseat_ast::ArgumentList::is_malformed),
+//!   in which case the number of arguments may be wrong and is not checked.
+//! - An error node of the AST has the error type.
+//!
+//! The type of a body's tail expression must equal the declared return
+//! type, and a body without a tail expression is an error, since every
+//! Milestone 1 function returns `I32`.
+//!
+//! **No cascades:** nothing is reported for the error type. A callee with
+//! the error type produces neither "not callable" nor an argument count
+//! error, and an erroneous return type or tail expression produces neither
+//! a mismatch nor a missing tail expression. An argument with the error
+//! type does not suppress the argument count error of its call, because
+//! the count is still known (`answer(missing)` reports the unresolved name
+//! and the argument count); only a malformed argument list does.
+//!
+//! # Entry point
+//!
+//! Entry-point validation (decision 0006-entry-point-and-linking, §2) is a
+//! separate query, [`Database::entry_point_diagnostics`]. Every Milestone 1
+//! program is an executable, so `check` and `build` both run it, and
+//! [`Database::diagnostics`] includes its diagnostics. A
+//! file must declare a function `main` that returns `I32`; a duplicate
+//! `main` is reported by the duplicate check, and an erroneous return type
+//! is not reported again. A missing `main` is not reported if a function
+//! of the file has no name (a syntax error), because that function may be
+//! the intended `main`.
 //!
 //! # Diagnostics
 //!
 //! [`Database::diagnostics`] returns every semantic diagnostic of the file,
-//! memoized per revision, in AST order (functions in source order; per
-//! function its name, return type and body, callees before arguments),
-//! which for a lowered file is source order. Name resolution reports:
+//! memoized per revision and sorted by the start of the primary label
+//! (stable, so diagnostics at the same position keep the order in which
+//! they are found; diagnostics without a primary label come last). For a
+//! lowered file this is source order. Entry-point validation reports:
+//!
+//! | Code | Problem | Message | Primary label | Secondary label |
+//! | --- | --- | --- | --- | --- |
+//! | `E0001` | No `main` function | ``no `main` function found`` (help: ``add `function main() ~> I32 { … }` ``) | empty, at the end of the file | |
+//! | `E0003` | `main` does not return `I32` | `` `main` must return `I32` `` | the return type | |
+//!
+//! `E0002` (`main` has parameters) is not reported yet: the parser rejects
+//! parameters (decision 0005-milestone-1-grammar, §8), so a Milestone 1 AST
+//! has none. `E0003` cannot occur yet either, because `I32` is the only
+//! type that a type expression can denote; the check is in place for when
+//! further types exist.
+//!
+//! Name resolution reports:
 //!
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
@@ -83,9 +152,23 @@
 //! | `E0007` | Type name that denotes a function | `` `f` is not a type`` | the type name | the function's name |
 //! | `E0008` | Name in an expression that denotes a type | `` `I32` is a type, not a value`` | the name | |
 //!
-//! The codes continue the entry-point codes `E0001`–`E0003` of decision
-//! 0006-entry-point-and-linking and follow its format; development guide
-//! §6 lists all assigned codes.
+//! Type checking reports:
+//!
+//! | Code | Problem | Message | Primary label | Secondary label |
+//! | --- | --- | --- | --- | --- |
+//! | `E0009` | Integer literal above 2 147 483 647 | ``integer literal `0x8000_0000` is out of range for `I32` `` (note: ``the maximum value is 2147483647``) | the literal | |
+//! | `E0010` | Call with the wrong number of arguments | ``function `answer` takes 0 arguments but 1 argument was supplied`` | the argument list, from `(` to `)` | the called function's name |
+//! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable`` | the callee | |
+//! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` `` (help: ``call the function: `answer()` `` if calling the function returns the expected type) | the tail expression | the return type |
+//! | `E0013` | Body without a tail expression | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type |
+//!
+//! Messages quote literals and expressions with their source text, as
+//! written; if a span does not lie within the source text (an AST that was
+//! not lowered from it), `…` is quoted instead.
+//!
+//! The codes follow the format of decision 0006-entry-point-and-linking
+//! and are assigned in order of introduction; development guide §6 lists
+//! all assigned codes.
 //!
 //! Each problem is reported once, where it occurs: every use of an
 //! unresolved name or of a type as a value is one diagnostic, and nothing
@@ -106,7 +189,7 @@
 //! let mut sources = SourceMap::new();
 //! let file = sources.add("main.bs", text)?;
 //! let parse = backseat_syntax::parse(file, text)?;
-//! let db = Database::new(lower(&parse)?);
+//! let db = Database::new(text, lower(&parse)?);
 //!
 //! let [main, answer] = db.declared_functions() else { unreachable!() };
 //! assert_eq!(db.lookup("answer"), Some(Definition::Function(*answer)));
@@ -122,9 +205,11 @@
 
 mod builtins;
 mod database;
+mod entry_point;
 mod resolve;
 mod scope;
 mod ty;
+mod typeck;
 
 pub use database::{Database, Definition, FunctionSignature, Revision};
 pub use ty::Type;

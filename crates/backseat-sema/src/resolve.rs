@@ -2,7 +2,7 @@
 //! unknown type names, type names that denote functions and types used as
 //! values.
 
-use backseat_ast::{Block, Expr, ExprId, Function, FunctionId, Ident, NodeId};
+use backseat_ast::{ExprId, Function, FunctionId, Ident, NodeId};
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 
@@ -20,18 +20,19 @@ const NOT_A_TYPE: &str = "E0007";
 /// Code of the diagnostic for a type used where a value is expected.
 const TYPE_AS_VALUE: &str = "E0008";
 
-/// Computes all semantic diagnostics of the database's input, in the order
-/// documented at [`Database::diagnostics`].
-pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
-    for (id, function) in db.ast().functions() {
-        check_name(db, id, function, &mut diagnostics);
-        check_return_type(db, function, &mut diagnostics);
-        if let Some(tail) = db.ast().block(function.body()).and_then(Block::tail) {
-            check_expr(db, tail, &mut diagnostics);
-        }
-    }
-    diagnostics
+/// Reports the name resolution problems of the declaration of `function`
+/// (with ID `id`): a duplicate name and an unresolved return type.
+///
+/// The names in the body are checked by type checking, which walks the body
+/// once for both (see [`check_name_use`]).
+pub(crate) fn check_declaration(
+    db: &Database,
+    id: FunctionId,
+    function: &Function,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    check_name(db, id, function, diagnostics);
+    check_return_type(db, function, diagnostics);
 }
 
 /// Reports `function` if it is a duplicate declaration of a name.
@@ -97,42 +98,33 @@ fn check_return_type(db: &Database, function: &Function, diagnostics: &mut Vec<D
     }
 }
 
-/// Reports every unresolved name and every name that denotes a type in the
-/// expression `root` and its subexpressions, callees before arguments.
-///
-/// Uses an explicit stack instead of recursion, so deeply nested calls
-/// cannot overflow the call stack.
-fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
-        match db.ast().expr(id) {
-            Some(Expr::Name(name)) => match db.lookup(name) {
-                None => diagnostics.push(with_primary(
-                    Diagnostic::error(format!("cannot find `{name}` in this file"))
-                        .with_code(UNRESOLVED_NAME),
-                    node_span(db, id.into()),
-                    "not declared",
-                )),
-                Some(definition) if definition.is_type() => diagnostics.push(with_primary(
-                    Diagnostic::error(format!("`{name}` is a type, not a value"))
-                        .with_code(TYPE_AS_VALUE),
-                    node_span(db, id.into()),
-                    "expected a value, found a type",
-                )),
-                Some(_) => {}
-            },
-            Some(Expr::Call { callee, args }) => {
-                stack.extend(args.iter().rev());
-                stack.push(*callee);
-            }
-            Some(Expr::IntLiteral(_) | Expr::Error) | None => {}
-        }
+/// The diagnostic for the name expression `id` with the text `name`, if the
+/// name is not declared or denotes a type, which is not a value.
+pub(crate) fn check_name_use(db: &Database, id: ExprId, name: &str) -> Option<Diagnostic> {
+    let span = node_span(db, id.into());
+    match db.lookup(name) {
+        None => Some(with_primary(
+            Diagnostic::error(format!("cannot find `{name}` in this file"))
+                .with_code(UNRESOLVED_NAME),
+            span,
+            "not declared",
+        )),
+        Some(definition) if definition.is_type() => Some(with_primary(
+            Diagnostic::error(format!("`{name}` is a type, not a value")).with_code(TYPE_AS_VALUE),
+            span,
+            "expected a value, found a type",
+        )),
+        Some(_) => None,
     }
 }
 
 /// Sets the primary label of `diagnostic` to `span` with `message` if the
 /// location is known.
-fn with_primary(diagnostic: Diagnostic, span: Option<Span>, message: &str) -> Diagnostic {
+pub(crate) fn with_primary(
+    diagnostic: Diagnostic,
+    span: Option<Span>,
+    message: &str,
+) -> Diagnostic {
     match span {
         Some(span) => diagnostic.with_primary_label_message(span, message),
         None => diagnostic,
@@ -140,7 +132,7 @@ fn with_primary(diagnostic: Diagnostic, span: Option<Span>, message: &str) -> Di
 }
 
 /// The source span of a node, if it has one.
-fn node_span(db: &Database, node: NodeId) -> Option<Span> {
+pub(crate) fn node_span(db: &Database, node: NodeId) -> Option<Span> {
     db.ast().provenance(node)?.span()
 }
 
@@ -150,6 +142,6 @@ const fn ident_span(ident: &Ident) -> Option<Span> {
 }
 
 /// The source span of the name of a function, if it has one.
-fn function_name_span(db: &Database, function: FunctionId) -> Option<Span> {
+pub(crate) fn function_name_span(db: &Database, function: FunctionId) -> Option<Span> {
     ident_span(db.ast().function(function)?.name()?)
 }

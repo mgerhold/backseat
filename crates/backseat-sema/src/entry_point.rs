@@ -1,0 +1,104 @@
+//! Entry-point validation (decision 0006-entry-point-and-linking, §2).
+
+use backseat_base::{Span, TextRange};
+use backseat_diagnostics::Diagnostic;
+
+use crate::database::{Database, Definition};
+use crate::resolve::{node_span, with_primary};
+use crate::ty::Type;
+
+/// Code of the diagnostic for a file without a `main` function.
+const NO_MAIN: &str = "E0001";
+/// Code of the diagnostic for a `main` function that does not return `I32`.
+const MAIN_RETURN_TYPE: &str = "E0003";
+
+/// Validates the entry point of the database's input: the file must
+/// declare a function `main` with the signature `function main() ~> I32`.
+pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
+    match db.lookup("main") {
+        Some(Definition::Function(main)) => db
+            .ast()
+            .function(main)
+            .and_then(|function| {
+                return_type_diagnostic(
+                    &db.resolve_type(function.return_type()),
+                    node_span(db, function.return_type().into()),
+                )
+            })
+            .into_iter()
+            .collect(),
+        Some(Definition::BuiltinType(_)) | None => {
+            // A function whose name is missing because of a syntax error
+            // may be the intended `main`.
+            if db
+                .ast()
+                .functions()
+                .any(|(_, function)| function.name().is_none())
+            {
+                return Vec::new();
+            }
+            let end_of_file = db
+                .ast()
+                .root_provenance()
+                .span()
+                .map(|span| Span::new(span.file(), TextRange::empty(span.range().end())));
+            vec![
+                with_primary(
+                    Diagnostic::error("no `main` function found").with_code(NO_MAIN),
+                    end_of_file,
+                    "expected a `main` function in this file",
+                )
+                .with_help("add `function main() ~> I32 { … }`"),
+            ]
+        }
+    }
+}
+
+/// The diagnostic for a `main` function with the return type `return_type`
+/// at `span`, if it is not `I32`.
+///
+/// An erroneous return type has already been reported and produces no
+/// further diagnostic.
+fn return_type_diagnostic(return_type: &Type, span: Option<Span>) -> Option<Diagnostic> {
+    match return_type {
+        Type::I32 | Type::Error => None,
+        Type::Function(_) => Some(with_primary(
+            Diagnostic::error("`main` must return `I32`").with_code(MAIN_RETURN_TYPE),
+            span,
+            "expected `I32`",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use backseat_ast::lower;
+    use backseat_base::SourceMap;
+
+    use super::*;
+
+    #[test]
+    fn only_a_return_type_other_than_i32_is_reported() {
+        // No type expression can denote a type other than `I32` yet, so the
+        // rule is tested on the function directly.
+        let text = "function main() ~> I32 { 0 }";
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", text).unwrap();
+        let db = Database::new(
+            text,
+            lower(&backseat_syntax::parse(file, text).unwrap()).unwrap(),
+        );
+        let [main] = db.declared_functions() else {
+            panic!("expected one function");
+        };
+        let span = Span::new(file, TextRange::new(19.into(), 22.into()));
+
+        assert_eq!(return_type_diagnostic(&Type::I32, Some(span)), None);
+        assert_eq!(return_type_diagnostic(&Type::Error, Some(span)), None);
+        let diagnostic = return_type_diagnostic(&Type::Function(*main), Some(span)).unwrap();
+        assert_eq!(diagnostic.message(), "`main` must return `I32`");
+        assert_eq!(diagnostic.code().unwrap().as_str(), "E0003");
+        assert_eq!(diagnostic.primary_label().unwrap().span(), span);
+        assert_eq!(sources.resolve(span).unwrap(), "I32");
+    }
+}
