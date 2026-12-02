@@ -1,0 +1,4 @@
+# A compile-only fixture: the program is built but not run.
+
+[compile]
+outcome = "success"

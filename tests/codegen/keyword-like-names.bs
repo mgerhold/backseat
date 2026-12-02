@@ -1,0 +1,7 @@
+function let() ~> I32 {
+    3
+}
+
+function main() ~> I32 {
+    let()
+}

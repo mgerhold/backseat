@@ -1,0 +1,9 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0007"
+message = "`answer` is not a type"
+line = 5
+column = 20

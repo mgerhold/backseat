@@ -1,0 +1,9 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0001"
+message = "no `main` function found"
+line = 1
+column = 1

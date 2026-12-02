@@ -1,0 +1,11 @@
+# A trailing comma is valid syntax (decision 0005 §8); the call is an arity error.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0010"
+message = "function `answer` takes 0 arguments but 2 arguments were supplied"
+line = 6
+column = 11

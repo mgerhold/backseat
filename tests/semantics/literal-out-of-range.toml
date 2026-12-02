@@ -1,0 +1,9 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0009"
+message = "integer literal `2147483648` is out of range for `I32`"
+line = 2
+column = 5

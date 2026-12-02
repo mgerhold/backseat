@@ -1,0 +1,15 @@
+function main() ~> I32 {
+    three()
+}
+
+function three() ~> I32 {
+    two()
+}
+
+function two() ~> I32 {
+    one()
+}
+
+function one() ~> I32 {
+    0x2A
+}

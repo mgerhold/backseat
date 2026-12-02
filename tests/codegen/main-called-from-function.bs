@@ -1,0 +1,7 @@
+function main() ~> I32 {
+    9
+}
+
+function unused() ~> I32 {
+    main()
+}

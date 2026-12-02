@@ -1,0 +1,7 @@
+# The exit status is the value modulo 256 (decision 0006 §1).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0

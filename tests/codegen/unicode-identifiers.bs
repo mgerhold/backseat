@@ -1,0 +1,7 @@
+function größe() ~> I32 {
+    5
+}
+
+function main() ~> I32 {
+    größe()
+}

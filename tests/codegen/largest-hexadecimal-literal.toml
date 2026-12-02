@@ -1,0 +1,7 @@
+# The largest valid literal in hexadecimal; there is no two's complement reinterpretation.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 255

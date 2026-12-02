@@ -1,0 +1,11 @@
+# The primary label is the empty span at the end of the file (decision 0006 §2).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0001"
+message = "no `main` function found"
+line = 4
+column = 1

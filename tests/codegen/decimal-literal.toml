@@ -1,0 +1,7 @@
+# Digit separators are allowed between any two digits (decision 0005 §6).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 100

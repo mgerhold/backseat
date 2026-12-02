@@ -1,0 +1,9 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0011"
+message = "`42` of type `I32` is not callable"
+line = 2
+column = 5

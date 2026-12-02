@@ -1,0 +1,11 @@
+# An erroneous return type of `main` produces no entry-point diagnostic (decision 0006 §2).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0006"
+message = "unknown type `i32`"
+line = 1
+column = 20

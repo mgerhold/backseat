@@ -1,0 +1,8 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "integer literal suffixes are not supported"
+line = 2
+column = 7

@@ -1,0 +1,7 @@
+# `main` is an ordinary function and may be called from Backseat code (decision 0006 §2).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 9

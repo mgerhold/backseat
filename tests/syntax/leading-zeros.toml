@@ -1,0 +1,8 @@
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+message = "leading zeros are not allowed in decimal literals; use `0o7`"
+line = 2
+column = 5

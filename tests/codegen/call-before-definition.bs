@@ -1,0 +1,7 @@
+function main() ~> I32 {
+    later()
+}
+
+function later() ~> I32 {
+    7
+}
