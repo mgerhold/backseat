@@ -1,0 +1,25 @@
+# mdBook configuration of the documentation site. Build the whole site (with the rewritten
+# repository links, the link check and the API documentation) with
+# `.github/scripts/build-pages.sh`; see development §8.4.
+
+[book]
+title = "Backseat"
+description = "Design documents and API documentation of the Backseat programming language and its compiler"
+language = "en"
+# The documents stay where they are in the repository, so the book source is `docs/` itself.
+src = "."
+
+[build]
+# Fail instead of creating empty chapters for missing files listed in SUMMARY.md.
+create-missing = false
+# The default `index` preprocessor renders README.md as index.html but leaves links to
+# README.md pointing at README.html, which then does not exist. Without it, README.md
+# becomes README.html, and the first chapter is also written as the site's index.html.
+use-default-preprocessors = false
+
+# The other default preprocessor (`{{#include}}` and similar), enabled explicitly.
+[preprocessor.links]
+
+[output.html]
+# The site is served from https://mgerhold.github.io/backseat/; the 404 page needs the prefix.
+site-url = "/backseat/"
