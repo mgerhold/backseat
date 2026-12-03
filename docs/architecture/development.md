@@ -8,7 +8,7 @@
 
 Backseat's compiler, interpreter, standard library and developer tools are maintained in one repository. The implementation language is Rust, with a Cargo workspace. The agreed development environment uses Nix Flakes and direnv. The initial supported compilation target is x86-64 Linux.
 
-The Milestone 0 setup described in this guide exists in the repository: the Cargo workspace, the pinned Nix flake with direnv integration, CI, the fixture harness and the lint configuration. The exact toolchain versions are recorded in [decision 0001](../decisions/0001-toolchain-versions.md). Parts of this guide that describe later milestones (further crates, CLI commands, editor integration) remain intended designs and are marked as such.
+The Milestone 0 setup described in this guide exists in the repository: the Cargo workspace, the pinned Nix flake with direnv integration, CI, the fixture harness and the lint configuration. The exact toolchain versions are recorded in [decision 0001](../decisions/0001-toolchain-versions.md). The Milestone 1 pipeline is implemented as well: the crates of [§2](#2-repository-layout), the commands `check`, `build`, `dump`, `fmt` and `lsp` ([§5](#5-cli-and-developer-facing-tooling)) and the tests of [§7](#7-testing-strategy). Parts of this guide that describe later milestones (further crates, CLI commands, editor integration) remain intended designs and are marked as such.
 
 ## 2. Repository layout
 
@@ -65,7 +65,25 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir`, `backseat-ast`, `backseat-syntax` (so far with the lexer, the structural parser and the CST), `backseat-ide` (document store, syntax diagnostics and document symbols), `backseat-lsp` (the language server over `backseat-ide`, [decision 0007](../decisions/0007-lsp-library.md)), `backseat-sema` (so far the semantic database skeleton for one file, name resolution, type checking, entry-point validation and BIR construction) and `backseat-driver` (checking and building one source file, native linking with `clang -fuse-ld=lld` per [decision 0006](../decisions/0006-entry-point-and-linking.md); its tests need `clang` and `ld.lld` from the dev shell). It also adds `backseat-fmt` (the formatter of [decision 0008](../decisions/0008-formatting-rules.md), which builds without LLVM). Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 1, the workspace contains these crates (the repository also has `examples/` and the fixture directories `tests/syntax/`, `tests/semantics/` and `tests/codegen/`):
+
+| Crate | Milestone 1 state |
+| --- | --- |
+| `backseat-base` | Source files and source map, spans, line index, the target configuration |
+| `backseat-diagnostics` | The structured diagnostic model and its Ariadne renderer |
+| `backseat-syntax` | The lexer, the structural parser, the expression stage and the lossless CST of the Milestone 1 grammar ([decision 0005](../decisions/0005-milestone-1-grammar.md)) |
+| `backseat-ast` | AST storage with typed IDs and provenance, lowering from the CST |
+| `backseat-sema` | The semantic database for one file: name resolution, type checking, entry-point validation and BIR construction |
+| `backseat-ir` | BIR for constants, calls and returns, its validator and dump |
+| `backseat-codegen-llvm` | LLVM lowering, the LLVM verifier, the target machine and object emission; the only crate that depends on LLVM |
+| `backseat-driver` | Checking, dumping and building one source file, native linking with `clang -fuse-ld=lld` ([decision 0006](../decisions/0006-entry-point-and-linking.md)); its tests need `clang` and `ld.lld` from the dev shell |
+| `backseat-fmt` | The formatter of [decision 0008](../decisions/0008-formatting-rules.md); builds without LLVM |
+| `backseat-ide` | The document store, syntax diagnostics and document symbols; builds without LLVM |
+| `backseat-lsp` | The language server over `backseat-ide` ([decision 0007](../decisions/0007-lsp-library.md)); builds without LLVM |
+| `backseat-cli` | The `backseat` executable ([§5](#5-cli-and-developer-facing-tooling)) |
+| `backseat-fixtures` | The test-support harness for program-level fixtures ([§7.1](#71-fixture-conventions)) |
+
+`interpreter` and `lint`, `library/`, `editors/` and `benchmarks/`, and the fixture directories other than the three above do not exist yet. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
 
 ### 2.1 Crate responsibilities
 
@@ -121,7 +139,7 @@ The following technology choices reflect the architecture discussion. All extern
 | LSP transport and protocol types | `lsp-server` + `gen-lsp-types`; position encoding negotiated in the order UTF-8, UTF-32, UTF-16, full document synchronization, `backseat lsp` over stdio | Agreed ([decision 0007](../decisions/0007-lsp-library.md)); replaces the earlier candidate `tower-lsp-server`; in use (`backseat-lsp`) |
 | CLI | `clap` | Recommended; in use (`backseat-cli`) |
 | Instrumentation | `tracing` | Recommended |
-| Snapshot testing | `insta` | Recommended; in use (`backseat-diagnostics`, `backseat-ir`, `backseat-syntax`) |
+| Snapshot testing | `insta` | Recommended; in use (`backseat-ast`, `backseat-cli`, `backseat-codegen-llvm`, `backseat-diagnostics`, `backseat-ir`, `backseat-sema`, `backseat-syntax`) |
 | First editor integration | VS Code | Proposed |
 
 Introduce dependencies when their first vertical slice needs them, rather than installing every candidate during workspace initialization. Record decisions involving library substitution, architectural impact or significant maintenance cost.
@@ -338,9 +356,25 @@ cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
 
 Doctests and branch coverage are not measured, since both need a nightly compiler. Write tests that check behavior, not tests that only execute lines; use the report to find untested behavior in new code.
 
+### 7.3 Milestone 1 test suites
+
+`cargo test --workspace --locked` runs all of them; besides the unit tests in the crates, they are:
+
+| Area | Tests |
+| --- | --- |
+| Syntax | `backseat-syntax/tests/`: `insta` snapshots of tokens, CSTs and diagnostics, and `lossless.rs`, which checks over a corpus, every prefix of the reference program and generated inputs that the tokens and the CST reproduce the input byte for byte, including whitespace and comments, and that parsing does not panic |
+| AST | `backseat-ast/tests/`: storage, provenance and lowering snapshots |
+| Semantics and BIR | `backseat-sema/tests/` (name resolution, type checking, entry point, BIR construction), `backseat-ir/tests/` (BIR dump) |
+| Native code | `backseat-codegen-llvm/tests/` (LLVM smoke test, lowering snapshots, object emission), `backseat-driver/tests/` (`check`, `dump` and `build` through the driver API, including building and running `examples/answer.bs`) |
+| Program fixtures | the `fixtures` target of `backseat-driver` ([§7.1](#71-fixture-conventions)) |
+| CLI | `backseat-cli/tests/`, which run the built executable: `check` and `build`, `dump` snapshots of every stage of the reference program, `fmt` and an `lsp` session over stdio |
+| Formatter | `backseat-fmt/tests/`: a before/after case for each rule of decision 0008 and the guarantees of its §9 (idempotence, preserved tokens and comments, verbatim regions) over every `.bs` file in the repository, every prefix of the reference program and generated inputs |
+| IDE and language server | `backseat-ide/tests/` (document store, syntax diagnostics and document symbols, also for every prefix of the reference program) and `backseat-lsp/tests/server.rs` (an in-process client: syntax diagnostics published after `didOpen` and updated after `didChange`, document symbols, position encodings, protocol errors) |
+| Dependency boundaries | `dependencies.rs` in `backseat-fmt`, `backseat-ide` and `backseat-lsp`: their `cargo tree` contains neither `inkwell` nor `llvm-sys` |
+
 ## 8. CI and contribution conventions
 
-Use GitHub Actions for the initial CI workflow, running inside the pinned Nix environment. The proposed baseline includes Rust formatting checks, Clippy, workspace builds and tests, native LLVM smoke tests and representative end-to-end Backseat programs. Add formatter, interpreter, LSP and differential suites when those components exist. Pin third-party CI actions to reviewed immutable revisions where practical.
+Use GitHub Actions for the initial CI workflow, running inside the pinned Nix environment. The proposed baseline includes Rust formatting checks, Clippy, workspace builds and tests, native LLVM smoke tests and representative end-to-end Backseat programs. The formatter and LSP tests ([§7.3](#73-milestone-1-test-suites)) run as part of the workspace tests; add interpreter and differential suites when those components exist. Pin third-party CI actions to reviewed immutable revisions where practical.
 
 ### 8.1 CI workflow
 
@@ -431,4 +465,5 @@ The initial language design record is dated 2026-11-29. The architecture documen
 - [x] Establish CI and fixture harness.
 - [x] Add language and architecture documents to the repository.
 - [x] Validate the milestone 0 acceptance criteria in the roadmap (evidence on the Milestone 0 epic, issue #1).
-- [ ] Implement the first native executable vertical slice (Milestone 1).
+- [x] Implement the first native executable vertical slice (Milestone 1).
+- [x] Validate the Milestone 1 acceptance criteria in the roadmap (evidence on the Milestone 1 epic, issue #56).

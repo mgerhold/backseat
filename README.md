@@ -4,7 +4,7 @@ Backseat is a compiled, statically typed systems programming language with first
 
 ## Status
 
-Milestone 0 (project infrastructure) is complete: a reproducible Nix environment, a Cargo workspace with the first infrastructure crates (source files and positions, diagnostics with terminal rendering, the LLVM backend smoke test, the fixture harness), a minimal `backseat` CLI and CI. The compiler cannot compile Backseat programs yet; that is [Milestone 1](docs/architecture/roadmap.md#3-milestone-1--first-native-executable).
+Milestone 0 (project infrastructure) and Milestone 1 ([first native executable](docs/architecture/roadmap.md#3-milestone-1--first-native-executable)) are implemented. The compiler translates a single `.bs` file through a lossless CST, an AST, the typed intermediate representation BIR and LLVM IR into a native x86-64 Linux executable. The supported language subset is deliberately minimal: the type `I32`, integer literals, zero-argument functions returning `I32`, calls, implicit tail-expression returns and comments ([decision 0005](docs/decisions/0005-milestone-1-grammar.md)); the entry point is `main()`, whose return value becomes the exit status ([decision 0006](docs/decisions/0006-entry-point-and-linking.md)). The `backseat` CLI checks, builds, dumps and formats programs and runs a basic language server (syntax diagnostics and document symbols). Compile-time execution is next ([Milestone 2](docs/architecture/roadmap.md#4-milestone-2--compile-time-execution)).
 
 ## Getting started
 
@@ -41,19 +41,33 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 The full list, including the documentation and coverage checks, is in [AGENTS.md §7](AGENTS.md#7-quality-gates) and [development §8.1](docs/architecture/development.md#81-ci-workflow).
 
-### Using the CLI
+### Building and running the reference program
+
+The reference program [`examples/answer.bs`](examples/answer.bs) returns 42 from `main()`:
 
 ```sh
-cargo run -q -p backseat-cli -- --help
-cargo run -q -p backseat-cli -- --version
-cargo run -q -p backseat-cli -- check program.bs   # report diagnostics
-cargo run -q -p backseat-cli -- build program.bs   # writes ./program (or -o <path>)
-cargo run -q -p backseat-cli -- fmt program.bs     # formats in place (--check: only report)
+cargo run -q -p backseat-cli -- build examples/answer.bs -o target/answer
+./target/answer
+echo $?   # 42
 ```
 
-Exit statuses: 0 success, 1 compile, I/O or link errors, 2 usage errors (details in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling)).
+`build` links with `clang` and `ld.lld` from the environment.
 
-The built executable is `target/debug/backseat`.
+### Using the CLI
+
+In the commands below, `backseat` stands for the built executable `target/debug/backseat` (after `cargo build`) or for `cargo run -q -p backseat-cli --`.
+
+```sh
+backseat --help
+backseat --version
+backseat check program.bs               # report diagnostics, without generating code
+backseat build program.bs               # writes ./program (or -o <path>)
+backseat dump <stage> program.bs        # (internal) print tokens, cst, ast, bir or llvm-ir
+backseat fmt program.bs...              # format in place (--check: only report)
+backseat lsp                            # language server over stdin and stdout
+```
+
+The global option `--color auto|always|never` controls colored diagnostics. Exit statuses: 0 success, 1 compile, I/O or link errors (for `fmt` also files with syntax errors and, with `--check`, files that would be reformatted), 2 usage errors. The details of every command are in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling).
 
 ### Contributing
 
