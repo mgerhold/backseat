@@ -150,7 +150,7 @@ The interpreter manages its own frames, values, allocations and references. Back
 
 Compile-time-only values include type information, reflection handles and token sequences. Only eligible values may be transferred to runtime; the exact eligibility contract remains a language-design detail.
 
-*Proposed* for Milestone 2 in [decision 0010](../decisions/0010-interpreter-and-host-interface.md) (#128):
+*Agreed* (approved by the project owner in the pull request for #128, 2026-12-03) for Milestone 2 in [decision 0010](../decisions/0010-interpreter-and-host-interface.md) (#128):
 - **Crate:** `backseat-interpreter` depends only on `backseat-ir`, `backseat-base` and `thiserror`.
 - **Values:** `I32` values and function references. Later, allocations become byte buffers in a virtual memory laid out by the configured target, and pointers become (allocation ID, offset) values.
 - **Execution:** frames are data on an explicit stack, so there is no Rust recursion per Backseat call. A step is one executed BIR statement or terminator.
@@ -164,7 +164,7 @@ The host enforces effect policies, permissions and AST-edit capabilities. A requ
 
 The exact Rust trait, value representation and reentrant evaluation mechanism are deferred to implementation. This interface is also the boundary for controlled access to external resources.
 
-*Proposed* for Milestone 2 in [decision 0010](../decisions/0010-interpreter-and-host-interface.md):
+*Agreed* (approved by the project owner in the pull request for #128, 2026-12-03) for Milestone 2 in [decision 0010](../decisions/0010-interpreter-and-host-interface.md):
 - **The trait** `Host` has one method per operation. The first, `function(FuncId)`, returns the callee's checked BIR as `Rc<Function>`, or `HasErrors`, `Cycle` or `Internal`. The interpreter requests it lazily when it executes a call.
 - **Cycles:** sema detects evaluation cycles with a stack of active builds and evaluations, and reports them as `E0041` with the chain. The depth of nested evaluation is bounded by the number of functions.
 - **Capability gate:** the gate of Milestone 3 becomes a check inside the host, with the error kind `Denied`.
@@ -210,7 +210,7 @@ Type checking (#73, approved by the project owner in review) adds two queries to
 
 *Agreed* (approved by the project owner in the pull request for #75, 2026-12-02): BIR construction (#75) adds the query "obtain checked BIR" for the whole file and extends the input. The input now also holds the file's syntax diagnostics (lexical, structural and expression diagnostics of the parse that the AST was lowered from), passed to `Database::new` and `Database::set_input` together with the text and the AST. `Database::diagnostics` returns one merged list of the syntax and semantic diagnostics, sorted by the start of the primary label; the sort is stable, syntax diagnostics come before semantic ones at the same position, and diagnostics without a primary label come last. `Database::semantic_diagnostics` returns the semantic diagnostics alone. `Database::bir` returns a `CheckedBir`, memoized per revision: `Built(&Program)` for a file without errors, `HasErrors` if the file has any syntax or semantic error (reported by `diagnostics`; diagnostics of a lower severity, such as future warnings, do not prevent BIR construction), and `InternalError(BirBuildError)` for a violated invariant, i.e. a compiler bug. "Checked BIR" therefore means the same for every caller: BIR is built only for an error-free file, and every built program may be lowered. The program has one function per function of the file, in declaration order and with the same names, and always passes the BIR validator; a violated invariant (including a validation failure, or an error-recovery artifact in the AST of a file whose input has no syntax errors) is a structured internal error, never a panic.
 
-*Proposed* in [decision 0010](../decisions/0010-interpreter-and-host-interface.md) §5–§9 (#128): compile-time execution adds the following to the database.
+*Agreed* (approved by the project owner in the pull request for #128, 2026-12-03) in [decision 0010](../decisions/0010-interpreter-and-host-interface.md) §5–§9 (#128): compile-time execution adds the following to the database.
 - **Per-function BIR:** `Database::function_bir(FunctionId)` is memoized per revision and exists if the function has no error of its own (syntax errors within its span count); errors of its callees are discovered when they are called. Building it evaluates every compile-time site of the body in source order. `Database::bir` keeps its contract and assembles the program from the per-function results.
 - **Evaluation results:** the public query `Database::comptime_value(site)` memoizes each evaluation per revision.
 - **Diagnostics:** `Database::diagnostics` includes evaluation diagnostics.

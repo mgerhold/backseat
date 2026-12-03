@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed*. The owner gave preferences before drafting ([#128](https://github.com/mgerhold/backseat/issues/128), comments "Owner preferences" and "Owner preferences, second round"):
+*Accepted* (approved by the project owner, 2026-12-03). The owner gave preferences before drafting ([#128](https://github.com/mgerhold/backseat/issues/128), comments "Owner preferences", "Owner preferences, second round" and "Owner preferences, third round"):
 - **While planning Milestone 2** ([#118](https://github.com/mgerhold/backseat/issues/118)): how results enter the program, reentrancy, differential tests.
 - **Before drafting:** the remaining answers on values, the evaluation unit, error scope, cycles, the execution step, the host handle, extension of the trait, internal errors, the per-function query, names, the public value query and differential execution.
 - **In review** (asked in the conversation, recorded on #128): the normalization of the cycle diagnostic, the error type of `Database::interpret`, which syntax errors belong to a function, and the heading of the `--comptime` dump.
