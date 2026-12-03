@@ -116,7 +116,7 @@ Ownership checking, layout analysis and other large subsystems may initially res
 The following are architectural constraints:
 
 - Only `backseat-codegen-llvm` directly depends on LLVM bindings. LLVM-specific types do not appear in the shared AST, BIR, interpreter or semantic interfaces.
-- The interpreter depends on shared representations and a compiler host interface, not the concrete semantic database. The semantic engine provides the implementation of this interface.
+- The interpreter depends on shared representations and a compiler host interface, not the concrete semantic database. The semantic engine provides the implementation of this interface. Concretely ([decision 0010 §1](../decisions/0010-interpreter-and-host-interface.md#1-crate-and-dependencies)): `backseat-interpreter` depends only on `backseat-ir`, `backseat-base` and `thiserror`. `backseat-sema` is the only crate that depends on it; the driver, the CLI, the fixtures and the IDE crates use sema's queries instead.
 - The formatter uses the shared lexer/parser/CST and operator configuration; it does not depend on executing user compile-time code.
 - IDE services consume source and semantic APIs. The LSP layer adapts those services to the protocol; it is not the owner of the language model.
 - Structured diagnostics are independent of their rendering target. Neither terminal presentation nor LSP transport determines the compiler's internal error representation.
@@ -333,6 +333,7 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0038` | a compile-time-only binding is used at runtime | decision 0009 §7; `backseat-sema` (#133), not reported yet |
 | `E0039` | a value that is not `I32` is transferred to runtime | decision 0009 §8; `backseat-sema` (#133), not reported yet |
 | `E0040` | a function is called through a compile-time binding (not supported yet) | decision 0009 §8; `backseat-sema` (#133), not reported yet |
+| `E0041` | a compile-time evaluation depends on its own result (evaluation cycle) | decision 0010 §7; `backseat-sema` (#134), not reported yet |
 
 ## 7. Testing strategy
 
