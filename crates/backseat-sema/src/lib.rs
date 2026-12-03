@@ -29,10 +29,12 @@
 //!   and no result survives an input change.
 //! - **Memoization:** within a revision, the scope of the file (its
 //!   declared functions), the types of all expressions, the entry-point
-//!   diagnostics, the semantic and all diagnostics and the BIR program are
-//!   computed on first use and memoized; the other queries are cheap lookups on top of the scope and
+//!   diagnostics, the semantic and all diagnostics, the BIR of each function
+//!   and the BIR program are computed on first use and memoized; the other queries are cheap lookups on top of the scope and
 //!   are recomputed on each call. Queries take `&self`; only input changes
-//!   need `&mut self`. How results are stored is private to the database, so
+//!   need `&mut self`, so the database is not `Send`: the BIR of each
+//!   function is shared through an [`Rc`](std::rc::Rc) (decision record
+//!   0010-interpreter-and-host-interface, §4). How results are stored is private to the database, so
 //!   it can change (finer invalidation, Salsa, architecture document §9)
 //!   without changing the query interface.
 //! - **Queries vs. actions:** all queries are pure functions of the input.
@@ -55,6 +57,8 @@
 //! - [`Database::diagnostics`]: all diagnostics of the file, syntax and
 //!   semantic, merged in source order.
 //! - [`Database::has_errors`]: whether the file has any error.
+//! - [`Database::function_bir`]: the checked BIR of one function without
+//!   errors of its own.
 //! - [`Database::bir`]: the checked BIR program of an error-free file.
 //!
 //! # Name resolution
@@ -197,30 +201,67 @@
 //!
 //! # BIR construction
 //!
-//! [`Database::bir`] builds the BIR program ([`backseat_ir::Program`]) of
-//! a file without errors from its checked AST, the input for LLVM lowering
-//! and later for the interpreter. Its result is a [`CheckedBir`]:
+//! BIR is built per function from the checked AST (decision record
+//! 0010-interpreter-and-host-interface, §6).
+//! [`Database::function_bir`] returns the BIR of one function, which the
+//! interpreter requests when it executes a call. Its result is a
+//! [`CheckedFunctionBir`]:
+//!
+//! - [`CheckedFunctionBir::Built`]: the function has no errors of its own,
+//!   and this is its BIR ([`backseat_ir::Function`]), shared through an
+//!   [`Rc`](std::rc::Rc).
+//! - [`CheckedFunctionBir::HasErrors`]: the function has errors of its own,
+//!   or it calls a function whose signature has errors.
+//! - [`CheckedFunctionBir::InternalError`]: BIR construction found a
+//!   violated invariant ([`BirBuildError`]), a compiler bug.
+//!
+//! **Own errors:** a diagnostic of severity error, syntax or semantic, is
+//! a function's own if the range of its primary label lies within the
+//! function's span, both ends inclusive: a label without width at the end
+//! of the function, such as "expected `{`, found end of file", belongs to
+//! it. The exception is the diagnostic for a missing `main` function
+//! (`E0001`), which belongs to no function, even if its label at the end of
+//! the text coincides with the end of the last function. A diagnostic
+//! outside every function, such as a stray token between functions,
+//! blocks no function. A duplicate declaration blocks the duplicate, and an
+//! entry-point diagnostic on `main` blocks `main`. Errors in the bodies of
+//! called functions don't count, nor do errors anywhere else in the file:
+//! a call is checked against the callee's signature, and the interpreter
+//! discovers a callee without BIR when it executes the call. A function
+//! whose signature has errors, such as an unknown return type, is still
+//! found by name, and a call of it produces no diagnostic of its own, but
+//! the caller has no BIR either: the call cannot be checked against the
+//! signature. Only the syntax and semantic diagnostics are considered, not
+//! [`Database::diagnostics`] as a whole.
+//!
+//! [`Database::bir`] assembles the BIR program ([`backseat_ir::Program`])
+//! of a file without errors from the BIR of its functions, the input for
+//! LLVM lowering. Its result is a [`CheckedBir`]:
 //!
 //! - [`CheckedBir::Built`]: the file has no errors, and this is its BIR.
 //! - [`CheckedBir::HasErrors`]: the file has errors, syntax or semantic
 //!   ([`Database::has_errors`]), so there is no BIR; the errors are in
 //!   [`Database::diagnostics`].
 //! - [`CheckedBir::InternalError`]: BIR construction found a violated
-//!   invariant ([`BirBuildError`]), a compiler bug.
+//!   invariant ([`BirBuildError`]), a compiler bug. A function whose BIR
+//!   is [`CheckedFunctionBir::HasErrors`] in a file without errors is the
+//!   internal error [`BirBuildError::UnexpectedFunctionErrors`].
 //!
-//! Since the syntax diagnostics are part of the input, "checked BIR" means
-//! the same for every caller: BIR is only built for a file without any
-//! error, and every built program may be lowered. An error-recovery
-//! artifact in the AST of such a file (an error node, a function without a
-//! name, an erroneous return type or a malformed argument list) means that
-//! the syntax diagnostics do not belong to the AST; it is the internal
-//! error [`BirBuildError::ErrorRecoveryArtifact`].
+//! Since the syntax diagnostics are part of the input, a whole program is
+//! only built for a file without any error, and every built program may be
+//! lowered. An error-recovery artifact in the AST of a function without
+//! errors of its own (an error node, a function without a name, an
+//! erroneous return type or a malformed argument list) means that the
+//! syntax diagnostics do not belong to the AST; it is the internal error
+//! [`BirBuildError::ErrorRecoveryArtifact`].
 //!
 //! The mapping:
 //!
 //! - **Functions:** one BIR function per function of the file, in
 //!   declaration order and with the same name, so `FuncId` `fnN` is the
-//!   `N`-th function of the file. Since an error-free file has no duplicate
+//!   `N`-th function of the file. The count includes functions without a
+//!   name and duplicates, which have no BIR, so the ID of a function does
+//!   not depend on errors elsewhere in the file. Since an error-free file has no duplicate
 //!   names, the names are unique. Milestone 1 functions have no parameters,
 //!   so each BIR function has only its return place `%0`.
 //! - **Integer literals** become `I32` constants. Type checking has
@@ -245,7 +286,10 @@
 //! call the span of the literal or call, the `return` the span of the tail
 //! expression.
 //!
-//! **Validation:** the built program is checked with
+//! **Validation:** each built function is checked on its own with
+//! [`Function::validate`](backseat_ir::Function::validate) against the
+//! signatures of all functions of the file, without their bodies, and the
+//! assembled program with
 //! [`Program::validate`](backseat_ir::Program::validate); a violation is
 //! the internal error [`BirBuildError::InvalidBir`]. The BIR of the
 //! reference program is:
@@ -272,7 +316,7 @@
 //! ```
 //! use backseat_ast::lower;
 //! use backseat_base::SourceMap;
-//! use backseat_sema::{CheckedBir, Database, Definition, Type};
+//! use backseat_sema::{CheckedBir, CheckedFunctionBir, Database, Definition, Type};
 //!
 //! let text = "function main() ~> I32 { answer() }\nfunction answer() ~> I32 { missing }";
 //! let mut sources = SourceMap::new();
@@ -292,6 +336,10 @@
 //!
 //! // A file with errors has no BIR.
 //! assert_eq!(db.bir(), CheckedBir::HasErrors);
+//!
+//! // But `main` has no errors of its own, so it has BIR; `answer` has none.
+//! assert!(matches!(db.function_bir(*main), CheckedFunctionBir::Built(_)));
+//! assert_eq!(db.function_bir(*answer), CheckedFunctionBir::HasErrors);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -304,6 +352,6 @@ mod scope;
 mod ty;
 mod typeck;
 
-pub use bir::{BirBuildError, CheckedBir};
+pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
 pub use database::{Database, Definition, FunctionSignature, Revision};
 pub use ty::Type;

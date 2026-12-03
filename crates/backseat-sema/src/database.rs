@@ -1,18 +1,20 @@
 //! The semantic database: input, revision, memoized derived results and the
 //! query interface.
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::OnceLock;
 
 use backseat_ast::{Ast, Expr, ExprId, FunctionId, TypeExpr, TypeExprId};
 use backseat_base::Span;
-use backseat_diagnostics::{Diagnostic, Diagnostics, Severity};
+use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_ir::Program;
 
-use crate::bir::{self, BirBuildError, CheckedBir};
+use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
 use crate::builtins;
 use crate::entry_point;
-use crate::resolve;
+use crate::resolve::{self, node_span};
 use crate::scope::FileScope;
 use crate::ty::Type;
 use crate::typeck::{self, ExprTypes};
@@ -96,6 +98,16 @@ struct Derived {
     semantic_diagnostics: OnceLock<Vec<Diagnostic>>,
     /// The syntax and semantic diagnostics of the file.
     diagnostics: OnceLock<Vec<Diagnostic>>,
+    /// The functions with errors of their own (see
+    /// [`Database::function_bir`]).
+    functions_with_errors: OnceLock<HashSet<FunctionId>>,
+    /// The BIR signatures of the functions.
+    bir_signatures: OnceLock<Result<Signatures, BirBuildError>>,
+    /// The checked BIR of each function requested so far.
+    ///
+    /// A function's BIR is built without holding a borrow, and inserted
+    /// afterwards, so building may request the BIR of other functions.
+    function_bir: RefCell<HashMap<FunctionId, CheckedFunctionBir>>,
     /// The BIR program of the file, or `None` if the file has errors.
     bir: OnceLock<Option<Result<Program, BirBuildError>>>,
 }
@@ -334,7 +346,49 @@ impl Database {
             .any(|diagnostic| diagnostic.severity() == Severity::Error)
     }
 
-    /// The checked BIR program of the file, built from the checked AST (see
+    /// The checked BIR of one function, or why there is none (decision
+    /// record 0010-interpreter-and-host-interface, §6).
+    ///
+    /// The result is [`CheckedFunctionBir::HasErrors`] if the function has
+    /// errors of its own or calls a function whose signature has errors.
+    /// Errors in the bodies of called functions don't count, and neither do
+    /// errors elsewhere in the file. A diagnostic of severity
+    /// [`Severity::Error`], syntax or semantic, is the function's own if the
+    /// range of its primary label lies within the function's span (both
+    /// ends inclusive, so a label at the end of the function belongs to
+    /// it), except the diagnostic for a missing `main` function (`E0001`),
+    /// which belongs to no function. See the
+    /// [crate documentation](crate#bir-construction).
+    ///
+    /// Otherwise the result is [`CheckedFunctionBir::Built`] with the
+    /// function's BIR, which has passed
+    /// [`Function::validate`](backseat_ir::Function::validate) against the
+    /// signatures of the file's functions, or
+    /// [`CheckedFunctionBir::InternalError`] if BIR construction finds a
+    /// violated invariant. The function is `fnN` if it is the `N`-th
+    /// function of the file, including functions without a name and
+    /// duplicates.
+    ///
+    /// The result is memoized per revision: within a revision, every call
+    /// returns the same shared function. A function that does not exist in
+    /// the input is an [internal error](BirBuildError::MissingNode).
+    #[must_use]
+    pub fn function_bir(&self, function: FunctionId) -> CheckedFunctionBir {
+        if let Some(result) = self.derived.function_bir.borrow().get(&function) {
+            return result.clone();
+        }
+        // No borrow is held while building.
+        let result = bir::function(self, function);
+        self.derived
+            .function_bir
+            .borrow_mut()
+            .entry(function)
+            .or_insert(result)
+            .clone()
+    }
+
+    /// The checked BIR program of the file, assembled from the
+    /// [checked BIR of its functions](Self::function_bir) (see
     /// [`CheckedBir`]).
     ///
     /// The result is [`CheckedBir::HasErrors`] if the file has any error,
@@ -357,12 +411,36 @@ impl Database {
         let result = self
             .derived
             .bir
-            .get_or_init(|| (!self.has_errors()).then(|| bir::build(self)));
+            .get_or_init(|| (!self.has_errors()).then(|| bir::program(self)));
         match result {
             Some(Ok(program)) => CheckedBir::Built(program),
             Some(Err(error)) => CheckedBir::InternalError(error.clone()),
             None => CheckedBir::HasErrors,
         }
+    }
+
+    /// Whether the function `function` has errors of its own: a syntax or
+    /// semantic diagnostic of severity [`Severity::Error`] whose primary
+    /// label lies within the function's span, except the diagnostic for a
+    /// missing `main` function (see [`function_bir`](Self::function_bir)).
+    ///
+    /// Only the syntax diagnostics of the input and the
+    /// [semantic diagnostics](Self::semantic_diagnostics) are considered,
+    /// never all [`diagnostics`](Self::diagnostics) of the file, so that the
+    /// diagnostics of the file may later depend on the BIR of its functions
+    /// (decision record 0010-interpreter-and-host-interface, §6).
+    pub(crate) fn has_own_errors(&self, function: FunctionId) -> bool {
+        self.derived
+            .functions_with_errors
+            .get_or_init(|| self.collect_functions_with_errors())
+            .contains(&function)
+    }
+
+    /// The BIR signatures of the functions of the file (memoized).
+    pub(crate) fn bir_signatures(&self) -> &Result<Signatures, BirBuildError> {
+        self.derived
+            .bir_signatures
+            .get_or_init(|| Signatures::collect(self))
     }
 
     /// The source text that `span` covers, or `None` if the span is not in
@@ -386,6 +464,34 @@ impl Database {
             TypeExpr::Name(name) => Some((name, self.lookup(name))),
             TypeExpr::Error => None,
         }
+    }
+
+    /// The functions with errors of their own (see
+    /// [`has_own_errors`](Self::has_own_errors)).
+    fn collect_functions_with_errors(&self) -> HashSet<FunctionId> {
+        let spans: Vec<(FunctionId, Span)> = self
+            .ast
+            .functions()
+            .filter_map(|(id, _)| Some((id, node_span(self, id.into())?)))
+            .collect();
+        let mut functions = HashSet::new();
+        let labels = self
+            .syntax_diagnostics
+            .iter()
+            .chain(self.semantic_diagnostics())
+            .filter(|diagnostic| diagnostic.severity() == Severity::Error)
+            .filter(|diagnostic| {
+                diagnostic.code().map(DiagnosticCode::as_str) != Some(entry_point::NO_MAIN)
+            })
+            .filter_map(Diagnostic::primary_label);
+        for label in labels {
+            let label = label.span();
+            functions.extend(spans.iter().filter_map(|&(id, span)| {
+                (span.file() == label.file() && span.range().contains_range(label.range()))
+                    .then_some(id)
+            }));
+        }
+        functions
     }
 
     /// The types of the expressions in function bodies (memoized).
@@ -414,6 +520,33 @@ fn sort_by_position(diagnostics: &mut [Diagnostic]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn functions_with_errors_in_an_error_free_file_are_internal_errors() {
+        use backseat_ast::lower;
+        use backseat_base::SourceMap;
+
+        let text = "function main() ~> I32 { 1 }";
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        let db = Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone());
+        let [main] = *db.declared_functions() else {
+            panic!("expected one function");
+        };
+        // Only a compiler bug can make the memoized result inconsistent with
+        // the diagnostics; simulate it.
+        db.derived
+            .function_bir
+            .borrow_mut()
+            .insert(main, CheckedFunctionBir::HasErrors);
+        let error = BirBuildError::UnexpectedFunctionErrors { function: main };
+        assert_eq!(
+            error.to_string(),
+            format!("internal error: {main} has errors, but the file has none")
+        );
+        assert_eq!(db.bir(), CheckedBir::InternalError(error));
+    }
 
     #[test]
     fn revisions_increase() {

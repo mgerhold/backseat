@@ -8,7 +8,7 @@ use crate::resolve::{node_span, with_primary};
 use crate::ty::Type;
 
 /// Code of the diagnostic for a file without a `main` function.
-const NO_MAIN: &str = "E0001";
+pub(crate) const NO_MAIN: &str = "E0001";
 /// Code of the diagnostic for a `main` function that does not return `I32`.
 const MAIN_RETURN_TYPE: &str = "E0003";
 

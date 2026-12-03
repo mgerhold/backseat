@@ -1,8 +1,9 @@
-//! BIR construction: builds the BIR program of an error-free file from its
-//! checked AST.
+//! BIR construction: builds the BIR of each function from the checked AST
+//! and assembles the BIR program of an error-free file from it.
 //!
-//! [`build`] maps each function of the file to a BIR function, in
-//! declaration order, and the tail expression of its body to basic blocks:
+//! [`function`] builds the BIR of one function, unless the function has
+//! errors of its own (see [`Database::function_bir`]). It maps the tail
+//! expression of the body to basic blocks:
 //!
 //! - An integer literal becomes an assignment of an `I32` constant.
 //! - A call becomes a call terminator whose callee is the called function's
@@ -11,21 +12,24 @@
 //!   block where its evaluation ends is terminated with `return`.
 //!
 //! Statements and terminators carry the source span of the expression they
-//! are built from. The result is checked with [`Program::validate`].
+//! are built from. Each function is checked with [`Function::validate`]
+//! against the signatures of all functions of the file ([`Signatures`]),
+//! without their bodies. [`program`] assembles the functions in
+//! declaration order and checks the program with [`Program::validate`].
 //!
-//! The builder expects a file without errors; the database only calls it
-//! for such files (see [`Database::bir`]). Anything that the parser or
-//! semantic analysis would have reported, including an error-recovery
-//! artifact of a syntax error in the AST, is an internal error
-//! ([`BirBuildError`]), never a panic.
+//! The builder expects a function without errors of its own; anything that
+//! the parser or semantic analysis would have reported, including an
+//! error-recovery artifact of a syntax error in the AST, is an internal
+//! error ([`BirBuildError`]), never a panic.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use backseat_ast::{Expr, ExprId, FunctionId, NodeId};
 use backseat_base::Span;
 use backseat_ir::{
     BasicBlock, BlockId, CapacityError, Constant, FuncId, Function, LocalId, Operand, Place,
-    Program, Statement, StatementKind, Terminator, TerminatorKind, ValidationError,
+    Program, Signature, Statement, StatementKind, Terminator, TerminatorKind, ValidationError,
 };
 
 use crate::database::{Database, Definition};
@@ -40,6 +44,23 @@ pub enum CheckedBir<'db> {
     /// [`Program::validate`].
     Built(&'db Program),
     /// The file has syntax or semantic errors, so there is no BIR; see
+    /// [`Database::diagnostics`].
+    HasErrors,
+    /// BIR construction found a violated invariant. This is a compiler bug,
+    /// not a problem of the program.
+    InternalError(BirBuildError),
+}
+
+/// The result of the query [`Database::function_bir`]: the checked BIR of
+/// one function, or why there is none.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum CheckedFunctionBir {
+    /// The function has no errors of its own, and this is its BIR. It has
+    /// passed [`Function::validate`] against the signatures of the file's
+    /// functions. Clones share the function.
+    Built(Rc<Function>),
+    /// The function has errors of its own, or it calls a function whose
+    /// signature has errors, so there is no BIR; the errors are reported by
     /// [`Database::diagnostics`].
     HasErrors,
     /// BIR construction found a violated invariant. This is a compiler bug,
@@ -108,13 +129,22 @@ pub enum BirBuildError {
         /// The missing node.
         node: NodeId,
     },
+    /// A function has errors of its own (its
+    /// [`Database::function_bir`] is [`CheckedFunctionBir::HasErrors`]),
+    /// although the file has no errors.
+    #[error("internal error: {function} has errors, but the file has none")]
+    UnexpectedFunctionErrors {
+        /// The function.
+        function: FunctionId,
+    },
     /// A BIR table ran out of IDs.
     #[error("internal error: {0}")]
     Capacity(#[from] CapacityError),
     /// The built BIR violates structural BIR rules.
     #[error("internal error: the built BIR is invalid: {}", join(.errors))]
     InvalidBir {
-        /// Every violation reported by [`Program::validate`].
+        /// Every violation reported by [`Function::validate`] or
+        /// [`Program::validate`].
         errors: Vec<ValidationError>,
     },
 }
@@ -138,57 +168,188 @@ fn join(errors: &[ValidationError]) -> String {
         .join("; ")
 }
 
-/// Builds the BIR program of the database's input.
+/// Why [`build_function`] built no function.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Failure {
+    /// The function calls a function whose signature has errors.
+    CalleeSignatureErrors,
+    /// A violated invariant.
+    Internal(BirBuildError),
+}
+
+impl From<BirBuildError> for Failure {
+    fn from(error: BirBuildError) -> Self {
+        Self::Internal(error)
+    }
+}
+
+impl From<CapacityError> for Failure {
+    fn from(error: CapacityError) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
+/// The BIR signatures of the functions of an input, by declaration order.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Signatures {
+    /// The BIR function ID of every function of the input: its position in
+    /// declaration order.
+    ids: HashMap<FunctionId, FuncId>,
+    /// The signature of every function, indexed by [`FuncId`]. A function
+    /// whose signature has errors has a placeholder entry, which is never
+    /// consulted: [`build_function`] returns
+    /// [`Failure::CalleeSignatureErrors`] for a call of such a function
+    /// before validating.
+    table: Vec<Signature>,
+    /// Whether the signature of each function, indexed by [`FuncId`], has
+    /// errors.
+    erroneous: Vec<bool>,
+}
+
+impl Signatures {
+    /// Collects the signatures of the functions of the database's input.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CapacityError::TooManyFunctions`] if the input has more
+    /// functions than `u32` IDs exist.
+    pub(crate) fn collect(db: &Database) -> Result<Self, BirBuildError> {
+        // Functions get their IDs in declaration order, so the ID of every
+        // function is known before any signature or body refers to it.
+        let mut ids = HashMap::new();
+        for (index, (id, _)) in db.ast().functions().enumerate() {
+            let index = u32::try_from(index).map_err(|_| CapacityError::TooManyFunctions)?;
+            ids.insert(id, FuncId::new(index));
+        }
+        let mut signatures = Self {
+            ids,
+            table: Vec::new(),
+            erroneous: Vec::new(),
+        };
+        for (id, _) in db.ast().functions() {
+            let return_type = db
+                .function_signature(id)
+                .and_then(|signature| signatures.lower_type(signature.return_type()));
+            signatures.erroneous.push(return_type.is_none());
+            // Milestone 1 functions have no parameters.
+            let placeholder = backseat_ir::Type::I32;
+            signatures
+                .table
+                .push(Signature::new([], return_type.unwrap_or(placeholder)));
+        }
+        Ok(signatures)
+    }
+
+    /// The BIR function ID of the function `function` of the input.
+    fn func_id(&self, function: FunctionId) -> Result<FuncId, BirBuildError> {
+        self.ids
+            .get(&function)
+            .copied()
+            .ok_or_else(|| missing_node(function))
+    }
+
+    /// The BIR type of the semantic type `ty`, or `None` for the error type.
+    fn lower_type(&self, ty: &Type) -> Option<backseat_ir::Type> {
+        match ty {
+            Type::I32 => Some(backseat_ir::Type::I32),
+            Type::Function(callee) => self.func_id(*callee).ok().map(backseat_ir::Type::Function),
+            Type::Error => None,
+        }
+    }
+
+    /// Whether the signature of the function `id` has errors.
+    fn is_erroneous(&self, id: FuncId) -> bool {
+        usize::try_from(id.index())
+            .ok()
+            .and_then(|index| self.erroneous.get(index).copied())
+            .unwrap_or(true)
+    }
+}
+
+/// The checked BIR of the function `id` of the database's input: built
+/// unless the function has errors of its own (see
+/// [`Database::function_bir`]).
+pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
+    if db.has_own_errors(id) {
+        return CheckedFunctionBir::HasErrors;
+    }
+    match build_function(db, id) {
+        Ok(function) => CheckedFunctionBir::Built(Rc::new(function)),
+        Err(Failure::CalleeSignatureErrors) => CheckedFunctionBir::HasErrors,
+        Err(Failure::Internal(error)) => CheckedFunctionBir::InternalError(error),
+    }
+}
+
+/// Builds and validates the BIR of the function `id` of the database's
+/// input, without checking for errors of the function first.
 ///
 /// # Errors
 ///
-/// Returns a [`BirBuildError`] if the input has a problem that the parser
-/// or semantic analysis reports, if the AST is inconsistent, or if the
-/// built BIR does not pass [`Program::validate`].
-pub(crate) fn build(db: &Database) -> Result<Program, BirBuildError> {
-    let program = build_program(db)?;
+/// Returns [`Failure::CalleeSignatureErrors`] if the function calls a
+/// function whose signature has errors. Returns a [`Failure::Internal`] if
+/// the function has a problem that the parser or semantic analysis reports,
+/// if the AST is inconsistent, or if the built BIR does not pass
+/// [`Function::validate`].
+pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, Failure> {
+    let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
+    let builder = Builder { db, signatures };
+    let function = builder.function(id)?;
+    function
+        .validate(signatures.func_id(id)?, &signatures.table)
+        .map_err(|errors| BirBuildError::InvalidBir { errors })?;
+    Ok(function)
+}
+
+/// Assembles the BIR program of the database's input, which has no errors,
+/// from the [checked BIR of its functions](Database::function_bir), in
+/// declaration order, and validates it.
+///
+/// # Errors
+///
+/// Returns the internal error of the first function that has one,
+/// [`BirBuildError::UnexpectedFunctionErrors`] for a function with errors,
+/// and [`BirBuildError::InvalidBir`] if the program does not pass
+/// [`Program::validate`].
+pub(crate) fn program(db: &Database) -> Result<Program, BirBuildError> {
+    let mut program = Program::new();
+    for (id, _) in db.ast().functions() {
+        match db.function_bir(id) {
+            CheckedFunctionBir::Built(function) => {
+                program.add_function(Function::clone(&function))?;
+            }
+            CheckedFunctionBir::HasErrors => {
+                return Err(BirBuildError::UnexpectedFunctionErrors { function: id });
+            }
+            CheckedFunctionBir::InternalError(error) => return Err(error),
+        }
+    }
     program
         .validate()
         .map_err(|errors| BirBuildError::InvalidBir { errors })?;
     Ok(program)
 }
 
-/// Builds one BIR function per function of the input, in declaration order.
-fn build_program(db: &Database) -> Result<Program, BirBuildError> {
-    // Functions get their IDs in insertion order, so the ID of every
-    // function is known before any body that calls it is built.
-    let mut ids = HashMap::new();
-    for (index, (id, _)) in db.ast().functions().enumerate() {
-        let index = u32::try_from(index).map_err(|_| CapacityError::TooManyFunctions)?;
-        ids.insert(id, FuncId::new(index));
-    }
-    let builder = Builder { db, ids };
-    let mut program = Program::new();
-    for (id, _) in db.ast().functions() {
-        program.add_function(builder.function(id)?)?;
-    }
-    Ok(program)
-}
-
-/// Builds the BIR functions of one input.
+/// Builds the BIR function of one function of an input.
 struct Builder<'db> {
     /// The database whose input is built.
     db: &'db Database,
-    /// The BIR function ID of every function of the input.
-    ids: HashMap<FunctionId, FuncId>,
+    /// The signatures of the functions of the input.
+    signatures: &'db Signatures,
 }
 
 impl Builder<'_> {
     /// Builds the BIR function of the function `id`.
-    fn function(&self, id: FunctionId) -> Result<Function, BirBuildError> {
+    fn function(&self, id: FunctionId) -> Result<Function, Failure> {
         let missing = || missing_node(id);
         let function = self.db.ast().function(id).ok_or_else(missing)?;
         let name = function.name().ok_or_else(|| artifact(id))?;
         let signature = self.db.function_signature(id).ok_or_else(missing)?;
         let return_type = match signature.return_type() {
             Type::I32 => backseat_ir::Type::I32,
-            Type::Function(callee) => backseat_ir::Type::Function(self.func_id(*callee)?),
-            Type::Error => return Err(artifact(function.return_type())),
+            Type::Function(callee) => {
+                backseat_ir::Type::Function(self.signatures.func_id(*callee)?)
+            }
+            Type::Error => return Err(artifact(function.return_type()).into()),
         };
         let body = self
             .db
@@ -217,7 +378,7 @@ impl Builder<'_> {
     /// current block and continues in the next one. Arguments are never
     /// evaluated: Milestone 1 functions have no parameters, so no call of an
     /// error-free file has arguments, and the callee is always a name.
-    fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), BirBuildError> {
+    fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), Failure> {
         let node = self.db.ast().expr(expr).ok_or_else(|| missing_node(expr))?;
         match node {
             Expr::IntLiteral(value) => {
@@ -236,12 +397,15 @@ impl Builder<'_> {
             }
             Expr::Call { callee, args } => {
                 if args.is_malformed() {
-                    return Err(artifact(expr));
+                    return Err(artifact(expr).into());
                 }
                 if !args.is_empty() {
-                    return Err(BirBuildError::UnexpectedArguments { expr });
+                    return Err(BirBuildError::UnexpectedArguments { expr }.into());
                 }
                 let callee = self.callee(*callee)?;
+                if self.signatures.is_erroneous(callee) {
+                    return Err(Failure::CalleeSignatureErrors);
+                }
                 let target = body.next_block()?;
                 body.finish(Terminator {
                     kind: TerminatorKind::Call {
@@ -254,8 +418,8 @@ impl Builder<'_> {
                 })?;
                 Ok(())
             }
-            Expr::Name(_) => Err(BirBuildError::NameAsValue { expr }),
-            Expr::Error => Err(artifact(expr)),
+            Expr::Name(_) => Err(BirBuildError::NameAsValue { expr }.into()),
+            Expr::Error => Err(artifact(expr).into()),
         }
     }
 
@@ -263,7 +427,7 @@ impl Builder<'_> {
     fn callee(&self, expr: ExprId) -> Result<FuncId, BirBuildError> {
         match self.db.ast().expr(expr) {
             Some(Expr::Name(_)) => match self.db.resolve_name(expr) {
-                Some(Definition::Function(function)) => self.func_id(function),
+                Some(Definition::Function(function)) => self.signatures.func_id(function),
                 Some(Definition::BuiltinType(_)) | None => {
                     Err(BirBuildError::IndirectCallee { expr })
                 }
@@ -274,14 +438,6 @@ impl Builder<'_> {
             }
             None => Err(missing_node(expr)),
         }
-    }
-
-    /// The BIR function ID of the function `function` of the input.
-    fn func_id(&self, function: FunctionId) -> Result<FuncId, BirBuildError> {
-        self.ids
-            .get(&function)
-            .copied()
-            .ok_or_else(|| missing_node(function))
     }
 
     /// The source span of the expression `expr`, if it has one.
@@ -326,9 +482,9 @@ impl Body {
 #[cfg(test)]
 mod tests {
     //! Tests of the defensive handling of problems that semantic analysis
-    //! reports: [`Database::bir`] never builds such files, so these tests
-    //! call [`build`] directly to check that it returns a structured error
-    //! instead of panicking.
+    //! reports: [`Database::function_bir`] never builds such functions, so
+    //! these tests call [`build_function`] directly to check that it returns
+    //! a structured error instead of panicking.
 
     use backseat_ast::lower;
     use backseat_base::SourceMap;
@@ -344,16 +500,19 @@ mod tests {
         Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone())
     }
 
-    /// The error of building the BIR of `text`, bypassing the check for
-    /// diagnostics, together with the database for checking the error's
-    /// IDs.
+    /// The error of building the BIR of the first function of `text`,
+    /// bypassing the check for errors, together with the database for
+    /// checking the error's IDs.
     fn build_error(text: &str) -> (Database, BirBuildError) {
         let db = database(text);
         assert!(
             !db.diagnostics().is_empty(),
             "{text} should have diagnostics"
         );
-        let error = build(&db).unwrap_err();
+        let (first, _) = db.ast().functions().next().unwrap();
+        let Err(Failure::Internal(error)) = build_function(&db, first) else {
+            panic!("{text} should be an internal error");
+        };
         (db, error)
     }
 
@@ -471,7 +630,21 @@ mod tests {
     }
 
     #[test]
+    fn calls_of_functions_with_erroneous_signatures_are_reported() {
+        let db = database("function f() ~> Bogus { 1 }\nfunction main() ~> I32 { f() }");
+        let main = db.declared_functions()[1];
+        assert_eq!(
+            build_function(&db, main),
+            Err(Failure::CalleeSignatureErrors)
+        );
+    }
+
+    #[test]
     fn capacity_errors_are_internal_errors() {
+        assert_eq!(
+            Failure::from(CapacityError::TooManyBlocks),
+            Failure::Internal(BirBuildError::Capacity(CapacityError::TooManyBlocks))
+        );
         let error = BirBuildError::from(CapacityError::TooManyBlocks);
         assert_eq!(
             error.to_string(),
