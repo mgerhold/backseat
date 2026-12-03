@@ -4,6 +4,8 @@
 
 *Accepted* (approved by the project owner, 2026-11-30). The owner gave preferences before drafting (issue #82, comment "Owner preferences") on indentation, line endings, blank lines between declarations, the layout of function bodies, comments, the line width, trailing commas, the behavior with syntax errors and configuration, and decided further details while the record was drafted: the final newline and trailing whitespace, blank lines at the start and end of the file and inside bodies, how the width is measured, how nested calls are split, where the closing parenthesis goes, what makes a function erroneous, and how multi-line block comments move. In review of the draft, the owner decided the formatting of files without elements, the precedence of byte-for-byte regions at the file boundaries, comments after `{`, inline comments at line breaks, continuation lines, trailing comments in the width check, the blank line between functions separated by comments, the definition of leading comments and which diagnostic labels count, and finally comments after the `(` of a call and comments on the same line before `function`. The owner accepted the remaining details as proposed. The column "Source" in the overview records where each answer came from.
 
+Amended 2026-12-03 (approved by the project owner): clarifications found while implementing the formatter (#83): body contents are always one level deeper than the function, also when the header has continuation lines ([formatting model](#formatting-model)); blank lines next to comments in continuation positions are removed ([§3](#3-blank-lines)); each comment of a comment-only body is on its own line ([§4](#4-function-declarations-and-bodies)); a comment after `(` forces the split layout only if the call has arguments, and a multi-line block comment always ends its line ([§5](#5-comments)); the indentation of a split call whose `(` is on a continuation line, empty argument lists and comments between a call and its following token in the width check ([§6](#6-line-width-calls-and-trailing-commas)); the messages of `backseat fmt` ([§7](#7-syntax-errors)).
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended when the syntax grows (parameters, statements, operators, user-defined syntax), and they must not be read as long-term formatting policy. The other rules are intended to remain valid.
 
 ## Context
@@ -32,13 +34,13 @@ Constraints:
 | 3 | Blank lines inside bodies | one or more between comments and the expression become exactly one; none directly after `{` or before `}` | owner |
 | 3 | Blank lines between functions separated by comments | if the gap has none, the blank line goes directly after the first function | owner |
 | 3 | Blank lines elsewhere (top-level comments, split argument lists) | the body rule applied by analogy ([§3](#3-blank-lines)) | proposed |
-| 4 | Function bodies | always multi-line; truly empty body is `{ }`; a comment-only body is multi-line; a comment after `{` never stays on the `{` line | owner |
+| 4 | Function bodies | always multi-line; truly empty body is `{ }`; a comment-only body is multi-line, one comment per line (amended); a comment after `{` never stays on the `{` line | owner |
 | 4 | Spacing in headers and calls | `function name() ~> Type {`; `f(a, b)` ([§4](#4-function-declarations-and-bodies)) | proposed |
 | 5 | Comments | keep their position, normalize spacing; trailing comments one space after the code; contents unchanged except trailing whitespace and the shift of following lines | owner |
-| 5 | Multi-line block comments | following lines move by the same number of columns as the first line, never below column 1 | owner |
+| 5 | Multi-line block comments | following lines move by the same number of columns as the first line, never below column 1; the comment ends its line (amended) | owner |
 | 5 | Comments at line breaks | inline comments at a layout line break move with the next element, except before `)` or `}`; comments that force a line break where the layout has none start a continuation line one level deeper | owner |
 | 5 | Comment placement details | classification by line position ([§5](#5-comments)) | proposed |
-| 5 | Comment after `(` | starts the first argument line and forces the split layout, as after `{` ([§5](#5-comments)) | owner |
+| 5 | Comment after `(` | starts the first argument line and forces the split layout, as after `{`, if the call has arguments (amended) ([§5](#5-comments)) | owner |
 | 6 | Line width | 100 columns, measured in Unicode scalar values | owner |
 | 6 | Calls that do not fit | split one argument per line with a trailing comma, outermost call first; `)` on its own line at the indentation of the line that contains the call | owner |
 | 6 | Trailing commas | by layout; an author's trailing comma forces the split layout | owner |
@@ -57,7 +59,7 @@ The rules below are stated on the token sequence of [decision 0005 §8](0005-mil
 - **Whitespace of the input is discarded and regenerated**, with one exception: whether a comment starts and ends a line in the input, and whether a blank line is next to it, is kept ([§5](#5-comments), [§3](#3-blank-lines)). Line breaks and spaces between two non-trivia tokens with no comment between them carry no information and are never preserved.
 - The **text of tokens is never changed**. In particular, the case of hexadecimal digits, digit separators and literal prefixes stay as written (this answers the question left open in [decision 0005 §6](0005-milestone-1-grammar.md#valid-forms)). The only token the formatter ever adds is a trailing comma in a split argument list ([§6](#6-line-width-calls-and-trailing-commas)); it never removes, reorders or merges tokens.
 - Each layout separator between two tokens is at least what keeps them two tokens. The formatter never writes two tokens next to each other where the lexer would read them as one (in the subset, the only adjacencies without a space are around `(`, `)` and before `,`, none of which can merge).
-- **Indentation levels:** top-level elements are at level 0. The contents of a body are one level deeper than the line with its `{`; the arguments of a split call are one level deeper than the line with its `(`. A line break that a comment forces where the layout has none (for example inside a header) starts a **continuation line**, one level deeper than the first line of the construct (owner; provisional).
+- **Indentation levels:** top-level elements are at level 0. The contents of a body are one level deeper than the function, that is at level 1, also when the header has continuation lines and the `{` is on one of them (owner, amended 2026-12-03; see the example of a line comment in a header in [Examples](#examples)), and its `}` is at the level of the function; the arguments of a split call are one level deeper than the line with its `(`. A line break that a comment forces where the layout has none (for example inside a header) starts a **continuation line**, one level deeper than the first line of the construct (owner; provisional).
 
 ### 1. Indentation
 
@@ -79,6 +81,7 @@ Four spaces per indentation level (owner). The formatter never writes a tab outs
 - **Comments at the start or end of the file** (proposed): blank lines between them follow the same rule; blank lines before the first and after the last element are removed.
 - **Split argument lists** (proposed, by analogy with bodies): one or more blank lines next to a comment become exactly one; none directly after the line with `(` or directly before the line with `)`.
 - Blank lines that are not next to a comment (for example between `{` and `42`) are removed, except the one between functions.
+- **Continuation positions** (owner, amended 2026-12-03): blank lines next to comments where the layout has no line break (inside a header, between a callee and `(`, between an argument and its `,`) are removed. Blank lines are kept (as exactly one) only where the layout has a line break: at the top level, in body contents and in split argument lists.
 
 ### 4. Function declarations and bodies
 
@@ -94,7 +97,7 @@ One space after `function`, no space between the name and `(`, nothing between `
 
 - A body with a tail expression or with comments is always multi-line: the header line ends with `{`, the contents follow at the next indentation level, and `}` stands alone at the indentation of the header's line.
 - A **truly empty body** (no expression and no comment between the braces) is written on the header line with a single space between the braces: `function main() ~> I32 { }`.
-- A **comment-only body** is multi-line, with each comment on its own indented line, as in a body with an expression.
+- A **comment-only body** is multi-line, with each comment on its own indented line, as in a body with an expression. This takes precedence over the pairwise classification of comment sequences ([§5](#5-comments)) (owner, amended 2026-12-03): `{ /* a */ /* b */ }` gives `/* a */` and `/* b */` on two lines. Blank lines between the comments follow [§3](#3-blank-lines). In a body with an expression, comment sequences stay classified pairwise.
 - A comment after `{` never stays on the `{` line (owner): it belongs to the body and goes on its own line inside it, even if it was on the `{` line in the input. `{ // TODO` followed by `}` is a comment-only body.
 
 **Calls** (proposed spacing): no space between the callee and `(`, none after `(` or before `)`, none before `,` and one space after `,` in the flat layout. `f()` stays `f()`. The split layout is in [§6](#6-line-width-calls-and-trailing-commas).
@@ -108,6 +111,7 @@ One space after `function`, no space between the name and `(`, nothing between `
 - Comments in unusual places (between `function` and the name, between the name and `(`, between `)` and `~>`, before `{`, between a callee and `(`, between arguments) stay where they are, separated from their neighbors by single spaces. A comment that shares a line with code gets exactly one space on each side, including next to `(`, `)` and `,`: `f( /* none */ )`, `a /* note */ ,`.
 - The contents of a block comment are never changed, except that trailing whitespace is removed from its lines ([§2](#2-line-endings-final-newline-and-trailing-whitespace)) and that the lines after the first move with the first line (below).
 - **Multi-line block comments:** if the first line of the comment (the `/*`) moves by N columns, every following line of the comment moves by the same N columns, so its inner layout is preserved. Moving right prepends N spaces; moving left removes up to N whitespace characters from the start of the line, and never more than the line has (a line is never moved below column 1). Lines that are empty after removing trailing whitespace stay empty. Leading tabs count as one column each, consistent with [§6](#6-line-width-calls-and-trailing-commas).
+- **A multi-line block comment ends its line** (owner, amended 2026-12-03), like a line comment: the element after it starts a new line. Where the layout has no line break there (inside a header, between a callee and `(`, at the top level before `function`), that line is a continuation line one level deeper ([Formatting model](#formatting-model)) or a new top-level line. Where the layout breaks anyway, nothing extra is added. For example, `function /* a` followed by `b */ main() ~> I32 {` puts `main() ~> I32 {` on a continuation line. Inside an argument list such a comment forces the split layout ([§6](#6-line-width-calls-and-trailing-commas)). Since the comment still contains its line break after formatting, the rule gives the same result again (idempotence).
 - Comments are never reflowed, wrapped, joined, split or moved past a non-trivia token. A comment longer than the line width stays as it is.
 
 **Placement details.** The classification is proposed; the rules for inline comments at line breaks, comments after `{` and continuation lines are owner decisions. Each comment is classified by its position in the input, where "element" means a non-trivia token or another comment:
@@ -121,7 +125,7 @@ One space after `function`, no space between the name and `(`, nothing between `
 
 - A sequence of comments is classified pairwise: between two comments there is a line break exactly when the input has one.
 - **Inline comments and layout line breaks** (owner): if the layout puts a line break between the neighbors of an inline comment and the input has no line break in that gap, the comment moves with the following element to the start of its line, except when the following element is a closing `}` or `)`; then it stays at the end of the preceding element's line. Examples: `{ /* c */ 42 }` gives the content line `/* c */ 42`; `42 /* c */ }` gives the content line `42 /* c */`; `f(aaa, /* c */ bbb)` split gives the argument line `/* c */ bbb,`.
-- **Opening delimiters:** nothing follows a `{` on its line (owner): every comment after it belongs to the body contents, and the first of them starts the first content line, so `{ /* c */ }` and `{ // c` followed by `}` are both comment-only bodies. The same applies to the `(` of a call (owner): `f( // c` followed by an argument becomes `f(`, then `// c` on the first argument line. A call is split in this case anyway, because the line comment forces it.
+- **Opening delimiters:** nothing follows a `{` on its line (owner): every comment after it belongs to the body contents, and the first of them starts the first content line, so `{ /* c */ }` and `{ // c` followed by `}` are both comment-only bodies. The same applies to the `(` of a call (owner): `f( // c` followed by an argument becomes `f(`, then `// c` on the first argument line. A call is split in this case anyway, because the line comment forces it. A comment after `(` forces the split layout only if the call has arguments (owner, amended 2026-12-03). In an empty argument list, block comments stay on the line, as in the examples `f( /* none */ )` and `answer /* callee */ ( /* args */ )`. The list is split only if one of its comments forces a line break: `f( // c` followed by `)` becomes `f(`, `// c` one level deeper, and `)`.
 - **Comments that force line breaks:** a line comment, or an own-line, trailing or leading comment, forces the line break that the table describes. Where the layout has no line break (inside a header, between a callee and `(`), the code after the break goes on a continuation line, one level deeper (owner; [Formatting model](#formatting-model)). Inside an argument list, such a comment, or a block comment that itself contains a line break, forces the split layout of that call ([§6](#6-line-width-calls-and-trailing-commas)), because the flat layout cannot keep it in place.
 
 ### 6. Line width, calls and trailing commas
@@ -144,7 +148,11 @@ callee(
 
 1. its argument list has no trailing comma written by the author (owner: an author's trailing comma forces, or keeps, the split layout, even if the call would fit);
 2. its argument list contains no comment that forces a line break ([§5](#5-comments)) and no call that is split because of rule 1 or 2 (a flat call cannot contain a line break);
-3. its flat text, together with the text before it on its line and the token that must follow it on the same line (`,` or `(`), ends at or before column 100. A trailing comment after that is not counted (owner).
+3. its flat text, together with the text before it on its line and the token that must follow it on the same line (`,` or `(`), ends at or before column 100. A trailing comment after that is not counted (owner). Comments between the call's `)` and the following token are not counted either (owner, amended 2026-12-03).
+
+An empty argument list is never split because of the width (amended 2026-12-03): there is no argument to put on its own line, so rule 3 does not apply to it.
+
+If a comment between the callee and `(` puts the `(` on a continuation line, the arguments of the split call are one level deeper than the line on which the `(` stands, and the `)` is at that line's level (owner, amended 2026-12-03).
 
 Once a call is split, each argument is laid out on its own line, and an argument that is a call is split further only if it still does not fit there. In a chain such as `f(1)(2)`, the outer call is the last suffix; its callee `f(1)` is laid out by the same rules with `(` as the token that must follow it.
 
@@ -173,6 +181,7 @@ Lines can still exceed 100 columns where no call can be split: long headers, a l
 - `backseat fmt --check <files>` writes nothing. It reports every file that would change and the diagnostics of every file with errors, and exits with status 1 if there is at least one of either.
 - Otherwise the exit status is 0. Usage errors exit with status 2, as for every command ([development §5](../architecture/development.md#5-cli-and-developer-facing-tooling)). A file that cannot be read or is not valid UTF-8 is reported, left unchanged and makes the command exit with status 1 (proposed).
 - Semantic diagnostics are never computed or reported by `backseat fmt`.
+- **Messages** (owner, amended 2026-12-03): all output goes to stderr in the format of the other commands. A file's diagnostics are followed by the summary ``Error: could not format `<file>` completely due to <n> error(s)``, also with `--check`. With `--check`, a file that would change is reported as ``Error: `<file>` would be reformatted``. Per file, the order is diagnostics, summary, then "would be reformatted".
 
 ### 8. Configuration
 

@@ -69,6 +69,25 @@ pub(crate) enum Command {
     /// Writes nothing but protocol messages to stdout.
     #[command(after_help = LSP_EXIT_STATUS_HELP)]
     Lsp(LspArgs),
+    /// Format source files in place (rules: decision record 0008).
+    ///
+    /// A file is rewritten only if its text changes. In a file with syntax errors, only the
+    /// functions without errors are formatted; the errors are reported and the exit status is 1.
+    #[command(after_help = EXIT_STATUS_HELP)]
+    Fmt(FmtArgs),
+}
+
+/// The arguments of `backseat fmt`.
+#[derive(Debug, Args)]
+pub(crate) struct FmtArgs {
+    /// The Backseat source files (extension `.bs`).
+    #[arg(value_name = "FILE", required = true)]
+    pub(crate) files: Vec<PathBuf>,
+
+    /// Write nothing; report every file that would be reformatted and exit with status 1 if
+    /// there is one.
+    #[arg(long)]
+    pub(crate) check: bool,
 }
 
 /// The arguments of `backseat check`.

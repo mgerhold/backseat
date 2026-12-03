@@ -1,0 +1,12 @@
+---
+source: crates/backseat-cli/tests/fmt.rs
+expression: error
+---
+Error: expected `~>`, found `I32`
+   ╭─[ invalid.bs:3:17 ]
+   │
+ 3 │ function main() I32 {
+   │                 ─┬─  
+   │                  ╰─── 
+───╯
+Error: could not format `invalid.bs` completely due to 1 error

@@ -65,7 +65,7 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir`, `backseat-ast`, `backseat-syntax` (so far with the lexer, the structural parser and the CST), `backseat-ide` (document store, syntax diagnostics and document symbols), `backseat-lsp` (the language server over `backseat-ide`, [decision 0007](../decisions/0007-lsp-library.md)), `backseat-sema` (so far the semantic database skeleton for one file, name resolution, type checking, entry-point validation and BIR construction) and `backseat-driver` (checking and building one source file, native linking with `clang -fuse-ld=lld` per [decision 0006](../decisions/0006-entry-point-and-linking.md); its tests need `clang` and `ld.lld` from the dev shell). Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 0, the workspace contains `backseat-base`, `backseat-diagnostics`, `backseat-codegen-llvm`, `backseat-cli` and the test-support crate `backseat-fixtures`. Milestone 1 adds `backseat-ir`, `backseat-ast`, `backseat-syntax` (so far with the lexer, the structural parser and the CST), `backseat-ide` (document store, syntax diagnostics and document symbols), `backseat-lsp` (the language server over `backseat-ide`, [decision 0007](../decisions/0007-lsp-library.md)), `backseat-sema` (so far the semantic database skeleton for one file, name resolution, type checking, entry-point validation and BIR construction) and `backseat-driver` (checking and building one source file, native linking with `clang -fuse-ld=lld` per [decision 0006](../decisions/0006-entry-point-and-linking.md); its tests need `clang` and `ld.lld` from the dev shell). It also adds `backseat-fmt` (the formatter of [decision 0008](../decisions/0008-formatting-rules.md), which builds without LLVM). Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
 
 ### 2.1 Crate responsibilities
 
@@ -179,7 +179,7 @@ Use the locked dependency graph in CI. The lint configuration (`[workspace.lints
 
 ## 5. CLI and developer-facing tooling
 
-The Backseat source file extension is **`.bs`** and the program entry point is **`main()`**. The unified CLI is `backseat` (crate `backseat-cli`). It implements `--help` (also shown without arguments), `--version`, the commands `check` and `build` (#80), the internal command `dump` (#81) and `lsp` (#86); the other commands below are intended and not implemented yet. Command spellings other than the fixed language conventions and the implemented commands are provisional.
+The Backseat source file extension is **`.bs`** and the program entry point is **`main()`**. The unified CLI is `backseat` (crate `backseat-cli`). It implements `--help` (also shown without arguments), `--version`, the commands `check` and `build` (#80), the internal command `dump` (#81), `fmt` (#83) and `lsp` (#86); the other commands below are intended and not implemented yet. Command spellings other than the fixed language conventions and the implemented commands are provisional.
 
 | Command | Purpose | Status |
 | --- | --- | --- |
@@ -188,11 +188,13 @@ The Backseat source file extension is **`.bs`** and the program entry point is *
 | `backseat dump <stage> <file>` | (internal) Print an intermediate representation for debugging ([§5.1](#51-inspecting-the-compiler)) | Implemented |
 | `backseat run` | Build and execute a program | Intended |
 | `backseat test` | Execute Backseat-language tests when the test mechanism is implemented | Intended |
-| `backseat fmt` | Format Backseat source code (rules: [decision 0008](../decisions/0008-formatting-rules.md)) | Intended |
+| `backseat fmt <file>... [--check]` | Format Backseat source files in place (rules: [decision 0008](../decisions/0008-formatting-rules.md)) | Implemented |
 | `backseat lint` | Run optional lint checks | Intended |
 | `backseat lsp [--stdio]` | Start the language server | Implemented |
 
 `check` and `build` take one source file with the extension `.bs`. `build` writes the executable to `-o`/`--output` (relative to the working directory) or by default to the file name without `.bs` in the working directory, and links with `clang` or the program named by a non-empty `BACKSEAT_LINKER` ([decision 0006 §7–§8](../decisions/0006-entry-point-and-linking.md#8-output-and-temporary-files)). Both commands print nothing on success except warnings. Diagnostics and error messages go to stderr only, rendered with the Ariadne renderer of `backseat-diagnostics`; errors that are not diagnostics of the program (an unreadable input file, a linker failure, an internal compiler error) are rendered in the same format without a source excerpt, and internal compiler errors carry a note that they are a compiler bug. If a command fails because of errors in the program, the diagnostics are followed by a summary in the same format, ``Error: could not compile `<file>` due to <n> error(s)``, where `<file>` is the path as given on the command line and `<n>` counts only error diagnostics; successful commands and failures outside the program (such as a missing input file or a linker failure) print no summary.
+
+`fmt` (#83) takes one or more files, each with the extension `.bs` (no directories, no standard input; without files it is a usage error). It formats each file with `backseat-fmt` and rewrites it only if its text changes; with `--check`, it writes nothing and reports every file that would change as ``Error: `<file>` would be reformatted``. In a file with lexical or syntax errors, only the functions without errors are formatted ([decision 0008 §7](../decisions/0008-formatting-rules.md#7-syntax-errors)); the file is still written (not with `--check`), and its diagnostics are reported, followed by ``Error: could not format `<file>` completely due to <n> error(s)``. A file that cannot be read, is not valid UTF-8 or has another extension is reported and left unchanged, and the other files are still processed. `fmt` exits with status 1 if any file was reported, including with `--check` a file that would change. It never runs semantic analysis.
 
 `lsp` runs the language server of `backseat-lsp` over stdin and stdout ([decision 0007 §4](../decisions/0007-lsp-library.md#4-launch)); it accepts and ignores `--stdio`, which editor clients append. Stdout carries only protocol messages, and the server sets up no logger; problems with a document notification are reported to the client as `window/logMessage`. It exits with status 0 after the client's `shutdown` and `exit`, and with status 1 after an `exit` without `shutdown` or if the client closes stdin without `exit` (then with an error message on stderr). The supported messages, the diagnostic conversion and the position encodings are documented in the [crate documentation](../../crates/backseat-lsp/src/lib.rs).
 
@@ -203,7 +205,7 @@ Exit statuses (also listed by `--help`):
 | Status | Meaning |
 | --- | --- |
 | 0 | Success, also with warnings; help or version printed |
-| 1 | Compile errors, I/O errors (missing, unreadable or non-`.bs` input), output and linker failures, internal compiler errors |
+| 1 | Compile errors, I/O errors (missing, unreadable or non-`.bs` input), output and linker failures, internal compiler errors; for `fmt` also syntax errors and, with `--check`, files that would be reformatted |
 | 2 | Invalid command line (usage error) |
 
 New commands are added as a variant of the command enum in `backseat-cli` with their own argument struct; the global `--color` option and the exit-status mapping are shared.
