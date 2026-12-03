@@ -39,3 +39,4 @@ SourceFile@0..35
       RBrace@34..35 "}"
 --- diagnostics ---
 error: `;` is not supported yet; the last expression of a body is its value @ 28..29 ";"
+  label: not supported yet

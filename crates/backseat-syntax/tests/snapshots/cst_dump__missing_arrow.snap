@@ -25,3 +25,4 @@ SourceFile@0..31
   Whitespace@30..31 "\n"
 --- diagnostics ---
 error: expected `~>`, found `I32` @ 16..19 "I32"
+  label: expected `~>`

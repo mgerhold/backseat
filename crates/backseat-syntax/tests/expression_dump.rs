@@ -15,7 +15,7 @@ const REFERENCE_PROGRAM: &str =
 
 /// Renders the CST dump of `parse`, the result of parsing `text` in
 /// `sources`, followed by its diagnostics (message, primary label range and
-/// text, help texts).
+/// text, label text, help texts).
 fn render_parse(sources: &SourceMap, text: &str, parse: &Parse) -> String {
     assert_eq!(parse.syntax().to_string(), text, "not lossless");
     let mut output = parse.dump();
@@ -32,6 +32,9 @@ fn render_parse(sources: &SourceMap, text: &str, parse: &Parse) -> String {
             sources.resolve(span).unwrap()
         )
         .unwrap();
+        if let Some(label) = diagnostic.primary_label().unwrap().message() {
+            writeln!(output, "  label: {label}").unwrap();
+        }
         for help in diagnostic.help() {
             writeln!(output, "  help: {help}").unwrap();
         }

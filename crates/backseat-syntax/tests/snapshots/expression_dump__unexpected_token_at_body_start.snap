@@ -27,3 +27,4 @@ SourceFile@0..28
       RBrace@27..28 "}"
 --- diagnostics ---
 error: expected an expression or `}`, found `_` @ 25..26 "_"
+  label: expected an expression or `}`

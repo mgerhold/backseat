@@ -34,4 +34,5 @@ SourceFile@0..38
       RBrace@37..38 "}"
 --- diagnostics ---
 error: parameters are not supported yet @ 14..23 "x, y: I32"
+  label: not supported yet
   help: Milestone 1 supports only functions without parameters: `()`

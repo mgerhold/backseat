@@ -7,7 +7,7 @@ expression: stderr(&output)
    │
  1 │ function answer() I32 { 42 }
    │                   ─┬─  
-   │                    ╰─── 
+   │                    ╰─── expected `~>`
 ───╯
 [E0005] Error: cannot find `missing` in this file
    ╭─[ invalid.bs:2:26 ]

@@ -228,6 +228,7 @@ impl GroupParser<'_> {
                              and each argument list another"
                         )),
                     paren.text_range(),
+                    "exceeds the nesting limit".to_owned(),
                 );
             }
             return None;
@@ -349,33 +350,42 @@ impl GroupParser<'_> {
             return;
         };
         let kind = token.kind();
-        let diagnostic = if kind == SyntaxKind::Error {
+        let (diagnostic, label) = if kind == SyntaxKind::Error {
             // The lexer reported these characters.
             self.reported = true;
             return;
         } else if kind == SyntaxKind::Punct {
             unsupported_punct(token)
         } else if kind == SyntaxKind::LParen {
-            Diagnostic::error("parenthesized expressions are not supported yet")
-                .with_code(codes::NOT_SUPPORTED_YET)
+            (
+                Diagnostic::error("parenthesized expressions are not supported yet")
+                    .with_code(codes::NOT_SUPPORTED_YET),
+                NOT_SUPPORTED_YET_LABEL.to_owned(),
+            )
         } else if kind == SyntaxKind::LBrace {
-            Diagnostic::error("nested blocks are not supported yet")
-                .with_code(codes::NOT_SUPPORTED_YET)
+            (
+                Diagnostic::error("nested blocks are not supported yet")
+                    .with_code(codes::NOT_SUPPORTED_YET),
+                NOT_SUPPORTED_YET_LABEL.to_owned(),
+            )
         } else {
-            Diagnostic::error(format!(
-                "expected an expression or {closing}, found {}",
-                quote(token.text())
-            ))
-            .with_code(codes::UNEXPECTED_TOKEN)
+            (
+                Diagnostic::error(format!(
+                    "expected an expression or {closing}, found {}",
+                    quote(token.text())
+                ))
+                .with_code(codes::UNEXPECTED_TOKEN),
+                format!("expected an expression or {closing}"),
+            )
         };
-        self.error(diagnostic, token.text_range());
+        self.error(diagnostic, token.text_range(), label);
     }
 
     /// Reports the unexpected token `token` after a complete expression,
     /// where an operator or `expected` is expected.
     fn report_after_expression(&mut self, token: &SyntaxToken, expected: &str) {
         let kind = token.kind();
-        let diagnostic = if kind == SyntaxKind::Error {
+        let (diagnostic, label) = if kind == SyntaxKind::Error {
             // The lexer reported these characters.
             self.reported = true;
             return;
@@ -383,20 +393,30 @@ impl GroupParser<'_> {
             unsupported_punct(token)
         } else if kind == SyntaxKind::LParen {
             // A `(` here is a call, which the environment lacks.
-            Diagnostic::error("unsupported operator `(`").with_code(codes::UNSUPPORTED_OPERATOR)
+            (
+                Diagnostic::error("unsupported operator `(`")
+                    .with_code(codes::UNSUPPORTED_OPERATOR),
+                UNSUPPORTED_OPERATOR_LABEL.to_owned(),
+            )
         } else if expected == "`}`" && matches!(kind, SyntaxKind::IntLiteral | SyntaxKind::Ident) {
             // A second expression.
-            Diagnostic::error(format!("expected `}}`, found {}", quote(token.text())))
-                .with_code(codes::UNEXPECTED_TOKEN)
-                .with_help("a body contains at most one expression")
+            (
+                Diagnostic::error(format!("expected `}}`, found {}", quote(token.text())))
+                    .with_code(codes::UNEXPECTED_TOKEN)
+                    .with_help("a body contains at most one expression"),
+                "expected `}`".to_owned(),
+            )
         } else {
-            Diagnostic::error(format!(
-                "expected {expected}, found {}",
-                quote(token.text())
-            ))
-            .with_code(codes::UNEXPECTED_TOKEN)
+            (
+                Diagnostic::error(format!(
+                    "expected {expected}, found {}",
+                    quote(token.text())
+                ))
+                .with_code(codes::UNEXPECTED_TOKEN),
+                format!("expected {expected}"),
+            )
         };
-        self.error(diagnostic, token.text_range());
+        self.error(diagnostic, token.text_range(), label);
     }
 
     /// Reports the end of the group where `expectation` (e.g. "expected `,`
@@ -409,17 +429,18 @@ impl GroupParser<'_> {
                 Diagnostic::error(format!("{expectation}, found `}}`"))
                     .with_code(codes::UNEXPECTED_TOKEN),
                 brace.text_range(),
+                expectation.to_owned(),
             ),
             None => self.reported = true,
         }
     }
 
-    /// Reports `diagnostic` with its primary label on `range`, unless a
-    /// problem in the group has already been reported.
-    fn error(&mut self, diagnostic: Diagnostic, range: TextRange) {
+    /// Reports `diagnostic` with its primary label on `range` and the label
+    /// text `label`, unless a problem in the group has already been reported.
+    fn error(&mut self, diagnostic: Diagnostic, range: TextRange, label: String) {
         if !std::mem::replace(&mut self.reported, true) {
             self.diagnostics
-                .push(diagnostic.with_primary_span(Span::new(self.file, range)));
+                .push(diagnostic.with_primary_label_message(Span::new(self.file, range), label));
         }
     }
 
@@ -476,17 +497,30 @@ impl GroupParser<'_> {
     }
 }
 
-/// The diagnostic for the `Punct` token `token` in an expression: a `;` has
+/// The diagnostic and its label text for the `Punct` token `token` in an
+/// expression: a `;` has
 /// a dedicated message (decision 0005, §8: no statements or separators in
 /// Milestone 1); every other symbol is an unsupported operator.
-fn unsupported_punct(token: &SyntaxToken) -> Diagnostic {
+fn unsupported_punct(token: &SyntaxToken) -> (Diagnostic, String) {
     if token.text() == ";" {
-        Diagnostic::error(SEMICOLON_MESSAGE).with_code(codes::NOT_SUPPORTED_YET)
+        (
+            Diagnostic::error(SEMICOLON_MESSAGE).with_code(codes::NOT_SUPPORTED_YET),
+            NOT_SUPPORTED_YET_LABEL.to_owned(),
+        )
     } else {
-        Diagnostic::error(format!("unsupported operator {}", quote(token.text())))
-            .with_code(codes::UNSUPPORTED_OPERATOR)
+        (
+            Diagnostic::error(format!("unsupported operator {}", quote(token.text())))
+                .with_code(codes::UNSUPPORTED_OPERATOR),
+            UNSUPPORTED_OPERATOR_LABEL.to_owned(),
+        )
     }
 }
+
+/// The label text of syntax that is not supported yet.
+const NOT_SUPPORTED_YET_LABEL: &str = "not supported yet";
+
+/// The label text of an operator that is not in the operator environment.
+const UNSUPPORTED_OPERATOR_LABEL: &str = "not an operator here";
 
 /// The message for a `;` in a body.
 const SEMICOLON_MESSAGE: &str =

@@ -33,3 +33,4 @@ SourceFile@0..40
       RBrace@39..40 "}"
 --- diagnostics ---
 error: expected `)`, found `function` @ 14..14 ""
+  label: expected `)`

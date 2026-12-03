@@ -39,4 +39,6 @@ SourceFile@0..39
       RBrace@38..39 "}"
 --- diagnostics ---
 error: unexpected character `€` (U+20AC) @ 28..31 "€"
+  label: not allowed outside comments
 error: unexpected character `€` (U+20AC) @ 34..37 "€"
+  label: not allowed outside comments

@@ -26,11 +26,16 @@ Whitespace@44..45 "\n"
 BlockComment@45..66 "/* /* unterminated */"
 --- diagnostics ---
 error: byte order mark is not allowed @ 0..3 "\u{feff}"
+  label: byte order mark
   help: save the file as UTF-8 without a byte order mark
 error: lone carriage return; use `\n` or `\r\n` line endings @ 27..28 "\r"
+  label: carriage return without a line feed
   help: a carriage return (U+000D) is only allowed directly before a line feed (U+000A)
 error: unexpected character U+0000 @ 31..32 "\0"
+  label: not allowed outside comments
 error: bidirectional formatting character U+202E in a comment @ 36..39 "\u{202e}"
+  label: invisible formatting character
   note: bidirectional formatting characters can make source text appear different from how the compiler reads it (CVE-2021-42574)
 error: unterminated block comment @ 45..47 "/*"
+  label: this comment is never closed
   help: close the comment with `*/`

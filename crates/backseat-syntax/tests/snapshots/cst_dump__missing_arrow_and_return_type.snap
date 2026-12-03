@@ -21,3 +21,4 @@ SourceFile@0..27
   Whitespace@26..27 "\n"
 --- diagnostics ---
 error: expected `~>`, found `{` @ 16..17 "{"
+  label: expected `~>`

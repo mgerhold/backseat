@@ -248,7 +248,7 @@ fn syntax_error_is_published_and_cleared_by_a_fixing_edit_and_on_close() {
             "severity": 1,
             "code": "E0022",
             "source": "backseat",
-            "message": "unclosed `{`\nhelp: add a `}` that closes the body",
+            "message": "unclosed `{`\nthis `{` is never closed\nhelp: add a `}` that closes the body",
         }])
     );
 

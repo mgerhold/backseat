@@ -43,4 +43,5 @@ SourceFile@0..75
         Whitespace@74..75 "\n"
 --- diagnostics ---
 error: unclosed `{` @ 25..26 "{"
+  label: this `{` is never closed
   help: add a `}` that closes the body

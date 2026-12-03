@@ -3,8 +3,9 @@
 //! the concatenated token texts and the CST text (of the structural and of
 //! the full CST) equal the input, the tokens and the CSTs are well-formed and
 //! follow the trivia attachment rule, every diagnostic span lies within the
-//! input, the CST structure does not depend on trivia, the CST depth is
-//! bounded, and neither lexing nor parsing panics (a panic fails the test).
+//! input and has a label text (#115), the CST structure does not depend on
+//! trivia, the CST depth is bounded, and neither lexing nor parsing panics
+//! (a panic fails the test).
 //!
 //! Generated inputs come from a fixed-seed pseudo-random generator, so the
 //! corpus is deterministic and failures are reproducible.
@@ -265,7 +266,9 @@ fn check_parse(file: FileId, text: &str, parse: &Parse) {
 
     // The lexical diagnostics are included, and every diagnostic is an
     // error whose primary label lies within the input on character
-    // boundaries, in order. Syntax diagnostics may have empty labels.
+    // boundaries, in order, and has a label text, so that the renderer never
+    // draws an empty label line (#115). Syntax diagnostics may have empty
+    // spans.
     let mut lexical = lexed.diagnostics().as_slice().to_vec();
     lexical.sort_by_key(|diagnostic| diagnostic.primary_label().unwrap().span().range().start());
     let mut lexical = lexical.iter().peekable();
@@ -282,7 +285,12 @@ fn check_parse(file: FileId, text: &str, parse: &Parse) {
     let mut previous_start = TextSize::new(0);
     for diagnostic in parse.diagnostics() {
         assert_eq!(diagnostic.severity(), Severity::Error);
-        let span = diagnostic.primary_label().unwrap().span();
+        let label = diagnostic.primary_label().unwrap();
+        assert!(
+            label.message().is_some_and(|message| !message.is_empty()),
+            "diagnostic without a label text in {text:?}: {diagnostic:?}"
+        );
+        let span = label.span();
         assert_eq!(span.file(), file);
         let range = span.range();
         assert!(usize::from(range.end()) <= text.len());

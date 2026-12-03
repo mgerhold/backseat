@@ -30,4 +30,5 @@ SourceFile@0..30
       RBrace@29..30 "}"
 --- diagnostics ---
 error: expected `}`, found `2` @ 27..28 "2"
+  label: expected `}`
   help: a body contains at most one expression

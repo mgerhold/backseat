@@ -42,3 +42,4 @@ SourceFile@0..38
       RBrace@37..38 "}"
 --- diagnostics ---
 error: unsupported operator `+` @ 29..30 "+"
+  label: not an operator here
