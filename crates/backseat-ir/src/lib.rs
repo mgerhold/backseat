@@ -25,7 +25,10 @@
 //! Construction does not enforce the structural rules, so a BIR program can
 //! be built step by step and inspected while incomplete.
 //! [`Program::validate`] checks the rules and reports every violation as a
-//! [`ValidationError`].
+//! [`ValidationError`]. [`Function::validate`] checks a single function by
+//! the same rules against a table of the [`Signature`]s of the functions it
+//! may call, without their bodies (decision record
+//! 0010-interpreter-and-host-interface, §5).
 //!
 //! # Dump format
 //!
@@ -102,6 +105,6 @@ pub use id::{BlockId, FuncId, LocalId};
 pub use instruction::{
     BasicBlock, Operand, Place, Statement, StatementKind, Terminator, TerminatorKind,
 };
-pub use program::{CapacityError, Function, LocalDecl, Program};
+pub use program::{CapacityError, Function, LocalDecl, Program, Signature};
 pub use ty::{Constant, Type};
 pub use validate::{Location, Position, ValidationError};
