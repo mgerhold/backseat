@@ -1,0 +1,70 @@
+//! Values of the interpreter and their conversion from and to BIR constants.
+
+use backseat_ir::{Constant, FuncId, Type};
+
+/// A value held by a local of a frame or returned by an evaluation.
+///
+/// Values are self-contained: they never refer to host memory (decision
+/// 0010 §2). The conversion from and to [`Constant`] is total in both
+/// directions.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Value {
+    /// The value of an `I32` constant or place.
+    I32(i32),
+    /// A reference to a function of the program, the value of the constant
+    /// [`Constant::Function`] of type [`Type::Function`]. It carries no
+    /// data beyond the ID.
+    Function(FuncId),
+}
+
+impl Value {
+    /// Type of the value: the type of the corresponding [`Constant`].
+    #[must_use]
+    pub const fn ty(self) -> Type {
+        match self {
+            Self::I32(_) => Type::I32,
+            Self::Function(function) => Type::Function(function),
+        }
+    }
+}
+
+impl From<Constant> for Value {
+    fn from(constant: Constant) -> Self {
+        match constant {
+            Constant::I32(value) => Self::I32(value),
+            Constant::Function(function) => Self::Function(function),
+        }
+    }
+}
+
+impl From<Value> for Constant {
+    fn from(value: Value) -> Self {
+        match value {
+            Value::I32(value) => Self::I32(value),
+            Value::Function(function) => Self::Function(function),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constants_and_values_convert_in_both_directions() {
+        for constant in [
+            Constant::I32(42),
+            Constant::I32(i32::MIN),
+            Constant::Function(FuncId::new(3)),
+        ] {
+            let value = Value::from(constant);
+            assert_eq!(Constant::from(value), constant);
+            assert_eq!(value.ty(), constant.ty());
+        }
+        assert_eq!(Value::from(Constant::I32(-1)), Value::I32(-1));
+        assert_eq!(
+            Value::from(Constant::Function(FuncId::new(0))),
+            Value::Function(FuncId::new(0))
+        );
+    }
+}

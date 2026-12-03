@@ -1,0 +1,305 @@
+//! The evaluator: one loop over an explicit stack of frames.
+
+use std::iter;
+use std::mem;
+use std::rc::Rc;
+
+use backseat_base::Span;
+use backseat_ir::{
+    BlockId, FuncId, Function, LocalId, Operand, Place, StatementKind, TerminatorKind,
+};
+
+use crate::error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError};
+use crate::host::Host;
+use crate::value::Value;
+
+/// Evaluates the zero-parameter function `entry` and returns the value of
+/// its return place.
+///
+/// The calls of `entry` name functions of the program; the evaluator
+/// obtains each callee's checked BIR from `host` when it executes the call.
+/// Backseat calls do not recurse on the Rust stack: a call pushes a frame
+/// on an explicit stack and a `return` pops it.
+///
+/// # Errors
+///
+/// Returns an [`EvaluationError`] with the stack of active frames if the
+/// host refuses a request or the BIR violates an assumption of the
+/// interpreter (see [`InternalError`]).
+pub fn evaluate(host: &dyn Host, entry: &Function) -> Result<Value, EvaluationError> {
+    let entry_info = FrameInfo {
+        function: None,
+        call_span: None,
+    };
+    let current = Frame::new(Rc::new(entry.clone()), None, None, Vec::new()).map_err(|error| {
+        EvaluationError {
+            kind: EvaluationErrorKind::Internal(error),
+            stack: vec![entry_info],
+        }
+    })?;
+    Evaluator {
+        host,
+        current,
+        callers: Vec::new(),
+    }
+    .run()
+}
+
+/// The execution state of one evaluation.
+struct Evaluator<'host> {
+    /// The host that provides the callees' BIR.
+    host: &'host dyn Host,
+    /// The innermost frame, the one being executed.
+    current: Frame,
+    /// The suspended callers of `current`, outermost (the entry frame)
+    /// first.
+    callers: Vec<Suspended>,
+}
+
+/// A frame of a function being executed (decision 0010 §3).
+struct Frame {
+    /// The function being executed.
+    function: Rc<Function>,
+    /// The ID of the function; `None` for the entry frame.
+    id: Option<FuncId>,
+    /// One slot per local, indexed by [`LocalId`], `None` until assigned.
+    locals: Vec<Option<Value>>,
+    /// The block of the next instruction.
+    block: BlockId,
+    /// The position of the next statement in `block`; the terminator if it
+    /// is past the last statement.
+    statement: usize,
+    /// The span of the call terminator that created the frame; `None` for
+    /// the entry frame.
+    call_span: Option<Span>,
+}
+
+/// A caller suspended at its call terminator, with the terminator's
+/// destination and target block.
+///
+/// The callee's frame stores no return destination; when it returns, the
+/// evaluator stores the return value in `destination` and continues the
+/// caller at the start of `target`.
+struct Suspended {
+    /// The caller's frame.
+    frame: Frame,
+    /// The place of the call terminator that receives the return value.
+    destination: Place,
+    /// The block of the call terminator executed after the return.
+    target: BlockId,
+}
+
+/// Why a step failed, before the frame stack is attached.
+struct Failure {
+    /// The error.
+    kind: EvaluationErrorKind,
+    /// The failing call, if a call failed: the innermost stack entry.
+    call: Option<FrameInfo>,
+}
+
+impl From<InternalError> for Failure {
+    fn from(error: InternalError) -> Self {
+        Self {
+            kind: EvaluationErrorKind::Internal(error),
+            call: None,
+        }
+    }
+}
+
+impl Evaluator<'_> {
+    /// Executes steps until the entry frame returns or a step fails.
+    fn run(mut self) -> Result<Value, EvaluationError> {
+        loop {
+            match self.step() {
+                Ok(None) => {}
+                Ok(Some(value)) => return Ok(value),
+                Err(failure) => return Err(self.error(failure)),
+            }
+        }
+    }
+
+    /// Attaches the stack of active frames to `failure`, innermost first.
+    fn error(&self, failure: Failure) -> EvaluationError {
+        let stack = failure
+            .call
+            .into_iter()
+            .chain(iter::once(self.current.info()))
+            .chain(self.callers.iter().rev().map(|caller| caller.frame.info()))
+            .collect();
+        EvaluationError {
+            kind: failure.kind,
+            stack,
+        }
+    }
+
+    /// Executes one step: the next statement or the terminator of the
+    /// current frame. Returns the result of the evaluation once the entry
+    /// frame returns.
+    fn step(&mut self) -> Result<Option<Value>, Failure> {
+        let function = Rc::clone(&self.current.function);
+        let block_id = self.current.block;
+        let block = function
+            .block(block_id)
+            .ok_or(InternalError::MissingBlock { block: block_id })?;
+        if let Some(statement) = block.statements.get(self.current.statement) {
+            match &statement.kind {
+                StatementKind::Assign { place, value } => {
+                    self.current.store(place.local(), operand_value(*value))?;
+                }
+            }
+            self.current.statement += 1;
+            return Ok(None);
+        }
+        let terminator = block
+            .terminator
+            .as_ref()
+            .ok_or(InternalError::MissingTerminator { block: block_id })?;
+        match &terminator.kind {
+            TerminatorKind::Return => self.return_(),
+            TerminatorKind::Call {
+                callee,
+                args,
+                destination,
+                target,
+            } => {
+                let frame = self.callee_frame(*callee, args, terminator.span)?;
+                let caller = mem::replace(&mut self.current, frame);
+                self.callers.push(Suspended {
+                    frame: caller,
+                    destination: *destination,
+                    target: *target,
+                });
+                Ok(None)
+            }
+        }
+    }
+
+    /// Executes a `return` of the current frame: pops it and stores its
+    /// return value in the caller's destination, or returns the value if
+    /// the current frame is the entry frame.
+    fn return_(&mut self) -> Result<Option<Value>, Failure> {
+        let value = self.current.read(LocalId::RETURN_PLACE)?;
+        let Some(caller) = self.callers.pop() else {
+            return Ok(Some(value));
+        };
+        self.current = caller.frame;
+        self.current.store(caller.destination.local(), value)?;
+        self.current.block = caller.target;
+        self.current.statement = 0;
+        Ok(None)
+    }
+
+    /// Prepares the call of `callee` with `args` by the call terminator
+    /// with `span`: obtains the callee from the host and returns its new
+    /// frame.
+    fn callee_frame(
+        &self,
+        callee: Operand,
+        args: &[Operand],
+        span: Option<Span>,
+    ) -> Result<Frame, Failure> {
+        let callee = match operand_value(callee) {
+            Value::Function(callee) => callee,
+            value @ Value::I32(_) => {
+                return Err(InternalError::NotAFunction { callee: value }.into());
+            }
+        };
+        let at_call = |kind| Failure {
+            kind,
+            call: Some(FrameInfo {
+                function: Some(callee),
+                call_span: span,
+            }),
+        };
+        let function = self
+            .host
+            .function(callee)
+            .map_err(|error| at_call(EvaluationErrorKind::Host(error)))?;
+        let args = args.iter().copied().map(operand_value).collect();
+        Frame::new(function, Some(callee), span, args)
+            .map_err(|error| at_call(EvaluationErrorKind::Internal(error)))
+    }
+}
+
+impl Frame {
+    /// Creates the frame of a call of `function` (with ID `id`) by the call
+    /// terminator with `call_span`, at the start of the entry block, with
+    /// the parameters assigned the values of `args`.
+    fn new(
+        function: Rc<Function>,
+        id: Option<FuncId>,
+        call_span: Option<Span>,
+        args: Vec<Value>,
+    ) -> Result<Self, InternalError> {
+        let params: Vec<LocalId> = function.params().collect();
+        if params.len() != args.len() {
+            return Err(InternalError::ArgumentCount {
+                expected: params.len(),
+                found: args.len(),
+            });
+        }
+        let locals = vec![None; function.locals().count()];
+        let mut frame = Self {
+            function,
+            id,
+            locals,
+            block: BlockId::ENTRY,
+            statement: 0,
+            call_span,
+        };
+        for (param, arg) in iter::zip(params, args) {
+            frame.store(param, arg)?;
+        }
+        Ok(frame)
+    }
+
+    /// The entry of the frame in an error's stack.
+    const fn info(&self) -> FrameInfo {
+        FrameInfo {
+            function: self.id,
+            call_span: self.call_span,
+        }
+    }
+
+    /// Stores `value` in `local`, which must have the value's type.
+    fn store(&mut self, local: LocalId, value: Value) -> Result<(), InternalError> {
+        let expected = self
+            .function
+            .local(local)
+            .ok_or(InternalError::MissingLocal { local })?
+            .ty();
+        if expected != value.ty() {
+            return Err(InternalError::TypeMismatch {
+                local,
+                expected,
+                found: value.ty(),
+            });
+        }
+        *self.slot_mut(local)? = Some(value);
+        Ok(())
+    }
+
+    /// The value of `local`, which must be assigned.
+    fn read(&self, local: LocalId) -> Result<Value, InternalError> {
+        usize::try_from(local.index())
+            .ok()
+            .and_then(|index| self.locals.get(index).copied())
+            .ok_or(InternalError::MissingLocal { local })?
+            .ok_or(InternalError::UnassignedLocal { local })
+    }
+
+    /// The slot of `local`.
+    fn slot_mut(&mut self, local: LocalId) -> Result<&mut Option<Value>, InternalError> {
+        usize::try_from(local.index())
+            .ok()
+            .and_then(|index| self.locals.get_mut(index))
+            .ok_or(InternalError::MissingLocal { local })
+    }
+}
+
+/// The value of `operand`.
+fn operand_value(operand: Operand) -> Value {
+    match operand {
+        Operand::Constant(constant) => constant.into(),
+    }
+}
