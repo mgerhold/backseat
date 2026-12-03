@@ -28,7 +28,9 @@
 //!   the diagnostics of a stage: lexical for tokens, lexical and syntax for CST and AST, and all
 //!   (including semantic) for BIR and LLVM IR.
 //! - **Errors:** problems that are not errors in the program, such as an unreadable source file,
-//!   a missing or failing linker or a compiler bug, are reported as [`DriverError`].
+//!   a missing or failing linker or a compiler bug, are reported as [`DriverError`]. Each has
+//!   a diagnostic code ([`DriverError::code`]), grouped by cause, under which applications
+//!   report it.
 //!
 //! The intermediate representations are reachable through [`Compilation::parse`] (CST) and
 //! [`Compilation::database`] (semantic queries and BIR).

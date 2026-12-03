@@ -9,6 +9,7 @@ use std::process::ExitStatus;
 use backseat_ast::AstError;
 use backseat_base::AddFileError;
 use backseat_codegen_llvm::{LoweringError, ObjectEmissionError};
+use backseat_diagnostics::DiagnosticCode;
 use backseat_sema::BirBuildError;
 use backseat_syntax::TextTooLargeError;
 
@@ -114,6 +115,46 @@ pub enum DriverError {
     Internal(#[from] InternalError),
 }
 
+/// The input path is not a Backseat source file (development guide §6.1).
+const NOT_BACKSEAT_SOURCE: &str = "E0026";
+/// The source file cannot be read.
+const UNREADABLE_SOURCE: &str = "E0027";
+/// The source file is not valid UTF-8.
+const INVALID_UTF8: &str = "E0028";
+/// The source file exceeds a limit of the compiler (its size or the number of files).
+const SOURCE_LIMIT: &str = "E0029";
+/// The output path is invalid.
+const INVALID_OUTPUT_PATH: &str = "E0030";
+/// An output or temporary file cannot be written.
+const UNWRITABLE_OUTPUT: &str = "E0031";
+/// The linker driver cannot be run.
+const LINKER_UNAVAILABLE: &str = "E0032";
+/// The linker driver ran but failed.
+const LINKING_FAILED: &str = "E0033";
+/// An internal compiler error.
+const INTERNAL_COMPILER_ERROR: &str = "E0034";
+
+impl DriverError {
+    /// The diagnostic code under which applications report this error (development guide
+    /// §6.1). The codes are grouped by cause: e.g. [`DriverError::NoOutputName`] and
+    /// [`DriverError::OutputIsInput`] are both an invalid output path (`E0030`).
+    #[must_use]
+    pub fn code(&self) -> DiagnosticCode {
+        let code = match self {
+            Self::NotBackseatSource { .. } => NOT_BACKSEAT_SOURCE,
+            Self::ReadInput { .. } => UNREADABLE_SOURCE,
+            Self::InvalidUtf8 { .. } => INVALID_UTF8,
+            Self::Source(_) => SOURCE_LIMIT,
+            Self::NoOutputName { .. } | Self::OutputIsInput { .. } => INVALID_OUTPUT_PATH,
+            Self::CreateTempDir { .. } | Self::WriteObject { .. } => UNWRITABLE_OUTPUT,
+            Self::LinkerNotFound { .. } | Self::LinkerSpawn { .. } => LINKER_UNAVAILABLE,
+            Self::LinkerFailed { .. } => LINKING_FAILED,
+            Self::Internal(_) => INTERNAL_COMPILER_ERROR,
+        };
+        DiagnosticCode::new(code)
+    }
+}
+
 /// A compiler bug detected by one of the compilation stages.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -134,4 +175,91 @@ pub enum InternalError {
     /// LLVM failed to emit the object code of a verified module.
     #[error("internal compiler error during object emission: {0}")]
     ObjectEmission(#[from] ObjectEmissionError),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    use super::*;
+
+    #[test]
+    fn errors_have_the_code_of_their_cause() {
+        let path = || PathBuf::from("a.bs");
+        let io_error = || io::Error::other("failure");
+        let utf8_error = String::from_utf8(vec![0xFF]).unwrap_err().utf8_error();
+        let cases = [
+            (DriverError::NotBackseatSource { path: path() }, "E0026"),
+            (
+                DriverError::ReadInput {
+                    path: path(),
+                    source: io_error(),
+                },
+                "E0027",
+            ),
+            (
+                DriverError::InvalidUtf8 {
+                    path: path(),
+                    source: utf8_error,
+                },
+                "E0028",
+            ),
+            (
+                DriverError::Source(AddFileError::FileTooLarge {
+                    name: "a.bs".to_owned(),
+                    len: 1 << 32,
+                }),
+                "E0029",
+            ),
+            (DriverError::Source(AddFileError::TooManyFiles), "E0029"),
+            (DriverError::NoOutputName { input: path() }, "E0030"),
+            (DriverError::OutputIsInput { path: path() }, "E0030"),
+            (
+                DriverError::CreateTempDir {
+                    root: path(),
+                    source: io_error(),
+                },
+                "E0031",
+            ),
+            (
+                DriverError::WriteObject {
+                    path: path(),
+                    source: io_error(),
+                },
+                "E0031",
+            ),
+            (
+                DriverError::LinkerNotFound {
+                    program: "clang".into(),
+                },
+                "E0032",
+            ),
+            (
+                DriverError::LinkerSpawn {
+                    program: "clang".into(),
+                    source: io_error(),
+                },
+                "E0032",
+            ),
+            (
+                DriverError::LinkerFailed {
+                    command: "clang".to_owned(),
+                    status: ExitStatus::from_raw(1 << 8),
+                    stderr: String::new(),
+                },
+                "E0033",
+            ),
+            (
+                DriverError::Internal(InternalError::ObjectEmission(
+                    ObjectEmissionError::Emission {
+                        message: "failure".to_owned(),
+                    },
+                )),
+                "E0034",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.code().as_str(), expected, "{error}");
+        }
+    }
 }
