@@ -50,5 +50,8 @@ SourceFile@0..61
       RBrace@60..61 "}"
 --- diagnostics ---
 error: unexpected character `€` (U+20AC) @ 13..16 "€"
+  label: not allowed outside comments
 error: missing digits after `0x` @ 28..30 "0x"
+  label: expected digits after this prefix
 error: unexpected character `€` (U+20AC) @ 44..47 "€"
+  label: not allowed outside comments

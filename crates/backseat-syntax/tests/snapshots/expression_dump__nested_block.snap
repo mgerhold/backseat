@@ -31,3 +31,4 @@ SourceFile@0..33
       RBrace@32..33 "}"
 --- diagnostics ---
 error: nested blocks are not supported yet @ 25..26 "{"
+  label: not supported yet

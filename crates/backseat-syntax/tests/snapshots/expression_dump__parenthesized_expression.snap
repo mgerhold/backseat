@@ -29,3 +29,4 @@ SourceFile@0..31
       RBrace@30..31 "}"
 --- diagnostics ---
 error: parenthesized expressions are not supported yet @ 25..26 "("
+  label: not supported yet

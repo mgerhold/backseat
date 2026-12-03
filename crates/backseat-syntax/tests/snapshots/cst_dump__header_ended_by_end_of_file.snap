@@ -18,3 +18,4 @@ SourceFile@0..34
   Whitespace@33..34 "\n"
 --- diagnostics ---
 error: expected a type name, found end of file @ 18..18 ""
+  label: expected a type name

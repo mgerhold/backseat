@@ -27,3 +27,4 @@ SourceFile@0..29
       RBrace@28..29 "}"
 --- diagnostics ---
 error: missing digits after `0x` @ 25..27 "0x"
+  label: expected digits after this prefix

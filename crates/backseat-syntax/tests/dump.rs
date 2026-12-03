@@ -13,7 +13,7 @@ const REFERENCE_PROGRAM: &str =
     "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
 
 /// Lexes `text` and renders its token dump, followed by its diagnostics
-/// (message, primary label range and text, help texts and notes).
+/// (message, primary label range and text, label text, help texts and notes).
 fn render(text: &str) -> String {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
@@ -32,6 +32,9 @@ fn render(text: &str) -> String {
             sources.resolve(span).unwrap()
         )
         .unwrap();
+        if let Some(label) = diagnostic.primary_label().unwrap().message() {
+            writeln!(output, "  label: {label}").unwrap();
+        }
         for help in diagnostic.help() {
             writeln!(output, "  help: {help}").unwrap();
         }

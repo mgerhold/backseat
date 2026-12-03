@@ -36,4 +36,6 @@ SourceFile@0..39
     RParen@38..39 ")"
 --- diagnostics ---
 error: expected `function`, found `let` @ 0..3 "let"
+  label: expected `function`
 error: expected `function`, found `}` @ 36..37 "}"
+  label: expected `function`

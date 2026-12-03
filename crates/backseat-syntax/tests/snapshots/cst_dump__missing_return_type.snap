@@ -24,3 +24,4 @@ SourceFile@0..30
   Whitespace@29..30 "\n"
 --- diagnostics ---
 error: expected a type name, found `{` @ 19..20 "{"
+  label: expected a type name

@@ -33,3 +33,4 @@ SourceFile@0..34
     Ident@33..34 "x"
 --- diagnostics ---
 error: expected `function`, found `x` @ 33..34 "x"
+  label: expected `function`

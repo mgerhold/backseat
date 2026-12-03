@@ -299,7 +299,7 @@ impl Parser<'_, '_> {
         self.finish_node();
         if first.kind() != SyntaxKind::Error {
             let message = format!("expected `function`, found {}", self.describe(Some(first)));
-            self.error(message, first.range());
+            self.error(message, first.range(), "expected `function`".to_owned());
         }
     }
 
@@ -415,7 +415,10 @@ impl Parser<'_, '_> {
             self.diagnostics.push(
                 Diagnostic::error("parameters are not supported yet")
                     .with_code(codes::NOT_SUPPORTED_YET)
-                    .with_primary_span(self.span(first.range().cover(last.range())))
+                    .with_primary_label_message(
+                        self.span(first.range().cover(last.range())),
+                        "not supported yet",
+                    )
                     .with_help("Milestone 1 supports only functions without parameters: `()`"),
             );
         }
@@ -456,7 +459,7 @@ impl Parser<'_, '_> {
             self.diagnostics.push(
                 Diagnostic::error("unclosed `{`")
                     .with_code(codes::UNCLOSED_DELIMITER)
-                    .with_primary_span(self.span(open.range()))
+                    .with_primary_label_message(self.span(open.range()), "this `{` is never closed")
                     .with_help("add a `}` that closes the body"),
             );
         }
@@ -544,7 +547,7 @@ impl Parser<'_, '_> {
             item.description(),
             self.describe(found)
         );
-        self.error(message, range);
+        self.error(message, range, format!("expected {}", item.description()));
     }
 
     /// Describes `token` (`None` for the end of the file) in a message.
@@ -556,12 +559,13 @@ impl Parser<'_, '_> {
     }
 
     /// Reports an unexpected token with `message` ("expected …, found …")
-    /// and its primary label on `range`.
-    fn error(&mut self, message: String, range: TextRange) {
+    /// and its primary label on `range` with the text `label` ("expected
+    /// …").
+    fn error(&mut self, message: String, range: TextRange, label: String) {
         self.diagnostics.push(
             Diagnostic::error(message)
                 .with_code(codes::UNEXPECTED_TOKEN)
-                .with_primary_span(self.span(range)),
+                .with_primary_label_message(self.span(range), label),
         );
     }
 

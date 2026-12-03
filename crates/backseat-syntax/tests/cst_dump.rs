@@ -14,7 +14,7 @@ const REFERENCE_PROGRAM: &str =
     "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
 
 /// Parses `text` and renders its CST dump, followed by its diagnostics
-/// (message, primary label range and text, help texts).
+/// (message, primary label range and text, label text, help texts).
 fn render(text: &str) -> String {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
@@ -34,6 +34,9 @@ fn render(text: &str) -> String {
             sources.resolve(span).unwrap()
         )
         .unwrap();
+        if let Some(label) = diagnostic.primary_label().unwrap().message() {
+            writeln!(output, "  label: {label}").unwrap();
+        }
         for help in diagnostic.help() {
             writeln!(output, "  help: {help}").unwrap();
         }

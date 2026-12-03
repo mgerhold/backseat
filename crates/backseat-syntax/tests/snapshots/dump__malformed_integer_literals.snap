@@ -29,15 +29,26 @@ Punct@57..58 "."
 IntLiteral@58..59 "5"
 --- diagnostics ---
 error: missing digits after `0x` @ 0..2 "0x"
+  label: expected digits after this prefix
 error: invalid digit `2` in binary literal @ 7..8 "2"
+  label: not a binary digit
 error: uppercase prefix `0X`; use `0x` @ 9..11 "0X"
+  label: uppercase prefix
 error: `_` is only allowed between digits @ 15..16 "_"
+  label: misplaced `_`
 error: `_` is only allowed between digits @ 26..27 "_"
+  label: misplaced `_`
 error: `_` is only allowed between digits @ 30..31 "_"
+  label: misplaced `_`
 error: leading zeros are not allowed in decimal literals; use `0o7` for an octal value @ 34..37 "007"
+  label: leading zeros
   help: use `7` for a decimal value
 error: leading zeros are not allowed in decimal literals @ 38..40 "08"
+  label: leading zeros
   help: use `8` instead
 error: integer literal suffixes are not supported @ 43..45 "u8"
+  label: unsupported suffix
 error: integer literal suffixes are not supported @ 49..50 "g"
+  label: unsupported suffix
 error: integer literal suffixes are not supported @ 53..55 "é"
+  label: unsupported suffix

@@ -35,7 +35,11 @@ Whitespace@84..85 " "
 Error@85..87 "٣"
 --- diagnostics ---
 error: unexpected characters `€` (U+20AC), `→` (U+2192) @ 68..74 "€→"
+  label: not allowed outside comments
 error: unexpected character `🦀` (U+1F980) @ 75..79 "🦀"
+  label: not allowed outside comments
 error: unexpected character U+00A0 @ 81..83 "\u{a0}"
+  label: not allowed outside comments
   help: only space, tab, `\n` and `\r\n` are whitespace in Backseat source
 error: unexpected character `٣` (U+0663) @ 85..87 "٣"
+  label: not allowed outside comments

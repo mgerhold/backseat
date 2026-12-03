@@ -50,8 +50,9 @@
 //!   whole input, so concatenating their texts gives back the input exactly,
 //!   for every input.
 //! - **Error tolerant:** lexing continues after every error. Lexical errors
-//!   are reported as error diagnostics with a primary label; the tokens
-//!   involved keep a meaningful kind (a malformed literal stays an
+//!   are reported as error diagnostics with a primary label that has a
+//!   label text (e.g. "misplaced `_`", "not allowed outside comments"); the
+//!   tokens involved keep a meaningful kind (a malformed literal stays an
 //!   [`SyntaxKind::IntLiteral`], a comment containing a forbidden character
 //!   stays a comment), so the parser does not report follow-up errors.
 //! - **No panics:** the lexer does not panic on any input.
@@ -206,7 +207,10 @@
 //!   into an error node and suppress the header's further diagnostics.
 //!
 //! [`Parse::diagnostics`] contains the lexical and the syntax diagnostics,
-//! ordered by the start of their primary labels.
+//! ordered by the start of their primary labels. Every primary label has a
+//! label text, so that renderers never draw an empty label line (#115): an
+//! unexpected token is labeled with what was expected ("expected `~>`"),
+//! syntax that is not supported yet with "not supported yet".
 //!
 //! ## Guarantees
 //!

@@ -28,3 +28,4 @@ SourceFile@0..29
       RBrace@28..29 "}"
 --- diagnostics ---
 error: unsupported operator `-` @ 25..26 "-"
+  label: not an operator here

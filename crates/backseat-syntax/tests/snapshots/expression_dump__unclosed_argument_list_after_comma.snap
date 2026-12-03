@@ -33,3 +33,4 @@ SourceFile@0..31
       RBrace@30..31 "}"
 --- diagnostics ---
 error: expected an expression or `)`, found `}` @ 30..31 "}"
+  label: expected an expression or `)`

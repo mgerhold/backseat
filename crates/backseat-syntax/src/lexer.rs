@@ -191,6 +191,7 @@ impl Lexer<'_> {
                     .with_code(codes::BYTE_ORDER_MARK)
                     .with_help("save the file as UTF-8 without a byte order mark"),
                 0..self.position,
+                "byte order mark",
             );
             self.push(SyntaxKind::Error, 0);
         }
@@ -291,6 +292,7 @@ impl Lexer<'_> {
                             .with_code(codes::UNTERMINATED_BLOCK_COMMENT)
                             .with_help("close the comment with `*/`"),
                         start..start + 2,
+                        "this comment is never closed",
                     );
                     break;
                 }
@@ -332,6 +334,7 @@ impl Lexer<'_> {
                      different from how the compiler reads it (CVE-2021-42574)",
                 ),
                 start..self.position,
+                "invisible formatting character",
             );
         }
     }
@@ -347,6 +350,7 @@ impl Lexer<'_> {
                      (U+000A)",
                 ),
             start..start + 1,
+            "carriage return without a line feed",
         );
     }
 
@@ -374,6 +378,7 @@ impl Lexer<'_> {
                         ))
                         .with_note(format!("it is written as {}", code_points(text))),
                         start..self.position,
+                        "not in NFC",
                     );
                 }
                 SyntaxKind::Ident
@@ -390,7 +395,7 @@ impl Lexer<'_> {
         let Some(malformed) = literal::check(text) else {
             return;
         };
-        let (diagnostic, range) = match malformed {
+        let (diagnostic, range, label) = match malformed {
             Malformed::UppercasePrefix { range } => {
                 let prefix = text.get(range.clone()).unwrap_or_default();
                 (
@@ -399,6 +404,7 @@ impl Lexer<'_> {
                         prefix.to_ascii_lowercase()
                     )),
                     range,
+                    "uppercase prefix".to_owned(),
                 )
             }
             Malformed::MissingDigits { range } => {
@@ -406,11 +412,13 @@ impl Lexer<'_> {
                 (
                     Diagnostic::error(format!("missing digits after `{prefix}`")),
                     range,
+                    "expected digits after this prefix".to_owned(),
                 )
             }
             Malformed::Separator { range } => (
                 Diagnostic::error("`_` is only allowed between digits"),
                 range,
+                "misplaced `_`".to_owned(),
             ),
             Malformed::LeadingZeros { range, digits } => {
                 let message = "leading zeros are not allowed in decimal literals";
@@ -421,7 +429,7 @@ impl Lexer<'_> {
                 } else {
                     Diagnostic::error(message).with_help(format!("use `{digits}` instead"))
                 };
-                (diagnostic, range)
+                (diagnostic, range, "leading zeros".to_owned())
             }
             Malformed::InvalidDigit { range, digit, base } => (
                 Diagnostic::error(format!(
@@ -429,12 +437,14 @@ impl Lexer<'_> {
                     base.name()
                 )),
                 range,
+                format!("not a {} digit", base.name()),
             ),
             Malformed::Suffix { range } => (
                 // A later decision may introduce suffixes (decision 0005, §6).
                 Diagnostic::error("integer literal suffixes are not supported")
                     .with_code(codes::NOT_SUPPORTED_YET),
                 range,
+                "unsupported suffix".to_owned(),
             ),
         };
         let diagnostic = if diagnostic.code().is_some() {
@@ -442,7 +452,7 @@ impl Lexer<'_> {
         } else {
             diagnostic.with_code(codes::MALFORMED_INTEGER_LITERAL)
         };
-        self.error(diagnostic, start + range.start..start + range.end);
+        self.error(diagnostic, start + range.start..start + range.end, label);
     }
 
     /// Consumes a maximal run of unexpected characters whose first
@@ -470,7 +480,11 @@ impl Lexer<'_> {
             diagnostic = diagnostic
                 .with_help("only space, tab, `\\n` and `\\r\\n` are whitespace in Backseat source");
         }
-        self.error(diagnostic, start..self.position);
+        self.error(
+            diagnostic,
+            start..self.position,
+            "not allowed outside comments",
+        );
     }
 
     /// The character at the current position.
@@ -517,10 +531,16 @@ impl Lexer<'_> {
     }
 
     /// Reports `diagnostic` with its primary label on the byte range
-    /// `range`.
-    fn error(&mut self, diagnostic: Diagnostic, range: std::ops::Range<usize>) {
+    /// `range`, with the label text `label`.
+    fn error(
+        &mut self,
+        diagnostic: Diagnostic,
+        range: std::ops::Range<usize>,
+        label: impl Into<String>,
+    ) {
         let span = Span::new(self.file, text_range(range));
-        self.diagnostics.push(diagnostic.with_primary_span(span));
+        self.diagnostics
+            .push(diagnostic.with_primary_label_message(span, label));
     }
 }
 

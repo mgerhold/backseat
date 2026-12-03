@@ -7,6 +7,6 @@ expression: error
    │
  3 │ function main() I32 {
    │                 ─┬─  
-   │                  ╰─── 
+   │                  ╰─── expected `~>`
 ───╯
 Error: could not format `invalid.bs` completely due to 1 error

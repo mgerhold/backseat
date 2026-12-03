@@ -56,3 +56,4 @@ SourceFile@0..58
   Whitespace@57..58 "\n"
 --- diagnostics ---
 error: expected `function`, found `+` @ 26..27 "+"
+  label: expected `function`

@@ -54,3 +54,4 @@ SourceFile@0..77
   Whitespace@76..77 "\n"
 --- diagnostics ---
 error: unsupported operator `(` @ 72..73 "("
+  label: not an operator here
