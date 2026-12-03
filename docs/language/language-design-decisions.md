@@ -83,7 +83,7 @@ class Counter {
 - **Source text** is UTF-8. Whitespace is space, tab, `\n` and `\r\n`; a lone `\r`, other Unicode whitespace and a byte order mark are errors (the byte order mark provisionally).
 - **Comments:** `//` line comments up to the end of the line, and `/* */` block comments, which **nest**. Doc comments are not specified yet; `///` and `/** */` are ordinary comments for now.
 - **Identifiers** follow Unicode UAX #31 (XID_Start or `_`, then XID_Continue) and must be in Unicode Normalization Form C; names are compared by their exact text. A lone `_` is not an identifier. The uppercase/lowercase naming convention of [§2.1](#21-core-spellings) is not enforced by the lexer or parser; whether and where it is enforced is decided when types become declarable.
-- **Keywords** are reserved only when the feature that uses them is introduced; currently only `function` is reserved. `I32` is an ordinary name, not a keyword.
+- **Keywords** are reserved only when the feature that uses them is introduced; currently `function`, `comptime` and `let` are reserved ([decision 0009](../decisions/0009-compile-time-expressions.md#1-keywords)). `I32` is an ordinary name, not a keyword.
 - **Integer literals** are decimal, hexadecimal (`0x`), octal (`0o`) or binary (`0b`), with lowercase prefixes, `_` allowed only between two digits, and no leading zeros in decimal literals. Malformed literals are lexical errors. Whether a literal's value fits its type is checked by semantic analysis, not by the lexer.
 - **Symbol characters** that are not core punctuation are lexed as single-character tokens; how they combine into user-defined operators is decided with operator declarations ([§19](#19-operators-patterns-and-the-prelude)).
 
@@ -353,6 +353,8 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 - The outer `create_array(...)` call is not executed. The inner `calculate_size()` may execute at compile time if required to resolve the type.
 
 ## 14. Compile-time execution and runtime boundary
+
+> **Milestone 2 subset** decided in [decision 0009](../decisions/0009-compile-time-expressions.md): `comptime <expression>` (lowest-precedence prefix, core syntax) and the statement `comptime let <name> = <expression>;` with Rust-style shadowing; a binding used at runtime is an error; only `I32` values are transferred to runtime (provisional); every compile-time evaluation runs once per compilation, in source order within a body. `comptime { ... }`, runtime `let` and type annotations on bindings are not supported yet. The rules marked provisional there are not long-term semantics.
 
 - `comptime { ... }` is an **expression** as well as an execution context.
 - A standalone `comptime` expression evaluates at compile time, including when written within an otherwise runtime function.

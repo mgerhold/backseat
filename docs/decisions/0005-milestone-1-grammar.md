@@ -10,6 +10,8 @@ Amended 2026-12-01 (approved by the project owner): header recovery rules of the
 
 Amended 2026-12-01 (approved by the project owner): expression recovery rules found while implementing the expression parser (#69): only the first problem of a body is reported, dedicated messages for `;`, `(` and `{` in bodies, the ", found …" suffix of expected-token messages and a nesting depth limit for expressions; see [§8](#8-grammar), [§10](#10-stage-split-and-core-operator-environment) and the [examples](#examples).
 
+Amended by [decision 0009](0009-compile-time-expressions.md) (Milestone 2): keywords ([§4](#4-keywords)), the `;` token ([§7](#7-punctuation-and-symbol-characters)) and the expression grammar of bodies, which gains `comptime let` statements and `comptime` expressions ([§8](#8-grammar)). The other rules of this record stay valid.
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended by the decisions of the features that need them, and they must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
 ## Context
@@ -102,6 +104,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - `function` is the only keyword (reserved word) in Milestone 1. An identifier-shaped token whose text is exactly `function` is the keyword token; `functions` or `function_` are identifiers.
 - All other spellings of [language design record §2.1](../language/language-design-decisions.md#21-core-spellings) (`let`, `mutable`, `this`, `Self`, `comptime`, `virtual`, `override`, `final`, `import`, `export`, `public`, `protected`, `private`, `and`, `or`, `not`) are ordinary identifiers in Milestone 1. Each becomes reserved together with the feature that uses it.
 - Consequence: a Milestone 1 program may name a function, for example, `let`, and it stops compiling when `let` becomes a keyword. This is accepted; there is no compatibility guarantee before a stable release.
+- *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §1 reserves `comptime` and `let`.
 
 ### 5. `I32`
 
@@ -170,6 +173,7 @@ The range check is semantic and not lexical because the permitted range depends 
 | `Punct` | one character of `` ! " # $ % & ' * + - . / : ; < = > ? @ [ \ ] ^ ` \| ~ `` | none; always a syntax error in Milestone 1 |
 
 - `~>` is a single token (longest match), because it is fixed core syntax needed by the structural parser. A `~` not followed by `>` is a `Punct`.
+- *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §2 makes `;` the dedicated token `Semicolon`; `=` stays a `Punct`.
 - **Every other ASCII graphic character** that is not a letter, digit, `_` or one of the punctuation tokens above becomes a **single-character `Punct` token**, without a lexical diagnostic. Adjacent `Punct` tokens are not combined: `+=` is `Punct(+)` followed by `Punct(=)`. Whether two tokens are adjacent (written without trivia in between) is visible from their ranges.
 - `//` and `/*` start comments and take precedence over `Punct(/)`.
 - `Punct` tokens are rejected by the parser that meets them: by the structural parser outside function bodies, and by the expression stage inside them ("unsupported operator `+`"). The lexer does not decide which symbol characters form operators.
@@ -227,6 +231,7 @@ arguments      = expression , { "," , expression } , [ "," ] ;
 - **Function declaration:** the parameter list must be empty (provisional). Any token between `(` and `)` is a syntax error ("parameters are not supported yet"), after which the parser resumes at the `)`. The return type is required (provisional); a missing `~>` or type is a syntax error. Return type inference ([language design record §9](../language/language-design-decisions.md#9-functions-calls-and-closures)) and functions without a return type come later and only make currently rejected forms valid.
 - **Type expression (provisional):** a single identifier. Types are compile-time values in the language design ([§10](../language/language-design-decisions.md#10-type-expressions-type-factories-and-inference)), so later type expressions (`Array(I32, 3)`) will need a richer grammar, possibly via the expression stage.
 - **Block:** contains at most one expression, the **tail expression**, which is the function's result. There are no statements and **no separators** in Milestone 1: `;` is a `Punct` and therefore rejected, and two expressions in a row (`{ 1 2 }`) are a syntax error ("expected `}`"). *Amendment:* a `;` anywhere in a body (after the tail expression as in `{ 42; }`, alone, or inside an argument list) has the dedicated message "`;` is not supported yet; the last expression of a body is its value", labeled on the `;`; every other `Punct` is an unsupported operator. The meaning of `;`, statements and `{ 42; }` is decided with the features that introduce them. An empty block is syntactically valid ([§9](#9-body-without-a-tail-expression)).
+  *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §3 adds `comptime let` statements before the tail expression; every other `;` keeps the dedicated message above.
 - **Expressions:** an integer literal, a name, or a call.
   - **Bare function names are valid expressions** (owner decision). A name that resolves to a function denotes that function as a value of a function type; it is not called implicitly. `function main() ~> I32 { answer }` is therefore a return type mismatch, not a syntax error.
   - **Calls** are a postfix operation on any expression. `answer()` calls `answer`; `answer()()` is syntactically valid and rejected semantically because `answer()` has type `I32`, which is not callable; `42()` is rejected semantically in the same way.
