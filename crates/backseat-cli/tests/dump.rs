@@ -231,7 +231,7 @@ fn lexical_error_fails_token_dump() {
     assert!(stdout(&output).contains("IntLiteral@25..28 \"042\""));
     let error = stderr(&output);
     assert!(
-        error.starts_with(&format!("Error: {LEXICAL_ERROR}")),
+        error.starts_with(&format!("[E0015] Error: {LEXICAL_ERROR}")),
         "{error}"
     );
     assert!(
@@ -278,7 +278,7 @@ fn other_stdout_write_errors_are_reported() {
     assert_eq!(output.status.code(), Some(EXIT_FAILURE));
     let error = stderr(&output);
     assert!(
-        error.starts_with("Error: cannot write the dump to stdout: "),
+        error.starts_with("[E0031] Error: cannot write the dump to stdout: "),
         "{error}"
     );
     assert_eq!(error.lines().count(), 1, "{error}");
@@ -311,15 +311,15 @@ fn input_errors_exit_with_status_1() {
         assert_eq!(stdout(&output), "", "{stage}");
         assert_eq!(
             stderr(&output),
-            "Error: expected a Backseat source file with the extension `.bs`, found \
-             `answer.txt`\n",
+            "[E0026] Error: expected a Backseat source file with the extension `.bs`, \
+             found `answer.txt`\n",
             "{stage}"
         );
         let output = workspace.backseat(&["dump", stage, "missing.bs"]);
         assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{stage}");
         assert_eq!(stdout(&output), "", "{stage}");
         assert!(
-            stderr(&output).starts_with("Error: cannot read the source file missing.bs"),
+            stderr(&output).starts_with("[E0027] Error: cannot read the source file missing.bs"),
             "{stage}"
         );
     }

@@ -104,8 +104,8 @@ fn assert_silent_success(output: &Output) {
 }
 
 /// Asserts that `output` failed with exit status 1, printed nothing to stdout and an error
-/// containing `message` to stderr, and returns stderr.
-fn assert_failure(output: &Output, message: &str) -> String {
+/// with `code` containing `message` to stderr, and returns stderr.
+fn assert_failure(output: &Output, code: &str, message: &str) -> String {
     assert_eq!(
         output.status.code(),
         Some(EXIT_FAILURE),
@@ -113,7 +113,10 @@ fn assert_failure(output: &Output, message: &str) -> String {
     );
     assert_eq!(stdout(output), "");
     let error = stderr(output);
-    assert!(error.starts_with("Error: "), "missing error:\n{error}");
+    assert!(
+        error.starts_with(&format!("[{code}] Error: ")),
+        "missing error {code}:\n{error}"
+    );
     assert!(error.contains(message), "expected `{message}` in:\n{error}");
     assert!(!error.contains("panicked"), "unexpected panic:\n{error}");
     error
@@ -220,7 +223,7 @@ fn build_of_invalid_file_reports_diagnostics_and_writes_nothing() {
 fn build_rejects_output_that_is_the_input() {
     let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
     let output = workspace.backseat(&["build", "answer.bs", "-o", "answer.bs"]);
-    assert_failure(&output, "is the source file itself");
+    assert_failure(&output, "E0030", "is the source file itself");
     assert_eq!(
         std::fs::read_to_string(workspace.path("answer.bs")).unwrap(),
         REFERENCE_PROGRAM
@@ -237,6 +240,7 @@ fn build_uses_linker_from_environment() {
         .unwrap();
     assert_failure(
         &output,
+        "E0032",
         "linker driver `backseat-no-such-linker` not found; install Clang and LLD or set \
          BACKSEAT_LINKER",
     );
@@ -260,7 +264,7 @@ fn missing_input_file_is_an_error() {
     let workspace = Workspace::new();
     for command in ["check", "build"] {
         let output = workspace.backseat(&[command, "missing.bs"]);
-        let error = assert_failure(&output, "cannot read the source file missing.bs");
+        let error = assert_failure(&output, "E0027", "cannot read the source file missing.bs");
         assert_eq!(error.lines().count(), 1, "{error}");
     }
     assert_eq!(workspace.files(), Vec::<String>::new());
@@ -272,8 +276,8 @@ fn input_without_bs_extension_is_an_error() {
     for command in ["check", "build"] {
         let output = workspace.backseat(&[command, "answer.txt"]);
         assert_eq!(
-            assert_failure(&output, "answer.txt"),
-            "Error: expected a Backseat source file with the extension `.bs`, found \
+            assert_failure(&output, "E0026", "answer.txt"),
+            "[E0026] Error: expected a Backseat source file with the extension `.bs`, found \
              `answer.txt`\n"
         );
     }
@@ -286,11 +290,13 @@ fn unreadable_input_is_an_error() {
     std::fs::create_dir(workspace.path("dir.bs")).unwrap();
     assert_failure(
         &workspace.backseat(&["check", "dir.bs"]),
+        "E0027",
         "cannot read the source file dir.bs",
     );
     std::fs::write(workspace.path("binary.bs"), [0xff, 0xfe]).unwrap();
     assert_failure(
         &workspace.backseat(&["check", "binary.bs"]),
+        "E0028",
         "the source file binary.bs is not valid UTF-8",
     );
 }
@@ -414,8 +420,12 @@ fn failures_outside_the_program_print_no_summary() {
         .env("BACKSEAT_LINKER", "backseat-no-such-linker")
         .output()
         .unwrap();
-    let error = assert_failure(&output, "not found");
+    let error = assert_failure(&output, "E0032", "not found");
     assert!(!error.contains("could not compile"), "{error}");
-    let error = assert_failure(&workspace.backseat(&["check", "missing.bs"]), "cannot read");
+    let error = assert_failure(
+        &workspace.backseat(&["check", "missing.bs"]),
+        "E0027",
+        "cannot read",
+    );
     assert!(!error.contains("could not compile"), "{error}");
 }

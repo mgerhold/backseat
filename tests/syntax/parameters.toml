@@ -5,6 +5,7 @@ outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
+code = "E0023"
 message = "parameters are not supported yet"
 line = 1
 column = 15

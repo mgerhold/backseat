@@ -210,9 +210,9 @@ The Backseat source file extension is **`.bs`** and the program entry point is *
 | `backseat lint` | Run optional lint checks | Intended |
 | `backseat lsp [--stdio]` | Start the language server | Implemented |
 
-`check` and `build` take one source file with the extension `.bs`. `build` writes the executable to `-o`/`--output` (relative to the working directory) or by default to the file name without `.bs` in the working directory, and links with `clang` or the program named by a non-empty `BACKSEAT_LINKER` ([decision 0006 §7–§8](../decisions/0006-entry-point-and-linking.md#8-output-and-temporary-files)). Both commands print nothing on success except warnings. Diagnostics and error messages go to stderr only, rendered with the Ariadne renderer of `backseat-diagnostics`; errors that are not diagnostics of the program (an unreadable input file, a linker failure, an internal compiler error) are rendered in the same format without a source excerpt, and internal compiler errors carry a note that they are a compiler bug. If a command fails because of errors in the program, the diagnostics are followed by a summary in the same format, ``Error: could not compile `<file>` due to <n> error(s)``, where `<file>` is the path as given on the command line and `<n>` counts only error diagnostics; successful commands and failures outside the program (such as a missing input file or a linker failure) print no summary.
+`check` and `build` take one source file with the extension `.bs`. `build` writes the executable to `-o`/`--output` (relative to the working directory) or by default to the file name without `.bs` in the working directory, and links with `clang` or the program named by a non-empty `BACKSEAT_LINKER` ([decision 0006 §7–§8](../decisions/0006-entry-point-and-linking.md#8-output-and-temporary-files)). Both commands print nothing on success except warnings. Diagnostics and error messages go to stderr only, rendered with the Ariadne renderer of `backseat-diagnostics`; errors that are not diagnostics of the program (an unreadable input file, a linker failure, an internal compiler error) are rendered in the same format without a source excerpt, with the diagnostic code of their cause ([§6.1](#61-diagnostic-codes)), and internal compiler errors carry a note that they are a compiler bug. If a command fails because of errors in the program, the diagnostics are followed by a summary in the same format, ``Error: could not compile `<file>` due to <n> error(s)``, where `<file>` is the path as given on the command line and `<n>` counts only error diagnostics (the summary has no code); successful commands and failures outside the program (such as a missing input file or a linker failure) print no summary.
 
-`fmt` (#83) takes one or more files, each with the extension `.bs` (no directories, no standard input; without files it is a usage error). It formats each file with `backseat-fmt` and rewrites it only if its text changes; with `--check`, it writes nothing and reports every file that would change as ``Error: `<file>` would be reformatted``. In a file with lexical or syntax errors, only the functions without errors are formatted ([decision 0008 §7](../decisions/0008-formatting-rules.md#7-syntax-errors)); the file is still written (not with `--check`), and its diagnostics are reported, followed by ``Error: could not format `<file>` completely due to <n> error(s)``. A file that cannot be read, is not valid UTF-8 or has another extension is reported and left unchanged, and the other files are still processed. `fmt` exits with status 1 if any file was reported, including with `--check` a file that would change. It never runs semantic analysis.
+`fmt` (#83) takes one or more files, each with the extension `.bs` (no directories, no standard input; without files it is a usage error). It formats each file with `backseat-fmt` and rewrites it only if its text changes; with `--check`, it writes nothing and reports every file that would change as ``[E0035] Error: `<file>` would be reformatted``. In a file with lexical or syntax errors, only the functions without errors are formatted ([decision 0008 §7](../decisions/0008-formatting-rules.md#7-syntax-errors)); the file is still written (not with `--check`), and its diagnostics are reported, followed by ``Error: could not format `<file>` completely due to <n> error(s)``. A file that cannot be read, is not valid UTF-8 or has another extension is reported and left unchanged, and the other files are still processed. `fmt` exits with status 1 if any file was reported, including with `--check` a file that would change. It never runs semantic analysis.
 
 `lsp` runs the language server of `backseat-lsp` over stdin and stdout ([decision 0007 §4](../decisions/0007-lsp-library.md#4-launch)); it accepts and ignores `--stdio`, which editor clients append. Stdout carries only protocol messages, and the server sets up no logger; problems with a document notification are reported to the client as `window/logMessage`. It exits with status 0 after the client's `shutdown` and `exit`, and with status 1 after an `exit` without `shutdown` or if the client closes stdin without `exit` (then with an error message on stderr). The supported messages, the diagnostic conversion and the position encodings are documented in the [crate documentation](../../crates/backseat-lsp/src/lib.rs).
 
@@ -250,7 +250,7 @@ The dump formats come from the crates that own the representations (`backseat-sy
 | `cst`, `ast` | Lexical and syntax (structural parser and expression stage); AST lowering adds none |
 | `bir`, `llvm-ir` | All, including semantic |
 
-So `dump tokens` of a file whose only error is an unresolved name prints no diagnostics and exits with status 0. Tokens, CST and AST are printed also for a file with errors in their stage, which still exits with status 1 after the summary. BIR and LLVM IR need a file without errors: otherwise nothing is printed to stdout and the command exits with status 1. LLVM IR is lowered for the default target `x86_64-unknown-linux-gnu` and has passed the LLVM verifier. If stdout is closed early (a broken pipe, e.g. `backseat dump cst a.bs | head`), the rest of the dump is dropped quietly and the exit status is the one the command would otherwise have (0 for a successful dump); any other failure to write the dump is reported as `Error: cannot write the dump to stdout: …` with exit status 1.
+So `dump tokens` of a file whose only error is an unresolved name prints no diagnostics and exits with status 0. Tokens, CST and AST are printed also for a file with errors in their stage, which still exits with status 1 after the summary. BIR and LLVM IR need a file without errors: otherwise nothing is printed to stdout and the command exits with status 1. LLVM IR is lowered for the default target `x86_64-unknown-linux-gnu` and has passed the LLVM verifier. If stdout is closed early (a broken pipe, e.g. `backseat dump cst a.bs | head`), the rest of the dump is dropped quietly and the exit status is the one the command would otherwise have (0 for a successful dump); any other failure to write the dump is reported as `[E0031] Error: cannot write the dump to stdout: …` with exit status 1.
 
 The output is intended for development and tests; its format is not a stable public interface initially. Make dumps deterministic enough for snapshot tests by avoiding unstable pointer addresses and accidental hash iteration order. Include provenance and generated-node identity where useful.
 
@@ -284,6 +284,8 @@ The initial diagnostic model is implemented in `backseat-diagnostics`, including
 
 The codes assigned so far follow the format of [decision 0006 §2](../decisions/0006-entry-point-and-linking.md#2-accepted-signatures-and-diagnostics): `E` followed by four decimal digits, assigned once in order of introduction and never reused or given a different meaning. If the open numbering decision chooses a different format, these codes are renamed with it.
 
+Every diagnostic that the toolchain reports has a code (#116). Codes are grouped by cause, one code per kind of fix rather than one per message; each diagnostic keeps its specific message, notes and help. Errors outside the program that the CLI renders as diagnostics without a source location (`E0026`–`E0036`) have codes as well. The summary that follows the diagnostics of a failed command (``could not compile `<file>` due to <n> error(s)``, ``could not format `<file>` completely due to <n> error(s)``) is not a diagnostic of its own and has no code; neither have usage errors of the command line (printed by `clap`) and the log messages of the language server.
+
 | Code | Meaning | Defined / reported by |
 | --- | --- | --- |
 | `E0001` | no `main` function found | decision 0006; entry-point validation in `backseat-sema` (#73) |
@@ -299,6 +301,29 @@ The codes assigned so far follow the format of [decision 0006 §2](../decisions/
 | `E0011` | a called value is not a function | `backseat-sema` type checking (#73) |
 | `E0012` | a tail expression's type differs from the declared return type | `backseat-sema` type checking (#73) |
 | `E0013` | a body has no tail expression | `backseat-sema` type checking (#73) |
+| `E0014` | unexpected character(s) | `backseat-syntax` lexer (#116) |
+| `E0015` | malformed integer literal (uppercase prefix, missing digits, misplaced `_`, leading zeros, invalid digit) | `backseat-syntax` lexer (#116) |
+| `E0016` | unterminated block comment | `backseat-syntax` lexer (#116) |
+| `E0017` | lone carriage return | `backseat-syntax` lexer (#116) |
+| `E0018` | byte order mark | `backseat-syntax` lexer (#116) |
+| `E0019` | bidirectional formatting character in a comment | `backseat-syntax` lexer (#116) |
+| `E0020` | identifier not in Unicode Normalization Form C | `backseat-syntax` lexer (#116) |
+| `E0021` | unexpected token ("expected …, found …") | `backseat-syntax` structural parser and expression stage (#116) |
+| `E0022` | unclosed delimiter | `backseat-syntax` structural parser (#116) |
+| `E0023` | syntax not supported yet (parameters, parenthesized expressions, nested blocks, `;`, integer literal suffixes) | `backseat-syntax` lexer, structural parser and expression stage (#116) |
+| `E0024` | operator not in the operator environment ("unsupported operator …") | `backseat-syntax` expression stage (#116) |
+| `E0025` | expression nested too deeply | `backseat-syntax` expression stage (#116) |
+| `E0026` | input is not a Backseat source file (extension not `.bs`) | `backseat-driver` (`DriverError::code`), reported by `backseat-cli` (`check`, `build`, `dump`, `fmt`) (#116) |
+| `E0027` | source file cannot be read | `backseat-driver`, reported by `backseat-cli` (`check`, `build`, `dump`, `fmt`) (#116) |
+| `E0028` | source file is not valid UTF-8 | `backseat-driver`, reported by `backseat-cli` (`check`, `build`, `dump`, `fmt`) (#116) |
+| `E0029` | source file exceeds a compiler limit (file size, number of files) | `backseat-driver`, reported by `backseat-cli` (`check`, `build`, `dump`, `fmt`) (#116) |
+| `E0030` | invalid output path (no file name can be derived, or it is the source file) | `backseat-driver`, reported by `backseat-cli` (`build`) (#116) |
+| `E0031` | output cannot be written (temporary directory, object file, dump on stdout, formatted source file) | `backseat-driver` and `backseat-cli` (`build`, `dump`, `fmt`) (#116) |
+| `E0032` | linker driver cannot be run (not found, cannot be started) | `backseat-driver`, reported by `backseat-cli` (`build`) (#116) |
+| `E0033` | linking failed | `backseat-driver`, reported by `backseat-cli` (`build`) (#116) |
+| `E0034` | internal compiler error | `backseat-driver`, reported by `backseat-cli` (#116) |
+| `E0035` | file would be reformatted (`fmt --check`) | `backseat-cli` (#116) |
+| `E0036` | the language server's connection to the client failed | `backseat-cli` (`lsp`) (#116) |
 
 ## 7. Testing strategy
 

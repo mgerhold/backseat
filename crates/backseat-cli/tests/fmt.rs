@@ -150,7 +150,8 @@ fn fmt_check_reports_files_that_would_change_and_writes_nothing() {
     let error = assert_failure(&workspace.backseat(&["fmt", "--check", "a.bs", "b.bs", "c.bs"]));
     assert_eq!(
         error,
-        "Error: `a.bs` would be reformatted\nError: `c.bs` would be reformatted\n"
+        "[E0035] Error: `a.bs` would be reformatted\n\
+         [E0035] Error: `c.bs` would be reformatted\n"
     );
     assert_eq!(workspace.read("a.bs"), UNFORMATTED);
     assert_eq!(workspace.read("b.bs"), FORMATTED);
@@ -176,13 +177,13 @@ fn fmt_check_reports_syntax_errors_and_changes() {
     let error = assert_failure(&workspace.backseat(&["fmt", "--check", "invalid.bs"]));
     assert_eq!(workspace.read("invalid.bs"), WITH_ERROR);
     assert!(
-        error.starts_with("Error: expected `~>`, found `I32`\n"),
+        error.starts_with("[E0021] Error: expected `~>`, found `I32`\n"),
         "{error}"
     );
     assert!(
         error.ends_with(
             "Error: could not format `invalid.bs` completely due to 1 error\n\
-             Error: `invalid.bs` would be reformatted\n"
+             [E0035] Error: `invalid.bs` would be reformatted\n"
         ),
         "{error}"
     );
@@ -216,11 +217,12 @@ fn fmt_reports_files_it_cannot_format_and_continues() {
     assert_eq!(lines.len(), 4, "{error}");
     assert_eq!(
         lines[0],
-        "Error: expected a Backseat source file with the extension `.bs`, found `answer.txt`"
+        "[E0026] Error: expected a Backseat source file with the extension `.bs`, found \
+         `answer.txt`"
     );
-    assert!(lines[1].starts_with("Error: cannot read the source file missing.bs: "));
-    assert!(lines[2].starts_with("Error: the source file binary.bs is not valid UTF-8: "));
-    assert!(lines[3].starts_with("Error: cannot read the source file dir.bs: "));
+    assert!(lines[1].starts_with("[E0027] Error: cannot read the source file missing.bs: "));
+    assert!(lines[2].starts_with("[E0028] Error: the source file binary.bs is not valid UTF-8: "));
+    assert!(lines[3].starts_with("[E0027] Error: cannot read the source file dir.bs: "));
     assert_eq!(workspace.read("answer.txt"), UNFORMATTED);
     assert_eq!(
         workspace.read("a.bs"),
@@ -242,7 +244,7 @@ fn fmt_reports_files_it_cannot_write() {
     }
     let error = assert_failure(&workspace.backseat(&["fmt", "a.bs"]));
     assert!(
-        error.starts_with("Error: cannot write the source file a.bs: "),
+        error.starts_with("[E0031] Error: cannot write the source file a.bs: "),
         "{error}"
     );
     assert_eq!(workspace.read("a.bs"), UNFORMATTED);

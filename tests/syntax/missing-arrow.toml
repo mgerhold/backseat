@@ -5,6 +5,7 @@ outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
+code = "E0021"
 message = "expected `~>`, found `I32`"
 line = 1
 column = 17

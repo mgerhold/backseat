@@ -7,6 +7,7 @@ use backseat_diagnostics::{Diagnostic, Diagnostics};
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::SyntaxKind;
+use crate::codes;
 use crate::literal::{self, Malformed};
 
 /// The byte order mark U+FEFF.
@@ -187,6 +188,7 @@ impl Lexer<'_> {
             self.bump();
             self.error(
                 Diagnostic::error("byte order mark is not allowed")
+                    .with_code(codes::BYTE_ORDER_MARK)
                     .with_help("save the file as UTF-8 without a byte order mark"),
                 0..self.position,
             );
@@ -286,6 +288,7 @@ impl Lexer<'_> {
                 (None, _) => {
                     self.error(
                         Diagnostic::error("unterminated block comment")
+                            .with_code(codes::UNTERMINATED_BLOCK_COMMENT)
                             .with_help("close the comment with `*/`"),
                         start..start + 2,
                     );
@@ -323,6 +326,7 @@ impl Lexer<'_> {
                     "bidirectional formatting character {} in a comment",
                     code_point(c)
                 ))
+                .with_code(codes::BIDIRECTIONAL_FORMATTING_CHARACTER)
                 .with_note(
                     "bidirectional formatting characters can make source text appear \
                      different from how the compiler reads it (CVE-2021-42574)",
@@ -337,6 +341,7 @@ impl Lexer<'_> {
     fn lone_carriage_return(&mut self, start: usize) {
         self.error(
             Diagnostic::error("lone carriage return; use `\\n` or `\\r\\n` line endings")
+                .with_code(codes::LONE_CARRIAGE_RETURN)
                 .with_help(
                     "a carriage return (U+000D) is only allowed directly before a line feed \
                      (U+000A)",
@@ -362,6 +367,7 @@ impl Lexer<'_> {
                         Diagnostic::error(format!(
                             "identifier `{text}` is not in Unicode Normalization Form C"
                         ))
+                        .with_code(codes::IDENTIFIER_NOT_NFC)
                         .with_help(format!(
                             "write it in its NFC form `{nfc}` ({})",
                             code_points(&nfc)
@@ -425,9 +431,16 @@ impl Lexer<'_> {
                 range,
             ),
             Malformed::Suffix { range } => (
-                Diagnostic::error("integer literal suffixes are not supported"),
+                // A later decision may introduce suffixes (decision 0005, §6).
+                Diagnostic::error("integer literal suffixes are not supported")
+                    .with_code(codes::NOT_SUPPORTED_YET),
                 range,
             ),
+        };
+        let diagnostic = if diagnostic.code().is_some() {
+            diagnostic
+        } else {
+            diagnostic.with_code(codes::MALFORMED_INTEGER_LITERAL)
         };
         self.error(diagnostic, start + range.start..start + range.end);
     }
@@ -447,11 +460,12 @@ impl Lexer<'_> {
             self.bump();
         }
         let text = self.text_from(start);
-        let mut diagnostic = if count == 1 {
-            Diagnostic::error(format!("unexpected character {}", describe(first)))
+        let message = if count == 1 {
+            format!("unexpected character {}", describe(first))
         } else {
-            Diagnostic::error(format!("unexpected characters {}", describe_run(text)))
+            format!("unexpected characters {}", describe_run(text))
         };
+        let mut diagnostic = Diagnostic::error(message).with_code(codes::UNEXPECTED_CHARACTER);
         if other_whitespace {
             diagnostic = diagnostic
                 .with_help("only space, tab, `\\n` and `\\r\\n` are whitespace in Backseat source");

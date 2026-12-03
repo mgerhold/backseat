@@ -370,7 +370,29 @@
 //! assert_eq!(messages, ["unsupported operator `(`"]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! # Diagnostic codes
+//!
+//! Every lexical and syntax diagnostic has a code (development guide §6.1).
+//! The codes are grouped by cause, one code per kind of fix; each diagnostic
+//! keeps its specific message:
+//!
+//! | Code | Cause | Messages |
+//! | --- | --- | --- |
+//! | `E0014` | Unexpected character | "unexpected character …", "unexpected characters …" |
+//! | `E0015` | Malformed integer literal | "uppercase prefix …", "missing digits after …", "`_` is only allowed between digits", "leading zeros are not allowed in decimal literals…", "invalid digit … in … literal" |
+//! | `E0016` | Unterminated block comment | "unterminated block comment" |
+//! | `E0017` | Lone carriage return | "lone carriage return; use `\n` or `\r\n` line endings" |
+//! | `E0018` | Byte order mark | "byte order mark is not allowed" |
+//! | `E0019` | Bidirectional formatting character in a comment | "bidirectional formatting character … in a comment" |
+//! | `E0020` | Identifier not in Unicode Normalization Form C | "identifier … is not in Unicode Normalization Form C" |
+//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage) |
+//! | `E0022` | Unclosed delimiter | "unclosed `{`" |
+//! | `E0023` | Syntax not supported yet | "parameters are not supported yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "`;` is not supported yet; …", "integer literal suffixes are not supported" |
+//! | `E0024` | Operator not in the operator environment | "unsupported operator …" |
+//! | `E0025` | Expression nested too deeply | "expression is nested too deeply" |
 
+mod codes;
 pub mod cst;
 mod expression;
 mod lexer;

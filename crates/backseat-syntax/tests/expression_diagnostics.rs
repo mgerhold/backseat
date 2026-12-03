@@ -6,7 +6,7 @@
 #![cfg(test)]
 
 use backseat_base::SourceMap;
-use backseat_diagnostics::{Diagnostic, Severity};
+use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use backseat_syntax::{OperatorEnvironment, Parse, parse, parse_with_environment};
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
@@ -373,4 +373,41 @@ fn diagnostics_of_all_stages_are_ordered_by_position() {
             ),
         ]
     );
+}
+
+#[test]
+fn diagnostics_have_the_code_of_their_cause() {
+    let without_call = |text: &str| diagnostics_with(&body(text), &OperatorEnvironment::new());
+    let cases = [
+        // Unexpected token.
+        (diagnostics(&body("1 2")), "E0021"),
+        (diagnostics(&body("f(,)")), "E0021"),
+        (diagnostics(&body("f(1 2)")), "E0021"),
+        (diagnostics(&body("f(")), "E0021"),
+        (diagnostics(&body(")")), "E0021"),
+        // Syntax not supported yet.
+        (diagnostics(&body("(1)")), "E0023"),
+        (diagnostics(&body("{ 1 }")), "E0023"),
+        (diagnostics(&body("1;")), "E0023"),
+        // Unsupported operator.
+        (diagnostics(&body("1 + 2")), "E0024"),
+        (diagnostics(&body("-1")), "E0024"),
+        (without_call("f()"), "E0024"),
+        // Expression nested too deeply.
+        (
+            diagnostics(&body(&format!("f{}", "()".repeat(256)))),
+            "E0025",
+        ),
+    ];
+    for (diagnostics, code) in cases {
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected exactly one diagnostic, got {diagnostics:#?}");
+        };
+        assert_eq!(
+            diagnostic.code().map(DiagnosticCode::as_str),
+            Some(code),
+            "{}",
+            diagnostic.message()
+        );
+    }
 }

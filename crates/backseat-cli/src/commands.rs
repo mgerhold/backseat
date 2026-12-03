@@ -4,23 +4,26 @@
 //!
 //! Errors that are not diagnostics of the program ([`DriverError`]) are rendered as diagnostics
 //! without a source location, with the same renderer and color mode, so all output on stderr
-//! has one format.
+//! has one format. They carry the code of their cause ([`DriverError::code`]); a failure to
+//! write the dump to stdout has the code `E0031` of other unwritable outputs.
 //!
 //! If a command fails because the program has errors, a summary follows the diagnostics, in the
 //! same `Error:` format: ``Error: could not compile `<file>` due to <n> error(s)``, where `<file>`
 //! is the path as given on the command line and `<n>` counts the shown error diagnostics
-//! (warnings and notes are not counted; `dump` shows only the diagnostics of its stage). Successful commands and failures that are not errors in the program
-//! print no summary.
+//! (warnings and notes are not counted; `dump` shows only the diagnostics of its stage). The
+//! summary is not a diagnostic of its own and has no code. Successful commands and failures that
+//! are not errors in the program print no summary.
 
 use std::io::Write;
 
 use backseat_base::{SourceMap, Target};
-use backseat_diagnostics::{ColorMode, Diagnostic, Renderer, Severity};
+use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer, Severity};
 use backseat_driver::{
     BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage, LinkerDriver,
 };
 
 use crate::args::{self, BuildArgs, CheckArgs, DumpArgs};
+use crate::codes;
 
 /// The note attached to internal compiler errors.
 const INTERNAL_ERROR_NOTE: &str = concat!(
@@ -109,8 +112,8 @@ pub(crate) fn dump(
         Ok(DumpOutcome::Text(text)) => {
             let written = out.write_all(text.as_bytes()).and_then(|()| out.flush());
             if let Some(message) = write_error_message(written) {
-                let _ = Renderer::new(&SourceMap::new(), color)
-                    .render(&error_diagnostic(message, false), err);
+                let diagnostic = error_diagnostic(message, codes::UNWRITABLE_OUTPUT, false);
+                let _ = Renderer::new(&SourceMap::new(), color).render(&diagnostic, err);
                 outcome = Outcome::Failure;
             }
         }
@@ -196,15 +199,23 @@ fn summary_message(file: &str, errors: usize) -> String {
 
 /// Renders `error` to `out` and returns [`Outcome::Failure`].
 fn report_error(error: &DriverError, color: ColorMode, out: &mut impl Write) -> Outcome {
-    let diagnostic = error_diagnostic(error.to_string(), matches!(error, DriverError::Internal(_)));
+    let diagnostic = error_diagnostic(
+        error.to_string(),
+        error.code(),
+        matches!(error, DriverError::Internal(_)),
+    );
     let _ = Renderer::new(&SourceMap::new(), color).render(&diagnostic, out);
     Outcome::Failure
 }
 
-/// The diagnostic that reports a driver error with `message`; an internal compiler error gets a
-/// note that it is a compiler bug.
-fn error_diagnostic(message: String, internal: bool) -> Diagnostic {
-    let diagnostic = Diagnostic::error(message);
+/// The diagnostic that reports an error with `message` and `code`; an internal compiler error
+/// gets a note that it is a compiler bug.
+fn error_diagnostic(
+    message: String,
+    code: impl Into<DiagnosticCode>,
+    internal: bool,
+) -> Diagnostic {
+    let diagnostic = Diagnostic::error(message).with_code(code);
     if internal {
         diagnostic.with_note(INTERNAL_ERROR_NOTE)
     } else {
@@ -227,10 +238,11 @@ mod tests {
 
     #[test]
     fn internal_error_is_reported_as_compiler_bug() {
-        let diagnostic = error_diagnostic("internal compiler error: oops".to_owned(), true);
+        let diagnostic =
+            error_diagnostic("internal compiler error: oops".to_owned(), "E0034", true);
         assert_eq!(
             render(&diagnostic),
-            "Error: internal compiler error: oops\n  Note: this is a bug in the Backseat \
+            "[E0034] Error: internal compiler error: oops\n  Note: this is a bug in the Backseat \
              compiler; please report it at https://github.com/mgerhold/backseat/issues\n"
         );
     }
@@ -265,7 +277,7 @@ mod tests {
 
     #[test]
     fn other_errors_have_no_note() {
-        let diagnostic = error_diagnostic("cannot read".to_owned(), false);
-        assert_eq!(render(&diagnostic), "Error: cannot read\n");
+        let diagnostic = error_diagnostic("cannot read".to_owned(), "E0027", false);
+        assert_eq!(render(&diagnostic), "[E0027] Error: cannot read\n");
     }
 }

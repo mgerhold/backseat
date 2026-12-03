@@ -5,13 +5,15 @@
 //! the others. Everything is reported to a writer (stderr in the executable) in the format of
 //! the other commands:
 //!
-//! - A file that cannot be read, is not valid UTF-8 or does not have the extension `.bs` is
-//!   reported as an error without a source location and left unchanged.
+//! - A file that cannot be read, is not valid UTF-8, is too large or does not have the
+//!   extension `.bs` is reported as an error without a source location and left unchanged,
+//!   with the message and code of the driver's error for the same cause (`E0026`–`E0029`).
 //! - The lexical and syntax diagnostics of a file are rendered like the compiler's and followed
-//!   by the summary ``Error: could not format `<file>` completely due to <n> error(s)``. Only the
-//!   functions without errors are formatted; the file is still written.
+//!   by the summary ``Error: could not format `<file>` completely due to <n> error(s)``, which
+//!   has no code. Only the functions without errors are formatted; the file is still written.
 //! - With `--check`, nothing is written, and every file whose formatted text differs is
-//!   reported as ``Error: `<file>` would be reformatted``.
+//!   reported as ``[E0035] Error: `<file>` would be reformatted``.
+//! - A file that cannot be written is reported with the code `E0031`.
 //!
 //! A file is rewritten only if its formatted text differs from its text. The command fails if
 //! any file was reported.
@@ -20,9 +22,11 @@ use std::io::Write;
 use std::path::Path;
 
 use backseat_base::SourceMap;
-use backseat_diagnostics::{ColorMode, Diagnostic, Renderer, Severity};
+use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer, Severity};
+use backseat_driver::DriverError;
 
 use crate::args::FmtArgs;
+use crate::codes;
 use crate::commands::Outcome;
 
 /// The extension of Backseat source files, without the dot.
@@ -44,16 +48,19 @@ fn format_file(path: &Path, check: bool, color: ColorMode, out: &mut impl Write)
     let name = path.display().to_string();
     let text = match read_source(path) {
         Ok(text) => text,
-        Err(message) => return report(&message, color, out),
+        Err(error) => return report(&error.to_string(), error.code(), color, out),
     };
     let mut sources = SourceMap::new();
     let file = match sources.add(name.as_str(), text.as_str()) {
         Ok(file) => file,
-        Err(error) => return report(&error.to_string(), color, out),
+        Err(error) => {
+            let error = DriverError::Source(error);
+            return report(&error.to_string(), error.code(), color, out);
+        }
     };
     let formatted = match backseat_fmt::format(file, &text) {
         Ok(formatted) => formatted,
-        Err(error) => return report(&error.to_string(), color, out),
+        Err(error) => return report(&error.to_string(), codes::SOURCE_LIMIT, color, out),
     };
 
     let mut outcome = Outcome::Success;
@@ -64,16 +71,17 @@ fn format_file(path: &Path, check: bool, color: ColorMode, out: &mut impl Write)
     }
     if formatted.diagnostics().has_errors() {
         let errors = formatted.diagnostics().count(Severity::Error);
-        report(&summary_message(&name, errors), color, out);
+        summarize(&summary_message(&name, errors), color, out);
         outcome = Outcome::Failure;
     }
     if formatted.text() != text {
         if check {
-            report(&format!("`{name}` would be reformatted"), color, out);
+            let message = format!("`{name}` would be reformatted");
+            report(&message, codes::NOT_FORMATTED, color, out);
             outcome = Outcome::Failure;
         } else if let Err(error) = std::fs::write(path, formatted.text()) {
             let message = format!("cannot write the source file {name}: {error}");
-            report(&message, color, out);
+            report(&message, codes::UNWRITABLE_OUTPUT, color, out);
             outcome = Outcome::Failure;
         }
     }
@@ -81,24 +89,24 @@ fn format_file(path: &Path, check: bool, color: ColorMode, out: &mut impl Write)
 }
 
 /// Reads the source file at `path`, which must have the extension `.bs` (exact and
-/// case-sensitive, as for `check` and `build`), or returns the error message.
-fn read_source(path: &Path) -> Result<String, String> {
-    let name = path.display();
+/// case-sensitive, as for `check` and `build`). The errors are those of the driver, with the
+/// same messages and codes.
+fn read_source(path: &Path) -> Result<String, DriverError> {
     if path
         .extension()
         .is_none_or(|extension| extension != SOURCE_EXTENSION)
     {
-        return Err(format!(
-            "expected a Backseat source file with the extension `.bs`, found `{name}`"
-        ));
+        return Err(DriverError::NotBackseatSource {
+            path: path.to_owned(),
+        });
     }
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("cannot read the source file {name}: {error}"))?;
-    String::from_utf8(bytes).map_err(|error| {
-        format!(
-            "the source file {name} is not valid UTF-8: {}",
-            error.utf8_error()
-        )
+    let bytes = std::fs::read(path).map_err(|source| DriverError::ReadInput {
+        path: path.to_owned(),
+        source,
+    })?;
+    String::from_utf8(bytes).map_err(|error| DriverError::InvalidUtf8 {
+        path: path.to_owned(),
+        source: error.utf8_error(),
     })
 }
 
@@ -108,11 +116,23 @@ fn summary_message(file: &str, errors: usize) -> String {
     format!("could not format `{file}` completely due to {errors} {noun}")
 }
 
-/// Renders an error with `message` and without a source location to `out` and returns
-/// [`Outcome::Failure`].
-fn report(message: &str, color: ColorMode, out: &mut impl Write) -> Outcome {
-    let _ = Renderer::new(&SourceMap::new(), color).render(&Diagnostic::error(message), out);
+/// Renders an error with `message` and `code` and without a source location to `out` and
+/// returns [`Outcome::Failure`].
+fn report(
+    message: &str,
+    code: impl Into<DiagnosticCode>,
+    color: ColorMode,
+    out: &mut impl Write,
+) -> Outcome {
+    let diagnostic = Diagnostic::error(message).with_code(code);
+    let _ = Renderer::new(&SourceMap::new(), color).render(&diagnostic, out);
     Outcome::Failure
+}
+
+/// Renders the summary of a file with syntax errors, `message`, to `out`. The summary is not a
+/// diagnostic of its own and has no code.
+fn summarize(message: &str, color: ColorMode, out: &mut impl Write) {
+    let _ = Renderer::new(&SourceMap::new(), color).render(&Diagnostic::error(message), out);
 }
 
 #[cfg(test)]

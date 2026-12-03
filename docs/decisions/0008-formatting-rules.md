@@ -6,6 +6,8 @@
 
 Amended 2026-12-03 (approved by the project owner): clarifications found while implementing the formatter (#83): body contents are always one level deeper than the function, also when the header has continuation lines ([formatting model](#formatting-model)); blank lines next to comments in continuation positions are removed ([§3](#3-blank-lines)); each comment of a comment-only body is on its own line ([§4](#4-function-declarations-and-bodies)); a comment after `(` forces the split layout only if the call has arguments, and a multi-line block comment always ends its line ([§5](#5-comments)); the indentation of a split call whose `(` is on a continuation line, empty argument lists and comments between a call and its following token in the width check ([§6](#6-line-width-calls-and-trailing-commas)); the messages of `backseat fmt` ([§7](#7-syntax-errors)).
 
+Amended 2026-12-03 (approved by the project owner): the `--check` message of `backseat fmt` carries the diagnostic code `E0035` ([§7](#7-syntax-errors), #116); its text is unchanged.
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended when the syntax grows (parameters, statements, operators, user-defined syntax), and they must not be read as long-term formatting policy. The other rules are intended to remain valid.
 
 ## Context
@@ -181,7 +183,7 @@ Lines can still exceed 100 columns where no call can be split: long headers, a l
 - `backseat fmt --check <files>` writes nothing. It reports every file that would change and the diagnostics of every file with errors, and exits with status 1 if there is at least one of either.
 - Otherwise the exit status is 0. Usage errors exit with status 2, as for every command ([development §5](../architecture/development.md#5-cli-and-developer-facing-tooling)). A file that cannot be read or is not valid UTF-8 is reported, left unchanged and makes the command exit with status 1 (proposed).
 - Semantic diagnostics are never computed or reported by `backseat fmt`.
-- **Messages** (owner, amended 2026-12-03): all output goes to stderr in the format of the other commands. A file's diagnostics are followed by the summary ``Error: could not format `<file>` completely due to <n> error(s)``, also with `--check`. With `--check`, a file that would change is reported as ``Error: `<file>` would be reformatted``. Per file, the order is diagnostics, summary, then "would be reformatted".
+- **Messages** (owner, amended 2026-12-03): all output goes to stderr in the format of the other commands. A file's diagnostics are followed by the summary ``Error: could not format `<file>` completely due to <n> error(s)``, also with `--check`. With `--check`, a file that would change is reported as ``[E0035] Error: `<file>` would be reformatted`` (amended 2026-12-03: the code `E0035` of [development §6.1](../architecture/development.md#61-diagnostic-codes); the summary has no code). Per file, the order is diagnostics, summary, then "would be reformatted".
 
 ### 8. Configuration
 

@@ -3,6 +3,7 @@ outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
+code = "E0022"
 message = "unclosed `{`"
 line = 1
 column = 24
