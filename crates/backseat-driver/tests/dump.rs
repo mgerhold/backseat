@@ -1,0 +1,197 @@
+//! Tests of dumping the intermediate representations of a source file through the driver API
+//! ([`Compilation::dump`]). The dump formats belong to the crates that own the representations;
+//! these tests check that the driver returns each stage's dump and which stages need an
+//! error-free program. The snapshots of the dumps are taken through the CLI
+//! (`backseat-cli/tests/dump.rs`).
+#![cfg(test)]
+
+use backseat_base::Target;
+use backseat_driver::{Compilation, DumpOutcome, DumpStage};
+use tempfile::TempDir;
+
+/// The Milestone 1 reference program `examples/answer.bs`.
+const REFERENCE_PROGRAM: &str =
+    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+
+/// A program with a syntax error and a semantic error.
+const INVALID_PROGRAM: &str =
+    "function answer() I32 { 42 }\nfunction main() ~> I32 { missing() }\n";
+
+/// Every dump stage.
+const STAGES: [DumpStage; 5] = [
+    DumpStage::Tokens,
+    DumpStage::Cst,
+    DumpStage::Ast,
+    DumpStage::Bir,
+    DumpStage::LlvmIr,
+];
+
+/// Loads `text` as the source file `name` in a fresh directory. The directory is returned so
+/// that it lives as long as the compilation is used.
+fn load(name: &str, text: &str) -> (TempDir, Compilation) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(&path, text).unwrap();
+    let compilation = Compilation::load(path).unwrap();
+    (dir, compilation)
+}
+
+/// The dump text of `stage`; fails the test if the outcome is not a text.
+fn dump(compilation: &Compilation, stage: DumpStage) -> String {
+    match compilation
+        .dump(stage, Target::x86_64_unknown_linux_gnu())
+        .unwrap()
+    {
+        DumpOutcome::Text(text) => text,
+        DumpOutcome::HasErrors => panic!("{stage:?} was not dumped"),
+    }
+}
+
+#[test]
+fn dumps_come_from_the_owning_crates() {
+    let (_dir, compilation) = load("answer.bs", REFERENCE_PROGRAM);
+    let lexed = backseat_syntax::lex(compilation.file(), REFERENCE_PROGRAM).unwrap();
+    assert_eq!(dump(&compilation, DumpStage::Tokens), lexed.dump());
+    assert_eq!(
+        dump(&compilation, DumpStage::Cst),
+        compilation.parse().dump()
+    );
+    assert_eq!(
+        dump(&compilation, DumpStage::Ast),
+        compilation.database().ast().dump()
+    );
+    let bir = dump(&compilation, DumpStage::Bir);
+    assert!(bir.contains("function fn0 answer() ~> I32 {"), "{bir}");
+    assert!(bir.contains("function fn1 main() ~> I32 {"), "{bir}");
+}
+
+#[test]
+fn llvm_ir_is_lowered_for_the_target_with_the_file_name_as_module_name() {
+    let (_dir, compilation) = load("answer.bs", REFERENCE_PROGRAM);
+    let ir = dump(&compilation, DumpStage::LlvmIr);
+    assert!(ir.starts_with("; ModuleID = 'answer.bs'\n"), "{ir}");
+    assert!(
+        ir.contains("target triple = \"x86_64-unknown-linux-gnu\""),
+        "{ir}"
+    );
+    assert!(ir.contains("define"), "{ir}");
+}
+
+#[test]
+fn dumps_are_deterministic() {
+    let (_first_dir, first) = load("answer.bs", REFERENCE_PROGRAM);
+    let (_second_dir, second) = load("answer.bs", REFERENCE_PROGRAM);
+    for stage in STAGES {
+        assert_eq!(dump(&first, stage), dump(&second, stage), "{stage:?}");
+    }
+}
+
+#[test]
+fn syntax_stages_are_dumped_for_files_with_errors() {
+    let (_dir, compilation) = load("invalid.bs", INVALID_PROGRAM);
+    assert!(compilation.has_errors());
+    for stage in [DumpStage::Tokens, DumpStage::Cst, DumpStage::Ast] {
+        assert!(!stage.requires_error_free_program(), "{stage:?}");
+    }
+    let lexed = backseat_syntax::lex(compilation.file(), INVALID_PROGRAM).unwrap();
+    assert_eq!(dump(&compilation, DumpStage::Tokens), lexed.dump());
+    assert_eq!(
+        dump(&compilation, DumpStage::Cst),
+        compilation.parse().dump()
+    );
+    assert_eq!(
+        dump(&compilation, DumpStage::Ast),
+        compilation.database().ast().dump()
+    );
+    assert!(dump(&compilation, DumpStage::Ast).contains("missing"));
+}
+
+#[test]
+fn bir_and_llvm_ir_require_an_error_free_program() {
+    let (_dir, compilation) = load("invalid.bs", INVALID_PROGRAM);
+    for stage in [DumpStage::Bir, DumpStage::LlvmIr] {
+        assert!(stage.requires_error_free_program(), "{stage:?}");
+        assert_eq!(
+            compilation
+                .dump(stage, Target::x86_64_unknown_linux_gnu())
+                .unwrap(),
+            DumpOutcome::HasErrors,
+            "{stage:?}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_entry_point_is_an_error_for_bir_and_llvm_ir() {
+    // Without `main`, the file is not a program: the entry-point check reports an error.
+    let (_dir, compilation) = load("lib.bs", "function answer() ~> I32 { 42 }\n");
+    assert_ne!(dump(&compilation, DumpStage::Ast), "");
+    assert_eq!(
+        compilation
+            .dump(DumpStage::LlvmIr, Target::x86_64_unknown_linux_gnu())
+            .unwrap(),
+        DumpOutcome::HasErrors
+    );
+}
+
+/// The messages of the diagnostics of `stage`.
+fn diagnostic_messages(compilation: &Compilation, stage: DumpStage) -> Vec<String> {
+    compilation
+        .dump_diagnostics(stage)
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic.message().to_owned())
+        .collect()
+}
+
+#[test]
+fn each_stage_has_the_diagnostics_of_the_stages_that_produce_it() {
+    // A lexical error (`042`), a syntax error (missing `~>`) and a semantic error (`missing`).
+    let (_dir, compilation) = load(
+        "invalid.bs",
+        "function answer() I32 { 042 }\nfunction main() ~> I32 { missing() }\n",
+    );
+    let lexical = "leading zeros are not allowed in decimal literals";
+    assert_eq!(
+        diagnostic_messages(&compilation, DumpStage::Tokens),
+        [format!("{lexical}; use `0o42` for an octal value")]
+    );
+    for stage in [DumpStage::Cst, DumpStage::Ast] {
+        let messages = diagnostic_messages(&compilation, stage);
+        assert_eq!(messages.len(), 2, "{stage:?}: {messages:?}");
+        assert!(messages[0].contains("expected `~>`"), "{messages:?}");
+        assert!(messages[1].starts_with(lexical), "{messages:?}");
+        assert_eq!(
+            *compilation.dump_diagnostics(stage).unwrap(),
+            *compilation.parse().diagnostics().as_slice()
+        );
+    }
+    assert_eq!(compilation.diagnostics().len(), 3);
+    for stage in [DumpStage::Bir, DumpStage::LlvmIr] {
+        assert_eq!(
+            *compilation.dump_diagnostics(stage).unwrap(),
+            *compilation.diagnostics(),
+            "{stage:?}"
+        );
+    }
+}
+
+#[test]
+fn semantic_errors_are_not_diagnostics_of_the_syntax_stages() {
+    let (_dir, compilation) = load("unresolved.bs", "function main() ~> I32 { missing() }\n");
+    assert!(compilation.has_errors());
+    for stage in [DumpStage::Tokens, DumpStage::Cst, DumpStage::Ast] {
+        assert_eq!(
+            *compilation.dump_diagnostics(stage).unwrap(),
+            [],
+            "{stage:?}"
+        );
+    }
+    for stage in [DumpStage::Bir, DumpStage::LlvmIr] {
+        assert_eq!(
+            diagnostic_messages(&compilation, stage).len(),
+            1,
+            "{stage:?}"
+        );
+    }
+}

@@ -1,5 +1,6 @@
-//! The subcommands `check` and `build`: they call the driver, render diagnostics and errors to
-//! a writer (stderr in the executable) and return the [`Outcome`] of the command.
+//! The subcommands `check`, `build` and `dump`: they call the driver, render diagnostics and
+//! errors to a writer (stderr in the executable) and return the [`Outcome`] of the command.
+//! `dump` writes its dump text to a second writer (stdout in the executable).
 //!
 //! Errors that are not diagnostics of the program ([`DriverError`]) are rendered as diagnostics
 //! without a source location, with the same renderer and color mode, so all output on stderr
@@ -7,17 +8,19 @@
 //!
 //! If a command fails because the program has errors, a summary follows the diagnostics, in the
 //! same `Error:` format: ``Error: could not compile `<file>` due to <n> error(s)``, where `<file>`
-//! is the path as given on the command line and `<n>` counts the error diagnostics (warnings and
-//! notes are not counted). Successful commands and failures that are not errors in the program
+//! is the path as given on the command line and `<n>` counts the shown error diagnostics
+//! (warnings and notes are not counted; `dump` shows only the diagnostics of its stage). Successful commands and failures that are not errors in the program
 //! print no summary.
 
 use std::io::Write;
 
-use backseat_base::SourceMap;
+use backseat_base::{SourceMap, Target};
 use backseat_diagnostics::{ColorMode, Diagnostic, Renderer, Severity};
-use backseat_driver::{BuildOptions, BuildOutcome, Compilation, DriverError, LinkerDriver};
+use backseat_driver::{
+    BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage, LinkerDriver,
+};
 
-use crate::args::{BuildArgs, CheckArgs};
+use crate::args::{self, BuildArgs, CheckArgs, DumpArgs};
 
 /// The note attached to internal compiler errors.
 const INTERNAL_ERROR_NOTE: &str = concat!(
@@ -41,9 +44,9 @@ pub(crate) fn check(args: &CheckArgs, color: ColorMode, out: &mut impl Write) ->
         Ok(compilation) => compilation,
         Err(error) => return report_error(&error, color, out),
     };
-    render_diagnostics(&compilation, color, out);
+    render_diagnostics(&compilation, compilation.diagnostics(), color, out);
     if compilation.has_errors() {
-        report_compile_failure(&compilation, color, out)
+        report_compile_failure(&compilation, compilation.diagnostics(), color, out)
     } else {
         Outcome::Success
     }
@@ -57,7 +60,7 @@ pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) ->
         Ok(compilation) => compilation,
         Err(error) => return report_error(&error, color, out),
     };
-    render_diagnostics(&compilation, color, out);
+    render_diagnostics(&compilation, compilation.diagnostics(), color, out);
     let options = BuildOptions {
         linker: LinkerDriver::from_environment(),
         output: args.output.clone(),
@@ -65,29 +68,115 @@ pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) ->
     };
     match compilation.build(&options) {
         Ok(BuildOutcome::Executable(_)) => Outcome::Success,
-        Ok(BuildOutcome::HasErrors) => report_compile_failure(&compilation, color, out),
+        Ok(BuildOutcome::HasErrors) => {
+            report_compile_failure(&compilation, compilation.diagnostics(), color, out)
+        }
         Err(error) => report_error(&error, color, out),
     }
 }
 
-/// Renders all diagnostics of `compilation` to `out`.
-fn render_diagnostics(compilation: &Compilation, color: ColorMode, out: &mut impl Write) {
+/// Runs `backseat dump`: loads the file, renders the diagnostics of the requested stage to
+/// `err` and writes the dump of the stage to `out`.
+///
+/// The driver selects the diagnostics of the stage ([`Compilation::dump_diagnostics`]): lexical
+/// for tokens, lexical and syntax for CST and AST, all for BIR and LLVM IR. Only they are shown
+/// and counted for the exit status and the summary. Tokens, CST and AST are written also for a
+/// file with errors, which still fails with the summary after the diagnostics. BIR and LLVM IR
+/// need a file without errors; otherwise nothing is written to `out`. LLVM IR is lowered for the
+/// default target `x86_64-unknown-linux-gnu`.
+///
+/// If `out` is closed early (a broken pipe, e.g. `backseat dump cst a.bs | head`), the rest of
+/// the dump is dropped quietly and the outcome is the one the command would otherwise have. Any
+/// other failure to write the dump is reported as an error and fails the command.
+pub(crate) fn dump(
+    args: &DumpArgs,
+    color: ColorMode,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Outcome {
+    let compilation = match Compilation::load(&args.file) {
+        Ok(compilation) => compilation,
+        Err(error) => return report_error(&error, color, err),
+    };
+    let stage = driver_stage(args.stage);
+    let diagnostics = match compilation.dump_diagnostics(stage) {
+        Ok(diagnostics) => diagnostics,
+        Err(error) => return report_error(&error, color, err),
+    };
+    render_diagnostics(&compilation, &diagnostics, color, err);
+    let mut outcome = Outcome::Success;
+    match compilation.dump(stage, Target::x86_64_unknown_linux_gnu()) {
+        Ok(DumpOutcome::Text(text)) => {
+            let written = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+            if let Some(message) = write_error_message(written) {
+                let _ = Renderer::new(&SourceMap::new(), color)
+                    .render(&error_diagnostic(message, false), err);
+                outcome = Outcome::Failure;
+            }
+        }
+        Ok(DumpOutcome::HasErrors) => {}
+        Err(error) => return report_error(&error, color, err),
+    }
+    if has_errors(&diagnostics) {
+        report_compile_failure(&compilation, &diagnostics, color, err)
+    } else {
+        outcome
+    }
+}
+
+/// The error message for the result of writing the dump to stdout, or `None` if writing
+/// succeeded or the reader closed the pipe ([`std::io::ErrorKind::BrokenPipe`]), which ends the
+/// dump quietly.
+fn write_error_message(written: std::io::Result<()>) -> Option<String> {
+    match written {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            Some(format!("cannot write the dump to stdout: {error}"))
+        }
+        _ => None,
+    }
+}
+
+/// The driver's dump stage for the command-line value `stage`.
+const fn driver_stage(stage: args::DumpStage) -> DumpStage {
+    match stage {
+        args::DumpStage::Tokens => DumpStage::Tokens,
+        args::DumpStage::Cst => DumpStage::Cst,
+        args::DumpStage::Ast => DumpStage::Ast,
+        args::DumpStage::Bir => DumpStage::Bir,
+        args::DumpStage::LlvmIr => DumpStage::LlvmIr,
+    }
+}
+
+/// Renders `diagnostics`, which refer to the sources of `compilation`, to `out`.
+fn render_diagnostics(
+    compilation: &Compilation,
+    diagnostics: &[Diagnostic],
+    color: ColorMode,
+    out: &mut impl Write,
+) {
     let renderer = Renderer::new(compilation.sources(), color);
-    for diagnostic in compilation.diagnostics() {
+    for diagnostic in diagnostics {
         // A failure to write (e.g. a closed pipe) is not reported; the exit status still is.
         let _ = renderer.render(diagnostic, out);
     }
 }
 
-/// Renders the summary of a compilation that failed because of errors in the program to `out`
-/// and returns [`Outcome::Failure`].
+/// Whether `diagnostics` contain an error.
+fn has_errors(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity() == Severity::Error)
+}
+
+/// Renders the summary of a compilation that failed because of the errors in `diagnostics` (the
+/// shown diagnostics of the program) to `out` and returns [`Outcome::Failure`].
 fn report_compile_failure(
     compilation: &Compilation,
+    diagnostics: &[Diagnostic],
     color: ColorMode,
     out: &mut impl Write,
 ) -> Outcome {
-    let errors = compilation
-        .diagnostics()
+    let errors = diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.severity() == Severity::Error)
         .count();
@@ -155,6 +244,22 @@ mod tests {
         assert_eq!(
             summary_message("src/answer.bs", 2),
             "could not compile `src/answer.bs` due to 2 errors"
+        );
+    }
+
+    #[test]
+    fn broken_pipe_ends_the_dump_quietly() {
+        assert_eq!(write_error_message(Ok(())), None);
+        let broken_pipe = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        assert_eq!(write_error_message(Err(broken_pipe)), None);
+    }
+
+    #[test]
+    fn other_write_errors_are_reported() {
+        let error = std::io::Error::new(std::io::ErrorKind::StorageFull, "no space left");
+        assert_eq!(
+            write_error_message(Err(error)).as_deref(),
+            Some("cannot write the dump to stdout: no space left")
         );
     }
 

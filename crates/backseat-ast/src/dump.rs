@@ -1,7 +1,7 @@
 //! Deterministic textual dump of an AST.
 //!
-//! The format is for debugging and snapshot tests (later `backseat dump
-//! ast`); it is not parsed back. Its output depends only on the AST, never
+//! The format is for debugging and snapshot tests (`backseat dump ast`);
+//! it is not parsed back. Its output depends only on the AST, never
 //! on addresses or hash order. See the [crate documentation](crate#dump-format)
 //! for the format and an example.
 

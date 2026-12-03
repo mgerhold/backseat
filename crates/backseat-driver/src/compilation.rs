@@ -1,11 +1,14 @@
-//! The compilation of one source file: loading and analysis ([`Compilation::load`]) and
-//! building an executable ([`Compilation::build`]).
+//! The compilation of one source file: loading and analysis ([`Compilation::load`]), building
+//! an executable ([`Compilation::build`]) and dumping its intermediate representations
+//! ([`Compilation::dump`]).
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use backseat_base::{FileId, SourceMap};
+use backseat_base::{FileId, SourceMap, Target};
 use backseat_codegen_llvm::{LlvmContext, lower_program};
 use backseat_diagnostics::Diagnostic;
+use backseat_ir::Program;
 use backseat_sema::{CheckedBir, Database};
 use backseat_syntax::Parse;
 
@@ -49,6 +52,45 @@ pub enum BuildOutcome {
     Executable(PathBuf),
     /// The program has errors, reported by
     /// [`Compilation::diagnostics`]. No LLVM work was done and no file was written.
+    HasErrors,
+}
+
+/// An intermediate representation that [`Compilation::dump`] can print.
+///
+/// Each stage has its own diagnostics ([`Compilation::dump_diagnostics`]): those of the
+/// compiler stages that produce the representation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DumpStage {
+    /// The tokens of the lexer (`backseat_syntax::Lexed::dump`).
+    Tokens,
+    /// The lossless concrete syntax tree (`backseat_syntax::Parse::dump`).
+    Cst,
+    /// The abstract syntax tree (`backseat_ast::Ast::dump`).
+    Ast,
+    /// The checked Backseat intermediate representation (`backseat_ir::Program::dump`).
+    Bir,
+    /// The verified textual LLVM IR (`backseat_codegen_llvm::LlvmModule::llvm_ir`).
+    LlvmIr,
+}
+
+impl DumpStage {
+    /// Whether the stage can only be dumped for a program without errors. Tokens, CST and AST
+    /// exist for every file; BIR and LLVM IR are only built for a program without errors.
+    #[must_use]
+    pub const fn requires_error_free_program(self) -> bool {
+        matches!(self, Self::Bir | Self::LlvmIr)
+    }
+}
+
+/// The result of [`Compilation::dump`] for a dump that was produced or that needs an error-free
+/// program.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum DumpOutcome {
+    /// The dump text of the requested stage.
+    Text(String),
+    /// The stage requires a program without errors
+    /// ([`DumpStage::requires_error_free_program`]), but the program has errors, reported by
+    /// [`Compilation::diagnostics`]. No BIR or LLVM work was done.
     HasErrors,
 }
 
@@ -170,10 +212,8 @@ impl Compilation {
     /// - [`DriverError::Internal`] for a compiler bug in BIR construction, LLVM lowering or
     ///   object emission.
     pub fn build(&self, options: &BuildOptions) -> Result<BuildOutcome, DriverError> {
-        let program = match self.database.bir() {
-            CheckedBir::Built(program) => program,
-            CheckedBir::HasErrors => return Ok(BuildOutcome::HasErrors),
-            CheckedBir::InternalError(error) => return Err(InternalError::from(error).into()),
+        let Some(program) = self.checked_bir()? else {
+            return Ok(BuildOutcome::HasErrors);
         };
         let output = match &options.output {
             Some(output) => output.clone(),
@@ -203,6 +243,89 @@ impl Compilation {
         // leftover directory under the temporary directory does not fail a successful build.
         drop(temp_dir);
         Ok(BuildOutcome::Executable(output))
+    }
+
+    /// The dump text of the intermediate representation `stage` of the file, as printed by
+    /// `backseat dump`. The formats are those of the crates that own the representations (see
+    /// [`DumpStage`]); they are meant for debugging and tests, not as a stable interface.
+    ///
+    /// Tokens, CST and AST are dumped for every file, also if it has errors: they contain the
+    /// error nodes that recovery produced. The diagnostics that belong to a dump are returned by
+    /// [`dump_diagnostics`](Self::dump_diagnostics). BIR and LLVM IR exist only for a program without
+    /// errors; for a file with errors the result is [`DumpOutcome::HasErrors`] and no BIR or
+    /// LLVM work is done. The LLVM IR is lowered for `target` with the source file's name as
+    /// module name, as [`build`](Self::build) does, and has passed the LLVM verifier.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] for a compiler bug in lexing, BIR construction or LLVM
+    /// lowering.
+    pub fn dump(&self, stage: DumpStage, target: Target) -> Result<DumpOutcome, DriverError> {
+        let text = match stage {
+            DumpStage::Tokens => backseat_syntax::lex(self.file, self.database.source_text())
+                .map_err(InternalError::from)?
+                .dump(),
+            DumpStage::Cst => self.parse.dump(),
+            DumpStage::Ast => self.database.ast().dump(),
+            DumpStage::Bir | DumpStage::LlvmIr => {
+                let Some(program) = self.checked_bir()? else {
+                    return Ok(DumpOutcome::HasErrors);
+                };
+                if stage == DumpStage::Bir {
+                    program.dump()
+                } else {
+                    let context = LlvmContext::new();
+                    lower_program(&context, program, target, &self.module_name())
+                        .map_err(InternalError::from)?
+                        .llvm_ir()
+                }
+            }
+        };
+        Ok(DumpOutcome::Text(text))
+    }
+
+    /// The diagnostics that belong to the dump of `stage`, in source order:
+    ///
+    /// - [`DumpStage::Tokens`]: the lexical diagnostics, from lexing the file again with
+    ///   `backseat_syntax::lex`.
+    /// - [`DumpStage::Cst`] and [`DumpStage::Ast`]: the lexical and syntax diagnostics (of the
+    ///   structural parser and the expression stage), i.e. `backseat_syntax::Parse::diagnostics`
+    ///   of [`parse`](Self::parse). Lowering to the AST adds no diagnostics.
+    /// - [`DumpStage::Bir`] and [`DumpStage::LlvmIr`]: all diagnostics of the file
+    ///   ([`diagnostics`](Self::diagnostics)), including the semantic ones, because these stages
+    ///   need a program without errors.
+    ///
+    /// So a file whose only errors are semantic (e.g. an unresolved name) has no errors in the
+    /// diagnostics of tokens, CST and AST.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] if lexing rejects the text that the source map accepted.
+    pub fn dump_diagnostics(&self, stage: DumpStage) -> Result<Cow<'_, [Diagnostic]>, DriverError> {
+        Ok(match stage {
+            DumpStage::Tokens => Cow::Owned(
+                backseat_syntax::lex(self.file, self.database.source_text())
+                    .map_err(InternalError::from)?
+                    .diagnostics()
+                    .as_slice()
+                    .to_vec(),
+            ),
+            DumpStage::Cst | DumpStage::Ast => Cow::Borrowed(self.parse.diagnostics().as_slice()),
+            DumpStage::Bir | DumpStage::LlvmIr => Cow::Borrowed(self.diagnostics()),
+        })
+    }
+
+    /// The checked BIR of the file, or `None` if the file has errors.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] if BIR construction found a violated invariant.
+    fn checked_bir(&self) -> Result<Option<&Program>, DriverError> {
+        match self.database.bir() {
+            CheckedBir::Built(program) => Ok(Some(program)),
+            CheckedBir::HasErrors => Ok(None),
+            CheckedBir::InternalError(error) => Err(InternalError::from(error).into()),
+        }
     }
 
     /// The LLVM module name: the source file's name without directories (decision 0006, §5).

@@ -179,12 +179,13 @@ Use the locked dependency graph in CI. The lint configuration (`[workspace.lints
 
 ## 5. CLI and developer-facing tooling
 
-The Backseat source file extension is **`.bs`** and the program entry point is **`main()`**. The unified CLI is `backseat` (crate `backseat-cli`). It implements `--help` (also shown without arguments), `--version` and the commands `check` and `build` (#80); the other commands below are intended and not implemented yet. Command spellings other than the fixed language conventions and the implemented commands are provisional.
+The Backseat source file extension is **`.bs`** and the program entry point is **`main()`**. The unified CLI is `backseat` (crate `backseat-cli`). It implements `--help` (also shown without arguments), `--version`, the commands `check` and `build` (#80) and the internal command `dump` (#81); the other commands below are intended and not implemented yet. Command spellings other than the fixed language conventions and the implemented commands are provisional.
 
 | Command | Purpose | Status |
 | --- | --- | --- |
 | `backseat check <file>` | Analyze a program without native code generation and report its diagnostics | Implemented |
 | `backseat build <file> [-o\|--output <path>]` | Compile and link a program | Implemented |
+| `backseat dump <stage> <file>` | (internal) Print an intermediate representation for debugging ([§5.1](#51-inspecting-the-compiler)) | Implemented |
 | `backseat run` | Build and execute a program | Intended |
 | `backseat test` | Execute Backseat-language tests when the test mechanism is implemented | Intended |
 | `backseat fmt` | Format Backseat source code (rules: [decision 0008](../decisions/0008-formatting-rules.md)) | Intended |
@@ -209,7 +210,7 @@ The CLI is a thin application over reusable libraries. A standalone language ser
 
 ### 5.1 Inspecting the compiler
 
-Expose internal representations early, for example:
+`backseat dump <stage> <file>` prints one intermediate representation of a `.bs` file to stdout. It is listed in `--help` and marked as internal. The stages are:
 
 ```sh
 backseat dump tokens examples/answer.bs
@@ -218,6 +219,16 @@ backseat dump ast examples/answer.bs
 backseat dump bir examples/answer.bs
 backseat dump llvm-ir examples/answer.bs
 ```
+
+The dump formats come from the crates that own the representations (`backseat-syntax`, `backseat-ast`, `backseat-ir`, `backseat-codegen-llvm`), and the driver exposes them through `Compilation::dump`. Diagnostics, errors and the summary go to stderr in the format of `check`, but only the diagnostics of the requested stage are shown, counted in the summary and decide the exit status (`Compilation::dump_diagnostics`):
+
+| Stage | Diagnostics |
+| --- | --- |
+| `tokens` | Lexical (from lexing the file again) |
+| `cst`, `ast` | Lexical and syntax (structural parser and expression stage); AST lowering adds none |
+| `bir`, `llvm-ir` | All, including semantic |
+
+So `dump tokens` of a file whose only error is an unresolved name prints no diagnostics and exits with status 0. Tokens, CST and AST are printed also for a file with errors in their stage, which still exits with status 1 after the summary. BIR and LLVM IR need a file without errors: otherwise nothing is printed to stdout and the command exits with status 1. LLVM IR is lowered for the default target `x86_64-unknown-linux-gnu` and has passed the LLVM verifier. If stdout is closed early (a broken pipe, e.g. `backseat dump cst a.bs | head`), the rest of the dump is dropped quietly and the exit status is the one the command would otherwise have (0 for a successful dump); any other failure to write the dump is reported as `Error: cannot write the dump to stdout: …` with exit status 1.
 
 The output is intended for development and tests; its format is not a stable public interface initially. Make dumps deterministic enough for snapshot tests by avoiding unstable pointer addresses and accidental hash iteration order. Include provenance and generated-node identity where useful.
 

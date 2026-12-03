@@ -82,7 +82,7 @@ impl Parse {
     }
 
     /// A deterministic, human-readable dump of the CST, for tests and the
-    /// later `backseat dump cst` command.
+    /// `backseat dump cst` command.
     ///
     /// Each node and token is one line, indented by two spaces per level of
     /// depth. A node line has the form `Kind@start..end`, e.g.

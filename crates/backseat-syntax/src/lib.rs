@@ -56,7 +56,7 @@
 //!   stays a comment), so the parser does not report follow-up errors.
 //! - **No panics:** the lexer does not panic on any input.
 //! - **Deterministic dump:** [`Lexed::dump`] renders the tokens as text, for
-//!   tests and the later `backseat dump tokens` command.
+//!   tests and the `backseat dump tokens` command.
 //!
 //! ## Example
 //!
@@ -215,7 +215,7 @@
 //!   does not recurse, so hostile input such as deeply nested braces cannot
 //!   overflow the stack.
 //! - **Deterministic dump:** [`Parse::dump`] renders the CST as text, for
-//!   tests and the later `backseat dump cst` command.
+//!   tests and the `backseat dump cst` command.
 //!
 //! ## Example
 //!

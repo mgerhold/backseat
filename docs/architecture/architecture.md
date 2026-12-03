@@ -115,7 +115,7 @@ BIR construction, ownership checking and cleanup elaboration can operate on succ
 - **Calls are terminators**, as in Rust's MIR: a call is a control-flow edge out of the function and back. This leaves room for further edges (e.g. a cleanup path if the callee fails, once panic semantics are decided; the dump would show it next to `on_return`, for example as `on_unwind`), lets ownership analyses treat the destination as initialized only on the edge to the target block, and gives the interpreter a block boundary at which a frame is suspended. The cost is one extra block per call.
 - **Source spans.** Statements and terminators carry an optional source span for diagnostics.
 - **Validation.** A structural validator checks that every function has an entry block, every block has a terminator, all referenced locals, blocks and functions exist, stored values (including call results) have the type of their place, and calls pass one argument of the matching type per callee parameter. It does not check initialization or ownership.
-- **Dump.** A deterministic text form for debugging and snapshot tests (later `backseat dump bir`); it is not parsed back. The reference program reads:
+- **Dump.** A deterministic text form for debugging and snapshot tests (`backseat dump bir`); it is not parsed back. The reference program reads:
 
 ```text
 function fn0 answer() ~> I32 {
