@@ -66,6 +66,12 @@ cargo test --workspace --locked
 cargo llvm-cov --workspace --locked --fail-under-lines 90
 ```
 
+When a change touches `docs/` (including `docs/SUMMARY.md`), also build the documentation site, which renders the book, builds both rustdoc variants and fails on broken links or anchors ([development §8.4](docs/architecture/development.md#84-documentation-site)):
+
+```sh
+.github/scripts/build-pages.sh
+```
+
 - Lints ([decision 0003](docs/decisions/0003-workspace-lints.md)) are strict and enforced in CI:
   - No `unwrap`, `expect`, `panic!`, `unreachable!` or unchecked indexing/slicing outside tests; return errors or use `get()` instead. `clippy.toml` allows them in test code.
   - Every integration test file (`tests/*.rs`) starts with `#![cfg(test)]` (after its `//!` docs), so its helper functions count as test code. Exception: test targets with `harness = false` are compiled without `cfg(test)`, so they omit the attribute and follow the rules for non-test code (no `unwrap`, `expect`, panics, unchecked indexing or printing).

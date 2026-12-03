@@ -1,0 +1,26 @@
+# Summary
+
+[Introduction](README.md)
+
+# Language
+
+- [Language design decisions](language/language-design-decisions.md)
+
+# Architecture
+
+- [Compiler and toolchain architecture](architecture/architecture.md)
+- [Implementation roadmap](architecture/roadmap.md)
+- [Development guide](architecture/development.md)
+
+# Decisions
+
+- [Decision records](decisions/README.md)
+  - [0001 — Toolchain versions](decisions/0001-toolchain-versions.md)
+  - [0002 — Test fixture conventions](decisions/0002-test-fixture-conventions.md)
+  - [0003 — Workspace lints](decisions/0003-workspace-lints.md)
+  - [0004 — Test coverage](decisions/0004-test-coverage.md)
+  - [0005 — Milestone 1 grammar](decisions/0005-milestone-1-grammar.md)
+  - [0006 — Entry point and linking](decisions/0006-entry-point-and-linking.md)
+  - [0007 — LSP library](decisions/0007-lsp-library.md)
+  - [0008 — Formatting rules](decisions/0008-formatting-rules.md)
+  - [0009 — Compile-time expressions](decisions/0009-compile-time-expressions.md)

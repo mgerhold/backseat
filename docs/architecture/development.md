@@ -23,6 +23,7 @@ backseat/
 ├── .envrc
 ├── .github/
 │   ├── dependabot.yml
+│   ├── scripts/
 │   └── workflows/
 ├── crates/
 │   ├── backseat-base/
@@ -57,6 +58,9 @@ backseat/
 ├── examples/
 ├── benchmarks/
 └── docs/
+    ├── README.md
+    ├── SUMMARY.md
+    ├── book.toml
     ├── language/
     ├── architecture/
     │   ├── architecture.md
@@ -151,6 +155,7 @@ The Nix flake ([`flake.nix`](../../flake.nix), versions in [decision 0001](../de
 - Rust, Cargo, rustfmt, Clippy and rust-analyzer.
 - LLVM, Clang and LLD, including what the Rust bindings need (`LLVM_SYS_231_PREFIX` points at the Nix LLVM).
 - `cargo-llvm-cov` and the matching LLVM coverage tools ([§7.2](#72-test-coverage)).
+- mdBook, which builds the documentation site ([§8.4](#84-documentation-site)).
 
 Still to be added when needed: debugging and profiling tools, and Node.js and editor-extension dependencies when VS Code integration begins.
 
@@ -470,6 +475,24 @@ Toolchain updates stay coordinated as described in [decision 0001](../decisions/
 - Breaking (semver-major) updates of `inkwell` and `llvm-sys` are ignored, because they belong to an LLVM major change. Compatible updates within the current release line are proposed normally.
 - For `nixpkgs`, Dependabot only moves `flake.lock` to a newer revision of the pinned branch (`nixos-26.11`). Proposals to switch `flake.nix` to a newer `nixos-YY.MM` branch are ignored (`versions: [">= 26.12"]`). Switching branches or LLVM majors remains a manual update that follows the procedure in decision 0001.
 - A `nixpkgs` revision bump can still change the `rustc` or LLVM minor version within the branch. Before merging such a pull request, check the versions (step 2 of the procedure) and, if the `rustc` minor version changed, update `rust-version` on the same branch (step 4).
+
+### 8.4 Documentation site
+
+The design documents and the API documentation are published at <https://mgerhold.github.io/backseat/>. The site has three parts:
+
+- The design documents as a book built with [mdBook](https://rust-lang.github.io/mdBook/) at the site root. `docs/` is the book source: [`book.toml`](../book.toml) configures it and [`SUMMARY.md`](../SUMMARY.md) lists the chapters; the documents stay where they are. The introduction, [`docs/README.md`](../README.md), is the landing page and links to the documents and both rustdoc variants. A new document needs an entry in `SUMMARY.md`.
+- `api/`: the rustdoc documentation of the public API, built with `cargo doc --workspace --no-deps --locked`.
+- `api-private/`: the same with `--document-private-items`, for contributors.
+
+[`.github/scripts/build-pages.sh`](../../.github/scripts/build-pages.sh) builds the site into `target/pages/site`. It copies `docs/` to `target/pages/book-src` and rewrites every relative link to a repository file that is not a document of the book (sources, workflows, `flake.nix`, `AGENTS.md`, `docs/book.toml`) to its page on GitHub (`https://github.com/mgerhold/backseat/blob/main/<path>`, directories under `/tree/main/`); the documents themselves keep their relative links, so they work on GitHub as well. It then builds the book and both rustdoc variants (with `RUSTDOCFLAGS="-D warnings"`, as in CI) and checks every link of the book pages: links between documents, links into the API documentation and their anchors must exist. Any broken link or a link to a missing repository file fails the build. Anchors in the rewritten links to repository files are not checked. To build and check the site locally, run in the repository root:
+
+```sh
+nix develop --no-update-lock-file --command .github/scripts/build-pages.sh
+```
+
+Open `target/pages/site/index.html` in a browser to view the result.
+
+[`.github/workflows/pages.yml`](../../.github/workflows/pages.yml) runs the script in the pinned development shell on pushes to `main`, on pull requests and on manual dispatch (`workflow_dispatch`). On pull requests it only builds and checks the site; there are no preview deployments. On `main` (push or dispatch), a second job deploys the site with `actions/upload-pages-artifact` and `actions/deploy-pages`. The workflow's token is limited to `contents: read`; only the deploy job gets `pages: write` and `id-token: write`. Its actions are pinned like those of CI ([§8.1](#81-ci-workflow)), and it has its own Cargo cache (key prefix `pages-`). The repository's Pages source must be set to "GitHub Actions" (Settings → Pages).
 
 ## 9. Documentation and decision records
 

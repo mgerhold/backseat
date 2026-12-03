@@ -75,6 +75,8 @@ Read the [development guide](docs/architecture/development.md), [AGENTS.md](AGEN
 
 ## Documentation
 
+The design documents and the API documentation of the crates (public API and with private items) are published at <https://mgerhold.github.io/backseat/>, built from `main` ([development §8.4](docs/architecture/development.md#84-documentation-site)). The documents in the repository:
+
 - [Language design decisions](docs/language/language-design-decisions.md)
 - [Compiler and toolchain architecture](docs/architecture/architecture.md)
 - [Implementation roadmap](docs/architecture/roadmap.md)

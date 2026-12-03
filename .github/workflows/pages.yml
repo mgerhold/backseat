@@ -1,0 +1,98 @@
+name: Pages
+
+# Builds the documentation site (design documents and rustdoc, development §8.4) and deploys
+# it to GitHub Pages. Pull requests only build and check it; there are no preview deployments.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older runs. Runs on `main` always finish, one
+# after the other, so deployments never overlap.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build site
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+
+      - name: Enter development shell
+        run: nix develop --no-update-lock-file --command mdbook --version
+
+      # A separate key prefix: `cargo doc` only needs the dependencies' metadata, so it
+      # shares little with the caches of the CI workflow.
+      - name: Cache Cargo artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: pages-${{ runner.os }}-${{ hashFiles('flake.lock') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            pages-${{ runner.os }}-${{ hashFiles('flake.lock') }}-
+
+      # Rewrites links to repository files, builds the book and both rustdoc variants
+      # (`RUSTDOCFLAGS="-D warnings"`, as in CI) and fails on broken links or anchors.
+      - name: Build site
+        run: nix develop --no-update-lock-file --command .github/scripts/build-pages.sh
+
+      - name: Check for modified files
+        run: |
+          changes="$(git status --porcelain)"
+          if [[ -n "$changes" ]]; then
+            echo "The site build modified the working tree:"
+            echo "$changes"
+            git diff
+            exit 1
+          fi
+
+      - name: Upload site
+        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: target/pages/site/
+
+  deploy:
+    name: Deploy site
+    needs: build
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # Only this job may deploy to Pages; `id-token` lets deploy-pages authenticate the
+    # deployment with an OIDC token.
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
