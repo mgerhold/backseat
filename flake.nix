@@ -21,6 +21,7 @@
           pkgs.clippy
           pkgs.rust-analyzer
           pkgs.cargo-llvm-cov
+          pkgs.mdbook
           llvmPackages.llvm
           llvmPackages.clang
           llvmPackages.lld
