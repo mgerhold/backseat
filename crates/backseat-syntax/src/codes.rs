@@ -37,3 +37,6 @@ pub(crate) const UNSUPPORTED_OPERATOR: &str = "E0024";
 
 /// An expression whose syntax tree exceeds the depth limit.
 pub(crate) const EXPRESSION_TOO_DEEP: &str = "E0025";
+
+/// A `comptime` inside a compile-time context (decision 0009, §5).
+pub(crate) const NESTED_COMPTIME: &str = "E0037";

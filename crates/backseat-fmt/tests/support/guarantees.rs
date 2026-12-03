@@ -190,8 +190,12 @@ pub(crate) fn assert_guarantees(input: &str) -> String {
         "diagnostics changed for input:\n{input:?}"
     );
 
-    // 5. Output form.
-    if first.diagnostics().is_empty() {
+    // 5. Output form, unless the input has errors or compile-time syntax, which is kept
+    // verbatim until it is formatted (#127).
+    let compile_time_syntax = tokens(input)
+        .iter()
+        .any(|(kind, _)| *kind == SyntaxKind::ComptimeKw);
+    if first.diagnostics().is_empty() && !compile_time_syntax {
         assert_eq!(first.verbatim_regions(), []);
         assert_output_form(output);
     }

@@ -400,3 +400,37 @@ fn structural_cst_bodies_lower_to_error_expressions() {
         .collect();
     assert_eq!(tails, [Some(Expr::Error), None]);
 }
+
+#[test]
+fn compile_time_syntax_lowers_to_error_expressions_until_it_is_supported() {
+    // Decision 0009 syntax is not lowered yet (#126): a `comptime`
+    // expression is an error expression, and a body with statements has an
+    // error tail that spans the statements and the tail expression.
+    let (sources, ast) = lower_text(
+        "function main() ~> I32 { comptime answer() }\nfunction f() ~> I32 { f(comptime g()) }",
+    );
+    let texts: Vec<_> = provenance_texts(&sources, &ast)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(texts[6], "comptime answer()");
+    assert_eq!(&texts[12..], ["f(comptime g())", "f", "comptime g()"]);
+    assert_eq!(
+        tail_of("function main() ~> I32 { comptime answer() }"),
+        Expr::Error
+    );
+
+    let text =
+        "function main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}";
+    let (sources, ast) = lower_text(text);
+    let texts: Vec<_> = provenance_texts(&sources, &ast)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(
+        texts[6],
+        "comptime let value = answer();\n    comptime value"
+    );
+    assert_eq!(texts.len(), 7);
+    assert_eq!(tail_of(text), Expr::Error);
+}

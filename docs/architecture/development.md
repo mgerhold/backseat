@@ -315,7 +315,7 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0020` | identifier not in Unicode Normalization Form C | `backseat-syntax` lexer (#116) |
 | `E0021` | unexpected token ("expected …, found …") | `backseat-syntax` structural parser and expression stage (#116) |
 | `E0022` | unclosed delimiter | `backseat-syntax` structural parser (#116) |
-| `E0023` | syntax not supported yet (parameters, parenthesized expressions, nested blocks, `;`, integer literal suffixes; since decision 0009 also runtime `let` and compile-time blocks, #125) | `backseat-syntax` lexer, structural parser and expression stage (#116) |
+| `E0023` | syntax not supported yet (parameters, parenthesized expressions, nested blocks, `;` outside a `comptime let`, integer literal suffixes; since decision 0009 also runtime `let` and compile-time blocks, #125) | `backseat-syntax` lexer, structural parser and expression stage (#116, #125) |
 | `E0024` | operator not in the operator environment ("unsupported operator …") | `backseat-syntax` expression stage (#116) |
 | `E0025` | expression nested too deeply | `backseat-syntax` expression stage (#116) |
 | `E0026` | input is not a Backseat source file (extension not `.bs`) | `backseat-driver` (`DriverError::code`), reported by `backseat-cli` (`check`, `build`, `dump`, `fmt`) (#116) |
@@ -329,7 +329,7 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0034` | internal compiler error | `backseat-driver`, reported by `backseat-cli` (#116) |
 | `E0035` | file would be reformatted (`fmt --check`) | `backseat-cli` (#116) |
 | `E0036` | the language server's connection to the client failed | `backseat-cli` (`lsp`) (#116) |
-| `E0037` | `comptime` inside a compile-time context (nested `comptime`) | decision 0009 §5; `backseat-syntax` (#125), not reported yet |
+| `E0037` | `comptime` inside a compile-time context (nested `comptime`) | decision 0009 §5; `backseat-syntax` expression stage (#125) |
 | `E0038` | a compile-time-only binding is used at runtime | decision 0009 §7; `backseat-sema` (#133), not reported yet |
 | `E0039` | a value that is not `I32` is transferred to runtime | decision 0009 §8; `backseat-sema` (#133), not reported yet |
 | `E0040` | a function is called through a compile-time binding (not supported yet) | decision 0009 §8; `backseat-sema` (#133), not reported yet |

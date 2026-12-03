@@ -13,9 +13,18 @@ use backseat_syntax::{OperatorEnvironment, Parse, parse, parse_with_environment}
 const REFERENCE_PROGRAM: &str =
     "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
 
+/// The first reference program of Milestone 2, `examples/comptime-answer.bs`
+/// (decision 0009).
+const COMPTIME_ANSWER_PROGRAM: &str =
+    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n";
+
+/// The second reference program of Milestone 2, `examples/comptime-let.bs`
+/// (decision 0009).
+const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+
 /// Renders the CST dump of `parse`, the result of parsing `text` in
 /// `sources`, followed by its diagnostics (message, primary label range and
-/// text, label text, help texts).
+/// text, label text, secondary labels, help texts).
 fn render_parse(sources: &SourceMap, text: &str, parse: &Parse) -> String {
     assert_eq!(parse.syntax().to_string(), text, "not lossless");
     let mut output = parse.dump();
@@ -34,6 +43,18 @@ fn render_parse(sources: &SourceMap, text: &str, parse: &Parse) -> String {
         .unwrap();
         if let Some(label) = diagnostic.primary_label().unwrap().message() {
             writeln!(output, "  label: {label}").unwrap();
+        }
+        for label in diagnostic.secondary_labels() {
+            let range = label.span().range();
+            writeln!(
+                output,
+                "  secondary: {} @ {}..{} {:?}",
+                label.message(),
+                u32::from(range.start()),
+                u32::from(range.end()),
+                sources.resolve(label.span()).unwrap()
+            )
+            .unwrap();
         }
         for help in diagnostic.help() {
             writeln!(output, "  help: {help}").unwrap();
@@ -231,4 +252,120 @@ fn nested_too_deeply() {
     // Show only the diagnostics; the tree is too large for a snapshot.
     let diagnostics = rendered.split("--- diagnostics ---\n").nth(1).unwrap();
     insta::assert_snapshot!(diagnostics);
+}
+
+#[test]
+fn comptime_answer_reference_program() {
+    insta::assert_snapshot!(render(COMPTIME_ANSWER_PROGRAM));
+}
+
+#[test]
+fn comptime_let_reference_program() {
+    insta::assert_snapshot!(render(COMPTIME_LET_PROGRAM));
+}
+
+#[test]
+fn shadowing_binding() {
+    // Decision 0009, examples: valid syntax; shadowing is semantic.
+    insta::assert_snapshot!(render(
+        "function main() ~> I32 {\n    comptime let answer = answer();\n    comptime let answer = answer;\n    comptime answer\n}\n"
+    ));
+}
+
+#[test]
+fn comptime_operand_is_the_whole_expression() {
+    // Decision 0009, §4: `comptime` has the lowest precedence.
+    insta::assert_snapshot!(render_body("comptime f()()"));
+}
+
+#[test]
+fn comptime_in_argument() {
+    insta::assert_snapshot!(render_body("f(comptime g(), comptime 1,)"));
+}
+
+#[test]
+fn only_statements() {
+    // Decision 0009, §3: valid syntax; the missing tail expression is a
+    // semantic error.
+    insta::assert_snapshot!(render_body("comptime let x = 1; comptime let y = x;"));
+}
+
+#[test]
+fn nested_comptime() {
+    // The example of decision 0009: `E0037` on the inner `comptime`, with a
+    // secondary label on the `comptime` of the statement.
+    insta::assert_snapshot!(render(
+        "function main() ~> I32 {\n    comptime let value = comptime answer();\n    comptime value\n}\n"
+    ));
+}
+
+#[test]
+fn nested_comptime_in_operand() {
+    insta::assert_snapshot!(render_body("comptime f(comptime comptime g())"));
+}
+
+#[test]
+fn runtime_let() {
+    insta::assert_snapshot!(render_body("let value = 42; value"));
+}
+
+#[test]
+fn compile_time_block() {
+    insta::assert_snapshot!(render_body("comptime { answer() }"));
+}
+
+#[test]
+fn comptime_let_without_name() {
+    insta::assert_snapshot!(render_body("comptime let = answer(); 1"));
+}
+
+#[test]
+fn comptime_let_without_eq() {
+    insta::assert_snapshot!(render_body("comptime let value 42; 1"));
+}
+
+#[test]
+fn comptime_let_with_type_annotation() {
+    // Decision 0009, §3: no type annotations.
+    insta::assert_snapshot!(render_body("comptime let value: I32 = 42; comptime value"));
+}
+
+#[test]
+fn comptime_let_without_initializer() {
+    insta::assert_snapshot!(render_body("comptime let value = ; 1"));
+}
+
+#[test]
+fn comptime_let_without_semicolon() {
+    // The example of decision 0009: the label is on the next statement's
+    // `comptime`, and the statement ends before it.
+    insta::assert_snapshot!(render(
+        "function main() ~> I32 {\n    comptime let value = answer()\n    comptime value\n}\n"
+    ));
+}
+
+#[test]
+fn comptime_let_at_the_end_of_the_body() {
+    insta::assert_snapshot!(render_body("comptime let value = 1"));
+}
+
+#[test]
+fn comptime_let_inside_an_expression() {
+    // Decision 0009, §5: an unexpected token, not a nested `comptime`.
+    insta::assert_snapshot!(render_body("comptime let x = comptime let y = 1; 2;"));
+}
+
+#[test]
+fn semicolon_after_statements() {
+    insta::assert_snapshot!(render_body("comptime let x = 1; x;"));
+}
+
+#[test]
+fn statement_after_the_tail_expression() {
+    insta::assert_snapshot!(render_body("1 comptime let x = 1;"));
+}
+
+#[test]
+fn comptime_without_operand() {
+    insta::assert_snapshot!(render_body("f(comptime) comptime"));
 }

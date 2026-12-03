@@ -96,6 +96,31 @@ fn unexpected_token_instead_of_function_name() {
 }
 
 #[test]
+fn keywords_are_not_function_names() {
+    // Decision 0009, §1: `comptime` and `let` are keywords, so functions
+    // can no longer be named after them.
+    assert_single(
+        "function let() ~> I32 { 3 }",
+        "expected a function name, found `let`",
+        9,
+        "let",
+    );
+    assert_single(
+        "function comptime() ~> I32 { 3 }",
+        "expected a function name, found `comptime`",
+        9,
+        "comptime",
+    );
+    assert_single(
+        "comptime let x = 1;",
+        "expected `function`, found `comptime`",
+        0,
+        "comptime",
+    );
+    assert_eq!(diagnostics("function mutable() ~> I32 { 3 }"), []);
+}
+
+#[test]
 fn missing_opening_parenthesis() {
     assert_single(
         "function main) ~> I32 { 42 }",
