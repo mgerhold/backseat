@@ -246,6 +246,7 @@ fn syntax_error_is_published_and_cleared_by_a_fixing_edit_and_on_close() {
         json!([{
             "range": range((0, 25), (0, 26)),
             "severity": 1,
+            "code": "E0022",
             "source": "backseat",
             "message": "unclosed `{`\nhelp: add a `}` that closes the body",
         }])

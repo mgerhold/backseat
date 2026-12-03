@@ -7,6 +7,7 @@ use backseat_diagnostics::Diagnostic;
 use rowan::{Checkpoint, GreenNodeBuilder, NodeOrToken, WalkEvent};
 
 use crate::SyntaxKind;
+use crate::codes;
 use crate::cst::SyntaxToken;
 use crate::operator::{OperatorEnvironment, OperatorForm};
 use crate::parser::{Parse, quote, raw};
@@ -219,11 +220,13 @@ impl GroupParser<'_> {
         if reserved + 2 * self.frames.len() > MAX_EXPRESSION_DEPTH {
             if let Some(paren) = self.peek() {
                 self.error(
-                    Diagnostic::error("expression is nested too deeply").with_help(format!(
-                        "the syntax tree of an expression can be at most \
-                         {MAX_EXPRESSION_DEPTH} levels deep; each call adds a level, \
-                         and each argument list another"
-                    )),
+                    Diagnostic::error("expression is nested too deeply")
+                        .with_code(codes::EXPRESSION_TOO_DEEP)
+                        .with_help(format!(
+                            "the syntax tree of an expression can be at most \
+                             {MAX_EXPRESSION_DEPTH} levels deep; each call adds a level, \
+                             and each argument list another"
+                        )),
                     paren.text_range(),
                 );
             }
@@ -354,13 +357,16 @@ impl GroupParser<'_> {
             unsupported_punct(token)
         } else if kind == SyntaxKind::LParen {
             Diagnostic::error("parenthesized expressions are not supported yet")
+                .with_code(codes::NOT_SUPPORTED_YET)
         } else if kind == SyntaxKind::LBrace {
             Diagnostic::error("nested blocks are not supported yet")
+                .with_code(codes::NOT_SUPPORTED_YET)
         } else {
             Diagnostic::error(format!(
                 "expected an expression or {closing}, found {}",
                 quote(token.text())
             ))
+            .with_code(codes::UNEXPECTED_TOKEN)
         };
         self.error(diagnostic, token.text_range());
     }
@@ -377,16 +383,18 @@ impl GroupParser<'_> {
             unsupported_punct(token)
         } else if kind == SyntaxKind::LParen {
             // A `(` here is a call, which the environment lacks.
-            Diagnostic::error("unsupported operator `(`")
+            Diagnostic::error("unsupported operator `(`").with_code(codes::UNSUPPORTED_OPERATOR)
         } else if expected == "`}`" && matches!(kind, SyntaxKind::IntLiteral | SyntaxKind::Ident) {
             // A second expression.
             Diagnostic::error(format!("expected `}}`, found {}", quote(token.text())))
+                .with_code(codes::UNEXPECTED_TOKEN)
                 .with_help("a body contains at most one expression")
         } else {
             Diagnostic::error(format!(
                 "expected {expected}, found {}",
                 quote(token.text())
             ))
+            .with_code(codes::UNEXPECTED_TOKEN)
         };
         self.error(diagnostic, token.text_range());
     }
@@ -398,7 +406,8 @@ impl GroupParser<'_> {
     fn report_end(&mut self, expectation: &str) {
         match self.closing.clone() {
             Some(brace) => self.error(
-                Diagnostic::error(format!("{expectation}, found `}}`")),
+                Diagnostic::error(format!("{expectation}, found `}}`"))
+                    .with_code(codes::UNEXPECTED_TOKEN),
                 brace.text_range(),
             ),
             None => self.reported = true,
@@ -472,9 +481,10 @@ impl GroupParser<'_> {
 /// Milestone 1); every other symbol is an unsupported operator.
 fn unsupported_punct(token: &SyntaxToken) -> Diagnostic {
     if token.text() == ";" {
-        Diagnostic::error(SEMICOLON_MESSAGE)
+        Diagnostic::error(SEMICOLON_MESSAGE).with_code(codes::NOT_SUPPORTED_YET)
     } else {
         Diagnostic::error(format!("unsupported operator {}", quote(token.text())))
+            .with_code(codes::UNSUPPORTED_OPERATOR)
     }
 }
 

@@ -5,7 +5,7 @@
 #![cfg(test)]
 
 use backseat_base::SourceMap;
-use backseat_diagnostics::{Diagnostic, Severity};
+use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use backseat_syntax::parse_structure;
 
 /// Parses `text` and returns its diagnostics, after checking that every
@@ -342,4 +342,31 @@ fn help_texts() {
         help("function main() ~> I32 {"),
         ["add a `}` that closes the body"]
     );
+}
+
+#[test]
+fn diagnostics_have_the_code_of_their_cause() {
+    let cases = [
+        // Unexpected token.
+        ("42", "E0021"),
+        ("function () ~> I32 { 42 }", "E0021"),
+        ("function main() I32 { 42 }", "E0021"),
+        ("function main()", "E0021"),
+        // Unclosed delimiter.
+        ("function main() ~> I32 {", "E0022"),
+        // Syntax not supported yet.
+        ("function main(x) ~> I32 {}", "E0023"),
+    ];
+    for (text, code) in cases {
+        let diagnostics = diagnostics(text);
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected exactly one diagnostic for {text:?}, got {diagnostics:#?}");
+        };
+        assert_eq!(
+            diagnostic.code().map(DiagnosticCode::as_str),
+            Some(code),
+            "{text:?}: {}",
+            diagnostic.message()
+        );
+    }
 }

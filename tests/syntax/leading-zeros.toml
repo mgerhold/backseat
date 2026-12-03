@@ -3,6 +3,7 @@ outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
+code = "E0015"
 message = "leading zeros are not allowed in decimal literals; use `0o7`"
 line = 2
 column = 5

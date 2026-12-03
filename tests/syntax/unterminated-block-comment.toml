@@ -3,6 +3,7 @@ outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
+code = "E0016"
 message = "unterminated block comment"
 line = 4
 column = 1

@@ -5,6 +5,7 @@ use backseat_base::{FileId, Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, Diagnostics};
 use rowan::{GreenNode, GreenNodeBuilder, Language as _};
 
+use crate::codes;
 use crate::cst::{self, BackseatLanguage, SourceFile, SyntaxNode};
 use crate::expression::parse_expressions;
 use crate::lexer::{Lexed, TextTooLargeError, Token, lex};
@@ -413,6 +414,7 @@ impl Parser<'_, '_> {
         if first.kind() != SyntaxKind::Error && self.peek_kind() == Some(SyntaxKind::RParen) {
             self.diagnostics.push(
                 Diagnostic::error("parameters are not supported yet")
+                    .with_code(codes::NOT_SUPPORTED_YET)
                     .with_primary_span(self.span(first.range().cover(last.range())))
                     .with_help("Milestone 1 supports only functions without parameters: `()`"),
             );
@@ -453,6 +455,7 @@ impl Parser<'_, '_> {
         } else if let Some(open) = open {
             self.diagnostics.push(
                 Diagnostic::error("unclosed `{`")
+                    .with_code(codes::UNCLOSED_DELIMITER)
                     .with_primary_span(self.span(open.range()))
                     .with_help("add a `}` that closes the body"),
             );
@@ -552,11 +555,14 @@ impl Parser<'_, '_> {
         )
     }
 
-    /// Reports a syntax error with `message` and its primary label on
-    /// `range`.
+    /// Reports an unexpected token with `message` ("expected …, found …")
+    /// and its primary label on `range`.
     fn error(&mut self, message: String, range: TextRange) {
-        self.diagnostics
-            .push(Diagnostic::error(message).with_primary_span(self.span(range)));
+        self.diagnostics.push(
+            Diagnostic::error(message)
+                .with_code(codes::UNEXPECTED_TOKEN)
+                .with_primary_span(self.span(range)),
+        );
     }
 
     /// The span of `range` in the parsed file.

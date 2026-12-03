@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use backseat_base::{FileId, SourceMap, TextRange, TextSize};
-use backseat_diagnostics::{Diagnostic, Severity};
+use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use backseat_syntax::{SyntaxKind, lex};
 
 /// A lexical diagnostic, reduced to the parts the tests check.
@@ -482,4 +482,34 @@ fn spans_refer_to_the_given_file() {
         span.range(),
         TextRange::new(TextSize::new(0), TextSize::new(3))
     );
+}
+
+#[test]
+fn diagnostics_have_the_code_of_their_cause() {
+    let cases = [
+        ("a € b", "E0014"),
+        ("a €§ b", "E0014"),
+        ("0X1F", "E0015"),
+        ("0x", "E0015"),
+        ("1__000", "E0015"),
+        ("017", "E0015"),
+        ("019", "E0015"),
+        ("0b102", "E0015"),
+        ("42u8", "E0023"),
+        ("x /* abc", "E0016"),
+        ("a\rb", "E0017"),
+        ("// a\rb", "E0017"),
+        ("\u{FEFF}a", "E0018"),
+        ("// \u{202E}", "E0019"),
+        ("e\u{301}", "E0020"),
+    ];
+    for (text, code) in cases {
+        let diagnostic = single(text);
+        assert_eq!(
+            diagnostic.code().map(DiagnosticCode::as_str),
+            Some(code),
+            "{text:?}: {}",
+            diagnostic.message()
+        );
+    }
 }

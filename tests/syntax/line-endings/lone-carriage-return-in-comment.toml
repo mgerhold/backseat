@@ -6,6 +6,7 @@ outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
+code = "E0017"
 message = 'lone carriage return; use `\n` or `\r\n` line endings'
 line = 1
 column = 13

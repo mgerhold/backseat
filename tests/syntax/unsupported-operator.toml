@@ -3,6 +3,7 @@ outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
+code = "E0024"
 message = "unsupported operator `+`"
 line = 2
 column = 7

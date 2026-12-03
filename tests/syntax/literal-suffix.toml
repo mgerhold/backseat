@@ -3,6 +3,7 @@ outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
+code = "E0023"
 message = "integer literal suffixes are not supported"
 line = 2
 column = 7

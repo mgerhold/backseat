@@ -2,7 +2,7 @@
 source: crates/backseat-cli/tests/commands.rs
 expression: stderr(&output)
 ---
-Error: expected `~>`, found `I32`
+[E0021] Error: expected `~>`, found `I32`
    ╭─[ invalid.bs:1:19 ]
    │
  1 │ function answer() I32 { 42 }

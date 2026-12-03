@@ -30,6 +30,7 @@
 //!   or unexpected argument); an error message is printed to stderr.
 
 mod args;
+mod codes;
 mod color;
 mod commands;
 mod formatter;

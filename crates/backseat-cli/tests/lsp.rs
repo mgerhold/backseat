@@ -150,6 +150,7 @@ fn closing_stdin_without_exit_fails_with_an_error_on_stderr() {
     assert_eq!(stdout, "");
     assert_eq!(
         stderr,
-        "Error: the connection to the client was closed without an `exit` notification\n"
+        "[E0036] Error: the connection to the client was closed without an `exit` \
+         notification\n"
     );
 }
