@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed*. The owner gave preferences before drafting ([#124](https://github.com/mgerhold/backseat/issues/124), comment "Owner preferences"): some while planning Milestone 2 ([#118](https://github.com/mgerhold/backseat/issues/118)), the rest for this record. The column "Source" in the overview records where each answer came from.
+*Accepted* (approved by the project owner, 2026-12-03). The owner gave preferences before drafting ([#124](https://github.com/mgerhold/backseat/issues/124), comment "Owner preferences"): some while planning Milestone 2 ([#118](https://github.com/mgerhold/backseat/issues/118)), the rest for this record, and accepted the remaining details as proposed. The column "Source" in the overview records where each answer came from.
 
 Rules marked **provisional** apply to Milestone 2 only. They are expected to be replaced or extended by the decisions of the features that need them, and must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
