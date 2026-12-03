@@ -5,6 +5,7 @@
 *Proposed*. The owner gave preferences before drafting ([#128](https://github.com/mgerhold/backseat/issues/128), comments "Owner preferences" and "Owner preferences, second round"):
 - **While planning Milestone 2** ([#118](https://github.com/mgerhold/backseat/issues/118)): how results enter the program, reentrancy, differential tests.
 - **Before drafting:** the remaining answers on values, the evaluation unit, error scope, cycles, the execution step, the host handle, extension of the trait, internal errors, the per-function query, names, the public value query and differential execution.
+- **In review** (asked in the conversation, recorded on #128): the normalization of the cycle diagnostic, the error type of `Database::interpret`, which syntax errors belong to a function, and the heading of the `--comptime` dump.
 
 The column "Source" in the overview records where each answer came from.
 
@@ -40,9 +41,9 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
 | 4 | Host interface | trait `Host` with one method per operation; `function(FuncId) -> Result<Rc<Function>, HostError>` | owner (before drafting) |
 | 5 | Evaluation unit | a standalone synthesized function `comptime@L:C` per evaluation, outside the program; bindings enter as constants; public query `Database::comptime_value` | owner (planning: synthesized function, constant at the site; before drafting: standalone, name, public query, `dump bir --comptime`), proposed (details) |
 | 6 | Checked BIR per function | `Database::function_bir`, memoized; per-function errors; `Database::bir` assembles the program from it | owner (before drafting) |
-| 7 | Reentrancy and cycles | sema keeps a stack of active builds and evaluations; `E0041` with the chain as labels | owner (planning: reentrancy; before drafting: detection, presentation, texts), proposed (details) |
+| 7 | Reentrancy and cycles | sema keeps a stack of active builds and evaluations; `E0041` at the cycle's first evaluation in source order, with the chain as labels | owner (planning: reentrancy; before drafting: detection, presentation, texts; in review: normalization), proposed (details) |
 | 8 | Errors | `EvaluationError` with a kind and the frame stack; internal errors pass through query results; call stacks as up to 8 labels | owner (before drafting) |
-| 9 | Differential execution | `Database::interpret(FunctionId)`; exit status = low 8 bits of the `I32` result | owner (planning: every `[run]` fixture; before drafting: sema method) |
+| 9 | Differential execution | `Database::interpret(FunctionId)` with its own error type; exit status = low 8 bits of the `I32` result | owner (planning: every `[run]` fixture; before drafting: sema method; in review: error type) |
 
 ### 1. Crate and dependencies
 
@@ -141,7 +142,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - **Name** (owner): `comptime@L:C`, the one-based line and column of the site's start as diagnostics show them (`backseat_base::LineCol`). The site is the `comptime` keyword of a transfer, or the `comptime` of the statement for a binding. The name appears in internal errors, in test snapshots and in `backseat dump bir --comptime`.
 - **Standalone** (owner): units are not part of the program table. They have no `FuncId`, are never lowered to LLVM, and `backseat dump bir` doesn't show them. `fnN` keeps meaning the `N`-th declared function.
   - Validation of a unit and of a function's BIR uses the signatures of the declared functions (callee return types and parameters) without needing their bodies. `backseat-ir` therefore gains validation of a single function against a signature table (#132). `Program::validate` stays as it is.
-- **`backseat dump bir --comptime`** (owner) prints the runtime program as today, followed by an empty line and every unit of the file in source order, separated by empty lines.
+- **`backseat dump bir --comptime`** (owner) prints the runtime program as today, followed by an empty line, the heading comment `// compile-time evaluation units` and every unit of the file in source order, separated by empty lines.
   - A unit is printed in the function format of the BIR dump with its name in place of ID and name: `function comptime@6:12() ~> I32 {`.
   - Without the flag the output is unchanged. Implemented in [#142](https://github.com/mgerhold/backseat/issues/142).
 - **Result query** (owner: public):
@@ -158,15 +159,14 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
       /// Not performed: the unit or a function it calls has errors that are
       /// already reported (including E0039 for a non-`I32` transfer).
       NotPerformed,
-      /// Performed and failed, with its diagnostic (E0041, or a budget
-      /// code of decision 0011).
-      Failed(Diagnostic),
+      /// Performed and failed; `Database::diagnostics` reports the failure
+      /// (E0041, or a budget code of decision 0011).
+      Failed,
       /// A violated compiler invariant (§8).
       Internal(EvaluationInternalError),
   }
   ```
 
-  - For a site of the program, the diagnostic of `Failed` is also reported by `Database::diagnostics`.
   - `None` means the site is not an evaluation: a `comptime` expression inside a compile-time context, which decision 0009 §5 reports as nested, or an ID that isn't a `comptime` expression or statement.
   - **Memoization:** the result is memoized per site and revision, like the other derived results; a new input discards it ([architecture §6](../architecture/architecture.md#6-semantic-state-management)). A site is evaluated at most once per revision, whichever query asks first, which implements "exactly once per compilation" (decision 0009 §9).
   - Evaluating a site first evaluates the earlier sites of the same body (source order). Their values are inputs of the unit.
@@ -177,7 +177,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
 
 - **New query** (owner): `Database::function_bir(FunctionId) -> CheckedFunctionBir`, memoized per revision. Its variants:
   - `Built(Rc<Function>)`: the function's checked BIR.
-  - `HasErrors`: the function has an error. This covers its own syntax and semantic errors (a syntax diagnostic counts as the function's own if its primary label lies within the function's span) and a failed or skipped evaluation in its body.
+  - `HasErrors`: the function has an error. This covers its own syntax and semantic errors (a syntax diagnostic counts as the function's own if its primary label lies within the function's span, owner) and a failed or skipped evaluation in its body.
   - `InternalError(BirBuildError)`.
 - **What counts as the function's own errors:** errors in the bodies of the functions it calls are not its own. A call of a function with errors type-checks against that function's signature, and the interpreter discovers the error lazily through `HostError::HasErrors` when it executes the call (§4). A broken, unrelated function elsewhere in the file doesn't prevent an evaluation. A syntax error outside every function (a stray top-level token) belongs to no function: it makes the file erroneous, but it doesn't block evaluation.
   - **Signatures:** a function whose signature can't be resolved has no `FunctionId` in the scope, so calls of it are already errors of the caller.
@@ -205,10 +205,10 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - The chain follows the calls executed at compile time, including runtime calls in a body the interpreter executes. If `g` calls `h` and `h` contains `comptime f()`, the chain is `f → g → h → f`.
 - **Diagnostic `E0041`** (owner: presentation and texts):
   - The message is "compile-time evaluation depends on its own result".
-  - The cycle is **reported once**, normalized so that it starts at the evaluation of the cycle that is first in source order, whichever function sema happened to build first. The **primary label** is on that evaluation (the whole `comptime` expression or the `comptime let` statement).
+  - The cycle is **reported once**, normalized so that it starts at the evaluation of the cycle that is first in source order, whichever function sema happened to build first (owner). The **primary label** is on that evaluation (the whole `comptime` expression or the `comptime let` statement).
   - **Step labels:** one secondary label per step of the chain, in order, on the call that requested the body: "needs the checked body of `g`". The step that closes the cycle reads "needs the checked body of `f`, which is still being checked".
   - A note names the chain: "cycle: f → g → f".
-  - Every evaluation on the cycle fails (`EvaluationFailure::Failed`, with the one diagnostic). Evaluations that merely call into a function on the cycle are not performed (`NotPerformed`, no cascade).
+  - Every evaluation on the cycle fails (`EvaluationFailure::Failed`; the one diagnostic is in `Database::diagnostics`). Evaluations that merely call into a function on the cycle are not performed (`NotPerformed`, no cascade).
 
 ### 8. Errors
 
@@ -254,9 +254,23 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
 
 ### 9. Differential execution
 
-- **API** (owner): `Database::interpret(FunctionId) -> Result<Value, EvaluationFailure>` runs `evaluate` with the function's checked BIR as the entry and the database's execution policy (#129). It is built on the same machinery as `comptime`, including the host and cycle detection.
-  - If `function_bir` isn't `Built`, the result is `EvaluationFailure::NotPerformed`. Errors are reported by `diagnostics`, not by `interpret`.
-  - A program error during the run (an exhausted budget) is `Failed(diagnostic)`. The diagnostic belongs to the caller of `interpret` and is not added to `Database::diagnostics`, because the run is not part of the program's analysis. Its primary label is on the entry function's name, followed by the call-stack labels of §8.
+- **API** (owner): `Database::interpret(FunctionId) -> Result<Value, InterpretError>` runs `evaluate` with the function's checked BIR as the entry and the database's execution policy (#129). It is built on the same machinery as `comptime`, including the host and cycle detection.
+- **Its own error type** (owner): the run is not part of the program's analysis, so `interpret` adds nothing to `Database::diagnostics` and returns the failure itself:
+
+  ```rust
+  pub enum InterpretError {
+      /// The function or a function it calls has errors; they are
+      /// reported by `Database::diagnostics`.
+      NotPerformed,
+      /// The run failed with a program error (e.g. an exhausted budget),
+      /// with the interpreter's structured error and its frame stack.
+      Failed(EvaluationError),
+      /// A violated compiler invariant (§8).
+      Internal(EvaluationInternalError),
+  }
+  ```
+
+  The caller (the differential test of #135) formats a `Failed` error itself; it is not converted into a diagnostic. Sema re-exports `EvaluationError` like `Value`.
 - **Comparison** (for [#135](https://github.com/mgerhold/backseat/issues/135)): for every fixture with a `[run]` table, the test interprets `main` and compares `result & 0xFF` (two's complement, the low 8 bits of the `I32` result) with the expected exit status, the same value the native executable produces ([decision 0006 §1](0006-entry-point-and-linking.md#1-entry-point-and-exit-status)). A non-`I32` result or a failure fails the test. Fixtures and the driver use `Database::interpret`; neither depends on `backseat-interpreter`.
 
 ### Examples
@@ -300,6 +314,8 @@ Here the evaluation and the closing step have the same site; the primary label c
 - **Checking the transitive closure of callees up front.** Identical in Milestone 2, but stricter later: it blocks calls that would never run.
 - **Blocking every evaluation on any syntax error in the file.** Simpler, but it hides compile-time errors while a file is being edited.
 - **Two BIR construction paths** (whole file for codegen, per function for the interpreter). No change to existing code, but two lowerings of the same AST can drift apart.
+- **`EvaluationFailure::Failed` carrying its diagnostic,** also for `interpret`, with the primary label on the entry function's name. One error type for both queries, but it duplicates the diagnostic that `diagnostics` already reports and turns a test-only failure into a diagnostic.
+- **The primary label of `E0041` where the cycle was detected.** Simpler, but the site would depend on the order in which sema builds functions.
 - **Running `main` through the interpreter crate directly** (sema exports its host). More flexible, but a wider public surface, and fixtures would depend on interpreter internals.
 - **A step per call or per block.** Cheaper to count, but loops without calls (later) or long blocks would not consume budget proportionally.
 - **Rust recursion per Backseat call.** Simpler code, but the depth of Backseat recursion would be bounded by the Rust stack instead of a deterministic limit, and an overflow aborts the process.
