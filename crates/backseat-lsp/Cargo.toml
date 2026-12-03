@@ -1,0 +1,20 @@
+[package]
+name = "backseat-lsp"
+description = "Language Server Protocol adapter of the Backseat toolchain over the IDE services"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+backseat-base = { path = "../backseat-base" }
+backseat-diagnostics = { path = "../backseat-diagnostics" }
+backseat-ide = { path = "../backseat-ide" }
+gen-lsp-types = "0.11.0"
+lsp-server = "0.10.0"
+serde_json = "1.0.154"
+thiserror.workspace = true
+
+[lints]
+workspace = true

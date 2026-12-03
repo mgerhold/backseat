@@ -1,0 +1,179 @@
+//! Language Server Protocol adapter of the Backseat toolchain.
+//!
+//! The server adapts the editor-independent IDE services of `backseat-ide`
+//! to the Language Server Protocol: it reads protocol messages, converts
+//! their parameters, calls the document store and converts the results. It
+//! owns no language model (development guide §2.2) and builds without LLVM.
+//! The transport is [`lsp_server`], the protocol types come from
+//! [`gen_lsp_types`] (decision record 0007,
+//! `docs/decisions/0007-lsp-library.md`). The `backseat lsp` command runs
+//! [`run_stdio`].
+//!
+//! # Lifecycle
+//!
+//! The server writes its own main loop and handles every message on it, in
+//! the order of arrival:
+//!
+//! - **`initialize`** negotiates the position encoding and announces the
+//!   capabilities: the negotiated `positionEncoding`, full document
+//!   synchronization (`openClose: true`, `change: Full`) and document
+//!   symbols. Before it, requests are answered with `ServerNotInitialized`
+//!   and notifications other than `exit` are dropped; a second
+//!   `initialize` is answered with `InvalidRequest`.
+//! - **`initialized`** is accepted and needs no action.
+//! - **`shutdown`** is answered with `null`; afterwards, requests are
+//!   answered with `InvalidRequest` and notifications other than `exit` are
+//!   dropped.
+//! - **`exit`** ends the main loop with [`ExitStatus::Success`] after
+//!   `shutdown` and with [`ExitStatus::Failure`] otherwise, as the protocol
+//!   specifies.
+//! - **Unknown requests** are answered with `MethodNotFound`; unknown
+//!   notifications, `$/cancelRequest` included, are ignored (every request
+//!   is answered before the next message is read).
+//!
+//! If the client closes the connection without `exit`, the server stops
+//! with [`ServerError::Disconnected`].
+//!
+//! # Documents and diagnostics
+//!
+//! Documents are identified by their URI string, unchanged
+//! ([`DocumentId`](backseat_ide::DocumentId)), and their LSP versions are
+//! the document versions.
+//!
+//! - `textDocument/didOpen` opens the document, analyzes it and publishes
+//!   its syntax diagnostics with the document version.
+//! - `textDocument/didChange` replaces the text with the last content
+//!   change, which carries the full text, and publishes the new
+//!   diagnostics. A change with a range (incremental synchronization) is
+//!   ignored.
+//! - `textDocument/didClose` closes the document and publishes an empty
+//!   list, which clears its diagnostics in the editor.
+//!
+//! A notification that the document store rejects (opening a document that
+//! is already open, changing or closing one that is not open, a change
+//! whose version is not greater than the current one), or whose parameters
+//! are invalid, changes nothing; the server reports it to the client with a
+//! `window/logMessage` of type error. Nothing is written to stdout except
+//! protocol messages, and nothing to stderr.
+//!
+//! Each diagnostic is converted as follows:
+//!
+//! - the **range** is the range of the primary label (the start of the
+//!   document if there is none);
+//! - the **message** is the main message followed by one line each for the
+//!   primary label's message, every help text (`help: …`) and every note
+//!   (`note: …`), because help texts and notes have no location;
+//! - each **secondary label** becomes a `relatedInformation` entry in the
+//!   same document;
+//! - the **severity** maps error, warning and note to error, warning and
+//!   information; the **code** is passed on as a string; the **source** is
+//!   `backseat`.
+//!
+//! # Document symbols
+//!
+//! `textDocument/documentSymbol` answers with the symbols of the open
+//! document as a flat list of hierarchical `DocumentSymbol`s: the full span
+//! of a function becomes its `range` and its name span the
+//! `selectionRange`. Like the full span, the range excludes comments above
+//! the function. A request for a document that is not open is answered
+//! with an empty list (owner decision in the review of #112): the result
+//! type also allows `null`, but an empty list states unambiguously that
+//! there are no symbols, and every client handles it like a document
+//! without functions.
+//!
+//! # Positions
+//!
+//! During `initialize`, the server chooses the position encoding from the
+//! client's `capabilities.general.positionEncodings`: UTF-8 if offered,
+//! else UTF-32 if offered, else UTF-16, regardless of the order of the
+//! client's list. The encoding is stored per connection and used for every
+//! position. Positions are computed from the byte offsets of
+//! `backseat-base` in this crate; the IDE services never see LSP positions.
+//! Lines end at `\n`, `\r\n` and, as in LSP, at a lone `\r`, which
+//! `backseat-base` does not count as a line break. A lone `\r` is a lexical
+//! error in Backseat, but counting it keeps the positions of all
+//! diagnostics correct in the editor.
+//!
+//! # Example
+//!
+//! A client and the server connected in memory:
+//!
+//! ```
+//! use backseat_lsp::{ExitStatus, run};
+//! use lsp_server::{Connection, Message, Notification, Request, RequestId};
+//! use serde_json::json;
+//!
+//! let (server, client) = Connection::memory();
+//! let server = std::thread::spawn(move || run(&server));
+//!
+//! let initialize = Request::new(RequestId::from(1), "initialize".to_owned(), json!({ "capabilities": {} }));
+//! client.sender.send(initialize.into())?;
+//! let Message::Response(response) = client.receiver.recv()? else {
+//!     return Err("expected a response".into());
+//! };
+//! let result = response.response_result.map_err(|error| error.message)?;
+//! assert_eq!(result["capabilities"]["positionEncoding"], "utf-16");
+//!
+//! let shutdown = Request::new(RequestId::from(2), "shutdown".to_owned(), json!(null));
+//! client.sender.send(shutdown.into())?;
+//! client.receiver.recv()?;
+//! client.sender.send(Notification::new("exit".to_owned(), json!(null)).into())?;
+//! assert_eq!(server.join().unwrap()?, ExitStatus::Success);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod convert;
+mod position;
+mod server;
+
+use lsp_server::Connection;
+
+/// How the server ended, which determines the exit status of the process.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ExitStatus {
+    /// The client sent `shutdown` and then `exit` (process exit status 0).
+    Success,
+    /// The client sent `exit` without `shutdown` (process exit status 1).
+    Failure,
+}
+
+/// Error that stops the server before the client sent `exit`.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ServerError {
+    /// The connection to the client was closed before `exit`.
+    #[error("the connection to the client was closed without an `exit` notification")]
+    Disconnected,
+    /// Reading from stdin or writing to stdout failed.
+    #[error("the language server's stdio transport failed")]
+    Io(#[source] std::io::Error),
+}
+
+/// Serves the client at the other end of `connection` until it sends
+/// `exit`, and returns how the server ended.
+///
+/// # Errors
+///
+/// Returns [`ServerError::Disconnected`] if the connection is closed before
+/// `exit`.
+pub fn run(connection: &Connection) -> Result<ExitStatus, ServerError> {
+    server::serve(connection)
+}
+
+/// Serves a client over stdin and stdout until it sends `exit`, and returns
+/// how the server ended. Only protocol messages are written to stdout.
+///
+/// # Errors
+///
+/// Returns [`ServerError::Disconnected`] if stdin is closed before `exit`
+/// (or stdout cannot be written), and [`ServerError::Io`] if reading or
+/// writing failed.
+pub fn run_stdio() -> Result<ExitStatus, ServerError> {
+    let (connection, io_threads) = Connection::stdio();
+    let status = run(&connection)?;
+    // Dropping the connection lets the writer thread finish once it has
+    // written every message.
+    drop(connection);
+    io_threads.join().map_err(ServerError::Io)?;
+    Ok(status)
+}
