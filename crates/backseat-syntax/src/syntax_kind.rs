@@ -20,10 +20,14 @@ pub enum SyntaxKind {
     /// A nesting `/* */` comment, including an unterminated one that extends
     /// to the end of the file (trivia).
     BlockComment,
-    /// An identifier other than `function` and `_`.
+    /// An identifier other than a keyword and `_`.
     Ident,
     /// The keyword `function`.
     FunctionKw,
+    /// The keyword `comptime`.
+    ComptimeKw,
+    /// The keyword `let`.
+    LetKw,
     /// A lone `_`, which is not an identifier.
     Underscore,
     /// An integer literal, valid or malformed.
@@ -38,10 +42,12 @@ pub enum SyntaxKind {
     RBrace,
     /// `,`
     Comma,
+    /// `;`
+    Semicolon,
     /// `~>`
     Arrow,
     /// A single ASCII symbol character without a meaning of its own, e.g.
-    /// `+` or `;`.
+    /// `+` or `=`.
     Punct,
     /// A maximal run of unexpected characters, a lone `\r` (not followed
     /// by `\n`) or a byte order mark at the start of the file.
@@ -64,8 +70,11 @@ pub enum SyntaxKind {
     /// The contents of a body: every token (including trivia) between the
     /// `{` and the matching `}` (or the end of the file). After structural
     /// parsing, these are unresolved tokens; the expression stage parses them
-    /// into at most one expression and error nodes.
+    /// into statements, at most one expression and error nodes.
     TokenGroup,
+    /// A compile-time-only binding, a statement:
+    /// `comptime let name = initializer;`.
+    ComptimeLet,
     /// An integer literal expression.
     Literal,
     /// A name used as an expression.
@@ -75,6 +84,8 @@ pub enum SyntaxKind {
     /// The argument list of a call: `(`, the argument expressions separated
     /// by `,` (with an optional trailing `,`), and `)`.
     ArgumentList,
+    /// A compile-time expression: `comptime` followed by its operand.
+    ComptimeExpr,
     /// Tokens that a parsing stage skipped during error recovery.
     ErrorNode,
 }
@@ -113,6 +124,8 @@ impl SyntaxKind {
             Self::BlockComment => "BlockComment",
             Self::Ident => "Ident",
             Self::FunctionKw => "FunctionKw",
+            Self::ComptimeKw => "ComptimeKw",
+            Self::LetKw => "LetKw",
             Self::Underscore => "Underscore",
             Self::IntLiteral => "IntLiteral",
             Self::LParen => "LParen",
@@ -120,6 +133,7 @@ impl SyntaxKind {
             Self::LBrace => "LBrace",
             Self::RBrace => "RBrace",
             Self::Comma => "Comma",
+            Self::Semicolon => "Semicolon",
             Self::Arrow => "Arrow",
             Self::Punct => "Punct",
             Self::Error => "Error",
@@ -130,22 +144,26 @@ impl SyntaxKind {
             Self::TypeName => "TypeName",
             Self::Block => "Block",
             Self::TokenGroup => "TokenGroup",
+            Self::ComptimeLet => "ComptimeLet",
             Self::Literal => "Literal",
             Self::NameRef => "NameRef",
             Self::Call => "Call",
             Self::ArgumentList => "ArgumentList",
+            Self::ComptimeExpr => "ComptimeExpr",
             Self::ErrorNode => "ErrorNode",
         }
     }
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 27] = [
+const ALL: [SyntaxKind; 32] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
     SyntaxKind::Ident,
     SyntaxKind::FunctionKw,
+    SyntaxKind::ComptimeKw,
+    SyntaxKind::LetKw,
     SyntaxKind::Underscore,
     SyntaxKind::IntLiteral,
     SyntaxKind::LParen,
@@ -153,6 +171,7 @@ const ALL: [SyntaxKind; 27] = [
     SyntaxKind::LBrace,
     SyntaxKind::RBrace,
     SyntaxKind::Comma,
+    SyntaxKind::Semicolon,
     SyntaxKind::Arrow,
     SyntaxKind::Punct,
     SyntaxKind::Error,
@@ -163,10 +182,12 @@ const ALL: [SyntaxKind; 27] = [
     SyntaxKind::TypeName,
     SyntaxKind::Block,
     SyntaxKind::TokenGroup,
+    SyntaxKind::ComptimeLet,
     SyntaxKind::Literal,
     SyntaxKind::NameRef,
     SyntaxKind::Call,
     SyntaxKind::ArgumentList,
+    SyntaxKind::ComptimeExpr,
     SyntaxKind::ErrorNode,
 ];
 
@@ -199,7 +220,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(27), None);
+        assert_eq!(SyntaxKind::from_raw(32), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -216,10 +237,12 @@ mod tests {
                 SyntaxKind::TypeName,
                 SyntaxKind::Block,
                 SyntaxKind::TokenGroup,
+                SyntaxKind::ComptimeLet,
                 SyntaxKind::Literal,
                 SyntaxKind::NameRef,
                 SyntaxKind::Call,
                 SyntaxKind::ArgumentList,
+                SyntaxKind::ComptimeExpr,
                 SyntaxKind::ErrorNode,
             ]
         );

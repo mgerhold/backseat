@@ -22,7 +22,7 @@ SourceFile@0..28
       TokenGroup@24..27
         Whitespace@24..25 " "
         ErrorNode@25..26
-          Punct@25..26 ";"
+          Semicolon@25..26 ";"
         Whitespace@26..27 " "
       RBrace@27..28 "}"
 --- diagnostics ---

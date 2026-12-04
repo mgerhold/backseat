@@ -1,0 +1,62 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render(\"function main() ~> I32 {\\n    comptime let answer = answer();\\n    comptime let answer = answer;\\n    comptime answer\\n}\\n\")"
+---
+SourceFile@0..117
+  Function@0..116
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..22
+      Arrow@16..18 "~>"
+      Whitespace@18..19 " "
+      TypeName@19..22
+        Ident@19..22 "I32"
+    Whitespace@22..23 " "
+    Block@23..116
+      LBrace@23..24 "{"
+      TokenGroup@24..115
+        Whitespace@24..29 "\n    "
+        ComptimeLet@29..60
+          ComptimeKw@29..37 "comptime"
+          Whitespace@37..38 " "
+          LetKw@38..41 "let"
+          Whitespace@41..42 " "
+          Ident@42..48 "answer"
+          Whitespace@48..49 " "
+          Punct@49..50 "="
+          Whitespace@50..51 " "
+          Call@51..59
+            NameRef@51..57
+              Ident@51..57 "answer"
+            ArgumentList@57..59
+              LParen@57..58 "("
+              RParen@58..59 ")"
+          Semicolon@59..60 ";"
+        Whitespace@60..65 "\n    "
+        ComptimeLet@65..94
+          ComptimeKw@65..73 "comptime"
+          Whitespace@73..74 " "
+          LetKw@74..77 "let"
+          Whitespace@77..78 " "
+          Ident@78..84 "answer"
+          Whitespace@84..85 " "
+          Punct@85..86 "="
+          Whitespace@86..87 " "
+          NameRef@87..93
+            Ident@87..93 "answer"
+          Semicolon@93..94 ";"
+        Whitespace@94..99 "\n    "
+        ComptimeExpr@99..114
+          ComptimeKw@99..107 "comptime"
+          Whitespace@107..108 " "
+          NameRef@108..114
+            Ident@108..114 "answer"
+        Whitespace@114..115 "\n"
+      RBrace@115..116 "}"
+  Whitespace@116..117 "\n"
+--- diagnostics ---

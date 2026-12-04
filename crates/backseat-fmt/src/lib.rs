@@ -35,6 +35,10 @@
 //! them, in **verbatim regions** ([`Formatted::verbatim_regions`]), which are exempt from all
 //! rules above.
 //!
+//! Compile-time syntax (`comptime` expressions and `comptime let` statements, decision 0009) is
+//! not formatted yet (#127): a function that contains it is kept byte-for-byte in a verbatim
+//! region as well, although it has no diagnostic.
+//!
 //! # Guarantees
 //!
 //! For every input text `x`, with `fmt` the formatted text of `x`:
@@ -112,7 +116,8 @@ impl Formatted {
     }
 
     /// The verbatim regions: the byte ranges of the input that were copied unchanged into the
-    /// formatted text because of syntax errors, in order. Empty if the input has no errors.
+    /// formatted text because of syntax errors or compile-time syntax, in order. Empty if the
+    /// input has neither.
     #[must_use]
     pub fn verbatim_regions(&self) -> &[TextRange] {
         &self.verbatim_regions

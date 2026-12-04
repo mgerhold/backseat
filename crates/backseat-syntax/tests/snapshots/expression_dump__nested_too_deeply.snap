@@ -4,4 +4,4 @@ expression: diagnostics
 ---
 error: expression is nested too deeply @ 280..281 "("
   label: exceeds the nesting limit
-  help: the syntax tree of an expression can be at most 256 levels deep; each call adds a level, and each argument list another
+  help: the syntax tree of an expression can be at most 256 levels deep; each call and each `comptime` adds a level, and each argument list another

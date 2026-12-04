@@ -88,6 +88,73 @@ fn open_with_a_syntax_error_then_fix_it_then_close() {
 }
 
 #[test]
+fn invalid_comptime_let_syntax_in_an_open_document() {
+    // Decision 0009: the syntax diagnostics of compile-time syntax reach the
+    // IDE through the existing path.
+    let mut store = DocumentStore::new();
+    let text = "function main() ~> I32 {\n    comptime let value = 42\n    comptime value\n}\n";
+    let document = store.open(id(), text, version(1)).unwrap();
+    let messages: Vec<_> = document
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| {
+            let label = diagnostic.primary_label().unwrap();
+            let range = document.source_map().line_col_range(label.span()).unwrap();
+            (
+                diagnostic.message().to_owned(),
+                label.message().map(str::to_owned),
+                range.start(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        [(
+            "expected `;`, found `comptime`".to_owned(),
+            Some("expected `;`".to_owned()),
+            LineCol::new(2, 4)
+        )]
+    );
+
+    let text =
+        "function main() ~> I32 {\n    comptime let value = comptime 42;\n    comptime value\n}\n";
+    let document = store.change(&id(), text, version(2)).unwrap();
+    let diagnostics = document.diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    let diagnostic = diagnostics.iter().next().unwrap();
+    assert_eq!(diagnostic.message(), "nested `comptime` is not allowed");
+    assert_eq!(
+        diagnostic
+            .code()
+            .map(backseat_diagnostics::DiagnosticCode::as_str),
+        Some("E0037")
+    );
+    let inner = text.rfind("comptime 42").unwrap();
+    let inner = u32::try_from(inner).unwrap();
+    assert_eq!(
+        diagnostic.primary_label().unwrap().span(),
+        span(document, inner, inner + 8)
+    );
+    let [secondary] = diagnostic.secondary_labels() else {
+        panic!("expected one secondary label");
+    };
+    assert_eq!(secondary.span(), span(document, 29, 37));
+    assert_eq!(secondary.message(), "compile-time context starts here");
+
+    let text = "function main() ~> I32 {\n    comptime let value = 42;\n    comptime value\n}\n";
+    let document = store.change(&id(), text, version(3)).unwrap();
+    assert!(document.diagnostics().is_empty());
+    assert_eq!(
+        resolved_symbols(document),
+        [(
+            "main".to_owned(),
+            text.trim_end().to_owned(),
+            "main".to_owned()
+        )]
+    );
+}
+
+#[test]
 fn diagnostics_of_all_parsing_stages() {
     let mut store = DocumentStore::new();
     // A lexical error (`€`), a structural error (stray `}`) and an

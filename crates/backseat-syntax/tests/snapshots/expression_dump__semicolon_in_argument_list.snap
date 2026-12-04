@@ -29,7 +29,7 @@ SourceFile@0..35
             Literal@27..28
               IntLiteral@27..28 "1"
             ErrorNode@28..29
-              Punct@28..29 ";"
+              Semicolon@28..29 ";"
             Comma@29..30 ","
             Whitespace@30..31 " "
             Literal@31..32

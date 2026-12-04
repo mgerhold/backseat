@@ -1,0 +1,40 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render_body(\"comptime { answer() }\")"
+---
+SourceFile@0..48
+  Function@0..48
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..22
+      Arrow@16..18 "~>"
+      Whitespace@18..19 " "
+      TypeName@19..22
+        Ident@19..22 "I32"
+    Whitespace@22..23 " "
+    Block@23..48
+      LBrace@23..24 "{"
+      TokenGroup@24..47
+        Whitespace@24..25 " "
+        ComptimeExpr@25..33
+          ComptimeKw@25..33 "comptime"
+        Whitespace@33..34 " "
+        ErrorNode@34..46
+          LBrace@34..35 "{"
+          Whitespace@35..36 " "
+          Ident@36..42 "answer"
+          LParen@42..43 "("
+          RParen@43..44 ")"
+          Whitespace@44..45 " "
+          RBrace@45..46 "}"
+        Whitespace@46..47 " "
+      RBrace@47..48 "}"
+--- diagnostics ---
+error: compile-time blocks are not supported yet @ 34..35 "{"
+  label: not supported yet
+  help: use `comptime <expression>`

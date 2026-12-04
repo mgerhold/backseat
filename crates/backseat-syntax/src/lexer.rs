@@ -242,6 +242,7 @@ impl Lexer<'_> {
                     '{' => SyntaxKind::LBrace,
                     '}' => SyntaxKind::RBrace,
                     ',' => SyntaxKind::Comma,
+                    ';' => SyntaxKind::Semicolon,
                     _ if c.is_ascii_punctuation() => SyntaxKind::Punct,
                     _ => {
                         self.unexpected_characters(c);
@@ -354,8 +355,7 @@ impl Lexer<'_> {
         );
     }
 
-    /// Lexes an identifier, the keyword `function` or `_`, and returns its
-    /// kind.
+    /// Lexes an identifier, a keyword or `_`, and returns its kind.
     fn identifier(&mut self) -> SyntaxKind {
         let start = self.position;
         self.bump();
@@ -363,6 +363,8 @@ impl Lexer<'_> {
         let text = self.text_from(start);
         match text {
             "function" => SyntaxKind::FunctionKw,
+            "comptime" => SyntaxKind::ComptimeKw,
+            "let" => SyntaxKind::LetKw,
             "_" => SyntaxKind::Underscore,
             _ => {
                 if !unicode_normalization::is_nfc(text) {

@@ -120,9 +120,18 @@ typed_node!(
     /// the file.
     ///
     /// In the structural CST, these are unresolved tokens; in the
-    /// full CST, they are at most one expression (the tail expression),
-    /// trivia and an error node for tokens after the expression.
+    /// full CST, they are the statements, at most one expression (the tail
+    /// expression), trivia and an error node for tokens after them.
     TokenGroup
+);
+
+typed_node!(
+    /// A compile-time-only binding ([`SyntaxKind::ComptimeLet`]), the only
+    /// statement: `comptime let name = initializer;`.
+    ///
+    /// Missing parts of a malformed statement are absent; see the
+    /// [crate documentation](crate#expression-parser).
+    ComptimeLet
 );
 
 typed_node!(
@@ -151,7 +160,40 @@ typed_node!(
     ArgumentList
 );
 
-/// An expression: a literal, a name or a call.
+typed_node!(
+    /// A compile-time expression ([`SyntaxKind::ComptimeExpr`]): `comptime`
+    /// followed by its operand, the whole expression to its right, e.g.
+    /// `comptime answer()`.
+    ComptimeExpr
+);
+
+/// A statement of a body. The only statement is a
+/// [`comptime let`](ComptimeLet).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Stmt {
+    /// A compile-time-only binding.
+    ComptimeLet(ComptimeLet),
+}
+
+impl AstNode for Stmt {
+    type Language = BackseatLanguage;
+
+    fn can_cast(kind: SyntaxKind) -> bool {
+        kind == SyntaxKind::ComptimeLet
+    }
+
+    fn cast(syntax: SyntaxNode) -> Option<Self> {
+        ComptimeLet::cast(syntax).map(Self::ComptimeLet)
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        match self {
+            Self::ComptimeLet(statement) => &statement.syntax,
+        }
+    }
+}
+
+/// An expression: a literal, a name, a call or a compile-time expression.
 ///
 /// Error nodes are not expressions: where the expression stage finds no
 /// valid expression, the tree has an [`SyntaxKind::ErrorNode`] or nothing.
@@ -163,6 +205,8 @@ pub enum Expr {
     NameRef(NameRef),
     /// A call.
     Call(Call),
+    /// A compile-time expression.
+    Comptime(ComptimeExpr),
 }
 
 impl AstNode for Expr {
@@ -171,7 +215,7 @@ impl AstNode for Expr {
     fn can_cast(kind: SyntaxKind) -> bool {
         matches!(
             kind,
-            SyntaxKind::Literal | SyntaxKind::NameRef | SyntaxKind::Call
+            SyntaxKind::Literal | SyntaxKind::NameRef | SyntaxKind::Call | SyntaxKind::ComptimeExpr
         )
     }
 
@@ -183,6 +227,8 @@ impl AstNode for Expr {
             Some(Self::NameRef(NameRef { syntax }))
         } else if kind == SyntaxKind::Call {
             Some(Self::Call(Call { syntax }))
+        } else if kind == SyntaxKind::ComptimeExpr {
+            Some(Self::Comptime(ComptimeExpr { syntax }))
         } else {
             None
         }
@@ -193,6 +239,7 @@ impl AstNode for Expr {
             Self::Literal(literal) => &literal.syntax,
             Self::NameRef(name) => &name.syntax,
             Self::Call(call) => &call.syntax,
+            Self::Comptime(comptime) => &comptime.syntax,
         }
     }
 }
@@ -292,9 +339,17 @@ impl Block {
         child_token(&self.syntax, SyntaxKind::RBrace)
     }
 
+    /// The statements of the body, in source order; none in the structural
+    /// CST.
+    pub fn statements(&self) -> impl Iterator<Item = Stmt> + use<> {
+        self.token_group()
+            .into_iter()
+            .flat_map(|group| group.statements())
+    }
+
     /// The tail expression of the body, which is missing in an empty body,
-    /// in the structural CST and if the body does not start with a valid
-    /// expression.
+    /// in a body of only statements, in the structural CST and if the body
+    /// does not continue with a valid expression after its statements.
     #[must_use]
     pub fn tail_expression(&self) -> Option<Expr> {
         self.token_group()?.expression()
@@ -310,11 +365,59 @@ impl TokenGroup {
             .filter_map(rowan::NodeOrToken::into_token)
     }
 
+    /// The statements of the group, in source order; see
+    /// [`Block::statements`].
+    pub fn statements(&self) -> impl Iterator<Item = Stmt> + use<> {
+        self.syntax.children().filter_map(Stmt::cast)
+    }
+
     /// The expression of the group (the tail expression of the body); see
     /// [`Block::tail_expression`].
     #[must_use]
     pub fn expression(&self) -> Option<Expr> {
         child_node(&self.syntax)
+    }
+}
+
+impl ComptimeLet {
+    /// The `comptime` keyword.
+    #[must_use]
+    pub fn comptime_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ComptimeKw)
+    }
+
+    /// The `let` keyword.
+    #[must_use]
+    pub fn let_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::LetKw)
+    }
+
+    /// The name of the binding, an identifier token.
+    #[must_use]
+    pub fn name(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// The `=` between the name and the initializer, a
+    /// [`SyntaxKind::Punct`] token with the text `=`.
+    #[must_use]
+    pub fn eq(&self) -> Option<SyntaxToken> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .find(|token| token.kind() == SyntaxKind::Punct && token.text() == "=")
+    }
+
+    /// The initializer, the expression after `=`.
+    #[must_use]
+    pub fn initializer(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+
+    /// The `;` that terminates the statement.
+    #[must_use]
+    pub fn semicolon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Semicolon)
     }
 }
 
@@ -373,6 +476,21 @@ impl ArgumentList {
     #[must_use]
     pub fn r_paren(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::RParen)
+    }
+}
+
+impl ComptimeExpr {
+    /// The `comptime` keyword.
+    #[must_use]
+    pub fn comptime_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ComptimeKw)
+    }
+
+    /// The operand, the expression evaluated at compile time. For
+    /// `comptime f()()`, it is the call `f()()`.
+    #[must_use]
+    pub fn operand(&self) -> Option<Expr> {
+        child_node(&self.syntax)
     }
 }
 
