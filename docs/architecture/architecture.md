@@ -302,7 +302,7 @@ For Milestone 1, `backseat-ide` (#85) owns the open documents (identified by opa
 
 The exact permission/effect taxonomy and enforcement implementation remain open.
 
-*Proposed* for Milestone 2 in [decision 0011](../decisions/0011-execution-policy.md) (#129):
+*Agreed* (approved by the project owner in the pull request for #129, 2026-12-04) for Milestone 2 in [decision 0011](../decisions/0011-execution-policy.md) (#129):
 - **Budgets:** every compile-time evaluation runs with its own budgets, by default 10 000 000 steps (BIR statements and terminators) and a call depth of 1024. A nested evaluation gets fresh budgets, and there is no wall-clock limit.
 - **Configuration:** the `ExecutionPolicy` is an input of the semantic database, set through the driver API; changing it starts a new revision.
 - **Cancellation:** a shared flag is checked before every step. Sema queries that can evaluate return `Result<_, Canceled>`, and nothing canceled is memoized.

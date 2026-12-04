@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed*. The owner gave preferences in the conversation, before and while drafting, recorded on [#129](https://github.com/mgerhold/backseat/issues/129) as "Owner preferences", "second round" and "third round":
+*Accepted* (approved by the project owner, 2026-12-04). The owner gave preferences in the conversation, before and while drafting, recorded on [#129](https://github.com/mgerhold/backseat/issues/129) as "Owner preferences", "second round" and "third round":
 - **While planning Milestone 2** ([#118](https://github.com/mgerhold/backseat/issues/118)): budgets per evaluation, set through the driver API, with no CLI flags.
 - **Before drafting:** the default budgets, the budgets of nested evaluations, cancellation and its API, postponing the structural guarantee to Milestone 3, no time limit, and the codes and texts.
 - **Second and third rounds:** budgets in tests, the policy as input of the database, collapsing repeated frames in call-stack labels, which amends [decision 0010](0010-interpreter-and-host-interface.md) §8, and the primary label text of the budget errors.
