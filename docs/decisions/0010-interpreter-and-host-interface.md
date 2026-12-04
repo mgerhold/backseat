@@ -9,6 +9,8 @@
 
 The column "Source" in the overview records where each answer came from.
 
+Amended 2026-12-03 (approved by the project owner): two points of the per-function BIR found while implementing it (#132, comment "Owner preferences, second round"): a call of a function whose signature has an error makes the caller's BIR unavailable, because sema keeps such a function in the scope; and the span rule for a function's own errors is inclusive, except for the diagnostic of a missing `main`; see [§6](#6-checked-bir-per-function).
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.
@@ -177,10 +179,11 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
 
 - **New query** (owner): `Database::function_bir(FunctionId) -> CheckedFunctionBir`, memoized per revision. Its variants:
   - `Built(Rc<Function>)`: the function's checked BIR.
-  - `HasErrors`: the function has an error. This covers its own syntax and semantic errors (a syntax diagnostic counts as the function's own if its primary label lies within the function's span, owner) and a failed or skipped evaluation in its body.
+  - `HasErrors`: the function has an error. This covers its own syntax and semantic errors (a syntax diagnostic counts as the function's own if its primary label lies within the function's span, owner), a call of a function whose signature has an error (amended, see below) and a failed or skipped evaluation in its body.
+    - **Span rule** (amended, owner): a diagnostic of severity error, syntax or semantic, is the function's own if the range of its primary label is contained in the function's span, both ends inclusive. A label without width at the end of the function, such as "expected `{`, found end of file", therefore belongs to it. Exception: the diagnostic for a missing `main` (`E0001`) never belongs to a function, even when its label at the end of the text coincides with the end of the last function.
   - `InternalError(BirBuildError)`.
 - **What counts as the function's own errors:** errors in the bodies of the functions it calls are not its own. A call of a function with errors type-checks against that function's signature, and the interpreter discovers the error lazily through `HostError::HasErrors` when it executes the call (§4). A broken, unrelated function elsewhere in the file doesn't prevent an evaluation. A syntax error outside every function (a stray top-level token) belongs to no function: it makes the file erroneous, but it doesn't block evaluation.
-  - **Signatures:** a function whose signature can't be resolved has no `FunctionId` in the scope, so calls of it are already errors of the caller.
+  - **Signatures** (amended, owner): a function whose signature has an error, such as an unknown return type, stays in the scope with the error type, and a call of it causes no further diagnostic. Such a call makes the caller's BIR `HasErrors` without a new diagnostic: the call can't be checked against the signature, whose error is already reported. Errors in the callee's body still don't count.
 - **Building a function's BIR evaluates all sites in its body** in source order (§5), including unused bindings (decision 0009 §9). Its BIR exists only if all of them succeeded.
 - **Error predicate:** the per-function predicate doesn't use the whole-file diagnostics, because those include evaluation diagnostics and computing them would require the BIR being built. Sema computes the function's own non-evaluation errors per function (#132).
 - **`Database::bir` keeps its contract** for code generation: `HasErrors` if the file has any error, including evaluation diagnostics. Otherwise it assembles the program from `function_bir` of every function in declaration order and validates it. There is one construction path; the whole-file query adds nothing but assembly and validation.
