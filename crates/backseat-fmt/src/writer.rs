@@ -102,6 +102,20 @@ impl Gap {
         }
     }
 
+    /// The gap after the `;` of a statement (decision 0008, §3 and §4): the next statement or
+    /// the tail expression starts a line at `level`, after a blank line if `blank`. Blank lines
+    /// next to comments are kept as well.
+    pub(crate) const fn between_statements(level: usize, blank: bool) -> Self {
+        Self {
+            layout: Layout::Break {
+                level,
+                blank,
+                comment_lines: false,
+            },
+            ..Self::line_break(level, level, false, false)
+        }
+    }
+
     /// The gap between two top-level functions: a line break with at least one blank line
     /// (decision 0008, §3).
     pub(crate) const fn between_functions() -> Self {

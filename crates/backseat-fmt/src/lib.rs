@@ -10,9 +10,13 @@
 //! - Four spaces per indentation level, LF line endings, no trailing whitespace (also inside
 //!   comments), exactly one final `\n`; a file without elements becomes a single `\n`.
 //! - Exactly one blank line between functions; no blank lines at the start and end of the file;
-//!   blank lines next to comments become exactly one, except directly after `{` or `(` and
-//!   before `}` or `)`.
+//!   blank lines next to comments or after the `;` of a statement become exactly one, except
+//!   directly after `{` or `(` and before `}` or `)`.
 //! - `function name() ~> Type {`, a multi-line body (`{ }` if it is truly empty), `f(a, b)`.
+//! - `comptime expression` and `comptime let name = initializer;` (decision 0009): each
+//!   statement on its own line at the body's indentation, the tail expression on its own line;
+//!   a blank line after a statement is kept as exactly one. Comments inside these constructs
+//!   are in continuation positions, as in a header.
 //! - Comments keep their position: own-line comments are re-indented, trailing comments follow
 //!   their code after one space, inline comments get one space on each side. A comment after
 //!   `{` (or after the `(` of a call with arguments) moves to the next line; an inline comment
@@ -23,8 +27,10 @@
 //!   a comment-only body, each comment is on its own line.
 //! - Lines are at most 100 columns wide (in Unicode scalar values, trailing comments not
 //!   counted) where calls can be split: calls are split from the outermost inwards, one argument
-//!   per line with a trailing comma and the `)` on its own line. An author's trailing comma, or a
-//!   comment that forces a line break inside the argument list, keeps the call split.
+//!   per line with a trailing comma and the `)` on its own line. The `,`, `(` or `;` that
+//!   follows a call is counted; there is no line break after `comptime` or `=`. An author's
+//!   trailing comma, or a comment that forces a line break inside the argument list, keeps the
+//!   call split.
 //!
 //! # Syntax errors
 //!
@@ -34,10 +40,6 @@
 //! a diagnostic outside functions are kept byte-for-byte together with the whitespace around
 //! them, in **verbatim regions** ([`Formatted::verbatim_regions`]), which are exempt from all
 //! rules above.
-//!
-//! Compile-time syntax (`comptime` expressions and `comptime let` statements, decision 0009) is
-//! not formatted yet (#127): a function that contains it is kept byte-for-byte in a verbatim
-//! region as well, although it has no diagnostic.
 //!
 //! # Guarantees
 //!
@@ -116,8 +118,7 @@ impl Formatted {
     }
 
     /// The verbatim regions: the byte ranges of the input that were copied unchanged into the
-    /// formatted text because of syntax errors or compile-time syntax, in order. Empty if the
-    /// input has neither.
+    /// formatted text because of syntax errors, in order. Empty if the input has none.
     #[must_use]
     pub fn verbatim_regions(&self) -> &[TextRange] {
         &self.verbatim_regions

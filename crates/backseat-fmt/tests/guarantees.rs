@@ -1,6 +1,7 @@
 //! The guarantees of decision 0008, §9 (idempotence, preserved tokens and comments, verbatim
 //! regions, output form) over every `.bs` file in the repository, every prefix of the
-//! reference program and generated inputs. The before/after cases of `rules.rs` check them for
+//! reference program of Milestone 1 and of the second reference program of Milestone 2, and
+//! generated inputs. The before/after cases of `rules.rs` check them for
 //! their inputs as well.
 #![cfg(test)]
 
@@ -14,6 +15,9 @@ use guarantees::{assert_guarantees, format};
 /// The Milestone 1 reference program.
 const REFERENCE_PROGRAM: &str =
     "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+
+/// The second reference program of Milestone 2 (#118), with a compile-time-only binding.
+const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
 
 /// Collects the `.bs` files below `dir` into `files`, skipping hidden directories (`.git`,
 /// editor and tool state) and `target`.
@@ -56,6 +60,22 @@ fn every_prefix_of_the_reference_program_satisfies_the_guarantees() {
     }
 }
 
+#[test]
+fn comptime_let_program_is_unchanged() {
+    assert!(format(COMPTIME_LET_PROGRAM).diagnostics().is_empty());
+    assert_eq!(
+        assert_guarantees(COMPTIME_LET_PROGRAM),
+        COMPTIME_LET_PROGRAM
+    );
+}
+
+#[test]
+fn every_prefix_of_the_comptime_let_program_satisfies_the_guarantees() {
+    for end in 0..=COMPTIME_LET_PROGRAM.len() {
+        assert_guarantees(COMPTIME_LET_PROGRAM.get(..end).unwrap());
+    }
+}
+
 /// The pieces that generated inputs are made of: tokens of the subset, erroneous tokens,
 /// comments and whitespace.
 const PIECES: &[&str] = &[
@@ -77,6 +97,10 @@ const PIECES: &[&str] = &[
     ",",
     "+",
     ";",
+    ";",
+    "=",
+    " comptime ",
+    " let ",
     " ",
     " ",
     " ",
@@ -141,6 +165,35 @@ const TEMPLATES: &[&[&str]] = &[
         ")",
         "}",
     ],
+    &[
+        "function", " ", "c", "(", ")", "~>", "I32", "{", "comptime", " ", "let", " ", "x", "=",
+        "f", "(", "1", ")", ";", "comptime", " ", "let", " ", "y", "=", "x", ";", "g", "(",
+        "comptime", " ", "y", ",", "2", ")", "}",
+    ],
+    &[
+        "function",
+        " ",
+        "s",
+        "(",
+        ")",
+        "~>",
+        "I32",
+        "{",
+        "comptime",
+        " ",
+        "let",
+        " ",
+        "x",
+        "=",
+        "combine_all_values",
+        "(",
+        "first_contribution_value",
+        ",",
+        "second_contribution_value",
+        ")",
+        ";",
+        "}",
+    ],
 ];
 
 /// A deterministic pseudo-random number generator (a 64-bit linear congruential generator).
@@ -161,6 +214,7 @@ impl Random {
 fn generated_inputs_satisfy_the_guarantees() {
     let mut random = Random(83);
     let mut valid_with_comments = 0;
+    let mut valid_comptime_with_comments = 0;
     for _ in 0..3000 {
         let mut input = String::new();
         // Mostly valid functions with random whitespace and comments, and random pieces.
@@ -185,8 +239,16 @@ fn generated_inputs_satisfy_the_guarantees() {
         let output = assert_guarantees(&input);
         if format(&input).diagnostics().is_empty() && output.contains("/*") && output != input {
             valid_with_comments += 1;
+            if output.contains("comptime let") {
+                valid_comptime_with_comments += 1;
+            }
         }
     }
-    // The generated inputs include many valid ones with comments that are reformatted.
+    // The generated inputs include many valid ones with comments that are reformatted, also
+    // with compile-time syntax.
     assert!(valid_with_comments > 300, "{valid_with_comments}");
+    assert!(
+        valid_comptime_with_comments > 100,
+        "{valid_comptime_with_comments}"
+    );
 }

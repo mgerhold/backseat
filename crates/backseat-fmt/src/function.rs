@@ -3,9 +3,10 @@
 //! The function is processed as its sequence of non-trivia tokens. Between two consecutive
 //! tokens the layout chooses a separator from the token kinds and from the state of the open
 //! argument lists; the comments between them are placed by [`Writer::gap`]. In a function
-//! without errors, the tokens are `function`, the name, `(`, `)`, `~>`, the type, `{`, at most
-//! one expression made of literals, names, `(`, `,` and `)`, and the closing `}`, so every `(`
-//! after the `{` opens an argument list.
+//! without errors, the tokens are `function`, the name, `(`, `)`, `~>`, the type, `{`, the
+//! statements (`comptime let name = initializer;`), at most one tail expression and the closing
+//! `}`. Expressions are made of literals, names, `comptime`, `(`, `,` and `)`, so every `(`
+//! after the `{` opens an argument list, and every `;` ends a statement.
 
 use std::ops::Range;
 
@@ -182,10 +183,26 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
         if position == self.body_close {
             return Gap::line_break(FUNCTION_LEVEL, BODY_LEVEL, false, true);
         }
-        // Inside the tail expression (decision 0008, §4 and §6).
+        if x == Some(SyntaxKind::Semicolon) {
+            // The next statement or the tail expression starts its own line; a blank line in
+            // the input is kept as one (decision 0008, §3 and §4, amended for #127). With
+            // comments in the gap, the blank lines next to them are kept by the writer.
+            let blank = no_comments
+                && self
+                    .tokens
+                    .get(position)
+                    .and_then(|&index| self.input.element(index))
+                    .is_some_and(|element| element.newlines_before > 1);
+            return Gap::between_statements(BODY_LEVEL, blank);
+        }
+        // Inside a statement or the tail expression (decision 0008, §4 and §6): one space
+        // between `comptime`, `let`, the name, `=` and the initializer, nothing before `;`.
         let continuation = list.map_or(CONTINUATION_LEVEL, |list| list.continuation);
         let split = list.filter(|list| list.split);
-        if y == Some(SyntaxKind::LParen) || y == Some(SyntaxKind::Comma) {
+        if matches!(
+            y,
+            Some(SyntaxKind::LParen | SyntaxKind::Comma | SyntaxKind::Semicolon)
+        ) {
             Gap::continuation(Layout::Tight, continuation)
         } else if x == Some(SyntaxKind::LParen) {
             match split {
@@ -301,12 +318,14 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
     }
 
     /// The width of the token that must follow the call whose argument list ends with the `)`
-    /// at `close` on the same line: `,` or `(` (or the `,` added before the `)` of a split
-    /// enclosing list); nothing before the closing `}`.
+    /// at `close` on the same line: `,`, `(` or the `;` of a statement (or the `,` added before
+    /// the `)` of a split enclosing list); nothing before the closing `}`.
     fn following_width(&self, close: usize) -> usize {
         usize::from(matches!(
             self.kind(close + 1),
-            Some(SyntaxKind::Comma | SyntaxKind::LParen | SyntaxKind::RParen)
+            Some(
+                SyntaxKind::Comma | SyntaxKind::LParen | SyntaxKind::RParen | SyntaxKind::Semicolon
+            )
         ))
     }
 }

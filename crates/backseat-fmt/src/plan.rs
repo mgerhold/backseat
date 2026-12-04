@@ -16,8 +16,8 @@ pub(crate) enum TopItem {
     Comment(usize),
     /// A verbatim region, copied unchanged.
     Verbatim(TextRange),
-    /// A function without lexical or syntax diagnostics and without compile-time syntax, by the
-    /// element indices of its first and last token.
+    /// A function without lexical or syntax diagnostics, by the element indices of its first
+    /// and last token.
     Function(RangeInclusive<usize>),
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn plan(
         members.fill(true);
         let lead = leading_comments_start(input, first);
         let extent = element_range(input, lead, last);
-        if labels.iter().any(|label| overlaps(*label, extent)) || has_compile_time_syntax(&node) {
+        if labels.iter().any(|label| overlaps(*label, extent)) {
             erroneous.push(lead..=last);
         } else {
             valid_functions.push(first..=last);
@@ -87,17 +87,6 @@ pub(crate) fn plan(
         }
     }
     items
-}
-
-/// Whether the function `node` contains compile-time syntax (decision 0009), which the formatter
-/// does not format yet (#127): such a function is kept byte-for-byte like an erroneous one.
-fn has_compile_time_syntax(node: &SyntaxNode) -> bool {
-    node.descendants().any(|node| {
-        matches!(
-            node.kind(),
-            SyntaxKind::ComptimeLet | SyntaxKind::ComptimeExpr
-        )
-    })
 }
 
 /// The ranges of all labels, primary and secondary, of `diagnostics`.

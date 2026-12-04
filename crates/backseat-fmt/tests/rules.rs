@@ -391,6 +391,83 @@ cases! {
     error_in_body_keeps_function:
         "function ok()~>I32{1}\nfunction bad() ~> I32 {  f(,)  }\n"
         => "function ok() ~> I32 {\n    1\n}\nfunction bad() ~> I32 {  f(,)  }\n";
+
+    /// A function with a malformed statement is kept byte-for-byte; the others are formatted.
+    error_in_statement_keeps_function:
+        "function ok()~>I32{1}\nfunction bad() ~> I32 {\n  comptime let  x = f()\n  comptime  x\n}\n"
+        => "function ok() ~> I32 {\n    1\n}\nfunction bad() ~> I32 {\n  comptime let  x = f()\n  comptime  x\n}\n";
+
+    // Compile-time syntax (decision 0009 §11, amendment of 2026-12-04 for #127).
+
+    /// The second reference program of Milestone 2 is unchanged (decision example).
+    second_reference_program_is_unchanged:
+        "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n"
+        => "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+    /// The compile-time example of the decision.
+    compile_time_example:
+        "function main() ~> I32 {\n\n    comptime   let value=answer( ) ; comptime let other = value;\n\n\n    comptime/* the transfer */value\n\n}\n"
+        => "function main() ~> I32 {\n    comptime let value = answer();\n    comptime let other = value;\n\n    comptime /* the transfer */ value\n}\n";
+    /// A line comment inside a statement forces a continuation line (decision example).
+    line_comment_in_statement_example:
+        "function main() ~> I32 {\n    comptime let value = // explains the initializer\n    answer();\n    comptime value\n}\n"
+        => "function main() ~> I32 {\n    comptime let value = // explains the initializer\n        answer();\n    comptime value\n}\n";
+    /// `comptime` is followed by exactly one space and its operand.
+    comptime_is_followed_by_one_space:
+        "function main() ~> I32 { comptime\n\n   answer( ) }"
+        => "function main() ~> I32 {\n    comptime answer()\n}\n";
+    /// ... also as an argument.
+    comptime_in_argument:
+        "function main() ~> I32 { f(comptime   g(), comptime\n1) }"
+        => "function main() ~> I32 {\n    f(comptime g(), comptime 1)\n}\n";
+    /// A statement is `comptime let name = initializer;`.
+    statement_spacing:
+        "function main() ~> I32 {\n    comptime   let value=answer( ) ;\n    comptime value\n}\n"
+        => "function main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+    /// Each statement is on its own line at the body's indentation, the tail expression too.
+    statements_and_tail_expression_are_on_their_own_lines:
+        "function main() ~> I32 { comptime let a = f(); comptime let b = g(a); comptime b }"
+        => "function main() ~> I32 {\n    comptime let a = f();\n    comptime let b = g(a);\n    comptime b\n}\n";
+    /// A body with statements only is multi-line.
+    body_with_statements_only_is_multi_line:
+        "function main() ~> I32 { comptime let a = 1; }"
+        => "function main() ~> I32 {\n    comptime let a = 1;\n}\n";
+    /// Blank lines between statements and before the tail expression are kept as one; none
+    /// after `{` or before `}`; a missing blank line is not added.
+    blank_lines_between_statements_become_one:
+        "function main() ~> I32 {\n\n    comptime let a = 1;\n\n\n    comptime let b = 2;\n    comptime let c = 3;\n\n    comptime c\n\n}\nfunction f() ~> I32 {\n    comptime let a = 1;\n\n}\n"
+        => "function main() ~> I32 {\n    comptime let a = 1;\n\n    comptime let b = 2;\n    comptime let c = 3;\n\n    comptime c\n}\n\nfunction f() ~> I32 {\n    comptime let a = 1;\n}\n";
+    /// Comments between statements: own-line comments are re-indented, blank lines next to
+    /// them become one, trailing comments stay after the `;`.
+    comments_between_statements:
+        "function main() ~> I32 {\n  // first\n    comptime let a = 1;   // one\n\n\n        // second\n\n    comptime let b = 2; /* two */\n    comptime b\n}\n"
+        => "function main() ~> I32 {\n    // first\n    comptime let a = 1; // one\n\n    // second\n\n    comptime let b = 2; /* two */\n    comptime b\n}\n";
+    /// An inline comment after `;` moves with the next statement, as at other layout line
+    /// breaks.
+    inline_comment_after_semicolon_moves_with_next_statement:
+        "function main() ~> I32 { comptime let a = 1; /* c */ comptime a }"
+        => "function main() ~> I32 {\n    comptime let a = 1;\n    /* c */ comptime a\n}\n";
+    /// Block comments inside compile-time constructs stay inline with one space on each side.
+    block_comments_in_compile_time_constructs:
+        "function main() ~> I32 {\n    comptime/* a */let/* b */value/* c */=/* d */answer()/* e */;\n    comptime/* f */value\n}\n"
+        => "function main() ~> I32 {\n    comptime /* a */ let /* b */ value /* c */ = /* d */ answer() /* e */ ;\n    comptime /* f */ value\n}\n";
+    /// A line comment inside a statement puts the rest on a continuation line one level
+    /// deeper; blank lines there are removed.
+    line_comment_in_statement_forces_continuation_line:
+        "function main() ~> I32 {\n    comptime let value = // why\n\n\n    answer();\n    comptime value\n}\n"
+        => "function main() ~> I32 {\n    comptime let value = // why\n        answer();\n    comptime value\n}\n";
+    /// ... as does a block comment that ends its line, here before `;`.
+    block_comment_ending_its_line_forces_continuation_line:
+        "function main() ~> I32 {\n    comptime let value = answer() /* c */\n    ;\n    comptime /* d */\n    value\n}\n"
+        => "function main() ~> I32 {\n    comptime let value = answer() /* c */\n        ;\n    comptime /* d */\n        value\n}\n";
+    /// A call in a statement is split when the line, with the text before the call and the `;`,
+    /// does not fit (101 columns here, 100 without the `;`); the `;` follows the `)` directly.
+    call_in_statement_is_split:
+        "function main() ~> I32 {\n    comptime let value = combine_all_values(first_contribution_value, second_contribution_value_two);\n    comptime value\n}\n"
+        => "function main() ~> I32 {\n    comptime let value = combine_all_values(\n        first_contribution_value,\n        second_contribution_value_two,\n    );\n    comptime value\n}\n";
+    /// There is no line break after `comptime` or `=`: a line that cannot be split stays.
+    no_line_break_after_comptime_or_equals:
+        "function main() ~> I32 {\n    comptime let a_binding_with_a_very_long_name = a_function_with_an_even_longer_name_than_that_one();\n    comptime a_binding_with_a_very_long_name\n}\n"
+        => "function main() ~> I32 {\n    comptime let a_binding_with_a_very_long_name = a_function_with_an_even_longer_name_than_that_one();\n    comptime a_binding_with_a_very_long_name\n}\n";
 }
 
 #[test]
@@ -465,32 +542,43 @@ fn diagnostics_and_verbatim_regions_are_reported() {
 }
 
 #[test]
-fn functions_with_compile_time_syntax_are_kept_verbatim() {
-    // Compile-time syntax (decision 0009) is not formatted yet (#127): the functions that
-    // contain it are kept byte-for-byte, the others are formatted.
+fn functions_with_compile_time_syntax_are_formatted() {
+    // Compile-time syntax without errors is formatted, with no verbatim regions.
     let input = "function answer()~>I32{42}\n\nfunction main() ~> I32 {\n  comptime let value = answer();\n  comptime  value\n}\nfunction f() ~> I32 { g(comptime  1) }\n";
     let formatted = format(input);
     assert!(formatted.diagnostics().is_empty());
-    let regions: Vec<_> = formatted
-        .verbatim_regions()
-        .iter()
-        .map(|region| {
-            input
-                .get(usize::from(region.start())..usize::from(region.end()))
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(
-        regions,
-        [
-            "\n\nfunction main() ~> I32 {\n  comptime let value = answer();\n  comptime  value\n}\nfunction f() ~> I32 { g(comptime  1) }\n"
-        ]
-    );
+    assert_eq!(formatted.verbatim_regions(), []);
     assert_eq!(
         formatted.text(),
-        "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n  comptime let value = answer();\n  comptime  value\n}\nfunction f() ~> I32 { g(comptime  1) }\n"
+        "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n\nfunction f() ~> I32 {\n    g(comptime 1)\n}\n"
     );
     assert_guarantees(input);
+}
+
+/// A statement `comptime let v = call(a…);` whose line is `width` columns wide, including the
+/// `;`, laid out flat.
+fn statement_with_call(width: usize) -> String {
+    let prefix = "    comptime let v = call(";
+    let a = "a".repeat(width - prefix.len() - 2);
+    format!("function main() ~> I32 {{\n{prefix}{a});\n    comptime v\n}}\n")
+}
+
+#[test]
+fn following_semicolon_is_counted_in_the_width() {
+    // 100 columns including the `;`: the call stays flat.
+    let input = statement_with_call(100);
+    assert_eq!(input.lines().nth(1).unwrap().len(), 100);
+    assert_formats(&input, &input);
+    assert_guarantees(&input);
+
+    // 101 columns: only the `;` ends in column 101, and the call is split.
+    let input = statement_with_call(101);
+    let a = "a".repeat(101 - "    comptime let v = call(".len() - 2);
+    let expected = format!(
+        "function main() ~> I32 {{\n    comptime let v = call(\n        {a},\n    );\n    comptime v\n}}\n"
+    );
+    assert_formats(&input, &expected);
+    assert_guarantees(&input);
 }
 
 #[test]
