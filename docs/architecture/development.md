@@ -69,7 +69,7 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 1, the workspace contains these crates (the repository also has `examples/` and the fixture directories `tests/syntax/`, `tests/semantics/` and `tests/codegen/`):
+This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 1, the workspace contains these crates (the repository also has `examples/` and the fixture directories `tests/syntax/`, `tests/semantics/` and `tests/codegen/`); crates added in Milestone 2 are marked as such:
 
 | Crate | Milestone 1 state |
 | --- | --- |
@@ -79,6 +79,7 @@ This is the intended destination, not a requirement to create fifteen crates imm
 | `backseat-ast` | AST storage with typed IDs and provenance, lowering from the CST |
 | `backseat-sema` | The semantic database for one file: name resolution, type checking, entry-point validation and BIR construction |
 | `backseat-ir` | BIR for constants, calls and returns, its validator and dump |
+| `backseat-interpreter` | Milestone 2: the compile-time interpreter of [decision 0010](../decisions/0010-interpreter-and-host-interface.md) — values, frames as data, the evaluator and the `Host` trait; depends only on `backseat-ir`, `backseat-base` and `thiserror` |
 | `backseat-codegen-llvm` | LLVM lowering, the LLVM verifier, the target machine and object emission; the only crate that depends on LLVM |
 | `backseat-driver` | Checking, dumping and building one source file, native linking with `clang -fuse-ld=lld` ([decision 0006](../decisions/0006-entry-point-and-linking.md)); its tests need `clang` and `ld.lld` from the dev shell |
 | `backseat-fmt` | The formatter of [decision 0008](../decisions/0008-formatting-rules.md); builds without LLVM |
@@ -87,7 +88,7 @@ This is the intended destination, not a requirement to create fifteen crates imm
 | `backseat-cli` | The `backseat` executable ([§5](#5-cli-and-developer-facing-tooling)) |
 | `backseat-fixtures` | The test-support harness for program-level fixtures ([§7.1](#71-fixture-conventions)) |
 
-`interpreter` and `lint`, `library/`, `editors/` and `benchmarks/`, and the fixture directories other than the three above do not exist yet. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+`lint`, `library/`, `editors/` and `benchmarks/`, and the fixture directories other than the three above do not exist yet. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
 
 ### 2.1 Crate responsibilities
 
@@ -315,7 +316,7 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0020` | identifier not in Unicode Normalization Form C | `backseat-syntax` lexer (#116) |
 | `E0021` | unexpected token ("expected …, found …") | `backseat-syntax` structural parser and expression stage (#116) |
 | `E0022` | unclosed delimiter | `backseat-syntax` structural parser (#116) |
-| `E0023` | syntax not supported yet (parameters, parenthesized expressions, nested blocks, `;`, integer literal suffixes; since decision 0009 also runtime `let` and compile-time blocks, #125) | `backseat-syntax` lexer, structural parser and expression stage (#116) |
+| `E0023` | syntax not supported yet (parameters, parenthesized expressions, nested blocks, `;` outside a `comptime let`, integer literal suffixes; since decision 0009 also runtime `let` and compile-time blocks, #125) | `backseat-syntax` lexer, structural parser and expression stage (#116, #125) |
 | `E0024` | operator not in the operator environment ("unsupported operator …") | `backseat-syntax` expression stage (#116) |
 | `E0025` | expression nested too deeply | `backseat-syntax` expression stage (#116) |
 | `E0026` | input is not a Backseat source file (extension not `.bs`) | `backseat-driver` (`DriverError::code`), reported by `backseat-cli` (`check`, `build`, `dump`, `fmt`) (#116) |
@@ -329,7 +330,7 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0034` | internal compiler error | `backseat-driver`, reported by `backseat-cli` (#116) |
 | `E0035` | file would be reformatted (`fmt --check`) | `backseat-cli` (#116) |
 | `E0036` | the language server's connection to the client failed | `backseat-cli` (`lsp`) (#116) |
-| `E0037` | `comptime` inside a compile-time context (nested `comptime`) | decision 0009 §5; `backseat-syntax` (#125), not reported yet |
+| `E0037` | `comptime` inside a compile-time context (nested `comptime`) | decision 0009 §5; `backseat-syntax` expression stage (#125) |
 | `E0038` | a compile-time-only binding is used at runtime | decision 0009 §7; `backseat-sema` (#133), not reported yet |
 | `E0039` | a value that is not `I32` is transferred to runtime | decision 0009 §8; `backseat-sema` (#133), not reported yet |
 | `E0040` | a function is called through a compile-time binding (not supported yet) | decision 0009 §8; `backseat-sema` (#133), not reported yet |
@@ -407,7 +408,8 @@ Doctests and branch coverage are not measured, since both need a nightly compile
 | CLI | `backseat-cli/tests/`, which run the built executable: `check` and `build`, `dump` snapshots of every stage of the reference program, `fmt` and an `lsp` session over stdio |
 | Formatter | `backseat-fmt/tests/`: a before/after case for each rule of decision 0008 and the guarantees of its §9 (idempotence, preserved tokens and comments, verbatim regions) over every `.bs` file in the repository, every prefix of the reference program and generated inputs |
 | IDE and language server | `backseat-ide/tests/` (document store, syntax diagnostics and document symbols, also for every prefix of the reference program) and `backseat-lsp/tests/server.rs` (an in-process client: syntax diagnostics published after `didOpen` and updated after `didChange`, document symbols, position encodings, protocol errors) |
-| Dependency boundaries | `dependencies.rs` in `backseat-fmt`, `backseat-ide` and `backseat-lsp`: their `cargo tree` contains neither `inkwell` nor `llvm-sys` |
+| Interpreter | `backseat-interpreter/tests/evaluate.rs`: evaluation of hand-built BIR through a test host (the reference program, nested calls, host errors and internal errors with their frame stacks, a call chain 100 000 frames deep on a 64 KiB thread stack) |
+| Dependency boundaries | `dependencies.rs` in `backseat-fmt`, `backseat-ide` and `backseat-lsp`: their `cargo tree` contains neither `inkwell` nor `llvm-sys`; `dependencies.rs` in `backseat-interpreter`: its `cargo tree` contains neither `backseat-sema`, `backseat-ast`, `backseat-syntax`, `inkwell` nor `llvm-sys` |
 
 ## 8. CI and contribution conventions
 

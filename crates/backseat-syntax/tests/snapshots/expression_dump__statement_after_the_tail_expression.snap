@@ -1,0 +1,42 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render_body(\"1 comptime let x = 1;\")"
+---
+SourceFile@0..48
+  Function@0..48
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..22
+      Arrow@16..18 "~>"
+      Whitespace@18..19 " "
+      TypeName@19..22
+        Ident@19..22 "I32"
+    Whitespace@22..23 " "
+    Block@23..48
+      LBrace@23..24 "{"
+      TokenGroup@24..47
+        Whitespace@24..25 " "
+        Literal@25..26
+          IntLiteral@25..26 "1"
+        Whitespace@26..27 " "
+        ErrorNode@27..46
+          ComptimeKw@27..35 "comptime"
+          Whitespace@35..36 " "
+          LetKw@36..39 "let"
+          Whitespace@39..40 " "
+          Ident@40..41 "x"
+          Whitespace@41..42 " "
+          Punct@42..43 "="
+          Whitespace@43..44 " "
+          IntLiteral@44..45 "1"
+          Semicolon@45..46 ";"
+        Whitespace@46..47 " "
+      RBrace@47..48 "}"
+--- diagnostics ---
+error: expected `}`, found `comptime` @ 27..35 "comptime"
+  label: expected `}`

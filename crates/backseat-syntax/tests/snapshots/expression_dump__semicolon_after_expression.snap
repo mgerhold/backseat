@@ -24,7 +24,7 @@ SourceFile@0..30
         Literal@25..27
           IntLiteral@25..27 "42"
         ErrorNode@27..28
-          Punct@27..28 ";"
+          Semicolon@27..28 ";"
         Whitespace@28..29 " "
       RBrace@29..30 "}"
 --- diagnostics ---

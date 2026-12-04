@@ -8,7 +8,7 @@ use std::fmt;
 
 use crate::id::{BlockId, FuncId, LocalId};
 use crate::instruction::{Operand, Place, StatementKind, TerminatorKind};
-use crate::program::{Function, LocalDecl, Program};
+use crate::program::{Function, LocalDecl, Program, Signature, position};
 use crate::ty::{Constant, Type};
 
 /// Position of an instruction within a basic block.
@@ -158,30 +158,96 @@ impl Program {
     /// Returns every violation found, ordered by function, block and
     /// position within the block. The list is never empty.
     pub fn validate(&self) -> Result<(), Vec<ValidationError>> {
-        let mut validator = Validator {
-            program: self,
-            errors: Vec::new(),
-        };
+        let mut validator = Validator::new(Callees::Program(self));
         for (id, function) in self.functions() {
             validator.function(id, function);
         }
-        if validator.errors.is_empty() {
-            Ok(())
-        } else {
-            Err(validator.errors)
+        validator.finish()
+    }
+}
+
+impl Function {
+    /// Checks the structural rules of BIR for this function alone, as
+    /// [`Program::validate`] does for each function of a program, and
+    /// returns all violations.
+    ///
+    /// `id` is the function's ID, which the violations name, and
+    /// `signatures` is the signature table of the functions it may refer to,
+    /// indexed by [`FuncId`]: a function constant must name an entry of the
+    /// table, and a call is checked against the callee's entry. The bodies
+    /// of other functions are not needed. A function that refers to itself
+    /// needs its own entry in the table.
+    ///
+    /// # Errors
+    ///
+    /// Returns every violation found, ordered by block and position within
+    /// the block. The list is never empty.
+    pub fn validate(
+        &self,
+        id: FuncId,
+        signatures: &[Signature],
+    ) -> Result<(), Vec<ValidationError>> {
+        let mut validator = Validator::new(Callees::Signatures(signatures));
+        validator.function(id, self);
+        validator.finish()
+    }
+}
+
+/// Where a validation run finds the functions that function constants name.
+#[derive(Clone, Copy)]
+enum Callees<'a> {
+    /// The functions of the validated program.
+    Program(&'a Program),
+    /// A signature table, indexed by [`FuncId`].
+    Signatures(&'a [Signature]),
+}
+
+impl Callees<'_> {
+    /// The signature of the function `id`, or `None` if it does not exist.
+    fn signature(self, id: FuncId) -> Option<Signature> {
+        match self {
+            Self::Program(program) => program.function(id).map(Function::signature),
+            Self::Signatures(signatures) => signatures.get(position(id.index())?).cloned(),
+        }
+    }
+
+    /// Whether the function `id` exists.
+    fn contains(self, id: FuncId) -> bool {
+        match self {
+            Self::Program(program) => program.function(id).is_some(),
+            Self::Signatures(signatures) => {
+                position(id.index()).is_some_and(|index| index < signatures.len())
+            }
         }
     }
 }
 
 /// State of one validation run.
-struct Validator<'program> {
-    /// The validated program.
-    program: &'program Program,
+struct Validator<'a> {
+    /// The functions that function constants may name.
+    callees: Callees<'a>,
     /// Violations found so far.
     errors: Vec<ValidationError>,
 }
 
-impl Validator<'_> {
+impl<'a> Validator<'a> {
+    /// A validation run that finds called functions in `callees`.
+    const fn new(callees: Callees<'a>) -> Self {
+        Self {
+            callees,
+            errors: Vec::new(),
+        }
+    }
+
+    /// The result of the run: `Ok` if no violation was found.
+    fn finish(self) -> Result<(), Vec<ValidationError>> {
+        if self.errors.is_empty() {
+            Ok(())
+        } else {
+            Err(self.errors)
+        }
+    }
+
     /// Validates the function `function` with ID `id`.
     fn function(&mut self, id: FuncId, function: &Function) {
         if function.block(BlockId::ENTRY).is_none() {
@@ -260,15 +326,15 @@ impl Validator<'_> {
                 return;
             }
         };
-        let Some(callee_function) = self.program.function(callee) else {
+        let Some(signature) = self.callees.signature(callee) else {
             // A function constant of an unknown function was reported by
             // `operand`.
             self.place_type(function, location, destination);
             return;
         };
-        let param_types: Vec<Type> = callee_function.param_types().collect();
+        let param_types = signature.params();
         if param_types.len() == arg_types.len() {
-            for (index, (&found, &expected)) in arg_types.iter().zip(&param_types).enumerate() {
+            for (index, (&found, &expected)) in arg_types.iter().zip(param_types).enumerate() {
                 if found != expected {
                     self.errors.push(ValidationError::ArgumentTypeMismatch {
                         location,
@@ -287,20 +353,13 @@ impl Validator<'_> {
                 found: arg_types.len(),
             });
         }
-        self.store(
-            function,
-            location,
-            destination,
-            callee_function.return_type(),
-        );
+        self.store(function, location, destination, signature.return_type());
     }
 
     /// Validates `operand` and returns its type.
     fn operand(&mut self, location: Location, operand: Operand) -> Type {
         match operand {
-            Operand::Constant(Constant::Function(function))
-                if self.program.function(function).is_none() =>
-            {
+            Operand::Constant(Constant::Function(function)) if !self.callees.contains(function) => {
                 self.errors
                     .push(ValidationError::UnknownFunction { location, function });
             }
@@ -735,5 +794,118 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The caller `fn1` of [`program_with_call`], validated on its own
+    /// against `signatures`.
+    fn caller_errors(
+        call: Terminator,
+        signatures: &[Signature],
+    ) -> Result<(), Vec<ValidationError>> {
+        let program = program_with_call(&[], call);
+        let caller = program.function(FuncId::new(1)).unwrap();
+        caller.validate(FuncId::new(1), signatures)
+    }
+
+    #[test]
+    fn single_function_is_validated_against_signatures_without_bodies() {
+        let call = call_fn0(vec![Constant::I32(1).into()], LocalId::RETURN_PLACE);
+        let signatures = [Signature::new([Type::I32], Type::I32)];
+        assert_eq!(caller_errors(call, &signatures), Ok(()));
+    }
+
+    #[test]
+    fn single_function_validation_checks_calls_against_the_signature() {
+        let call = call_fn0(vec![Constant::I32(1).into()], LocalId::RETURN_PLACE);
+        let signatures = [Signature::new([], Type::Function(FuncId::new(0)))];
+        assert_eq!(
+            caller_errors(call, &signatures),
+            Err(vec![
+                ValidationError::ArgumentCountMismatch {
+                    location: CALL,
+                    callee: FuncId::new(0),
+                    expected: 0,
+                    found: 1,
+                },
+                ValidationError::AssignmentTypeMismatch {
+                    location: CALL,
+                    place: LocalId::RETURN_PLACE.into(),
+                    place_type: Type::I32,
+                    value_type: Type::Function(FuncId::new(0)),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn single_function_validation_checks_argument_types() {
+        let call = call_fn0(vec![Constant::I32(1).into()], LocalId::RETURN_PLACE);
+        let signatures = [Signature::new([Type::Function(FuncId::new(0))], Type::I32)];
+        assert_eq!(
+            caller_errors(call, &signatures),
+            Err(vec![ValidationError::ArgumentTypeMismatch {
+                location: CALL,
+                callee: FuncId::new(0),
+                index: 0,
+                expected: Type::Function(FuncId::new(0)),
+                found: Type::I32,
+            }])
+        );
+    }
+
+    #[test]
+    fn single_function_validation_rejects_functions_outside_the_table() {
+        let call = call_fn0(Vec::new(), LocalId::RETURN_PLACE);
+        assert_eq!(
+            caller_errors(call, &[]),
+            Err(vec![ValidationError::UnknownFunction {
+                location: CALL,
+                function: FuncId::new(0),
+            }])
+        );
+    }
+
+    #[test]
+    fn single_function_validation_names_the_given_id_and_checks_structure() {
+        let mut function = Function::new("f", [], Type::I32).unwrap();
+        function.add_block(BasicBlock::new()).unwrap();
+        assert_eq!(
+            function.validate(FuncId::new(7), &[]),
+            Err(vec![ValidationError::MissingTerminator {
+                function: FuncId::new(7),
+                block: BlockId::ENTRY,
+            }])
+        );
+        let empty = Function::new("g", [], Type::I32).unwrap();
+        assert_eq!(
+            empty.validate(FuncId::new(3), &[]),
+            Err(vec![ValidationError::MissingEntryBlock {
+                function: FuncId::new(3),
+            }])
+        );
+    }
+
+    #[test]
+    fn single_function_validation_accepts_its_own_signature_for_recursion() {
+        let mut function = Function::new("f", [], Type::I32).unwrap();
+        function
+            .add_block(BasicBlock::with_terminator(
+                Vec::new(),
+                Terminator::call(
+                    FuncId::new(0),
+                    Vec::new(),
+                    LocalId::RETURN_PLACE.into(),
+                    BlockId::new(1),
+                ),
+            ))
+            .unwrap();
+        function
+            .add_block(BasicBlock::with_terminator(
+                Vec::new(),
+                Terminator::return_(),
+            ))
+            .unwrap();
+        let signatures = [function.signature()];
+        assert_eq!(function.validate(FuncId::new(0), &signatures), Ok(()));
     }
 }

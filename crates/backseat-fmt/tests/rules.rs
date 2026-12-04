@@ -465,6 +465,35 @@ fn diagnostics_and_verbatim_regions_are_reported() {
 }
 
 #[test]
+fn functions_with_compile_time_syntax_are_kept_verbatim() {
+    // Compile-time syntax (decision 0009) is not formatted yet (#127): the functions that
+    // contain it are kept byte-for-byte, the others are formatted.
+    let input = "function answer()~>I32{42}\n\nfunction main() ~> I32 {\n  comptime let value = answer();\n  comptime  value\n}\nfunction f() ~> I32 { g(comptime  1) }\n";
+    let formatted = format(input);
+    assert!(formatted.diagnostics().is_empty());
+    let regions: Vec<_> = formatted
+        .verbatim_regions()
+        .iter()
+        .map(|region| {
+            input
+                .get(usize::from(region.start())..usize::from(region.end()))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        regions,
+        [
+            "\n\nfunction main() ~> I32 {\n  comptime let value = answer();\n  comptime  value\n}\nfunction f() ~> I32 { g(comptime  1) }\n"
+        ]
+    );
+    assert_eq!(
+        formatted.text(),
+        "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n  comptime let value = answer();\n  comptime  value\n}\nfunction f() ~> I32 { g(comptime  1) }\n"
+    );
+    assert_guarantees(input);
+}
+
+#[test]
 fn valid_input_has_no_diagnostics_and_no_verbatim_regions() {
     let formatted = format("function main() ~> I32 { 42 }");
     assert!(formatted.diagnostics().is_empty());

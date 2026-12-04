@@ -5,8 +5,8 @@
 
 use backseat_base::SourceMap;
 use backseat_syntax::cst::{
-    ArgumentList, AstNode as _, Block, Call, Expr, Function, Literal, NameRef, ParameterList,
-    ReturnType, SourceFile, TokenGroup, TypeName,
+    ArgumentList, AstNode as _, Block, Call, ComptimeExpr, ComptimeLet, Expr, Function, Literal,
+    NameRef, ParameterList, ReturnType, SourceFile, Stmt, TokenGroup, TypeName,
 };
 use backseat_syntax::{BackseatLanguage, Parse, SyntaxKind, SyntaxToken, parse, parse_structure};
 use rowan::Language as _;
@@ -246,7 +246,7 @@ fn call(expression: Option<Expr>) -> Call {
 }
 
 /// A short description of `expression` for comparisons: the literal or the
-/// name, or `callee(arguments)` for a call.
+/// name, `callee(arguments)` for a call, or `comptime operand`.
 fn describe(expression: &Expr) -> String {
     match expression {
         Expr::Literal(literal) => text(literal.int_literal()).unwrap(),
@@ -263,6 +263,9 @@ fn describe(expression: &Expr) -> String {
                 describe(&call.callee().unwrap()),
                 arguments.join(", ")
             )
+        }
+        Expr::Comptime(comptime) => {
+            format!("comptime {}", describe(&comptime.operand().unwrap()))
         }
     }
 }
@@ -428,4 +431,192 @@ fn malformed_literals_have_no_digits() {
         };
         assert_eq!(literal.digits(), None, "{contents}");
     }
+}
+
+/// The second reference program of Milestone 2, `examples/comptime-let.bs`
+/// (decision 0009).
+const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+
+/// The `comptime let` statements of the only function of `text`.
+fn statements(text: &str) -> Vec<ComptimeLet> {
+    let [function] = functions(text).try_into().unwrap();
+    function
+        .body()
+        .unwrap()
+        .statements()
+        .map(|Stmt::ComptimeLet(statement)| statement)
+        .collect()
+}
+
+/// The statements of a function `main` with the body `contents`.
+fn statements_of(contents: &str) -> Vec<ComptimeLet> {
+    statements(&format!("function main() ~> I32 {{ {contents} }}"))
+}
+
+/// The compile-time expression `expression`, after checking that it is one.
+fn comptime(expression: Option<Expr>) -> ComptimeExpr {
+    match expression {
+        Some(Expr::Comptime(comptime)) => comptime,
+        other => panic!("expected a compile-time expression, got {other:?}"),
+    }
+}
+
+#[test]
+fn compile_time_reference_program() {
+    let functions = functions(COMPTIME_LET_PROGRAM);
+    let [answer, main] = functions.as_slice() else {
+        panic!("expected two functions, got {functions:?}");
+    };
+    assert_eq!(answer.body().unwrap().statements().count(), 0);
+
+    let body = main.body().unwrap();
+    let statements: Vec<_> = body.statements().collect();
+    let [Stmt::ComptimeLet(statement)] = statements.as_slice() else {
+        panic!("expected one statement, got {statements:?}");
+    };
+    assert_eq!(
+        statement.syntax().to_string(),
+        "comptime let value = answer();"
+    );
+    assert_eq!(text(statement.comptime_kw()), Some("comptime".to_owned()));
+    assert_eq!(text(statement.let_kw()), Some("let".to_owned()));
+    assert_eq!(text(statement.name()), Some("value".to_owned()));
+    assert_eq!(text(statement.eq()), Some("=".to_owned()));
+    assert_eq!(describe(&statement.initializer().unwrap()), "answer()");
+    assert_eq!(text(statement.semicolon()), Some(";".to_owned()));
+    assert_eq!(
+        Stmt::ComptimeLet(statement.clone()).syntax(),
+        statement.syntax()
+    );
+
+    let tail = comptime(body.tail_expression());
+    assert_eq!(tail.syntax().to_string(), "comptime value");
+    assert_eq!(text(tail.comptime_kw()), Some("comptime".to_owned()));
+    assert_eq!(describe(&tail.operand().unwrap()), "value");
+    assert_eq!(
+        body.token_group().unwrap().statements().count(),
+        1,
+        "the token group holds the statements"
+    );
+}
+
+#[test]
+fn comptime_has_the_lowest_precedence() {
+    // Decision 0009, §4: the operand is the whole expression to the right.
+    let tail = comptime(tail_of("comptime f()()"));
+    assert_eq!(describe(&tail.operand().unwrap()), "f()()");
+    assert_eq!(describe(&Expr::Comptime(tail)), "comptime f()()");
+    let argument = call(tail_of("f(comptime g(), 1)"))
+        .argument_list()
+        .unwrap()
+        .arguments()
+        .next()
+        .unwrap();
+    assert_eq!(describe(&argument), "comptime g()");
+    // Nested `comptime` is rejected, but parsed like any other.
+    let outer = comptime(tail_of("comptime comptime x"));
+    assert_eq!(describe(&outer.operand().unwrap()), "comptime x");
+}
+
+#[test]
+fn statements_come_before_the_tail_expression() {
+    let statements =
+        statements_of("comptime let x = 1; comptime let y = comptime_value; comptime y");
+    let names: Vec<_> = statements
+        .iter()
+        .map(|statement| text(statement.name()).unwrap())
+        .collect();
+    assert_eq!(names, ["x", "y"]);
+    let initializers: Vec<_> = statements
+        .iter()
+        .map(|statement| describe(&statement.initializer().unwrap()))
+        .collect();
+    assert_eq!(initializers, ["1", "comptime_value"]);
+    // A body of only statements has no tail expression.
+    assert_eq!(statements_of("comptime let x = 1;").len(), 1);
+    assert!(tail_of("comptime let x = 1;").is_none());
+    // The structural CST has no statements.
+    let mut sources = SourceMap::new();
+    let text = COMPTIME_LET_PROGRAM;
+    let file = sources.add("test.bs", text).unwrap();
+    let structure = parse_structure(file, text).unwrap();
+    let main = structure.source_file().functions().nth(1).unwrap();
+    assert_eq!(main.body().unwrap().statements().count(), 0);
+}
+
+#[test]
+fn missing_statement_parts_are_none() {
+    // Decision 0009, §3: a missing part is skipped if the next token is a
+    // later part; otherwise the statement ends before the token.
+    let [statement] = statements_of("comptime let = 1;").try_into().unwrap();
+    assert_eq!(text(statement.name()), None);
+    assert_eq!(text(statement.eq()), Some("=".to_owned()));
+    assert_eq!(describe(&statement.initializer().unwrap()), "1");
+    assert_eq!(text(statement.semicolon()), Some(";".to_owned()));
+
+    let [statement] = statements_of("comptime let x 42;").try_into().unwrap();
+    assert_eq!(text(statement.name()), Some("x".to_owned()));
+    assert_eq!(statement.eq(), None);
+    assert_eq!(describe(&statement.initializer().unwrap()), "42");
+
+    let [statement] = statements_of("comptime let x = ;").try_into().unwrap();
+    assert!(statement.initializer().is_none());
+    assert_eq!(text(statement.semicolon()), Some(";".to_owned()));
+
+    // A missing `;`: the statement ends, and the tail expression follows.
+    let text_ = "function main() ~> I32 { comptime let x = 1 comptime x }";
+    let [statement] = statements(text_).try_into().unwrap();
+    assert_eq!(statement.syntax().to_string(), "comptime let x = 1");
+    assert_eq!(statement.semicolon(), None);
+    assert_eq!(describe(&tail(text_).unwrap()), "comptime x");
+
+    // An unexpected token ends the statement; the rest of the body is an
+    // error node.
+    let text_ = "function main() ~> I32 { comptime let x: I32 = 1; }";
+    let [statement] = statements(text_).try_into().unwrap();
+    assert_eq!(statement.syntax().to_string(), "comptime let x");
+    assert!(statement.initializer().is_none());
+    assert!(tail(text_).is_none());
+
+    let [statement] = statements_of("comptime let").try_into().unwrap();
+    assert_eq!(statement.comptime_kw().unwrap().text(), "comptime");
+    assert_eq!(statement.let_kw().unwrap().text(), "let");
+    assert_eq!(statement.name(), None);
+
+    // The operand of a `comptime` is missing.
+    let operandless = comptime(tail_of("comptime"));
+    assert!(operandless.operand().is_none());
+    let operandless = comptime(tail_of("comptime )"));
+    assert!(operandless.operand().is_none());
+}
+
+#[test]
+fn compile_time_casts_check_the_kind() {
+    let [statement] = statements_of("comptime let x = comptime 1; 2")
+        .try_into()
+        .unwrap();
+    let initializer = statement.initializer().unwrap().syntax().clone();
+    let nodes = [statement.syntax().clone(), initializer];
+    for node in nodes {
+        let kind = node.kind();
+        assert_eq!(
+            ComptimeLet::cast(node.clone()).is_some(),
+            kind == SyntaxKind::ComptimeLet
+        );
+        assert_eq!(
+            Stmt::cast(node.clone()).is_some(),
+            kind == SyntaxKind::ComptimeLet
+        );
+        assert_eq!(
+            ComptimeExpr::cast(node.clone()).is_some(),
+            kind == SyntaxKind::ComptimeExpr
+        );
+        let expression = Expr::cast(node.clone());
+        assert_eq!(expression.is_some(), kind == SyntaxKind::ComptimeExpr);
+        if let Some(expression) = expression {
+            assert_eq!(expression.syntax(), &node);
+        }
+    }
+    assert!(Stmt::can_cast(SyntaxKind::ComptimeLet));
+    assert!(!Stmt::can_cast(SyntaxKind::ComptimeExpr));
 }

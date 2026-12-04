@@ -161,6 +161,13 @@
 //! - **Names and calls:** a name reference becomes [`Expr::Name`] and a
 //!   call [`Expr::Call`] with its callee and its [`ArgumentList`]: the
 //!   arguments in source order and the span from `(` to `)`.
+//! - **Compile-time syntax** of decision 0009
+//!   (`docs/decisions/0009-compile-time-expressions.md`) is not lowered
+//!   yet (#126): a `comptime` expression becomes an [`Expr::Error`], and a
+//!   body with `comptime let` statements is a segment that is not exactly
+//!   one expression, so its tail is an [`Expr::Error`] that spans the
+//!   statements and the tail expression. Like every error node, these are
+//!   not reported by semantic analysis.
 //!
 //! Expressions are lowered with an explicit stack instead of recursion,
 //! so deeply nested calls cannot overflow the call stack.

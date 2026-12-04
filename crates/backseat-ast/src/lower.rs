@@ -220,6 +220,10 @@ impl Lowerer {
                         .map_or(Expr::Error, |ident| Expr::Name(ident.text().to_owned())),
                     name.syntax().text_range(),
                 ),
+                Operand::Expr(cst::Expr::Comptime(comptime)) => {
+                    // Not lowered yet (#126).
+                    (Expr::Error, comptime.syntax().text_range())
+                }
                 Operand::Expr(cst::Expr::Call(call)) => {
                     let range = call.syntax().text_range();
                     if let Some(parts) = call_parts(&call) {

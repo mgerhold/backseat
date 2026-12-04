@@ -1,7 +1,8 @@
 //! Syntax of the Backseat language. Currently this crate contains the
-//! handwritten, lossless lexer of the Milestone 1 subset, the structural
-//! parser and the configurable expression parser, which together build the
-//! lossless, error-tolerant concrete syntax tree (CST) with
+//! handwritten, lossless lexer of the Milestone 1 subset with the
+//! compile-time syntax of Milestone 2, the structural parser and the
+//! configurable expression parser, which together build the lossless,
+//! error-tolerant concrete syntax tree (CST) with
 //! [Rowan](https://docs.rs/rowan).
 //!
 //! [`parse`] is the entry point for the later stages and tools: it runs both
@@ -16,7 +17,9 @@
 //! [`SyntaxKind`] and a byte range, and reports lexical errors as structured
 //! [`Diagnostic`](backseat_diagnostics::Diagnostic)s. The lexical rules are
 //! those of decision record 0005 (`docs/decisions/0005-milestone-1-grammar.md`),
-//! §1–§8, which is authoritative; in short:
+//! §1–§8, as amended by decision record 0009
+//! (`docs/decisions/0009-compile-time-expressions.md`), §1 and §2, which are
+//! authoritative; in short:
 //!
 //! - **Whitespace** ([`SyntaxKind::Whitespace`]) is a maximal run of space,
 //!   tab, `\n` and `\r\n`.
@@ -26,17 +29,21 @@
 //!   the end of the file.
 //! - **Identifiers** ([`SyntaxKind::Ident`]) start with an `XID_Start`
 //!   character or `_` and continue with `XID_Continue` characters (UAX #31);
-//!   they must be in Unicode Normalization Form C. `function` is the only
-//!   keyword ([`SyntaxKind::FunctionKw`]), and a lone `_` is the separate
-//!   token [`SyntaxKind::Underscore`].
+//!   they must be in Unicode Normalization Form C. The keywords are
+//!   `function` ([`SyntaxKind::FunctionKw`]), `comptime`
+//!   ([`SyntaxKind::ComptimeKw`]) and `let` ([`SyntaxKind::LetKw`]); a token
+//!   is a keyword only if its whole text is the keyword (`comptimes` and
+//!   `let_` are identifiers). A lone `_` is the separate token
+//!   [`SyntaxKind::Underscore`].
 //! - **Integer literals** ([`SyntaxKind::IntLiteral`]) are maximal sequences
 //!   that start with an ASCII digit and continue with `XID_Continue`
 //!   characters. Malformed literals keep this kind and get one diagnostic.
 //!   Values are neither computed nor range-checked here;
 //!   [`cst::Literal::digits`] gives the radix and the digits of a valid
 //!   literal ([`IntLiteralDigits`]), from which lowering computes its value.
-//! - **Punctuation** is `(`, `)`, `{`, `}`, `,` and `~>`; every other ASCII
-//!   symbol character is a single-character [`SyntaxKind::Punct`].
+//! - **Punctuation** is `(`, `)`, `{`, `}`, `,`, `;` and `~>`; every other
+//!   ASCII symbol character, including `=`, is a single-character
+//!   [`SyntaxKind::Punct`].
 //! - **Any other character** outside comments is unexpected; a maximal run
 //!   of such characters is one [`SyntaxKind::Error`] token.
 //!   A lone `\r` (not followed by `\n`) and a byte order mark at the start
@@ -253,28 +260,44 @@
 //! its atoms, and every operator comes from the [`OperatorEnvironment`]
 //! passed to it. [`parse`] uses the
 //! [core environment](OperatorEnvironment::core), which contains only the
-//! postfix call. The stage parses the token group of every body according to
-//! the expression grammar of decision 0005, §8:
+//! postfix call. Compile-time syntax is core syntax, not part of the
+//! environment. The stage parses the token group of every body according to
+//! the expression grammar of decision 0005, §8, as amended by decision 0009,
+//! §3:
 //!
 //! ```text
-//! block_contents = [ expression ] ;
-//! expression     = primary , { call_suffix } ;
+//! block_contents = { statement } , [ expression ] ;
+//! statement      = comptime_let ;
+//! comptime_let   = "comptime" , "let" , IDENT , "=" , expression , ";" ;
+//! expression     = comptime_expr | postfix_expr ;
+//! comptime_expr  = "comptime" , expression ;
+//! postfix_expr   = primary , { call_suffix } ;
 //! primary        = INT | IDENT ;
 //! call_suffix    = "(" , [ arguments ] , ")" ;
 //! arguments      = expression , { "," , expression } , [ "," ] ;
 //! ```
 //!
+//! `"="` is a [`SyntaxKind::Punct`] token with the text `=`, `";"` a
+//! [`SyntaxKind::Semicolon`]. `comptime` followed by `let` starts a
+//! statement; `comptime` followed by anything else starts a compile-time
+//! expression, a prefix with the lowest precedence: its operand is the whole
+//! expression to its right, so `comptime f()()` evaluates `f()()`.
+//!
 //! ## Tree shape
 //!
-//! The token group node stays and contains the parsed nodes: at most one
-//! expression, the tail expression, and an error node for any tokens after
-//! it. An expression is a [`SyntaxKind::Literal`] node (around an
-//! [`SyntaxKind::IntLiteral`] token, valid or malformed), a
-//! [`SyntaxKind::NameRef`] node (around an [`SyntaxKind::Ident`] token) or a
-//! [`SyntaxKind::Call`] node, which contains the callee expression and a
-//! [`SyntaxKind::ArgumentList`] node with the `(`, the argument expressions,
-//! the `,` tokens and the `)`. Chained calls nest to the left: in `f()()`,
-//! the callee of the outer call is the call `f()`. The token group of `main`
+//! The token group node stays and contains the parsed nodes: the statements,
+//! at most one expression, the tail expression, and an error node for any
+//! tokens after them. A statement is a [`SyntaxKind::ComptimeLet`] node with
+//! the `comptime` and `let` keywords, the name (an [`SyntaxKind::Ident`]
+//! token), the `=`, the initializer expression and the `;`. An expression is
+//! a [`SyntaxKind::Literal`] node (around an [`SyntaxKind::IntLiteral`]
+//! token, valid or malformed), a [`SyntaxKind::NameRef`] node (around an
+//! [`SyntaxKind::Ident`] token), a [`SyntaxKind::Call`] node, which contains
+//! the callee expression and a [`SyntaxKind::ArgumentList`] node with the
+//! `(`, the argument expressions, the `,` tokens and the `)`, or a
+//! [`SyntaxKind::ComptimeExpr`] node with the `comptime` keyword and the
+//! operand expression. Chained calls nest to the left: in `f()()`, the
+//! callee of the outer call is the call `f()`. The token group of `main`
 //! in the reference program, without trivia, is:
 //!
 //! ```text
@@ -287,16 +310,51 @@
 //!       RParen ")"
 //! ```
 //!
+//! In the second reference program of Milestone 2, `comptime let value =
+//! answer(); comptime value`, the token group of `main` is:
+//!
+//! ```text
+//! TokenGroup
+//!   ComptimeLet
+//!     ComptimeKw "comptime"
+//!     LetKw "let"
+//!     Ident "value"
+//!     Punct "="
+//!     Call
+//!       NameRef
+//!         Ident "answer"
+//!       ArgumentList
+//!         LParen "("
+//!         RParen ")"
+//!     Semicolon ";"
+//!   ComptimeExpr
+//!     ComptimeKw "comptime"
+//!     NameRef
+//!       Ident "value"
+//! ```
+//!
 //! Missing parts are absent: an empty body has no expression, `f(,)` has an
-//! argument list with only `(`, `,` and `)`, and an argument list that the
-//! body ends in lacks its `)`. Skipped tokens are wrapped in
-//! [`SyntaxKind::ErrorNode`]s; error nodes are not expressions
-//! ([`cst::Expr`]).
+//! argument list with only `(`, `,` and `)`, an argument list that the body
+//! ends in lacks its `)`, and `comptime )` has no operand. Skipped tokens are
+//! wrapped in [`SyntaxKind::ErrorNode`]s; error nodes are not expressions
+//! ([`cst::Expr`]). A nested `comptime` (see below) is parsed like any other,
+//! so it is a [`SyntaxKind::ComptimeExpr`] inside the operand or
+//! initializer.
 //!
 //! ## Error recovery
 //!
-//! - **After the tail expression,** or if the body does not start with an
-//!   expression, all remaining tokens form one error node.
+//! - **After the tail expression,** or if the body does not continue with
+//!   an expression after its statements, all remaining tokens form one error
+//!   node.
+//! - **In a statement,** if a part (the name, `=`, the initializer or `;`)
+//!   is not found and the next token is a later part, the part is missing
+//!   and parsing continues with that token: `comptime let x 42;` lacks only
+//!   the `=`. Otherwise the statement ends before the unexpected token, and
+//!   parsing continues with the next statement or the tail expression:
+//!   `comptime let x = 1 comptime x` is a statement without `;` followed by
+//!   the tail expression.
+//! - **Without an operand,** a compile-time expression ends after its
+//!   `comptime`.
 //! - **Inside an argument list,** the tokens of an erroneous argument, up to
 //!   the next `,` or `)` outside parentheses and braces, form one error
 //!   node, and parsing continues after them. If the body ends first, the
@@ -309,30 +367,46 @@
 //!
 //! The messages are:
 //!
-//! - "unsupported operator `+`" for a `Punct` token other than `;` where an
-//!   expression or an operator may stand, and for a `(` after an expression
-//!   if the environment has no call operator;
+//! - "unsupported operator `+`" for a `Punct` token where an expression or
+//!   an operator may stand, and for a `(` after an expression if the
+//!   environment has no call operator;
 //! - "`;` is not supported yet; the last expression of a body is its value"
-//!   for a `;` anywhere in a body;
+//!   for a `;` anywhere in a body, except where a `comptime let` expects its
+//!   name, `=` or initializer;
+//! - "runtime `let` bindings are not supported yet" for a `let` that does
+//!   not follow `comptime`, anywhere in a body;
+//! - "compile-time blocks are not supported yet" for a `{` after `comptime`;
 //! - "parenthesized expressions are not supported yet" and "nested blocks
-//!   are not supported yet" for a `(` or `{` where an expression is
+//!   are not supported yet" for a `(` or another `{` where an expression is
 //!   expected;
+//! - "nested `comptime` is not allowed" for a `comptime` inside a
+//!   compile-time context (the operand of a compile-time expression or the
+//!   initializer of a `comptime let`), with a secondary label on the
+//!   `comptime` that starts the context (decision 0009, §5). A
+//!   `comptime let` inside an expression is not a nested `comptime` but an
+//!   unexpected `let` where the operand is expected;
 //! - "expected an expression or `)`, found …" (e.g. `f(,)`), "expected an
-//!   expression or `}`, found …", "expected `,` or `)`, found …" and
-//!   "expected `}`, found …" (e.g. a second expression) for other tokens.
+//!   expression or `}`, found …", "expected `,` or `)`, found …",
+//!   "expected `}`, found …" (e.g. a second expression), "expected a name,
+//!   found …", "expected `=`, found …", "expected an expression, found …"
+//!   (an initializer or operand) and "expected `;`, found …" for other
+//!   tokens.
 //!
 //! The primary label is on the token found; at the end of a body, it is on
 //! the `}` that closes the body.
 //!
 //! ## Depth limit
 //!
-//! The expression parser does not recurse either: open argument lists are
-//! kept on an explicit stack. Rowan, however, drops and compares trees
-//! recursively, so the height of an expression's tree is limited to 256
-//! nodes. Each call adds a level to its callee and two levels to its
-//! arguments, so `f(f(…f()…))` can nest 128 calls and `f()()…` can chain
-//! 255 calls. A call beyond the limit is reported as "expression is nested
-//! too deeply" on its `(`, and the rest of the body forms one error node.
+//! The expression parser does not recurse either: open argument lists and
+//! compile-time expressions are kept on an explicit stack. Rowan, however,
+//! drops and compares trees recursively, so the height of an expression's
+//! tree is limited to 256 nodes. Each call adds a level to its callee and
+//! two levels to its arguments, so `f(f(…f()…))` can nest 128 calls and
+//! `f()()…` can chain 255 calls; a compile-time expression adds a level to
+//! its operand. A call or compile-time expression beyond the limit is
+//! reported as "expression is nested too deeply" on its `(` or `comptime`,
+//! and the rest of the body forms one error node. The statement node of an
+//! initializer is not part of the expression's height.
 //!
 //! ## Diagnostics order
 //!
@@ -390,11 +464,12 @@
 //! | `E0018` | Byte order mark | "byte order mark is not allowed" |
 //! | `E0019` | Bidirectional formatting character in a comment | "bidirectional formatting character … in a comment" |
 //! | `E0020` | Identifier not in Unicode Normalization Form C | "identifier … is not in Unicode Normalization Form C" |
-//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage) |
+//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including a malformed `comptime let`) |
 //! | `E0022` | Unclosed delimiter | "unclosed `{`" |
-//! | `E0023` | Syntax not supported yet | "parameters are not supported yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "`;` is not supported yet; …", "integer literal suffixes are not supported" |
+//! | `E0023` | Syntax not supported yet | "parameters are not supported yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "`;` is not supported yet; …", "runtime `let` bindings are not supported yet", "compile-time blocks are not supported yet", "integer literal suffixes are not supported" |
 //! | `E0024` | Operator not in the operator environment | "unsupported operator …" |
 //! | `E0025` | Expression nested too deeply | "expression is nested too deeply" |
+//! | `E0037` | `comptime` inside a compile-time context | "nested `comptime` is not allowed" |
 
 mod codes;
 pub mod cst;

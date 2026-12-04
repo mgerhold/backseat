@@ -145,6 +145,12 @@ impl Function {
             .map(|(local, _)| local.ty())
     }
 
+    /// The signature: the parameter types and the return type.
+    #[must_use]
+    pub fn signature(&self) -> Signature {
+        Signature::new(self.param_types(), self.return_type())
+    }
+
     /// Adds a local that is neither the return place nor a parameter and
     /// returns its ID.
     ///
@@ -212,6 +218,43 @@ impl Function {
     }
 }
 
+/// The signature of a function: its parameter types and its return type.
+///
+/// A table of signatures, indexed by [`FuncId`], is what
+/// [`Function::validate`] needs to know about the functions that a function
+/// calls, without their bodies.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Signature {
+    /// The parameter types, in order.
+    params: Vec<Type>,
+    /// The return type.
+    return_type: Type,
+}
+
+impl Signature {
+    /// The signature with the parameter types `params` and the return type
+    /// `return_type`.
+    #[must_use]
+    pub fn new(params: impl IntoIterator<Item = Type>, return_type: Type) -> Self {
+        Self {
+            params: params.into_iter().collect(),
+            return_type,
+        }
+    }
+
+    /// The parameter types, in order.
+    #[must_use]
+    pub fn params(&self) -> &[Type] {
+        &self.params
+    }
+
+    /// The return type.
+    #[must_use]
+    pub const fn return_type(&self) -> Type {
+        self.return_type
+    }
+}
+
 /// Declaration of a local: its type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct LocalDecl {
@@ -240,7 +283,7 @@ fn next_id(len: usize) -> Option<u32> {
 }
 
 /// The vector position of the entry with the `u32` ID `index`.
-fn position(index: u32) -> Option<usize> {
+pub(crate) fn position(index: u32) -> Option<usize> {
     usize::try_from(index).ok()
 }
 
@@ -292,6 +335,10 @@ mod tests {
             [LocalId::new(1), LocalId::new(2)]
         );
         assert_eq!(function.param_types().collect::<Vec<_>>(), [Type::I32; 2]);
+        let signature = function.signature();
+        assert_eq!(signature, Signature::new([Type::I32; 2], Type::I32));
+        assert_eq!(signature.params(), [Type::I32; 2]);
+        assert_eq!(signature.return_type(), Type::I32);
         assert_eq!(other, LocalId::new(3));
         assert_eq!(function.locals().count(), 4);
         assert_eq!(function.local(other).map(LocalDecl::ty), Some(Type::I32));

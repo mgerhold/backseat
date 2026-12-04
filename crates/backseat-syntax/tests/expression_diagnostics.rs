@@ -385,10 +385,16 @@ fn diagnostics_have_the_code_of_their_cause() {
         (diagnostics(&body("f(1 2)")), "E0021"),
         (diagnostics(&body("f(")), "E0021"),
         (diagnostics(&body(")")), "E0021"),
+        (diagnostics(&body("comptime let = 1;")), "E0021"),
+        (diagnostics(&body("comptime let x 1;")), "E0021"),
+        (diagnostics(&body("comptime let x = ;")), "E0021"),
+        (diagnostics(&body("comptime let x = 1")), "E0021"),
         // Syntax not supported yet.
         (diagnostics(&body("(1)")), "E0023"),
         (diagnostics(&body("{ 1 }")), "E0023"),
         (diagnostics(&body("1;")), "E0023"),
+        (diagnostics(&body("let x = 1;")), "E0023"),
+        (diagnostics(&body("comptime { 1 }")), "E0023"),
         // Unsupported operator.
         (diagnostics(&body("1 + 2")), "E0024"),
         (diagnostics(&body("-1")), "E0024"),
@@ -398,6 +404,8 @@ fn diagnostics_have_the_code_of_their_cause() {
             diagnostics(&body(&format!("f{}", "()".repeat(256)))),
             "E0025",
         ),
+        // Nested `comptime`.
+        (diagnostics(&body("comptime comptime 1")), "E0037"),
     ];
     for (diagnostics, code) in cases {
         let [diagnostic] = diagnostics.as_slice() else {
@@ -410,4 +418,326 @@ fn diagnostics_have_the_code_of_their_cause() {
             diagnostic.message()
         );
     }
+}
+
+/// The second reference program of Milestone 2, `examples/comptime-let.bs`
+/// (decision 0009).
+const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+
+/// The secondary labels of `diagnostic`: label text and labeled text.
+fn secondary_labels(text: &str, diagnostic: &Diagnostic) -> Vec<(String, (usize, usize), String)> {
+    diagnostic
+        .secondary_labels()
+        .iter()
+        .map(|label| {
+            let range = label.span().range();
+            let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+            (
+                label.message().to_owned(),
+                (start, end),
+                text.get(start..end).unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn valid_compile_time_syntax_has_no_diagnostics() {
+    for contents in [
+        "comptime answer()",
+        "comptime f()()",
+        "comptime 42",
+        "comptime let value = answer(); comptime value",
+        "comptime let x = 1; comptime let x = x; comptime x",
+        "comptime let x = 1;",
+        "comptime let I32 = 1; comptime I32",
+        "comptime let f = answer; comptime f()",
+        "f(comptime g(), comptime 1,)",
+        "comptime/* c */let/* d */x/* e */=/* f */1/* g */;/* h */comptime x",
+        "comptimes",
+        "let_()",
+        "mutable",
+    ] {
+        assert_eq!(diagnostics(&body(contents)), [], "{contents:?}");
+    }
+    assert_eq!(diagnostics(COMPTIME_LET_PROGRAM), []);
+}
+
+#[test]
+fn nested_comptime() {
+    // Decision 0009, §5: `E0037` on the inner `comptime`, with a secondary
+    // label on the `comptime` that starts the compile-time context.
+    let message = "nested `comptime` is not allowed";
+    for (contents, inner, outer) in [
+        ("comptime comptime x", 9, 0),
+        ("comptime f(comptime g())", 11, 0),
+        ("comptime let x = comptime f();", 17, 0),
+        ("f(comptime f(comptime g()))", 13, 2),
+        ("comptime comptime comptime x", 9, 0),
+        ("comptime let x = f(comptime g());", 19, 0),
+        ("comptime let x = 1; comptime let y = comptime x; y", 37, 20),
+    ] {
+        let text = body(contents);
+        let diagnostics = diagnostics(&text);
+        assert_single_in(&text, &diagnostics, message, at(inner), "comptime");
+        assert_eq!(
+            secondary_labels(&text, &diagnostics[0]),
+            [(
+                "compile-time context starts here".to_owned(),
+                (at(outer), at(outer) + "comptime".len()),
+                "comptime".to_owned()
+            )],
+            "{contents:?}"
+        );
+        assert_eq!(
+            diagnostics[0].primary_label().unwrap().message(),
+            Some("already in a compile-time context")
+        );
+    }
+    // The example of decision 0009: primary label at 2:26, secondary at 2:5.
+    let text = "function main() ~> I32 {\n    comptime let value = comptime answer();\n    comptime value\n}\n";
+    let diagnostics = diagnostics(text);
+    let inner = text.rfind("comptime answer").unwrap();
+    assert_single_in(text, &diagnostics, message, inner, "comptime");
+    assert_eq!(inner - text.find('\n').unwrap(), 26);
+}
+
+#[test]
+fn comptime_after_a_compile_time_context_is_not_nested() {
+    // The context ends with the operand or the statement.
+    for contents in [
+        "f(comptime g(), comptime h())",
+        "comptime let x = 1; comptime x",
+        "comptime let x = comptime_value; comptime let y = x; comptime y",
+    ] {
+        assert_eq!(diagnostics(&body(contents)), [], "{contents:?}");
+    }
+}
+
+#[test]
+fn comptime_let_inside_an_expression() {
+    // Decision 0009, §5: an unexpected token where the operand of the
+    // `comptime` is expected, also in a compile-time context.
+    let message = "expected an expression, found `let`";
+    assert_single("f(comptime let x = 1)", message, 11, "let");
+    assert_single("comptime let x = comptime let y = 1;", message, 26, "let");
+    assert_single("comptime comptime let", message, 18, "let");
+}
+
+#[test]
+fn runtime_let() {
+    // Decision 0009, §3: a `let` not preceded by `comptime`, anywhere in a
+    // body.
+    let message = "runtime `let` bindings are not supported yet";
+    assert_single("let value = 42;", message, 0, "let");
+    assert_single("let", message, 0, "let");
+    assert_single("comptime let x = 1; let y = x; y", message, 20, "let");
+    assert_single("f(let)", message, 2, "let");
+    assert_single("f(1 let)", message, 4, "let");
+    assert_single("42 let", message, 3, "let");
+    assert_single("comptime let x = let;", message, 17, "let");
+    assert_single("comptime let x = 1 let y = 2;", message, 19, "let");
+    assert_single("comptime let let = 1;", message, 13, "let");
+    assert_single("comptime let x let", message, 15, "let");
+    let text = body("let x = 1;");
+    let diagnostic = &diagnostics(&text)[0];
+    assert_eq!(
+        diagnostic.help(),
+        ["use `comptime let` for a compile-time-only binding"]
+    );
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("not supported yet")
+    );
+}
+
+#[test]
+fn compile_time_block() {
+    // Decision 0009, §3: labeled on the `{` after `comptime`.
+    let message = "compile-time blocks are not supported yet";
+    assert_single("comptime { answer() }", message, 9, "{");
+    assert_single("f(comptime {})", message, 11, "{");
+    assert_single("comptime let x = 1; comptime {}", message, 29, "{");
+    let text = body("comptime {}");
+    let diagnostic = &diagnostics(&text)[0];
+    assert_eq!(diagnostic.help(), ["use `comptime <expression>`"]);
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("not supported yet")
+    );
+    // Elsewhere, a `{` is still a nested block.
+    assert_single(
+        "comptime let x = { 1 };",
+        "nested blocks are not supported yet",
+        17,
+        "{",
+    );
+}
+
+#[test]
+fn malformed_comptime_let() {
+    // The messages of decision 0009, §3.
+    assert_single("comptime let = 42;", "expected a name, found `=`", 13, "=");
+    assert_single(
+        "comptime let 1 = 42;",
+        "expected a name, found `1`",
+        13,
+        "1",
+    );
+    assert_single("comptime let;", "expected a name, found `;`", 12, ";");
+    assert_single("comptime let x 42;", "expected `=`, found `42`", 15, "42");
+    assert_single(
+        "comptime let x: I32 = 1;",
+        "expected `=`, found `:`",
+        14,
+        ":",
+    );
+    assert_single("comptime let x;", "expected `=`, found `;`", 14, ";");
+    assert_single(
+        "comptime let x = ;",
+        "expected an expression, found `;`",
+        17,
+        ";",
+    );
+    assert_single(
+        "comptime let x = );",
+        "expected an expression, found `)`",
+        17,
+        ")",
+    );
+    assert_single(
+        "comptime let x = 1 comptime x",
+        "expected `;`, found `comptime`",
+        19,
+        "comptime",
+    );
+    assert_single("comptime let x = 1 2;", "expected `;`, found `2`", 19, "2");
+    assert_single("comptime let x = f() )", "expected `;`, found `)`", 21, ")");
+    // At the end of a body, the token found is the closing `}`.
+    assert_single("comptime let", "expected a name, found `}`", 13, "}");
+    assert_single("comptime let x", "expected `=`, found `}`", 15, "}");
+    assert_single(
+        "comptime let x =",
+        "expected an expression, found `}`",
+        17,
+        "}",
+    );
+    assert_single("comptime let x = 1", "expected `;`, found `}`", 19, "}");
+    // Other problems of the initializer keep their messages.
+    assert_single(
+        "comptime let x = 1 + 2;",
+        "unsupported operator `+`",
+        19,
+        "+",
+    );
+    assert_single(
+        "comptime let x = (1);",
+        "parenthesized expressions are not supported yet",
+        17,
+        "(",
+    );
+    assert_single(
+        "comptime let x = f(1;);",
+        "`;` is not supported yet; the last expression of a body is its value",
+        20,
+        ";",
+    );
+    // The example of decision 0009: the label at 3:5.
+    let text =
+        "function main() ~> I32 {\n    comptime let value = answer()\n    comptime value\n}\n";
+    let start = text.rfind("comptime").unwrap();
+    assert_single_in(
+        text,
+        &diagnostics(text),
+        "expected `;`, found `comptime`",
+        start,
+        "comptime",
+    );
+}
+
+#[test]
+fn missing_operand_of_comptime() {
+    assert_single("comptime", "expected an expression, found `}`", 9, "}");
+    assert_single("comptime )", "expected an expression, found `)`", 9, ")");
+    assert_single("f(comptime)", "expected an expression, found `)`", 10, ")");
+    assert_single(
+        "f(comptime, 1)",
+        "expected an expression, found `,`",
+        10,
+        ",",
+    );
+    assert_single("comptime +1", "unsupported operator `+`", 9, "+");
+    assert_single(
+        "comptime (1)",
+        "parenthesized expressions are not supported yet",
+        9,
+        "(",
+    );
+    // A `;` outside a `comptime let` keeps its message (decision 0009, §3).
+    assert_single(
+        "comptime ;",
+        "`;` is not supported yet; the last expression of a body is its value",
+        9,
+        ";",
+    );
+}
+
+#[test]
+fn semicolons_outside_comptime_let() {
+    // Decision 0009, §3: every `;` that does not terminate a `comptime let`
+    // keeps the message of Milestone 1.
+    let message = "`;` is not supported yet; the last expression of a body is its value";
+    assert_single("comptime let x = 1; x;", message, 21, ";");
+    assert_single("comptime let x = 1;;", message, 19, ";");
+    assert_single("comptime x;", message, 10, ";");
+    assert_single("f(comptime x;)", message, 12, ";");
+}
+
+#[test]
+fn statements_after_the_tail_expression() {
+    // A `comptime` after the tail expression starts a second expression or
+    // a statement, neither of which may follow the tail expression.
+    assert_single(
+        "1 comptime 2",
+        "expected `}`, found `comptime`",
+        2,
+        "comptime",
+    );
+    let text = body("1 comptime 2");
+    assert_eq!(
+        diagnostics(&text)[0].help(),
+        ["a body contains at most one expression"]
+    );
+    assert_single(
+        "1 comptime let x = 1;",
+        "expected `}`, found `comptime`",
+        2,
+        "comptime",
+    );
+    let text = body("1 comptime let x = 1;");
+    assert_eq!(diagnostics(&text)[0].help(), Vec::<String>::new());
+}
+
+#[test]
+fn comptime_counts_as_a_level_of_the_depth_limit() {
+    // Decision 0009, §3: 127 nested calls leave two levels, for a
+    // compile-time expression and its operand.
+    let nested =
+        |depth: usize, inner: &str| format!("{}{inner}{}", "f(".repeat(depth), ")".repeat(depth));
+    assert_eq!(diagnostics(&body(&nested(127, "comptime x"))), []);
+    assert_eq!(diagnostics(&body(&nested(127, "comptime f"))), []);
+    // A call inside the compile-time expression needs a third level.
+    assert_single(
+        &nested(127, "comptime f()"),
+        "expression is nested too deeply",
+        127 * 2 + "comptime f".len(),
+        "(",
+    );
+    let help = diagnostics(&body(&nested(127, "comptime f()")))[0]
+        .help()
+        .to_vec();
+    assert!(
+        help[0].contains("each call and each `comptime` adds a level"),
+        "{help:?}"
+    );
 }

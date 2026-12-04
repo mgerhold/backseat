@@ -99,6 +99,14 @@ fn identifiers_keywords_and_punctuation() {
 }
 
 #[test]
+fn compile_time_keywords_and_semicolon() {
+    // Decision 0009, §1 and §2: `comptime` and `let` are keywords only as
+    // whole tokens, `;` is a `Semicolon` and `=` stays a `Punct`.
+    let text = "comptime let comptimes let_ lets Let mutable ; ;; = == =;";
+    insta::assert_snapshot!(render(text));
+}
+
+#[test]
 fn errors_and_recovery() {
     let text = "\u{FEFF}function main() ~> I32 {\r 42\u{0} /* \u{202E} */ }\n/* /* unterminated */";
     insta::assert_snapshot!(render(text));

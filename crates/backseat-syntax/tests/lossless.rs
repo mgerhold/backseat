@@ -1,5 +1,6 @@
 //! Losslessness and robustness of the lexer, the structural parser and the
-//! expression stage over a corpus of valid, invalid and generated inputs:
+//! expression stage over a corpus of valid, invalid and generated inputs,
+//! including the compile-time syntax of decision 0009:
 //! the concatenated token texts and the CST text (of the structural and of
 //! the full CST) equal the input, the tokens and the CSTs are well-formed and
 //! follow the trivia attachment rule, every diagnostic span lies within the
@@ -22,6 +23,10 @@ use backseat_syntax::{
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
 const REFERENCE_PROGRAM: &str =
     "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+
+/// The second reference program of Milestone 2, `examples/comptime-let.bs`
+/// (decision 0009).
+const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
 
 /// Hand-written valid and invalid inputs.
 const CORPUS: &[&str] = &[
@@ -104,6 +109,29 @@ const CORPUS: &[&str] = &[
     "function main() ~> I32 { f(a€b) € }",
     "function main() ~> I32 { function f() ~> I32 {} }",
     "function main() ~> I32 { ~> , ) }",
+    // Compile-time syntax (decision 0009).
+    "function main() ~> I32 {\n    comptime answer()\n}\n",
+    "function main() ~> I32 { comptime f()() }",
+    "function main() ~> I32 { f(comptime g(), comptime 1,) }",
+    "function main() ~> I32 { comptime let x = 1; comptime let x = x; comptime x }",
+    "function main() ~> I32 { comptime let x = 1; }",
+    "function main() ~> I32 {\n    // c\n    comptime /* a */ let /* b */ x /* c */ = /* d */ 1 /* e */ ; // f\n    comptime x // g\n}",
+    "function main() ~> I32 { comptime comptime x }",
+    "function main() ~> I32 { comptime f(comptime g()) }",
+    "function main() ~> I32 { comptime let x = comptime f(); x }",
+    "function main() ~> I32 { comptime let x = comptime let y = 1; 2; }",
+    "function main() ~> I32 { let value = 42; value }",
+    "function main() ~> I32 { comptime { answer() } }",
+    "function main() ~> I32 { comptime let = 1; comptime let x 42; }",
+    "function main() ~> I32 { comptime let x: I32 = 1; comptime x }",
+    "function main() ~> I32 { comptime let x = ; comptime let; comptime let }",
+    "function main() ~> I32 {\n    comptime let value = answer()\n    comptime value\n}\n",
+    "function main() ~> I32 { comptime ; comptime ) comptime }",
+    "function main() ~> I32 { 1 comptime let x = 1; 42; x; }",
+    "function main() ~> I32 { f(comptime let x = 1) let comptime }",
+    "function main() ~> I32 { comptime let x = f(1;, comptime) + = ;",
+    "function let() ~> I32 { 1 }\nfunction comptime() ~> I32 { 2 }",
+    "comptime let x = 1;\nfunction main() ~> I32 { 42 }",
 ];
 
 /// Lexes `text` in `file` and checks every invariant of the result.
@@ -160,8 +188,9 @@ fn parsers() -> [fn(FileId, &str) -> Parse; 3] {
 }
 
 /// The maximum depth of a CST node below the root: a token group is at depth
-/// 3, and the tree of an expression is at most 256 nodes high.
-const MAX_NODE_DEPTH: usize = 3 + 256;
+/// 3, a statement in it at depth 4, and the tree of an expression is at most
+/// 256 nodes high.
+const MAX_NODE_DEPTH: usize = 4 + 256;
 
 /// Parses `text` in `file` with every entry point and checks every invariant
 /// of the CSTs and the diagnostics.
@@ -192,9 +221,9 @@ fn check_cst(file: FileId, text: &str) {
 }
 
 /// Checks the expression nodes of `parse`, a full CST: every token group
-/// contains at most one expression, before any error node, and only
-/// expression nodes and error nodes; the expression nodes have the expected
-/// children; and no node is deeper than [`MAX_NODE_DEPTH`].
+/// contains statements, then at most one expression, then at most one error
+/// node, and nothing else; the statement and expression nodes have the
+/// expected children; and no node is deeper than [`MAX_NODE_DEPTH`].
 fn check_expressions(text: &str, parse: &Parse) {
     for group in parse
         .syntax()
@@ -202,7 +231,11 @@ fn check_expressions(text: &str, parse: &Parse) {
         .filter(|node| node.kind() == SyntaxKind::TokenGroup)
     {
         let kinds: Vec<_> = group.children().map(|node| node.kind()).collect();
-        let valid = match kinds.as_slice() {
+        let statements = kinds
+            .iter()
+            .take_while(|&&kind| kind == SyntaxKind::ComptimeLet)
+            .count();
+        let valid = match &kinds[statements..] {
             [] | [SyntaxKind::ErrorNode] => true,
             [expression] | [expression, SyntaxKind::ErrorNode] => Expr::can_cast(*expression),
             _ => false,
@@ -225,6 +258,15 @@ fn check_expressions(text: &str, parse: &Parse) {
                     .all(|&kind| Expr::can_cast(kind) || kind == SyntaxKind::ErrorNode),
                 "{text:?}"
             );
+        } else if matches!(kind, SyntaxKind::ComptimeLet | SyntaxKind::ComptimeExpr) {
+            // At most the initializer or operand, and the error node of the
+            // rest of the body if the depth limit is reached in it.
+            let valid = match children.as_slice() {
+                [] | [SyntaxKind::ErrorNode] => true,
+                [expression] | [expression, SyntaxKind::ErrorNode] => Expr::can_cast(*expression),
+                _ => false,
+            };
+            assert!(valid, "{kind:?} children {children:?} in {text:?}");
         } else if kind == SyntaxKind::ErrorNode {
             assert_eq!(children, [], "{text:?}");
         }
@@ -429,6 +471,19 @@ fn every_prefix_of_the_reference_program() {
 }
 
 #[test]
+fn every_prefix_of_the_comptime_let_reference_program() {
+    let file = file_id();
+    check_prefixes(file, COMPTIME_LET_PROGRAM);
+    check_prefixes(file, &COMPTIME_LET_PROGRAM.replace('\n', "\r\n"));
+    for (end, _) in COMPTIME_LET_PROGRAM
+        .char_indices()
+        .chain([(COMPTIME_LET_PROGRAM.len(), ' ')])
+    {
+        check_trivia_independence(file, COMPTIME_LET_PROGRAM.get(..end).unwrap());
+    }
+}
+
+#[test]
 fn corpus_and_all_its_prefixes() {
     let file = file_id();
     for text in CORPUS {
@@ -466,10 +521,59 @@ impl Rng {
 
 /// Fragments that exercise the lexer's decisions, combined at random.
 const FRAGMENTS: &[&str] = &[
-    "function", "main", "_", "a", "Z", "é", "e", "\u{301}", "数", "0", "1", "7", "9", "0x", "0o",
-    "0b", "0X", "f", "u8", "__", "/", "*", "/*", "*/", "//", "~", ">", "~>", "(", ")", "{", "}",
-    ",", ".", "+", ";", " ", "\t", "\n", "\r", "\r\n", "\u{FEFF}", "\u{202E}", "\u{A0}", "€", "🦀",
-    "\u{0}", "٣",
+    "function",
+    "main",
+    "_",
+    "a",
+    "Z",
+    "é",
+    "e",
+    "\u{301}",
+    "数",
+    "0",
+    "1",
+    "7",
+    "9",
+    "0x",
+    "0o",
+    "0b",
+    "0X",
+    "f",
+    "u8",
+    "__",
+    "/",
+    "*",
+    "/*",
+    "*/",
+    "//",
+    "~",
+    ">",
+    "~>",
+    "(",
+    ")",
+    "{",
+    "}",
+    ",",
+    ".",
+    "+",
+    ";",
+    " ",
+    "\t",
+    "\n",
+    "\r",
+    "\r\n",
+    "\u{FEFF}",
+    "\u{202E}",
+    "\u{A0}",
+    "€",
+    "🦀",
+    "\u{0}",
+    "٣",
+    "comptime",
+    "let",
+    "comptimes",
+    "=",
+    "==",
 ];
 
 #[test]
@@ -509,6 +613,11 @@ const STRUCTURAL_FRAGMENTS: &[&str] = &[
     "€",
     "function main() ~> I32 {",
     "function f() ~> I32 { 1 }",
+    "comptime",
+    "let",
+    ";",
+    "=",
+    "comptime let x = 1;",
 ];
 
 #[test]
@@ -549,8 +658,38 @@ fn generated_arbitrary_characters() {
 /// Fragments of bodies, combined at random to produce inputs close to
 /// valid and invalid expressions.
 const EXPRESSION_FRAGMENTS: &[&str] = &[
-    "f", "answer", "42", "0x", "(", "(", ")", ")", ",", ",", " ", "\n", "+", ";", "_", "{", "}",
-    "// c\n", "/* c */", "€", "f(", "g()", "1,", "~>",
+    "f",
+    "answer",
+    "42",
+    "0x",
+    "(",
+    "(",
+    ")",
+    ")",
+    ",",
+    ",",
+    " ",
+    "\n",
+    "+",
+    ";",
+    "_",
+    "{",
+    "}",
+    "// c\n",
+    "/* c */",
+    "€",
+    "f(",
+    "g()",
+    "1,",
+    "~>",
+    "comptime ",
+    "comptime ",
+    "let ",
+    "x",
+    "=",
+    ";",
+    "comptime let x = ",
+    "comptime let ",
 ];
 
 #[test]
@@ -595,6 +734,30 @@ fn deeply_nested_expressions() {
     check(
         file,
         &format!("function main() ~> I32 {{ f({}) }}", ",".repeat(100_000)),
+    );
+    // Compile-time expressions add a level each (decision 0009, §3).
+    for depth in [126, 127, 128, 255, 256, 257, 20_000] {
+        let comptimes = "comptime ".repeat(depth);
+        check(file, &format!("function main() ~> I32 {{ {comptimes}x }}"));
+        check(
+            file,
+            &format!("function main() ~> I32 {{ comptime let x = {comptimes}x; x }}"),
+        );
+        let mixed = format!("{}x{}", "f(comptime ".repeat(depth), ")".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {mixed} }}"));
+        check(file, &format!("function main() ~> I32 {{ {mixed}"));
+        let calls = format!("{}{}", "f(".repeat(depth), ")".repeat(depth));
+        check(
+            file,
+            &format!("function main() ~> I32 {{ comptime let x = {calls}; comptime {calls} }}"),
+        );
+    }
+    check(
+        file,
+        &format!(
+            "function main() ~> I32 {{ {} x }}",
+            "comptime let x = 1;".repeat(100_000)
+        ),
     );
 }
 

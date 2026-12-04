@@ -1,0 +1,16 @@
+[package]
+name = "backseat-interpreter"
+description = "Compile-time interpreter of the Backseat language: evaluates checked BIR through a compiler host interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+backseat-base = { path = "../backseat-base" }
+backseat-ir = { path = "../backseat-ir" }
+thiserror.workspace = true
+
+[lints]
+workspace = true
