@@ -1,5 +1,10 @@
 # Backseat
 
+[![CI](https://github.com/mgerhold/backseat/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mgerhold/backseat/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://mgerhold.github.io/backseat/)
+
+**Documentation:** <https://mgerhold.github.io/backseat/>
+
 Backseat is a compiled, statically typed systems programming language with first-class compile-time execution, reflection, code generation, explicit ownership and borrowing, deterministic destruction, and library-defined language extensions. The compiler and its tools (language server, formatter, linter) are written in Rust, target LLVM, and are developed together in this repository.
 
 ## Status
