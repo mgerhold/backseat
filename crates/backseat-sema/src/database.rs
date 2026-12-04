@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use backseat_ast::{Ast, Expr, ExprId, FunctionId, TypeExpr, TypeExprId};
+use backseat_ast::{Ast, BindingId, ExprId, FunctionId, TypeExpr, TypeExprId};
 use backseat_base::Span;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_ir::Program;
@@ -15,7 +15,7 @@ use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures
 use crate::builtins;
 use crate::entry_point;
 use crate::resolve::{self, node_span};
-use crate::scope::FileScope;
+use crate::scope::{BodyScopes, FileScope};
 use crate::ty::Type;
 use crate::typeck::{self, ExprTypes};
 
@@ -47,18 +47,21 @@ pub enum Definition {
     /// A type from the provisional built-in scope (see the
     /// [crate documentation](crate#built-in-scope)).
     BuiltinType(Type),
+    /// A compile-time-only binding introduced by a `comptime let` of the
+    /// same body (decision 0009-compile-time-expressions, §6).
+    Binding(BindingId),
 }
 
 impl Definition {
     /// Whether the name denotes a type, which cannot be used as a value.
     ///
-    /// In Milestone 1, only the types of the built-in scope are types;
-    /// declarations of types will be added here.
+    /// Only the types of the built-in scope are types; declarations of
+    /// types will be added here.
     #[must_use]
     pub const fn is_type(&self) -> bool {
         match self {
             Self::BuiltinType(_) => true,
-            Self::Function(_) => false,
+            Self::Function(_) | Self::Binding(_) => false,
         }
     }
 }
@@ -90,6 +93,8 @@ impl FunctionSignature {
 struct Derived {
     /// The functions the file declares.
     scope: OnceLock<FileScope>,
+    /// The name resolution of the function bodies.
+    body_scopes: OnceLock<BodyScopes>,
     /// The types of the expressions in function bodies.
     expr_types: OnceLock<ExprTypes>,
     /// The diagnostics of entry-point validation.
@@ -214,7 +219,10 @@ impl Database {
     /// declared functions, then in the provisional built-in scope (decision
     /// 0005-milestone-1-grammar, §5).
     ///
-    /// Returns `None` if the name is not declared.
+    /// Returns `None` if the name is not declared. The compile-time-only
+    /// bindings of a body are not part of the file's namespace; a name in a
+    /// body is resolved with [`resolve_name`](Self::resolve_name), which
+    /// considers them first.
     #[must_use]
     pub fn lookup(&self, name: &str) -> Option<Definition> {
         self.scope()
@@ -223,19 +231,29 @@ impl Database {
             .or_else(|| builtins::lookup(name).map(Definition::BuiltinType))
     }
 
-    /// Resolves a name expression ([`Expr::Name`]) to the value it denotes.
+    /// Resolves a name expression ([`Expr::Name`](backseat_ast::Expr::Name))
+    /// of a function body to the value it denotes.
+    ///
+    /// The name is looked up first among the compile-time-only bindings in
+    /// scope at the expression, the most recent first, then in the file's
+    /// namespace ([`lookup`](Self::lookup)); see the
+    /// [crate documentation](crate#name-resolution). A name that denotes a
+    /// binding resolves to [`Definition::Binding`], also in a runtime
+    /// context, where using it is an error (reported by
+    /// [`diagnostics`](Self::diagnostics)) and type checking gives it the
+    /// error type.
     ///
     /// Returns `None` if the name is not declared or denotes a type, which is
     /// not a value (both reported by [`diagnostics`](Self::diagnostics)), and
-    /// also if `expr` is not a name expression or does not exist in the
+    /// also if `expr` is not a name expression of a function body of the
     /// input. Type checking gives a name without a value the error type, so
     /// it causes no follow-up diagnostics.
     #[must_use]
     pub fn resolve_name(&self, expr: ExprId) -> Option<Definition> {
-        match self.ast.expr(expr)? {
-            Expr::Name(name) => self.lookup(name).filter(|definition| !definition.is_type()),
-            Expr::IntLiteral(_) | Expr::Call { .. } | Expr::Comptime { .. } | Expr::Error => None,
-        }
+        self.body_scopes()
+            .name(expr)
+            .filter(|definition| !definition.is_type())
+            .cloned()
     }
 
     /// The type that a type expression denotes.
@@ -248,7 +266,9 @@ impl Database {
     pub fn resolve_type(&self, type_expr: TypeExprId) -> Type {
         match self.resolve_type_name(type_expr) {
             Some((_, Some(Definition::BuiltinType(ty)))) => ty,
-            Some((_, Some(Definition::Function(_)) | None)) | None => Type::Error,
+            Some((_, Some(Definition::Function(_) | Definition::Binding(_)) | None)) | None => {
+                Type::Error
+            }
         }
     }
 
@@ -270,8 +290,9 @@ impl Database {
     /// Returns [`Type::Error`] for an expression whose type cannot be
     /// determined because of a reported error (see the
     /// [crate documentation](crate#type-checking)), and `None` if `expr` is
-    /// not part of a function body of the input or is part of compile-time
-    /// syntax, which is not analyzed yet (#133).
+    /// not part of a function body of the input. Every expression of a body
+    /// has a type, including the initializers of its statements and the
+    /// operands of its compile-time expressions.
     #[must_use]
     pub fn type_of(&self, expr: ExprId) -> Option<Type> {
         self.expr_types().get(&expr).cloned()
@@ -498,6 +519,13 @@ impl Database {
     /// The types of the expressions in function bodies (memoized).
     fn expr_types(&self) -> &ExprTypes {
         self.derived.expr_types.get_or_init(|| typeck::infer(self))
+    }
+
+    /// The name resolution of the function bodies (memoized).
+    pub(crate) fn body_scopes(&self) -> &BodyScopes {
+        self.derived
+            .body_scopes
+            .get_or_init(|| BodyScopes::build(self))
     }
 
     /// The functions that the file declares (memoized).

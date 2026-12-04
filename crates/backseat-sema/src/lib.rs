@@ -46,7 +46,8 @@
 //! - [`Database::declared_functions`]: the functions the file declares.
 //! - [`Database::lookup`]: what a name denotes in the file's single
 //!   namespace.
-//! - [`Database::resolve_name`]: the value a name expression refers to.
+//! - [`Database::resolve_name`]: the value a name expression of a body
+//!   refers to, a compile-time-only binding of the body included.
 //! - [`Database::resolve_type`]: the [`Type`] a type expression denotes.
 //! - [`Database::function_signature`]: a function's [`FunctionSignature`].
 //! - [`Database::type_of`]: the [`Type`] of an expression in a body.
@@ -63,7 +64,7 @@
 //!
 //! # Name resolution
 //!
-//! Milestone 1 has a single namespace (decision 0005-milestone-1-grammar,
+//! The file has a single namespace (decision 0005-milestone-1-grammar,
 //! §5). A name is looked up first among the functions of the file, then in
 //! the built-in scope. The functions are collected before any name is
 //! resolved, so a call may precede the callee's definition. There is no
@@ -72,6 +73,27 @@
 //! duplicates' return types and bodies are still resolved). A
 //! function without a name (from erroneous source) declares nothing, but
 //! its return type and body are still resolved.
+//!
+//! **Body scopes** (decision 0009-compile-time-expressions, §6): a
+//! `comptime let` statement introduces a compile-time-only binding
+//! ([`Definition::Binding`]), visible from the statement after it to the
+//! end of the body, that is, in the following statements and the tail
+//! expression; its own initializer does not see it, and bindings are not
+//! visible in other functions. A name in a body is looked up first among
+//! the bindings in scope, the most recent first, then among the functions of
+//! the file, then in the built-in scope ([`Database::resolve_name`]). A
+//! binding may therefore shadow a function, a built-in name and any earlier
+//! binding, also one of the same name in the same body. Return types are
+//! outside every body, so bindings never affect them, and the file's
+//! namespace ([`Database::lookup`]) contains no bindings. A binding without a
+//! name (from erroneous source) introduces nothing. Unused bindings are
+//! valid.
+//!
+//! **Compile-time contexts** (decision 0009, §5): the initializer of a
+//! `comptime let` and the operand of a `comptime` expression, with all their
+//! subexpressions, are compile-time contexts; every other position of a
+//! body is a runtime context. A binding can be used in a compile-time
+//! context only; using it at runtime is an error.
 //!
 //! # Built-in scope
 //!
@@ -101,8 +123,10 @@
 //!   and the literal has the error type. Values are unbounded, so
 //!   arbitrarily long literals are handled without overflow.
 //! - A name that denotes a function has the function's [`Type::Function`];
-//!   it is not called implicitly. A name without a value (unresolved, or a
-//!   type) has the error type.
+//!   it is not called implicitly. A name that denotes a binding has the
+//!   binding's type, the type of its initializer, in a compile-time context,
+//!   and the error type at runtime (reported). A name without a value
+//!   (unresolved, or a type) has the error type.
 //! - A call of a function has the function's declared return type, also
 //!   when the argument count is wrong. A call of anything else (an `I32`
 //!   value) is reported as not callable and has the error type, as does a
@@ -112,16 +136,24 @@
 //!   argument list is [malformed](backseat_ast::ArgumentList::is_malformed),
 //!   in which case the number of arguments may be wrong and is not checked.
 //! - An error node of the AST has the error type.
-//! - **Compile-time syntax** (decision 0009-compile-time-expressions) is
-//!   not analyzed yet (#133): a compile-time expression has the error type,
-//!   like an error node, and its operand has no type
-//!   ([`Database::type_of`] returns `None`). A body with statements is
-//!   treated like a body whose tail is an error node: neither its
-//!   statements nor its tail have types, and nothing is reported for it.
+//! - A **compile-time expression in a runtime context is a transfer**
+//!   (decision 0009-compile-time-expressions, §8): it has the type of its
+//!   operand if that is `I32`. Only `I32` values can be transferred; the
+//!   transfer of a function is reported and has the error type, as has the
+//!   transfer of an operand with the error type.
+//! - A compile-time expression **in a compile-time context** is nested,
+//!   which the parser reports (decision 0009, §5). It is transparent: it has
+//!   its operand's type, is no transfer and adds no diagnostic.
+//! - A **call through a binding** of a function type (`comptime let f =
+//!   answer; comptime f()`) is not supported yet and is reported; the call
+//!   has the function's return type, like a call with the wrong argument
+//!   count. A call of a binding of type `I32` is not callable.
 //!
-//! The type of a body's tail expression must equal the declared return
-//! type, and a body without a tail expression is an error, since every
-//! Milestone 1 function returns `I32`.
+//! The statements of a body are checked in source order before its tail
+//! expression. The type of a body's tail expression must equal the declared
+//! return type, and a body without a tail expression is an error, since every
+//! function returns `I32`; a body of only statements has no tail expression
+//! (decision 0009, §3).
 //!
 //! **No cascades:** nothing is reported for the error type. A callee with
 //! the error type produces neither "not callable" nor an argument count
@@ -178,6 +210,7 @@
 //! | `E0006` | Unknown type name | ``unknown type `i32` `` | the type name | |
 //! | `E0007` | Type name that denotes a function | `` `f` is not a type`` | the type name | the function's name |
 //! | `E0008` | Name in an expression that denotes a type | `` `I32` is a type, not a value`` | the name | |
+//! | `E0038` | Compile-time-only binding used in a runtime context | `` `value` is a compile-time-only binding and cannot be used at runtime`` (help: ``transfer its value to runtime with `comptime value` ``) | the name: "used at runtime here" | the binding's name: "bound at compile time here" |
 //!
 //! Type checking reports:
 //!
@@ -188,6 +221,8 @@
 //! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable`` | the callee | |
 //! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` `` (help: ``call the function: `answer()` `` if calling the function returns the expected type) | the tail expression | the return type |
 //! | `E0013` | Body without a tail expression | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type |
+//! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
+//! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
 //!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was
@@ -200,7 +235,9 @@
 //! Each problem is reported once, where it occurs: every use of an
 //! unresolved name or of a type as a value is one diagnostic, and nothing
 //! else is reported because of it ([`Database::resolve_name`] returns no
-//! value for it, so type checking gives it the error type). Error nodes of
+//! value for it, so type checking gives it the error type). Likewise, a
+//! runtime use of a binding has the error type, and so has a transfer of a
+//! value that is not `I32`. Error nodes of
 //! the AST and missing function names have been reported by the lexer or
 //! parser and produce no semantic diagnostic; their syntax diagnostics are
 //! part of [`Database::diagnostics`].
@@ -259,10 +296,15 @@
 //! errors of its own (an error node, a function without a name, an
 //! erroneous return type or a malformed argument list) means that the
 //! syntax diagnostics do not belong to the AST; it is the internal error
-//! [`BirBuildError::ErrorRecoveryArtifact`]. Until compile-time syntax is
-//! supported (#133, #134), a statement or a compile-time expression is such
-//! an artifact as well, so a program that uses compile-time syntax has no
-//! BIR.
+//! [`BirBuildError::ErrorRecoveryArtifact`].
+//!
+//! **Compile-time code** has no BIR until compile-time evaluation is
+//! implemented (#134): a function without errors of its own whose body has a
+//! statement or a compile-time expression is the internal error
+//! [`BirBuildError::CompileTimeNotSupported`] ("compile-time evaluation is
+//! not supported yet"), and so is the program of a file without errors that
+//! contains one. Such a file checks without diagnostics, but cannot be built
+//! or dumped as BIR or LLVM IR.
 //!
 //! The mapping:
 //!

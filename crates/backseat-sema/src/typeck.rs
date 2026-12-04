@@ -5,15 +5,20 @@
 //! ([`infer`], memoized by the database). The diagnostics are then
 //! collected in one walk per body ([`check_body`]), which also reports the
 //! name resolution problems of the names in the body.
+//!
+//! The statements of a body are inferred and checked in source order before
+//! its tail expression, so the type of a binding (the type of its
+//! initializer) is known before any use of it.
 
 use std::collections::HashMap;
 
-use backseat_ast::{ArgumentList, Block, Expr, ExprId, Function, IntValue};
+use backseat_ast::{ArgumentList, Block, Expr, ExprId, Function, IntValue, Stmt};
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 
 use crate::database::{Database, Definition};
 use crate::resolve::{check_name_use, function_name_span, node_span, with_primary};
+use crate::scope::Context;
 use crate::ty::Type;
 
 /// Code of the diagnostic for an integer literal outside the range of
@@ -28,6 +33,11 @@ const NOT_CALLABLE: &str = "E0011";
 const MISMATCHED_TYPES: &str = "E0012";
 /// Code of the diagnostic for a body without a tail expression.
 const MISSING_TAIL_EXPRESSION: &str = "E0013";
+/// Code of the diagnostic for a transfer of a value that is not `I32` to
+/// runtime.
+const INELIGIBLE_TRANSFER: &str = "E0039";
+/// Code of the diagnostic for a call through a compile-time-only binding.
+const CALL_THROUGH_BINDING: &str = "E0040";
 
 /// The largest value of an integer literal: 2³¹ − 1, the maximum of `I32`
 /// (decision 0005-milestone-1-grammar, §6).
@@ -41,16 +51,27 @@ pub(crate) type ExprTypes = HashMap<ExprId, Type>;
 pub(crate) fn infer(db: &Database) -> ExprTypes {
     let mut types = ExprTypes::new();
     for (_, function) in db.ast().functions() {
-        let tail = db
-            .ast()
-            .block(function.body())
-            .filter(|block| !has_statements(block))
-            .and_then(Block::tail);
-        if let Some(tail) = tail {
-            infer_expr(db, tail, &mut types);
+        let Some(block) = db.ast().block(function.body()) else {
+            continue;
+        };
+        for root in body_roots(db, block) {
+            infer_expr(db, root, &mut types);
         }
     }
     types
+}
+
+/// The root expressions of a body in source order: the initializers of its
+/// statements, then its tail expression.
+fn body_roots(db: &Database, block: &Block) -> Vec<ExprId> {
+    block
+        .statements()
+        .iter()
+        .filter_map(|&statement| match db.ast().stmt(statement)? {
+            Stmt::ComptimeLet { initializer, .. } => Some(*initializer),
+        })
+        .chain(block.tail())
+        .collect()
 }
 
 /// Infers the types of the expression `root` and its subexpressions.
@@ -70,6 +91,14 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                 continue;
             }
             Some(Expr::Call { callee, .. }) => call_type(db, types.get(callee)),
+            Some(Expr::Comptime { operand }) if !children_inferred => {
+                stack.push((id, true));
+                stack.push((*operand, false));
+                continue;
+            }
+            Some(Expr::Comptime { operand }) => {
+                comptime_type(db, id, types.get(operand).cloned().unwrap_or(Type::Error))
+            }
             Some(Expr::IntLiteral(value)) => {
                 if in_range(value) {
                     Type::I32
@@ -79,12 +108,17 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             }
             Some(Expr::Name(_)) => match db.resolve_name(id) {
                 Some(Definition::Function(function)) => Type::Function(function),
-                Some(Definition::BuiltinType(_)) | None => Type::Error,
+                // A binding used at runtime is reported by `check_body`. The
+                // initializer of a binding precedes every use of it, so its
+                // type is already inferred.
+                Some(Definition::Binding(binding)) if is_compile_time(db, id) => db
+                    .body_scopes()
+                    .initializer(binding)
+                    .and_then(|initializer| types.get(&initializer).cloned())
+                    .unwrap_or(Type::Error),
+                Some(Definition::Binding(_) | Definition::BuiltinType(_)) | None => Type::Error,
             },
-            // Compile-time syntax is not analyzed yet (#133); like an error
-            // node, a compile-time expression has the error type, and its
-            // operand is not inferred.
-            Some(Expr::Comptime { .. } | Expr::Error) | None => Type::Error,
+            Some(Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -102,14 +136,37 @@ fn call_type(db: &Database, callee: Option<&Type>) -> Type {
     }
 }
 
+/// The type of the compile-time expression `id` whose operand has the type
+/// `operand` (decision 0009-compile-time-expressions, §5, §8).
+///
+/// A compile-time expression in a compile-time context is nested (reported
+/// by the parser) and transparent: it has its operand's type. Otherwise it
+/// is a transfer to runtime, which only `I32` values can cross; the transfer
+/// of any other value (reported by [`check_body`]) has the error type.
+fn comptime_type(db: &Database, id: ExprId, operand: Type) -> Type {
+    if is_compile_time(db, id) {
+        return operand;
+    }
+    match operand {
+        Type::I32 => Type::I32,
+        Type::Function(_) | Type::Error => Type::Error,
+    }
+}
+
+/// Whether the expression `expr` is in a compile-time context.
+fn is_compile_time(db: &Database, expr: ExprId) -> bool {
+    db.body_scopes().context(expr) == Some(Context::CompileTime)
+}
+
 /// Whether an integer literal with the value fits into `I32`.
 fn in_range(value: &IntValue) -> bool {
     value.to_u64().is_some_and(|value| value <= MAX_LITERAL)
 }
 
-/// Reports the problems of the body of `function`: those of its tail
-/// expression and its subexpressions, a tail expression whose type is not
-/// the declared return type, and a missing tail expression.
+/// Reports the problems of the body of `function`: those of the
+/// initializers of its statements and of its tail expression with their
+/// subexpressions, a tail expression whose type is not the declared return
+/// type, and a missing tail expression.
 ///
 /// Nothing is reported for an expression or a return type with the error
 /// type, which stands for an error that has already been reported.
@@ -117,10 +174,8 @@ pub(crate) fn check_body(db: &Database, function: &Function, diagnostics: &mut V
     let Some(block) = db.ast().block(function.body()) else {
         return;
     };
-    if has_statements(block) {
-        // Not analyzed yet (#133); like a body with an error tail, nothing
-        // is reported for it.
-        return;
+    for root in body_roots(db, block) {
+        check_expr(db, root, diagnostics);
     }
     let return_type = db.resolve_type(function.return_type());
     let return_type_span = node_span(db, function.return_type().into());
@@ -145,7 +200,6 @@ pub(crate) fn check_body(db: &Database, function: &Function, diagnostics: &mut V
             return_type_span,
         ));
     }
-    check_expr(db, tail, diagnostics);
 }
 
 /// The diagnostic for the tail expression `tail` of type `found` in a
@@ -252,22 +306,73 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             }
             Some(Expr::Call { callee, args }) => {
                 diagnostics.extend(check_callable(db, *callee));
+                diagnostics.extend(check_call_through_binding(db, *callee));
                 diagnostics.extend(check_argument_count(db, *callee, args));
                 stack.extend(args.iter().rev());
                 stack.push(*callee);
             }
-            // Not analyzed yet (#133), like an error node.
-            Some(Expr::Comptime { .. } | Expr::Error) | None => {}
+            Some(Expr::Comptime { operand }) => {
+                diagnostics.extend(check_transfer(db, id, *operand));
+                stack.push(*operand);
+            }
+            Some(Expr::Error) | None => {}
         }
     }
 }
 
-/// Whether the block has statements. Statements are compile-time syntax,
-/// which is not analyzed yet (#133): such a body is treated like a body
-/// whose tail is an error node, so neither its statements nor its tail are
-/// inferred or checked.
-fn has_statements(block: &Block) -> bool {
-    !block.statements().is_empty()
+/// The diagnostic for the compile-time expression `id` with the operand
+/// `operand` if it transfers a value that is not `I32` to runtime (decision
+/// 0009-compile-time-expressions, §8).
+///
+/// A nested compile-time expression is in a compile-time context already and
+/// transfers nothing.
+fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnostic> {
+    if is_compile_time(db, id) {
+        return None;
+    }
+    let ty = db.type_of(operand)?;
+    match ty {
+        Type::Function(_) => Some(
+            with_primary(
+                Diagnostic::error(format!(
+                    "cannot transfer a value of type {} to runtime",
+                    describe(db, &ty)
+                ))
+                .with_code(INELIGIBLE_TRANSFER),
+                node_span(db, id.into()),
+                "evaluated at compile time",
+            )
+            .with_note("only values of type `I32` can be transferred to runtime"),
+        ),
+        Type::I32 | Type::Error => None,
+    }
+}
+
+/// The diagnostic for a call of `callee` if it calls a function through a
+/// compile-time-only binding, which is not supported yet (decision
+/// 0009-compile-time-expressions, §8).
+///
+/// A binding used at runtime has the error type and is reported as such; a
+/// binding of type `I32` is not callable (see [`check_callable`]).
+fn check_call_through_binding(db: &Database, callee: ExprId) -> Option<Diagnostic> {
+    let Some(Expr::Name(name)) = db.ast().expr(callee) else {
+        return None;
+    };
+    let Some(Definition::Binding(_)) = db.resolve_name(callee) else {
+        return None;
+    };
+    let ty = db.type_of(callee)?;
+    let Type::Function(_) = ty else {
+        return None;
+    };
+    Some(with_primary(
+        Diagnostic::error(format!(
+            "calling a function through the compile-time binding `{name}` is not supported yet"
+        ))
+        .with_code(CALL_THROUGH_BINDING),
+        node_span(db, callee.into()),
+        &format!("a binding of {}", describe(db, &ty)),
+    ))
 }
 
 /// The diagnostic for a call of `callee` if its value is not a function.

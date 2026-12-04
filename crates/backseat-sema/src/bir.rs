@@ -20,7 +20,10 @@
 //! The builder expects a function without errors of its own; anything that
 //! the parser or semantic analysis would have reported, including an
 //! error-recovery artifact of a syntax error in the AST, is an internal
-//! error ([`BirBuildError`]), never a panic.
+//! error ([`BirBuildError`]), never a panic. Compile-time code, which
+//! semantic analysis accepts, is the internal error
+//! [`BirBuildError::CompileTimeNotSupported`] until compile-time evaluation
+//! is implemented (#134).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -71,8 +74,10 @@ pub enum CheckedFunctionBir {
 /// BIR construction found a violated invariant: something that semantic
 /// analysis should have rejected, an inconsistent AST, or invalid BIR.
 ///
-/// Every variant indicates a compiler bug. The database returns this error
-/// instead of panicking (see [`Database::bir`]).
+/// Every variant indicates a compiler bug, except
+/// [`CompileTimeNotSupported`](Self::CompileTimeNotSupported), a known
+/// limitation until #134. The database returns this error instead of
+/// panicking (see [`Database::bir`]).
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum BirBuildError {
     /// An integer literal does not fit into `I32`, although type checking
@@ -115,14 +120,22 @@ pub enum BirBuildError {
     /// error node, a function without a name, an erroneous return type or a
     /// malformed argument list), although the input has no syntax errors:
     /// the syntax diagnostics given to the database do not belong to the
-    /// AST. Until compile-time syntax is supported (#133, #134), a
-    /// statement or a compile-time expression is reported as such an
-    /// artifact too.
+    /// AST.
     #[error(
         "internal error: {node} is an error-recovery artifact, but the input has no syntax errors"
     )]
     ErrorRecoveryArtifact {
         /// The erroneous node.
+        node: NodeId,
+    },
+    /// The body of a function without errors contains compile-time code (a
+    /// `comptime let` statement or a compile-time expression), which BIR
+    /// construction cannot build until compile-time evaluation is
+    /// implemented (#134). This is a known limitation, not a problem of the
+    /// program, which semantic analysis accepts.
+    #[error("internal error: compile-time evaluation is not supported yet (#134)")]
+    CompileTimeNotSupported {
+        /// The first statement of the body, or the compile-time expression.
         node: NodeId,
     },
     /// The AST refers to a node that does not exist in it.
@@ -159,6 +172,12 @@ fn missing_node(node: impl Into<NodeId>) -> BirBuildError {
 /// The internal error for the error-recovery artifact `node`.
 fn artifact(node: impl Into<NodeId>) -> BirBuildError {
     BirBuildError::ErrorRecoveryArtifact { node: node.into() }
+}
+
+/// The internal error for the compile-time code `node`, which BIR
+/// construction does not support yet (#134).
+fn compile_time(node: impl Into<NodeId>) -> BirBuildError {
+    BirBuildError::CompileTimeNotSupported { node: node.into() }
 }
 
 /// Joins validation errors into one message, separated by `; `.
@@ -359,9 +378,9 @@ impl Builder<'_> {
             .block(function.body())
             .ok_or_else(|| missing_node(function.body()))?;
         if let Some(&statement) = body.statements().first() {
-            // Compile-time syntax is not supported by BIR construction yet
-            // (#134); it is treated like an error node.
-            return Err(artifact(statement).into());
+            // Compile-time code is not supported by BIR construction yet
+            // (#134).
+            return Err(compile_time(statement).into());
         }
         let tail = body
             .tail()
@@ -426,9 +445,9 @@ impl Builder<'_> {
                 Ok(())
             }
             Expr::Name(_) => Err(BirBuildError::NameAsValue { expr }.into()),
-            // Compile-time syntax is not supported yet (#134); it is
-            // treated like an error node.
-            Expr::Comptime { .. } | Expr::Error => Err(artifact(expr).into()),
+            // Compile-time code is not supported yet (#134).
+            Expr::Comptime { .. } => Err(compile_time(expr).into()),
+            Expr::Error => Err(artifact(expr).into()),
         }
     }
 
@@ -437,11 +456,12 @@ impl Builder<'_> {
         match self.db.ast().expr(expr) {
             Some(Expr::Name(_)) => match self.db.resolve_name(expr) {
                 Some(Definition::Function(function)) => self.signatures.func_id(function),
-                Some(Definition::BuiltinType(_)) | None => {
+                Some(Definition::BuiltinType(_) | Definition::Binding(_)) | None => {
                     Err(BirBuildError::IndirectCallee { expr })
                 }
             },
-            Some(Expr::Comptime { .. } | Expr::Error) => Err(artifact(expr)),
+            Some(Expr::Comptime { .. }) => Err(compile_time(expr)),
+            Some(Expr::Error) => Err(artifact(expr)),
             Some(Expr::IntLiteral(_) | Expr::Call { .. }) => {
                 Err(BirBuildError::IndirectCallee { expr })
             }
@@ -610,32 +630,6 @@ mod tests {
             };
             let span = node_span(&db, node).unwrap();
             assert_eq!(db.source_text_of(span), Some(artifact), "{source}");
-        }
-    }
-
-    #[test]
-    fn compile_time_syntax_is_an_internal_error_until_it_is_supported() {
-        // Until #133 and #134, a statement or a compile-time expression is
-        // treated like an error node, as before it was lowered.
-        for (body, artifact) in [
-            ("comptime answer()", "comptime answer()"),
-            (
-                "comptime let value = answer(); comptime value",
-                "comptime let value = answer();",
-            ),
-        ] {
-            let text =
-                format!("function main() ~> I32 {{ {body} }}\nfunction answer() ~> I32 {{ 42 }}");
-            let db = database(&text);
-            assert!(db.diagnostics().is_empty(), "{body}");
-            let (main, _) = db.ast().functions().next().unwrap();
-            let Err(Failure::Internal(BirBuildError::ErrorRecoveryArtifact { node })) =
-                build_function(&db, main)
-            else {
-                panic!("{body} should be an error-recovery artifact");
-            };
-            let span = node_span(&db, node).unwrap();
-            assert_eq!(db.source_text_of(span), Some(artifact), "{body}");
         }
     }
 
