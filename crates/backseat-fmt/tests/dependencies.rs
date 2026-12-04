@@ -1,12 +1,13 @@
-//! The formatter builds without LLVM (development guide §2.2): the dependency tree of
-//! `backseat-fmt`, as printed by `cargo tree`, contains neither `inkwell` nor `llvm-sys`.
+//! The formatter builds without LLVM and without the interpreter (development guide §2.2): the
+//! dependency tree of `backseat-fmt`, as printed by `cargo tree`, contains neither `inkwell`,
+//! `llvm-sys` nor `backseat-interpreter`.
 #![cfg(test)]
 
 use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn dependency_tree_contains_no_llvm_bindings() {
+fn dependency_tree_contains_no_llvm_bindings_and_no_interpreter() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
     let output = Command::new(env!("CARGO"))
         .args([
@@ -33,7 +34,7 @@ fn dependency_tree_contains_no_llvm_bindings() {
     // The tree is not empty: it lists the crate and its dependencies.
     assert!(packages.contains(&"backseat-fmt"), "{tree}");
     assert!(packages.contains(&"backseat-syntax"), "{tree}");
-    for forbidden in ["inkwell", "llvm-sys"] {
+    for forbidden in ["inkwell", "llvm-sys", "backseat-interpreter"] {
         assert!(!packages.contains(&forbidden), "{forbidden} in:\n{tree}");
     }
 }
