@@ -9,6 +9,8 @@
 
 The column "Source" in the overview records where each answer came from.
 
+Amended by [decision 0011 §6](0011-execution-policy.md#6-diagnostics) (approved by the project owner): consecutive stack entries with the same function and call site collapse into one call-stack label ([§8](#8-errors)).
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.
@@ -241,7 +243,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - A cycle (§7).
   - The budget and depth errors of #129, with the codes of decision 0011 after `E0041`.
   - `HostError::HasErrors` ends the evaluation without a diagnostic.
-- **Program error diagnostics** have the primary label on the evaluation's site, followed by **one secondary label per frame's call site, innermost first**, reading "in `g`, called here" (owner). At most **8** frames are shown, followed by the note "… and N more compile-time frames". The cycle diagnostic uses its step labels instead (§7).
+- **Program error diagnostics** have the primary label on the evaluation's site, followed by **one secondary label per frame's call site, innermost first**, reading "in `g`, called here" (owner). At most **8** frames are shown, followed by the note "… and N more compile-time frames". Consecutive entries with the same function and call site collapse into one label, "in `f`, called here (1023 times)", and the cap counts labels after collapsing (amended by decision 0011 §6). The cycle diagnostic uses its step labels instead (§7).
 - **Internal errors** (owner): the interpreter doesn't re-validate BIR, but it checks every assumption it relies on and returns `InternalError` instead of panicking. The assumptions are:
   - A local is assigned before it is read.
   - A stored value has the place's type.

@@ -1,0 +1,179 @@
+# 0011 — Execution policy: budgets and cancellation in Milestone 2
+
+## Status
+
+*Proposed*. The owner gave preferences in the conversation, before and while drafting, recorded on [#129](https://github.com/mgerhold/backseat/issues/129) as "Owner preferences", "second round" and "third round":
+- **While planning Milestone 2** ([#118](https://github.com/mgerhold/backseat/issues/118)): budgets per evaluation, set through the driver API, with no CLI flags.
+- **Before drafting:** the default budgets, the budgets of nested evaluations, cancellation and its API, postponing the structural guarantee to Milestone 3, no time limit, and the codes and texts.
+- **Second and third rounds:** budgets in tests, the policy as input of the database, collapsing repeated frames in call-stack labels, which amends [decision 0010](0010-interpreter-and-host-interface.md) §8, and the primary label text of the budget errors.
+
+The column "Source" in the overview records where each answer came from.
+
+## Context
+
+[Roadmap §4](../architecture/roadmap.md#4-milestone-2--compile-time-execution) asks for a minimal execution policy, instruction and call-depth budgets, and cancellation hooks suitable for IDE use. One of its acceptance criteria is that nonterminating evaluation is bounded by the configured budget and reports a recoverable diagnostic.
+
+[Architecture §12](../architecture/architecture.md#12-shared-tooling-diagnostics-and-execution-policy) proposes that IDE analysis runs compile-time code with bounded resources, that limits and cancellation come with the interpreter, and that an incomplete result is preferable to a frozen editor.
+
+[Decision 0010](0010-interpreter-and-host-interface.md) defines the interpreter:
+- One **step** is one executed BIR statement or terminator (§3).
+- **Evaluations nest:** a function called at compile time may need its own evaluations (§7). Results are memoized per site and revision (§5).
+- **Errors** carry the stack of frames, innermost first, and the failing call is the innermost entry (#130).
+- **Call-stack labels:** program errors show at most 8 of them (§8).
+
+It left the budgets, cancellation and their diagnostics to this record.
+
+Milestone 2 has no loops and no branches. Every call graph is a chain, so any recursion is endless and the call-depth limit catches it quickly. The default step budget can't be reached at all (see the examples).
+
+## Decision
+
+### Overview
+
+| # | Question | Rule | Source |
+| --- | --- | --- | --- |
+| 1 | Budgets | 10 000 000 steps and a call depth of 1024 per evaluation; a nested evaluation has its own budgets | owner (planning: per evaluation; before drafting: values, nesting) |
+| 2 | Configuration | `ExecutionPolicy` as input of the database, set through the driver API; tests use the same API; fixtures use the defaults | owner (planning: driver API, no CLI flags; second round: tests, input) |
+| 3 | Cancellation | a shared flag checked before every step; queries that can evaluate return `Result<_, Canceled>`; nothing canceled is memoized | owner (before drafting) |
+| 4 | Structural guarantee | the host trait offers no external operation; the proof and the capability criterion move to Milestone 3 | owner (before drafting: postponed) |
+| 5 | Determinism | no time limit, no clock, no host layout | owner (before drafting: no time limit), proposed (details) |
+| 6 | Diagnostics | `E0042` (steps) and `E0043` (call depth) with a cause hint; repeated frames collapse into one label | owner (before drafting: codes, texts; third round: collapsing, primary label) |
+| 7 | Roadmap | criterion 5 of Milestone 2 moves to Milestone 3 | owner (planning: amendment; before drafting: whole criterion) |
+
+### 1. Budgets
+
+- **Step budget:** 10 000 000 steps per evaluation by default (owner). At the roughly 50–200 million steps per second of a simple interpreter, a runaway evaluation fails within about a tenth of a second, which is acceptable in an editor and leaves room for substantial computation.
+- **Call-depth limit:** 1024 frames per evaluation by default (owner), counting the entry frame. A call that would push frame 1025 fails. Frames are heap data (decision 0010 §3), so the limit protects against endless recursion, not against a Rust stack overflow.
+- **Per evaluation** (owner, planning): every evaluation (decision 0010 §5) and every run of `Database::interpret` starts with the full budgets.
+- **Nested evaluations** (owner): an evaluation that runs inside a host call of an outer evaluation (decision 0010 §7) gets its own fresh budgets, and its steps don't count against the outer evaluation. Its result is memoized and shared, so it must not depend on which evaluation happened to trigger it first. The work of one top-level evaluation is bounded by the budgets times the number of evaluation sites in the file, because each site is evaluated at most once per revision.
+- **Order of checks before each step:** first cancellation (§3), then the step budget. The depth check happens when a call is about to push a frame.
+- **Errors:** the interpreter's `EvaluationErrorKind` gains `StepBudgetExhausted { budget: u64 }`, `CallDepthExceeded { limit: u32 }` and `Canceled`. The stack follows decision 0010 §8 and #130: for the depth error, the innermost entry is the call that would exceed the limit.
+
+### 2. Configuration
+
+- **Type:** `ExecutionPolicy`, defined in `backseat-interpreter` and re-exported by `backseat-sema`. It is the new parameter of `evaluate` (decision 0010 §3), added by [#131](https://github.com/mgerhold/backseat/issues/131):
+
+  ```rust
+  pub struct ExecutionPolicy {
+      pub max_steps: u64,           // default 10_000_000
+      pub max_call_depth: u32,      // default 1024
+      pub cancellation: CancellationFlag,
+  }
+  ```
+
+  `ExecutionPolicy::default()` has the defaults and a fresh flag.
+- **Input of the database** (owner): `Database::new` uses the default policy. `Database::set_execution_policy` replaces it, increments the revision and discards all derived results, like `set_input`, because evaluation results and their diagnostics depend on the budgets. The cancellation flag is shared, not compared: cancelling through it changes no revision (§3).
+- **Driver API** (owner, planning): the driver lets its callers set the policy for a compilation; `check`, `build` and `dump` use the same defaults. There are no CLI flags in Milestone 2. The exact driver method is part of [#136](https://github.com/mgerhold/backseat/issues/136).
+- **Tests** (owner):
+  - Rust tests in sema and the driver set a small policy through the same API, for example a step budget of 100 to reach `E0042` with a chain of calls (see the examples).
+  - Program fixtures (`tests/comptime/`) always run with the defaults. `E0043` is reachable there through endless recursion; `E0042` is tested only in Rust tests.
+  - The fixture format of [decision 0002](0002-test-fixture-conventions.md) doesn't change.
+
+### 3. Cancellation
+
+- **Hook** (owner): `CancellationFlag` wraps a shared `Arc<AtomicBool>`. Cloning it shares the flag.
+  - It has `cancel()`, `is_canceled()` and `reset()`.
+  - The interpreter checks the flag **before every step** (a relaxed atomic load, negligible next to the step). Sema checks it before starting each evaluation, including nested ones.
+  - Cancellation therefore takes effect within one step.
+- **Result** (owner): the interpreter stops with `EvaluationErrorKind::Canceled`. Sema queries that can evaluate return `Result<_, Canceled>`; the queries that don't evaluate keep their signatures:
+
+  | Query | New result |
+  | --- | --- |
+  | `diagnostics`, `semantic_diagnostics` | `Result<&[Diagnostic], Canceled>` |
+  | `has_errors` | `Result<bool, Canceled>` |
+  | `bir` | `Result<CheckedBir, Canceled>` |
+  | `function_bir` | `Result<CheckedFunctionBir, Canceled>` |
+  | `comptime_value` | `Result<Option<Result<Value, EvaluationFailure>>, Canceled>` |
+  | `interpret` | `Result<Result<Value, InterpretError>, Canceled>` |
+
+  `Canceled` is a unit error type in `backseat-sema` (`thiserror`, "the analysis was canceled").
+- **Nothing canceled is memoized:** a result that depends on a canceled evaluation is not stored. This covers the evaluation itself, the BIR of the function containing it, the diagnostics and every result in between. After the caller resets the flag, the same query recomputes, and the results that were memoized before cancellation stay valid.
+- **Who cancels:** the owner of the flag, typically the IDE when a newer document version arrives. In Milestone 2 nothing cancels: the CLI never sets the flag, and the driver treats a `Canceled` result as an internal error. Cancellation is **not a diagnostic** and has no code.
+
+### 4. Structural guarantee
+
+- The interpreter performs no external operation, and its host trait (decision 0010 §4) offers none: the only operation is `function`. Decision 0010 §4 also names where the capability gate of Milestone 3 attaches: a check inside the host and an error kind `HostError::Denied`.
+- **Postponed** (owner): proving the guarantee with a test (for example a scan of the interpreter's sources for `std::fs`, `std::net`, `std::process`, `std::env` and `std::time`), and the rejection of requested capabilities, move to Milestone 3 together with the **whole capability criterion** (§7). The dependency test of #130, which keeps `backseat-sema`, the AST, the syntax and LLVM out of the interpreter's dependency tree, stays.
+
+### 5. Determinism
+
+- **No wall-clock time limit** (owner). The interpreter never reads the clock, and budgets count steps and frames only. The same program and policy produce the same result on every machine and under any load.
+- The interpreter uses no host layout or endianness (decision 0010 §2) and no randomness. The order of evaluations is deterministic (decision 0010 §6).
+- Cancellation is the only nondeterministic input. It never produces a memoized result or a diagnostic (§3).
+
+### 6. Diagnostics
+
+- **`E0042`** (owner): "compile-time evaluation exceeded its budget of 10000000 steps", with the budget of the policy in use. Help: "this may be an endless loop or a very long computation". It becomes reachable with the default policy once loops or branching calls exist.
+- **`E0043`** (owner): "compile-time evaluation exceeded the call depth limit of 1024", with the limit of the policy in use. Help: "this may be endless recursion".
+- Both are errors of the program at the evaluation's site (decision 0009 §9). The primary label is on the site and reads "evaluated at compile time here" (owner), followed by the call-stack labels of decision 0010 §8. There is no hint at raising the limits, since no CLI flag exists yet.
+- **Repeated frames** (owner, amending decision 0010 §8): consecutive stack entries with the same function and the same call site collapse into one label, "in `f`, called here (1023 times)". The cap of 8 labels counts labels after collapsing, and the note "… and N more compile-time frames" counts the frames not shown.
+- **`interpret`** returns these errors as `InterpretError::Failed` (decision 0010 §9); its caller formats them.
+
+### 7. Roadmap amendment
+
+- **Roadmap §4** (Milestone 2): the acceptance criterion "Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly." moves to Milestone 3, with a note naming this record. The deliverable "Minimal execution policy, instruction/call-depth budgets and cancellation hooks suitable for IDE use" stays.
+- **Roadmap §5** (Milestone 3):
+  - New deliverable: "A capability gate in the compiler host interface: granted and denied capabilities, with diagnostics."
+  - The moved criterion, extended by: "a test shows that the interpreter has no path to host resources other than through the host interface."
+- The epic #118 notes the amendment.
+
+### Examples
+
+**Endless recursion:**
+
+```text
+function f() ~> I32 {
+    f()
+}
+
+function main() ~> I32 {
+    comptime f()
+}
+```
+
+1. The evaluation `comptime@6:5` calls `f` from its entry frame, and `f` calls itself.
+2. With the entry frame and 1023 frames of `f` on the stack, the next call would push frame 1025, so the evaluation stops with `CallDepthExceeded`.
+3. The error's stack, innermost first:
+   - the failing call, with call site `f()` in `f`;
+   - 1022 frames of `f`, called from `f` at the same site;
+   - the frame of `f` called from the unit at 6:14;
+   - the entry frame, which has no call site.
+4. Collapsing repeated frames turns the first 1023 entries into one label:
+
+```text
+error[E0043]: compile-time evaluation exceeded the call depth limit of 1024
+  ╭─[ recursion.bs:6:5 ]
+2 │     f()
+  │     ─┬─
+  │      ╰── in `f`, called here (1023 times)
+  │
+6 │     comptime f()
+  │     ─────┬──┬──
+  │          │  ╰──── in `f`, called here
+  │          ╰─────── evaluated at compile time here
+  │ help: this may be endless recursion
+```
+
+**Step budget:** a body holds at most one expression, and functions have no parameters yet, so every Milestone 2 call graph is a chain. An evaluation then executes at most about three steps per frame, which stays far below 10 000 000 within the depth limit: **`E0042` can't occur with the default policy in Milestone 2**. A Rust test therefore sets `max_steps = 100` and evaluates `comptime g49()` over a chain `g49` → `g48` → … → `g0`. The evaluation fails with "compile-time evaluation exceeded its budget of 100 steps", followed by the call-stack labels, collapsed where frames repeat.
+
+## Alternatives
+
+- **Step budget of 1 million or 100 million.** The first fails legitimate table generation later; the second blocks an editor for about a second per runaway evaluation.
+- **Call-depth limit of 256 or 10 000.** The first limits legitimate recursive algorithms; the second leaves endless recursion mostly to the step budget.
+- **Nested evaluations sharing the outer budget.** This bounds the total work per top-level evaluation, but the same site could succeed or fail depending on the order of analysis, which breaks memoization.
+- **A canceled revision instead of `Result<_, Canceled>`.** Query signatures would stay unchanged, but every caller would have to remember to check a flag after each query; the type system wouldn't enforce it.
+- **Checking the flag every 1024 steps.** Slightly cheaper per step, but less immediate and harder to test exactly.
+- **A wall-clock time limit in the IDE.** An extra safety net, but a program could then compile on one machine and fail on a slower one.
+- **One code for both limits.** Fewer codes, but the typical causes (a long or endless computation versus endless recursion) and their fixes differ.
+- **A fixture option for the policy.** It would make `E0042` a program fixture, but it changes the fixture format for a single case.
+- **Testing the structural guarantee in Milestone 2** with a source scan or clippy `disallowed-methods`. The owner postponed it to Milestone 3, where the capability gate gives the guarantee a counterpart to test against.
+
+## Consequences
+
+- **[#131](https://github.com/mgerhold/backseat/issues/131)** adds `ExecutionPolicy`, `CancellationFlag`, the policy parameter of `evaluate` and the three new error kinds, with tests for each limit and for cancellation.
+- **[#134](https://github.com/mgerhold/backseat/issues/134)** gives `Database` the policy input and `set_execution_policy`, fresh budgets per evaluation, `Canceled` on the queries of §3 without memoizing canceled results, and `E0042`/`E0043` with collapsed call-stack labels.
+- **[#136](https://github.com/mgerhold/backseat/issues/136)** exposes the policy in the driver API and maps `Canceled` to an internal error.
+- `Database::diagnostics` and the other queries of §3 change their signatures. Their callers in the driver, the CLI and the tests are adapted in #134.
+- **Documentation:**
+  - Architecture §12 and §14 record the settled policy.
+  - Roadmap §4 and §5 are amended (§7).
+  - The development guide lists `E0042` and `E0043`.

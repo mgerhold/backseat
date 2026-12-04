@@ -334,6 +334,8 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0039` | a value that is not `I32` is transferred to runtime | decision 0009 §8; `backseat-sema` (#133), not reported yet |
 | `E0040` | a function is called through a compile-time binding (not supported yet) | decision 0009 §8; `backseat-sema` (#133), not reported yet |
 | `E0041` | a compile-time evaluation depends on its own result (evaluation cycle) | decision 0010 §7; `backseat-sema` (#134), not reported yet |
+| `E0042` | a compile-time evaluation exceeded its step budget | decision 0011 §6; `backseat-sema` (#134), not reported yet |
+| `E0043` | a compile-time evaluation exceeded the call depth limit | decision 0011 §6; `backseat-sema` (#134), not reported yet |
 
 ## 7. Testing strategy
 

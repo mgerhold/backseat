@@ -24,3 +24,5 @@
   - [0007 — LSP library](decisions/0007-lsp-library.md)
   - [0008 — Formatting rules](decisions/0008-formatting-rules.md)
   - [0009 — Compile-time expressions](decisions/0009-compile-time-expressions.md)
+  - [0010 — Interpreter and host interface](decisions/0010-interpreter-and-host-interface.md)
+  - [0011 — Execution policy](decisions/0011-execution-policy.md)

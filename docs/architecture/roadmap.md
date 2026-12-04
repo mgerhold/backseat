@@ -128,7 +128,8 @@ Add a second example using `comptime let` and explicit value transfer to runtime
 - Differential tests cover supported functions in both interpreter and native backend.
 - Direct runtime access to a compile-time-only binding is rejected.
 - Recursive or otherwise nonterminating evaluation is bounded by the configured execution budget and reports a recoverable diagnostic.
-- Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly.
+
+The criterion "Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly" moved to Milestone 3 ([decision 0011 §7](../decisions/0011-execution-policy.md#7-roadmap-amendment), approved by the project owner).
 
 No JIT or separate bytecode format is required. Full virtual memory semantics need only grow with supported BIR operations.
 
@@ -146,6 +147,7 @@ No JIT or separate bytecode format is required. Full virtual memory semantics ne
 - File-based module discovery, imports, initialization, lifecycle state, sequential declaration scheduling and declaration-level dependency tracking.
 - Minimal class/module lifecycle hooks and partial declaration reflection sufficient to validate the design.
 - Basic IDE navigation/hover for supported declarations, including source provenance of generated declarations where feasible.
+- A capability gate in the compiler host interface: granted and denied capabilities, with diagnostics (moved from Milestone 2, [decision 0011 §7](../decisions/0011-execution-policy.md#7-roadmap-amendment)).
 
 ### Acceptance criteria
 
@@ -159,6 +161,7 @@ No JIT or separate bytecode format is required. Full virtual memory semantics ne
 - Legal circular imports are accepted in the supported subset; an actual circular compile-time dependency produces a diagnostic with the dependency chain.
 - Module initialization precedes ordinary processing and hooks execute in registration order for future events only.
 - IDE analysis can cancel or report a blocked evaluation without hanging or silently granting external permissions.
+- Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly; a test shows that the interpreter has no path to host resources other than through the host interface (moved from Milestone 2).
 
 Before implementing the complete scheduler, specify the minimum cross-module declaration visibility and checkpoint rules required by these examples. Define a minimal reflection and injection API without treating provisional language spellings as settled.
 

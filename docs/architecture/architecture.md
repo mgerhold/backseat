@@ -300,6 +300,13 @@ For Milestone 1, `backseat-ide` (#85) owns the open documents (identified by opa
 
 The exact permission/effect taxonomy and enforcement implementation remain open.
 
+*Proposed* for Milestone 2 in [decision 0011](../decisions/0011-execution-policy.md) (#129):
+- **Budgets:** every compile-time evaluation runs with its own budgets, by default 10 000 000 steps (BIR statements and terminators) and a call depth of 1024. A nested evaluation gets fresh budgets, and there is no wall-clock limit.
+- **Configuration:** the `ExecutionPolicy` is an input of the semantic database, set through the driver API; changing it starts a new revision.
+- **Cancellation:** a shared flag is checked before every step. Sema queries that can evaluate return `Result<_, Canceled>`, and nothing canceled is memoized.
+- **Diagnostics:** an exhausted budget is reported as `E0042` (steps) or `E0043` (call depth).
+- **Milestone 3:** the capability gate and the proof that the interpreter has no path to host resources.
+
 ## 13. Standard library and runtime boundary
 
 The implementation separates irreducible compiler intrinsics, foundational Backseat library facilities (`core`) and higher-level standard library facilities (`std`). Operators, concepts, patterns and derives should use the intended library mechanisms wherever practical. Early provisional bootstrap mechanisms must be isolated and documented rather than silently becoming permanent language semantics.
@@ -313,7 +320,8 @@ The ten decisions above establish the overall architecture. The following still 
 | Open detail | Earliest relevant slice |
 | --- | --- |
 | CST/AST lowering API (Milestone 1 lowering agreed in §3.2), BIR instruction definitions (Milestone 1 subset agreed in §3.3; entry-point ABI and linking: [decision 0006](../decisions/0006-entry-point-and-linking.md)) | 1 |
-| Interpreter values, target model, host interface (Milestone 2 subset: [decision 0010](../decisions/0010-interpreter-and-host-interface.md)), permissions and budgets | 2 |
+| Interpreter values, target model, host interface (Milestone 2 subset: [decision 0010](../decisions/0010-interpreter-and-host-interface.md)), budgets and cancellation ([decision 0011](../decisions/0011-execution-policy.md)) | 2 |
+| Permissions and the capability gate | 3 |
 | AST transaction mechanism, evaluation identity, semantic invalidation, lifecycle/checkpoint and cross-module visibility rules | 3 |
 | Declarative operator syntax, activation, tokenization and parsing bootstrap | Basic scaffolding in 1; full proof in 4 |
 | Ownership dataflow, lifetime constraints, cleanup elaboration | BIR groundwork in 1; full proof in 5 |
