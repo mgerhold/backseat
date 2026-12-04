@@ -12,6 +12,8 @@ Amended 2026-12-01 (approved by the project owner): expression recovery rules fo
 
 Amended by [decision 0009](0009-compile-time-expressions.md) (Milestone 2): keywords ([§4](#4-keywords)), the `;` token ([§7](#7-punctuation-and-symbol-characters)) and the expression grammar of bodies, which gains `comptime let` statements and `comptime` expressions ([§8](#8-grammar)). The other rules of this record stay valid.
 
+Amended 2026-12-04 (approved by the project owner, [#156](https://github.com/mgerhold/backseat/issues/156)): the list of design-record spellings in [§4](#4-keywords) follows the renaming of `Self` to `This` in [language design record §2.1](../language/language-design-decisions.md#21-core-spellings).
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended by the decisions of the features that need them, and they must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
 ## Context
@@ -102,7 +104,7 @@ id_continue = ? character with the XID_Continue property ? ;
 ### 4. Keywords
 
 - `function` is the only keyword (reserved word) in Milestone 1. An identifier-shaped token whose text is exactly `function` is the keyword token; `functions` or `function_` are identifiers.
-- All other spellings of [language design record §2.1](../language/language-design-decisions.md#21-core-spellings) (`let`, `mutable`, `this`, `Self`, `comptime`, `virtual`, `override`, `final`, `import`, `export`, `public`, `protected`, `private`, `and`, `or`, `not`) are ordinary identifiers in Milestone 1. Each becomes reserved together with the feature that uses it.
+- All other spellings of [language design record §2.1](../language/language-design-decisions.md#21-core-spellings) (`let`, `mutable`, `this`, `This`, `comptime`, `virtual`, `override`, `final`, `import`, `export`, `public`, `protected`, `private`, `and`, `or`, `not`) are ordinary identifiers in Milestone 1. Each becomes reserved together with the feature that uses it.
 - Consequence: a Milestone 1 program may name a function, for example, `let`, and it stops compiling when `let` becomes a keyword. This is accepted; there is no compatibility guarantee before a stable release.
 - *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §1 reserves `comptime` and `let`.
 
