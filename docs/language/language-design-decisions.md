@@ -36,7 +36,7 @@
 | Mutable binding | `let mutable` |
 | Mutable qualifier | `mutable` |
 | Current object | `this` |
-| Current enclosing class/type | `Self` |
+| Current enclosing class/type | `This` |
 | Immutable reference expression | `value@` |
 | Mutable reference expression | `value@mutable` |
 | Immutable reference type | `T@` |
@@ -58,6 +58,8 @@
 
 ### 2.2 Receiver syntax
 
+The enclosing class/type is spelled `This`, matching the name of the current object `this` (owner decision, 2026-12-04, [#156](https://github.com/mgerhold/backseat/issues/156); earlier versions of this record used `Self`).
+
 Instance methods explicitly declare their receiver. A method without a receiver is static.
 
 ```rust
@@ -66,7 +68,7 @@ class Counter {
     function increment(this@mutable) { /* ... */ }
     function consume(this) { /* ... */ }
 
-    function create() ~> Self { /* static method */ }
+    function create() ~> This { /* static method */ }
 }
 ```
 
@@ -134,7 +136,7 @@ let name = person_ref!.name;
 - Objects may be **declared before full initialization**, including under immutable bindings.
 - Fields can be initialized one by one in declaration order. Already initialized fields may be used safely before the whole object is complete.
 - Instance methods require a **fully initialized receiver**.
-- Constructors are **ordinary static functions** returning `Self`; object construction uses a `Self { field: value }`-style initializer.
+- Constructors are **ordinary static functions** returning `This`; object construction uses a `This { field: value }`-style initializer.
 - Inherited bases must be explicitly initialized before fields, in their required order.
 - Initialization order is fixed by declarations and must be respected by the initializer.
 - Destruction runs in the **reverse of initialization order**, including base subobjects.
@@ -394,7 +396,7 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 - Compile-time hooks may observe and customize **class and module lifecycle events**.
 - Hook registration is **explicit opt-in**, using compile-time library calls and reflected class/module handles rather than magic implicit behavior.
 - Hooks execute in their **registration order** and apply only to **future events**, not retrospectively.
-- A class is built **sequentially**: each compile-time block sees declarations already introduced, and `reflect(Self)` can inspect a **partially built** class.
+- A class is built **sequentially**: each compile-time block sees declarations already introduced, and `reflect(This)` can inspect a **partially built** class.
 - Module reflection tracks lifecycle state, conceptually **NotStarted → Processing → Finalized**.
 - A module has a dedicated **early initialization phase**; exact preamble syntax is not yet fixed.
 - All modules are discovered first. Each module initializes **exactly once**, in an **unspecified order**; **all module initialization completes before ordinary processing** starts.
