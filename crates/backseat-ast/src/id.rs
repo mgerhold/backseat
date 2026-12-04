@@ -73,6 +73,18 @@ node_id!(
     "expr"
 );
 
+node_id!(
+    /// ID of a [`Stmt`](crate::Stmt) of a block.
+    StmtId,
+    "stmt"
+);
+
+node_id!(
+    /// ID of a [`Binding`](crate::Binding) that a statement introduces.
+    BindingId,
+    "binding"
+);
+
 /// ID of any node of an [`Ast`](crate::Ast), including the file root.
 ///
 /// Used where an API accepts nodes of every kind, such as
@@ -91,6 +103,10 @@ pub enum NodeId {
     Block(BlockId),
     /// An expression.
     Expr(ExprId),
+    /// A statement.
+    Stmt(StmtId),
+    /// A binding.
+    Binding(BindingId),
 }
 
 /// Formats the ID with the prefix of its kind, e.g. `expr0`, or `root`.
@@ -103,6 +119,8 @@ impl fmt::Display for NodeId {
             Self::TypeExpr(id) => id.fmt(f),
             Self::Block(id) => id.fmt(f),
             Self::Expr(id) => id.fmt(f),
+            Self::Stmt(id) => id.fmt(f),
+            Self::Binding(id) => id.fmt(f),
         }
     }
 }
@@ -137,6 +155,18 @@ impl From<ExprId> for NodeId {
     }
 }
 
+impl From<StmtId> for NodeId {
+    fn from(id: StmtId) -> Self {
+        Self::Stmt(id)
+    }
+}
+
+impl From<BindingId> for NodeId {
+    fn from(id: BindingId) -> Self {
+        Self::Binding(id)
+    }
+}
+
 /// The kinds of nodes that are stored in an arena and have their own ID
 /// type.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -151,6 +181,10 @@ pub enum NodeKind {
     Block,
     /// Expressions ([`ExprId`]).
     Expr,
+    /// Statements ([`StmtId`]).
+    Stmt,
+    /// Bindings ([`BindingId`]).
+    Binding,
 }
 
 /// Formats the kind as a lowercase plural noun, e.g. `expressions`.
@@ -162,6 +196,8 @@ impl fmt::Display for NodeKind {
             Self::TypeExpr => "type expressions",
             Self::Block => "blocks",
             Self::Expr => "expressions",
+            Self::Stmt => "statements",
+            Self::Binding => "bindings",
         })
     }
 }
@@ -177,22 +213,28 @@ mod tests {
         assert_eq!(TypeExprId::new(3).index(), 3);
         assert_eq!(BlockId::new(4).index(), 4);
         assert_eq!(ExprId::new(5).index(), 5);
+        assert_eq!(StmtId::new(6).index(), 6);
+        assert_eq!(BindingId::new(7).index(), 7);
     }
 
     #[test]
     fn node_ids_display_with_the_prefix_of_their_kind() {
-        let ids: [NodeId; 6] = [
+        let ids: [NodeId; 8] = [
             NodeId::Root,
             FunctionId::new(0).into(),
             ParamListId::new(1).into(),
             TypeExprId::new(2).into(),
             BlockId::new(3).into(),
             ExprId::new(4).into(),
+            StmtId::new(5).into(),
+            BindingId::new(6).into(),
         ];
         let shown: Vec<String> = ids.iter().map(ToString::to_string).collect();
         assert_eq!(
             shown,
-            ["root", "fn0", "params1", "type2", "block3", "expr4"]
+            [
+                "root", "fn0", "params1", "type2", "block3", "expr4", "stmt5", "binding6"
+            ]
         );
     }
 
@@ -204,6 +246,8 @@ mod tests {
             NodeKind::TypeExpr,
             NodeKind::Block,
             NodeKind::Expr,
+            NodeKind::Stmt,
+            NodeKind::Binding,
         ];
         let shown: Vec<String> = kinds.iter().map(ToString::to_string).collect();
         assert_eq!(
@@ -213,7 +257,9 @@ mod tests {
                 "parameter lists",
                 "type expressions",
                 "blocks",
-                "expressions"
+                "expressions",
+                "statements",
+                "bindings"
             ]
         );
     }

@@ -1,14 +1,15 @@
 //! Tests of the AST store through its public API: hand-built ASTs, their
 //! dumps (compared with reviewed `insta` snapshots in `tests/snapshots/`),
-//! stable IDs across renaming, provenance lookup, error nodes and literal
-//! values.
+//! stable IDs across renaming, provenance lookup, error nodes, compile-time
+//! nodes and literal values.
 #![cfg(test)]
 
 use std::collections::HashMap;
 
 use backseat_ast::{
-    ArgumentList, Ast, AstError, Block, BlockId, Expr, ExprId, Function, FunctionId, Ident,
-    IntValue, NodeId, ParamList, ParamListId, ParseIntValueError, Provenance, TypeExpr, TypeExprId,
+    ArgumentList, Ast, AstError, Binding, Block, BlockId, Expr, ExprId, Function, FunctionId,
+    Ident, IntValue, NodeId, NodeKind, ParamList, ParamListId, ParseIntValueError, Provenance,
+    Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::{FileId, SourceMap, Span, TextRange, TextSize};
 
@@ -506,6 +507,86 @@ fn error_nodes_are_stored_with_their_provenance() {
     assert_eq!(source.text_of(ast.provenance(tail).unwrap()), "0b102");
 }
 
+/// The second compile-time reference program of Milestone 2
+/// (`examples/comptime-let.bs`, epic #118).
+const COMPTIME_LET_SOURCE: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+
+#[test]
+fn compile_time_nodes_are_stored_with_their_provenance() {
+    // The body of `main` of the second compile-time reference program,
+    // built by hand as lowering would.
+    let source = Source::new("comptime-let.bs", COMPTIME_LET_SOURCE);
+    let mut ast = Ast::new(source.whole());
+    let name = Ident::new("value", source.nth("value", 0));
+    let binding = ast
+        .alloc_binding(Binding::new(Some(name.clone())), source.nth("value", 0))
+        .unwrap();
+    let callee = ast
+        .alloc_expr(Expr::Name("answer".into()), source.nth("answer", 1))
+        .unwrap();
+    let args = ArgumentList::new(Vec::new(), source.nth("()", 2));
+    let initializer = ast
+        .alloc_expr(Expr::Call { callee, args }, source.nth("answer()", 0))
+        .unwrap();
+    let statement = ast
+        .alloc_stmt(
+            Stmt::ComptimeLet {
+                binding,
+                initializer,
+            },
+            source.between("comptime let", 0, ";"),
+        )
+        .unwrap();
+    let operand = ast
+        .alloc_expr(Expr::Name("value".into()), source.nth("value", 1))
+        .unwrap();
+    let tail = ast
+        .alloc_expr(Expr::Comptime { operand }, source.nth("comptime value", 0))
+        .unwrap();
+    let body = ast
+        .alloc_block(
+            Block::with_statements(vec![statement], Some(tail)),
+            source.between("{", 1, "}"),
+        )
+        .unwrap();
+
+    assert_eq!(ast.binding(binding), Some(&Binding::new(Some(name))));
+    assert_eq!(
+        ast.stmt(statement),
+        Some(&Stmt::ComptimeLet {
+            binding,
+            initializer
+        })
+    );
+    assert_eq!(ast.expr(tail), Some(&Expr::Comptime { operand }));
+    let block = ast.block(body).unwrap();
+    assert_eq!(block.statements(), [statement]);
+    assert_eq!(block.tail(), Some(tail));
+
+    let text = |node: NodeId| source.text_of(ast.provenance(node).unwrap());
+    assert_eq!(text(binding.into()), "value");
+    assert_eq!(text(statement.into()), "comptime let value = answer();");
+    assert_eq!(text(initializer.into()), "answer()");
+    assert_eq!(text(tail.into()), "comptime value");
+    assert_eq!(text(operand.into()), "value");
+    assert_eq!(
+        text(body.into()),
+        "{\n    comptime let value = answer();\n    comptime value\n}"
+    );
+    let range = |node: NodeId| ast.provenance(node).unwrap().span().unwrap().range();
+    assert!(range(statement.into()).contains_range(range(binding.into())));
+    assert!(range(tail.into()).contains_range(range(operand.into())));
+
+    // A block without statements, and a binding without a name.
+    assert_eq!(Block::new(Some(tail)).statements(), []);
+    let missing = ast
+        .alloc_binding(Binding::new(None), source.range(10, 10))
+        .unwrap();
+    assert_eq!(ast.binding(missing).unwrap().name(), None);
+    assert_eq!(missing.to_string(), "binding1");
+    assert_eq!(statement.to_string(), "stmt0");
+}
+
 #[test]
 fn literal_values_are_unbounded_and_not_range_checked() {
     let source = Source::new("big.bs", "x");
@@ -688,6 +769,82 @@ fn references_to_unknown_nodes_are_rejected() {
 }
 
 #[test]
+fn references_to_unknown_compile_time_nodes_are_rejected() {
+    let source = Source::new("answer.bs", REFERENCE_SOURCE);
+    let ids = reference_ids();
+    // A fresh AST has none of the reference AST's nodes.
+    let mut ast = Ast::new(source.whole());
+    let callee = ast
+        .alloc_expr(Expr::Name("f".into()), source.whole())
+        .unwrap();
+    let binding = ast
+        .alloc_binding(Binding::new(None), source.whole())
+        .unwrap();
+    assert_eq!(
+        ast.alloc_expr(Expr::Comptime { operand: ids.call }, source.whole()),
+        Err(AstError::UnknownNode {
+            node: ids.call.into()
+        })
+    );
+    // `binding1` of another AST does not exist in `ast`, which has only
+    // `binding0`.
+    let mut other = Ast::new(source.whole());
+    other
+        .alloc_binding(Binding::new(None), source.whole())
+        .unwrap();
+    let unknown_binding = other
+        .alloc_binding(Binding::new(None), source.whole())
+        .unwrap();
+    assert_eq!(
+        ast.alloc_stmt(
+            Stmt::ComptimeLet {
+                binding: unknown_binding,
+                initializer: callee,
+            },
+            source.whole()
+        ),
+        Err(AstError::UnknownNode {
+            node: unknown_binding.into()
+        })
+    );
+    assert_eq!(
+        ast.alloc_stmt(
+            Stmt::ComptimeLet {
+                binding,
+                initializer: ids.call
+            },
+            source.whole()
+        ),
+        Err(AstError::UnknownNode {
+            node: ids.call.into()
+        })
+    );
+    let initializer = other.alloc_expr(Expr::Error, source.whole()).unwrap();
+    let unknown_statement = other
+        .alloc_stmt(
+            Stmt::ComptimeLet {
+                binding: unknown_binding,
+                initializer,
+            },
+            source.whole(),
+        )
+        .unwrap();
+    assert_eq!(
+        ast.alloc_block(
+            Block::with_statements(vec![unknown_statement], None),
+            source.whole()
+        ),
+        Err(AstError::UnknownNode {
+            node: unknown_statement.into()
+        })
+    );
+    assert_eq!(ast.stmt(unknown_statement), None);
+    assert_eq!(ast.binding(unknown_binding), None);
+    assert_eq!(ast.provenance(unknown_statement), None);
+    assert_eq!(ast.provenance(unknown_binding), None);
+}
+
+#[test]
 fn ast_errors_have_messages() {
     assert_eq!(
         AstError::UnknownNode {
@@ -698,10 +855,24 @@ fn ast_errors_have_messages() {
     );
     assert_eq!(
         AstError::TooManyNodes {
-            kind: backseat_ast::NodeKind::Block
+            kind: NodeKind::Block
         }
         .to_string(),
         "an AST cannot have more than 4294967295 blocks"
+    );
+    assert_eq!(
+        AstError::TooManyNodes {
+            kind: NodeKind::Stmt
+        }
+        .to_string(),
+        "an AST cannot have more than 4294967295 statements"
+    );
+    assert_eq!(
+        AstError::TooManyNodes {
+            kind: NodeKind::Binding
+        }
+        .to_string(),
+        "an AST cannot have more than 4294967295 bindings"
     );
 }
 
