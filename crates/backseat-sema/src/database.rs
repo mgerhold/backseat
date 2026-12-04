@@ -234,7 +234,7 @@ impl Database {
     pub fn resolve_name(&self, expr: ExprId) -> Option<Definition> {
         match self.ast.expr(expr)? {
             Expr::Name(name) => self.lookup(name).filter(|definition| !definition.is_type()),
-            Expr::IntLiteral(_) | Expr::Call { .. } | Expr::Error => None,
+            Expr::IntLiteral(_) | Expr::Call { .. } | Expr::Comptime { .. } | Expr::Error => None,
         }
     }
 
@@ -270,7 +270,8 @@ impl Database {
     /// Returns [`Type::Error`] for an expression whose type cannot be
     /// determined because of a reported error (see the
     /// [crate documentation](crate#type-checking)), and `None` if `expr` is
-    /// not part of a function body of the input.
+    /// not part of a function body of the input or is part of compile-time
+    /// syntax, which is not analyzed yet (#133).
     #[must_use]
     pub fn type_of(&self, expr: ExprId) -> Option<Type> {
         self.expr_types().get(&expr).cloned()

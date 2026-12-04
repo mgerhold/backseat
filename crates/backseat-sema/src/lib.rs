@@ -112,6 +112,12 @@
 //!   argument list is [malformed](backseat_ast::ArgumentList::is_malformed),
 //!   in which case the number of arguments may be wrong and is not checked.
 //! - An error node of the AST has the error type.
+//! - **Compile-time syntax** (decision 0009-compile-time-expressions) is
+//!   not analyzed yet (#133): a compile-time expression has the error type,
+//!   like an error node, and its operand has no type
+//!   ([`Database::type_of`] returns `None`). A body with statements is
+//!   treated like a body whose tail is an error node: neither its
+//!   statements nor its tail have types, and nothing is reported for it.
 //!
 //! The type of a body's tail expression must equal the declared return
 //! type, and a body without a tail expression is an error, since every
@@ -253,7 +259,10 @@
 //! errors of its own (an error node, a function without a name, an
 //! erroneous return type or a malformed argument list) means that the
 //! syntax diagnostics do not belong to the AST; it is the internal error
-//! [`BirBuildError::ErrorRecoveryArtifact`].
+//! [`BirBuildError::ErrorRecoveryArtifact`]. Until compile-time syntax is
+//! supported (#133, #134), a statement or a compile-time expression is such
+//! an artifact as well, so a program that uses compile-time syntax has no
+//! BIR.
 //!
 //! The mapping:
 //!

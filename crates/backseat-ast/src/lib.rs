@@ -4,14 +4,21 @@
 //! The AST is a program representation of its own, separate from the
 //! immutable CST and transformable (architecture document §3.2). This crate
 //! defines the nodes of the Milestone 1 subset (decision
-//! 0005-milestone-1-grammar):
+//! 0005-milestone-1-grammar) and of the compile-time syntax of Milestone 2
+//! (decision 0009-compile-time-expressions):
 //!
 //! - the file root, a list of function declarations;
 //! - [`Function`]: name ([`Ident`]), [`ParamList`] (always empty in
 //!   Milestone 1), return type and body;
 //! - [`TypeExpr`]: a type name;
-//! - [`Block`]: an optional tail expression;
-//! - [`Expr`]: integer literal, name reference, call;
+//! - [`Block`]: statements in source order and an optional tail
+//!   expression;
+//! - [`Stmt`]: the statement `comptime let` ([`Stmt::ComptimeLet`]) with its
+//!   [`Binding`] and initializer;
+//! - [`Binding`]: the name ([`Ident`]) that a `comptime let` binds, a node of
+//!   its own so that semantic analysis can refer to it by ID;
+//! - [`Expr`]: integer literal, name reference, call, compile-time
+//!   expression ([`Expr::Comptime`]);
 //! - error nodes ([`TypeExpr::Error`], [`Expr::Error`]) for parts of
 //!   erroneous source that cannot be lowered, such as a malformed integer
 //!   literal.
@@ -34,9 +41,10 @@
 //!   Further per-node information can be added as further columns.
 //! - Nodes refer to their children by typed ID, never by Rust reference.
 //! - Nodes are allocated bottom-up: [`Ast::alloc_expr`],
-//!   [`Ast::alloc_block`], [`Ast::alloc_type_expr`] and
-//!   [`Ast::alloc_param_list`] allocate a node that is not yet attached to
-//!   a parent, and [`Ast::add_function`] allocates a function declaration
+//!   [`Ast::alloc_binding`], [`Ast::alloc_stmt`], [`Ast::alloc_block`],
+//!   [`Ast::alloc_type_expr`] and [`Ast::alloc_param_list`] allocate a node
+//!   that is not yet attached to a parent, and [`Ast::add_function`]
+//!   allocates a function declaration
 //!   and appends it to the file root. Each allocation checks that the IDs
 //!   the new node refers to exist, so the AST never contains dangling IDs.
 //!   Since children exist before their parents, the AST is acyclic.
@@ -55,7 +63,8 @@
 //! # ID scheme
 //!
 //! There is one ID type per node kind ([`FunctionId`], [`ParamListId`],
-//! [`TypeExprId`], [`BlockId`], [`ExprId`]), plus [`NodeId`], which names a
+//! [`TypeExprId`], [`BlockId`], [`ExprId`], [`StmtId`], [`BindingId`]),
+//! plus [`NodeId`], which names a
 //! node of any kind or the file root. An ID is the position of its node in
 //! the arena of its kind, allocated densely from 0 in allocation order, so
 //! allocation is deterministic and [`index`](ExprId::index) can key side
@@ -79,7 +88,9 @@
 //! [`Ast::root_provenance`] for the file root. Milestone 1 only has
 //! [`Provenance::Source`] with the span of the node's source text. The name
 //! of a function declaration is not a node of its own but an [`Ident`] with
-//! its own provenance, because diagnostics point at it.
+//! its own provenance, because diagnostics point at it. The name of a
+//! [`Binding`] is an [`Ident`] as well, and the binding's provenance is the
+//! span of its name.
 //!
 //! # Integer literals
 //!
@@ -132,10 +143,30 @@
 //!   the syntax error. The span of a missing part is empty and lies directly
 //!   after the last non-trivia element before it (in the function, or in
 //!   the return type for a missing type name).
-//! - **Expression segments.** The contents of a body and each argument of
-//!   a call (the elements between `(`, `,` and `)`) are lowered as a
-//!   segment: a segment of only trivia has no expression (a body without a
-//!   tail, an empty argument such as in `f(,)`, which is omitted), a segment
+//! - **Statements.** The statement nodes of a body become its
+//!   [`Stmt`]s, in source order; the parser places them before everything
+//!   else in the body, and the rest of the body is its tail segment (see
+//!   below). A `comptime let` becomes a [`Stmt::ComptimeLet`] with the span
+//!   from `comptime` to `;` (or to its last token), its [`Binding`] and its
+//!   initializer. The binding's name is the identifier token, with its
+//!   span; a missing name is `None`, and the binding's span is then empty.
+//!   A missing initializer becomes an [`Expr::Error`] with an empty span;
+//!   the initializer of a statement without `;` is an error as well (see
+//!   *Incomplete expressions*). A missing `=` leaves no trace in the AST. A
+//!   runtime `let`, which the parser does not parse as a statement, is part
+//!   of the tail segment, and so is a stray `;` after a statement.
+//! - **Compile-time expressions:** `comptime` and its operand become an
+//!   [`Expr::Comptime`] with the span of both. A missing operand becomes an
+//!   [`Expr::Error`] with an empty span after `comptime`. A nested
+//!   `comptime`, which the parser reported, is lowered like any other. A
+//!   compile-time block (`comptime { … }`) is a compile-time expression
+//!   without an operand next to an error node, so it is a segment that is
+//!   not exactly one expression (see below).
+//! - **Expression segments.** The contents of a body after its statements
+//!   and each argument of a call (the elements between `(`, `,` and `)`)
+//!   are lowered as a segment: a segment of only trivia has no expression
+//!   (a body without a tail, an empty argument such as in `f(,)`, which is
+//!   omitted), a segment
 //!   that is exactly one expression node is that expression, and **any
 //!   other segment is one [`Expr::Error`]** that spans its non-trivia
 //!   elements. In particular, a valid expression next to an error node is
@@ -150,9 +181,13 @@
 //!   ([`ArgumentList::is_malformed`]), because the number of its arguments
 //!   may differ from the intended one; semantic analysis does not check its
 //!   argument count.
-//! - **Incomplete expressions:** the tail of a body without `}` and a call
-//!   whose argument list has no `)` are error expressions, because their
-//!   source is incomplete; the parser reported the missing `}` or `)`.
+//! - **Incomplete expressions:** the tail of a body without `}`, a call
+//!   whose argument list has no `)` and the initializer of a statement
+//!   without `;` are error expressions, because their source is incomplete;
+//!   the parser reported the missing `}`, `)` or `;` (or the unexpected
+//!   token after the initializer, as in `comptime let x = 1 + 2;`). The
+//!   error spans the incomplete source; the statements of a body without
+//!   `}` are lowered as usual.
 //! - **Literals:** a valid integer literal becomes [`Expr::IntLiteral`]
 //!   with the value of its digits in its base, without prefix and
 //!   separators (decision 0005-milestone-1-grammar, §6), computed by
@@ -161,16 +196,14 @@
 //! - **Names and calls:** a name reference becomes [`Expr::Name`] and a
 //!   call [`Expr::Call`] with its callee and its [`ArgumentList`]: the
 //!   arguments in source order and the span from `(` to `)`.
-//! - **Compile-time syntax** of decision 0009
-//!   (`docs/decisions/0009-compile-time-expressions.md`) is not lowered
-//!   yet (#126): a `comptime` expression becomes an [`Expr::Error`], and a
-//!   body with `comptime let` statements is a segment that is not exactly
-//!   one expression, so its tail is an [`Expr::Error`] that spans the
-//!   statements and the tail expression. Like every error node, these are
-//!   not reported by semantic analysis.
+//!
+//! The span of a missing part is empty and lies directly after the last
+//! non-trivia element before it, as for the missing parts of a function:
+//! in `comptime let = 1;`, the missing name is at the end of `let`.
 //!
 //! Expressions are lowered with an explicit stack instead of recursion,
-//! so deeply nested calls cannot overflow the call stack.
+//! so deeply nested calls and compile-time expressions cannot overflow the
+//! call stack.
 //!
 //! ```
 //! use backseat_ast::{Expr, lower};
@@ -213,13 +246,30 @@
 //! function declarations is one line, indented by two spaces per level:
 //! `<role>: <id> <details> @ <start>..<end>`. The role is the node's place
 //! in its parent (`function`, `name`, `params`, `return type`, `body`,
-//! `tail`, `callee`, `arguments`, `argument`), the details show the node's
-//! kind and data (`int 42`, `name "answer"`, `call`, `list` or
-//! `malformed list` for an argument list, `error`), and the byte range is
-//! the node's source span. A call's argument list is a line of its own
-//! below the callee, with the arguments as its children. The file ID is shown only on the root line and for
-//! spans in a different file. A block without a tail expression has no
-//! child line; a missing name is shown as `<missing>`.
+//! `statement`, `binding`, `initializer`, `tail`, `callee`, `arguments`,
+//! `argument`, `operand`), the details show the node's kind and data
+//! (`int 42`, `name "answer"`, `call`, `comptime`, `comptime let`, the
+//! quoted name of a binding, `list` or `malformed list` for an argument
+//! list, `error`), and the byte range is the node's source span. A call's
+//! argument list is a line of its own below the callee, with the arguments
+//! as its children. A block's statements come before its tail, each with
+//! its binding and initializer as children. The file ID is shown only on
+//! the root line and for spans in a different file. A block without a tail
+//! expression has no `tail` line; a missing name is shown as `<missing>`
+//! (for a binding, followed by its empty span). The body of `main` in the
+//! second compile-time reference program of Milestone 2,
+//! `comptime let value = answer(); comptime value`, is dumped as:
+//!
+//! ```text
+//! body: block1 @ 60..117
+//!   statement: stmt0 comptime let @ 66..96
+//!     binding: binding0 "value" @ 79..84
+//!     initializer: expr2 call @ 87..95
+//!       callee: expr1 name "answer" @ 87..93
+//!       arguments: list @ 93..95
+//!   tail: expr4 comptime @ 101..115
+//!     operand: expr3 name "value" @ 110..115
+//! ```
 //!
 //! The reference program
 //!
@@ -297,8 +347,10 @@ mod node;
 mod provenance;
 
 pub use ast::{Ast, AstError};
-pub use id::{BlockId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, TypeExprId};
+pub use id::{
+    BindingId, BlockId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, StmtId, TypeExprId,
+};
 pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::lower;
-pub use node::{ArgumentList, Block, Expr, Function, Ident, ParamList, TypeExpr};
+pub use node::{ArgumentList, Binding, Block, Expr, Function, Ident, ParamList, Stmt, TypeExpr};
 pub use provenance::Provenance;

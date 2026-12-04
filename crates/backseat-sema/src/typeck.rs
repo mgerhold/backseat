@@ -41,7 +41,12 @@ pub(crate) type ExprTypes = HashMap<ExprId, Type>;
 pub(crate) fn infer(db: &Database) -> ExprTypes {
     let mut types = ExprTypes::new();
     for (_, function) in db.ast().functions() {
-        if let Some(tail) = db.ast().block(function.body()).and_then(Block::tail) {
+        let tail = db
+            .ast()
+            .block(function.body())
+            .filter(|block| !has_statements(block))
+            .and_then(Block::tail);
+        if let Some(tail) = tail {
             infer_expr(db, tail, &mut types);
         }
     }
@@ -76,7 +81,10 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                 Some(Definition::Function(function)) => Type::Function(function),
                 Some(Definition::BuiltinType(_)) | None => Type::Error,
             },
-            Some(Expr::Error) | None => Type::Error,
+            // Compile-time syntax is not analyzed yet (#133); like an error
+            // node, a compile-time expression has the error type, and its
+            // operand is not inferred.
+            Some(Expr::Comptime { .. } | Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -109,6 +117,11 @@ pub(crate) fn check_body(db: &Database, function: &Function, diagnostics: &mut V
     let Some(block) = db.ast().block(function.body()) else {
         return;
     };
+    if has_statements(block) {
+        // Not analyzed yet (#133); like a body with an error tail, nothing
+        // is reported for it.
+        return;
+    }
     let return_type = db.resolve_type(function.return_type());
     let return_type_span = node_span(db, function.return_type().into());
     let Some(tail) = block.tail() else {
@@ -243,9 +256,18 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                 stack.extend(args.iter().rev());
                 stack.push(*callee);
             }
-            Some(Expr::Error) | None => {}
+            // Not analyzed yet (#133), like an error node.
+            Some(Expr::Comptime { .. } | Expr::Error) | None => {}
         }
     }
+}
+
+/// Whether the block has statements. Statements are compile-time syntax,
+/// which is not analyzed yet (#133): such a body is treated like a body
+/// whose tail is an error node, so neither its statements nor its tail are
+/// inferred or checked.
+fn has_statements(block: &Block) -> bool {
+    !block.statements().is_empty()
 }
 
 /// The diagnostic for a call of `callee` if its value is not a function.

@@ -1,11 +1,11 @@
-//! Node data of the Milestone 1 AST.
+//! Node data of the AST.
 //!
 //! Nodes refer to their children by typed ID. The data types are plain
 //! values: a node becomes part of an [`Ast`](crate::Ast) when it is
 //! allocated there, and is changed afterwards only through methods of the
 //! store.
 
-use crate::id::{BlockId, ExprId, ParamListId, TypeExprId};
+use crate::id::{BindingId, BlockId, ExprId, ParamListId, StmtId, TypeExprId};
 use crate::int_value::IntValue;
 use crate::provenance::Provenance;
 
@@ -143,27 +143,90 @@ pub enum TypeExpr {
     Error,
 }
 
-/// A block: `{ tail }`.
+/// A block: `{ statements tail }`.
 ///
-/// Milestone 1 blocks contain no statements, only an optional tail
-/// expression, which is the value of the block.
+/// A block holds its statements in source order and an optional tail
+/// expression, which is the value of the block (decision 0009, §3).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Block {
-    /// The tail expression, or `None` for an empty block.
+    /// The statements in source order.
+    statements: Vec<StmtId>,
+    /// The tail expression, or `None` if the block has none.
     tail: Option<ExprId>,
 }
 
 impl Block {
-    /// Creates a block with the given tail expression.
+    /// Creates a block without statements and with the given tail
+    /// expression.
     #[must_use]
     pub const fn new(tail: Option<ExprId>) -> Self {
-        Self { tail }
+        Self::with_statements(Vec::new(), tail)
     }
 
-    /// The tail expression, or `None` if the block is empty.
+    /// Creates a block with the given statements, in source order, and tail
+    /// expression.
+    #[must_use]
+    pub const fn with_statements(statements: Vec<StmtId>, tail: Option<ExprId>) -> Self {
+        Self { statements, tail }
+    }
+
+    /// The statements in source order.
+    #[must_use]
+    pub fn statements(&self) -> &[StmtId] {
+        &self.statements
+    }
+
+    /// The tail expression, or `None` if the block has none (an empty
+    /// block or a block of only statements).
     #[must_use]
     pub const fn tail(&self) -> Option<ExprId> {
         self.tail
+    }
+}
+
+/// A statement of a block.
+///
+/// The only statement is the compile-time-only binding `comptime let`
+/// (decision 0009, §3, provisional).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Stmt {
+    /// `comptime let name = initializer;`: introduces a compile-time-only
+    /// binding whose value is the initializer, evaluated at compile time.
+    ComptimeLet {
+        /// The binding that the statement introduces.
+        binding: BindingId,
+        /// The initializer.
+        initializer: ExprId,
+    },
+}
+
+/// A binding that a statement introduces, such as the `value` of
+/// `comptime let value = answer();`.
+///
+/// A binding is a node of its own, so that semantic analysis can refer to
+/// it by ID (for example to resolve a name to it). Its provenance is the
+/// span of its name, or an empty span where the name should be if the name
+/// is missing.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Binding {
+    /// The bound name, or `None` if it is missing in erroneous source.
+    name: Option<Ident>,
+}
+
+impl Binding {
+    /// Creates a binding with the given name.
+    ///
+    /// A missing name (`None`) keeps a statement from erroneous source
+    /// representable.
+    #[must_use]
+    pub const fn new(name: Option<Ident>) -> Self {
+        Self { name }
+    }
+
+    /// The bound name, or `None` if it is missing.
+    #[must_use]
+    pub const fn name(&self) -> Option<&Ident> {
+        self.name.as_ref()
     }
 }
 
@@ -183,6 +246,12 @@ pub enum Expr {
         callee: ExprId,
         /// The argument list with the arguments in source order.
         args: ArgumentList,
+    },
+    /// A compile-time expression `comptime operand`: the operand is
+    /// evaluated at compile time (decision 0009, §4).
+    Comptime {
+        /// The expression evaluated at compile time.
+        operand: ExprId,
     },
     /// An expression that could not be lowered from erroneous source, for
     /// example a malformed integer literal. It has no value, and semantic

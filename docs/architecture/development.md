@@ -82,7 +82,7 @@ This is the intended destination, not a requirement to create fifteen crates imm
 | `backseat-interpreter` | Milestone 2: the compile-time interpreter of [decision 0010](../decisions/0010-interpreter-and-host-interface.md) — values, frames as data, the evaluator and the `Host` trait; depends only on `backseat-ir`, `backseat-base` and `thiserror` |
 | `backseat-codegen-llvm` | LLVM lowering, the LLVM verifier, the target machine and object emission; the only crate that depends on LLVM |
 | `backseat-driver` | Checking, dumping and building one source file, native linking with `clang -fuse-ld=lld` ([decision 0006](../decisions/0006-entry-point-and-linking.md)); its tests need `clang` and `ld.lld` from the dev shell |
-| `backseat-fmt` | The formatter of [decision 0008](../decisions/0008-formatting-rules.md); builds without LLVM |
+| `backseat-fmt` | The formatter of [decision 0008](../decisions/0008-formatting-rules.md); builds without LLVM and without `backseat-interpreter` |
 | `backseat-ide` | The document store, syntax diagnostics and document symbols; builds without LLVM |
 | `backseat-lsp` | The language server over `backseat-ide` ([decision 0007](../decisions/0007-lsp-library.md)); builds without LLVM |
 | `backseat-cli` | The `backseat` executable ([§5](#5-cli-and-developer-facing-tooling)) |
@@ -406,10 +406,10 @@ Doctests and branch coverage are not measured, since both need a nightly compile
 | Native code | `backseat-codegen-llvm/tests/` (LLVM smoke test, lowering snapshots, object emission), `backseat-driver/tests/` (`check`, `dump` and `build` through the driver API, including building and running `examples/answer.bs`) |
 | Program fixtures | the `fixtures` target of `backseat-driver` ([§7.1](#71-fixture-conventions)) |
 | CLI | `backseat-cli/tests/`, which run the built executable: `check` and `build`, `dump` snapshots of every stage of the reference program, `fmt` and an `lsp` session over stdio |
-| Formatter | `backseat-fmt/tests/`: a before/after case for each rule of decision 0008 and the guarantees of its §9 (idempotence, preserved tokens and comments, verbatim regions) over every `.bs` file in the repository, every prefix of the reference program and generated inputs |
+| Formatter | `backseat-fmt/tests/`: a before/after case for each rule of decision 0008 and the guarantees of its §9 (idempotence, preserved tokens and comments, verbatim regions) over every `.bs` file in the repository, every prefix of the reference program and of the second reference program of Milestone 2 (#127), and generated inputs |
 | IDE and language server | `backseat-ide/tests/` (document store, syntax diagnostics and document symbols, also for every prefix of the reference program) and `backseat-lsp/tests/server.rs` (an in-process client: syntax diagnostics published after `didOpen` and updated after `didChange`, document symbols, position encodings, protocol errors) |
 | Interpreter | `backseat-interpreter/tests/evaluate.rs`: evaluation of hand-built BIR through a test host (the reference program, nested calls, host errors and internal errors with their frame stacks, a call chain 100 000 frames deep on a 64 KiB thread stack, the step budget and the call-depth limit including zero limits, cancellation before the start and from another thread through a blocking test host) |
-| Dependency boundaries | `dependencies.rs` in `backseat-fmt`, `backseat-ide` and `backseat-lsp`: their `cargo tree` contains neither `inkwell` nor `llvm-sys`; `dependencies.rs` in `backseat-interpreter`: its `cargo tree` contains neither `backseat-sema`, `backseat-ast`, `backseat-syntax`, `inkwell` nor `llvm-sys` |
+| Dependency boundaries | `dependencies.rs` in `backseat-fmt`, `backseat-ide` and `backseat-lsp`: their `cargo tree` contains neither `inkwell` nor `llvm-sys`, and that of `backseat-fmt` not `backseat-interpreter` either; `dependencies.rs` in `backseat-interpreter`: its `cargo tree` contains neither `backseat-sema`, `backseat-ast`, `backseat-syntax`, `inkwell` nor `llvm-sys` |
 
 ## 8. CI and contribution conventions
 

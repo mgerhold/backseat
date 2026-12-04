@@ -6,12 +6,12 @@ use std::vec;
 
 use backseat_base::{FileId, Span, TextRange, TextSize};
 use backseat_syntax::cst::{self, AstNode};
-use backseat_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode};
+use backseat_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::ast::{Ast, AstError};
-use crate::id::{BlockId, ExprId, ParamListId, TypeExprId};
+use crate::id::{BlockId, ExprId, ParamListId, StmtId, TypeExprId};
 use crate::int_value::IntValue;
-use crate::node::{ArgumentList, Block, Expr, Function, Ident, ParamList, TypeExpr};
+use crate::node::{ArgumentList, Binding, Block, Expr, Function, Ident, ParamList, Stmt, TypeExpr};
 use crate::provenance::Provenance;
 
 /// Lowers the CST of a parsed file to an AST.
@@ -65,6 +65,17 @@ enum Operand {
     /// Erroneous or incomplete source, lowered to [`Expr::Error`] with
     /// this range.
     Error(TextRange),
+}
+
+/// An expression whose children are being lowered.
+enum Pending {
+    /// A call.
+    Call(PendingCall),
+    /// A compile-time expression whose operand is being lowered.
+    Comptime {
+        /// The range of the compile-time expression node.
+        range: TextRange,
+    },
 }
 
 /// A call whose callee or arguments are being lowered.
@@ -126,7 +137,7 @@ impl Lowerer {
             // tail expression.
             let range = gap(syntax, None);
             let tail = self.lower_expr(Operand::Error(range))?;
-            self.alloc_block(Some(tail), range)?
+            self.alloc_block(Vec::new(), Some(tail), range)?
         };
 
         self.ast.add_function(
@@ -152,10 +163,16 @@ impl Lowerer {
         self.ast.alloc_type_expr(type_expr, provenance)
     }
 
-    /// Allocates a block with the tail expression and range.
-    fn alloc_block(&mut self, tail: Option<ExprId>, range: TextRange) -> Result<BlockId, AstError> {
+    /// Allocates a block with the statements, tail expression and range.
+    fn alloc_block(
+        &mut self,
+        statements: Vec<StmtId>,
+        tail: Option<ExprId>,
+        range: TextRange,
+    ) -> Result<BlockId, AstError> {
         let provenance = self.source(range);
-        self.ast.alloc_block(Block::new(tail), provenance)
+        self.ast
+            .alloc_block(Block::with_statements(statements, tail), provenance)
     }
 
     /// Lowers the type of a return type node: a type name, or an error if
@@ -172,13 +189,21 @@ impl Lowerer {
         }
     }
 
-    /// Lowers a body.
+    /// Lowers a body: its statements in source order, then its tail.
     fn block(&mut self, block: &cst::Block) -> Result<BlockId, AstError> {
         let range = block.syntax().text_range();
-        let contents: Vec<SyntaxElement> = block
-            .token_group()
-            .map(|group| group.syntax().children_with_tokens().collect())
-            .unwrap_or_default();
+        // The parser puts the statements before everything else, so the
+        // elements that are not statements are the tail segment.
+        let mut statements = Vec::new();
+        let mut contents: Vec<SyntaxElement> = Vec::new();
+        if let Some(group) = block.token_group() {
+            for element in group.syntax().children_with_tokens() {
+                match element.as_node().cloned().and_then(cst::Stmt::cast) {
+                    Some(statement) => statements.push(self.statement(&statement)?),
+                    None => contents.push(element),
+                }
+            }
+        }
         let mut tail = segment(&contents);
         if block.r_brace().is_none() {
             // An unclosed body is incomplete; the parser reported it.
@@ -190,16 +215,72 @@ impl Lowerer {
             tail = Some(Operand::Error(contents_range));
         }
         let tail = tail.map(|tail| self.lower_expr(tail)).transpose()?;
-        self.alloc_block(tail, range)
+        self.alloc_block(statements, tail, range)
+    }
+
+    /// Lowers a statement.
+    fn statement(&mut self, statement: &cst::Stmt) -> Result<StmtId, AstError> {
+        match statement {
+            cst::Stmt::ComptimeLet(statement) => self.comptime_let(statement),
+        }
+    }
+
+    /// Lowers a `comptime let` statement: its binding, then its
+    /// initializer.
+    fn comptime_let(&mut self, statement: &cst::ComptimeLet) -> Result<StmtId, AstError> {
+        let syntax = statement.syntax();
+        let initializer = statement.initializer();
+        let semicolon = statement
+            .semicolon()
+            .map(|token| token.text_range().start());
+
+        let name = statement.name();
+        // A missing name is an empty range before the next part that exists.
+        let name_range = name.as_ref().map_or_else(
+            || {
+                let next = statement
+                    .eq()
+                    .map(|token| token.text_range().start())
+                    .or_else(|| {
+                        initializer
+                            .as_ref()
+                            .map(|initializer| initializer.syntax().text_range().start())
+                    })
+                    .or(semicolon);
+                gap(syntax, next)
+            },
+            SyntaxToken::text_range,
+        );
+        let name = name.map(|token| Ident::new(token.text(), self.source(name_range)));
+        let provenance = self.source(name_range);
+        let binding = self.ast.alloc_binding(Binding::new(name), provenance)?;
+
+        let initializer = match initializer {
+            Some(initializer) if semicolon.is_some() => Operand::Expr(initializer),
+            // A statement without `;` is incomplete; the parser reported it.
+            Some(initializer) => Operand::Error(initializer.syntax().text_range()),
+            None => Operand::Error(gap(syntax, semicolon)),
+        };
+        let initializer = self.lower_expr(initializer)?;
+
+        let provenance = self.source(syntax.text_range());
+        self.ast.alloc_stmt(
+            Stmt::ComptimeLet {
+                binding,
+                initializer,
+            },
+            provenance,
+        )
     }
 
     /// Lowers an expression and returns its ID.
     ///
-    /// Calls nest arbitrarily deeply in their callees and arguments, so the
-    /// expression tree is lowered with an explicit stack of pending calls
-    /// instead of recursion. Children are allocated before their parents.
+    /// Calls and compile-time expressions nest arbitrarily deeply in their
+    /// callees, arguments and operands, so the expression tree is lowered
+    /// with an explicit stack of pending expressions instead of recursion.
+    /// Children are allocated before their parents.
     fn lower_expr(&mut self, operand: Operand) -> Result<ExprId, AstError> {
-        let mut pending: Vec<PendingCall> = Vec::new();
+        let mut pending: Vec<Pending> = Vec::new();
         let mut next = operand;
         loop {
             // Descend into `next` until a leaf (or an erroneous call) is
@@ -221,8 +302,15 @@ impl Lowerer {
                     name.syntax().text_range(),
                 ),
                 Operand::Expr(cst::Expr::Comptime(comptime)) => {
-                    // Not lowered yet (#126).
-                    (Expr::Error, comptime.syntax().text_range())
+                    let syntax = comptime.syntax();
+                    pending.push(Pending::Comptime {
+                        range: syntax.text_range(),
+                    });
+                    // A missing operand is an error after `comptime`.
+                    next = comptime
+                        .operand()
+                        .map_or_else(|| Operand::Error(gap(syntax, None)), Operand::Expr);
+                    continue;
                 }
                 Operand::Expr(cst::Expr::Call(call)) => {
                     let range = call.syntax().text_range();
@@ -233,14 +321,14 @@ impl Lowerer {
                             args_range,
                             malformed,
                         } = parts;
-                        pending.push(PendingCall {
+                        pending.push(Pending::Call(PendingCall {
                             range,
                             args_range,
                             malformed,
                             callee: None,
                             args: Vec::new(),
                             remaining: args.into_iter(),
-                        });
+                        }));
                         next = Operand::Expr(callee);
                         continue;
                     }
@@ -249,11 +337,18 @@ impl Lowerer {
             };
             let mut done = self.ast.alloc_expr(expr, self.source(range))?;
 
-            // Ascend: hand the lowered expression to the call that waits for
-            // it, and allocate every call whose parts are complete.
+            // Ascend: hand the lowered expression to the expression that
+            // waits for it, and allocate every expression whose parts are
+            // complete.
             loop {
-                let Some(mut call) = pending.pop() else {
-                    return Ok(done);
+                let mut call = match pending.pop() {
+                    None => return Ok(done),
+                    Some(Pending::Comptime { range }) => {
+                        let expr = Expr::Comptime { operand: done };
+                        done = self.ast.alloc_expr(expr, self.source(range))?;
+                        continue;
+                    }
+                    Some(Pending::Call(call)) => call,
                 };
                 // The callee comes first, then the arguments.
                 let callee = match call.callee {
@@ -267,7 +362,7 @@ impl Lowerer {
                     }
                 };
                 if let Some(operand) = call.remaining.next() {
-                    pending.push(call);
+                    pending.push(Pending::Call(call));
                     next = operand;
                     break;
                 }

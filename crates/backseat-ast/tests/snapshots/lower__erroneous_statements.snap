@@ -1,0 +1,199 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+expression: "render_all(&[\"function main() ~> I32 {\\n    comptime let = answer();\\n    comptime value\\n}\",\n\"function main() ~> I32 {\\n    comptime let value = ;\\n    comptime value\\n}\",\n\"function main() ~> I32 {\\n    comptime let value = answer()\\n    comptime value\\n}\",\n\"function main() ~> I32 {\\n    comptime let value answer();\\n    comptime value\\n}\",\n\"function main() ~> I32 { comptime let }\",\n\"function main() ~> I32 { comptime let x = 1 + 2; comptime x }\",\n\"function main() ~> I32 { comptime let x = 1;; comptime x }\",\n\"function main() ~> I32 { comptime let x = 1; comptime x; }\",\n\"function main() ~> I32 { comptime let x = 1; comptime let y = x; }\",\n\"function main() ~> I32 { comptime let x = 1;\",\n\"function main() ~> I32 {\\n    let value = 42;\\n    value\\n}\",])"
+---
+--- source ---
+function main() ~> I32 {
+    comptime let = answer();
+    comptime value
+}
+--- ast ---
+file @ file #0 0..74
+  function: fn0 @ 0..74
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..74
+      statement: stmt0 comptime let @ 29..53
+        binding: binding0 <missing> @ 41..41
+        initializer: expr1 call @ 44..52
+          callee: expr0 name "answer" @ 44..50
+          arguments: list @ 50..52
+      tail: expr3 comptime @ 58..72
+        operand: expr2 name "value" @ 67..72
+--- syntax diagnostics ---
+expected a name, found `=` @ 42..43
+
+--- source ---
+function main() ~> I32 {
+    comptime let value = ;
+    comptime value
+}
+--- ast ---
+file @ file #0 0..72
+  function: fn0 @ 0..72
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..72
+      statement: stmt0 comptime let @ 29..51
+        binding: binding0 "value" @ 42..47
+        initializer: expr0 error @ 49..49
+      tail: expr2 comptime @ 56..70
+        operand: expr1 name "value" @ 65..70
+--- syntax diagnostics ---
+expected an expression, found `;` @ 50..51
+
+--- source ---
+function main() ~> I32 {
+    comptime let value = answer()
+    comptime value
+}
+--- ast ---
+file @ file #0 0..79
+  function: fn0 @ 0..79
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..79
+      statement: stmt0 comptime let @ 29..58
+        binding: binding0 "value" @ 42..47
+        initializer: expr0 error @ 50..58
+      tail: expr2 comptime @ 63..77
+        operand: expr1 name "value" @ 72..77
+--- syntax diagnostics ---
+expected `;`, found `comptime` @ 63..71
+
+--- source ---
+function main() ~> I32 {
+    comptime let value answer();
+    comptime value
+}
+--- ast ---
+file @ file #0 0..78
+  function: fn0 @ 0..78
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..78
+      statement: stmt0 comptime let @ 29..57
+        binding: binding0 "value" @ 42..47
+        initializer: expr1 call @ 48..56
+          callee: expr0 name "answer" @ 48..54
+          arguments: list @ 54..56
+      tail: expr3 comptime @ 62..76
+        operand: expr2 name "value" @ 71..76
+--- syntax diagnostics ---
+expected `=`, found `answer` @ 48..54
+
+--- source ---
+function main() ~> I32 { comptime let }
+--- ast ---
+file @ file #0 0..39
+  function: fn0 @ 0..39
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..39
+      statement: stmt0 comptime let @ 25..37
+        binding: binding0 <missing> @ 37..37
+        initializer: expr0 error @ 37..37
+--- syntax diagnostics ---
+expected a name, found `}` @ 38..39
+
+--- source ---
+function main() ~> I32 { comptime let x = 1 + 2; comptime x }
+--- ast ---
+file @ file #0 0..61
+  function: fn0 @ 0..61
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..61
+      statement: stmt0 comptime let @ 25..43
+        binding: binding0 "x" @ 38..39
+        initializer: expr0 error @ 42..43
+      tail: expr1 error @ 44..59
+--- syntax diagnostics ---
+unsupported operator `+` @ 44..45
+
+--- source ---
+function main() ~> I32 { comptime let x = 1;; comptime x }
+--- ast ---
+file @ file #0 0..58
+  function: fn0 @ 0..58
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..58
+      statement: stmt0 comptime let @ 25..44
+        binding: binding0 "x" @ 38..39
+        initializer: expr0 int 1 @ 42..43
+      tail: expr1 error @ 44..56
+--- syntax diagnostics ---
+`;` is not supported yet; the last expression of a body is its value @ 44..45
+
+--- source ---
+function main() ~> I32 { comptime let x = 1; comptime x; }
+--- ast ---
+file @ file #0 0..58
+  function: fn0 @ 0..58
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..58
+      statement: stmt0 comptime let @ 25..44
+        binding: binding0 "x" @ 38..39
+        initializer: expr0 int 1 @ 42..43
+      tail: expr1 error @ 45..56
+--- syntax diagnostics ---
+`;` is not supported yet; the last expression of a body is its value @ 55..56
+
+--- source ---
+function main() ~> I32 { comptime let x = 1; comptime let y = x; }
+--- ast ---
+file @ file #0 0..66
+  function: fn0 @ 0..66
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..66
+      statement: stmt0 comptime let @ 25..44
+        binding: binding0 "x" @ 38..39
+        initializer: expr0 int 1 @ 42..43
+      statement: stmt1 comptime let @ 45..64
+        binding: binding1 "y" @ 58..59
+        initializer: expr1 name "x" @ 62..63
+--- syntax diagnostics ---
+
+--- source ---
+function main() ~> I32 { comptime let x = 1;
+--- ast ---
+file @ file #0 0..44
+  function: fn0 @ 0..44
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..44
+      statement: stmt0 comptime let @ 25..44
+        binding: binding0 "x" @ 38..39
+        initializer: expr0 int 1 @ 42..43
+      tail: expr1 error @ 44..44
+--- syntax diagnostics ---
+unclosed `{` @ 23..24
+
+--- source ---
+function main() ~> I32 {
+    let value = 42;
+    value
+}
+--- ast ---
+file @ file #0 0..56
+  function: fn0 @ 0..56
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..56
+      tail: expr0 error @ 29..54
+--- syntax diagnostics ---
+runtime `let` bindings are not supported yet @ 29..32
