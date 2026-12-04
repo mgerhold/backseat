@@ -10,8 +10,8 @@ use std::fmt;
 use backseat_base::FileId;
 
 use crate::ast::Ast;
-use crate::id::{BlockId, ExprId, FunctionId, ParamListId, TypeExprId};
-use crate::node::{ArgumentList, Expr, Ident, TypeExpr};
+use crate::id::{BindingId, BlockId, ExprId, FunctionId, ParamListId, StmtId, TypeExprId};
+use crate::node::{ArgumentList, Expr, Ident, Stmt, TypeExpr};
 use crate::provenance::Provenance;
 
 impl Ast {
@@ -51,6 +51,10 @@ enum Node<'ast> {
     Expr(ExprId),
     /// The argument list of a call.
     Arguments(&'ast ArgumentList),
+    /// A statement.
+    Stmt(StmtId),
+    /// A binding.
+    Binding(BindingId),
 }
 
 /// Formats the AST as its [dump](Ast::dump).
@@ -79,88 +83,142 @@ impl fmt::Display for Ast {
                 f.write_str("  ")?;
             }
             write!(f, "{label}: ")?;
-            let first_child = stack.len();
-            let mut child = |label, node| {
-                stack.push(Pending {
-                    depth: depth + 1,
-                    label,
-                    node,
-                });
-            };
-            let provenance = match node {
-                Node::Function(id) => {
-                    write!(f, "{id}")?;
-                    if let Some(function) = self.function(id) {
-                        child("name", Node::Name(function.name()));
-                        child("params", Node::ParamList(function.params()));
-                        child("return type", Node::TypeExpr(function.return_type()));
-                        child("body", Node::Block(function.body()));
-                    }
-                    self.provenance(id)
-                }
-                Node::Name(None) => {
-                    f.write_str("<missing>")?;
-                    None
-                }
-                Node::Name(Some(name)) => {
-                    write!(f, "{:?}", name.text())?;
-                    Some(name.provenance())
-                }
-                Node::ParamList(id) => {
-                    write!(f, "{id}")?;
-                    self.provenance(id)
-                }
-                Node::TypeExpr(id) => {
-                    write!(f, "{id}")?;
-                    match self.type_expr(id) {
-                        Some(TypeExpr::Name(name)) => write!(f, " name {name:?}")?,
-                        Some(TypeExpr::Error) => f.write_str(" error")?,
-                        None => {}
-                    }
-                    self.provenance(id)
-                }
-                Node::Block(id) => {
-                    write!(f, "{id}")?;
-                    if let Some(tail) = self.block(id).and_then(crate::Block::tail) {
-                        child("tail", Node::Expr(tail));
-                    }
-                    self.provenance(id)
-                }
-                Node::Expr(id) => {
-                    write!(f, "{id}")?;
-                    match self.expr(id) {
-                        Some(Expr::IntLiteral(value)) => write!(f, " int {value}")?,
-                        Some(Expr::Name(name)) => write!(f, " name {name:?}")?,
-                        Some(Expr::Call { callee, args }) => {
-                            f.write_str(" call")?;
-                            child("callee", Node::Expr(*callee));
-                            child("arguments", Node::Arguments(args));
-                        }
-                        Some(Expr::Error) => f.write_str(" error")?,
-                        None => {}
-                    }
-                    self.provenance(id)
-                }
-                Node::Arguments(args) => {
-                    f.write_str(if args.is_malformed() {
-                        "malformed list"
-                    } else {
-                        "list"
-                    })?;
-                    for arg in args {
-                        child("argument", Node::Expr(*arg));
-                    }
-                    Some(args.provenance())
-                }
-            };
+            let mut children = Vec::new();
+            let provenance = self.write_node(f, node, &mut children)?;
             write_provenance(f, provenance, root_file)?;
             writeln!(f)?;
-            // The children were pushed in order; pop them in order.
-            if let Some(children) = stack.get_mut(first_child..) {
-                children.reverse();
-            }
+            // The children are in order; push them so that they pop in order.
+            stack.extend(children.into_iter().rev().map(|(label, node)| Pending {
+                depth: depth + 1,
+                label,
+                node,
+            }));
         }
         Ok(())
+    }
+}
+
+impl Ast {
+    /// Writes the ID and the details of `node`, appends its children with
+    /// their roles to `children` in order and returns its provenance.
+    fn write_node<'ast>(
+        &'ast self,
+        f: &mut fmt::Formatter<'_>,
+        node: Node<'ast>,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+        let mut child = |label, node| children.push((label, node));
+        let provenance = match node {
+            Node::Function(id) => {
+                write!(f, "{id}")?;
+                if let Some(function) = self.function(id) {
+                    child("name", Node::Name(function.name()));
+                    child("params", Node::ParamList(function.params()));
+                    child("return type", Node::TypeExpr(function.return_type()));
+                    child("body", Node::Block(function.body()));
+                }
+                self.provenance(id)
+            }
+            Node::Name(None) => {
+                f.write_str("<missing>")?;
+                None
+            }
+            Node::Name(Some(name)) => {
+                write!(f, "{:?}", name.text())?;
+                Some(name.provenance())
+            }
+            Node::ParamList(id) => {
+                write!(f, "{id}")?;
+                self.provenance(id)
+            }
+            Node::TypeExpr(id) => {
+                write!(f, "{id}")?;
+                match self.type_expr(id) {
+                    Some(TypeExpr::Name(name)) => write!(f, " name {name:?}")?,
+                    Some(TypeExpr::Error) => f.write_str(" error")?,
+                    None => {}
+                }
+                self.provenance(id)
+            }
+            Node::Block(id) => {
+                write!(f, "{id}")?;
+                if let Some(block) = self.block(id) {
+                    for statement in block.statements() {
+                        child("statement", Node::Stmt(*statement));
+                    }
+                    if let Some(tail) = block.tail() {
+                        child("tail", Node::Expr(tail));
+                    }
+                }
+                self.provenance(id)
+            }
+            Node::Expr(id) => {
+                write!(f, "{id}")?;
+                self.write_expr_details(f, id, children)?;
+                self.provenance(id)
+            }
+            Node::Stmt(id) => {
+                write!(f, "{id}")?;
+                match self.stmt(id) {
+                    Some(Stmt::ComptimeLet {
+                        binding,
+                        initializer,
+                    }) => {
+                        f.write_str(" comptime let")?;
+                        child("binding", Node::Binding(*binding));
+                        child("initializer", Node::Expr(*initializer));
+                    }
+                    None => {}
+                }
+                self.provenance(id)
+            }
+            Node::Binding(id) => {
+                write!(f, "{id}")?;
+                match self.binding(id).map(crate::Binding::name) {
+                    Some(Some(name)) => write!(f, " {:?}", name.text())?,
+                    Some(None) => f.write_str(" <missing>")?,
+                    None => {}
+                }
+                self.provenance(id)
+            }
+            Node::Arguments(args) => {
+                f.write_str(if args.is_malformed() {
+                    "malformed list"
+                } else {
+                    "list"
+                })?;
+                for arg in args {
+                    child("argument", Node::Expr(*arg));
+                }
+                Some(args.provenance())
+            }
+        };
+        Ok(provenance)
+    }
+
+    /// Writes the details of the expression `id` and appends its children
+    /// with their roles to `children` in order.
+    fn write_expr_details<'ast>(
+        &'ast self,
+        f: &mut fmt::Formatter<'_>,
+        id: ExprId,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> fmt::Result {
+        match self.expr(id) {
+            Some(Expr::IntLiteral(value)) => write!(f, " int {value}"),
+            Some(Expr::Name(name)) => write!(f, " name {name:?}"),
+            Some(Expr::Call { callee, args }) => {
+                children.push(("callee", Node::Expr(*callee)));
+                children.push(("arguments", Node::Arguments(args)));
+                f.write_str(" call")
+            }
+            Some(Expr::Comptime { operand }) => {
+                children.push(("operand", Node::Expr(*operand)));
+                f.write_str(" comptime")
+            }
+            Some(Expr::Error) => f.write_str(" error"),
+            None => Ok(()),
+        }
     }
 }
 

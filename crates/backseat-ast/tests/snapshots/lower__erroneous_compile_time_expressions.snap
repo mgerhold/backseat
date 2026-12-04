@@ -1,0 +1,133 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+expression: "render_all(&[\"function main() ~> I32 { comptime }\",\n\"function main() ~> I32 { f(comptime) }\",\n\"function main() ~> I32 { comptime ) }\",\n\"function main() ~> I32 { comptime { answer() } }\",\n\"function main() ~> I32 { comptime comptime f(comptime g()) }\",\n\"function main() ~> I32 { comptime let x = comptime f(); comptime x }\",\n\"function main() ~> I32 { f(comptime g(), 1) }\",\n\"function main() ~> I32 { comptime f(\",])"
+---
+--- source ---
+function main() ~> I32 { comptime }
+--- ast ---
+file @ file #0 0..35
+  function: fn0 @ 0..35
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..35
+      tail: expr1 comptime @ 25..33
+        operand: expr0 error @ 33..33
+--- syntax diagnostics ---
+expected an expression, found `}` @ 34..35
+
+--- source ---
+function main() ~> I32 { f(comptime) }
+--- ast ---
+file @ file #0 0..38
+  function: fn0 @ 0..38
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..38
+      tail: expr3 call @ 25..36
+        callee: expr0 name "f" @ 25..26
+        arguments: list @ 26..36
+          argument: expr2 comptime @ 27..35
+            operand: expr1 error @ 35..35
+--- syntax diagnostics ---
+expected an expression, found `)` @ 35..36
+
+--- source ---
+function main() ~> I32 { comptime ) }
+--- ast ---
+file @ file #0 0..37
+  function: fn0 @ 0..37
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..37
+      tail: expr0 error @ 25..35
+--- syntax diagnostics ---
+expected an expression, found `)` @ 34..35
+
+--- source ---
+function main() ~> I32 { comptime { answer() } }
+--- ast ---
+file @ file #0 0..48
+  function: fn0 @ 0..48
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..48
+      tail: expr0 error @ 25..46
+--- syntax diagnostics ---
+compile-time blocks are not supported yet @ 34..35
+
+--- source ---
+function main() ~> I32 { comptime comptime f(comptime g()) }
+--- ast ---
+file @ file #0 0..60
+  function: fn0 @ 0..60
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..60
+      tail: expr6 comptime @ 25..58
+        operand: expr5 comptime @ 34..58
+          operand: expr4 call @ 43..58
+            callee: expr0 name "f" @ 43..44
+            arguments: list @ 44..58
+              argument: expr3 comptime @ 45..57
+                operand: expr2 call @ 54..57
+                  callee: expr1 name "g" @ 54..55
+                  arguments: list @ 55..57
+--- syntax diagnostics ---
+nested `comptime` is not allowed @ 34..42
+
+--- source ---
+function main() ~> I32 { comptime let x = comptime f(); comptime x }
+--- ast ---
+file @ file #0 0..68
+  function: fn0 @ 0..68
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..68
+      statement: stmt0 comptime let @ 25..55
+        binding: binding0 "x" @ 38..39
+        initializer: expr2 comptime @ 42..54
+          operand: expr1 call @ 51..54
+            callee: expr0 name "f" @ 51..52
+            arguments: list @ 52..54
+      tail: expr4 comptime @ 56..66
+        operand: expr3 name "x" @ 65..66
+--- syntax diagnostics ---
+nested `comptime` is not allowed @ 42..50
+
+--- source ---
+function main() ~> I32 { f(comptime g(), 1) }
+--- ast ---
+file @ file #0 0..45
+  function: fn0 @ 0..45
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..45
+      tail: expr5 call @ 25..43
+        callee: expr0 name "f" @ 25..26
+        arguments: list @ 26..43
+          argument: expr3 comptime @ 27..39
+            operand: expr2 call @ 36..39
+              callee: expr1 name "g" @ 36..37
+              arguments: list @ 37..39
+          argument: expr4 int 1 @ 41..42
+--- syntax diagnostics ---
+
+--- source ---
+function main() ~> I32 { comptime f(
+--- ast ---
+file @ file #0 0..36
+  function: fn0 @ 0..36
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..36
+      tail: expr0 error @ 25..36
+--- syntax diagnostics ---
+unclosed `{` @ 23..24

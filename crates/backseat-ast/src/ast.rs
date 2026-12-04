@@ -1,7 +1,9 @@
 //! The AST store: per-kind node arenas and the file root.
 
-use crate::id::{BlockId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, TypeExprId};
-use crate::node::{Block, Expr, Function, Ident, ParamList, TypeExpr};
+use crate::id::{
+    BindingId, BlockId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, StmtId, TypeExprId,
+};
+use crate::node::{Binding, Block, Expr, Function, Ident, ParamList, Stmt, TypeExpr};
 use crate::provenance::Provenance;
 
 /// Error returned when the AST rejects an allocation or edit.
@@ -96,6 +98,10 @@ pub struct Ast {
     blocks: Arena<Block>,
     /// All expressions.
     exprs: Arena<Expr>,
+    /// All statements.
+    stmts: Arena<Stmt>,
+    /// All bindings.
+    bindings: Arena<Binding>,
 }
 
 impl Ast {
@@ -111,6 +117,8 @@ impl Ast {
             type_exprs: Arena::new(),
             blocks: Arena::new(),
             exprs: Arena::new(),
+            stmts: Arena::new(),
+            bindings: Arena::new(),
         }
     }
 
@@ -185,13 +193,17 @@ impl Ast {
     ///
     /// # Errors
     ///
-    /// Returns [`AstError::UnknownNode`] if the tail expression does not
-    /// exist, and [`AstError::TooManyNodes`] if the block arena is full.
+    /// Returns [`AstError::UnknownNode`] if a statement or the tail
+    /// expression does not exist, and [`AstError::TooManyNodes`] if the
+    /// block arena is full.
     pub fn alloc_block(
         &mut self,
         block: Block,
         provenance: Provenance,
     ) -> Result<BlockId, AstError> {
+        for statement in block.statements() {
+            self.check((*statement).into())?;
+        }
         if let Some(tail) = block.tail() {
             self.check(tail.into())?;
         }
@@ -203,16 +215,54 @@ impl Ast {
     /// # Errors
     ///
     /// Returns [`AstError::UnknownNode`] if an expression that `expr` refers
-    /// to (the callee or an argument of a call) does not exist, and
+    /// to (the callee or an argument of a call, the operand of a
+    /// compile-time expression) does not exist, and
     /// [`AstError::TooManyNodes`] if the expression arena is full.
     pub fn alloc_expr(&mut self, expr: Expr, provenance: Provenance) -> Result<ExprId, AstError> {
-        if let Expr::Call { callee, args } = &expr {
-            self.check((*callee).into())?;
-            for arg in args {
-                self.check((*arg).into())?;
+        match &expr {
+            Expr::Call { callee, args } => {
+                self.check((*callee).into())?;
+                for arg in args {
+                    self.check((*arg).into())?;
+                }
             }
+            Expr::Comptime { operand } => self.check((*operand).into())?,
+            Expr::IntLiteral(_) | Expr::Name(_) | Expr::Error => {}
         }
         alloc(&mut self.exprs, expr, provenance, NodeKind::Expr).map(ExprId::new)
+    }
+
+    /// Allocates a statement and returns its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if the binding or the initializer
+    /// of a `comptime let` does not exist, and [`AstError::TooManyNodes`]
+    /// if the statement arena is full.
+    pub fn alloc_stmt(&mut self, stmt: Stmt, provenance: Provenance) -> Result<StmtId, AstError> {
+        match &stmt {
+            Stmt::ComptimeLet {
+                binding,
+                initializer,
+            } => {
+                self.check((*binding).into())?;
+                self.check((*initializer).into())?;
+            }
+        }
+        alloc(&mut self.stmts, stmt, provenance, NodeKind::Stmt).map(StmtId::new)
+    }
+
+    /// Allocates a binding and returns its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TooManyNodes`] if the binding arena is full.
+    pub fn alloc_binding(
+        &mut self,
+        binding: Binding,
+        provenance: Provenance,
+    ) -> Result<BindingId, AstError> {
+        alloc(&mut self.bindings, binding, provenance, NodeKind::Binding).map(BindingId::new)
     }
 
     /// Replaces the name of a function declaration (renaming).
@@ -284,6 +334,18 @@ impl Ast {
         self.exprs.get(id.index())
     }
 
+    /// The statement with the ID, or `None` if it does not exist.
+    #[must_use]
+    pub fn stmt(&self, id: StmtId) -> Option<&Stmt> {
+        self.stmts.get(id.index())
+    }
+
+    /// The binding with the ID, or `None` if it does not exist.
+    #[must_use]
+    pub fn binding(&self, id: BindingId) -> Option<&Binding> {
+        self.bindings.get(id.index())
+    }
+
     /// The provenance of a node of any kind, or `None` if it does not exist.
     #[must_use]
     pub fn provenance(&self, node: impl Into<NodeId>) -> Option<&Provenance> {
@@ -294,6 +356,8 @@ impl Ast {
             NodeId::TypeExpr(id) => self.type_exprs.provenance(id.index()),
             NodeId::Block(id) => self.blocks.provenance(id.index()),
             NodeId::Expr(id) => self.exprs.provenance(id.index()),
+            NodeId::Stmt(id) => self.stmts.provenance(id.index()),
+            NodeId::Binding(id) => self.bindings.provenance(id.index()),
         }
     }
 
@@ -306,6 +370,8 @@ impl Ast {
             NodeId::TypeExpr(id) => self.type_exprs.contains(id.index()),
             NodeId::Block(id) => self.blocks.contains(id.index()),
             NodeId::Expr(id) => self.exprs.contains(id.index()),
+            NodeId::Stmt(id) => self.stmts.contains(id.index()),
+            NodeId::Binding(id) => self.bindings.contains(id.index()),
         };
         if exists {
             Ok(())

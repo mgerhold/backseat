@@ -1,0 +1,63 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+expression: "render_all(&[COMPTIME_ANSWER_PROGRAM, COMPTIME_LET_PROGRAM])"
+---
+--- source ---
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    comptime answer()
+}
+
+--- ast ---
+file @ file #0 0..86
+  function: fn0 @ 0..35
+    name: "answer" @ 9..15
+    params: params0 @ 15..17
+    return type: type0 name "I32" @ 21..24
+    body: block0 @ 25..35
+      tail: expr0 int 42 @ 31..33
+  function: fn1 @ 37..85
+    name: "main" @ 46..50
+    params: params1 @ 50..52
+    return type: type1 name "I32" @ 56..59
+    body: block1 @ 60..85
+      tail: expr3 comptime @ 66..83
+        operand: expr2 call @ 75..83
+          callee: expr1 name "answer" @ 75..81
+          arguments: list @ 81..83
+--- syntax diagnostics ---
+
+--- source ---
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    comptime let value = answer();
+    comptime value
+}
+
+--- ast ---
+file @ file #0 0..118
+  function: fn0 @ 0..35
+    name: "answer" @ 9..15
+    params: params0 @ 15..17
+    return type: type0 name "I32" @ 21..24
+    body: block0 @ 25..35
+      tail: expr0 int 42 @ 31..33
+  function: fn1 @ 37..117
+    name: "main" @ 46..50
+    params: params1 @ 50..52
+    return type: type1 name "I32" @ 56..59
+    body: block1 @ 60..117
+      statement: stmt0 comptime let @ 66..96
+        binding: binding0 "value" @ 79..84
+        initializer: expr2 call @ 87..95
+          callee: expr1 name "answer" @ 87..93
+          arguments: list @ 93..95
+      tail: expr4 comptime @ 101..115
+        operand: expr3 name "value" @ 110..115
+--- syntax diagnostics ---
