@@ -21,7 +21,31 @@
 //!   return place `%0` in the terminator's destination and continues the
 //!   caller at the start of the terminator's target block.
 //! - **Steps:** each iteration of the loop executes one step, a single BIR
-//!   statement or terminator. Steps are not limited yet.
+//!   statement or terminator.
+//!
+//! # Execution policy
+//!
+//! Every evaluation runs with an [`ExecutionPolicy`] (decision 0011,
+//! `docs/decisions/0011-execution-policy.md`): a step budget, a call-depth
+//! limit and a [`CancellationFlag`]. The defaults are 10 000 000 steps and
+//! 1024 frames.
+//!
+//! - **Before each step**, the evaluator checks first the cancellation flag
+//!   ([`EvaluationErrorKind::Canceled`]) and then the step budget
+//!   ([`EvaluationErrorKind::StepBudgetExhausted`]). With a budget of `n`,
+//!   an evaluation that needs exactly `n` steps succeeds. Another thread can
+//!   cancel a running evaluation through a clone of the flag; it stops
+//!   before its next step.
+//! - **When a call is about to push a frame**, before the host is asked for
+//!   the callee, the evaluator checks the call-depth limit
+//!   ([`EvaluationErrorKind::CallDepthExceeded`]). The entry frame counts,
+//!   so with a limit of `n` the call that would push frame `n + 1` fails.
+//! - **Zero limits** are allowed: with a step budget of 0 the evaluation
+//!   fails before its first step, and with a call-depth limit of 0 the
+//!   entry frame already exceeds the limit.
+//!
+//! The interpreter never reads the clock: the same BIR and policy give the
+//! same result on every machine, except for cancellation.
 //!
 //! # Errors
 //!
@@ -32,7 +56,8 @@
 //! If a call fails, the failing call is the innermost entry of the stack:
 //! the callee and the span of the failing call terminator, although no frame
 //! was pushed for it. This holds for a request the host refuses
-//! ([`HostError`]) and for internal errors when entering the callee (a wrong
+//! ([`HostError`]), for a call that would exceed the call-depth limit and
+//! for internal errors when entering the callee (a wrong
 //! argument count or argument type). A callee operand that is not a
 //! function has no callee, so the stack then starts with the caller's frame.
 //!
@@ -43,9 +68,11 @@
 mod error;
 mod eval;
 mod host;
+mod policy;
 mod value;
 
 pub use error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError};
 pub use eval::evaluate;
 pub use host::{Host, HostError};
+pub use policy::{CancellationFlag, ExecutionPolicy};
 pub use value::Value;

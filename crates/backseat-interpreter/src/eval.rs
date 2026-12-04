@@ -11,6 +11,7 @@ use backseat_ir::{
 
 use crate::error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError};
 use crate::host::Host;
+use crate::policy::ExecutionPolicy;
 use crate::value::Value;
 
 /// Evaluates the zero-parameter function `entry` and returns the value of
@@ -21,16 +22,33 @@ use crate::value::Value;
 /// Backseat calls do not recurse on the Rust stack: a call pushes a frame
 /// on an explicit stack and a `return` pops it.
 ///
+/// The evaluation runs within the budgets of `policy` (decision 0011 §1).
+/// Before each step, it checks first the cancellation flag and then the
+/// step budget; a call checks the call-depth limit before it requests the
+/// callee from the host. The entry frame counts towards the call depth.
+///
 /// # Errors
 ///
 /// Returns an [`EvaluationError`] with the stack of active frames if the
-/// host refuses a request or the BIR violates an assumption of the
-/// interpreter (see [`InternalError`]).
-pub fn evaluate(host: &dyn Host, entry: &Function) -> Result<Value, EvaluationError> {
+/// host refuses a request, the BIR violates an assumption of the
+/// interpreter (see [`InternalError`]), the evaluation exhausts its step
+/// budget or exceeds its call-depth limit, or the policy's cancellation
+/// flag is set.
+pub fn evaluate(
+    host: &dyn Host,
+    entry: &Function,
+    policy: &ExecutionPolicy,
+) -> Result<Value, EvaluationError> {
     let entry_info = FrameInfo {
         function: None,
         call_span: None,
     };
+    if policy.max_call_depth == 0 {
+        return Err(EvaluationError {
+            kind: EvaluationErrorKind::CallDepthExceeded { limit: 0 },
+            stack: vec![entry_info],
+        });
+    }
     let current = Frame::new(Rc::new(entry.clone()), None, None, Vec::new()).map_err(|error| {
         EvaluationError {
             kind: EvaluationErrorKind::Internal(error),
@@ -39,6 +57,8 @@ pub fn evaluate(host: &dyn Host, entry: &Function) -> Result<Value, EvaluationEr
     })?;
     Evaluator {
         host,
+        policy,
+        steps: 0,
         current,
         callers: Vec::new(),
     }
@@ -49,6 +69,10 @@ pub fn evaluate(host: &dyn Host, entry: &Function) -> Result<Value, EvaluationEr
 struct Evaluator<'host> {
     /// The host that provides the callees' BIR.
     host: &'host dyn Host,
+    /// The budgets and the cancellation flag of the evaluation.
+    policy: &'host ExecutionPolicy,
+    /// The number of steps executed so far.
+    steps: u64,
     /// The innermost frame, the one being executed.
     current: Frame,
     /// The suspended callers of `current`, outermost (the entry frame)
@@ -99,10 +123,15 @@ struct Failure {
 
 impl From<InternalError> for Failure {
     fn from(error: InternalError) -> Self {
-        Self {
-            kind: EvaluationErrorKind::Internal(error),
-            call: None,
-        }
+        EvaluationErrorKind::Internal(error).into()
+    }
+}
+
+impl From<EvaluationErrorKind> for Failure {
+    /// A failure that is not a failing call: the stack starts with the
+    /// current frame.
+    fn from(kind: EvaluationErrorKind) -> Self {
+        Self { kind, call: None }
     }
 }
 
@@ -110,12 +139,28 @@ impl Evaluator<'_> {
     /// Executes steps until the entry frame returns or a step fails.
     fn run(mut self) -> Result<Value, EvaluationError> {
         loop {
-            match self.step() {
+            match self.check_policy().and_then(|()| self.step()) {
                 Ok(None) => {}
                 Ok(Some(value)) => return Ok(value),
                 Err(failure) => return Err(self.error(failure)),
             }
+            self.steps = self.steps.saturating_add(1);
         }
+    }
+
+    /// Checks before a step, in this order, that the evaluation is not
+    /// canceled and that its step budget allows one more step.
+    fn check_policy(&self) -> Result<(), Failure> {
+        if self.policy.cancellation.is_canceled() {
+            return Err(EvaluationErrorKind::Canceled.into());
+        }
+        if self.steps >= self.policy.max_steps {
+            return Err(EvaluationErrorKind::StepBudgetExhausted {
+                budget: self.policy.max_steps,
+            }
+            .into());
+        }
+        Ok(())
     }
 
     /// Attaches the stack of active frames to `failure`, innermost first.
@@ -190,8 +235,8 @@ impl Evaluator<'_> {
     }
 
     /// Prepares the call of `callee` with `args` by the call terminator
-    /// with `span`: obtains the callee from the host and returns its new
-    /// frame.
+    /// with `span`: checks that one more frame stays within the call-depth
+    /// limit, obtains the callee from the host and returns its new frame.
     fn callee_frame(
         &self,
         callee: Operand,
@@ -211,6 +256,11 @@ impl Evaluator<'_> {
                 call_span: span,
             }),
         };
+        let depth = self.callers.len().saturating_add(1);
+        let limit = self.policy.max_call_depth;
+        if usize::try_from(limit).is_ok_and(|limit| depth >= limit) {
+            return Err(at_call(EvaluationErrorKind::CallDepthExceeded { limit }));
+        }
         let function = self
             .host
             .function(callee)
