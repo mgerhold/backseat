@@ -15,9 +15,10 @@ pub struct EvaluationError {
     /// The active frames, innermost first: the function and the span of the
     /// call that created the frame. The last entry is the entry frame.
     ///
-    /// If a call fails (for example because the host refuses the callee),
-    /// the failing call is the innermost entry: the callee and the span of
-    /// the failing call terminator, although no frame was pushed for it.
+    /// If a call fails (for example because the host refuses the callee or
+    /// the call would exceed the call-depth limit), the failing call is the
+    /// innermost entry: the callee and the span of the failing call
+    /// terminator, although no frame was pushed for it.
     pub stack: Vec<FrameInfo>,
 }
 
@@ -30,6 +31,23 @@ pub enum EvaluationErrorKind {
     /// The BIR cannot be executed: a compiler bug.
     #[error("internal error: {0}")]
     Internal(InternalError),
+    /// The evaluation executed as many steps as its policy allows and has
+    /// steps left to execute.
+    #[error("compile-time evaluation exceeded its budget of {budget} steps")]
+    StepBudgetExhausted {
+        /// The step budget of the policy in use.
+        budget: u64,
+    },
+    /// A call would push more frames than the policy allows. With a limit
+    /// of 0, the entry frame itself exceeds it.
+    #[error("compile-time evaluation exceeded the call depth limit of {limit}")]
+    CallDepthExceeded {
+        /// The call-depth limit of the policy in use.
+        limit: u32,
+    },
+    /// The cancellation flag of the policy was set.
+    #[error("compile-time evaluation was canceled")]
+    Canceled,
 }
 
 /// An entry of the frame stack of an [`EvaluationError`].
@@ -127,6 +145,27 @@ mod tests {
             error.to_string(),
             "the function or a function it depends on has errors"
         );
+        let cases = [
+            (
+                EvaluationErrorKind::StepBudgetExhausted { budget: 100 },
+                "compile-time evaluation exceeded its budget of 100 steps",
+            ),
+            (
+                EvaluationErrorKind::CallDepthExceeded { limit: 1024 },
+                "compile-time evaluation exceeded the call depth limit of 1024",
+            ),
+            (
+                EvaluationErrorKind::Canceled,
+                "compile-time evaluation was canceled",
+            ),
+        ];
+        for (kind, text) in cases {
+            let error = EvaluationError {
+                kind,
+                stack: Vec::new(),
+            };
+            assert_eq!(error.to_string(), text);
+        }
     }
 
     #[test]
