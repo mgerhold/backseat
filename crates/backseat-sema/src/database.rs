@@ -9,11 +9,13 @@ use std::sync::OnceLock;
 use backseat_ast::{Ast, BindingId, ExprId, FunctionId, TypeExpr, TypeExprId};
 use backseat_base::Span;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
-use backseat_ir::Program;
+use backseat_interpreter::{ExecutionPolicy, Value};
+use backseat_ir::{FuncId, Program};
 
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
 use crate::builtins;
 use crate::entry_point;
+use crate::evaluation::{self, EvaluationFailure, EvaluationSite, EvaluationState, Sites};
 use crate::resolve::{self, node_span};
 use crate::scope::{BodyScopes, FileScope};
 use crate::ty::Type;
@@ -99,13 +101,24 @@ struct Derived {
     expr_types: OnceLock<ExprTypes>,
     /// The diagnostics of entry-point validation.
     entry_point_diagnostics: OnceLock<Vec<Diagnostic>>,
-    /// The semantic diagnostics of the file.
+    /// The diagnostics of name resolution, type checking and entry-point
+    /// validation, which don't depend on compile-time evaluation.
+    check_diagnostics: OnceLock<Vec<Diagnostic>>,
+    /// The semantic diagnostics of the file, those of compile-time
+    /// evaluation included.
     semantic_diagnostics: OnceLock<Vec<Diagnostic>>,
     /// The syntax and semantic diagnostics of the file.
     diagnostics: OnceLock<Vec<Diagnostic>>,
     /// The functions with errors of their own (see
     /// [`Database::function_bir`]).
     functions_with_errors: OnceLock<HashSet<FunctionId>>,
+    /// The functions with syntax errors of their own.
+    functions_with_syntax_errors: OnceLock<HashSet<FunctionId>>,
+    /// The evaluation sites of the function bodies.
+    sites: OnceLock<Sites>,
+    /// The memoized evaluations, their diagnostics and the operations in
+    /// progress.
+    evaluation: EvaluationState,
     /// The BIR signatures of the functions.
     bir_signatures: OnceLock<Result<Signatures, BirBuildError>>,
     /// The checked BIR of each function requested so far.
@@ -120,8 +133,9 @@ struct Derived {
 /// The semantic database of one source file.
 ///
 /// It owns the input, the file's source text, its [`Ast`] and its syntax
-/// diagnostics, together with its [`Revision`], and answers semantic queries about it. See the
-/// [crate documentation](crate) for the design and an example.
+/// diagnostics and the [`ExecutionPolicy`] of compile-time evaluations,
+/// together with its [`Revision`], and answers semantic queries about it.
+/// See the [crate documentation](crate) for the design and an example.
 #[derive(Debug)]
 pub struct Database {
     /// The source text of the file, which diagnostic messages quote.
@@ -130,6 +144,8 @@ pub struct Database {
     ast: Ast,
     /// The lexical and syntax diagnostics of parsing `text`.
     syntax_diagnostics: Diagnostics,
+    /// The execution policy of compile-time evaluations.
+    policy: ExecutionPolicy,
     /// The revision of the input.
     revision: Revision,
     /// Results derived from the input in the current revision.
@@ -149,12 +165,17 @@ impl Database {
     /// them in [`diagnostics`](Self::diagnostics) and relies on them for the
     /// error-recovery artifacts of the AST (error nodes, functions without
     /// a name), which semantic analysis does not report again.
+    ///
+    /// Compile-time evaluations use the default
+    /// [`ExecutionPolicy`]; [`set_execution_policy`](Self::set_execution_policy)
+    /// replaces it.
     #[must_use]
     pub fn new(text: impl Into<String>, ast: Ast, syntax_diagnostics: Diagnostics) -> Self {
         Self {
             text: text.into(),
             ast,
             syntax_diagnostics,
+            policy: ExecutionPolicy::default(),
             revision: Revision::INITIAL,
             derived: Derived::default(),
         }
@@ -178,6 +199,26 @@ impl Database {
         self.syntax_diagnostics = syntax_diagnostics;
         self.revision = self.revision.next();
         self.derived = Derived::default();
+    }
+
+    /// Replaces the execution policy of compile-time evaluations (decision
+    /// record 0011-execution-policy, §2).
+    ///
+    /// The policy is an input of the database: the revision is incremented
+    /// and all derived results are discarded, like with
+    /// [`set_input`](Self::set_input), because the results of evaluations
+    /// and their diagnostics depend on the budgets. Every evaluation, a
+    /// nested one included, starts with the full budgets of the policy.
+    pub fn set_execution_policy(&mut self, policy: ExecutionPolicy) {
+        self.policy = policy;
+        self.revision = self.revision.next();
+        self.derived = Derived::default();
+    }
+
+    /// The input: the execution policy of compile-time evaluations.
+    #[must_use]
+    pub const fn execution_policy(&self) -> &ExecutionPolicy {
+        &self.policy
     }
 
     /// The revision of the current input.
@@ -313,26 +354,31 @@ impl Database {
 
     /// The semantic diagnostics of the file, in a deterministic order.
     ///
-    /// The diagnostics of name resolution, type checking and
-    /// [entry-point validation](Self::entry_point_diagnostics) are sorted by
-    /// the start of their primary label, which for a lowered file is source
-    /// order. The sort is stable: diagnostics whose primary labels start at
-    /// the same position keep the order in which they are found (per
-    /// function its name, return type and body, then the entry point), and
-    /// diagnostics without a primary label come last. See the
+    /// The diagnostics of name resolution, type checking,
+    /// [entry-point validation](Self::entry_point_diagnostics) and
+    /// compile-time evaluation are sorted by the start of their primary
+    /// label, which for a lowered file is source order. The sort is stable:
+    /// diagnostics whose primary labels start at the same position keep the
+    /// order in which they are found (per function its name, return type and
+    /// body, then the entry point, then the evaluations), and diagnostics
+    /// without a primary label come last. See the
     /// [crate documentation](crate#diagnostics) for the reported problems.
+    ///
+    /// To report the failed evaluations, this query evaluates every
+    /// evaluation site of the file: it requests the
+    /// [checked BIR](Self::function_bir) of every function in declaration
+    /// order (decision record 0010-interpreter-and-host-interface, §6).
     ///
     /// Tools report all diagnostics of a file with
     /// [`diagnostics`](Self::diagnostics), which includes these.
     #[must_use]
     pub fn semantic_diagnostics(&self) -> &[Diagnostic] {
         self.derived.semantic_diagnostics.get_or_init(|| {
-            let mut diagnostics = Vec::new();
-            for (id, function) in self.ast.functions() {
-                resolve::check_declaration(self, id, function, &mut diagnostics);
-                typeck::check_body(self, function, &mut diagnostics);
+            let mut diagnostics = self.check_diagnostics().to_vec();
+            for (id, _) in self.ast.functions() {
+                let _ = self.function_bir(id);
             }
-            diagnostics.extend_from_slice(self.entry_point_diagnostics());
+            diagnostics.extend(self.derived.evaluation.diagnostics());
             sort_by_position(&mut diagnostics);
             diagnostics
         })
@@ -360,7 +406,8 @@ impl Database {
     }
 
     /// Whether the file has errors: a [diagnostic](Self::diagnostics) of
-    /// severity [`Severity::Error`], syntax or semantic.
+    /// severity [`Severity::Error`], syntax or semantic, a failed
+    /// compile-time evaluation included.
     #[must_use]
     pub fn has_errors(&self) -> bool {
         self.diagnostics()
@@ -371,8 +418,11 @@ impl Database {
     /// The checked BIR of one function, or why there is none (decision
     /// record 0010-interpreter-and-host-interface, §6).
     ///
+    /// Building the BIR first evaluates every evaluation site of the
+    /// function's body in source order ([`comptime_value`](Self::comptime_value)).
     /// The result is [`CheckedFunctionBir::HasErrors`] if the function has
-    /// errors of its own or calls a function whose signature has errors.
+    /// errors of its own, calls a function whose signature has errors, or
+    /// has an evaluation in its body that failed or was not performed.
     /// Errors in the bodies of called functions don't count, and neither do
     /// errors elsewhere in the file. A diagnostic of severity
     /// [`Severity::Error`], syntax or semantic, is the function's own if the
@@ -386,27 +436,63 @@ impl Database {
     /// function's BIR, which has passed
     /// [`Function::validate`](backseat_ir::Function::validate) against the
     /// signatures of the file's functions, or
-    /// [`CheckedFunctionBir::InternalError`] if BIR construction finds a
-    /// violated invariant. The function is `fnN` if it is the `N`-th
-    /// function of the file, including functions without a name and
-    /// duplicates.
+    /// [`CheckedFunctionBir::InternalError`] if BIR construction or an
+    /// evaluation finds a violated invariant
+    /// ([`BirBuildError::Evaluation`] for an evaluation). The function is
+    /// `fnN` if it is the `N`-th function of the file, including functions
+    /// without a name and duplicates. Each transfer in the body is the
+    /// constant of its value, and a `comptime let` leaves nothing.
     ///
     /// The result is memoized per revision: within a revision, every call
     /// returns the same shared function. A function that does not exist in
     /// the input is an [internal error](BirBuildError::MissingNode).
     #[must_use]
     pub fn function_bir(&self, function: FunctionId) -> CheckedFunctionBir {
+        self.function_bir_tracked(function).0
+    }
+
+    /// The result of an evaluation site (decision record
+    /// 0010-interpreter-and-host-interface, §5): the value of a transfer or
+    /// of the initializer of a `comptime let`, computed at compile time by
+    /// the interpreter, or why there is none ([`EvaluationFailure`]).
+    ///
+    /// Returns `None` if `site` is not an evaluation of the input: a
+    /// `comptime` expression in a compile-time context (nested, reported by
+    /// the parser), or an ID that is not a `comptime` expression or a
+    /// `comptime let` statement of a body.
+    ///
+    /// The result is memoized per site and revision, and a site is evaluated
+    /// at most once per revision, whichever query asks first. Evaluating a
+    /// site first evaluates the earlier sites of the same body. See the
+    /// [crate documentation](crate#compile-time-evaluation).
+    #[must_use]
+    pub fn comptime_value(&self, site: EvaluationSite) -> Option<Result<Value, EvaluationFailure>> {
+        self.sites().function(site)?;
+        Some(evaluation::evaluate_site(self, site))
+    }
+
+    /// The checked BIR of `function` (see
+    /// [`function_bir`](Self::function_bir)), and, if it was built by this
+    /// call as a member of a pending evaluation cycle that it does not
+    /// start, the cycle's chain of functions.
+    pub(crate) fn function_bir_tracked(
+        &self,
+        function: FunctionId,
+    ) -> (CheckedFunctionBir, Option<Vec<FuncId>>) {
         if let Some(result) = self.derived.function_bir.borrow().get(&function) {
-            return result.clone();
+            return (result.clone(), None);
         }
-        // No borrow is held while building.
-        let result = bir::function(self, function);
-        self.derived
+        // No borrow is held while building, which may evaluate and request
+        // the BIR of other functions.
+        let (result, cycle) = evaluation::function_bir(self, function);
+        let result = self
+            .derived
             .function_bir
             .borrow_mut()
             .entry(function)
             .or_insert(result)
-            .clone()
+            .clone();
+        (result, cycle)
     }
 
     /// The checked BIR program of the file, assembled from the
@@ -447,15 +533,68 @@ impl Database {
     /// missing `main` function (see [`function_bir`](Self::function_bir)).
     ///
     /// Only the syntax diagnostics of the input and the
-    /// [semantic diagnostics](Self::semantic_diagnostics) are considered,
-    /// never all [`diagnostics`](Self::diagnostics) of the file, so that the
-    /// diagnostics of the file may later depend on the BIR of its functions
-    /// (decision record 0010-interpreter-and-host-interface, §6).
+    /// [diagnostics of the checks](Self::check_diagnostics) are considered,
+    /// never those of compile-time evaluation, which depend on the BIR of
+    /// the functions (decision record 0010-interpreter-and-host-interface,
+    /// §6).
     pub(crate) fn has_own_errors(&self, function: FunctionId) -> bool {
         self.derived
             .functions_with_errors
-            .get_or_init(|| self.collect_functions_with_errors())
+            .get_or_init(|| {
+                self.collect_functions_with_errors(
+                    self.syntax_diagnostics
+                        .iter()
+                        .chain(self.check_diagnostics()),
+                )
+            })
             .contains(&function)
+    }
+
+    /// Whether the function `function` has syntax errors of its own (see
+    /// [`has_own_errors`](Self::has_own_errors)).
+    pub(crate) fn has_own_syntax_errors(&self, function: FunctionId) -> bool {
+        self.derived
+            .functions_with_syntax_errors
+            .get_or_init(|| self.collect_functions_with_errors(self.syntax_diagnostics.iter()))
+            .contains(&function)
+    }
+
+    /// The diagnostics of name resolution, type checking and entry-point
+    /// validation, sorted like
+    /// [`semantic_diagnostics`](Self::semantic_diagnostics), which adds
+    /// those of compile-time evaluation (memoized).
+    pub(crate) fn check_diagnostics(&self) -> &[Diagnostic] {
+        self.derived.check_diagnostics.get_or_init(|| {
+            let mut diagnostics = Vec::new();
+            for (id, function) in self.ast.functions() {
+                resolve::check_declaration(self, id, function, &mut diagnostics);
+                typeck::check_body(self, function, &mut diagnostics);
+            }
+            diagnostics.extend_from_slice(self.entry_point_diagnostics());
+            sort_by_position(&mut diagnostics);
+            diagnostics
+        })
+    }
+
+    /// The evaluation sites of the function bodies (memoized).
+    pub(crate) fn sites(&self) -> &Sites {
+        self.derived.sites.get_or_init(|| Sites::collect(self))
+    }
+
+    /// The evaluation state of the current revision.
+    pub(crate) const fn evaluation_state(&self) -> &EvaluationState {
+        &self.derived.evaluation
+    }
+
+    /// The memoized value of `site`, if it was evaluated successfully;
+    /// never evaluates.
+    pub(crate) fn memoized_value(&self, site: EvaluationSite) -> Option<Value> {
+        self.derived.evaluation.value(site)
+    }
+
+    /// The evaluation site of the `comptime let` that introduces `binding`.
+    pub(crate) fn binding_site(&self, binding: BindingId) -> Option<EvaluationSite> {
+        self.sites().binding(binding)
     }
 
     /// The BIR signatures of the functions of the file (memoized).
@@ -488,19 +627,19 @@ impl Database {
         }
     }
 
-    /// The functions with errors of their own (see
+    /// The functions with errors of their own among `diagnostics` (see
     /// [`has_own_errors`](Self::has_own_errors)).
-    fn collect_functions_with_errors(&self) -> HashSet<FunctionId> {
+    fn collect_functions_with_errors<'a>(
+        &self,
+        diagnostics: impl Iterator<Item = &'a Diagnostic>,
+    ) -> HashSet<FunctionId> {
         let spans: Vec<(FunctionId, Span)> = self
             .ast
             .functions()
             .filter_map(|(id, _)| Some((id, node_span(self, id.into())?)))
             .collect();
         let mut functions = HashSet::new();
-        let labels = self
-            .syntax_diagnostics
-            .iter()
-            .chain(self.semantic_diagnostics())
+        let labels = diagnostics
             .filter(|diagnostic| diagnostic.severity() == Severity::Error)
             .filter(|diagnostic| {
                 diagnostic.code().map(DiagnosticCode::as_str) != Some(entry_point::NO_MAIN)

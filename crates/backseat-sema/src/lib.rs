@@ -1,9 +1,10 @@
 //! Semantic analysis of Backseat programs: the revision-aware semantic
 //! database, its queries, name resolution, type checking, entry-point
-//! validation and BIR construction.
+//! validation, BIR construction and compile-time evaluation.
 //!
 //! This crate implements the Milestone 1 skeleton of Decision 4
-//! (architecture document §6) for a single source file.
+//! (architecture document §6) for a single source file, extended by the
+//! compile-time evaluation of Milestone 2.
 //!
 //! # Database
 //!
@@ -20,17 +21,22 @@
 //! file without any error. [`Database::new`] and [`Database::set_input`]
 //! take the three parts of the input as separate arguments. Semantic information is never stored in the
 //! AST (architecture document §3.2); the database derives it from the input
-//! and keeps it separately, keyed by node IDs.
+//! and keeps it separately, keyed by node IDs. The fourth part of the input
+//! is the [`ExecutionPolicy`] of compile-time evaluations (decision record
+//! 0011-execution-policy, §2): [`Database::new`] uses the default policy,
+//! and [`Database::set_execution_policy`] replaces it.
 //!
-//! - **Input changes:** [`Database::set_input`] replaces the input, increments
-//!   the revision and discards *all* derived results. This is the
+//! - **Input changes:** [`Database::set_input`] and
+//!   [`Database::set_execution_policy`] replace the input, increment the
+//!   revision and discard *all* derived results. This is the
 //!   conservative invalidation that the first implementation may use
 //!   (architecture document §6, §9): there is no dependency tracking yet,
 //!   and no result survives an input change.
 //! - **Memoization:** within a revision, the scope of the file (its
 //!   declared functions), the types of all expressions, the entry-point
-//!   diagnostics, the semantic and all diagnostics, the BIR of each function
-//!   and the BIR program are computed on first use and memoized; the other queries are cheap lookups on top of the scope and
+//!   diagnostics, the semantic and all diagnostics, the result of each
+//!   compile-time evaluation, the BIR of each function and the BIR program
+//!   are computed on first use and memoized; the other queries are cheap lookups on top of the scope and
 //!   are recomputed on each call. Queries take `&self`; only input changes
 //!   need `&mut self`, so the database is not `Send`: the BIR of each
 //!   function is shared through an [`Rc`](std::rc::Rc) (decision record
@@ -38,8 +44,10 @@
 //!   it can change (finer invalidation, Salsa, architecture document §9)
 //!   without changing the query interface.
 //! - **Queries vs. actions:** all queries are pure functions of the input.
-//!   Replacing the input is the only state-changing operation; there are no
-//!   compile-time actions in Milestone 1.
+//!   Replacing the input is the only state-changing operation. Compile-time
+//!   evaluations are memoized queries too: Milestone 2 compile-time code has
+//!   no effects, so there are no compile-time actions yet (decision record
+//!   0010-interpreter-and-host-interface, §5).
 //!
 //! # Queries
 //!
@@ -61,6 +69,9 @@
 //! - [`Database::function_bir`]: the checked BIR of one function without
 //!   errors of its own.
 //! - [`Database::bir`]: the checked BIR program of an error-free file.
+//! - [`Database::comptime_value`]: the value of a compile-time evaluation.
+//! - [`Database::execution_policy`]: the execution policy of compile-time
+//!   evaluations, part of the input.
 //!
 //! # Name resolution
 //!
@@ -224,6 +235,15 @@
 //! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
 //! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
 //!
+//! Compile-time evaluation reports (see
+//! [Compile-time evaluation](#compile-time-evaluation)):
+//!
+//! | Code | Problem | Message | Primary label | Secondary labels |
+//! | --- | --- | --- | --- | --- |
+//! | `E0041` | An evaluation depends on its own result (cycle) | `compile-time evaluation depends on its own result` (note: ``cycle: f → g → f``) | the cycle's first evaluation in source order: the text of the first step, ``needs the checked body of `g` `` | each further step on the call that requested the body, the last one ``needs the checked body of `f`, which is still being checked`` |
+//! | `E0042` | An evaluation exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be an endless loop or a very long computation`) | the evaluation: "evaluated at compile time here" | the call stack |
+//! | `E0043` | An evaluation exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation: "evaluated at compile time here" | the call stack |
+//!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was
 //! not lowered from it), `…` is quoted instead.
@@ -274,8 +294,10 @@
 //! whose signature has errors, such as an unknown return type, is still
 //! found by name, and a call of it produces no diagnostic of its own, but
 //! the caller has no BIR either: the call cannot be checked against the
-//! signature. Only the syntax and semantic diagnostics are considered, not
-//! [`Database::diagnostics`] as a whole.
+//! signature. Only the syntax diagnostics and the semantic diagnostics of
+//! name resolution, type checking and entry-point validation are
+//! considered, not those of compile-time evaluation, which depend on the
+//! BIR of the functions.
 //!
 //! [`Database::bir`] assembles the BIR program ([`backseat_ir::Program`])
 //! of a file without errors from the BIR of its functions, the input for
@@ -298,13 +320,13 @@
 //! syntax diagnostics do not belong to the AST; it is the internal error
 //! [`BirBuildError::ErrorRecoveryArtifact`].
 //!
-//! **Compile-time code** has no BIR until compile-time evaluation is
-//! implemented (#134): a function without errors of its own whose body has a
-//! statement or a compile-time expression is the internal error
-//! [`BirBuildError::CompileTimeNotSupported`] ("compile-time evaluation is
-//! not supported yet"), and so is the program of a file without errors that
-//! contains one. Such a file checks without diagnostics, but cannot be built
-//! or dumped as BIR or LLVM IR.
+//! **Compile-time code:** building a function's BIR first evaluates the
+//! evaluation sites of its body (see
+//! [Compile-time evaluation](#compile-time-evaluation)). A function with an
+//! evaluation that failed or was not performed has no BIR
+//! ([`CheckedFunctionBir::HasErrors`]), and an internal error of an
+//! evaluation is the internal error [`BirBuildError::Evaluation`] of the
+//! function.
 //!
 //! The mapping:
 //!
@@ -322,15 +344,21 @@
 //!   after the call continues in a fresh block. In an error-free file the
 //!   callee is always a name that denotes a function and there are no
 //!   arguments; anything else is an internal error.
+//! - **Transfers** (`comptime` expressions in a runtime context) become an
+//!   assignment of the constant of their memoized value (`%0 = const 42:
+//!   I32`), with the span of the `comptime` expression; the computation is
+//!   not part of the runtime body.
+//! - **`comptime let` statements** become nothing.
 //! - **Tail expressions** are evaluated into the return place, and the
 //!   block where their evaluation ends is terminated with `return`.
 //!
-//! The only Milestone 1 expression that can contain another expression is a
-//! call, whose callee is a name and whose argument list is empty in an
-//! error-free file. Every tail expression is therefore a literal, assigned
-//! to `%0`, or a call that stores its result in `%0` directly, and no
-//! temporary locals are needed. Bare function names as values are rejected
-//! by type checking and are an internal error here.
+//! Besides a transfer, the only expression that can contain another
+//! expression is a call, whose callee is a name and whose argument list is
+//! empty in an error-free file. Every tail expression is therefore a
+//! literal or a transfer, assigned to `%0`, or a call that stores its result
+//! in `%0` directly, and no temporary locals are needed. Bare function names
+//! as runtime values are rejected by type checking and are an internal
+//! error here.
 //!
 //! **Spans:** every statement and terminator carries the source span of the
 //! expression it is built from (the AST provenance): an assignment and a
@@ -358,6 +386,83 @@
 //!     bb0:
 //!         %0 = call const fn0() on_return bb1
 //!     bb1:
+//!         return
+//! }
+//! ```
+//!
+//! # Compile-time evaluation
+//!
+//! Every **evaluation site** (decision record
+//! 0010-interpreter-and-host-interface, §5), a transfer
+//! ([`EvaluationSite::Transfer`], a `comptime` expression in a runtime
+//! context) or the initializer of a `comptime let`
+//! ([`EvaluationSite::Binding`]), is evaluated by the interpreter
+//! (`backseat-interpreter`) during semantic analysis, exactly once per
+//! revision (decision 0009-compile-time-expressions, §9).
+//!
+//! - **Unit:** the operand or initializer is lowered by the BIR builder into
+//!   a standalone, zero-parameter BIR function named `comptime@L:C`, the
+//!   one-based line and column of the site's `comptime`. Units are not part
+//!   of the program, and a name that denotes an earlier binding becomes the
+//!   constant of the binding's value. The unit is validated like a function
+//!   and then evaluated with the database's [`ExecutionPolicy`]; every
+//!   evaluation, a nested one included, starts with the full budgets.
+//! - **Host:** the database serves the interpreter the
+//!   [checked BIR](Database::function_bir) of every function it calls, built
+//!   on demand. A function called at compile time may contain evaluations of
+//!   its own, which are evaluated when its BIR is built (reentrancy); the
+//!   host implementation is private to this crate.
+//! - **Order:** building a function's BIR evaluates the sites of its body in
+//!   source order: its statements, then the transfers of its tail
+//!   expression. [`Database::semantic_diagnostics`] and therefore
+//!   [`Database::diagnostics`] build the BIR of every function in declaration
+//!   order, so every site of the file is evaluated, also in functions that
+//!   are never called. [`Database::comptime_value`] evaluates a single site
+//!   (and the earlier sites of its body) on demand. Both share the memoized
+//!   results.
+//! - **Results** ([`Database::comptime_value`]): a [`Value`], or an
+//!   [`EvaluationFailure`]. An evaluation is **not performed**
+//!   ([`EvaluationFailure::NotPerformed`], no diagnostic) if its site has the
+//!   error type or a semantic error within its span (such as `E0039`), if it
+//!   uses a binding without a value, if it calls a function without BIR, or
+//!   if the function containing it has a syntax error of its own (the parser
+//!   reports only the first problem of a body, so the site may contain
+//!   unreported errors). A semantic error elsewhere in the function does not
+//!   prevent the evaluation. An evaluation that is performed and fails
+//!   ([`EvaluationFailure::Failed`]) is reported, and the function containing
+//!   it has no BIR.
+//! - **Cycles:** the database keeps a stack of the BIR builds and
+//!   evaluations in progress. An evaluation that needs the BIR of a function
+//!   that is being built, or a site that is being evaluated, depends on its
+//!   own result: every evaluation on the cycle fails, and the cycle is
+//!   reported once as `E0041`. The diagnostic starts at the evaluation of the
+//!   cycle that comes first in source order, whichever evaluation was
+//!   requested first; its chain follows the calls executed at compile time,
+//!   runtime calls in an executed body included. Evaluations that merely call
+//!   into a function on the cycle are not performed. Since a function is
+//!   never built twice at the same time, nested evaluations recurse on the
+//!   Rust stack at most once per function of the file.
+//! - **Budgets:** an evaluation that exhausts its step budget (`E0042`) or
+//!   exceeds the call-depth limit (`E0043`) is reported at its site, with
+//!   one secondary label per frame of the call stack, innermost first ("in
+//!   `f`, called here"). Consecutive frames with the same function and call
+//!   site collapse into one label ("in `f`, called here (1023 times)"); at
+//!   most 8 labels are shown, and the note "… and N more compile-time
+//!   frames" counts the frames of the others.
+//! - **Internal errors:** a unit that cannot be built, an internal error of
+//!   the interpreter or the host, and, until queries can be canceled (#159),
+//!   a canceled evaluation are a violated compiler invariant
+//!   ([`EvaluationFailure::Internal`] with an [`EvaluationInternalError`],
+//!   [`BirBuildError::Evaluation`] for the function), never a diagnostic.
+//!
+//! The reference program `comptime answer()` of Milestone 2 evaluates the
+//! unit `comptime@6:5`, which calls `answer`, to 42, and `main` becomes:
+//!
+//! ```text
+//! function fn1 main() ~> I32 {
+//!     local %0: I32 // return place
+//!     bb0:
+//!         %0 = const 42: I32
 //!         return
 //! }
 //! ```
@@ -398,11 +503,14 @@ mod bir;
 mod builtins;
 mod database;
 mod entry_point;
+mod evaluation;
 mod resolve;
 mod scope;
 mod ty;
 mod typeck;
 
+pub use backseat_interpreter::{CancellationFlag, EvaluationError, ExecutionPolicy, Value};
 pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
 pub use database::{Database, Definition, FunctionSignature, Revision};
+pub use evaluation::{EvaluationFailure, EvaluationInternalError, EvaluationSite};
 pub use ty::Type;
