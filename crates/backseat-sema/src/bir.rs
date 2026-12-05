@@ -1,5 +1,6 @@
-//! BIR construction: builds the BIR of each function from the checked AST
-//! and assembles the BIR program of an error-free file from it.
+//! BIR construction: builds the BIR of each function and of each
+//! compile-time evaluation unit from the checked AST, and assembles the BIR
+//! program of an error-free file from it.
 //!
 //! [`function`] builds the BIR of one function, unless the function has
 //! errors of its own (see [`Database::function_bir`]). It maps the tail
@@ -8,27 +9,36 @@
 //! - An integer literal becomes an assignment of an `I32` constant.
 //! - A call becomes a call terminator whose callee is the called function's
 //!   constant; the code after the call continues in a fresh block.
+//! - A transfer (a `comptime` expression in a runtime context) becomes an
+//!   assignment of the constant of its memoized value; a `comptime let`
+//!   statement becomes nothing (decision record
+//!   0010-interpreter-and-host-interface, §5).
 //! - The tail expression is evaluated into the return place `%0`, and the
 //!   block where its evaluation ends is terminated with `return`.
 //!
-//! Statements and terminators carry the source span of the expression they
-//! are built from. Each function is checked with [`Function::validate`]
-//! against the signatures of all functions of the file ([`Signatures`]),
-//! without their bodies. [`program`] assembles the functions in
-//! declaration order and checks the program with [`Program::validate`].
+//! [`unit()`] builds the evaluation unit of a site with the same builder: the
+//! operand of the transfer or the initializer of the binding is evaluated
+//! into the return place of a standalone, zero-parameter function named
+//! `comptime@L:C`. In this compile-time context, a name that denotes a
+//! function becomes the function's constant, and a name that denotes a
+//! binding becomes the constant of the binding's memoized value.
 //!
-//! The builder expects a function without errors of its own; anything that
-//! the parser or semantic analysis would have reported, including an
-//! error-recovery artifact of a syntax error in the AST, is an internal
-//! error ([`BirBuildError`]), never a panic. Compile-time code, which
-//! semantic analysis accepts, is the internal error
-//! [`BirBuildError::CompileTimeNotSupported`] until compile-time evaluation
-//! is implemented (#134).
+//! Statements and terminators carry the source span of the expression they
+//! are built from. Each function and each unit is checked with
+//! [`Function::validate`] against the signatures of all functions of the
+//! file ([`Signatures`]), without their bodies. [`program`] assembles the
+//! functions in declaration order and checks the program with
+//! [`Program::validate`].
+//!
+//! The builder expects a function or site without errors of its own;
+//! anything that the parser or semantic analysis would have reported,
+//! including an error-recovery artifact of a syntax error in the AST, is an
+//! internal error ([`BirBuildError`]), never a panic.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use backseat_ast::{Expr, ExprId, FunctionId, NodeId};
+use backseat_ast::{Expr, ExprId, FunctionId, NodeId, Stmt};
 use backseat_base::Span;
 use backseat_ir::{
     BasicBlock, BlockId, CapacityError, Constant, FuncId, Function, LocalId, Operand, Place,
@@ -36,7 +46,9 @@ use backseat_ir::{
 };
 
 use crate::database::{Database, Definition};
+use crate::evaluation::{EvaluationInternalError, EvaluationSite};
 use crate::resolve::node_span;
+use crate::scope::Context;
 use crate::ty::Type;
 
 /// The result of the query [`Database::bir`]: the checked BIR program of a
@@ -72,12 +84,11 @@ pub enum CheckedFunctionBir {
 }
 
 /// BIR construction found a violated invariant: something that semantic
-/// analysis should have rejected, an inconsistent AST, or invalid BIR.
+/// analysis should have rejected, an inconsistent AST, invalid BIR, or an
+/// internal error of a compile-time evaluation.
 ///
-/// Every variant indicates a compiler bug, except
-/// [`CompileTimeNotSupported`](Self::CompileTimeNotSupported), a known
-/// limitation until #134. The database returns this error instead of
-/// panicking (see [`Database::bir`]).
+/// Every variant indicates a compiler bug. The database returns this error
+/// instead of panicking (see [`Database::bir`]).
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum BirBuildError {
     /// An integer literal does not fit into `I32`, although type checking
@@ -128,15 +139,17 @@ pub enum BirBuildError {
         /// The erroneous node.
         node: NodeId,
     },
-    /// The body of a function without errors contains compile-time code (a
-    /// `comptime let` statement or a compile-time expression), which BIR
-    /// construction cannot build until compile-time evaluation is
-    /// implemented (#134). This is a known limitation, not a problem of the
-    /// program, which semantic analysis accepts.
-    #[error("internal error: compile-time evaluation is not supported yet (#134)")]
-    CompileTimeNotSupported {
-        /// The first statement of the body, or the compile-time expression.
-        node: NodeId,
+    /// A compile-time evaluation in the body of the function found a
+    /// violated invariant (decision record
+    /// 0010-interpreter-and-host-interface, §8): its unit could not be
+    /// built, the interpreter found BIR it cannot execute or was canceled,
+    /// or the host reported an internal error.
+    #[error("internal error: {error}")]
+    Evaluation {
+        /// The site of the evaluation.
+        site: EvaluationSite,
+        /// What went wrong.
+        error: EvaluationInternalError,
     },
     /// The AST refers to a node that does not exist in it.
     #[error("internal error: the AST has no node {node}")]
@@ -174,12 +187,6 @@ fn artifact(node: impl Into<NodeId>) -> BirBuildError {
     BirBuildError::ErrorRecoveryArtifact { node: node.into() }
 }
 
-/// The internal error for the compile-time code `node`, which BIR
-/// construction does not support yet (#134).
-fn compile_time(node: impl Into<NodeId>) -> BirBuildError {
-    BirBuildError::CompileTimeNotSupported { node: node.into() }
-}
-
 /// Joins validation errors into one message, separated by `; `.
 fn join(errors: &[ValidationError]) -> String {
     errors
@@ -189,11 +196,14 @@ fn join(errors: &[ValidationError]) -> String {
         .join("; ")
 }
 
-/// Why [`build_function`] built no function.
+/// Why [`build_function`] or [`unit()`] built no function.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Failure {
-    /// The function calls a function whose signature has errors.
+    /// The function or unit calls a function whose signature has errors.
     CalleeSignatureErrors,
+    /// A transfer or a binding that the function or unit uses has no
+    /// memoized value: its evaluation failed or was not performed.
+    MissingValue,
     /// A violated invariant.
     Internal(BirBuildError),
 }
@@ -216,6 +226,9 @@ pub(crate) struct Signatures {
     /// The BIR function ID of every function of the input: its position in
     /// declaration order.
     ids: HashMap<FunctionId, FuncId>,
+    /// The function of the input with each BIR function ID, indexed by
+    /// [`FuncId`].
+    functions: Vec<FunctionId>,
     /// The signature of every function, indexed by [`FuncId`]. A function
     /// whose signature has errors has a placeholder entry, which is never
     /// consulted: [`build_function`] returns
@@ -238,12 +251,15 @@ impl Signatures {
         // Functions get their IDs in declaration order, so the ID of every
         // function is known before any signature or body refers to it.
         let mut ids = HashMap::new();
+        let mut functions = Vec::new();
         for (index, (id, _)) in db.ast().functions().enumerate() {
             let index = u32::try_from(index).map_err(|_| CapacityError::TooManyFunctions)?;
             ids.insert(id, FuncId::new(index));
+            functions.push(id);
         }
         let mut signatures = Self {
             ids,
+            functions,
             table: Vec::new(),
             erroneous: Vec::new(),
         };
@@ -262,11 +278,29 @@ impl Signatures {
     }
 
     /// The BIR function ID of the function `function` of the input.
-    fn func_id(&self, function: FunctionId) -> Result<FuncId, BirBuildError> {
+    pub(crate) fn func_id(&self, function: FunctionId) -> Result<FuncId, BirBuildError> {
         self.ids
             .get(&function)
             .copied()
             .ok_or_else(|| missing_node(function))
+    }
+
+    /// The function of the input with the BIR function ID `id`, or `None`
+    /// if there is none.
+    pub(crate) fn function(&self, id: FuncId) -> Option<FunctionId> {
+        usize::try_from(id.index())
+            .ok()
+            .and_then(|index| self.functions.get(index).copied())
+    }
+
+    /// The ID under which an evaluation unit is validated: one past the
+    /// last function, so it names no function of the input. Units are not
+    /// part of the program table (decision record
+    /// 0010-interpreter-and-host-interface, §5).
+    fn unit_id(&self) -> Result<FuncId, CapacityError> {
+        u32::try_from(self.functions.len())
+            .map(FuncId::new)
+            .map_err(|_| CapacityError::TooManyFunctions)
     }
 
     /// The BIR type of the semantic type `ty`, or `None` for the error type.
@@ -296,7 +330,9 @@ pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
     }
     match build_function(db, id) {
         Ok(function) => CheckedFunctionBir::Built(Rc::new(function)),
-        Err(Failure::CalleeSignatureErrors) => CheckedFunctionBir::HasErrors,
+        Err(Failure::CalleeSignatureErrors | Failure::MissingValue) => {
+            CheckedFunctionBir::HasErrors
+        }
         Err(Failure::Internal(error)) => CheckedFunctionBir::InternalError(error),
     }
 }
@@ -307,7 +343,9 @@ pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
 /// # Errors
 ///
 /// Returns [`Failure::CalleeSignatureErrors`] if the function calls a
-/// function whose signature has errors. Returns a [`Failure::Internal`] if
+/// function whose signature has errors, and [`Failure::MissingValue`] if a
+/// transfer in its body has no memoized value. Returns a
+/// [`Failure::Internal`] if
 /// the function has a problem that the parser or semantic analysis reports,
 /// if the AST is inconsistent, or if the built BIR does not pass
 /// [`Function::validate`].
@@ -319,6 +357,50 @@ pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, 
         .validate(signatures.func_id(id)?, &signatures.table)
         .map_err(|errors| BirBuildError::InvalidBir { errors })?;
     Ok(function)
+}
+
+/// Builds and validates the evaluation unit of the site `site`, named
+/// `name` (decision record 0010-interpreter-and-host-interface, §5).
+///
+/// The unit is a zero-parameter function whose return type is the type of
+/// the operand of the transfer or of the initializer of the binding. Names
+/// of earlier bindings become the constants of their memoized values.
+///
+/// # Errors
+///
+/// Returns [`Failure::CalleeSignatureErrors`] if the unit calls a function
+/// whose signature has errors, and [`Failure::MissingValue`] if it uses a
+/// binding without a memoized value. Returns a [`Failure::Internal`] if the
+/// site has a problem that the parser or semantic analysis reports, if the
+/// AST is inconsistent, or if the unit does not pass [`Function::validate`].
+pub(crate) fn unit(db: &Database, site: EvaluationSite, name: &str) -> Result<Function, Failure> {
+    let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
+    let builder = Builder { db, signatures };
+    let expr = match site {
+        EvaluationSite::Transfer(expr) => match db.ast().expr(expr) {
+            Some(Expr::Comptime { operand }) => *operand,
+            Some(_) | None => return Err(missing_node(expr).into()),
+        },
+        EvaluationSite::Binding(stmt) => match db.ast().stmt(stmt) {
+            Some(Stmt::ComptimeLet { initializer, .. }) => *initializer,
+            None => return Err(missing_node(stmt).into()),
+        },
+    };
+    let ty = db.type_of(expr).ok_or_else(|| missing_node(expr))?;
+    let return_type = signatures.lower_type(&ty).ok_or_else(|| artifact(expr))?;
+    let mut body = Body {
+        function: Function::new(name, [], return_type)?,
+        statements: Vec::new(),
+    };
+    builder.expr(&mut body, expr, LocalId::RETURN_PLACE.into())?;
+    body.finish(Terminator {
+        kind: TerminatorKind::Return,
+        span: builder.span(expr),
+    })?;
+    let unit = body.function;
+    unit.validate(signatures.unit_id()?, &signatures.table)
+        .map_err(|errors| BirBuildError::InvalidBir { errors })?;
+    Ok(unit)
 }
 
 /// Assembles the BIR program of the database's input, which has no errors,
@@ -377,11 +459,8 @@ impl Builder<'_> {
             .ast()
             .block(function.body())
             .ok_or_else(|| missing_node(function.body()))?;
-        if let Some(&statement) = body.statements().first() {
-            // Compile-time code is not supported by BIR construction yet
-            // (#134).
-            return Err(compile_time(statement).into());
-        }
+        // A `comptime let` statement leaves nothing in the runtime body: its
+        // value is memoized, and only later compile-time code uses it.
         let tail = body
             .tail()
             .ok_or(BirBuildError::MissingTailExpression { function: id })?;
@@ -403,7 +482,10 @@ impl Builder<'_> {
     /// A literal is assigned in the current block. A call finishes the
     /// current block and continues in the next one. Arguments are never
     /// evaluated: Milestone 1 functions have no parameters, so no call of an
-    /// error-free file has arguments, and the callee is always a name.
+    /// error-free file has arguments, and the callee is always a name. A
+    /// transfer assigns the constant of its memoized value. In a
+    /// compile-time context, a name assigns the constant of the function or
+    /// of the binding's memoized value.
     fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), Failure> {
         let node = self.db.ast().expr(expr).ok_or_else(|| missing_node(expr))?;
         match node {
@@ -444,11 +526,62 @@ impl Builder<'_> {
                 })?;
                 Ok(())
             }
-            Expr::Name(_) => Err(BirBuildError::NameAsValue { expr }.into()),
-            // Compile-time code is not supported yet (#134).
-            Expr::Comptime { .. } => Err(compile_time(expr).into()),
+            Expr::Name(_) => {
+                let value = self.name_value(expr)?;
+                body.assign(destination, value, self.span(expr));
+                Ok(())
+            }
+            Expr::Comptime { .. } => {
+                // A nested `comptime` is reported by the parser (decision
+                // 0009-compile-time-expressions, §5).
+                if self.context(expr) != Context::Runtime {
+                    return Err(artifact(expr).into());
+                }
+                let value = self
+                    .db
+                    .memoized_value(EvaluationSite::Transfer(expr))
+                    .ok_or(Failure::MissingValue)?;
+                body.assign(destination, value.into(), self.span(expr));
+                Ok(())
+            }
             Expr::Error => Err(artifact(expr).into()),
         }
+    }
+
+    /// The constant that the name `expr` denotes as a value in a
+    /// compile-time context: a function, or the memoized value of a binding.
+    ///
+    /// A name is no value in a runtime context: type checking rejects
+    /// functions as runtime values and reports bindings used at runtime.
+    fn name_value(&self, expr: ExprId) -> Result<Constant, Failure> {
+        if self.context(expr) != Context::CompileTime {
+            return Err(BirBuildError::NameAsValue { expr }.into());
+        }
+        match self.db.resolve_name(expr) {
+            Some(Definition::Function(function)) => {
+                Ok(Constant::Function(self.signatures.func_id(function)?))
+            }
+            Some(Definition::Binding(binding)) => {
+                let site = self
+                    .db
+                    .binding_site(binding)
+                    .ok_or_else(|| missing_node(binding))?;
+                let value = self.db.memoized_value(site).ok_or(Failure::MissingValue)?;
+                Ok(value.into())
+            }
+            Some(Definition::BuiltinType(_)) | None => {
+                Err(BirBuildError::NameAsValue { expr }.into())
+            }
+        }
+    }
+
+    /// The context of the expression `expr`; an expression outside every
+    /// body counts as runtime.
+    fn context(&self, expr: ExprId) -> Context {
+        self.db
+            .body_scopes()
+            .context(expr)
+            .unwrap_or(Context::Runtime)
     }
 
     /// The BIR function that the callee `expr` refers to directly.
@@ -460,9 +593,8 @@ impl Builder<'_> {
                     Err(BirBuildError::IndirectCallee { expr })
                 }
             },
-            Some(Expr::Comptime { .. }) => Err(compile_time(expr)),
             Some(Expr::Error) => Err(artifact(expr)),
-            Some(Expr::IntLiteral(_) | Expr::Call { .. }) => {
+            Some(Expr::IntLiteral(_) | Expr::Call { .. } | Expr::Comptime { .. }) => {
                 Err(BirBuildError::IndirectCallee { expr })
             }
             None => Err(missing_node(expr)),
@@ -488,6 +620,18 @@ struct Body {
 }
 
 impl Body {
+    /// Appends the assignment of `value` to `destination` with `span` to the
+    /// current block.
+    fn assign(&mut self, destination: Place, value: Constant, span: Option<Span>) {
+        self.statements.push(Statement {
+            kind: StatementKind::Assign {
+                place: destination,
+                value: value.into(),
+            },
+            span,
+        });
+    }
+
     /// The ID of the block after the current one.
     fn next_block(&self) -> Result<BlockId, CapacityError> {
         self.function

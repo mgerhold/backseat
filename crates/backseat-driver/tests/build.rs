@@ -14,15 +14,23 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use backseat_driver::{
-    BuildOptions, BuildOutcome, Compilation, DriverError, InternalError, LinkerDriver,
-};
-use backseat_sema::BirBuildError;
+use backseat_driver::{BuildOptions, BuildOutcome, Compilation, DriverError, LinkerDriver};
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
 const REFERENCE_PROGRAM: &str =
     "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+
+/// The first compile-time reference program of Milestone 2 (`comptime answer()`).
+const COMPTIME_ANSWER: &str =
+    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n";
+
+/// The second compile-time reference program of Milestone 2 (`comptime let`).
+const COMPTIME_LET: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+
+/// Endless recursion at compile time, which exceeds the call-depth limit.
+const RECURSION: &str =
+    "function f() ~> I32 {\n    f()\n}\n\nfunction main() ~> I32 {\n    comptime f()\n}\n";
 
 /// The longest time an executable built by a test may run.
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -390,35 +398,29 @@ fn failing_program_returns_diagnostics_and_writes_nothing() {
 }
 
 #[test]
-fn compile_time_code_is_an_internal_error_until_evaluation_is_supported() {
-    // Semantic analysis accepts the program, but its BIR cannot be built before #134.
-    let project = Project::new(
-        "comptime.bs",
-        "function answer() ~> I32 { 42 }\nfunction main() ~> I32 { comptime answer() }\n",
-    );
-    let output = project.path("comptime");
+fn compile_time_reference_programs_exit_with_42() {
+    // The value is computed at compile time and built into the executable as a constant.
+    assert_eq!(exit_code(COMPTIME_ANSWER), 42);
+    assert_eq!(exit_code(COMPTIME_LET), 42);
+}
+
+#[test]
+fn failed_compile_time_evaluation_returns_diagnostics_and_writes_nothing() {
+    let project = Project::new("recursion.bs", RECURSION);
+    let output = project.path("recursion");
     let compilation = Compilation::load(&project.source).unwrap();
-    assert!(!compilation.has_errors());
 
-    let error = compilation
-        .build(&project.options(&output))
-        .expect_err("the build should fail");
+    let outcome = compilation.build(&project.options(&output)).unwrap();
 
-    assert!(
-        matches!(
-            error,
-            DriverError::Internal(InternalError::Bir(
-                BirBuildError::CompileTimeNotSupported { .. }
-            ))
-        ),
-        "{error:?}"
-    );
-    assert_eq!(error.code().as_str(), "E0034");
-    assert_eq!(
-        error.to_string(),
-        "internal error: compile-time evaluation is not supported yet (#134)"
-    );
-    assert_eq!(project.files(), ["comptime.bs"]);
+    assert_eq!(outcome, BuildOutcome::HasErrors);
+    let codes: Vec<_> = compilation
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
+        .collect();
+    assert_eq!(codes, [Some("E0043".to_owned())]);
+    assert!(!output.exists());
+    assert_eq!(project.files(), ["recursion.bs"]);
     project.assert_temp_root_empty();
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "backseat-sema"
-description = "Semantic analysis of the Backseat compiler: revision-aware semantic database, queries, name resolution, type checking and BIR construction"
+description = "Semantic analysis of the Backseat compiler: revision-aware semantic database, queries, name resolution, type checking, BIR construction and compile-time evaluation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ publish.workspace = true
 backseat-ast = { path = "../backseat-ast" }
 backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
+backseat-interpreter = { path = "../backseat-interpreter" }
 backseat-ir = { path = "../backseat-ir" }
 thiserror.workspace = true
 

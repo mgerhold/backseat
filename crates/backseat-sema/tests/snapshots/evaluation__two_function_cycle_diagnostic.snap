@@ -1,0 +1,17 @@
+---
+source: crates/backseat-sema/tests/evaluation.rs
+expression: analyzed.rendered()
+---
+[E0041] Error: compile-time evaluation depends on its own result
+   ╭─[ test.bs:3:5 ]
+   │
+ 3 │     comptime g()
+   │     ──────┬─────  
+   │           ╰─────── needs the checked body of `g`
+   │ 
+ 6 │     comptime f()
+   │              ─┬─  
+   │               ╰─── needs the checked body of `f`, which is still being checked
+   │ 
+   │ Note: cycle: f → g → f
+───╯
