@@ -1,6 +1,6 @@
 //! Name resolution diagnostics: duplicate functions, unresolved names,
-//! unknown type names, type names that denote functions and types used as
-//! values.
+//! unknown type names, type names that denote functions, types used as
+//! values and compile-time-only bindings used at runtime.
 
 use backseat_ast::{ExprId, Function, FunctionId, Ident, NodeId};
 use backseat_base::Span;
@@ -8,6 +8,7 @@ use backseat_diagnostics::Diagnostic;
 
 use crate::builtins;
 use crate::database::{Database, Definition};
+use crate::scope::Context;
 
 /// Code of the diagnostic for a duplicate function declaration.
 const DUPLICATE_FUNCTION: &str = "E0004";
@@ -19,6 +20,8 @@ const UNKNOWN_TYPE: &str = "E0006";
 const NOT_A_TYPE: &str = "E0007";
 /// Code of the diagnostic for a type used where a value is expected.
 const TYPE_AS_VALUE: &str = "E0008";
+/// Code of the diagnostic for a compile-time-only binding used at runtime.
+const BINDING_AT_RUNTIME: &str = "E0038";
 
 /// Reports the name resolution problems of the declaration of `function`
 /// (with ID `id`): a duplicate name and an unresolved return type.
@@ -72,7 +75,9 @@ fn check_return_type(db: &Database, function: &Function, diagnostics: &mut Vec<D
     };
     let span = node_span(db, type_expr.into());
     match definition {
-        Some(Definition::BuiltinType(_)) => {}
+        // Return types are outside every body, so the file's namespace has
+        // no bindings (decision 0009-compile-time-expressions, §6).
+        Some(Definition::BuiltinType(_) | Definition::Binding(_)) => {}
         Some(Definition::Function(function)) => {
             let mut diagnostic = with_primary(
                 Diagnostic::error(format!("`{name}` is not a type")).with_code(NOT_A_TYPE),
@@ -99,10 +104,15 @@ fn check_return_type(db: &Database, function: &Function, diagnostics: &mut Vec<D
 }
 
 /// The diagnostic for the name expression `id` with the text `name`, if the
-/// name is not declared or denotes a type, which is not a value.
+/// name is not declared, denotes a type, which is not a value, or denotes a
+/// compile-time-only binding but is used at runtime (decision
+/// 0009-compile-time-expressions, §7).
 pub(crate) fn check_name_use(db: &Database, id: ExprId, name: &str) -> Option<Diagnostic> {
     let span = node_span(db, id.into());
-    match db.lookup(name) {
+    let scopes = db.body_scopes();
+    // Every expression of a body has a context.
+    let context = scopes.context(id)?;
+    match scopes.name(id) {
         None => Some(with_primary(
             Diagnostic::error(format!("cannot find `{name}` in this file"))
                 .with_code(UNRESOLVED_NAME),
@@ -114,6 +124,22 @@ pub(crate) fn check_name_use(db: &Database, id: ExprId, name: &str) -> Option<Di
             span,
             "expected a value, found a type",
         )),
+        Some(Definition::Binding(binding)) if context == Context::Runtime => {
+            let mut diagnostic = with_primary(
+                Diagnostic::error(format!(
+                    "`{name}` is a compile-time-only binding and cannot be used at runtime"
+                ))
+                .with_code(BINDING_AT_RUNTIME),
+                span,
+                "used at runtime here",
+            );
+            if let Some(span) = node_span(db, (*binding).into()) {
+                diagnostic = diagnostic.with_secondary_label(span, "bound at compile time here");
+            }
+            Some(diagnostic.with_help(format!(
+                "transfer its value to runtime with `comptime {name}`"
+            )))
+        }
         Some(_) => None,
     }
 }

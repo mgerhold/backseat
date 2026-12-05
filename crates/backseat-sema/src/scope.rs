@@ -1,8 +1,12 @@
-//! The scope of a file: the functions it declares.
+//! Scopes: the functions a file declares, and the compile-time-only bindings
+//! of function bodies with the names they resolve and the contexts of their
+//! expressions.
 
 use std::collections::HashMap;
 
-use backseat_ast::{Ast, FunctionId};
+use backseat_ast::{Ast, Binding, BindingId, Expr, ExprId, FunctionId, Stmt};
+
+use crate::database::{Database, Definition};
 
 /// The functions declared in one file, keyed by name.
 ///
@@ -43,5 +47,131 @@ impl FileScope {
     /// The declaring functions in source order.
     pub(crate) fn declared(&self) -> &[FunctionId] {
         &self.declared
+    }
+}
+
+/// Whether an expression of a body is evaluated at runtime or at compile
+/// time (decision 0009-compile-time-expressions, §5).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Context {
+    /// A runtime context: the tail expression and its subexpressions outside
+    /// every `comptime` expression.
+    Runtime,
+    /// A compile-time context: the operand of a `comptime` expression or the
+    /// initializer of a `comptime let`, with all their subexpressions.
+    CompileTime,
+}
+
+/// The name resolution of all function bodies of a file: what each name
+/// expression denotes, the context of each expression and the initializer
+/// of each binding.
+///
+/// Built in one walk per body, in source order (decision
+/// 0009-compile-time-expressions, §6): a `comptime let` introduces its
+/// binding after its own initializer, for the following statements and the
+/// tail expression. A name is looked up first among the bindings in scope,
+/// the most recent first, then in the file's namespace
+/// ([`Database::lookup`]). A binding without a name (from erroneous source)
+/// introduces nothing, but its initializer is still resolved.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub(crate) struct BodyScopes {
+    /// What each name expression with a declared name denotes, also a
+    /// type. Undeclared names are not included.
+    names: HashMap<ExprId, Definition>,
+    /// The context of every expression of every body.
+    contexts: HashMap<ExprId, Context>,
+    /// The initializer of every binding of every body.
+    initializers: HashMap<BindingId, ExprId>,
+}
+
+impl BodyScopes {
+    /// Resolves the names of all function bodies of the database's input.
+    pub(crate) fn build(db: &Database) -> Self {
+        let ast = db.ast();
+        let mut scopes = Self::default();
+        for (_, function) in ast.functions() {
+            let Some(block) = ast.block(function.body()) else {
+                continue;
+            };
+            // The bindings in scope, by name. Bindings only accumulate in a
+            // body, so a later binding replacing an earlier one of the same
+            // name is exactly "the most recent first".
+            let mut bindings: HashMap<&str, BindingId> = HashMap::new();
+            for &statement in block.statements() {
+                let Some(Stmt::ComptimeLet {
+                    binding,
+                    initializer,
+                }) = ast.stmt(statement)
+                else {
+                    continue;
+                };
+                scopes.walk(db, *initializer, Context::CompileTime, &bindings);
+                scopes.initializers.insert(*binding, *initializer);
+                if let Some(name) = ast.binding(*binding).and_then(Binding::name) {
+                    bindings.insert(name.text(), *binding);
+                }
+            }
+            if let Some(tail) = block.tail() {
+                scopes.walk(db, tail, Context::Runtime, &bindings);
+            }
+        }
+        scopes
+    }
+
+    /// Resolves the names of the expression `root` in the context `context`
+    /// with the bindings `bindings` in scope, and records the context of it
+    /// and its subexpressions.
+    ///
+    /// Uses an explicit stack instead of recursion, so deeply nested
+    /// expressions cannot overflow the call stack.
+    fn walk(
+        &mut self,
+        db: &Database,
+        root: ExprId,
+        context: Context,
+        bindings: &HashMap<&str, BindingId>,
+    ) {
+        let mut stack = vec![(root, context)];
+        while let Some((id, context)) = stack.pop() {
+            self.contexts.insert(id, context);
+            match db.ast().expr(id) {
+                Some(Expr::Name(name)) => {
+                    let definition = bindings.get(name.as_str()).map_or_else(
+                        || db.lookup(name),
+                        |&binding| Some(Definition::Binding(binding)),
+                    );
+                    if let Some(definition) = definition {
+                        self.names.insert(id, definition);
+                    }
+                }
+                Some(Expr::Call { callee, args }) => {
+                    stack.extend(args.iter().rev().map(|&arg| (arg, context)));
+                    stack.push((*callee, context));
+                }
+                // The operand of a `comptime` expression is a compile-time
+                // context; a nested `comptime` (reported by the parser)
+                // stays in it.
+                Some(Expr::Comptime { operand }) => stack.push((*operand, Context::CompileTime)),
+                Some(Expr::IntLiteral(_) | Expr::Error) | None => {}
+            }
+        }
+    }
+
+    /// What the name expression `expr` of a body denotes, or `None` if the
+    /// name is not declared or `expr` is not a name expression of a body.
+    pub(crate) fn name(&self, expr: ExprId) -> Option<&Definition> {
+        self.names.get(&expr)
+    }
+
+    /// The context of the expression `expr`, or `None` if it is not part of
+    /// a function body.
+    pub(crate) fn context(&self, expr: ExprId) -> Option<Context> {
+        self.contexts.get(&expr).copied()
+    }
+
+    /// The initializer of the binding `binding`, or `None` if it is not
+    /// introduced by a statement of a function body.
+    pub(crate) fn initializer(&self, binding: BindingId) -> Option<ExprId> {
+        self.initializers.get(&binding).copied()
     }
 }

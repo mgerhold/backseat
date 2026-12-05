@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use backseat_driver::{BuildOptions, BuildOutcome, Compilation, DriverError, LinkerDriver};
+use backseat_driver::{
+    BuildOptions, BuildOutcome, Compilation, DriverError, InternalError, LinkerDriver,
+};
+use backseat_sema::BirBuildError;
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
@@ -383,6 +386,39 @@ fn failing_program_returns_diagnostics_and_writes_nothing() {
     assert_eq!(codes, [Some("E0012".to_owned())]);
     assert!(!output.exists());
     assert_eq!(project.files(), ["mismatch.bs"]);
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn compile_time_code_is_an_internal_error_until_evaluation_is_supported() {
+    // Semantic analysis accepts the program, but its BIR cannot be built before #134.
+    let project = Project::new(
+        "comptime.bs",
+        "function answer() ~> I32 { 42 }\nfunction main() ~> I32 { comptime answer() }\n",
+    );
+    let output = project.path("comptime");
+    let compilation = Compilation::load(&project.source).unwrap();
+    assert!(!compilation.has_errors());
+
+    let error = compilation
+        .build(&project.options(&output))
+        .expect_err("the build should fail");
+
+    assert!(
+        matches!(
+            error,
+            DriverError::Internal(InternalError::Bir(
+                BirBuildError::CompileTimeNotSupported { .. }
+            ))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.code().as_str(), "E0034");
+    assert_eq!(
+        error.to_string(),
+        "internal error: compile-time evaluation is not supported yet (#134)"
+    );
+    assert_eq!(project.files(), ["comptime.bs"]);
     project.assert_temp_root_empty();
 }
 

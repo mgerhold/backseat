@@ -327,13 +327,13 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0031` | output cannot be written (temporary directory, object file, dump on stdout, formatted source file) | `backseat-driver` and `backseat-cli` (`build`, `dump`, `fmt`) (#116) |
 | `E0032` | linker driver cannot be run (not found, cannot be started) | `backseat-driver`, reported by `backseat-cli` (`build`) (#116) |
 | `E0033` | linking failed | `backseat-driver`, reported by `backseat-cli` (`build`) (#116) |
-| `E0034` | internal compiler error | `backseat-driver`, reported by `backseat-cli` (#116) |
+| `E0034` | internal compiler error (until #134 also "compile-time evaluation is not supported yet" when building or dumping BIR or LLVM IR of a program with compile-time code, #133) | `backseat-driver`, reported by `backseat-cli` (#116) |
 | `E0035` | file would be reformatted (`fmt --check`) | `backseat-cli` (#116) |
 | `E0036` | the language server's connection to the client failed | `backseat-cli` (`lsp`) (#116) |
 | `E0037` | `comptime` inside a compile-time context (nested `comptime`) | decision 0009 §5; `backseat-syntax` expression stage (#125) |
-| `E0038` | a compile-time-only binding is used at runtime | decision 0009 §7; `backseat-sema` (#133), not reported yet |
-| `E0039` | a value that is not `I32` is transferred to runtime | decision 0009 §8; `backseat-sema` (#133), not reported yet |
-| `E0040` | a function is called through a compile-time binding (not supported yet) | decision 0009 §8; `backseat-sema` (#133), not reported yet |
+| `E0038` | a compile-time-only binding is used at runtime | decision 0009 §7; `backseat-sema` name resolution (#133) |
+| `E0039` | a value that is not `I32` is transferred to runtime | decision 0009 §8; `backseat-sema` type checking (#133) |
+| `E0040` | a function is called through a compile-time binding (not supported yet) | decision 0009 §8; `backseat-sema` type checking (#133) |
 | `E0041` | a compile-time evaluation depends on its own result (evaluation cycle) | decision 0010 §7; `backseat-sema` (#134), not reported yet |
 | `E0042` | a compile-time evaluation exceeded its step budget | decision 0011 §6; `backseat-sema` (#134), not reported yet |
 | `E0043` | a compile-time evaluation exceeded the call depth limit | decision 0011 §6; `backseat-sema` (#134), not reported yet |

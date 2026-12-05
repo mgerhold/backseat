@@ -520,35 +520,10 @@ fn diagnostics_are_sorted_by_position_across_functions() {
 }
 
 #[test]
-fn compile_time_syntax_is_not_analyzed_yet() {
-    // Until #133, compile-time syntax gets no semantic diagnostics, as
-    // before it was lowered: a compile-time expression has the error type,
-    // and a body with statements is not checked at all.
-    for body in [
-        "comptime answer()",
-        "comptime let value = answer();\n    comptime value",
-        "comptime missing()",
-        "comptime let value = missing;\n    missing()",
-        "comptime let value = answer();",
-        "comptime let value = answer();\n    answer",
-    ] {
-        let analyzed = Analyzed::main_body(body);
-        assert_eq!(analyzed.syntax_errors, 0, "{body}");
-        assert_eq!(analyzed.codes(), Vec::<&str>::new(), "{body}");
-    }
-    // A compile-time argument still counts as an argument (decision 0009,
-    // §4), but its operand is not checked.
+fn compile_time_arguments_count_and_are_checked() {
+    // A compile-time argument counts as an argument (decision 0009, §4), and
+    // its operand is checked like any other expression.
     let analyzed = Analyzed::main_body("answer(comptime missing)");
-    assert_eq!(analyzed.codes(), ["E0010"]);
-
-    let analyzed = Analyzed::main_body("comptime answer()");
-    let tail = analyzed.tail("main");
-    assert_eq!(analyzed.db.type_of(tail), Some(Type::Error));
-    let backseat_ast::Expr::Comptime { operand } = analyzed.db.ast().expr(tail).unwrap() else {
-        panic!("expected a compile-time expression");
-    };
-    assert_eq!(analyzed.db.type_of(*operand), None);
-
-    let analyzed = Analyzed::main_body("comptime let value = answer();\n    answer()");
-    assert_eq!(analyzed.db.type_of(analyzed.tail("main")), None);
+    assert_eq!(analyzed.syntax_errors, 0);
+    assert_eq!(analyzed.codes(), ["E0010", "E0005"]);
 }

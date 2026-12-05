@@ -27,7 +27,8 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
             })
             .into_iter()
             .collect(),
-        Some(Definition::BuiltinType(_)) | None => {
+        // The file's namespace has no bindings; they belong to bodies.
+        Some(Definition::BuiltinType(_) | Definition::Binding(_)) | None => {
             // A function whose name is missing because of a syntax error
             // may be the intended `main`.
             if db

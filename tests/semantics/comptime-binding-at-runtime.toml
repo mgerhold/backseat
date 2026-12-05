@@ -1,0 +1,13 @@
+# Runtime code cannot use a compile-time-only binding directly; its value
+# crosses to runtime only through `comptime value` (decision 0009 §7). The
+# name has the error type, so no return type mismatch is reported.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0038"
+message = "`value` is a compile-time-only binding and cannot be used at runtime"
+line = 7
+column = 5

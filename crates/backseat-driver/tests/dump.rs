@@ -6,7 +6,8 @@
 #![cfg(test)]
 
 use backseat_base::Target;
-use backseat_driver::{Compilation, DumpOutcome, DumpStage};
+use backseat_driver::{Compilation, DriverError, DumpOutcome, DumpStage, InternalError};
+use backseat_sema::BirBuildError;
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
@@ -116,6 +117,38 @@ fn bir_and_llvm_ir_require_an_error_free_program() {
                 .dump(stage, Target::x86_64_unknown_linux_gnu())
                 .unwrap(),
             DumpOutcome::HasErrors,
+            "{stage:?}"
+        );
+    }
+}
+
+#[test]
+fn compile_time_code_has_no_bir_or_llvm_ir_until_evaluation_is_supported() {
+    let (_dir, compilation) = load(
+        "comptime.bs",
+        "function answer() ~> I32 { 42 }\n\
+         function main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n",
+    );
+    assert!(!compilation.has_errors());
+    // The syntax stages are dumped as for any other file.
+    assert!(dump(&compilation, DumpStage::Ast).contains("comptime let"));
+    for stage in [DumpStage::Bir, DumpStage::LlvmIr] {
+        let error = compilation
+            .dump(stage, Target::x86_64_unknown_linux_gnu())
+            .expect_err("the dump should fail");
+        assert!(
+            matches!(
+                error,
+                DriverError::Internal(InternalError::Bir(
+                    BirBuildError::CompileTimeNotSupported { .. }
+                ))
+            ),
+            "{stage:?}: {error:?}"
+        );
+        assert_eq!(error.code().as_str(), "E0034", "{stage:?}");
+        assert_eq!(
+            error.to_string(),
+            "internal error: compile-time evaluation is not supported yet (#134)",
             "{stage:?}"
         );
     }
