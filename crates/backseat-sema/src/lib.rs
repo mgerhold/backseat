@@ -70,6 +70,8 @@
 //!   errors of its own.
 //! - [`Database::bir`]: the checked BIR program of an error-free file.
 //! - [`Database::comptime_value`]: the value of a compile-time evaluation.
+//! - [`Database::interpret`]: the result of running a function with the
+//!   interpreter, for differential tests.
 //! - [`Database::execution_policy`]: the execution policy of compile-time
 //!   evaluations, part of the input.
 //!
@@ -467,12 +469,43 @@
 //! }
 //! ```
 //!
+//! # Interpreting a function
+//!
+//! [`Database::interpret`] runs a function with the interpreter (decision
+//! record 0010-interpreter-and-host-interface, §9), so that differential
+//! tests can compare interpreted and native execution without depending on
+//! `backseat-interpreter`. The entry is the function's
+//! [checked BIR](Database::function_bir); the run uses the host and cycle
+//! detection of compile-time evaluation and the database's
+//! [`ExecutionPolicy`], with the full budgets. It returns the function's
+//! [`Value`] or an [`InterpretError`]:
+//!
+//! - [`InterpretError::NotPerformed`]: the function or a function it calls
+//!   has no BIR because of reported errors, a failed evaluation or a
+//!   compile-time cycle included.
+//! - [`InterpretError::Failed`]: the run exhausted its step budget or
+//!   exceeded the call-depth limit, with the interpreter's
+//!   [`EvaluationError`] and its frame stack, innermost first; the entry
+//!   frame is last.
+//! - [`InterpretError::Internal`]: a violated invariant
+//!   ([`EvaluationInternalError::Function`] if the function's BIR is an
+//!   internal error, [`EvaluationInternalError::Interpretation`] if the
+//!   interpreter stops with one) and, until queries can be canceled (#159),
+//!   a canceled run.
+//!
+//! The run is not part of the program's analysis: it adds nothing to
+//! [`Database::diagnostics`], and its result is not memoized. The BIR it
+//! needs and the evaluations that building it performs are the memoized
+//! results of the other queries, the same whichever query asks first.
+//!
 //! # Example
 //!
 //! ```
 //! use backseat_ast::lower;
 //! use backseat_base::SourceMap;
-//! use backseat_sema::{CheckedBir, CheckedFunctionBir, Database, Definition, Type};
+//! use backseat_sema::{
+//!     CheckedBir, CheckedFunctionBir, Database, Definition, InterpretError, Type,
+//! };
 //!
 //! let text = "function main() ~> I32 { answer() }\nfunction answer() ~> I32 { missing }";
 //! let mut sources = SourceMap::new();
@@ -496,6 +529,9 @@
 //! // But `main` has no errors of its own, so it has BIR; `answer` has none.
 //! assert!(matches!(db.function_bir(*main), CheckedFunctionBir::Built(_)));
 //! assert_eq!(db.function_bir(*answer), CheckedFunctionBir::HasErrors);
+//!
+//! // `main` can be run until it calls `answer`.
+//! assert_eq!(db.interpret(*main), Err(InterpretError::NotPerformed));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -512,5 +548,5 @@ mod typeck;
 pub use backseat_interpreter::{CancellationFlag, EvaluationError, ExecutionPolicy, Value};
 pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
 pub use database::{Database, Definition, FunctionSignature, Revision};
-pub use evaluation::{EvaluationFailure, EvaluationInternalError, EvaluationSite};
+pub use evaluation::{EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError};
 pub use ty::Type;

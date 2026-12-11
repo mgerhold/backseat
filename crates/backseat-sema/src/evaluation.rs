@@ -3,7 +3,9 @@
 //! 0011-execution-policy): the evaluation sites of the bodies, the
 //! evaluation of a site through the interpreter, the host that serves
 //! checked BIR to the interpreter, the active stack with cycle detection,
-//! and the diagnostics of failed evaluations.
+//! the diagnostics of failed evaluations, and the interpretation of a
+//! function ([`interpret`], decision record
+//! 0010-interpreter-and-host-interface, §9).
 //!
 //! # Active stack and cycles
 //!
@@ -110,6 +112,46 @@ pub enum EvaluationInternalError {
         /// The interpreter's error with its frame stack.
         error: EvaluationError,
     },
+    /// The function to interpret ([`Database::interpret`]) has no BIR
+    /// because building it found a violated invariant.
+    #[error("the function {function} cannot be interpreted: {error}")]
+    Function {
+        /// The function to interpret.
+        function: FunctionId,
+        /// The error of building its BIR.
+        error: Box<BirBuildError>,
+    },
+    /// Interpreting a function ([`Database::interpret`]) stopped with an
+    /// internal error of the interpreter or the host, a cycle that the
+    /// database did not detect, or because it was canceled.
+    #[error("interpreting the function {function} failed: {error}")]
+    Interpretation {
+        /// The interpreted function.
+        function: FunctionId,
+        /// The interpreter's error with its frame stack.
+        error: EvaluationError,
+    },
+}
+
+/// Why [`Database::interpret`] produced no value (decision record
+/// 0010-interpreter-and-host-interface, §9).
+///
+/// Interpreting a function is not part of the program's analysis: its
+/// failure is returned here and never reported as a diagnostic.
+#[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
+pub enum InterpretError {
+    /// Not performed: the function or a function it calls has errors; they
+    /// are reported by [`Database::diagnostics`].
+    #[error("the function or a function it calls has errors")]
+    NotPerformed,
+    /// The run failed with a program error, an exhausted step budget or an
+    /// exceeded call-depth limit, with the interpreter's structured error
+    /// and its frame stack.
+    #[error("{0}")]
+    Failed(EvaluationError),
+    /// A violated compiler invariant.
+    #[error("{0}")]
+    Internal(EvaluationInternalError),
 }
 
 /// The evaluation sites of all function bodies of a file.
@@ -462,6 +504,46 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<Value, EvaluationFailu
     };
     finish(db, id);
     result
+}
+
+/// Runs the function `function` with the interpreter (see
+/// [`Database::interpret`]).
+///
+/// The function's checked BIR is the entry; it is requested like any other
+/// BIR, so building it evaluates the sites of its body, if it is not built
+/// yet. The run uses the database's host, and thus its cycle detection, and
+/// the database's execution policy with the full budgets (decision record
+/// 0011-execution-policy, §1). It is not an operation on the active stack:
+/// it starts after the entry's BIR is built and only requests BIR, so it
+/// can't be part of a cycle. Nothing about the run itself is memoized or
+/// reported.
+pub(crate) fn interpret(db: &Database, function: FunctionId) -> Result<Value, InterpretError> {
+    let entry = match db.function_bir(function) {
+        CheckedFunctionBir::Built(entry) => entry,
+        CheckedFunctionBir::HasErrors => return Err(InterpretError::NotPerformed),
+        CheckedFunctionBir::InternalError(error) => {
+            return Err(InterpretError::Internal(
+                EvaluationInternalError::Function {
+                    function,
+                    error: Box::new(error),
+                },
+            ));
+        }
+    };
+    let host = SemaHost { db };
+    evaluate(&host, &entry, db.execution_policy()).map_err(|error| match error.kind {
+        EvaluationErrorKind::Host(HostError::HasErrors) => InterpretError::NotPerformed,
+        EvaluationErrorKind::StepBudgetExhausted { .. }
+        | EvaluationErrorKind::CallDepthExceeded { .. } => InterpretError::Failed(error),
+        // The run is not on the active stack, so a request of the host closes
+        // no cycle, and a function on a cycle has no BIR: a cycle error
+        // here is a compiler bug.
+        EvaluationErrorKind::Host(HostError::Cycle { .. } | HostError::Internal(_))
+        | EvaluationErrorKind::Internal(_)
+        | EvaluationErrorKind::Canceled => {
+            InterpretError::Internal(EvaluationInternalError::Interpretation { function, error })
+        }
+    })
 }
 
 /// Why [`run`] produced no value.

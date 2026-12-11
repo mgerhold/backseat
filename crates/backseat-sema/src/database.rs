@@ -15,7 +15,9 @@ use backseat_ir::{FuncId, Program};
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
 use crate::builtins;
 use crate::entry_point;
-use crate::evaluation::{self, EvaluationFailure, EvaluationSite, EvaluationState, Sites};
+use crate::evaluation::{
+    self, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
+};
 use crate::resolve::{self, node_span};
 use crate::scope::{BodyScopes, FileScope};
 use crate::ty::Type;
@@ -469,6 +471,48 @@ impl Database {
     pub fn comptime_value(&self, site: EvaluationSite) -> Option<Result<Value, EvaluationFailure>> {
         self.sites().function(site)?;
         Some(evaluation::evaluate_site(self, site))
+    }
+
+    /// Runs the function `function` with the interpreter and returns its
+    /// result (decision record 0010-interpreter-and-host-interface, §9), for
+    /// differential tests that compare interpreted and native execution.
+    ///
+    /// The entry is the function's [checked BIR](Self::function_bir), which
+    /// is built if it is not built yet. The run uses the same host and cycle
+    /// detection as compile-time evaluation, and the database's
+    /// [`ExecutionPolicy`] with the full budgets (decision record
+    /// 0011-execution-policy, §1).
+    ///
+    /// The run is not part of the program's analysis: it adds nothing to
+    /// [`diagnostics`](Self::diagnostics), and its result is not memoized.
+    /// The BIR of the functions it builds and the evaluations this performs
+    /// are the memoized results of [`function_bir`](Self::function_bir) and
+    /// [`comptime_value`](Self::comptime_value), the same as if those
+    /// queries had been asked first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`InterpretError`]:
+    ///
+    /// - [`NotPerformed`](InterpretError::NotPerformed) if the function or a
+    ///   function it calls has no BIR because of errors that
+    ///   [`diagnostics`](Self::diagnostics) reports, a compile-time cycle
+    ///   included;
+    /// - [`Failed`](InterpretError::Failed) with the interpreter's error and
+    ///   frame stack if the run exhausts the step budget or exceeds the
+    ///   call-depth limit; the last frame of the stack is the entry, whose
+    ///   function is `None`;
+    /// - [`Internal`](InterpretError::Internal) for a violated invariant,
+    ///   such as a function that does not exist in the input
+    ///   ([`EvaluationInternalError::Function`]) or an internal error of the
+    ///   interpreter ([`EvaluationInternalError::Interpretation`]). Until
+    ///   queries can be canceled (#159), a canceled run is an internal
+    ///   error as well.
+    ///
+    /// [`EvaluationInternalError::Function`]: crate::EvaluationInternalError::Function
+    /// [`EvaluationInternalError::Interpretation`]: crate::EvaluationInternalError::Interpretation
+    pub fn interpret(&self, function: FunctionId) -> Result<Value, InterpretError> {
+        evaluation::interpret(self, function)
     }
 
     /// The checked BIR of `function` (see
