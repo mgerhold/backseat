@@ -41,6 +41,14 @@ pub enum HostError {
     /// A violated compiler invariant, described for the internal error.
     #[error("{0}")]
     Internal(String),
+    /// The analysis was canceled while the host served the request, for
+    /// example while it built the function (decision 0011 §3). The
+    /// evaluation stops with [`EvaluationErrorKind::Canceled`], as if it had
+    /// seen the cancellation flag itself.
+    ///
+    /// [`EvaluationErrorKind::Canceled`]: crate::EvaluationErrorKind::Canceled
+    #[error("the analysis was canceled")]
+    Canceled,
 }
 
 /// Formats a cycle as e.g. `fn0 → fn1 → fn0`.
@@ -71,5 +79,6 @@ mod tests {
             HostError::Internal("broken".to_owned()).to_string(),
             "broken"
         );
+        assert_eq!(HostError::Canceled.to_string(), "the analysis was canceled");
     }
 }

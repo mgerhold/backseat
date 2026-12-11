@@ -11,6 +11,8 @@ The column "Source" in the overview records where each answer came from.
 
 Amended 2026-12-03 (approved by the project owner): two points of the per-function BIR found while implementing it (#132, comment "Owner preferences, second round"): a call of a function whose signature has an error makes the caller's BIR unavailable, because sema keeps such a function in the scope; and the span rule for a function's own errors is inclusive, except for the diagnostic of a missing `main`; see [§6](#6-checked-bir-per-function).
 
+Amended 2026-12-11 (approved by the project owner): `HostError::Canceled` lets the host refuse a request because the analysis was canceled while it served it, for example while it built the function; the interpreter then stops with `EvaluationErrorKind::Canceled` and the same frame stack as if it had seen the cancellation flag before the callee's first step, instead of a host error ([#159](https://github.com/mgerhold/backseat/issues/159)); see [§4](#4-host-interface).
+
 Amended by [decision 0011 §6](0011-execution-policy.md#6-diagnostics) (approved by the project owner): consecutive stack entries with the same function and call site collapse into one call-stack label ([§8](#8-errors)).
 
 ## Context
@@ -128,8 +130,13 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
       Cycle { chain: Vec<FuncId> },
       /// A violated compiler invariant, described for the internal error.
       Internal(String),
+      /// The analysis was canceled while the host served the request
+      /// (decision 0011 §3; amended 2026-12-11, #159).
+      Canceled,
   }
   ```
+
+- **Canceled requests** (amended 2026-12-11, #159): the interpreter turns `HostError::Canceled` into `EvaluationErrorKind::Canceled`, not `Host(…)`. The failing call is the innermost entry of the stack, as for other refused requests, which is the same stack the cancellation flag gives when it is set during the request and checked before the callee's first step. Sema refuses a request with it when the build of the requested function is canceled.
 
 - **Shared handle** (owner): sema memoizes each function's checked BIR behind an `Rc` and hands out clones. Frames hold their function independently of the database borrow, while nested evaluations keep adding entries to sema's memo tables. Building per-function BIR takes `&self`, and the memo tables must not keep a `RefCell` borrow across a host call. This makes `Database` `!Send`; if analysis becomes multithreaded, `Rc` becomes `Arc` (owner).
 - **Lazy requests** (owner): the interpreter requests a callee's BIR when it executes the call, not up front. A function that is never called during an evaluation doesn't affect it. In Milestone 2 every call in a body is executed, because there are no branches.

@@ -745,9 +745,9 @@ pub(crate) fn interpret(
             )));
         }
     };
-    let host = SemaHost::new(db);
+    let host = SemaHost { db };
     let result = evaluate(&host, &entry, db.execution_policy());
-    if host.canceled(&result) {
+    if is_canceled(&result) {
         return Err(Canceled);
     }
     Ok(result.map_err(|error| match error.kind {
@@ -756,8 +756,11 @@ pub(crate) fn interpret(
         | EvaluationErrorKind::CallDepthExceeded { .. } => InterpretError::Failed(error),
         // The run is not on the active stack, so a request of the host closes
         // no cycle, and a function on a cycle has no BIR: a cycle error
-        // here is a compiler bug. A canceled run is handled above.
-        EvaluationErrorKind::Host(HostError::Cycle { .. } | HostError::Internal(_))
+        // here is a compiler bug. A canceled run is handled above, and the
+        // interpreter never reports a canceled request as a host error.
+        EvaluationErrorKind::Host(
+            HostError::Cycle { .. } | HostError::Internal(_) | HostError::Canceled,
+        )
         | EvaluationErrorKind::Internal(_)
         | EvaluationErrorKind::Canceled => {
             InterpretError::Internal(EvaluationInternalError::Interpretation { function, error })
@@ -772,7 +775,8 @@ enum Run {
     /// The interpreter failed.
     Evaluate(EvaluationError),
     /// The evaluation was canceled: the interpreter stopped because the flag
-    /// is set, or a BIR build that the host started was canceled.
+    /// is set, or because a BIR build that the host started was canceled
+    /// ([`HostError::Canceled`]).
     Canceled,
 }
 
@@ -782,12 +786,19 @@ enum Run {
 /// §1).
 fn run(db: &Database, site: EvaluationSite, unit: &str) -> Result<Value, Run> {
     let unit = bir::unit(db, site, unit).map_err(Run::Build)?;
-    let host = SemaHost::new(db);
+    let host = SemaHost { db };
     let result = evaluate(&host, &unit, db.execution_policy());
-    if host.canceled(&result) {
+    if is_canceled(&result) {
         return Err(Run::Canceled);
     }
     result.map_err(Run::Evaluate)
+}
+
+/// Whether a run that ended with `result` was canceled: the interpreter
+/// stopped because the flag is set or because the host refused a request
+/// with [`HostError::Canceled`]; both are [`EvaluationErrorKind::Canceled`].
+fn is_canceled(result: &Result<Value, EvaluationError>) -> bool {
+    matches!(result, Err(error) if error.kind == EvaluationErrorKind::Canceled)
 }
 
 /// The failure of the evaluation `id` of `site` (unit `unit`) with the
@@ -846,7 +857,9 @@ fn failure(
             );
             EvaluationFailure::Failed
         }
-        EvaluationErrorKind::Host(HostError::Internal(_))
+        // The interpreter never reports a canceled request as a host error,
+        // and a canceled run is handled by `run`.
+        EvaluationErrorKind::Host(HostError::Internal(_) | HostError::Canceled)
         | EvaluationErrorKind::Internal(_)
         | EvaluationErrorKind::Canceled => internal(error),
     }
@@ -1090,32 +1103,11 @@ fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnos
 /// The compiler host of the evaluations of a database (decision record
 /// 0010-interpreter-and-host-interface, §4): serves the checked BIR of each
 /// function, building it on demand, and detects cycles.
-///
-/// A host serves one run of the interpreter.
+/// A BIR build that the host started and that was canceled is refused with
+/// [`HostError::Canceled`], so the run stops as canceled.
 struct SemaHost<'db> {
     /// The database whose functions are served.
     db: &'db Database,
-    /// Whether a BIR build that the host started was canceled; the host
-    /// then stops the run with an error that only carries the message.
-    canceled: Cell<bool>,
-}
-
-impl<'db> SemaHost<'db> {
-    /// A host for one run that serves the functions of `db`.
-    const fn new(db: &'db Database) -> Self {
-        Self {
-            db,
-            canceled: Cell::new(false),
-        }
-    }
-
-    /// Whether the run that ended with `result` was canceled: the
-    /// interpreter stopped because the flag is set, or the host stopped it
-    /// because a build was canceled.
-    fn canceled(&self, result: &Result<Value, EvaluationError>) -> bool {
-        self.canceled.get()
-            || matches!(result, Err(error) if error.kind == EvaluationErrorKind::Canceled)
-    }
 }
 
 impl Host for SemaHost<'_> {
@@ -1140,12 +1132,7 @@ impl Host for SemaHost<'_> {
             Ok((CheckedFunctionBir::InternalError(error), _)) => {
                 Err(HostError::Internal(error.to_string()))
             }
-            Err(Canceled) => {
-                // The run stops with this error, and the caller of the
-                // interpreter sees that it was canceled.
-                self.canceled.set(true);
-                Err(HostError::Internal(Canceled.to_string()))
-            }
+            Err(Canceled) => Err(HostError::Canceled),
         };
         #[cfg(test)]
         state.reach(self.db, CancelPoint::Host(function));

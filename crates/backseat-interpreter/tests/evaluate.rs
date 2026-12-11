@@ -757,3 +757,22 @@ fn cancellation_from_another_thread_stops_a_running_evaluation() {
     );
     assert_eq!(host.inner.requests(), [FuncId::new(0)]);
 }
+
+#[test]
+fn a_canceled_host_request_stops_the_evaluation_like_the_flag() {
+    // The host refuses fn0 because the analysis was canceled while it served the request.
+    // The evaluation stops with the same error and stack as when the flag is set during
+    // the request (see above): the failing call is the innermost entry.
+    let (mut host, unit) = chain(1);
+    host.refuse(0, HostError::Canceled);
+    let policy = ExecutionPolicy::default();
+    assert_eq!(
+        evaluate(&host, &unit, &policy),
+        Err(stopped(
+            EvaluationErrorKind::Canceled,
+            vec![frame(0, span(1)), ENTRY]
+        ))
+    );
+    assert!(!policy.cancellation.is_canceled());
+    assert_eq!(host.requests(), [FuncId::new(0)]);
+}
