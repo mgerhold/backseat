@@ -227,6 +227,8 @@ Compile-time evaluation (#134, following the project owner's preferences on the 
 - **Errors:** a site with errors of its own, or in a function with syntax errors of its own, is not evaluated; an internal error of an evaluation is `BirBuildError::Evaluation`.
 - **Split** (owner, 2026-12-05): cancelable query signatures and "nothing canceled is memoized" follow in #159, so until then an interpreter `Canceled` error is an internal error; `Database::interpret` follows in #160.
 
+`Database::interpret` (#160) implements [decision 0010](../decisions/0010-interpreter-and-host-interface.md) §9: it runs a function's checked BIR with the interpreter through the same host and cycle detection, with the database's policy and full budgets, and returns `Result<Value, InterpretError>` (`NotPerformed`, `Failed(EvaluationError)`, `Internal(EvaluationInternalError)`). It adds nothing to the diagnostics and memoizes nothing of its own; the BIR it needs is the memoized `function_bir`. Until #159, a canceled run is an internal error.
+
 ## 7. AST storage and transactions
 
 **Decision 5 — Agreed:** Use specialized, ECS-inspired, ID-based AST storage with stable identities, transactional edits and separate semantic information. Do not adopt a general-purpose ECS framework.
