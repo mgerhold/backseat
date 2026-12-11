@@ -337,6 +337,7 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0041` | a compile-time evaluation depends on its own result (evaluation cycle) | decision 0010 §7; `backseat-sema` compile-time evaluation (#134) |
 | `E0042` | a compile-time evaluation exceeded its step budget | decision 0011 §6; `backseat-sema` compile-time evaluation (#134) |
 | `E0043` | a compile-time evaluation exceeded the call depth limit | decision 0011 §6; `backseat-sema` compile-time evaluation (#134) |
+| `E0044` | a compile-time evaluation is nested more deeply than the nesting limit (also a cycle with more evaluations than the limit) | decision 0011 §1 and §6 (amendment); `backseat-sema` compile-time evaluation (#162) |
 
 ## 7. Testing strategy
 

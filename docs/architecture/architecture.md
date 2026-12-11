@@ -168,7 +168,7 @@ The exact Rust trait, value representation and reentrant evaluation mechanism ar
 
 *Agreed* (approved by the project owner in the pull request for #128, 2026-12-03) for Milestone 2 in [decision 0010](../decisions/0010-interpreter-and-host-interface.md):
 - **The trait** `Host` has one method per operation. The first, `function(FuncId)`, returns the callee's checked BIR as `Rc<Function>`, or `HasErrors`, `Cycle` or `Internal`. The interpreter requests it lazily when it executes a call.
-- **Cycles:** sema detects evaluation cycles with a stack of active builds and evaluations, and reports them as `E0041` with the chain. The depth of nested evaluation is bounded by the number of functions.
+- **Cycles:** sema detects evaluation cycles with a stack of active builds and evaluations, and reports them as `E0041` with the chain. The depth of nested evaluation is capped by the execution policy's `max_evaluation_nesting` (default 64, amendment of decision 0011, #162); a deeper evaluation, or a cycle longer than the cap, is reported as `E0044`.
 - **Capability gate:** the gate of Milestone 3 becomes a check inside the host, with the error kind `Denied`.
 
 ## 5. Compilation model
@@ -223,7 +223,7 @@ Type checking (#73, approved by the project owner in review) adds two queries to
 Compile-time evaluation (#134, following the project owner's preferences on the issue) implements decisions [0010](../decisions/0010-interpreter-and-host-interface.md) §4–§8 and [0011](../decisions/0011-execution-policy.md) §1, §2 and §6 in `backseat-sema`:
 - **Input:** the `ExecutionPolicy` is part of the database's input; `Database::set_execution_policy` replaces it like `set_input`.
 - **Evaluation:** each evaluation site (`EvaluationSite`: a transfer or a `comptime let`) is lowered into a unit `comptime@L:C` by the same BIR builder, validated, and evaluated with fresh budgets through a host that is private to sema and serves `function_bir` on demand. `Database::comptime_value` memoizes the result per site and revision. A transfer becomes `const <value>` in the runtime BIR, and a `comptime let` becomes nothing.
-- **Diagnostics:** `semantic_diagnostics` and `diagnostics` request the BIR of every function in declaration order, so every site is evaluated, and they include `E0041`–`E0043`. The per-function error predicate keeps using the non-evaluation diagnostics only.
+- **Diagnostics:** `semantic_diagnostics` and `diagnostics` request the BIR of every function in declaration order, so every site is evaluated, and they include `E0041`–`E0044`. The per-function error predicate keeps using the non-evaluation diagnostics only.
 - **Errors:** a site with errors of its own, or in a function with syntax errors of its own, is not evaluated; an internal error of an evaluation is `BirBuildError::Evaluation`.
 - **Split** (owner, 2026-12-05): cancelable query signatures and "nothing canceled is memoized" follow in #159; `Database::interpret` follows in #160.
 
@@ -323,7 +323,8 @@ The exact permission/effect taxonomy and enforcement implementation remain open.
 - **Budgets:** every compile-time evaluation runs with its own budgets, by default 10 000 000 steps (BIR statements and terminators) and a call depth of 1024. A nested evaluation gets fresh budgets, and there is no wall-clock limit.
 - **Configuration:** the `ExecutionPolicy` is an input of the semantic database, set through the driver API; changing it starts a new revision.
 - **Cancellation:** a shared flag is checked before every step. Sema queries that can evaluate return `Result<_, Canceled>`, and nothing canceled is memoized. Implemented in #159; see §6 for the query signatures and the driver's internal error.
-- **Diagnostics:** an exhausted budget is reported as `E0042` (steps) or `E0043` (call depth).
+- **Nesting:** at most 64 levels of nested evaluations by default (`max_evaluation_nesting`, amendment of 2026-12-11, #162). Sema memoizes the nesting height of every result, keeps at most that many evaluations on the Rust stack by performing deeper evaluations first, and fails exactly the lowest evaluation of a chain that is too long, independent of query order.
+- **Diagnostics:** an exhausted budget is reported as `E0042` (steps) or `E0043` (call depth), an evaluation nested too deeply as `E0044`.
 - **Milestone 3:** the capability gate and the proof that the interpreter has no path to host resources.
 
 ## 13. Standard library and runtime boundary
