@@ -486,7 +486,9 @@
 //! - [`InterpretError::Failed`]: the run exhausted its step budget or
 //!   exceeded the call-depth limit, with the interpreter's
 //!   [`EvaluationError`] and its frame stack, innermost first; the entry
-//!   frame is last.
+//!   frame is last. Sema re-exports the types of its fields
+//!   ([`EvaluationErrorKind`], [`FrameInfo`]), so that a caller can format
+//!   the failure itself without depending on `backseat-interpreter`.
 //! - [`InterpretError::Internal`]: a violated invariant
 //!   ([`EvaluationInternalError::Function`] if the function's BIR is an
 //!   internal error, [`EvaluationInternalError::Interpretation`] if the
@@ -545,7 +547,9 @@ mod scope;
 mod ty;
 mod typeck;
 
-pub use backseat_interpreter::{CancellationFlag, EvaluationError, ExecutionPolicy, Value};
+pub use backseat_interpreter::{
+    CancellationFlag, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Value,
+};
 pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
 pub use database::{Database, Definition, FunctionSignature, Revision};
 pub use evaluation::{EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError};

@@ -11,11 +11,11 @@ use std::rc::Rc;
 use backseat_ast::{FunctionId, lower};
 use backseat_base::SourceMap;
 use backseat_diagnostics::DiagnosticCode;
-use backseat_interpreter::{EvaluationErrorKind, FrameInfo};
 use backseat_ir::FuncId;
 use backseat_sema::{
     BirBuildError, CheckedBir, CheckedFunctionBir, Database, Definition, EvaluationError,
-    EvaluationInternalError, EvaluationSite, ExecutionPolicy, InterpretError, Value,
+    EvaluationErrorKind, EvaluationInternalError, EvaluationSite, ExecutionPolicy, FrameInfo,
+    InterpretError, Value,
 };
 
 /// The Milestone 1 reference program `examples/answer.bs`, without
