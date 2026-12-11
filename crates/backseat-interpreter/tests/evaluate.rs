@@ -780,3 +780,22 @@ fn a_canceled_host_request_stops_the_evaluation_like_the_flag() {
     assert!(!policy.cancellation.is_canceled());
     assert_eq!(host.requests(), [FuncId::new(0)]);
 }
+
+#[test]
+fn an_abandoned_host_request_stops_the_evaluation() {
+    // The host abandons the evaluation when it is asked for fn1, inside fn0: the
+    // evaluation stops with its own kind, not a cancellation, and the failing call is
+    // the innermost stack entry, as for other refused requests.
+    let (mut host, unit) = chain(2);
+    host.refuse(1, HostError::Abandoned);
+    let policy = ExecutionPolicy::default();
+    assert_eq!(
+        evaluate(&host, &unit, &policy),
+        Err(stopped(
+            EvaluationErrorKind::Abandoned,
+            vec![frame(1, span(2)), frame(0, span(1)), ENTRY]
+        ))
+    );
+    assert!(!policy.cancellation.is_canceled());
+    assert_eq!(host.requests(), [FuncId::new(0), FuncId::new(1)]);
+}
