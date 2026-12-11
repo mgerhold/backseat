@@ -23,6 +23,31 @@ impl Program {
     }
 }
 
+impl Function {
+    /// Returns the textual dump of the function on its own, outside a
+    /// program, such as a compile-time evaluation unit (decision record
+    /// 0010-interpreter-and-host-interface, §5).
+    ///
+    /// The format is that of a function in the [program dump](Program::dump),
+    /// except that the header shows the function's name in place of ID and
+    /// name, because a function outside a program has no ID:
+    /// `function comptime@6:12() ~> I32 {`. Like the program dump, it also
+    /// works for a function that does not pass the validator.
+    #[must_use]
+    pub fn dump(&self) -> String {
+        DumpedFunction(self).to_string()
+    }
+}
+
+/// Formats a function outside a program as its [dump](Function::dump).
+struct DumpedFunction<'a>(&'a Function);
+
+impl fmt::Display for DumpedFunction<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_function(f, None, self.0)
+    }
+}
+
 /// Formats the program as its [dump](Program::dump): its functions in ID
 /// order, separated by empty lines.
 impl fmt::Display for Program {
@@ -31,18 +56,26 @@ impl fmt::Display for Program {
             if id != FuncId::new(0) {
                 writeln!(f)?;
             }
-            write_function(f, id, function)?;
+            write_function(f, Some(id), function)?;
         }
         Ok(())
     }
 }
 
-/// Writes the function `function` with ID `id`: its signature, its locals
-/// other than parameters, and its blocks.
-fn write_function(f: &mut fmt::Formatter<'_>, id: FuncId, function: &Function) -> fmt::Result {
+/// Writes the function `function` with ID `id`, or with its name alone if it
+/// has no ID: its signature, its locals other than parameters, and its
+/// blocks.
+fn write_function(
+    f: &mut fmt::Formatter<'_>,
+    id: Option<FuncId>,
+    function: &Function,
+) -> fmt::Result {
     // The locals are the return place, the parameters and all other locals.
     let param_count = function.params().count();
-    write!(f, "function {id} {}(", function.name())?;
+    match id {
+        Some(id) => write!(f, "function {id} {}(", function.name())?,
+        None => write!(f, "function {}(", function.name())?,
+    }
     let params = function.locals().skip(1).take(param_count);
     for (index, (local, decl)) in params.enumerate() {
         if index > 0 {
