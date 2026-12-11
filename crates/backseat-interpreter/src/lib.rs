@@ -41,6 +41,11 @@
 //!   evaluation stops with [`EvaluationErrorKind::Canceled`] as well, not
 //!   with a host error. The stack is the one the flag would give before the
 //!   callee's first step: the failing call is its innermost entry.
+//! - **When the host refuses a request with [`HostError::Abandoned`]**,
+//!   because it abandons the evaluation for a reason of its own (sema
+//!   defers it, or fails it with a diagnostic of its own), the evaluation
+//!   stops with [`EvaluationErrorKind::Abandoned`] and the same stack. It is
+//!   not a cancellation.
 //! - **When a call is about to push a frame**, before the host is asked for
 //!   the callee, the evaluator checks the call-depth limit
 //!   ([`EvaluationErrorKind::CallDepthExceeded`]). The entry frame counts,

@@ -48,6 +48,11 @@ pub enum EvaluationErrorKind {
     /// The cancellation flag of the policy was set.
     #[error("compile-time evaluation was canceled")]
     Canceled,
+    /// The host abandoned the evaluation: it refused a request with
+    /// [`HostError::Abandoned`], and the host
+    /// knows why.
+    #[error("the host abandoned the evaluation")]
+    Abandoned,
 }
 
 /// An entry of the frame stack of an [`EvaluationError`].
@@ -157,6 +162,10 @@ mod tests {
             (
                 EvaluationErrorKind::Canceled,
                 "compile-time evaluation was canceled",
+            ),
+            (
+                EvaluationErrorKind::Abandoned,
+                "the host abandoned the evaluation",
             ),
         ];
         for (kind, text) in cases {

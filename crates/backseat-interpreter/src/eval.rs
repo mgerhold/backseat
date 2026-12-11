@@ -264,9 +264,11 @@ impl Evaluator<'_> {
         let function = self.host.function(callee).map_err(|error| {
             // A canceled request stops the evaluation like the flag would before the
             // callee's first step: the failing call is the innermost stack entry, which
-            // is the callee's frame in that case.
+            // is the callee's frame in that case. An abandoned request stops it the same
+            // way, with its own kind.
             at_call(match error {
                 HostError::Canceled => EvaluationErrorKind::Canceled,
+                HostError::Abandoned => EvaluationErrorKind::Abandoned,
                 error @ (HostError::HasErrors
                 | HostError::Cycle { .. }
                 | HostError::Internal(_)) => EvaluationErrorKind::Host(error),
