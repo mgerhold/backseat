@@ -1,7 +1,7 @@
 //! Tests of [`Database::interpret`] (decision records
 //! 0010-interpreter-and-host-interface, §9, and 0011-execution-policy, §1):
 //! the results of the reference programs, functions with errors, budget and
-//! depth failures with their frame stacks, internal errors, compile-time
+//! depth failures with their frame stacks, internal errors, cancellation, compile-time
 //! cycles, and that a run neither adds diagnostics nor changes memoized
 //! results. ASTs are built by parsing and lowering source text.
 #![cfg(test)]
@@ -13,7 +13,7 @@ use backseat_base::SourceMap;
 use backseat_diagnostics::DiagnosticCode;
 use backseat_ir::FuncId;
 use backseat_sema::{
-    BirBuildError, CheckedBir, CheckedFunctionBir, Database, Definition, EvaluationError,
+    BirBuildError, Canceled, CheckedBir, CheckedFunctionBir, Database, Definition, EvaluationError,
     EvaluationErrorKind, EvaluationInternalError, EvaluationSite, ExecutionPolicy, FrameInfo,
     InterpretError, Value,
 };
@@ -79,13 +79,14 @@ impl Analyzed {
 
     /// Interprets the function `name`.
     fn interpret(&self, name: &str) -> Result<Value, InterpretError> {
-        self.db.interpret(self.function(name))
+        self.db.interpret(self.function(name)).unwrap()
     }
 
     /// The codes of all diagnostics.
     fn codes(&self) -> Vec<&str> {
         self.db
             .diagnostics()
+            .unwrap()
             .iter()
             .map(|diagnostic| diagnostic.code().map_or("", DiagnosticCode::as_str))
             .collect()
@@ -145,7 +146,7 @@ fn the_reference_programs_return_42() {
         let analyzed = Analyzed::new(text);
         assert_eq!(analyzed.interpret("main"), Ok(Value::I32(42)), "{text}");
         assert_eq!(analyzed.interpret("answer"), Ok(Value::I32(42)), "{text}");
-        assert_eq!(analyzed.db.diagnostics(), [], "{text}");
+        assert_eq!(analyzed.db.diagnostics().unwrap(), [], "{text}");
     }
 }
 
@@ -159,7 +160,7 @@ fn runtime_calls_are_executed() {
                 function h() ~> I32 { 7 }\n";
     let analyzed = Analyzed::new(text);
     assert_eq!(analyzed.interpret("main"), Ok(Value::I32(7)));
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
 }
 
 #[test]
@@ -170,14 +171,20 @@ fn interpreting_adds_no_diagnostics_and_shares_memoized_results() {
         let interpreted = Analyzed::new(text);
         let result = interpreted.interpret("main");
         let analyzed = Analyzed::new(text);
-        assert_eq!(interpreted.db.diagnostics(), analyzed.db.diagnostics());
-        assert_eq!(interpreted.db.bir(), analyzed.db.bir());
+        assert_eq!(
+            interpreted.db.diagnostics().unwrap(),
+            analyzed.db.diagnostics().unwrap()
+        );
+        assert_eq!(interpreted.db.bir().unwrap(), analyzed.db.bir().unwrap());
         // Interpreting again gives the same result and changes nothing.
         let main = interpreted.function("main");
-        let before = interpreted.db.function_bir(main);
+        let before = interpreted.db.function_bir(main).unwrap();
         assert_eq!(interpreted.interpret("main"), result);
-        assert_eq!(interpreted.db.diagnostics(), analyzed.db.diagnostics());
-        let after = interpreted.db.function_bir(main);
+        assert_eq!(
+            interpreted.db.diagnostics().unwrap(),
+            analyzed.db.diagnostics().unwrap()
+        );
+        let after = interpreted.db.function_bir(main).unwrap();
         if let (CheckedFunctionBir::Built(before), CheckedFunctionBir::Built(after)) =
             (&before, &after)
         {
@@ -191,7 +198,7 @@ fn interpreting_adds_no_diagnostics_and_shares_memoized_results() {
     // functions.
     let analyzed = Analyzed::new(COMPTIME_ANSWER);
     let main = analyzed.function("main");
-    assert_eq!(analyzed.db.interpret(main), Ok(Value::I32(42)));
+    assert_eq!(analyzed.db.interpret(main).unwrap(), Ok(Value::I32(42)));
     let ast = analyzed.db.ast();
     let tail = ast
         .block(ast.function(main).unwrap().body())
@@ -199,7 +206,10 @@ fn interpreting_adds_no_diagnostics_and_shares_memoized_results() {
         .tail()
         .unwrap();
     assert_eq!(
-        analyzed.db.comptime_value(EvaluationSite::Transfer(tail)),
+        analyzed
+            .db
+            .comptime_value(EvaluationSite::Transfer(tail))
+            .unwrap(),
         Some(Ok(Value::I32(42)))
     );
 }
@@ -219,7 +229,7 @@ fn functions_with_errors_are_not_performed() {
     let analyzed =
         Analyzed::new("function main() ~> I32 { f() }\nfunction f() ~> I32 { missing }\n");
     assert!(matches!(
-        analyzed.db.function_bir(analyzed.function("main")),
+        analyzed.db.function_bir(analyzed.function("main")).unwrap(),
         CheckedFunctionBir::Built(_)
     ));
     assert_eq!(
@@ -265,17 +275,26 @@ fn functions_on_a_compile_time_cycle_are_not_performed() {
     );
     assert_eq!(analyzed.interpret("f"), Err(InterpretError::NotPerformed));
     assert_eq!(analyzed.codes(), ["E0041"]);
-    assert_eq!(analyzed.db.diagnostics()[0].notes(), ["cycle: f → f"]);
+    assert_eq!(
+        analyzed.db.diagnostics().unwrap()[0].notes(),
+        ["cycle: f → f"]
+    );
 
     for name in ["main", "f", "g"] {
         let analyzed = Analyzed::new(CALLS_TWO_FUNCTION_CYCLE);
         assert_eq!(analyzed.interpret(name), Err(InterpretError::NotPerformed));
         assert_eq!(
-            analyzed.db.diagnostics(),
-            Analyzed::new(CALLS_TWO_FUNCTION_CYCLE).db.diagnostics(),
+            analyzed.db.diagnostics().unwrap(),
+            Analyzed::new(CALLS_TWO_FUNCTION_CYCLE)
+                .db
+                .diagnostics()
+                .unwrap(),
             "{name}"
         );
-        assert_eq!(analyzed.db.diagnostics()[0].notes(), ["cycle: f → g → f"]);
+        assert_eq!(
+            analyzed.db.diagnostics().unwrap()[0].notes(),
+            ["cycle: f → g → f"]
+        );
     }
 }
 
@@ -301,8 +320,8 @@ fn an_exhausted_step_budget_fails_with_the_frame_stack() {
         "compile-time evaluation exceeded its budget of 2 steps"
     );
     // The failure is not a diagnostic, and the program still has BIR.
-    assert_eq!(analyzed.db.diagnostics(), []);
-    assert!(matches!(analyzed.db.bir(), CheckedBir::Built(_)));
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
+    assert!(matches!(analyzed.db.bir().unwrap(), CheckedBir::Built(_)));
 }
 
 #[test]
@@ -312,7 +331,7 @@ fn every_run_starts_with_the_full_budgets() {
     let analyzed = Analyzed::with_policy(COMPTIME_ANSWER, steps(4));
     assert_eq!(analyzed.interpret("main"), Ok(Value::I32(42)));
     assert_eq!(analyzed.interpret("main"), Ok(Value::I32(42)));
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
 
     // Too small for the evaluation: `main` has no BIR.
     let analyzed = Analyzed::with_policy(COMPTIME_ANSWER, steps(3));
@@ -353,7 +372,7 @@ fn an_exceeded_call_depth_fails_with_the_frame_stack() {
         5,
         "the outermost call is the one in `main`"
     );
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
 
     // A limit of 0 is exceeded by the entry frame itself.
     let analyzed = Analyzed::with_policy(ANSWER, call_depth(0));
@@ -366,54 +385,29 @@ fn an_exceeded_call_depth_fails_with_the_frame_stack() {
 }
 
 #[test]
-fn a_canceled_run_is_an_internal_error() {
-    // Until queries can be canceled (#159), cancellation is an internal
-    // error.
+fn a_canceled_run_is_canceled_and_runs_after_reset() {
+    // `main` has no evaluation, so its BIR is built; the interpreter stops
+    // before its first step.
     let policy = ExecutionPolicy::default();
     policy.cancellation.cancel();
-    let analyzed = Analyzed::with_policy(ANSWER, policy);
+    let analyzed = Analyzed::with_policy(ANSWER, policy.clone());
     let main = analyzed.function("main");
-    let error = internal(analyzed.interpret("main"));
-    let EvaluationInternalError::Interpretation {
-        function,
-        error: ref cause,
-    } = error
-    else {
-        panic!("the run should have stopped: {error:?}");
-    };
-    assert_eq!(function, main);
-    assert_eq!(cause.kind, EvaluationErrorKind::Canceled);
-    assert_eq!(
-        InterpretError::Internal(error.clone()).to_string(),
-        format!("interpreting the function {main} failed: compile-time evaluation was canceled")
-    );
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.interpret(main), Err(Canceled));
+    policy.cancellation.reset();
+    assert_eq!(analyzed.interpret("main"), Ok(Value::I32(42)));
 }
 
 #[test]
-fn an_entry_without_bir_because_of_an_internal_error_is_an_internal_error() {
-    // The canceled evaluation in `main`'s body makes its BIR an internal
-    // error.
+fn a_canceled_build_of_the_entry_is_canceled() {
+    // Building `main`'s BIR needs its evaluation, which is canceled.
     let policy = ExecutionPolicy::default();
     policy.cancellation.cancel();
-    let analyzed = Analyzed::with_policy(COMPTIME_ANSWER, policy);
+    let analyzed = Analyzed::with_policy(COMPTIME_ANSWER, policy.clone());
     let main = analyzed.function("main");
-    let CheckedFunctionBir::InternalError(expected) = analyzed.db.function_bir(main) else {
-        panic!("`main` should have no BIR");
-    };
-    assert!(matches!(expected, BirBuildError::Evaluation { .. }));
-    let error = internal(analyzed.interpret("main"));
-    assert_eq!(
-        error,
-        EvaluationInternalError::Function {
-            function: main,
-            error: Box::new(expected.clone()),
-        }
-    );
-    assert_eq!(
-        error.to_string(),
-        format!("the function {main} cannot be interpreted: {expected}")
-    );
+    assert_eq!(analyzed.db.interpret(main), Err(Canceled));
+    policy.cancellation.reset();
+    assert_eq!(analyzed.interpret("main"), Ok(Value::I32(42)));
+    assert_eq!(analyzed.db.diagnostics(), Ok(&[][..]));
 }
 
 #[test]
@@ -422,7 +416,7 @@ fn a_function_that_is_not_in_the_input_is_an_internal_error() {
     let analyzed = Analyzed::new("function main() ~> I32 { 0 }\n");
     let foreign = other.function("main");
     assert!(analyzed.db.ast().function(foreign).is_none());
-    let error = internal(analyzed.db.interpret(foreign));
+    let error = internal(analyzed.db.interpret(foreign).unwrap());
     assert!(
         matches!(
             &error,
@@ -431,7 +425,7 @@ fn a_function_that_is_not_in_the_input_is_an_internal_error() {
         ),
         "{error:?}"
     );
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
 }
 
 #[test]

@@ -27,6 +27,30 @@
 //!   complete: it is reported once ([`cycle_diagnostic`]), and the host
 //!   answers further requests for that function with "has errors", so that
 //!   evaluations that merely call into the cycle are not performed.
+//!
+//! # Abandoned operations
+//!
+//! An operation is **abandoned** when it stops without a result: sema
+//! checks the cancellation flag of the execution policy before it starts an
+//! evaluation, and the interpreter checks it before every step (decision
+//! record 0011-execution-policy, §3). An abandoned operation memoizes
+//! nothing and returns [`Canceled`]; the operations below it on the active
+//! stack are abandoned in turn, so the error reaches the query. Nothing that
+//! depends on an abandoned operation is memoized:
+//!
+//! - The abandoned operations themselves, the evaluations and BIR builds on
+//!   the stack, store no result, and the cycles they start are dropped
+//!   without a diagnostic ([`EvaluationState::abandon`]).
+//! - The results memoized while a dropped cycle was pending may depend on
+//!   the cycle's members, which are memoized as failed without a diagnostic
+//!   of their own. Every memoization (a value, a function's BIR or a
+//!   diagnostic of an evaluation) is recorded in a **journal**, and the
+//!   database rolls back everything memoized since the abandoned operation
+//!   that started the cycle began. This may discard independent results
+//!   too, which are computed again when they are requested.
+//! - Everything else memoized before stays valid: a result that was
+//!   completed while no dropped cycle was pending doesn't depend on an
+//!   operation that was still in progress.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -86,12 +110,22 @@ pub enum EvaluationFailure {
     Internal(EvaluationInternalError),
 }
 
+/// A query that can evaluate compile-time code stopped because the
+/// cancellation flag of the [execution policy](crate::ExecutionPolicy) is
+/// set (decision record 0011-execution-policy, §3).
+///
+/// Cancellation is not a diagnostic of the program. Nothing that depends on
+/// the canceled evaluation is memoized: after the flag is
+/// [reset](crate::CancellationFlag::reset), the same query computes the
+/// result again, and the results memoized before stay valid. See the
+/// [crate documentation](crate#cancellation).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, thiserror::Error)]
+#[error("the analysis was canceled")]
+pub struct Canceled;
+
 /// A compile-time evaluation found a violated compiler invariant (decision
 /// record 0010-interpreter-and-host-interface, §8). It is never a
 /// diagnostic of the program.
-///
-/// Until queries can be canceled (#159), a canceled evaluation is reported
-/// as this error as well.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum EvaluationInternalError {
     /// The evaluation unit could not be built.
@@ -103,8 +137,7 @@ pub enum EvaluationInternalError {
         error: Box<BirBuildError>,
     },
     /// The interpreter stopped with an internal error, an internal error of
-    /// the host, a cycle that the database did not detect, or because the
-    /// evaluation was canceled.
+    /// the host, or a cycle that the database did not detect.
     #[error("the compile-time evaluation {unit} failed: {error}")]
     Interpreter {
         /// The name of the unit, `comptime@L:C`.
@@ -122,8 +155,8 @@ pub enum EvaluationInternalError {
         error: Box<BirBuildError>,
     },
     /// Interpreting a function ([`Database::interpret`]) stopped with an
-    /// internal error of the interpreter or the host, a cycle that the
-    /// database did not detect, or because it was canceled.
+    /// internal error of the interpreter or the host, or a cycle that the
+    /// database did not detect.
     #[error("interpreting the function {function} failed: {error}")]
     Interpretation {
         /// The interpreted function.
@@ -251,6 +284,20 @@ struct Active {
     id: ActivityId,
     /// The operation.
     activity: Activity,
+    /// The length of the journal when the operation started.
+    mark: usize,
+}
+
+/// A memoization, an entry of the journal (see
+/// [abandoned operations](self#abandoned-operations)).
+#[derive(Clone, Copy, Debug)]
+enum Memo {
+    /// The result of evaluating a site.
+    Value(EvaluationSite),
+    /// The checked BIR of a function.
+    Bir(FunctionId),
+    /// A diagnostic of a failed evaluation, the last one at the time.
+    Diagnostic,
 }
 
 /// A cycle that has been detected but not yet reported.
@@ -258,6 +305,8 @@ struct Active {
 struct PendingCycle {
     /// The entry that the cycle starts and ends at.
     start: ActivityId,
+    /// The length of the journal when the start's operation began.
+    mark: usize,
     /// The entries from the start to the top of the stack when the cycle was
     /// detected, the start included.
     members: Vec<ActivityId>,
@@ -278,9 +327,9 @@ struct Segment {
     calls: Vec<FrameInfo>,
 }
 
-/// The evaluation state of one revision: the memoized values, the
-/// diagnostics of failed evaluations, the active stack and the pending
-/// cycles.
+/// The evaluation state of one revision: the memoized values and BIR, the
+/// diagnostics of failed evaluations, the journal of these memoizations, the
+/// active stack and the pending cycles.
 ///
 /// No borrow of these cells is held across an operation that may evaluate,
 /// so evaluations can nest.
@@ -288,6 +337,14 @@ struct Segment {
 pub(crate) struct EvaluationState {
     /// The memoized result of each evaluated site.
     values: RefCell<HashMap<EvaluationSite, Result<Value, EvaluationFailure>>>,
+    /// The checked BIR of each function built so far.
+    ///
+    /// A function's BIR is built without holding a borrow, and inserted
+    /// afterwards, so building may request the BIR of other functions.
+    bir: RefCell<HashMap<FunctionId, CheckedFunctionBir>>,
+    /// The memoizations of `values`, `bir` and `diagnostics` in the order
+    /// they were made, so that they can be rolled back.
+    journal: RefCell<Vec<Memo>>,
     /// The diagnostics of failed evaluations, in the order they were found.
     diagnostics: RefCell<Vec<Diagnostic>>,
     /// The operations in progress, innermost last.
@@ -296,6 +353,22 @@ pub(crate) struct EvaluationState {
     cycles: RefCell<Vec<PendingCycle>>,
     /// The identity of the next entry of the active stack.
     next_id: Cell<ActivityId>,
+    /// Where a test cancels the analysis (see [`CancelPoint`]).
+    #[cfg(test)]
+    cancel_at: Cell<Option<CancelPoint>>,
+}
+
+/// A point at which a test sets the cancellation flag, to cancel during an
+/// evaluation deterministically.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CancelPoint {
+    /// When sema is about to start the evaluation of the site, before it
+    /// checks the flag.
+    Evaluation(EvaluationSite),
+    /// When the host has served the function to the interpreter, which
+    /// then stops before its next step.
+    Host(FunctionId),
 }
 
 impl EvaluationState {
@@ -312,11 +385,55 @@ impl EvaluationState {
         self.diagnostics.borrow().clone()
     }
 
+    /// The memoized checked BIR of `function`, if it was built.
+    pub(crate) fn memoized_bir(&self, function: FunctionId) -> Option<CheckedFunctionBir> {
+        self.bir.borrow().get(&function).cloned()
+    }
+
+    /// Memoizes `result` as the checked BIR of `function`, unless a result
+    /// is memoized already, and returns the memoized result.
+    pub(crate) fn memoize_bir(
+        &self,
+        function: FunctionId,
+        result: CheckedFunctionBir,
+    ) -> CheckedFunctionBir {
+        let mut bir = self.bir.borrow_mut();
+        if let Some(memoized) = bir.get(&function) {
+            return memoized.clone();
+        }
+        bir.insert(function, result.clone());
+        self.journal.borrow_mut().push(Memo::Bir(function));
+        result
+    }
+
+    /// Memoizes `result` as the result of evaluating `site`, unless a
+    /// result is memoized already, and returns the memoized result.
+    fn memoize_value(
+        &self,
+        site: EvaluationSite,
+        result: Result<Value, EvaluationFailure>,
+    ) -> Result<Value, EvaluationFailure> {
+        let mut values = self.values.borrow_mut();
+        if let Some(memoized) = values.get(&site) {
+            return memoized.clone();
+        }
+        values.insert(site, result.clone());
+        self.journal.borrow_mut().push(Memo::Value(site));
+        result
+    }
+
+    /// Adds `diagnostic` to the diagnostics of failed evaluations.
+    fn report(&self, diagnostic: Diagnostic) {
+        self.diagnostics.borrow_mut().push(diagnostic);
+        self.journal.borrow_mut().push(Memo::Diagnostic);
+    }
+
     /// Pushes `activity` on the active stack and returns its identity.
     fn push(&self, activity: Activity) -> ActivityId {
         let id = self.next_id.get();
         self.next_id.set(id.saturating_add(1));
-        self.active.borrow_mut().push(Active { id, activity });
+        let mark = self.journal.borrow().len();
+        self.active.borrow_mut().push(Active { id, activity, mark });
         id
     }
 
@@ -354,6 +471,7 @@ impl EvaluationState {
         if let Some(start) = entries.first() {
             self.cycles.borrow_mut().push(PendingCycle {
                 start: start.id,
+                mark: start.mark,
                 members: entries.iter().map(|active| active.id).collect(),
                 chain: chain.clone(),
                 segments: Vec::new(),
@@ -393,6 +511,57 @@ impl EvaluationState {
         *cycles = pending;
         finished
     }
+
+    /// Abandons the entry `id`, which has been popped off the active stack
+    /// without a result (see [abandoned operations](self#abandoned-operations)):
+    /// drops the pending cycles that it starts and, if there is one, rolls
+    /// back everything memoized since the entry began.
+    fn abandon(&self, id: ActivityId) {
+        if let Some(mark) = self
+            .take_started_by(id)
+            .iter()
+            .map(|cycle| cycle.mark)
+            .min()
+        {
+            self.roll_back(mark);
+        }
+    }
+
+    /// Removes the memoizations after the first `mark` entries of the
+    /// journal, the latest first.
+    fn roll_back(&self, mark: usize) {
+        let mut journal = self.journal.borrow_mut();
+        while journal.len() > mark {
+            match journal.pop() {
+                Some(Memo::Value(site)) => {
+                    self.values.borrow_mut().remove(&site);
+                }
+                Some(Memo::Bir(function)) => {
+                    self.bir.borrow_mut().remove(&function);
+                }
+                Some(Memo::Diagnostic) => {
+                    self.diagnostics.borrow_mut().pop();
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// Makes a test cancel the analysis at `point`.
+    #[cfg(test)]
+    pub(crate) fn cancel_at(&self, point: CancelPoint) {
+        self.cancel_at.set(Some(point));
+    }
+
+    /// Sets the cancellation flag of `db` if a test asked to cancel at
+    /// `point`, once.
+    #[cfg(test)]
+    fn reach(&self, db: &Database, point: CancelPoint) {
+        if self.cancel_at.get() == Some(point) {
+            self.cancel_at.set(None);
+            db.execution_policy().cancellation.cancel();
+        }
+    }
 }
 
 /// The checked BIR of the function `function`, built after evaluating the
@@ -403,26 +572,42 @@ impl EvaluationState {
 /// The sites are evaluated also if the function has semantic errors of its
 /// own elsewhere; they are not evaluated if it has syntax errors of its own,
 /// because the parser reports only the first problem of a body.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if an evaluation is canceled; the build is then
+/// [abandoned](self#abandoned-operations).
 pub(crate) fn function_bir(
     db: &Database,
     function: FunctionId,
-) -> (CheckedFunctionBir, Option<Vec<FuncId>>) {
+) -> Result<(CheckedFunctionBir, Option<Vec<FuncId>>), Canceled> {
     let state = db.evaluation_state();
     let id = state.push(Activity::Build(function));
     let mut internal = None;
     let mut failed = false;
+    let mut canceled = false;
     if !db.has_own_syntax_errors(function) {
         for &site in db.sites().of(function) {
             match evaluate_site(db, site) {
-                Ok(_) => {}
-                Err(EvaluationFailure::Internal(error)) => {
+                Ok(Ok(_)) => {}
+                Ok(Err(EvaluationFailure::Internal(error))) => {
                     internal.get_or_insert(BirBuildError::Evaluation { site, error });
                 }
-                Err(EvaluationFailure::NotPerformed | EvaluationFailure::Failed) => failed = true,
+                Ok(Err(EvaluationFailure::NotPerformed | EvaluationFailure::Failed)) => {
+                    failed = true;
+                }
+                Err(Canceled) => {
+                    canceled = true;
+                    break;
+                }
             }
         }
     }
     state.pop(id);
+    if canceled {
+        state.abandon(id);
+        return Err(Canceled);
+    }
     let cycle = state.cycle_through(id);
     finish(db, id);
     let result = if db.has_own_errors(function) {
@@ -434,7 +619,7 @@ pub(crate) fn function_bir(
     } else {
         bir::function(db, function)
     };
-    (result, cycle)
+    Ok((result, cycle))
 }
 
 /// The result of evaluating `site`, memoized per revision.
@@ -443,13 +628,20 @@ pub(crate) fn function_bir(
 /// A site whose evaluation is already in progress closes a cycle; the
 /// request then fails without memoizing anything, and the evaluation in
 /// progress records the result.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the site is not memoized and its evaluation, an
+/// evaluation it depends on or one nested in it is canceled; nothing about
+/// the site is memoized then (see
+/// [abandoned operations](self#abandoned-operations)).
 pub(crate) fn evaluate_site(
     db: &Database,
     site: EvaluationSite,
-) -> Result<Value, EvaluationFailure> {
+) -> Result<Result<Value, EvaluationFailure>, Canceled> {
     let state = db.evaluation_state();
     if let Some(result) = state.values.borrow().get(&site) {
-        return result.clone();
+        return Ok(result.clone());
     }
     if let Some(index) = state.position(Activity::Evaluate(site)) {
         let closing = db
@@ -457,24 +649,35 @@ pub(crate) fn evaluate_site(
             .function(site)
             .and_then(|function| func_id(db, function));
         state.close_cycle(db, index, closing);
-        return Err(EvaluationFailure::Failed);
+        return Ok(Err(EvaluationFailure::Failed));
     }
-    let result = perform(db, site);
-    state
-        .values
-        .borrow_mut()
-        .entry(site)
-        .or_insert(result)
-        .clone()
+    let result = perform(db, site)?;
+    Ok(state.memoize_value(site, result))
 }
 
-/// Evaluates `site`, which is not memoized and not in progress.
-fn perform(db: &Database, site: EvaluationSite) -> Result<Value, EvaluationFailure> {
+/// Evaluates `site`, which is not memoized and not in progress, after
+/// checking the cancellation flag (decision record 0011-execution-policy,
+/// §3).
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the flag is set, or if the evaluation or one it
+/// depends on is canceled.
+fn perform(
+    db: &Database,
+    site: EvaluationSite,
+) -> Result<Result<Value, EvaluationFailure>, Canceled> {
+    let state = db.evaluation_state();
+    #[cfg(test)]
+    state.reach(db, CancelPoint::Evaluation(site));
+    if db.execution_policy().cancellation.is_canceled() {
+        return Err(Canceled);
+    }
     let Some(function) = db.sites().function(site) else {
-        return Err(EvaluationFailure::NotPerformed);
+        return Ok(Err(EvaluationFailure::NotPerformed));
     };
     if db.has_own_syntax_errors(function) || has_errors(db, site) {
-        return Err(EvaluationFailure::NotPerformed);
+        return Ok(Err(EvaluationFailure::NotPerformed));
     }
     for &earlier in db.sites().of(function) {
         if earlier == site {
@@ -482,15 +685,18 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<Value, EvaluationFailu
         }
         // Earlier sites are inputs (bindings) or merely come first; their
         // failures are reported where they occur.
-        let _ = evaluate_site(db, earlier);
+        let _ = evaluate_site(db, earlier)?;
     }
     let unit = unit_name(db, site);
-    let state = db.evaluation_state();
     let id = state.push(Activity::Evaluate(site));
     let result = run(db, site, &unit);
     state.pop(id);
     let result = match result {
         Ok(value) => Ok(value),
+        Err(Run::Canceled) => {
+            state.abandon(id);
+            return Err(Canceled);
+        }
         Err(Run::Build(Failure::CalleeSignatureErrors | Failure::MissingValue)) => {
             Err(EvaluationFailure::NotPerformed)
         }
@@ -503,7 +709,7 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<Value, EvaluationFailu
         Err(Run::Evaluate(error)) => Err(failure(db, site, id, unit, error)),
     };
     finish(db, id);
-    result
+    Ok(result)
 }
 
 /// Runs the function `function` with the interpreter (see
@@ -517,33 +723,46 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<Value, EvaluationFailu
 /// it starts after the entry's BIR is built and only requests BIR, so it
 /// can't be part of a cycle. Nothing about the run itself is memoized or
 /// reported.
-pub(crate) fn interpret(db: &Database, function: FunctionId) -> Result<Value, InterpretError> {
-    let entry = match db.function_bir(function) {
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if building the BIR of the entry or of a function
+/// it calls is canceled, or if the interpreter stops because the
+/// cancellation flag is set.
+pub(crate) fn interpret(
+    db: &Database,
+    function: FunctionId,
+) -> Result<Result<Value, InterpretError>, Canceled> {
+    let entry = match db.function_bir(function)? {
         CheckedFunctionBir::Built(entry) => entry,
-        CheckedFunctionBir::HasErrors => return Err(InterpretError::NotPerformed),
+        CheckedFunctionBir::HasErrors => return Ok(Err(InterpretError::NotPerformed)),
         CheckedFunctionBir::InternalError(error) => {
-            return Err(InterpretError::Internal(
+            return Ok(Err(InterpretError::Internal(
                 EvaluationInternalError::Function {
                     function,
                     error: Box::new(error),
                 },
-            ));
+            )));
         }
     };
-    let host = SemaHost { db };
-    evaluate(&host, &entry, db.execution_policy()).map_err(|error| match error.kind {
+    let host = SemaHost::new(db);
+    let result = evaluate(&host, &entry, db.execution_policy());
+    if host.canceled(&result) {
+        return Err(Canceled);
+    }
+    Ok(result.map_err(|error| match error.kind {
         EvaluationErrorKind::Host(HostError::HasErrors) => InterpretError::NotPerformed,
         EvaluationErrorKind::StepBudgetExhausted { .. }
         | EvaluationErrorKind::CallDepthExceeded { .. } => InterpretError::Failed(error),
         // The run is not on the active stack, so a request of the host closes
         // no cycle, and a function on a cycle has no BIR: a cycle error
-        // here is a compiler bug.
+        // here is a compiler bug. A canceled run is handled above.
         EvaluationErrorKind::Host(HostError::Cycle { .. } | HostError::Internal(_))
         | EvaluationErrorKind::Internal(_)
         | EvaluationErrorKind::Canceled => {
             InterpretError::Internal(EvaluationInternalError::Interpretation { function, error })
         }
-    })
+    }))
 }
 
 /// Why [`run`] produced no value.
@@ -552,6 +771,9 @@ enum Run {
     Build(Failure),
     /// The interpreter failed.
     Evaluate(EvaluationError),
+    /// The evaluation was canceled: the interpreter stopped because the flag
+    /// is set, or a BIR build that the host started was canceled.
+    Canceled,
 }
 
 /// Builds the unit of `site`, named `unit`, and evaluates it with the
@@ -560,8 +782,12 @@ enum Run {
 /// §1).
 fn run(db: &Database, site: EvaluationSite, unit: &str) -> Result<Value, Run> {
     let unit = bir::unit(db, site, unit).map_err(Run::Build)?;
-    let host = SemaHost { db };
-    evaluate(&host, &unit, db.execution_policy()).map_err(Run::Evaluate)
+    let host = SemaHost::new(db);
+    let result = evaluate(&host, &unit, db.execution_policy());
+    if host.canceled(&result) {
+        return Err(Run::Canceled);
+    }
+    result.map_err(Run::Evaluate)
 }
 
 /// The failure of the evaluation `id` of `site` (unit `unit`) with the
@@ -639,10 +865,7 @@ fn finish(db: &Database, id: ActivityId) {
 
 /// Adds `diagnostic` to the diagnostics of failed evaluations.
 fn report(db: &Database, diagnostic: Diagnostic) {
-    db.evaluation_state()
-        .diagnostics
-        .borrow_mut()
-        .push(diagnostic);
+    db.evaluation_state().report(diagnostic);
 }
 
 /// Whether `site` has errors of its own that are already reported: it has
@@ -867,9 +1090,32 @@ fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnos
 /// The compiler host of the evaluations of a database (decision record
 /// 0010-interpreter-and-host-interface, §4): serves the checked BIR of each
 /// function, building it on demand, and detects cycles.
+///
+/// A host serves one run of the interpreter.
 struct SemaHost<'db> {
     /// The database whose functions are served.
     db: &'db Database,
+    /// Whether a BIR build that the host started was canceled; the host
+    /// then stops the run with an error that only carries the message.
+    canceled: Cell<bool>,
+}
+
+impl<'db> SemaHost<'db> {
+    /// A host for one run that serves the functions of `db`.
+    const fn new(db: &'db Database) -> Self {
+        Self {
+            db,
+            canceled: Cell::new(false),
+        }
+    }
+
+    /// Whether the run that ended with `result` was canceled: the
+    /// interpreter stopped because the flag is set, or the host stopped it
+    /// because a build was canceled.
+    fn canceled(&self, result: &Result<Value, EvaluationError>) -> bool {
+        self.canceled.get()
+            || matches!(result, Err(error) if error.kind == EvaluationErrorKind::Canceled)
+    }
 }
 
 impl Host for SemaHost<'_> {
@@ -887,20 +1133,263 @@ impl Host for SemaHost<'_> {
             let chain = state.close_cycle(self.db, index, Some(id));
             return Err(HostError::Cycle { chain });
         }
-        match self.db.function_bir_tracked(function) {
-            (CheckedFunctionBir::Built(function), _) => Ok(function),
-            (CheckedFunctionBir::HasErrors, Some(chain)) => Err(HostError::Cycle { chain }),
-            (CheckedFunctionBir::HasErrors, None) => Err(HostError::HasErrors),
-            (CheckedFunctionBir::InternalError(error), _) => {
+        let result = match self.db.function_bir_tracked(function) {
+            Ok((CheckedFunctionBir::Built(function), _)) => Ok(function),
+            Ok((CheckedFunctionBir::HasErrors, Some(chain))) => Err(HostError::Cycle { chain }),
+            Ok((CheckedFunctionBir::HasErrors, None)) => Err(HostError::HasErrors),
+            Ok((CheckedFunctionBir::InternalError(error), _)) => {
                 Err(HostError::Internal(error.to_string()))
             }
-        }
+            Err(Canceled) => {
+                // The run stops with this error, and the caller of the
+                // interpreter sees that it was canceled.
+                self.canceled.set(true);
+                Err(HostError::Internal(Canceled.to_string()))
+            }
+        };
+        #[cfg(test)]
+        state.reach(self.db, CancelPoint::Host(function));
+        result
     }
 }
-
 #[cfg(test)]
 mod tests {
+    use backseat_ast::lower;
+    use backseat_base::SourceMap;
+
     use super::*;
+    use crate::CheckedBir;
+
+    /// A database whose input is `text`.
+    fn database(text: &str) -> Database {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone())
+    }
+
+    /// The function named `name`.
+    fn function(db: &Database, name: &str) -> FunctionId {
+        match db.lookup(name) {
+            Some(crate::Definition::Function(id)) => id,
+            other => panic!("`{name}` is not a function: {other:?}"),
+        }
+    }
+
+    /// The evaluation sites of the function named `name`.
+    fn sites(db: &Database, name: &str) -> Vec<EvaluationSite> {
+        db.sites().of(function(db, name)).to_vec()
+    }
+
+    /// Whether a result of `site` is memoized.
+    fn is_memoized(db: &Database, site: EvaluationSite) -> bool {
+        db.evaluation_state().values.borrow().contains_key(&site)
+    }
+
+    /// Whether the BIR of the function named `name` is memoized.
+    fn is_built(db: &Database, name: &str) -> bool {
+        db.evaluation_state()
+            .memoized_bir(function(db, name))
+            .is_some()
+    }
+
+    /// Resets the cancellation flag of `db`.
+    fn reset(db: &Database) {
+        db.execution_policy().cancellation.reset();
+    }
+
+    /// `main` evaluates `early` (independent), then `outer`, whose BIR needs
+    /// the nested evaluation of `inner`.
+    const NESTED: &str = "function main() ~> I32 {\n    comptime let early = one();\n    comptime outer()\n}\n\
+                          function outer() ~> I32 {\n    comptime inner()\n}\n\
+                          function inner() ~> I32 {\n    42\n}\n\
+                          function one() ~> I32 {\n    1\n}\n";
+
+    #[test]
+    fn a_nested_evaluation_canceled_during_an_evaluation_memoizes_nothing_that_depends_on_it() {
+        let db = database(NESTED);
+        let [early, transfer] = sites(&db, "main")[..] else {
+            panic!("`main` should have two sites");
+        };
+        let [nested] = sites(&db, "outer")[..] else {
+            panic!("`outer` should have one site");
+        };
+        // The flag is set while the evaluation of `comptime outer()` runs,
+        // when the nested evaluation is about to start.
+        db.evaluation_state()
+            .cancel_at(CancelPoint::Evaluation(nested));
+        assert_eq!(db.diagnostics(), Err(Canceled));
+
+        // The nested evaluation, the BIR of `outer`, the evaluation that
+        // needed it, the BIR of `main` and the diagnostics are not memoized.
+        for site in [nested, transfer] {
+            assert!(!is_memoized(&db, site), "{site:?}");
+        }
+        assert!(!is_built(&db, "outer"));
+        assert!(!is_built(&db, "main"));
+        assert_eq!(db.evaluation_state().diagnostics(), []);
+        // The independent results that were completed before stay valid.
+        assert_eq!(db.memoized_value(early), Some(Value::I32(1)));
+        assert!(is_built(&db, "one"));
+
+        reset(&db);
+        assert_eq!(db.diagnostics(), Ok(&[][..]));
+        assert_eq!(db.comptime_value(transfer), Ok(Some(Ok(Value::I32(42)))));
+        assert_eq!(db.comptime_value(nested), Ok(Some(Ok(Value::I32(42)))));
+        assert!(matches!(db.bir(), Ok(CheckedBir::Built(_))));
+    }
+
+    #[test]
+    fn an_evaluation_canceled_in_the_interpreter_memoizes_nothing_that_depends_on_it() {
+        let db = database(NESTED);
+        let [early, transfer] = sites(&db, "main")[..] else {
+            panic!("`main` should have two sites");
+        };
+        // The flag is set when the host has served `one`, so the
+        // interpreter stops before its next step.
+        db.evaluation_state()
+            .cancel_at(CancelPoint::Host(function(&db, "one")));
+        let main = function(&db, "main");
+        assert_eq!(db.function_bir(main), Err(Canceled));
+        assert!(!is_memoized(&db, early));
+        assert!(!is_memoized(&db, transfer));
+        assert!(!is_built(&db, "main"));
+        assert!(is_built(&db, "one"));
+
+        reset(&db);
+        assert!(matches!(
+            db.function_bir(main),
+            Ok(CheckedFunctionBir::Built(_))
+        ));
+        assert_eq!(db.memoized_value(early), Some(Value::I32(1)));
+    }
+
+    #[test]
+    fn a_run_canceled_while_a_function_is_built_is_canceled() {
+        // Interpreting `main` requests the BIR of `outer`, whose evaluation is
+        // canceled; the host stops the run.
+        let text = "function main() ~> I32 {\n    outer()\n}\n\
+                    function outer() ~> I32 {\n    comptime inner()\n}\n\
+                    function inner() ~> I32 {\n    42\n}\n";
+        let db = database(text);
+        let [nested] = sites(&db, "outer")[..] else {
+            panic!("`outer` should have one site");
+        };
+        let main = function(&db, "main");
+        assert!(matches!(
+            db.function_bir(main),
+            Ok(CheckedFunctionBir::Built(_))
+        ));
+        db.evaluation_state()
+            .cancel_at(CancelPoint::Evaluation(nested));
+        assert_eq!(db.interpret(main), Err(Canceled));
+        assert!(!is_memoized(&db, nested));
+        assert!(!is_built(&db, "outer"));
+        assert!(is_built(&db, "main"));
+
+        reset(&db);
+        assert_eq!(db.interpret(main), Ok(Ok(Value::I32(42))));
+    }
+
+    #[test]
+    fn a_canceled_cycle_start_rolls_back_what_depends_on_the_cycle() {
+        // Evaluating `a` closes the cycle f → g → f, which starts at the build
+        // of `f`: `a` fails without a diagnostic of its own, and the cycle is
+        // reported when the build of `f` finishes. The build is canceled
+        // before that, at the evaluation of `comptime h()`.
+        let text = "function f() ~> I32 {\n    comptime let a = g();\n    comptime h()\n}\n\
+                    function g() ~> I32 {\n    f()\n}\n\
+                    function h() ~> I32 {\n    1\n}\n\
+                    function main() ~> I32 {\n    0\n}\n";
+        let db = database(text);
+        let [a, later] = sites(&db, "f")[..] else {
+            panic!("`f` should have two sites");
+        };
+        db.evaluation_state()
+            .cancel_at(CancelPoint::Evaluation(later));
+        assert_eq!(db.diagnostics(), Err(Canceled));
+        // The failure of `a` depends on the pending cycle: it is rolled back,
+        // together with everything memoized since the build of `f` began.
+        assert!(!is_memoized(&db, a));
+        assert!(!is_built(&db, "g"));
+        assert!(!is_built(&db, "f"));
+        assert!(db.evaluation_state().cycles.borrow().is_empty());
+        assert_eq!(db.evaluation_state().diagnostics(), []);
+
+        // After the reset, the cycle is reported once, as without
+        // cancellation.
+        reset(&db);
+        let expected = database(text);
+        assert_eq!(db.diagnostics(), expected.diagnostics());
+        let codes: Vec<_> = db
+            .diagnostics()
+            .unwrap()
+            .iter()
+            .filter_map(|diagnostic| diagnostic.code().map(DiagnosticCode::as_str))
+            .collect();
+        assert_eq!(codes, ["E0041"]);
+    }
+
+    #[test]
+    fn internal_errors_of_the_host_are_internal_errors_of_the_evaluation() {
+        // Only a compiler bug can give a called function an internal error;
+        // simulate it.
+        let db = database(
+            "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n",
+        );
+        let bug = BirBuildError::MissingTailExpression {
+            function: function(&db, "answer"),
+        };
+        db.evaluation_state().memoize_bir(
+            function(&db, "answer"),
+            CheckedFunctionBir::InternalError(bug.clone()),
+        );
+        let [site] = sites(&db, "main")[..] else {
+            panic!("`main` should have one site");
+        };
+        let Ok(Some(Err(EvaluationFailure::Internal(error)))) = db.comptime_value(site) else {
+            panic!("the evaluation should be an internal error");
+        };
+        assert!(matches!(
+            &error,
+            EvaluationInternalError::Interpreter { unit, .. } if unit == "comptime@6:5"
+        ));
+        assert_eq!(
+            error.to_string(),
+            format!("the compile-time evaluation comptime@6:5 failed: {bug}")
+        );
+
+        // Interpreting a function that calls it is an internal error too.
+        let db = database(
+            "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n",
+        );
+        let main = function(&db, "main");
+        db.evaluation_state().memoize_bir(
+            function(&db, "answer"),
+            CheckedFunctionBir::InternalError(bug.clone()),
+        );
+        let Ok(Err(InterpretError::Internal(error))) = db.interpret(main) else {
+            panic!("the run should be an internal error");
+        };
+        assert!(matches!(
+            &error,
+            EvaluationInternalError::Interpretation { function, .. } if *function == main
+        ));
+        assert_eq!(
+            error.to_string(),
+            format!("interpreting the function {main} failed: {bug}")
+        );
+    }
+
+    #[test]
+    fn binding_units_are_named_after_the_comptime_of_the_statement() {
+        let db = database(
+            "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n",
+        );
+        let binding = sites(&db, "main")[0];
+        assert!(matches!(binding, EvaluationSite::Binding(_)));
+        assert_eq!(unit_name(&db, binding), "comptime@6:5");
+    }
 
     #[test]
     fn line_col_counts_lines_and_characters() {

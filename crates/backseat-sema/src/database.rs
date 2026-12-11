@@ -1,8 +1,7 @@
 //! The semantic database: input, revision, memoized derived results and the
 //! query interface.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -16,7 +15,7 @@ use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures
 use crate::builtins;
 use crate::entry_point;
 use crate::evaluation::{
-    self, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
+    self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
 use crate::resolve::{self, node_span};
 use crate::scope::{BodyScopes, FileScope};
@@ -123,11 +122,6 @@ struct Derived {
     evaluation: EvaluationState,
     /// The BIR signatures of the functions.
     bir_signatures: OnceLock<Result<Signatures, BirBuildError>>,
-    /// The checked BIR of each function requested so far.
-    ///
-    /// A function's BIR is built without holding a borrow, and inserted
-    /// afterwards, so building may request the BIR of other functions.
-    function_bir: RefCell<HashMap<FunctionId, CheckedFunctionBir>>,
     /// The BIR program of the file, or `None` if the file has errors.
     bir: OnceLock<Option<Result<Program, BirBuildError>>>,
 }
@@ -373,17 +367,26 @@ impl Database {
     ///
     /// Tools report all diagnostics of a file with
     /// [`diagnostics`](Self::diagnostics), which includes these.
-    #[must_use]
-    pub fn semantic_diagnostics(&self) -> &[Diagnostic] {
-        self.derived.semantic_diagnostics.get_or_init(|| {
-            let mut diagnostics = self.check_diagnostics().to_vec();
-            for (id, _) in self.ast.functions() {
-                let _ = self.function_bir(id);
-            }
-            diagnostics.extend(self.derived.evaluation.diagnostics());
-            sort_by_position(&mut diagnostics);
-            diagnostics
-        })
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if an evaluation is canceled (see the
+    /// [crate documentation](crate#cancellation)); nothing that depends on
+    /// it is memoized.
+    pub fn semantic_diagnostics(&self) -> Result<&[Diagnostic], Canceled> {
+        if let Some(diagnostics) = self.derived.semantic_diagnostics.get() {
+            return Ok(diagnostics);
+        }
+        let mut diagnostics = self.check_diagnostics().to_vec();
+        for (id, _) in self.ast.functions() {
+            self.function_bir(id)?;
+        }
+        diagnostics.extend(self.derived.evaluation.diagnostics());
+        sort_by_position(&mut diagnostics);
+        Ok(self
+            .derived
+            .semantic_diagnostics
+            .get_or_init(|| diagnostics))
     }
 
     /// All diagnostics of the file: the [syntax diagnostics](Self::syntax_diagnostics)
@@ -397,24 +400,34 @@ impl Database {
     /// diagnostics (in the order of
     /// [`semantic_diagnostics`](Self::semantic_diagnostics)); diagnostics
     /// without a primary label come last.
-    #[must_use]
-    pub fn diagnostics(&self) -> &[Diagnostic] {
-        self.derived.diagnostics.get_or_init(|| {
-            let mut diagnostics = self.syntax_diagnostics.as_slice().to_vec();
-            diagnostics.extend_from_slice(self.semantic_diagnostics());
-            sort_by_position(&mut diagnostics);
-            diagnostics
-        })
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if an evaluation is canceled (see
+    /// [`semantic_diagnostics`](Self::semantic_diagnostics)).
+    pub fn diagnostics(&self) -> Result<&[Diagnostic], Canceled> {
+        if let Some(diagnostics) = self.derived.diagnostics.get() {
+            return Ok(diagnostics);
+        }
+        let mut diagnostics = self.syntax_diagnostics.as_slice().to_vec();
+        diagnostics.extend_from_slice(self.semantic_diagnostics()?);
+        sort_by_position(&mut diagnostics);
+        Ok(self.derived.diagnostics.get_or_init(|| diagnostics))
     }
 
     /// Whether the file has errors: a [diagnostic](Self::diagnostics) of
     /// severity [`Severity::Error`], syntax or semantic, a failed
     /// compile-time evaluation included.
-    #[must_use]
-    pub fn has_errors(&self) -> bool {
-        self.diagnostics()
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if an evaluation is canceled (see
+    /// [`semantic_diagnostics`](Self::semantic_diagnostics)).
+    pub fn has_errors(&self) -> Result<bool, Canceled> {
+        Ok(self
+            .diagnostics()?
             .iter()
-            .any(|diagnostic| diagnostic.severity() == Severity::Error)
+            .any(|diagnostic| diagnostic.severity() == Severity::Error))
     }
 
     /// The checked BIR of one function, or why there is none (decision
@@ -448,9 +461,15 @@ impl Database {
     /// The result is memoized per revision: within a revision, every call
     /// returns the same shared function. A function that does not exist in
     /// the input is an [internal error](BirBuildError::MissingNode).
-    #[must_use]
-    pub fn function_bir(&self, function: FunctionId) -> CheckedFunctionBir {
-        self.function_bir_tracked(function).0
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if an evaluation is canceled (see the
+    /// [crate documentation](crate#cancellation)); neither the function's
+    /// BIR nor anything that depends on the canceled evaluation is
+    /// memoized.
+    pub fn function_bir(&self, function: FunctionId) -> Result<CheckedFunctionBir, Canceled> {
+        Ok(self.function_bir_tracked(function)?.0)
     }
 
     /// The result of an evaluation site (decision record
@@ -467,10 +486,21 @@ impl Database {
     /// at most once per revision, whichever query asks first. Evaluating a
     /// site first evaluates the earlier sites of the same body. See the
     /// [crate documentation](crate#compile-time-evaluation).
-    #[must_use]
-    pub fn comptime_value(&self, site: EvaluationSite) -> Option<Result<Value, EvaluationFailure>> {
-        self.sites().function(site)?;
-        Some(evaluation::evaluate_site(self, site))
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if the site is not memoized and its evaluation,
+    /// an evaluation it depends on or one nested in it is canceled (see the
+    /// [crate documentation](crate#cancellation)); the site's result is not
+    /// memoized then.
+    pub fn comptime_value(
+        &self,
+        site: EvaluationSite,
+    ) -> Result<Option<Result<Value, EvaluationFailure>>, Canceled> {
+        if self.sites().function(site).is_none() {
+            return Ok(None);
+        }
+        evaluation::evaluate_site(self, site).map(Some)
     }
 
     /// Runs the function `function` with the interpreter and returns its
@@ -492,7 +522,11 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns an [`InterpretError`]:
+    /// Returns [`Canceled`] if building the BIR of the function or of a
+    /// function it calls is canceled, or if the run is canceled (see the
+    /// [crate documentation](crate#cancellation)).
+    ///
+    /// Otherwise the inner result is an [`InterpretError`]:
     ///
     /// - [`NotPerformed`](InterpretError::NotPerformed) if the function or a
     ///   function it calls has no BIR because of errors that
@@ -505,13 +539,14 @@ impl Database {
     /// - [`Internal`](InterpretError::Internal) for a violated invariant,
     ///   such as a function that does not exist in the input
     ///   ([`EvaluationInternalError::Function`]) or an internal error of the
-    ///   interpreter ([`EvaluationInternalError::Interpretation`]). Until
-    ///   queries can be canceled (#159), a canceled run is an internal
-    ///   error as well.
+    ///   interpreter ([`EvaluationInternalError::Interpretation`]).
     ///
     /// [`EvaluationInternalError::Function`]: crate::EvaluationInternalError::Function
     /// [`EvaluationInternalError::Interpretation`]: crate::EvaluationInternalError::Interpretation
-    pub fn interpret(&self, function: FunctionId) -> Result<Value, InterpretError> {
+    pub fn interpret(
+        &self,
+        function: FunctionId,
+    ) -> Result<Result<Value, InterpretError>, Canceled> {
         evaluation::interpret(self, function)
     }
 
@@ -519,24 +554,23 @@ impl Database {
     /// [`function_bir`](Self::function_bir)), and, if it was built by this
     /// call as a member of a pending evaluation cycle that it does not
     /// start, the cycle's chain of functions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if the build is canceled; nothing is memoized
+    /// then.
     pub(crate) fn function_bir_tracked(
         &self,
         function: FunctionId,
-    ) -> (CheckedFunctionBir, Option<Vec<FuncId>>) {
-        if let Some(result) = self.derived.function_bir.borrow().get(&function) {
-            return (result.clone(), None);
+    ) -> Result<(CheckedFunctionBir, Option<Vec<FuncId>>), Canceled> {
+        let state = &self.derived.evaluation;
+        if let Some(result) = state.memoized_bir(function) {
+            return Ok((result, None));
         }
         // No borrow is held while building, which may evaluate and request
         // the BIR of other functions.
-        let (result, cycle) = evaluation::function_bir(self, function);
-        let result = self
-            .derived
-            .function_bir
-            .borrow_mut()
-            .entry(function)
-            .or_insert(result)
-            .clone();
-        (result, cycle)
+        let (result, cycle) = evaluation::function_bir(self, function)?;
+        Ok((state.memoize_bir(function, result), cycle))
     }
 
     /// The checked BIR program of the file, assembled from the
@@ -558,17 +592,28 @@ impl Database {
     /// Only the BIR of a file without errors is built, so every caller gets
     /// checked, executable BIR (architecture document §3.3). The result is
     /// memoized per revision.
-    #[must_use]
-    pub fn bir(&self) -> CheckedBir<'_> {
-        let result = self
-            .derived
-            .bir
-            .get_or_init(|| (!self.has_errors()).then(|| bir::program(self)));
-        match result {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if an evaluation is canceled while the file is
+    /// checked (see [`has_errors`](Self::has_errors)); nothing that depends
+    /// on it is memoized.
+    pub fn bir(&self) -> Result<CheckedBir<'_>, Canceled> {
+        let result = if let Some(result) = self.derived.bir.get() {
+            result
+        } else {
+            let result = if self.has_errors()? {
+                None
+            } else {
+                Some(bir::program(self)?)
+            };
+            self.derived.bir.get_or_init(|| result)
+        };
+        Ok(match result {
             Some(Ok(program)) => CheckedBir::Built(program),
             Some(Err(error)) => CheckedBir::InternalError(error.clone()),
             None => CheckedBir::HasErrors,
-        }
+        })
     }
 
     /// Whether the function `function` has errors of its own: a syntax or
@@ -749,15 +794,14 @@ mod tests {
         // Only a compiler bug can make the memoized result inconsistent with
         // the diagnostics; simulate it.
         db.derived
-            .function_bir
-            .borrow_mut()
-            .insert(main, CheckedFunctionBir::HasErrors);
+            .evaluation
+            .memoize_bir(main, CheckedFunctionBir::HasErrors);
         let error = BirBuildError::UnexpectedFunctionErrors { function: main };
         assert_eq!(
             error.to_string(),
             format!("internal error: {main} has errors, but the file has none")
         );
-        assert_eq!(db.bir(), CheckedBir::InternalError(error));
+        assert_eq!(db.bir(), Ok(CheckedBir::InternalError(error)));
     }
 
     #[test]

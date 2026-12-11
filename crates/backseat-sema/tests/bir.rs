@@ -71,12 +71,12 @@ impl Analyzed {
         let analyzed = Self::new(text);
         assert_eq!(analyzed.syntax_errors, 0, "{text}");
         assert!(
-            analyzed.db.diagnostics().is_empty(),
+            analyzed.db.diagnostics().unwrap().is_empty(),
             "{text}: {:#?}",
-            analyzed.db.diagnostics()
+            analyzed.db.diagnostics().unwrap()
         );
-        let CheckedBir::Built(program) = analyzed.db.bir() else {
-            panic!("{text} should have BIR: {:?}", analyzed.db.bir());
+        let CheckedBir::Built(program) = analyzed.db.bir().unwrap() else {
+            panic!("{text} should have BIR: {:?}", analyzed.db.bir().unwrap());
         };
         let program = program.clone();
         assert_eq!(program.validate(), Ok(()));
@@ -180,9 +180,12 @@ fn files_with_semantic_diagnostics_have_no_bir() {
     ] {
         let analyzed = Analyzed::new(text);
         assert_eq!(analyzed.syntax_errors, 0, "{text}");
-        assert!(!analyzed.db.semantic_diagnostics().is_empty(), "{text}");
-        assert!(analyzed.db.has_errors(), "{text}");
-        assert_eq!(analyzed.db.bir(), CheckedBir::HasErrors, "{text}");
+        assert!(
+            !analyzed.db.semantic_diagnostics().unwrap().is_empty(),
+            "{text}"
+        );
+        assert!(analyzed.db.has_errors().unwrap(), "{text}");
+        assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors, "{text}");
     }
 }
 
@@ -207,12 +210,12 @@ fn files_with_syntax_diagnostics_have_no_bir() {
         let analyzed = Analyzed::new(text);
         assert!(analyzed.syntax_errors > 0, "{text}");
         assert_eq!(
-            analyzed.db.semantic_diagnostics(),
+            analyzed.db.semantic_diagnostics().unwrap(),
             [],
             "{text} should have no semantic diagnostics"
         );
-        assert!(analyzed.db.has_errors(), "{text}");
-        assert_eq!(analyzed.db.bir(), CheckedBir::HasErrors, "{text}");
+        assert!(analyzed.db.has_errors().unwrap(), "{text}");
+        assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors, "{text}");
     }
 }
 
@@ -242,9 +245,9 @@ fn error_nodes_without_syntax_diagnostics_are_internal_errors() {
         .unwrap();
 
     let db = Database::new("", ast, Diagnostics::new());
-    assert_eq!(db.diagnostics(), []);
+    assert_eq!(db.diagnostics().unwrap(), []);
     assert_eq!(
-        db.bir(),
+        db.bir().unwrap(),
         CheckedBir::InternalError(BirBuildError::ErrorRecoveryArtifact { node: tail.into() })
     );
 }
@@ -252,10 +255,10 @@ fn error_nodes_without_syntax_diagnostics_are_internal_errors() {
 #[test]
 fn bir_is_memoized_per_revision() {
     let mut analyzed = Analyzed::new(REFERENCE_PROGRAM);
-    let CheckedBir::Built(first) = analyzed.db.bir() else {
+    let CheckedBir::Built(first) = analyzed.db.bir().unwrap() else {
         panic!("expected BIR");
     };
-    let CheckedBir::Built(second) = analyzed.db.bir() else {
+    let CheckedBir::Built(second) = analyzed.db.bir().unwrap() else {
         panic!("expected BIR");
     };
     assert!(std::ptr::eq(first, second));
@@ -268,5 +271,5 @@ fn bir_is_memoized_per_revision() {
     analyzed
         .db
         .set_input(text, lower(&parse).unwrap(), parse.diagnostics().clone());
-    assert_eq!(analyzed.db.bir(), CheckedBir::HasErrors);
+    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
 }

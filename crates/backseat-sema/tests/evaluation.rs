@@ -3,7 +3,7 @@
 //! §4–§8, and 0011-execution-policy): the values of evaluation sites, the
 //! constants in the runtime BIR, nested evaluations, cycles (`E0041`), the
 //! budgets (`E0042`, `E0043`) with their call-stack labels, the execution
-//! policy as an input of the database, and internal errors. Diagnostics are
+//! policy as an input of the database, and cancellation. Diagnostics are
 //! compared as rendered text with reviewed `insta` snapshots in
 //! `tests/snapshots/`. ASTs are built by parsing and lowering source text.
 #![cfg(test)]
@@ -13,8 +13,8 @@ use backseat_base::SourceMap;
 use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer};
 use backseat_ir::FuncId;
 use backseat_sema::{
-    BirBuildError, CheckedBir, CheckedFunctionBir, Database, Definition, EvaluationFailure,
-    EvaluationInternalError, EvaluationSite, ExecutionPolicy, Value,
+    Canceled, CheckedBir, CheckedFunctionBir, Database, Definition, EvaluationFailure,
+    EvaluationSite, ExecutionPolicy, Value,
 };
 
 /// The first reference program of Milestone 2 (`comptime answer()`).
@@ -95,13 +95,14 @@ impl Analyzed {
 
     /// The value of the only evaluation site of the function `name`.
     fn value(&self, name: &str) -> Result<Value, EvaluationFailure> {
-        self.db.comptime_value(self.site(name)).unwrap()
+        self.db.comptime_value(self.site(name)).unwrap().unwrap()
     }
 
     /// The codes of all diagnostics.
     fn codes(&self) -> Vec<&str> {
         self.db
             .diagnostics()
+            .unwrap()
             .iter()
             .map(|diagnostic| diagnostic.code().map_or("", DiagnosticCode::as_str))
             .collect()
@@ -111,15 +112,15 @@ impl Analyzed {
     fn rendered(&self) -> String {
         let mut output = Vec::new();
         Renderer::new(&self.sources, ColorMode::Disabled)
-            .render_all(self.db.diagnostics(), &mut output)
+            .render_all(self.db.diagnostics().unwrap(), &mut output)
             .unwrap();
         String::from_utf8(output).unwrap()
     }
 
     /// The BIR dump of the program, which must be built.
     fn dump(&self) -> String {
-        let CheckedBir::Built(program) = self.db.bir() else {
-            panic!("the program should have BIR: {:?}", self.db.bir());
+        let CheckedBir::Built(program) = self.db.bir().unwrap() else {
+            panic!("the program should have BIR: {:?}", self.db.bir().unwrap());
         };
         assert_eq!(program.validate(), Ok(()));
         program.dump()
@@ -127,7 +128,7 @@ impl Analyzed {
 
     /// The only diagnostic; fails if there is not exactly one.
     fn single_diagnostic(&self) -> &Diagnostic {
-        let diagnostics = self.db.diagnostics();
+        let diagnostics = self.db.diagnostics().unwrap();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
         &diagnostics[0]
     }
@@ -159,7 +160,7 @@ fn call_depth(limit: u32) -> ExecutionPolicy {
 #[test]
 fn comptime_answer_dump() {
     let analyzed = Analyzed::new(COMPTIME_ANSWER);
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
     let dump = analyzed.dump();
     insta::assert_snapshot!(dump);
     let main = dump.split("function fn1 main").nth(1).unwrap();
@@ -170,7 +171,7 @@ fn comptime_answer_dump() {
 #[test]
 fn comptime_let_dump() {
     let analyzed = Analyzed::new(COMPTIME_LET);
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
     let dump = analyzed.dump();
     insta::assert_snapshot!(dump);
     // The runtime body of `main` is the same as in the first program.
@@ -187,11 +188,11 @@ fn the_reference_programs_evaluate_to_42() {
         panic!("expected two sites");
     };
     assert_eq!(
-        analyzed.db.comptime_value(binding),
+        analyzed.db.comptime_value(binding).unwrap(),
         Some(Ok(Value::I32(42)))
     );
     assert_eq!(
-        analyzed.db.comptime_value(transfer),
+        analyzed.db.comptime_value(transfer).unwrap(),
         Some(Ok(Value::I32(42)))
     );
 }
@@ -199,7 +200,8 @@ fn the_reference_programs_evaluate_to_42() {
 #[test]
 fn the_transfer_is_a_constant_with_the_span_of_the_comptime_expression() {
     let analyzed = Analyzed::new(COMPTIME_ANSWER);
-    let CheckedFunctionBir::Built(main) = analyzed.db.function_bir(analyzed.function("main"))
+    let CheckedFunctionBir::Built(main) =
+        analyzed.db.function_bir(analyzed.function("main")).unwrap()
     else {
         panic!("`main` should have BIR");
     };
@@ -217,11 +219,11 @@ fn querying_a_value_first_gives_the_same_results() {
         panic!("expected two sites");
     };
     assert_eq!(
-        analyzed.db.comptime_value(transfer),
+        analyzed.db.comptime_value(transfer).unwrap(),
         Some(Ok(Value::I32(42)))
     );
     assert_eq!(
-        analyzed.db.comptime_value(binding),
+        analyzed.db.comptime_value(binding).unwrap(),
         Some(Ok(Value::I32(42)))
     );
     assert_eq!(analyzed.dump(), Analyzed::new(COMPTIME_LET).dump());
@@ -238,11 +240,11 @@ fn bindings_hold_values_and_functions_and_may_shadow() {
          comptime let answer = answer;\n    \
          comptime answer\n}\n",
     );
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
     let values: Vec<_> = analyzed
         .sites("main")
         .into_iter()
-        .map(|site| analyzed.db.comptime_value(site).unwrap())
+        .map(|site| analyzed.db.comptime_value(site).unwrap().unwrap())
         .collect();
     let answer = Value::Function(FuncId::new(0));
     assert_eq!(
@@ -282,7 +284,8 @@ fn comptime_value_is_none_for_ids_that_are_no_evaluation_sites() {
     assert_eq!(
         analyzed
             .db
-            .comptime_value(EvaluationSite::Transfer(*initializer)),
+            .comptime_value(EvaluationSite::Transfer(*initializer))
+            .unwrap(),
         None
     );
 
@@ -296,11 +299,15 @@ fn comptime_value_is_none_for_ids_that_are_no_evaluation_sites() {
     assert_eq!(
         analyzed
             .db
-            .comptime_value(EvaluationSite::Transfer(answer_tail)),
+            .comptime_value(EvaluationSite::Transfer(answer_tail))
+            .unwrap(),
         None
     );
     let other = Analyzed::new("function main() ~> I32 { 0 }");
-    assert_eq!(other.db.comptime_value(analyzed.sites("main")[0]), None);
+    assert_eq!(
+        other.db.comptime_value(analyzed.sites("main")[0]).unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -313,7 +320,7 @@ fn compile_time_code_in_a_function_called_at_compile_time_is_evaluated() {
          function forty_two() ~> I32 {\n    comptime base()\n}\n\
          function base() ~> I32 {\n    42\n}\n",
     );
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
     assert_eq!(analyzed.value("main"), Ok(Value::I32(42)));
     assert_eq!(analyzed.value("forty_two"), Ok(Value::I32(42)));
     insta::assert_snapshot!(analyzed.dump());
@@ -332,14 +339,17 @@ fn evaluations_in_functions_that_are_never_called_are_performed() {
     assert_eq!(analyzed.codes(), ["E0043"]);
     assert_eq!(analyzed.value("unused"), Err(EvaluationFailure::Failed));
     assert_eq!(
-        analyzed.db.function_bir(analyzed.function("unused")),
+        analyzed
+            .db
+            .function_bir(analyzed.function("unused"))
+            .unwrap(),
         CheckedFunctionBir::HasErrors
     );
     assert!(matches!(
-        analyzed.db.function_bir(analyzed.function("main")),
+        analyzed.db.function_bir(analyzed.function("main")).unwrap(),
         CheckedFunctionBir::Built(_)
     ));
-    assert_eq!(analyzed.db.bir(), CheckedBir::HasErrors);
+    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
 }
 
 #[test]
@@ -364,15 +374,15 @@ fn unbounded_recursion_reports_the_call_depth_limit() {
     );
     assert_eq!(analyzed.value("main"), Err(EvaluationFailure::Failed));
     assert_eq!(
-        analyzed.db.function_bir(analyzed.function("main")),
+        analyzed.db.function_bir(analyzed.function("main")).unwrap(),
         CheckedFunctionBir::HasErrors
     );
     // The recursive function itself has BIR; only the evaluation fails.
     assert!(matches!(
-        analyzed.db.function_bir(analyzed.function("f")),
+        analyzed.db.function_bir(analyzed.function("f")).unwrap(),
         CheckedFunctionBir::Built(_)
     ));
-    assert_eq!(analyzed.db.bir(), CheckedBir::HasErrors);
+    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
 }
 
 #[test]
@@ -425,7 +435,7 @@ fn self_cycle_diagnostic() {
     assert_eq!(diagnostic.notes(), ["cycle: f → f"]);
     assert_eq!(analyzed.value("f"), Err(EvaluationFailure::Failed));
     assert_eq!(
-        analyzed.db.function_bir(analyzed.function("f")),
+        analyzed.db.function_bir(analyzed.function("f")).unwrap(),
         CheckedFunctionBir::HasErrors
     );
     insta::assert_snapshot!(analyzed.rendered());
@@ -433,7 +443,10 @@ fn self_cycle_diagnostic() {
     // Querying the value first reports the same cycle.
     let first = Analyzed::new(SELF_CYCLE);
     assert_eq!(first.value("f"), Err(EvaluationFailure::Failed));
-    assert_eq!(first.db.diagnostics(), analyzed.db.diagnostics());
+    assert_eq!(
+        first.db.diagnostics().unwrap(),
+        analyzed.db.diagnostics().unwrap()
+    );
 }
 
 #[test]
@@ -466,13 +479,22 @@ fn two_function_cycle_diagnostic() {
     // whichever evaluation is requested first.
     let from_g = Analyzed::new(text);
     assert_eq!(from_g.value("g"), Err(EvaluationFailure::Failed));
-    assert_eq!(from_g.db.diagnostics(), analyzed.db.diagnostics());
+    assert_eq!(
+        from_g.db.diagnostics().unwrap(),
+        analyzed.db.diagnostics().unwrap()
+    );
     let built_g_first = Analyzed::new(text);
     assert_eq!(
-        built_g_first.db.function_bir(built_g_first.function("g")),
+        built_g_first
+            .db
+            .function_bir(built_g_first.function("g"))
+            .unwrap(),
         CheckedFunctionBir::HasErrors
     );
-    assert_eq!(built_g_first.db.diagnostics(), analyzed.db.diagnostics());
+    assert_eq!(
+        built_g_first.db.diagnostics().unwrap(),
+        analyzed.db.diagnostics().unwrap()
+    );
 }
 
 #[test]
@@ -505,7 +527,7 @@ fn cycles_follow_runtime_calls_executed_at_compile_time() {
     assert_eq!(analyzed.value("h"), Err(EvaluationFailure::Failed));
     // `g` has no evaluation of its own, so it has BIR.
     assert!(matches!(
-        analyzed.db.function_bir(analyzed.function("g")),
+        analyzed.db.function_bir(analyzed.function("g")).unwrap(),
         CheckedFunctionBir::Built(_)
     ));
 }
@@ -546,7 +568,7 @@ fn evaluations_with_reported_errors_are_not_performed() {
     let values: Vec<_> = analyzed
         .sites("main")
         .into_iter()
-        .map(|site| analyzed.db.comptime_value(site).unwrap())
+        .map(|site| analyzed.db.comptime_value(site).unwrap().unwrap())
         .collect();
     assert_eq!(
         values,
@@ -591,7 +613,7 @@ fn the_execution_policy_is_an_input() {
     assert!(analyzed.db.revision() > revision);
     assert_eq!(analyzed.db.execution_policy().max_call_depth, 2048);
     assert_eq!(
-        analyzed.db.diagnostics()[0].message(),
+        analyzed.db.diagnostics().unwrap()[0].message(),
         "compile-time evaluation exceeded the call depth limit of 2048"
     );
 
@@ -605,7 +627,7 @@ fn the_execution_policy_is_an_input() {
     // Each evaluation needs the unit and four frames of `g3` … `g0`, or the
     // unit and `outer`; the nested evaluation does not add to the outer one.
     let analyzed = Analyzed::with_policy(&text, call_depth(5));
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
     assert_eq!(analyzed.value("main"), Ok(Value::I32(42)));
     let analyzed = Analyzed::with_policy(&text, call_depth(4));
     assert_eq!(analyzed.codes(), ["E0043"]);
@@ -656,53 +678,66 @@ fn many_frames_are_summarized_in_a_note() {
 }
 
 #[test]
-fn a_canceled_evaluation_is_an_internal_error() {
-    // Until queries can be canceled (#159), cancellation is an internal
-    // error of the evaluation.
+fn a_canceled_query_memoizes_nothing_and_succeeds_after_reset() {
+    // Sema checks the flag before it starts an evaluation (decision 0011, §3).
     let policy = ExecutionPolicy::default();
     policy.cancellation.cancel();
-    let analyzed = Analyzed::with_policy(COMPTIME_ANSWER, policy);
+    let analyzed = Analyzed::with_policy(COMPTIME_ANSWER, policy.clone());
     let site = analyzed.site("main");
-    let Some(Err(EvaluationFailure::Internal(error))) = analyzed.db.comptime_value(site) else {
-        panic!("the evaluation should be an internal error");
-    };
+    let main = analyzed.function("main");
+    assert_eq!(analyzed.db.comptime_value(site), Err(Canceled));
+    assert_eq!(analyzed.db.function_bir(main), Err(Canceled));
+    assert_eq!(analyzed.db.semantic_diagnostics(), Err(Canceled));
+    assert_eq!(analyzed.db.diagnostics(), Err(Canceled));
+    assert_eq!(analyzed.db.has_errors(), Err(Canceled));
+    assert_eq!(analyzed.db.bir(), Err(Canceled));
+    assert_eq!(Canceled.to_string(), "the analysis was canceled");
+
+    // Nothing was memoized: after the flag is reset, the queries compute
+    // their results.
+    policy.cancellation.reset();
+    assert_eq!(analyzed.value("main"), Ok(Value::I32(42)));
     assert!(matches!(
-        error,
-        EvaluationInternalError::Interpreter { ref unit, .. } if unit == "comptime@6:5"
+        analyzed.db.function_bir(main),
+        Ok(CheckedFunctionBir::Built(_))
     ));
-    assert_eq!(
-        error.to_string(),
-        "the compile-time evaluation comptime@6:5 failed: compile-time evaluation was canceled"
-    );
-    let expected = BirBuildError::Evaluation { site, error };
-    assert_eq!(
-        analyzed.db.function_bir(analyzed.function("main")),
-        CheckedFunctionBir::InternalError(expected.clone())
-    );
-    assert_eq!(
-        expected.to_string(),
-        "internal error: the compile-time evaluation comptime@6:5 failed: \
-         compile-time evaluation was canceled"
-    );
-    // No diagnostic: the file has no errors, and its BIR is the internal error.
-    assert_eq!(analyzed.db.diagnostics(), []);
-    assert_eq!(analyzed.db.bir(), CheckedBir::InternalError(expected));
+    assert_eq!(analyzed.db.diagnostics(), Ok(&[][..]));
+    assert_eq!(analyzed.db.has_errors(), Ok(false));
+    assert!(matches!(analyzed.db.bir(), Ok(CheckedBir::Built(_))));
 }
 
 #[test]
-fn binding_units_are_named_after_the_comptime_of_the_statement() {
-    let policy = ExecutionPolicy::default();
-    policy.cancellation.cancel();
-    let analyzed = Analyzed::with_policy(COMPTIME_LET, policy);
-    let binding = analyzed.sites("main")[0];
-    assert!(matches!(binding, EvaluationSite::Binding(_)));
-    let Some(Err(EvaluationFailure::Internal(EvaluationInternalError::Interpreter {
-        unit, ..
-    }))) = analyzed.db.comptime_value(binding)
-    else {
-        panic!("the evaluation should be an internal error");
+fn results_memoized_before_a_cancellation_are_reused() {
+    let text = "function answer() ~> I32 {\n    42\n}\n\n\
+                function f() ~> I32 {\n    comptime answer()\n}\n\n\
+                function main() ~> I32 {\n    comptime f()\n}\n";
+    let analyzed = Analyzed::new(text);
+    let f = analyzed.function("f");
+    assert_eq!(analyzed.value("f"), Ok(Value::I32(42)));
+
+    // With the flag set, the memoized value is returned, and building the BIR
+    // of `f` needs no further evaluation. Checking the file needs the
+    // evaluation in `main`, which is canceled.
+    let cancellation = analyzed.db.execution_policy().cancellation.clone();
+    cancellation.cancel();
+    assert_eq!(analyzed.value("f"), Ok(Value::I32(42)));
+    let Ok(CheckedFunctionBir::Built(first)) = analyzed.db.function_bir(f) else {
+        panic!("`f` should have BIR");
     };
-    assert_eq!(unit, "comptime@6:5");
+    assert_eq!(
+        analyzed.db.comptime_value(analyzed.site("main")),
+        Err(Canceled)
+    );
+    assert_eq!(analyzed.db.diagnostics(), Err(Canceled));
+
+    // After the reset, the results of `f` are the same shared ones.
+    cancellation.reset();
+    assert_eq!(analyzed.db.diagnostics(), Ok(&[][..]));
+    assert_eq!(analyzed.value("main"), Ok(Value::I32(42)));
+    let Ok(CheckedFunctionBir::Built(second)) = analyzed.db.function_bir(f) else {
+        panic!("`f` should have BIR");
+    };
+    assert!(std::rc::Rc::ptr_eq(&first, &second));
 }
 
 #[test]
@@ -710,8 +745,8 @@ fn results_are_memoized_per_revision() {
     let analyzed = Analyzed::new(COMPTIME_ANSWER);
     let main = analyzed.function("main");
     let (CheckedFunctionBir::Built(first), CheckedFunctionBir::Built(second)) = (
-        analyzed.db.function_bir(main),
-        analyzed.db.function_bir(main),
+        analyzed.db.function_bir(main).unwrap(),
+        analyzed.db.function_bir(main).unwrap(),
     ) else {
         panic!("`main` should have BIR");
     };
@@ -738,6 +773,6 @@ fn nested_evaluations_through_many_functions() {
         functions.concat()
     );
     let analyzed = Analyzed::new(&text);
-    assert_eq!(analyzed.db.diagnostics(), []);
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
     assert_eq!(analyzed.value("main"), Ok(Value::I32(42)));
 }

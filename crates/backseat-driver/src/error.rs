@@ -10,7 +10,7 @@ use backseat_ast::AstError;
 use backseat_base::AddFileError;
 use backseat_codegen_llvm::{LoweringError, ObjectEmissionError};
 use backseat_diagnostics::DiagnosticCode;
-use backseat_sema::BirBuildError;
+use backseat_sema::{BirBuildError, Canceled};
 use backseat_syntax::TextTooLargeError;
 
 use crate::config::LINKER_OVERRIDE_VARIABLE;
@@ -175,6 +175,10 @@ pub enum InternalError {
     /// LLVM failed to emit the object code of a verified module.
     #[error("internal compiler error during object emission: {0}")]
     ObjectEmission(#[from] ObjectEmissionError),
+    /// Semantic analysis was canceled. Nothing cancels a compilation of the driver (decision
+    /// 0011-execution-policy, §3), so this is a compiler bug.
+    #[error("internal compiler error: {0}")]
+    Canceled(#[from] Canceled),
 }
 
 #[cfg(test)]
@@ -255,6 +259,10 @@ mod tests {
                         message: "failure".to_owned(),
                     },
                 )),
+                "E0034",
+            ),
+            (
+                DriverError::Internal(InternalError::Canceled(Canceled)),
                 "E0034",
             ),
         ];

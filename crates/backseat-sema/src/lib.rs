@@ -75,6 +75,14 @@
 //! - [`Database::execution_policy`]: the execution policy of compile-time
 //!   evaluations, part of the input.
 //!
+//! The queries that can evaluate compile-time code
+//! ([`semantic_diagnostics`](Database::semantic_diagnostics),
+//! [`diagnostics`](Database::diagnostics), [`has_errors`](Database::has_errors),
+//! [`function_bir`](Database::function_bir), [`bir`](Database::bir),
+//! [`comptime_value`](Database::comptime_value) and
+//! [`interpret`](Database::interpret)) return `Result<_, Canceled>`; see
+//! [Cancellation](#cancellation).
+//!
 //! # Name resolution
 //!
 //! The file has a single namespace (decision 0005-milestone-1-grammar,
@@ -451,9 +459,8 @@
 //!   site collapse into one label ("in `f`, called here (1023 times)"); at
 //!   most 8 labels are shown, and the note "… and N more compile-time
 //!   frames" counts the frames of the others.
-//! - **Internal errors:** a unit that cannot be built, an internal error of
-//!   the interpreter or the host, and, until queries can be canceled (#159),
-//!   a canceled evaluation are a violated compiler invariant
+//! - **Internal errors:** a unit that cannot be built and an internal error
+//!   of the interpreter or the host are a violated compiler invariant
 //!   ([`EvaluationFailure::Internal`] with an [`EvaluationInternalError`],
 //!   [`BirBuildError::Evaluation`] for the function), never a diagnostic.
 //!
@@ -492,13 +499,35 @@
 //! - [`InterpretError::Internal`]: a violated invariant
 //!   ([`EvaluationInternalError::Function`] if the function's BIR is an
 //!   internal error, [`EvaluationInternalError::Interpretation`] if the
-//!   interpreter stops with one) and, until queries can be canceled (#159),
-//!   a canceled run.
+//!   interpreter stops with one).
+//!
+//! A canceled run is [`Canceled`], the outer error.
 //!
 //! The run is not part of the program's analysis: it adds nothing to
 //! [`Database::diagnostics`], and its result is not memoized. The BIR it
 //! needs and the evaluations that building it performs are the memoized
 //! results of the other queries, the same whichever query asks first.
+//!
+//! # Cancellation
+//!
+//! The [`CancellationFlag`] of the [`ExecutionPolicy`] cancels the analysis
+//! (decision record 0011-execution-policy, §3). Clones share the flag, so its
+//! owner, typically the IDE when a newer document version arrives, keeps a
+//! clone and calls [`cancel`](CancellationFlag::cancel). Sema checks the flag
+//! before it starts each evaluation, nested ones included, and the
+//! interpreter checks it before every step. A query that needs an
+//! evaluation that is not memoized yet then returns [`Canceled`]
+//! ("the analysis was canceled"); cancellation is not a diagnostic.
+//!
+//! **Nothing canceled is memoized:** neither the canceled evaluation nor the
+//! evaluations and BIR builds that were waiting for it, such as the BIR of
+//! the function containing it, nor the diagnostics or the program. If the
+//! canceled operations started a compile-time cycle that was not reported
+//! yet, the results memoized since the cycle's start began may depend on it
+//! and are discarded too. Everything memoized before stays valid and is
+//! reused: after [`reset`](CancellationFlag::reset), the same query computes
+//! only what is missing. A query that needs no further evaluation answers
+//! also while the flag is set.
 //!
 //! # Example
 //!
@@ -520,20 +549,20 @@
 //! assert_eq!(db.lookup("I32"), Some(Definition::BuiltinType(Type::I32)));
 //! assert_eq!(db.function_signature(*main).unwrap().return_type(), &Type::I32);
 //!
-//! let [diagnostic] = db.diagnostics() else { unreachable!() };
+//! let [diagnostic] = db.diagnostics()? else { unreachable!() };
 //! assert_eq!(diagnostic.message(), "cannot find `missing` in this file");
 //! assert_eq!(diagnostic.code().map(|code| code.as_str()), Some("E0005"));
 //! assert_eq!(sources.resolve(diagnostic.primary_label().unwrap().span())?, "missing");
 //!
 //! // A file with errors has no BIR.
-//! assert_eq!(db.bir(), CheckedBir::HasErrors);
+//! assert_eq!(db.bir()?, CheckedBir::HasErrors);
 //!
 //! // But `main` has no errors of its own, so it has BIR; `answer` has none.
-//! assert!(matches!(db.function_bir(*main), CheckedFunctionBir::Built(_)));
-//! assert_eq!(db.function_bir(*answer), CheckedFunctionBir::HasErrors);
+//! assert!(matches!(db.function_bir(*main)?, CheckedFunctionBir::Built(_)));
+//! assert_eq!(db.function_bir(*answer)?, CheckedFunctionBir::HasErrors);
 //!
 //! // `main` can be run until it calls `answer`.
-//! assert_eq!(db.interpret(*main), Err(InterpretError::NotPerformed));
+//! assert_eq!(db.interpret(*main)?, Err(InterpretError::NotPerformed));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -552,5 +581,7 @@ pub use backseat_interpreter::{
 };
 pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
 pub use database::{Database, Definition, FunctionSignature, Revision};
-pub use evaluation::{EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError};
+pub use evaluation::{
+    Canceled, EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError,
+};
 pub use ty::Type;

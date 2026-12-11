@@ -60,13 +60,13 @@ fn a_file_without_main_is_reported_at_the_end_of_the_file() {
     let line_col = sources.line_col(span.file(), span.range().start()).unwrap();
     assert_eq!((line_col.line() + 1, line_col.column() + 1), (4, 1));
     // `diagnostics` includes the entry-point diagnostics.
-    assert_eq!(db.diagnostics(), db.entry_point_diagnostics());
+    assert_eq!(db.diagnostics().unwrap(), db.entry_point_diagnostics());
 }
 
 #[test]
 fn entry_point_diagnostics_follow_the_other_diagnostics() {
     let (_, db, _) = analyze("function answer() ~> I32 { missing }");
-    assert_eq!(codes(db.diagnostics()), ["E0005", "E0001"]);
+    assert_eq!(codes(db.diagnostics().unwrap()), ["E0005", "E0001"]);
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn an_erroneous_return_type_of_main_is_not_reported_again() {
 fn a_duplicate_main_is_reported_by_the_duplicate_check() {
     let (_, db, _) = analyze("function main() ~> I32 { 1 }\nfunction main() ~> I32 { 2 }");
     assert_eq!(db.entry_point_diagnostics(), []);
-    assert_eq!(codes(db.diagnostics()), ["E0004"]);
+    assert_eq!(codes(db.diagnostics().unwrap()), ["E0004"]);
 }
 
 #[test]
@@ -96,8 +96,11 @@ fn a_function_without_a_name_may_be_main() {
     // `main`, so a missing `main` is not reported.
     let (_, db, syntax_errors) = analyze("function () ~> I32 { 1 }");
     assert_eq!(syntax_errors, 1);
-    assert_eq!(db.semantic_diagnostics(), []);
-    assert_eq!(db.diagnostics(), db.syntax_diagnostics().as_slice());
+    assert_eq!(db.semantic_diagnostics().unwrap(), []);
+    assert_eq!(
+        db.diagnostics().unwrap(),
+        db.syntax_diagnostics().as_slice()
+    );
 }
 
 #[test]
@@ -106,6 +109,9 @@ fn parameters_of_main_are_a_syntax_error_only() {
     // occur in Milestone 1.
     let (_, db, syntax_errors) = analyze("function main(x) ~> I32 { 0 }");
     assert_eq!(syntax_errors, 1);
-    assert_eq!(db.semantic_diagnostics(), []);
-    assert_eq!(db.diagnostics(), db.syntax_diagnostics().as_slice());
+    assert_eq!(db.semantic_diagnostics().unwrap(), []);
+    assert_eq!(
+        db.diagnostics().unwrap(),
+        db.syntax_diagnostics().as_slice()
+    );
 }

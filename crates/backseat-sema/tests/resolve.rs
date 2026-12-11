@@ -59,7 +59,7 @@ impl Analyzed {
 
     /// The only semantic diagnostic; fails if there is not exactly one.
     fn single_diagnostic(&self) -> &Diagnostic {
-        let diagnostics = self.db.semantic_diagnostics();
+        let diagnostics = self.db.semantic_diagnostics().unwrap();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
         &diagnostics[0]
     }
@@ -69,6 +69,7 @@ impl Analyzed {
     fn resolution_diagnostics(&self) -> Vec<&Diagnostic> {
         self.db
             .semantic_diagnostics()
+            .unwrap()
             .iter()
             .filter(|diagnostic| {
                 Self::code(diagnostic).is_some_and(|code| ("E0004"..="E0008").contains(&code))
@@ -111,9 +112,9 @@ fn reference_program_resolves_without_diagnostics() {
     let db = &analyzed.db;
     assert_eq!(analyzed.syntax_errors, 0);
     assert!(
-        db.semantic_diagnostics().is_empty(),
+        db.semantic_diagnostics().unwrap().is_empty(),
         "{:#?}",
-        db.semantic_diagnostics()
+        db.semantic_diagnostics().unwrap()
     );
 
     let answer = analyzed.function("answer");
@@ -135,9 +136,9 @@ fn a_call_before_the_definition_resolves() {
         Analyzed::new("function main() ~> I32 { answer() }\nfunction answer() ~> I32 { 42 }");
     let db = &analyzed.db;
     assert!(
-        db.semantic_diagnostics().is_empty(),
+        db.semantic_diagnostics().unwrap().is_empty(),
         "{:#?}",
-        db.semantic_diagnostics()
+        db.semantic_diagnostics().unwrap()
     );
     let main = analyzed.function("main");
     let answer = analyzed.function("answer");
@@ -193,7 +194,7 @@ fn every_use_of_an_unresolved_name_is_one_diagnostic() {
     // Two uses, two diagnostics; the call around them and its argument
     // produce nothing more.
     let analyzed = Analyzed::new("function main() ~> I32 { missing(missing(), 1) }");
-    let diagnostics = analyzed.db.semantic_diagnostics();
+    let diagnostics = analyzed.db.semantic_diagnostics().unwrap();
     assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
     let starts: Vec<_> = diagnostics.iter().map(Analyzed::primary_start).collect();
     assert_eq!(starts, [25, 33]);
@@ -253,7 +254,7 @@ fn a_function_named_i32_shadows_the_built_in_type() {
     let main = analyzed.function("main");
 
     // Both return types name the function, which is not a type.
-    let diagnostics = db.semantic_diagnostics();
+    let diagnostics = db.semantic_diagnostics().unwrap();
     assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
     let starts: Vec<_> = diagnostics.iter().map(Analyzed::primary_start).collect();
     assert_eq!(starts, [18, 48]);
@@ -367,7 +368,7 @@ fn each_duplicate_is_reported_against_the_first_definition() {
     let text =
         "function main() ~> I32 { 1 }\nfunction main() ~> I32 { 2 }\nfunction main() ~> I32 { 3 }";
     let analyzed = Analyzed::new(text);
-    let diagnostics = analyzed.db.semantic_diagnostics();
+    let diagnostics = analyzed.db.semantic_diagnostics().unwrap();
     assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
     let starts: Vec<_> = diagnostics.iter().map(Analyzed::primary_start).collect();
     assert_eq!(starts, [38, 67]);
@@ -390,9 +391,9 @@ fn error_nodes_and_missing_names_yield_no_semantic_diagnostics() {
     let analyzed = Analyzed::new(text);
     assert!(analyzed.syntax_errors >= 6, "{}", analyzed.syntax_errors);
     assert!(
-        analyzed.db.semantic_diagnostics().is_empty(),
+        analyzed.db.semantic_diagnostics().unwrap().is_empty(),
         "{:#?}",
-        analyzed.db.semantic_diagnostics()
+        analyzed.db.semantic_diagnostics().unwrap()
     );
 
     let b = analyzed.function("b");
@@ -411,6 +412,7 @@ fn a_function_without_a_name_is_still_resolved() {
     let messages: Vec<_> = analyzed
         .db
         .semantic_diagnostics()
+        .unwrap()
         .iter()
         .map(Diagnostic::message)
         .collect();
@@ -427,7 +429,7 @@ fn a_function_without_a_name_is_still_resolved() {
 fn diagnostics_are_in_source_order() {
     let text = "function main() ~> T { x(y) }\nfunction main() ~> U { z }";
     let analyzed = Analyzed::new(text);
-    let diagnostics = analyzed.db.semantic_diagnostics();
+    let diagnostics = analyzed.db.semantic_diagnostics().unwrap();
     let texts: Vec<_> = diagnostics
         .iter()
         .map(|diagnostic| analyzed.primary_text(diagnostic))
