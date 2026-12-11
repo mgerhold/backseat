@@ -1,0 +1,27 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: error
+---
+[E0043] Error: compile-time evaluation exceeded the call depth limit of 1024
+   ╭─[ errors.bs:6:5 ]
+   │
+ 2 │     f()
+   │     ─┬─  
+   │      ╰─── in `f`, called here (1023 times)
+   │ 
+ 6 │     comptime let value = f();
+   │     ────────────┬─────────┬──  
+   │                 ╰────────────── evaluated at compile time here
+   │                           │    
+   │                           ╰──── in `f`, called here
+   │ 
+   │ Help: this may be endless recursion
+───╯
+[E0005] Error: cannot find `missing` in this file
+   ╭─[ errors.bs:7:14 ]
+   │
+ 7 │     comptime missing()
+   │              ───┬───  
+   │                 ╰───── not declared
+───╯
+Error: could not compile `errors.bs` due to 2 errors

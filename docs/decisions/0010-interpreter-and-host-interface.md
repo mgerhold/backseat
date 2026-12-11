@@ -17,6 +17,8 @@ Amended 2026-12-11 by [decision 0011 §1](0011-execution-policy.md#1-budgets) (a
 
 Amended by [decision 0011 §6](0011-execution-policy.md#6-diagnostics) (approved by the project owner): consecutive stack entries with the same function and call site collapse into one call-stack label ([§8](#8-errors)).
 
+Amended 2026-12-11 (approved by the project owner): details of `backseat dump bir --comptime` found while implementing it (#142, comment "Owner preferences"): the query `Database::evaluation_units`, the output for a file with errors or without compile-time code, and the usage error for other stages; see [§5](#5-evaluation-unit-and-results).
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.
@@ -163,6 +165,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
 - **`backseat dump bir --comptime`** (owner) prints the runtime program as today, followed by an empty line, the heading comment `// compile-time evaluation units` and every unit of the file in source order, separated by empty lines.
   - A unit is printed in the function format of the BIR dump with its name in place of ID and name: `function comptime@6:12() ~> I32 {`.
   - Without the flag the output is unchanged. Implemented in [#142](https://github.com/mgerhold/backseat/issues/142).
+  - Details (owner, #142): sema returns the units as built during analysis, in source order with their names (`Database::evaluation_units() -> Result<Vec<(String, Rc<Function>)>, Canceled>`; it runs the analysis, so it is cancelable like the queries of [decision 0011 §3](0011-execution-policy.md#3-cancellation), and a unit is memoized with its site's result, so an abandoned evaluation leaves none); the driver formats them with the BIR dump code and does not depend on `backseat-interpreter`. A file with errors behaves exactly as with `dump bir` (diagnostics only), a file without compile-time code ends with the heading, and `--comptime` with another stage is a usage error.
 - **Result query** (owner: public):
 
   ```rust

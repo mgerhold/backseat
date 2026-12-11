@@ -418,6 +418,8 @@
 //!   constant of the binding's value. The unit is validated like a function
 //!   and then evaluated with the database's [`ExecutionPolicy`]; every
 //!   evaluation, a nested one included, starts with the full budgets.
+//!   [`Database::evaluation_units`] returns the units as built, for
+//!   debugging (`backseat dump bir --comptime`).
 //! - **Host:** the database serves the interpreter the
 //!   [checked BIR](Database::function_bir) of every function it calls, built
 //!   on demand. A function called at compile time may contain evaluations of

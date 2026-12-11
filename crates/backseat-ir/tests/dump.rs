@@ -154,6 +154,56 @@ fn invalid_program() {
 }
 
 #[test]
+fn function_outside_a_program_is_dumped_with_its_name_alone() {
+    // A compile-time evaluation unit `comptime answer()` calling `fn0`.
+    let mut unit = Function::new("comptime@6:5", [], Type::I32).unwrap();
+    unit.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(
+            FuncId::new(0),
+            Vec::new(),
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    unit.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    assert_eq!(
+        unit.dump(),
+        "\
+function comptime@6:5() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn0() on_return bb1
+    bb1:
+        return
+}
+"
+    );
+
+    // Parameters, other locals and a missing terminator use the program
+    // dump's format.
+    let mut function = Function::new("f", [Type::I32], Type::I32).unwrap();
+    function.add_local(Type::I32).unwrap();
+    function.add_block(BasicBlock::new()).unwrap();
+    assert_eq!(
+        function.dump(),
+        "\
+function f(%1: I32) ~> I32 {
+    local %0: I32 // return place
+    local %2: I32
+    bb0:
+        <missing terminator>
+}
+"
+    );
+}
+
+#[test]
 fn empty_program() {
     assert_eq!(Program::new().dump(), "");
 }

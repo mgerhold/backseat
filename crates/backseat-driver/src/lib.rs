@@ -22,11 +22,11 @@
 //!   or [`BuildOutcome::HasErrors`] if the file has errors. A file with errors is never lowered
 //!   to LLVM IR and produces no file.
 //! - **Dump:** [`Compilation::dump`] returns the dump text of one intermediate representation
-//!   ([`DumpStage`]: tokens, CST, AST, BIR or LLVM IR) as [`DumpOutcome::Text`]. Tokens, CST and
-//!   AST are dumped also for a file with errors; BIR and LLVM IR need a program without errors
-//!   and are [`DumpOutcome::HasErrors`] otherwise. [`Compilation::dump_diagnostics`] selects
-//!   the diagnostics of a stage: lexical for tokens, lexical and syntax for CST and AST, and all
-//!   (including semantic) for BIR and LLVM IR.
+//!   ([`DumpStage`]: tokens, CST, AST, BIR, BIR with the compile-time evaluation units, or LLVM
+//!   IR) as [`DumpOutcome::Text`]. Tokens, CST and AST are dumped also for a file with errors;
+//!   BIR and LLVM IR need a program without errors and are [`DumpOutcome::HasErrors`] otherwise.
+//!   [`Compilation::dump_diagnostics`] selects the diagnostics of a stage: lexical for tokens,
+//!   lexical and syntax for CST and AST, and all (including semantic) for BIR and LLVM IR.
 //! - **Errors:** problems that are not errors in the program, such as an unreadable source file,
 //!   a missing or failing linker or a compiler bug, are reported as [`DriverError`]. Each has
 //!   a diagnostic code ([`DriverError::code`]), grouped by cause, under which applications

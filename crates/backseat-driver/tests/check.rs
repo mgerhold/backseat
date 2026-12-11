@@ -157,8 +157,18 @@ fn a_canceled_analysis_is_an_internal_error() {
     assert_canceled(compilation.diagnostics().unwrap_err());
     assert_canceled(compilation.has_errors().unwrap_err());
     assert_canceled(compilation.dump_diagnostics(DumpStage::Bir).unwrap_err());
+    assert_canceled(
+        compilation
+            .dump_diagnostics(DumpStage::BirWithComptime)
+            .unwrap_err(),
+    );
     let target = Target::x86_64_unknown_linux_gnu();
     assert_canceled(compilation.dump(DumpStage::Bir, target).unwrap_err());
+    assert_canceled(
+        compilation
+            .dump(DumpStage::BirWithComptime, target)
+            .unwrap_err(),
+    );
     assert_canceled(compilation.dump(DumpStage::LlvmIr, target).unwrap_err());
     let options = BuildOptions {
         output: Some(dir.path().join("comptime-answer")),

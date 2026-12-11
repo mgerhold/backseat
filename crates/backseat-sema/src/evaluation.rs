@@ -351,15 +351,21 @@ struct SiteMemo {
     /// if one has a height above zero: the next function of the longest
     /// chain.
     deepest: Option<FunctionId>,
+    /// The evaluation unit that the completed evaluation built, if it got
+    /// that far ([`Database::evaluation_units`]). It is memoized and rolled
+    /// back with the result, so no unit of an abandoned evaluation remains.
+    unit: Option<Rc<Function>>,
 }
 
 impl SiteMemo {
-    /// The memo of an evaluation that failed or was not performed.
+    /// The memo of an evaluation that failed or was not performed, without
+    /// a unit.
     const fn failed(failure: EvaluationFailure) -> Self {
         Self {
             result: Err(failure),
             height: 0,
             deepest: None,
+            unit: None,
         }
     }
 }
@@ -501,6 +507,15 @@ impl EvaluationState {
     /// The memoized checked BIR of `function` with its height.
     fn bir_memo(&self, function: FunctionId) -> Option<BirMemo> {
         self.bir.borrow().get(&function).cloned()
+    }
+
+    /// The evaluation unit of `site`, if its result is memoized and its
+    /// evaluation built one; never evaluates.
+    pub(crate) fn unit(&self, site: EvaluationSite) -> Option<Rc<Function>> {
+        self.values
+            .borrow()
+            .get(&site)
+            .and_then(|memo| memo.unit.clone())
     }
 
     /// The diagnostics of the failed evaluations so far.
@@ -1022,13 +1037,15 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
     }
     let unit = unit_name(db, site);
     let id = state.push(Activity::Evaluate(site));
-    let result = run(db, site, &unit);
+    let mut built = None;
+    let result = run(db, site, &unit, &mut built);
     state.pop(id);
-    let memo = match result {
+    let mut memo = match result {
         Ok((value, served)) => SiteMemo {
             result: Ok(value),
             height: served.height.saturating_add(1),
             deepest: served.function,
+            unit: None,
         },
         Err(Run::Stop(stop)) => {
             state.abandon(id);
@@ -1049,6 +1066,7 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
         }
         Err(Run::Evaluate(error)) => SiteMemo::failed(failure(db, site, id, unit, error)),
     };
+    memo.unit = built;
     finish(db, id);
     Ok(memo)
 }
@@ -1163,9 +1181,15 @@ struct Served {
 /// database's execution policy, and returns its value together with the
 /// served function of the largest height. Every evaluation, a nested one
 /// included, starts with the full budgets (decision record
-/// 0011-execution-policy, §1).
-fn run(db: &Database, site: EvaluationSite, unit: &str) -> Result<(Value, Served), Run> {
-    let unit = bir::unit(db, site, unit).map_err(Run::Build)?;
+/// 0011-execution-policy, §1). The built unit is stored in `built`, also if
+/// the evaluation then fails or stops.
+fn run(
+    db: &Database,
+    site: EvaluationSite,
+    unit: &str,
+    built: &mut Option<Rc<Function>>,
+) -> Result<(Value, Served), Run> {
+    let unit = Rc::clone(built.insert(Rc::new(bir::unit(db, site, unit).map_err(Run::Build)?)));
     let host = SemaHost::new(db, Some(db.execution_policy().max_evaluation_nesting));
     let result = backseat_interpreter::evaluate(&host, &unit, db.execution_policy());
     if let Some(stop) = host.stop.take() {
@@ -1784,6 +1808,65 @@ mod tests {
 
         reset(&db);
         assert_eq!(db.interpret(main), Ok(Ok(Value::I32(42))));
+    }
+
+    /// Asserts that the evaluation units of `db` are listed once each, and
+    /// only for sites whose result is memoized; returns their names.
+    fn checked_unit_names(db: &Database) -> Vec<String> {
+        let units = db.evaluation_units().unwrap();
+        let names: Vec<String> = units.iter().map(|(name, _)| name.clone()).collect();
+        let mut unique = names.clone();
+        unique.dedup();
+        assert_eq!(unique, names);
+        for (function, _) in db.ast().functions() {
+            for &site in db.sites().of(function) {
+                if db.evaluation_state().unit(site).is_some() {
+                    assert!(is_memoized(db, site), "{site:?}");
+                }
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn a_canceled_evaluation_leaves_no_evaluation_unit() {
+        let db = database(NESTED);
+        let [early, transfer] = sites(&db, "main")[..] else {
+            panic!("`main` should have two sites");
+        };
+        let [nested] = sites(&db, "outer")[..] else {
+            panic!("`outer` should have one site");
+        };
+        // `early` completes; `transfer` and `nested` are abandoned after
+        // their units were built.
+        db.evaluation_state()
+            .cancel_at(CancelPoint::Evaluation(nested));
+        assert_eq!(db.evaluation_units(), Err(Canceled));
+        assert!(db.evaluation_state().unit(early).is_some());
+        assert!(db.evaluation_state().unit(transfer).is_none());
+        assert!(db.evaluation_state().unit(nested).is_none());
+
+        reset(&db);
+        assert_eq!(
+            checked_unit_names(&db),
+            ["comptime@2:5", "comptime@3:5", "comptime@6:5"]
+        );
+    }
+
+    #[test]
+    fn deferred_evaluations_list_each_evaluation_unit_once() {
+        // The windows abandoned for the deferrals built units that are not
+        // kept; the completed evaluations' units are listed once each.
+        let db = nested_chain();
+        assert_eq!(
+            checked_unit_names(&db),
+            [
+                "comptime@2:5",
+                "comptime@5:5",
+                "comptime@8:5",
+                "comptime@11:5"
+            ]
+        );
     }
 
     /// The chain `f0` → `f1` → `f2` → `f3` of four nested evaluations, with

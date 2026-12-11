@@ -3,13 +3,14 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use backseat_ast::{Ast, BindingId, ExprId, FunctionId, TypeExpr, TypeExprId};
 use backseat_base::Span;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{ExecutionPolicy, Value};
-use backseat_ir::Program;
+use backseat_ir::{Function, Program};
 
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
 use crate::builtins;
@@ -501,6 +502,47 @@ impl Database {
             return Ok(None);
         }
         evaluation::evaluate_site(self, site).map(Some)
+    }
+
+    /// The compile-time evaluation units of the file (decision record
+    /// 0010-interpreter-and-host-interface, §5), for debugging and tests
+    /// (`backseat dump bir --comptime`): every unit as it was built during
+    /// analysis, with its name `comptime@L:C`, in source order (the
+    /// functions in declaration order, the sites of each body in source
+    /// order).
+    ///
+    /// To build the units, this query evaluates every evaluation site of
+    /// the file, as [`semantic_diagnostics`](Self::semantic_diagnostics)
+    /// does. A unit is memoized with the result of its site, so it is the
+    /// unit of the evaluation whose result [`comptime_value`](Self::comptime_value)
+    /// returns; an [abandoned](crate#cancellation) evaluation leaves no unit.
+    /// A site has no unit if its unit was never built: the evaluation was
+    /// not performed because of errors at the site, in its function's
+    /// syntax or in the signatures it uses, or because it uses a binding
+    /// without a value ([`EvaluationFailure::NotPerformed`]); building the
+    /// unit found an internal error; or the site is on a cycle that is
+    /// longer than the nesting limit (`E0044`). A file without errors has a
+    /// unit for each site. A built unit is included whatever the result of
+    /// its evaluation. The units are shared with the analysis and memoized
+    /// per revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if an evaluation is canceled (see the
+    /// [crate documentation](crate#cancellation)), like
+    /// [`semantic_diagnostics`](Self::semantic_diagnostics).
+    pub fn evaluation_units(&self) -> Result<Vec<(String, Rc<Function>)>, Canceled> {
+        self.semantic_diagnostics()?;
+        let state = self.evaluation_state();
+        Ok(self
+            .ast
+            .functions()
+            .flat_map(|(function, _)| self.sites().of(function))
+            .filter_map(|&site| {
+                let unit = state.unit(site)?;
+                Some((unit.name().to_owned(), unit))
+            })
+            .collect())
     }
 
     /// Runs the function `function` with the interpreter and returns its

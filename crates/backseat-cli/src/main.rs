@@ -8,7 +8,9 @@
 //!   prints nothing on success except warnings. The linker driver is `clang`, or the value of
 //!   `BACKSEAT_LINKER` if it is set and not empty (decision 0006-entry-point-and-linking).
 //! - `backseat dump <tokens|cst|ast|bir|llvm-ir> <FILE>` (internal, for debugging) prints an
-//!   intermediate representation of a source file to stdout.
+//!   intermediate representation of a source file to stdout. `backseat dump bir --comptime
+//!   <FILE>` also prints the compile-time evaluation units after the BIR; `--comptime` with
+//!   another stage is a usage error.
 //! - `backseat lsp [--stdio]` runs the language server over stdin and stdout; `--stdio` is
 //!   accepted and ignored (decision 0007-lsp-library). It exits with status 0 after the client's
 //!   `shutdown` and `exit`, and with status 1 otherwise.
@@ -39,7 +41,7 @@ mod lsp;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use clap::{CommandFactory, Parser};
+use clap::CommandFactory;
 
 use crate::args::{Cli, Command};
 use crate::commands::Outcome;
@@ -64,7 +66,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match Cli::try_parse_args(args) {
         Ok(cli) => cli,
         Err(error) => {
             // Help and version requests are reported as "errors" that print to stdout.

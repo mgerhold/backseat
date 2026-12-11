@@ -18,11 +18,12 @@ const INVALID_PROGRAM: &str =
     "function answer() I32 { 42 }\nfunction main() ~> I32 { missing() }\n";
 
 /// Every dump stage.
-const STAGES: [DumpStage; 5] = [
+const STAGES: [DumpStage; 6] = [
     DumpStage::Tokens,
     DumpStage::Cst,
     DumpStage::Ast,
     DumpStage::Bir,
+    DumpStage::BirWithComptime,
     DumpStage::LlvmIr,
 ];
 
@@ -109,7 +110,11 @@ fn syntax_stages_are_dumped_for_files_with_errors() {
 #[test]
 fn bir_and_llvm_ir_require_an_error_free_program() {
     let (_dir, compilation) = load("invalid.bs", INVALID_PROGRAM);
-    for stage in [DumpStage::Bir, DumpStage::LlvmIr] {
+    for stage in [
+        DumpStage::Bir,
+        DumpStage::BirWithComptime,
+        DumpStage::LlvmIr,
+    ] {
         assert!(stage.requires_error_free_program(), "{stage:?}");
         assert_eq!(
             compilation
@@ -141,12 +146,52 @@ fn compile_time_code_is_dumped_with_the_evaluated_constants() {
 }
 
 #[test]
+fn bir_with_comptime_appends_the_evaluation_units_to_the_bir() {
+    let (_dir, compilation) = load(
+        "comptime.bs",
+        "function answer() ~> I32 { 42 }\n\
+         function main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n",
+    );
+    let units: Vec<String> = compilation
+        .database()
+        .evaluation_units()
+        .unwrap()
+        .iter()
+        .map(|(_, unit)| unit.dump())
+        .collect();
+    assert_eq!(units.len(), 2);
+    assert_eq!(
+        dump(&compilation, DumpStage::BirWithComptime),
+        format!(
+            "{}\n// compile-time evaluation units\n\n{}\n{}",
+            dump(&compilation, DumpStage::Bir),
+            units[0],
+            units[1]
+        )
+    );
+
+    // Without compile-time code, the heading ends the dump.
+    let (_dir, compilation) = load("answer.bs", REFERENCE_PROGRAM);
+    assert_eq!(
+        dump(&compilation, DumpStage::BirWithComptime),
+        format!(
+            "{}\n// compile-time evaluation units\n",
+            dump(&compilation, DumpStage::Bir)
+        )
+    );
+}
+
+#[test]
 fn a_failed_compile_time_evaluation_is_an_error_for_bir_and_llvm_ir() {
     let (_dir, compilation) = load(
         "recursion.bs",
         "function f() ~> I32 { f() }\nfunction main() ~> I32 { comptime f() }\n",
     );
-    for stage in [DumpStage::Bir, DumpStage::LlvmIr] {
+    for stage in [
+        DumpStage::Bir,
+        DumpStage::BirWithComptime,
+        DumpStage::LlvmIr,
+    ] {
         assert_eq!(
             compilation
                 .dump(stage, Target::x86_64_unknown_linux_gnu())
@@ -203,7 +248,11 @@ fn each_stage_has_the_diagnostics_of_the_stages_that_produce_it() {
         );
     }
     assert_eq!(compilation.diagnostics().unwrap().len(), 3);
-    for stage in [DumpStage::Bir, DumpStage::LlvmIr] {
+    for stage in [
+        DumpStage::Bir,
+        DumpStage::BirWithComptime,
+        DumpStage::LlvmIr,
+    ] {
         assert_eq!(
             *compilation.dump_diagnostics(stage).unwrap(),
             *compilation.diagnostics().unwrap(),
@@ -223,7 +272,11 @@ fn semantic_errors_are_not_diagnostics_of_the_syntax_stages() {
             "{stage:?}"
         );
     }
-    for stage in [DumpStage::Bir, DumpStage::LlvmIr] {
+    for stage in [
+        DumpStage::Bir,
+        DumpStage::BirWithComptime,
+        DumpStage::LlvmIr,
+    ] {
         assert_eq!(
             diagnostic_messages(&compilation, stage).len(),
             1,

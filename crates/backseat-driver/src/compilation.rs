@@ -69,16 +69,24 @@ pub enum DumpStage {
     Ast,
     /// The checked Backseat intermediate representation (`backseat_ir::Program::dump`).
     Bir,
+    /// The checked BIR as in [`Bir`](Self::Bir), followed by the compile-time evaluation units
+    /// (`backseat_sema::Database::evaluation_units`, each dumped with
+    /// `backseat_ir::Function::dump`): an empty line, the heading
+    /// `// compile-time evaluation units` and every unit in source order, each preceded by an
+    /// empty line (decision record 0010-interpreter-and-host-interface, §5). A file without
+    /// compile-time code ends with the heading.
+    BirWithComptime,
     /// The verified textual LLVM IR (`backseat_codegen_llvm::LlvmModule::llvm_ir`).
     LlvmIr,
 }
 
 impl DumpStage {
     /// Whether the stage can only be dumped for a program without errors. Tokens, CST and AST
-    /// exist for every file; BIR and LLVM IR are only built for a program without errors.
+    /// exist for every file; BIR (with or without the evaluation units) and LLVM IR are only
+    /// built for a program without errors.
     #[must_use]
     pub const fn requires_error_free_program(self) -> bool {
-        matches!(self, Self::Bir | Self::LlvmIr)
+        matches!(self, Self::Bir | Self::BirWithComptime | Self::LlvmIr)
     }
 }
 
@@ -260,9 +268,9 @@ impl Compilation {
     ///
     /// Tokens, CST and AST are dumped for every file, also if it has errors: they contain the
     /// error nodes that recovery produced. The diagnostics that belong to a dump are returned by
-    /// [`dump_diagnostics`](Self::dump_diagnostics). BIR and LLVM IR exist only for a program without
-    /// errors; for a file with errors the result is [`DumpOutcome::HasErrors`] and no BIR or
-    /// LLVM work is done. The LLVM IR is lowered for `target` with the source file's name as
+    /// [`dump_diagnostics`](Self::dump_diagnostics). BIR (also with the compile-time evaluation
+    /// units) and LLVM IR exist only for a program without errors; for a file with errors the
+    /// result is [`DumpOutcome::HasErrors`] and no BIR or LLVM work is done. The LLVM IR is lowered for `target` with the source file's name as
     /// module name, as [`build`](Self::build) does, and has passed the LLVM verifier.
     ///
     /// # Errors
@@ -277,17 +285,21 @@ impl Compilation {
                 .dump(),
             DumpStage::Cst => self.parse.dump(),
             DumpStage::Ast => self.database.ast().dump(),
-            DumpStage::Bir | DumpStage::LlvmIr => {
+            DumpStage::Bir | DumpStage::BirWithComptime | DumpStage::LlvmIr => {
                 let Some(program) = self.checked_bir()? else {
                     return Ok(DumpOutcome::HasErrors);
                 };
-                if stage == DumpStage::Bir {
-                    program.dump()
-                } else {
+                if stage == DumpStage::LlvmIr {
                     let context = LlvmContext::new();
                     lower_program(&context, program, target, &self.module_name())
                         .map_err(InternalError::from)?
                         .llvm_ir()
+                } else {
+                    let mut text = program.dump();
+                    if stage == DumpStage::BirWithComptime {
+                        self.append_evaluation_units(&mut text)?;
+                    }
+                    text
                 }
             }
         };
@@ -301,7 +313,8 @@ impl Compilation {
     /// - [`DumpStage::Cst`] and [`DumpStage::Ast`]: the lexical and syntax diagnostics (of the
     ///   structural parser and the expression stage), i.e. `backseat_syntax::Parse::diagnostics`
     ///   of [`parse`](Self::parse). Lowering to the AST adds no diagnostics.
-    /// - [`DumpStage::Bir`] and [`DumpStage::LlvmIr`]: all diagnostics of the file
+    /// - [`DumpStage::Bir`], [`DumpStage::BirWithComptime`] and [`DumpStage::LlvmIr`]: all
+    ///   diagnostics of the file
     ///   ([`diagnostics`](Self::diagnostics)), including the semantic ones, because these stages
     ///   need a program without errors.
     ///
@@ -323,8 +336,30 @@ impl Compilation {
                     .to_vec(),
             ),
             DumpStage::Cst | DumpStage::Ast => Cow::Borrowed(self.parse.diagnostics().as_slice()),
-            DumpStage::Bir | DumpStage::LlvmIr => Cow::Borrowed(self.diagnostics()?),
+            DumpStage::Bir | DumpStage::BirWithComptime | DumpStage::LlvmIr => {
+                Cow::Borrowed(self.diagnostics()?)
+            }
         })
+    }
+
+    /// Appends the compile-time evaluation units of the file to `text`, the dump of its
+    /// runtime program, in the format of [`DumpStage::BirWithComptime`].
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] with [`InternalError::Canceled`] if semantic analysis was
+    /// canceled.
+    fn append_evaluation_units(&self, text: &mut String) -> Result<(), DriverError> {
+        let units = self
+            .database
+            .evaluation_units()
+            .map_err(InternalError::from)?;
+        text.push_str("\n// compile-time evaluation units\n");
+        for (_, unit) in units {
+            text.push('\n');
+            text.push_str(&unit.dump());
+        }
+        Ok(())
     }
 
     /// The checked BIR of the file, or `None` if the file has errors.

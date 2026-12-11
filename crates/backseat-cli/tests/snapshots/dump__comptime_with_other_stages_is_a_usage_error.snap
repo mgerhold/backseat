@@ -1,0 +1,9 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: stderr(&output)
+---
+error: the argument '--comptime' cannot be used with the stage 'llvm-ir'
+
+Usage: backseat dump [OPTIONS] <STAGE> <FILE>
+
+For more information, try '--help'.

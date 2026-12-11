@@ -92,7 +92,9 @@
 //!
 //! Parameters are listed in the function header (`function fn2 f(%1: I32)
 //! ~> I32`), all other locals after the return place. Source spans are not
-//! shown.
+//! shown. [`Function::dump`] prints a function outside a program, such as a
+//! compile-time evaluation unit, in the same format with its name in place
+//! of ID and name (`function comptime@6:12() ~> I32 {`).
 
 mod dump;
 mod id;

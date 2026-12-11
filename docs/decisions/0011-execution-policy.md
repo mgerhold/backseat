@@ -93,6 +93,7 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
   | `function_bir` | `Result<CheckedFunctionBir, Canceled>` |
   | `comptime_value` | `Result<Option<Result<Value, EvaluationFailure>>, Canceled>` |
   | `interpret` | `Result<Result<Value, InterpretError>, Canceled>` |
+  | `evaluation_units` (#142) | `Result<Vec<(String, Rc<Function>)>, Canceled>` |
 
   `Canceled` is a unit error type in `backseat-sema` (`thiserror`, "the analysis was canceled").
 - **Nothing canceled is memoized:** a result that depends on a canceled evaluation is not stored. This covers the evaluation itself, the BIR of the function containing it, the diagnostics and every result in between. After the caller resets the flag, the same query recomputes, and the results that were memoized before cancellation stay valid.

@@ -209,7 +209,7 @@ The Backseat source file extension is **`.bs`** and the program entry point is *
 | --- | --- | --- |
 | `backseat check <file>` | Analyze a program without native code generation and report its diagnostics | Implemented |
 | `backseat build <file> [-o\|--output <path>]` | Compile and link a program | Implemented |
-| `backseat dump <stage> <file>` | (internal) Print an intermediate representation for debugging ([§5.1](#51-inspecting-the-compiler)) | Implemented |
+| `backseat dump <stage> <file> [--comptime]` | (internal) Print an intermediate representation for debugging ([§5.1](#51-inspecting-the-compiler)) | Implemented |
 | `backseat run` | Build and execute a program | Intended |
 | `backseat test` | Execute Backseat-language tests when the test mechanism is implemented | Intended |
 | `backseat fmt <file>... [--check]` | Format Backseat source files in place (rules: [decision 0008](../decisions/0008-formatting-rules.md)) | Implemented |
@@ -247,6 +247,8 @@ backseat dump ast examples/answer.bs
 backseat dump bir examples/answer.bs
 backseat dump llvm-ir examples/answer.bs
 ```
+
+`backseat dump bir --comptime <file>` (#142) also prints the compile-time evaluation units ([decision 0010 §5](../decisions/0010-interpreter-and-host-interface.md#5-evaluation-unit-and-results)), which are not part of the program: after the BIR come an empty line, the heading `// compile-time evaluation units` and every unit of the file in source order, each preceded by an empty line and printed in the function format of the BIR dump with its name `comptime@L:C` in place of ID and name (`function comptime@6:5() ~> I32 {`). Sema returns the units as built during analysis (`Database::evaluation_units`), and `backseat_ir::Function::dump` formats them. A file without compile-time code ends with the heading. A file with errors behaves exactly as with `dump bir`. `--comptime` with any other stage is a usage error (exit status 2).
 
 The dump formats come from the crates that own the representations (`backseat-syntax`, `backseat-ast`, `backseat-ir`, `backseat-codegen-llvm`), and the driver exposes them through `Compilation::dump`. Diagnostics, errors and the summary go to stderr in the format of `check`, but only the diagnostics of the requested stage are shown, counted in the summary and decide the exit status (`Compilation::dump_diagnostics`):
 
@@ -403,10 +405,10 @@ Doctests and branch coverage are not measured, since both need a nightly compile
 | --- | --- |
 | Syntax | `backseat-syntax/tests/`: `insta` snapshots of tokens, CSTs and diagnostics, and `lossless.rs`, which checks over a corpus, every prefix of the reference program and generated inputs that the tokens and the CST reproduce the input byte for byte, including whitespace and comments, and that parsing does not panic |
 | AST | `backseat-ast/tests/`: storage, provenance and lowering snapshots |
-| Semantics and BIR | `backseat-sema/tests/` (name resolution, type checking, entry point, BIR construction, compile-time code and its evaluation: values, constants in the BIR, cycles, budgets and their rendered diagnostics, cancellation of the queries; unit tests in `evaluation.rs` cancel deterministically at a chosen evaluation or host request and check that nothing canceled is memoized), `backseat-ir/tests/` (BIR dump) |
+| Semantics and BIR | `backseat-sema/tests/` (name resolution, type checking, entry point, BIR construction, compile-time code and its evaluation: values, constants in the BIR, cycles, budgets and their rendered diagnostics, the evaluation units, cancellation of the queries; unit tests in `evaluation.rs` cancel deterministically at a chosen evaluation or host request and check that nothing canceled is memoized), `backseat-ir/tests/` (BIR dump, also of a single function) |
 | Native code | `backseat-codegen-llvm/tests/` (LLVM smoke test, lowering snapshots, object emission), `backseat-driver/tests/` (`check`, `dump` and `build` through the driver API, including building and running `examples/answer.bs`, and a canceled analysis as an internal error) |
 | Program fixtures | the `fixtures` target of `backseat-driver` ([§7.1](#71-fixture-conventions)) |
-| CLI | `backseat-cli/tests/`, which run the built executable: `check` and `build`, `dump` snapshots of every stage of the reference program, `fmt` and an `lsp` session over stdio |
+| CLI | `backseat-cli/tests/`, which run the built executable: `check` and `build`, `dump` snapshots of every stage of the reference program and of `dump bir` with and without `--comptime` for the Milestone 2 reference programs, `fmt` and an `lsp` session over stdio |
 | Formatter | `backseat-fmt/tests/`: a before/after case for each rule of decision 0008 and the guarantees of its §9 (idempotence, preserved tokens and comments, verbatim regions) over every `.bs` file in the repository, every prefix of the reference program and of the second reference program of Milestone 2 (#127), and generated inputs |
 | IDE and language server | `backseat-ide/tests/` (document store, syntax diagnostics and document symbols, also for every prefix of the reference program) and `backseat-lsp/tests/server.rs` (an in-process client: syntax diagnostics published after `didOpen` and updated after `didChange`, document symbols, position encodings, protocol errors) |
 | Interpreter | `backseat-interpreter/tests/evaluate.rs`: evaluation of hand-built BIR through a test host (the reference program, nested calls, host errors and internal errors with their frame stacks, a call chain 100 000 frames deep on a 64 KiB thread stack, the step budget and the call-depth limit including zero limits, cancellation before the start, from another thread through a blocking test host, and through a request the host refuses with `HostError::Canceled`, with the same stack) |
