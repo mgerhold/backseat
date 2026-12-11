@@ -553,10 +553,14 @@ fn chain(links: u32) -> (TestHost, Function) {
 }
 
 /// A policy with the given limits and a fresh cancellation flag.
+///
+/// Its nesting limit of evaluations is `0`: the interpreter ignores it, so
+/// that every test here also checks that a single evaluation runs anyway.
 fn policy(max_steps: u64, max_call_depth: u32) -> ExecutionPolicy {
     ExecutionPolicy {
         max_steps,
         max_call_depth,
+        max_evaluation_nesting: 0,
         cancellation: CancellationFlag::default(),
     }
 }
