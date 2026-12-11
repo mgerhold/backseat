@@ -4,9 +4,11 @@
 //! A new subcommand (e.g. `fmt` or `lsp`) is added as a variant of [`Command`] with its
 //! own argument struct and dispatched in `main.rs`.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 /// The help section that documents the exit statuses, shown by `--help` of the executable and of
 /// every subcommand.
@@ -44,6 +46,41 @@ pub(crate) struct Cli {
     pub(crate) command: Option<Command>,
 }
 
+impl Cli {
+    /// Parses `args` (including the program name as the first element) like
+    /// [`Parser::try_parse_from`], and also rejects `dump --comptime` with a stage other than
+    /// `bir`, which clap cannot express, as a usage error of `backseat dump`.
+    ///
+    /// # Errors
+    ///
+    /// The [`clap::Error`] of an invalid command line, or of a help or version request.
+    pub(crate) fn try_parse_args<I, T>(args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
+        let cli = Self::try_parse_from(args)?;
+        if let Some(Command::Dump(dump)) = &cli.command
+            && dump.comptime
+            && dump.stage != DumpStage::Bir
+        {
+            let stage = dump
+                .stage
+                .to_possible_value()
+                .map_or_else(String::new, |value| value.get_name().to_owned());
+            let message =
+                format!("the argument '--comptime' cannot be used with the stage '{stage}'");
+            let mut command = Self::command();
+            command.build();
+            return Err(match command.find_subcommand_mut("dump") {
+                Some(subcommand) => subcommand.error(ErrorKind::ArgumentConflict, message),
+                None => command.error(ErrorKind::ArgumentConflict, message),
+            });
+        }
+        Ok(cli)
+    }
+}
+
 /// The subcommands of `backseat`.
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
@@ -60,7 +97,8 @@ pub(crate) enum Command {
     /// The dump goes to stdout; its format is not a stable interface. Only the diagnostics of the
     /// stage are shown on stderr and decide the exit status: lexical for tokens, lexical and
     /// syntax for CST and AST, all for BIR and LLVM IR. Tokens, CST and AST are printed also for
-    /// a file with errors (exit status 1); BIR and LLVM IR need a file without errors.
+    /// a file with errors (exit status 1); BIR and LLVM IR need a file without errors. With
+    /// `--comptime`, the BIR is followed by the compile-time evaluation units.
     #[command(after_help = EXIT_STATUS_HELP)]
     Dump(DumpArgs),
     /// Start the language server, which speaks the Language Server Protocol over stdin and
@@ -121,6 +159,11 @@ pub(crate) struct DumpArgs {
     /// The Backseat source file (extension `.bs`).
     #[arg(value_name = "FILE")]
     pub(crate) file: PathBuf,
+
+    /// Also print the compile-time evaluation units after the BIR, in source order (only with
+    /// the stage `bir`).
+    #[arg(long)]
+    pub(crate) comptime: bool,
 }
 
 /// The `<STAGE>` argument of `backseat dump`.
@@ -203,6 +246,41 @@ mod tests {
             };
             assert_eq!(args.stage, stage);
             assert_eq!(args.file, PathBuf::from("a.bs"));
+        }
+    }
+
+    #[test]
+    fn dump_accepts_comptime_only_for_bir() {
+        for args in [
+            &["backseat", "dump", "bir", "a.bs", "--comptime"][..],
+            &["backseat", "dump", "--comptime", "bir", "a.bs"],
+        ] {
+            let cli = Cli::try_parse_args(args).unwrap();
+            let Some(Command::Dump(dump)) = cli.command else {
+                panic!("not a dump command: {cli:?}");
+            };
+            assert_eq!(dump.stage, DumpStage::Bir);
+            assert!(dump.comptime);
+        }
+        let cli = Cli::try_parse_args(["backseat", "dump", "bir", "a.bs"]).unwrap();
+        let Some(Command::Dump(dump)) = cli.command else {
+            panic!("not a dump command: {cli:?}");
+        };
+        assert!(!dump.comptime);
+
+        for stage in ["tokens", "cst", "ast", "llvm-ir"] {
+            let error =
+                Cli::try_parse_args(["backseat", "dump", stage, "a.bs", "--comptime"]).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{stage}");
+            assert!(error.use_stderr(), "{stage}");
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!(
+                    "the argument '--comptime' cannot be used with the stage '{stage}'"
+                )),
+                "{message}"
+            );
+            assert!(message.contains("Usage: backseat dump"), "{message}");
         }
     }
 

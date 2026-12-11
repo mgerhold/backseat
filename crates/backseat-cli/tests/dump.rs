@@ -15,6 +15,19 @@ use tempfile::TempDir;
 const REFERENCE_PROGRAM: &str =
     "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
 
+/// The first Milestone 2 reference program `comptime answer()` (epic #118).
+const COMPTIME_ANSWER_PROGRAM: &str =
+    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n";
+
+/// The second Milestone 2 reference program, with a `comptime let` (epic #118).
+const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\n\
+     function main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+
+/// A program with compile-time code, a failed evaluation (endless recursion) and a semantic
+/// error.
+const COMPTIME_ERRORS_PROGRAM: &str = "function f() ~> I32 {\n    f()\n}\n\n\
+     function main() ~> I32 {\n    comptime let value = f();\n    comptime missing()\n}\n";
+
 /// A program with a syntax error and a semantic error.
 const INVALID_PROGRAM: &str =
     "function answer() I32 { 42 }\nfunction main() ~> I32 { missing() }\n";
@@ -101,15 +114,20 @@ fn stderr(output: &Output) -> String {
 /// Runs `backseat dump <stage> answer.bs` on the reference program, asserts that it succeeded
 /// with nothing on stderr and returns stdout.
 fn dump_reference_program(stage: &str) -> String {
-    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
-    let output = workspace.backseat(&["dump", stage, "answer.bs"]);
+    dump_program("answer.bs", REFERENCE_PROGRAM, &[stage])
+}
+
+/// Runs `backseat dump <args> <name>` on the file `name` containing `text`, asserts that it
+/// succeeded with nothing on stderr and wrote no file, and returns stdout.
+fn dump_program(name: &str, text: &str, args: &[&str]) -> String {
+    let workspace = Workspace::with_file(name, text);
+    let mut command = vec!["dump"];
+    command.extend_from_slice(args);
+    command.push(name);
+    let output = workspace.backseat(&command);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stderr(&output), "", "{stage}");
-    assert_eq!(
-        workspace.files(),
-        ["answer.bs"],
-        "dump must not write files"
-    );
+    assert_eq!(stderr(&output), "", "{args:?}");
+    assert_eq!(workspace.files(), [name], "dump must not write files");
     stdout(&output)
 }
 
@@ -136,6 +154,113 @@ fn dumps_bir_of_reference_program() {
 #[test]
 fn dumps_llvm_ir_of_reference_program() {
     insta::assert_snapshot!(dump_reference_program("llvm-ir"));
+}
+
+#[test]
+fn dumps_bir_of_comptime_answer_program() {
+    insta::assert_snapshot!(dump_program(
+        "comptime-answer.bs",
+        COMPTIME_ANSWER_PROGRAM,
+        &["bir"]
+    ));
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_of_comptime_answer_program() {
+    let dump = dump_program(
+        "comptime-answer.bs",
+        COMPTIME_ANSWER_PROGRAM,
+        &["bir", "--comptime"],
+    );
+    insta::assert_snapshot!(dump);
+    // The flag only appends to the BIR dump, and `--comptime` may come first.
+    let bir = dump_program("comptime-answer.bs", COMPTIME_ANSWER_PROGRAM, &["bir"]);
+    assert!(dump.starts_with(&format!("{bir}\n")), "{dump}");
+    assert_eq!(
+        dump_program(
+            "comptime-answer.bs",
+            COMPTIME_ANSWER_PROGRAM,
+            &["--comptime", "bir"]
+        ),
+        dump
+    );
+}
+
+#[test]
+fn dumps_bir_of_comptime_let_program() {
+    insta::assert_snapshot!(dump_program(
+        "comptime-let.bs",
+        COMPTIME_LET_PROGRAM,
+        &["bir"]
+    ));
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_of_comptime_let_program() {
+    insta::assert_snapshot!(dump_program(
+        "comptime-let.bs",
+        COMPTIME_LET_PROGRAM,
+        &["bir", "--comptime"]
+    ));
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_of_program_without_compile_time_code() {
+    let dump = dump_program("answer.bs", REFERENCE_PROGRAM, &["bir", "--comptime"]);
+    insta::assert_snapshot!(dump);
+    assert_eq!(
+        dump,
+        format!(
+            "{}\n// compile-time evaluation units\n",
+            dump_reference_program("bir")
+        )
+    );
+}
+
+#[test]
+fn bir_with_comptime_units_of_invalid_file_prints_only_diagnostics() {
+    let workspace = Workspace::with_file("errors.bs", COMPTIME_ERRORS_PROGRAM);
+    let output = workspace.backseat(&["dump", "bir", "--comptime", "errors.bs"]);
+    assert_eq!(output.status.code(), Some(EXIT_FAILURE));
+    assert_eq!(stdout(&output), "");
+    let error = stderr(&output);
+    insta::assert_snapshot!(error);
+    // The same as without the flag and as `check`.
+    let bir = workspace.backseat(&["dump", "bir", "errors.bs"]);
+    assert_eq!(bir.status.code(), Some(EXIT_FAILURE));
+    assert_eq!(stdout(&bir), "");
+    assert_eq!(stderr(&bir), error);
+    assert_eq!(stderr(&workspace.backseat(&["check", "errors.bs"])), error);
+
+    let workspace = Workspace::with_file("invalid.bs", INVALID_PROGRAM);
+    let output = workspace.backseat(&["dump", "bir", "--comptime", "invalid.bs"]);
+    assert_eq!(output.status.code(), Some(EXIT_FAILURE));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        stderr(&workspace.backseat(&["check", "invalid.bs"]))
+    );
+}
+
+#[test]
+fn comptime_with_other_stages_is_a_usage_error() {
+    let workspace = Workspace::with_file("answer.bs", COMPTIME_ANSWER_PROGRAM);
+    let output = workspace.backseat(&["dump", "llvm-ir", "--comptime", "answer.bs"]);
+    assert_eq!(output.status.code(), Some(EXIT_USAGE));
+    assert_eq!(stdout(&output), "");
+    insta::assert_snapshot!(stderr(&output));
+    for stage in ["tokens", "cst", "ast"] {
+        let output = workspace.backseat(&["dump", stage, "answer.bs", "--comptime"]);
+        assert_eq!(output.status.code(), Some(EXIT_USAGE), "{stage}");
+        assert_eq!(stdout(&output), "", "{stage}");
+        assert!(
+            stderr(&output).starts_with(&format!(
+                "error: the argument '--comptime' cannot be used with the stage '{stage}'\n"
+            )),
+            "{stage}: {}",
+            stderr(&output)
+        );
+    }
 }
 
 #[test]
@@ -336,7 +461,7 @@ fn help_lists_dump_as_internal() {
     let output = workspace.backseat(&["dump", "--help"]);
     assert_eq!(output.status.code(), Some(0));
     let help = stdout(&output);
-    for expected in ["<STAGE>", "<FILE>", "Exit status:"]
+    for expected in ["<STAGE>", "<FILE>", "--comptime", "Exit status:"]
         .into_iter()
         .chain(STAGES)
     {

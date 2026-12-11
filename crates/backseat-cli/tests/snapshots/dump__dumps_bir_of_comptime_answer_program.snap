@@ -1,0 +1,17 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"comptime-answer.bs\", COMPTIME_ANSWER_PROGRAM, &[\"bir\"])"
+---
+function fn0 answer() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+
+function fn1 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}

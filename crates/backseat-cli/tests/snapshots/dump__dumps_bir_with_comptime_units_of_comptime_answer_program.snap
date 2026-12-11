@@ -1,0 +1,27 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+function fn0 answer() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+
+function fn1 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+
+// compile-time evaluation units
+
+function comptime@6:5() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn0() on_return bb1
+    bb1:
+        return
+}

@@ -85,8 +85,10 @@ pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) ->
 /// for tokens, lexical and syntax for CST and AST, all for BIR and LLVM IR. Only they are shown
 /// and counted for the exit status and the summary. Tokens, CST and AST are written also for a
 /// file with errors, which still fails with the summary after the diagnostics. BIR and LLVM IR
-/// need a file without errors; otherwise nothing is written to `out`. LLVM IR is lowered for the
-/// default target `x86_64-unknown-linux-gnu`.
+/// need a file without errors; otherwise nothing is written to `out`. With `--comptime` (only
+/// accepted for BIR), the compile-time evaluation units follow the BIR
+/// ([`DumpStage::BirWithComptime`]). LLVM IR is lowered for the default target
+/// `x86_64-unknown-linux-gnu`.
 ///
 /// If `out` is closed early (a broken pipe, e.g. `backseat dump cst a.bs | head`), the rest of
 /// the dump is dropped quietly and the outcome is the one the command would otherwise have. Any
@@ -101,7 +103,7 @@ pub(crate) fn dump(
         Ok(compilation) => compilation,
         Err(error) => return report_error(&error, color, err),
     };
-    let stage = driver_stage(args.stage);
+    let stage = driver_stage(args.stage, args.comptime);
     let diagnostics = match compilation.dump_diagnostics(stage) {
         Ok(diagnostics) => diagnostics,
         Err(error) => return report_error(&error, color, err),
@@ -139,12 +141,14 @@ fn write_error_message(written: std::io::Result<()>) -> Option<String> {
     }
 }
 
-/// The driver's dump stage for the command-line value `stage`.
-const fn driver_stage(stage: args::DumpStage) -> DumpStage {
+/// The driver's dump stage for the command-line value `stage` and the flag `--comptime`
+/// (`comptime`), which argument parsing accepts only for `bir`.
+const fn driver_stage(stage: args::DumpStage, comptime: bool) -> DumpStage {
     match stage {
         args::DumpStage::Tokens => DumpStage::Tokens,
         args::DumpStage::Cst => DumpStage::Cst,
         args::DumpStage::Ast => DumpStage::Ast,
+        args::DumpStage::Bir if comptime => DumpStage::BirWithComptime,
         args::DumpStage::Bir => DumpStage::Bir,
         args::DumpStage::LlvmIr => DumpStage::LlvmIr,
     }
