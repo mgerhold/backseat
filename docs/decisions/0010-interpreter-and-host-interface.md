@@ -13,6 +13,8 @@ Amended 2026-12-03 (approved by the project owner): two points of the per-functi
 
 Amended by [decision 0011 §6](0011-execution-policy.md#6-diagnostics) (approved by the project owner): consecutive stack entries with the same function and call site collapse into one call-stack label ([§8](#8-errors)).
 
+Amended 2026-12-11 (approved by the project owner): details of `backseat dump bir --comptime` found while implementing it (#142, comment "Owner preferences"): the query `Database::evaluation_units`, the output for a file with errors or without compile-time code, and the usage error for other stages; see [§5](#5-evaluation-unit-and-results).
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.
