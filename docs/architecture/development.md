@@ -327,7 +327,7 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0031` | output cannot be written (temporary directory, object file, dump on stdout, formatted source file) | `backseat-driver` and `backseat-cli` (`build`, `dump`, `fmt`) (#116) |
 | `E0032` | linker driver cannot be run (not found, cannot be started) | `backseat-driver`, reported by `backseat-cli` (`build`) (#116) |
 | `E0033` | linking failed | `backseat-driver`, reported by `backseat-cli` (`build`) (#116) |
-| `E0034` | internal compiler error (since #134 also an internal error of a compile-time evaluation, `BirBuildError::Evaluation`) | `backseat-driver`, reported by `backseat-cli` (#116) |
+| `E0034` | internal compiler error (since #134 also an internal error of a compile-time evaluation, `BirBuildError::Evaluation`; since #159 also a canceled analysis, `InternalError::Canceled`) | `backseat-driver`, reported by `backseat-cli` (#116) |
 | `E0035` | file would be reformatted (`fmt --check`) | `backseat-cli` (#116) |
 | `E0036` | the language server's connection to the client failed | `backseat-cli` (`lsp`) (#116) |
 | `E0037` | `comptime` inside a compile-time context (nested `comptime`) | decision 0009 §5; `backseat-syntax` expression stage (#125) |
@@ -402,8 +402,8 @@ Doctests and branch coverage are not measured, since both need a nightly compile
 | --- | --- |
 | Syntax | `backseat-syntax/tests/`: `insta` snapshots of tokens, CSTs and diagnostics, and `lossless.rs`, which checks over a corpus, every prefix of the reference program and generated inputs that the tokens and the CST reproduce the input byte for byte, including whitespace and comments, and that parsing does not panic |
 | AST | `backseat-ast/tests/`: storage, provenance and lowering snapshots |
-| Semantics and BIR | `backseat-sema/tests/` (name resolution, type checking, entry point, BIR construction, compile-time code and its evaluation: values, constants in the BIR, cycles, budgets and their rendered diagnostics), `backseat-ir/tests/` (BIR dump) |
-| Native code | `backseat-codegen-llvm/tests/` (LLVM smoke test, lowering snapshots, object emission), `backseat-driver/tests/` (`check`, `dump` and `build` through the driver API, including building and running `examples/answer.bs`) |
+| Semantics and BIR | `backseat-sema/tests/` (name resolution, type checking, entry point, BIR construction, compile-time code and its evaluation: values, constants in the BIR, cycles, budgets and their rendered diagnostics, cancellation of the queries; unit tests in `evaluation.rs` cancel deterministically at a chosen evaluation or host request and check that nothing canceled is memoized), `backseat-ir/tests/` (BIR dump) |
+| Native code | `backseat-codegen-llvm/tests/` (LLVM smoke test, lowering snapshots, object emission), `backseat-driver/tests/` (`check`, `dump` and `build` through the driver API, including building and running `examples/answer.bs`, and a canceled analysis as an internal error) |
 | Program fixtures | the `fixtures` target of `backseat-driver` ([§7.1](#71-fixture-conventions)) |
 | CLI | `backseat-cli/tests/`, which run the built executable: `check` and `build`, `dump` snapshots of every stage of the reference program, `fmt` and an `lsp` session over stdio |
 | Formatter | `backseat-fmt/tests/`: a before/after case for each rule of decision 0008 and the guarantees of its §9 (idempotence, preserved tokens and comments, verbatim regions) over every `.bs` file in the repository, every prefix of the reference program and of the second reference program of Milestone 2 (#127), and generated inputs |
