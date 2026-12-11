@@ -757,8 +757,8 @@ fn results_are_memoized_per_revision() {
 #[test]
 fn nested_evaluations_through_many_functions() {
     // Each `h<i>` evaluates `comptime h<i+1>()`, so building `h0` nests one
-    // evaluation per function (decision 0010 §7: the nesting is bounded by
-    // the number of functions).
+    // evaluation per function: with `main`, 101 levels, as many as the
+    // nesting limit allows (decision 0011 §1).
     let depth = 100;
     let functions: Vec<String> = (0..depth)
         .map(|index| {
@@ -772,7 +772,13 @@ fn nested_evaluations_through_many_functions() {
         "function main() ~> I32 {{\n    comptime h0()\n}}\n{}function h{depth}() ~> I32 {{ 42 }}\n",
         functions.concat()
     );
-    let analyzed = Analyzed::new(&text);
+    let analyzed = Analyzed::with_policy(
+        &text,
+        ExecutionPolicy {
+            max_evaluation_nesting: 101,
+            ..ExecutionPolicy::default()
+        },
+    );
     assert_eq!(analyzed.db.diagnostics().unwrap(), []);
     assert_eq!(analyzed.value("main"), Ok(Value::I32(42)));
 }

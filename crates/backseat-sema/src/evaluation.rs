@@ -3,8 +3,8 @@
 //! 0011-execution-policy): the evaluation sites of the bodies, the
 //! evaluation of a site through the interpreter, the host that serves
 //! checked BIR to the interpreter, the active stack with cycle detection,
-//! the diagnostics of failed evaluations, and the interpretation of a
-//! function ([`interpret`], decision record
+//! the nesting limit, the diagnostics of failed evaluations, and the
+//! interpretation of a function ([`interpret`], decision record
 //! 0010-interpreter-and-host-interface, §9).
 //!
 //! # Active stack and cycles
@@ -28,14 +28,49 @@
 //!   answers further requests for that function with "has errors", so that
 //!   evaluations that merely call into the cycle are not performed.
 //!
+//! # Nesting
+//!
+//! An evaluation is **nested** when it runs while the host serves a
+//! function to another evaluation (decision record
+//! 0010-interpreter-and-host-interface, §7), which is Rust recursion. The
+//! nesting limit of the execution policy, `max_evaluation_nesting`, bounds
+//! it (decision record 0011-execution-policy, §1):
+//!
+//! - The **height** of a performed evaluation is the number of evaluations
+//!   on its longest chain of nested evaluations, itself included: one more
+//!   than the largest height of the functions served to it. The height of a
+//!   function's BIR is the largest height of the sites of its body, `0`
+//!   without any. Heights are memoized with the results, in the journal.
+//! - An evaluation fails with `E0044` when the host serves it a function
+//!   whose height is at least the limit, so that its own height would
+//!   exceed it. It stops at the first such function. The evaluations below
+//!   it succeeded, and the ones above it are not performed, because they
+//!   need its function, which has errors: one diagnostic, no cascade. With
+//!   the limit `0`, every evaluation fails without running.
+//! - The active stack holds at most as many evaluations as the limit
+//!   allows. An evaluation that would start on a full stack is **deferred**:
+//!   the operations on the stack are [abandoned](self#abandoned-operations),
+//!   the root request (a query) performs the deferred evaluation from an
+//!   empty stack, and then retries ([`at_root`]). Only completed results are
+//!   memoized, and each depends only on the memoized results below it, so a
+//!   result doesn't depend on the order of the queries.
+//! - A cycle with more evaluations than the limit can't close on the stack:
+//!   an evaluation is deferred again while it is still pending. The cycle
+//!   is reported once with `E0044`, on its member that comes first in
+//!   source order, and all its members fail ([`long_cycle`]). A cycle that
+//!   fits on the stack is reported with `E0041` as above.
+//!
 //! # Abandoned operations
 //!
 //! An operation is **abandoned** when it stops without a result: sema
 //! checks the cancellation flag of the execution policy before it starts an
 //! evaluation, and the interpreter checks it before every step (decision
-//! record 0011-execution-policy, §3). An abandoned operation memoizes
-//! nothing and returns [`Canceled`]; the operations below it on the active
-//! stack are abandoned in turn, so the error reaches the query. Nothing that
+//! record 0011-execution-policy, §3); and an evaluation is deferred when the
+//! active stack is full ([nesting](self#nesting)). An abandoned operation
+//! memoizes nothing and returns its [`Stop`]; the operations below it on
+//! the active stack are abandoned in turn, so the stop reaches the root
+//! request, which returns [`Canceled`] or performs the deferred
+//! evaluation. Nothing that
 //! depends on an abandoned operation is memoized:
 //!
 //! - The abandoned operations themselves, the evaluations and BIR builds on
@@ -57,10 +92,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use backseat_ast::{BindingId, Expr, ExprId, FunctionId, Stmt, StmtId};
-use backseat_base::{LineCol, Span};
+use backseat_base::{LineCol, Span, TextSize};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use backseat_interpreter::{
-    EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Value, evaluate,
+    EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Value,
 };
 use backseat_ir::{FuncId, Function};
 
@@ -77,6 +112,17 @@ const STEP_BUDGET_EXHAUSTED: &str = "E0042";
 /// Code of the diagnostic for an evaluation that exceeded the call-depth
 /// limit.
 const CALL_DEPTH_EXCEEDED: &str = "E0043";
+/// Code of the diagnostic for an evaluation that is nested more deeply than
+/// the nesting limit allows.
+const NESTING_EXCEEDED: &str = "E0044";
+
+/// The largest number of functions that the note of `E0044` names; a
+/// longer chain is shortened to its first [`SHORTENED_CHAIN_HEAD`]
+/// functions, an ellipsis and its last function.
+const MAX_CHAIN_NAMES: usize = 8;
+/// The number of functions at the start of a shortened chain in the note of
+/// `E0044`.
+const SHORTENED_CHAIN_HEAD: usize = 3;
 
 /// The largest number of call-stack labels of a diagnostic, counted after
 /// collapsing repeated frames (decision record
@@ -104,7 +150,7 @@ pub enum EvaluationFailure {
     /// errors.
     NotPerformed,
     /// Performed and failed; [`Database::diagnostics`] reports the failure
-    /// (`E0041`, `E0042` or `E0043`).
+    /// (`E0041`, `E0042`, `E0043` or `E0044`).
     Failed,
     /// A violated compiler invariant.
     Internal(EvaluationInternalError),
@@ -288,6 +334,69 @@ struct Active {
     mark: usize,
 }
 
+/// The memoized result of evaluating a site, with its nesting height (see
+/// [nesting](self#nesting)).
+#[derive(Clone, Debug)]
+struct SiteMemo {
+    /// The result of the evaluation.
+    result: Result<Value, EvaluationFailure>,
+    /// The number of evaluations on the longest chain of nested evaluations
+    /// that starts at the site, the site included; `0` if the evaluation
+    /// was not performed or failed.
+    height: u32,
+    /// The function served to the evaluation whose height is the largest,
+    /// if one has a height above zero: the next function of the longest
+    /// chain.
+    deepest: Option<FunctionId>,
+}
+
+impl SiteMemo {
+    /// The memo of an evaluation that failed or was not performed.
+    const fn failed(failure: EvaluationFailure) -> Self {
+        Self {
+            result: Err(failure),
+            height: 0,
+            deepest: None,
+        }
+    }
+}
+
+/// The memoized checked BIR of a function, with its nesting height (see
+/// [nesting](self#nesting)).
+#[derive(Clone, Debug)]
+struct BirMemo {
+    /// The checked BIR.
+    result: CheckedFunctionBir,
+    /// The largest height of the sites of the function's body; `0` if it
+    /// has none.
+    height: u32,
+    /// The site of the body with that height, if it is above zero: the next
+    /// evaluation of the longest chain.
+    deepest: Option<EvaluationSite>,
+}
+
+/// Why an operation stopped without a result; it is then
+/// [abandoned](self#abandoned-operations).
+#[derive(Clone, Debug)]
+enum Stop {
+    /// The analysis was canceled.
+    Canceled,
+    /// The active stack is full, so an evaluation is deferred (see
+    /// [nesting](self#nesting)).
+    Deferred(Deferral),
+}
+
+/// An evaluation that could not start because the active stack already
+/// holds as many evaluations as the nesting limit allows.
+#[derive(Clone, Debug)]
+struct Deferral {
+    /// The site whose evaluation was about to start.
+    site: EvaluationSite,
+    /// The evaluations on the active stack at that point, outermost first;
+    /// each of them needs the next one, and the last one needs `site`.
+    window: Vec<EvaluationSite>,
+}
+
 /// A memoization, an entry of the journal (see
 /// [abandoned operations](self#abandoned-operations)).
 #[derive(Clone, Copy, Debug)]
@@ -336,14 +445,15 @@ struct Segment {
 #[derive(Default, Debug)]
 pub(crate) struct EvaluationState {
     /// The memoized result of each evaluated site.
-    values: RefCell<HashMap<EvaluationSite, Result<Value, EvaluationFailure>>>,
+    values: RefCell<HashMap<EvaluationSite, SiteMemo>>,
     /// The checked BIR of each function built so far.
     ///
     /// A function's BIR is built without holding a borrow, and inserted
     /// afterwards, so building may request the BIR of other functions.
-    bir: RefCell<HashMap<FunctionId, CheckedFunctionBir>>,
-    /// The memoizations of `values`, `bir` and `diagnostics` in the order
-    /// they were made, so that they can be rolled back.
+    bir: RefCell<HashMap<FunctionId, BirMemo>>,
+    /// The memoizations of `values`, `bir` and `diagnostics`, the heights
+    /// included, in the order they were made, so that they can be rolled
+    /// back.
     journal: RefCell<Vec<Memo>>,
     /// The diagnostics of failed evaluations, in the order they were found.
     diagnostics: RefCell<Vec<Diagnostic>>,
@@ -377,7 +487,17 @@ impl EvaluationState {
         self.values
             .borrow()
             .get(&site)
-            .and_then(|result| result.as_ref().ok().copied())
+            .and_then(|memo| memo.result.as_ref().ok().copied())
+    }
+
+    /// The memoized result of `site` with its height.
+    fn site_memo(&self, site: EvaluationSite) -> Option<SiteMemo> {
+        self.values.borrow().get(&site).cloned()
+    }
+
+    /// The memoized checked BIR of `function` with its height.
+    fn bir_memo(&self, function: FunctionId) -> Option<BirMemo> {
+        self.bir.borrow().get(&function).cloned()
     }
 
     /// The diagnostics of the failed evaluations so far.
@@ -386,40 +506,56 @@ impl EvaluationState {
     }
 
     /// The memoized checked BIR of `function`, if it was built.
+    #[cfg(test)]
     pub(crate) fn memoized_bir(&self, function: FunctionId) -> Option<CheckedFunctionBir> {
-        self.bir.borrow().get(&function).cloned()
+        self.bir
+            .borrow()
+            .get(&function)
+            .map(|memo| memo.result.clone())
     }
 
-    /// Memoizes `result` as the checked BIR of `function`, unless a result
-    /// is memoized already, and returns the memoized result.
+    /// Memoizes `result` with height zero as the checked BIR of `function`,
+    /// unless a result is memoized already, and returns the memoized
+    /// result.
+    #[cfg(test)]
     pub(crate) fn memoize_bir(
         &self,
         function: FunctionId,
         result: CheckedFunctionBir,
     ) -> CheckedFunctionBir {
+        self.memoize_built(
+            function,
+            BirMemo {
+                result,
+                height: 0,
+                deepest: None,
+            },
+        )
+        .result
+    }
+
+    /// Memoizes `memo` for the BIR of `function`, unless a result is
+    /// memoized already, and returns the memoized one.
+    fn memoize_built(&self, function: FunctionId, memo: BirMemo) -> BirMemo {
         let mut bir = self.bir.borrow_mut();
         if let Some(memoized) = bir.get(&function) {
             return memoized.clone();
         }
-        bir.insert(function, result.clone());
+        bir.insert(function, memo.clone());
         self.journal.borrow_mut().push(Memo::Bir(function));
-        result
+        memo
     }
 
-    /// Memoizes `result` as the result of evaluating `site`, unless a
-    /// result is memoized already, and returns the memoized result.
-    fn memoize_value(
-        &self,
-        site: EvaluationSite,
-        result: Result<Value, EvaluationFailure>,
-    ) -> Result<Value, EvaluationFailure> {
+    /// Memoizes `memo` for the evaluation of `site`, unless a result is
+    /// memoized already, and returns the memoized one.
+    fn memoize_value(&self, site: EvaluationSite, memo: SiteMemo) -> SiteMemo {
         let mut values = self.values.borrow_mut();
         if let Some(memoized) = values.get(&site) {
             return memoized.clone();
         }
-        values.insert(site, result.clone());
+        values.insert(site, memo.clone());
         self.journal.borrow_mut().push(Memo::Value(site));
-        result
+        memo
     }
 
     /// Adds `diagnostic` to the diagnostics of failed evaluations.
@@ -440,6 +576,18 @@ impl EvaluationState {
     /// Removes the entry `id` from the active stack.
     fn pop(&self, id: ActivityId) {
         self.active.borrow_mut().retain(|active| active.id != id);
+    }
+
+    /// The sites of the evaluations on the active stack, outermost first.
+    fn evaluations(&self) -> Vec<EvaluationSite> {
+        self.active
+            .borrow()
+            .iter()
+            .filter_map(|active| match active.activity {
+                Activity::Evaluate(site) => Some(site),
+                Activity::Build(_) => None,
+            })
+            .collect()
     }
 
     /// The position of `activity` on the active stack, if it is in progress.
@@ -564,14 +712,11 @@ impl EvaluationState {
     }
 }
 
-/// The checked BIR of the function `function`, built after evaluating the
-/// sites of its body in source order (decision record
-/// 0010-interpreter-and-host-interface, §6), together with the chain of a
-/// pending cycle if the build is a member of one that it does not start.
+/// The checked BIR of the function `function` (see
+/// [`Database::function_bir`]), memoized per revision.
 ///
-/// The sites are evaluated also if the function has semantic errors of its
-/// own elsewhere; they are not evaluated if it has syntax errors of its own,
-/// because the parser reports only the first problem of a body.
+/// The request is a root of the active stack (see [nesting](self#nesting)):
+/// the evaluations it defers are performed here, from an empty stack.
 ///
 /// # Errors
 ///
@@ -580,33 +725,65 @@ impl EvaluationState {
 pub(crate) fn function_bir(
     db: &Database,
     function: FunctionId,
-) -> Result<(CheckedFunctionBir, Option<Vec<FuncId>>), Canceled> {
+) -> Result<CheckedFunctionBir, Canceled> {
+    at_root(db, None, || {
+        build(db, function).map(|(memo, _)| memo.result)
+    })
+}
+
+/// The memoized checked BIR of the function `function` with its height,
+/// built after evaluating the sites of its body in source order (decision
+/// record 0010-interpreter-and-host-interface, §6), together with the chain
+/// of a pending cycle if this call built it as a member of one that it does
+/// not start.
+///
+/// The sites are evaluated also if the function has semantic errors of its
+/// own elsewhere; they are not evaluated if it has syntax errors of its own,
+/// because the parser reports only the first problem of a body.
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of an evaluation that is canceled or deferred; the
+/// build is then [abandoned](self#abandoned-operations).
+fn build(db: &Database, function: FunctionId) -> Result<(BirMemo, Option<Vec<FuncId>>), Stop> {
     let state = db.evaluation_state();
+    if let Some(memo) = state.bir_memo(function) {
+        return Ok((memo, None));
+    }
     let id = state.push(Activity::Build(function));
     let mut internal = None;
     let mut failed = false;
-    let mut canceled = false;
+    let mut stopped = None;
+    let mut height = 0;
+    let mut deepest = None;
     if !db.has_own_syntax_errors(function) {
         for &site in db.sites().of(function) {
-            match evaluate_site(db, site) {
-                Ok(Ok(_)) => {}
-                Ok(Err(EvaluationFailure::Internal(error))) => {
+            let memo = match evaluate(db, site) {
+                Ok(memo) => memo,
+                Err(stop) => {
+                    stopped = Some(stop);
+                    break;
+                }
+            };
+            if memo.height > height {
+                height = memo.height;
+                deepest = Some(site);
+            }
+            match memo.result {
+                Ok(_) => {}
+                Err(EvaluationFailure::Internal(error)) => {
                     internal.get_or_insert(BirBuildError::Evaluation { site, error });
                 }
-                Ok(Err(EvaluationFailure::NotPerformed | EvaluationFailure::Failed)) => {
+                Err(EvaluationFailure::NotPerformed | EvaluationFailure::Failed) => {
                     failed = true;
-                }
-                Err(Canceled) => {
-                    canceled = true;
-                    break;
                 }
             }
         }
     }
     state.pop(id);
-    if canceled {
+    if let Some(stop) = stopped {
         state.abandon(id);
-        return Err(Canceled);
+        return Err(stop);
     }
     let cycle = state.cycle_through(id);
     finish(db, id);
@@ -619,15 +796,19 @@ pub(crate) fn function_bir(
     } else {
         bir::function(db, function)
     };
-    Ok((result, cycle))
+    let memo = BirMemo {
+        result,
+        height,
+        deepest,
+    };
+    Ok((state.memoize_built(function, memo), cycle))
 }
 
-/// The result of evaluating `site`, memoized per revision.
+/// The result of evaluating `site` (see [`Database::comptime_value`]),
+/// memoized per revision.
 ///
-/// Evaluating a site first evaluates the earlier sites of the same body.
-/// A site whose evaluation is already in progress closes a cycle; the
-/// request then fails without memoizing anything, and the evaluation in
-/// progress records the result.
+/// The request is a root of the active stack (see [nesting](self#nesting)):
+/// the evaluations it defers are performed here, from an empty stack.
 ///
 /// # Errors
 ///
@@ -639,9 +820,27 @@ pub(crate) fn evaluate_site(
     db: &Database,
     site: EvaluationSite,
 ) -> Result<Result<Value, EvaluationFailure>, Canceled> {
+    at_root(db, Some(site), || {
+        evaluate(db, site).map(|memo| memo.result)
+    })
+}
+
+/// The result of evaluating `site` with its height, memoized per revision.
+///
+/// Evaluating a site first evaluates the earlier sites of the same body.
+/// A site whose evaluation is already in progress closes a cycle; the
+/// request then fails without memoizing anything, and the evaluation in
+/// progress records the result.
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of the site's evaluation, an evaluation it depends
+/// on or one nested in it that is canceled or deferred; nothing about the
+/// site is memoized then.
+fn evaluate(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
     let state = db.evaluation_state();
-    if let Some(result) = state.values.borrow().get(&site) {
-        return Ok(result.clone());
+    if let Some(memo) = state.site_memo(site) {
+        return Ok(memo);
     }
     if let Some(index) = state.position(Activity::Evaluate(site)) {
         let closing = db
@@ -649,35 +848,157 @@ pub(crate) fn evaluate_site(
             .function(site)
             .and_then(|function| func_id(db, function));
         state.close_cycle(db, index, closing);
-        return Ok(Err(EvaluationFailure::Failed));
+        return Ok(SiteMemo::failed(EvaluationFailure::Failed));
     }
-    let result = perform(db, site)?;
-    Ok(state.memoize_value(site, result))
+    let memo = perform(db, site)?;
+    Ok(state.memoize_value(site, memo))
+}
+
+/// A request that is pending in [`at_root`]: the root request or a deferred
+/// evaluation.
+struct Pending {
+    /// The site of a deferred evaluation, or of the root request if it is
+    /// an evaluation.
+    site: Option<EvaluationSite>,
+    /// The evaluations on the active stack when the request was last
+    /// deferred, outermost first.
+    window: Vec<EvaluationSite>,
+}
+
+/// Answers the root request `query` (of the site `root` if it is an
+/// evaluation): performs the evaluations that it defers, each from an empty
+/// stack and the deepest first, and retries until `query` has a result (see
+/// [nesting](self#nesting)).
+///
+/// An evaluation deferred while it is still pending is on a cycle with more
+/// evaluations than the nesting limit, which is reported with
+/// [`long_cycle`].
+///
+/// Each attempt either memoizes a result or defers an evaluation that is
+/// not pending yet, so the loop ends.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if an evaluation is canceled.
+fn at_root<T>(
+    db: &Database,
+    root: Option<EvaluationSite>,
+    query: impl Fn() -> Result<T, Stop>,
+) -> Result<T, Canceled> {
+    let mut pending = vec![Pending {
+        site: root,
+        window: Vec::new(),
+    }];
+    loop {
+        let deferred = pending
+            .get(1..)
+            .and_then(<[Pending]>::last)
+            .and_then(|item| item.site);
+        let attempt = deferred.map_or_else(
+            || query().map(Some),
+            |site| evaluate(db, site).map(|_| None),
+        );
+        match attempt {
+            Ok(Some(result)) => return Ok(result),
+            Ok(None) => {
+                pending.pop();
+            }
+            Err(Stop::Canceled) => return Err(Canceled),
+            Err(Stop::Deferred(Deferral { site, window })) => {
+                if let Some(last) = pending.last_mut() {
+                    last.window = window;
+                }
+                if let Some(index) = pending.iter().position(|item| item.site == Some(site)) {
+                    long_cycle(db, pending.get(index..).unwrap_or_default());
+                    pending.truncate(index.max(1));
+                } else {
+                    pending.push(Pending {
+                        site: Some(site),
+                        window: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Reports a cycle with more evaluations than the nesting limit (see
+/// [nesting](self#nesting)): `pending` are the pending requests from the
+/// one that was deferred again to the last one; together with their windows
+/// they are the walk along the cycle.
+///
+/// The cycle is reported once, with `E0044` on its member that comes first
+/// in source order, the same normalization as for `E0041`; every member is
+/// memoized as failed.
+fn long_cycle(db: &Database, pending: &[Pending]) {
+    // Each request, unless its window starts with it (an earlier site of
+    // its body may come first), then its window.
+    let mut walk = Vec::new();
+    for item in pending {
+        if let Some(site) = item.site
+            && item.window.first() != Some(&site)
+        {
+            walk.push(site);
+        }
+        walk.extend(item.window.iter().copied());
+    }
+    let Some((start, &first)) = walk
+        .iter()
+        .enumerate()
+        .min_by_key(|&(_, &site)| source_order(db, site))
+    else {
+        return;
+    };
+    let mut names = Vec::new();
+    for &site in walk.iter().cycle().skip(start).take(walk.len()) {
+        if site == first && !names.is_empty() {
+            break;
+        }
+        names.push(site_function_name(db, site));
+    }
+    names.push(site_function_name(db, first));
+    if names.len() > MAX_CHAIN_NAMES {
+        names.truncate(SHORTENED_CHAIN_HEAD);
+    }
+    let limit = db.execution_policy().max_evaluation_nesting;
+    let note = format!(
+        "nesting: {} → … (more than {limit} levels)",
+        names.join(" → ")
+    );
+    report(db, nesting_diagnostic(db, first, note));
+    let state = db.evaluation_state();
+    for site in walk {
+        state.memoize_value(site, SiteMemo::failed(EvaluationFailure::Failed));
+    }
+}
+
+/// The key that orders sites by source position, sites without a span last
+/// (the normalization of cycles, decision record
+/// 0010-interpreter-and-host-interface, §7).
+fn source_order(db: &Database, site: EvaluationSite) -> (bool, Option<TextSize>) {
+    site_span(db, site).map_or((true, None), |span| (false, Some(span.range().start())))
 }
 
 /// Evaluates `site`, which is not memoized and not in progress, after
 /// checking the cancellation flag (decision record 0011-execution-policy,
-/// §3).
+/// §3) and the nesting limit (see [nesting](self#nesting)).
 ///
 /// # Errors
 ///
-/// Returns [`Canceled`] if the flag is set, or if the evaluation or one it
-/// depends on is canceled.
-fn perform(
-    db: &Database,
-    site: EvaluationSite,
-) -> Result<Result<Value, EvaluationFailure>, Canceled> {
+/// Returns [`Stop::Canceled`] if the flag is set, [`Stop::Deferred`] if the
+/// active stack is full, or the stop of an evaluation it depends on.
+fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
     let state = db.evaluation_state();
     #[cfg(test)]
     state.reach(db, CancelPoint::Evaluation(site));
     if db.execution_policy().cancellation.is_canceled() {
-        return Err(Canceled);
+        return Err(Stop::Canceled);
     }
     let Some(function) = db.sites().function(site) else {
-        return Ok(Err(EvaluationFailure::NotPerformed));
+        return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
     };
     if db.has_own_syntax_errors(function) || has_errors(db, site) {
-        return Ok(Err(EvaluationFailure::NotPerformed));
+        return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
     }
     for &earlier in db.sites().of(function) {
         if earlier == site {
@@ -685,31 +1006,48 @@ fn perform(
         }
         // Earlier sites are inputs (bindings) or merely come first; their
         // failures are reported where they occur.
-        let _ = evaluate_site(db, earlier)?;
+        evaluate(db, earlier)?;
+    }
+    let limit = db.execution_policy().max_evaluation_nesting;
+    if limit == 0 {
+        report(db, too_deep_diagnostic(db, site, None));
+        return Ok(SiteMemo::failed(EvaluationFailure::Failed));
+    }
+    let window = state.evaluations();
+    if u32::try_from(window.len()).map_or(true, |depth| depth >= limit) {
+        return Err(Stop::Deferred(Deferral { site, window }));
     }
     let unit = unit_name(db, site);
     let id = state.push(Activity::Evaluate(site));
     let result = run(db, site, &unit);
     state.pop(id);
-    let result = match result {
-        Ok(value) => Ok(value),
-        Err(Run::Canceled) => {
+    let memo = match result {
+        Ok((value, served)) => SiteMemo {
+            result: Ok(value),
+            height: served.height.saturating_add(1),
+            deepest: served.function,
+        },
+        Err(Run::Stop(stop)) => {
             state.abandon(id);
-            return Err(Canceled);
+            return Err(stop);
+        }
+        Err(Run::TooDeep(served)) => {
+            report(db, too_deep_diagnostic(db, site, Some(served)));
+            SiteMemo::failed(EvaluationFailure::Failed)
         }
         Err(Run::Build(Failure::CalleeSignatureErrors | Failure::MissingValue)) => {
-            Err(EvaluationFailure::NotPerformed)
+            SiteMemo::failed(EvaluationFailure::NotPerformed)
         }
         Err(Run::Build(Failure::Internal(error))) => {
-            Err(EvaluationFailure::Internal(EvaluationInternalError::Unit {
+            SiteMemo::failed(EvaluationFailure::Internal(EvaluationInternalError::Unit {
                 unit,
                 error: Box::new(error),
             }))
         }
-        Err(Run::Evaluate(error)) => Err(failure(db, site, id, unit, error)),
+        Err(Run::Evaluate(error)) => SiteMemo::failed(failure(db, site, id, unit, error)),
     };
     finish(db, id);
-    Ok(result)
+    Ok(memo)
 }
 
 /// Runs the function `function` with the interpreter (see
@@ -721,7 +1059,10 @@ fn perform(
 /// the database's execution policy with the full budgets (decision record
 /// 0011-execution-policy, §1). It is not an operation on the active stack:
 /// it starts after the entry's BIR is built and only requests BIR, so it
-/// can't be part of a cycle. Nothing about the run itself is memoized or
+/// can't be part of a cycle; and it is not an evaluation, so the nesting
+/// limit doesn't apply to it. It is a root request (see
+/// [nesting](self#nesting)): if a build it starts defers an evaluation, the
+/// run is repeated afterwards. Nothing about the run itself is memoized or
 /// reported.
 ///
 /// # Errors
@@ -733,7 +1074,21 @@ pub(crate) fn interpret(
     db: &Database,
     function: FunctionId,
 ) -> Result<Result<Value, InterpretError>, Canceled> {
-    let entry = match db.function_bir(function)? {
+    at_root(db, None, || interpret_once(db, function))
+}
+
+/// One attempt of [`interpret`].
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of a build that is canceled or defers an
+/// evaluation, or [`Stop::Canceled`] if the interpreter stops because the
+/// flag is set.
+fn interpret_once(
+    db: &Database,
+    function: FunctionId,
+) -> Result<Result<Value, InterpretError>, Stop> {
+    let entry = match build(db, function)?.0.result {
         CheckedFunctionBir::Built(entry) => entry,
         CheckedFunctionBir::HasErrors => return Ok(Err(InterpretError::NotPerformed)),
         CheckedFunctionBir::InternalError(error) => {
@@ -745,10 +1100,13 @@ pub(crate) fn interpret(
             )));
         }
     };
-    let host = SemaHost { db };
-    let result = evaluate(&host, &entry, db.execution_policy());
+    let host = SemaHost::new(db, None);
+    let result = backseat_interpreter::evaluate(&host, &entry, db.execution_policy());
+    if let Some(stop) = host.stop.take() {
+        return Err(stop);
+    }
     if is_canceled(&result) {
-        return Err(Canceled);
+        return Err(Stop::Canceled);
     }
     Ok(result.map_err(|error| match error.kind {
         EvaluationErrorKind::Host(HostError::HasErrors) => InterpretError::NotPerformed,
@@ -774,24 +1132,46 @@ enum Run {
     Build(Failure),
     /// The interpreter failed.
     Evaluate(EvaluationError),
-    /// The evaluation was canceled: the interpreter stopped because the flag
-    /// is set, or because a BIR build that the host started was canceled
-    /// ([`HostError::Canceled`]).
-    Canceled,
+    /// The host served a function whose height is at least the nesting
+    /// limit, so the evaluation would be nested more deeply than the limit
+    /// allows; the host stopped the run there.
+    TooDeep(FunctionId),
+    /// The evaluation was abandoned: the interpreter stopped because the
+    /// cancellation flag is set, or a BIR build that the host started was
+    /// canceled or deferred an evaluation.
+    Stop(Stop),
 }
 
-/// Builds the unit of `site`, named `unit`, and evaluates it with the
-/// database's execution policy. Every evaluation, a nested one included,
-/// starts with the full budgets (decision record 0011-execution-policy,
-/// §1).
-fn run(db: &Database, site: EvaluationSite, unit: &str) -> Result<Value, Run> {
+/// The function with the largest height that the host served to a run.
+#[derive(Clone, Copy, Default, Debug)]
+struct Served {
+    /// The largest height of a served function, `0` if there is none.
+    height: u32,
+    /// The served function with that height, if it is above zero.
+    function: Option<FunctionId>,
+}
+
+/// Builds the unit of `site`, named `unit`, evaluates it with the
+/// database's execution policy, and returns its value together with the
+/// served function of the largest height. Every evaluation, a nested one
+/// included, starts with the full budgets (decision record
+/// 0011-execution-policy, §1).
+fn run(db: &Database, site: EvaluationSite, unit: &str) -> Result<(Value, Served), Run> {
     let unit = bir::unit(db, site, unit).map_err(Run::Build)?;
-    let host = SemaHost { db };
-    let result = evaluate(&host, &unit, db.execution_policy());
-    if is_canceled(&result) {
-        return Err(Run::Canceled);
+    let host = SemaHost::new(db, Some(db.execution_policy().max_evaluation_nesting));
+    let result = backseat_interpreter::evaluate(&host, &unit, db.execution_policy());
+    if let Some(stop) = host.stop.take() {
+        return Err(Run::Stop(stop));
     }
-    result.map_err(Run::Evaluate)
+    if let Some(function) = host.too_deep.get() {
+        return Err(Run::TooDeep(function));
+    }
+    if is_canceled(&result) {
+        return Err(Run::Stop(Stop::Canceled));
+    }
+    result
+        .map(|value| (value, host.served.get()))
+        .map_err(Run::Evaluate)
 }
 
 /// Whether a run that ended with `result` was canceled: the interpreter
@@ -1051,10 +1431,7 @@ fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnos
     let first = segments
         .iter()
         .enumerate()
-        .min_by_key(|(_, segment)| {
-            site_span(db, segment.site)
-                .map_or((true, None), |span| (false, Some(span.range().start())))
-        })
+        .min_by_key(|(_, segment)| source_order(db, segment.site))
         .map(|(index, _)| index)?;
     segments.rotate_left(first);
     let start = segments.first()?;
@@ -1100,14 +1477,120 @@ fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnos
     Some(diagnostic.with_note(format!("cycle: {}", chain.join(" → "))))
 }
 
+/// The diagnostic `E0044` for the evaluation of `site` that would be nested
+/// more deeply than the nesting limit allows (see [nesting](self#nesting)),
+/// because the host served it the function `served` whose height is at
+/// least the limit, or, with `None`, because the limit is zero.
+///
+/// The note names the function containing each evaluation of the longest
+/// chain, starting with `site`.
+fn too_deep_diagnostic(
+    db: &Database,
+    site: EvaluationSite,
+    served: Option<FunctionId>,
+) -> Diagnostic {
+    let state = db.evaluation_state();
+    let levels = served
+        .and_then(|function| state.bir_memo(function))
+        .map_or(1, |memo| memo.height.saturating_add(1));
+    let mut names = vec![site_function_name(db, site)];
+    let mut next = served;
+    // The heights decrease along the chain, so it has `levels` evaluations;
+    // the bound only guards against an inconsistent memo.
+    while let Some(function) = next
+        && u32::try_from(names.len()).is_ok_and(|count| count < levels)
+    {
+        let Some(deepest) = state.bir_memo(function).and_then(|memo| memo.deepest) else {
+            break;
+        };
+        names.push(site_function_name(db, deepest));
+        next = state.site_memo(deepest).and_then(|memo| memo.deepest);
+    }
+    let chain = if names.len() > MAX_CHAIN_NAMES {
+        let last = names.last().cloned().unwrap_or_default();
+        names.truncate(SHORTENED_CHAIN_HEAD);
+        format!("{} → … → {last}", names.join(" → "))
+    } else {
+        names.join(" → ")
+    };
+    let unit = if levels == 1 { "level" } else { "levels" };
+    nesting_diagnostic(db, site, format!("nesting: {chain} ({levels} {unit})"))
+}
+
+/// The diagnostic `E0044` on `site` with the note `note`.
+fn nesting_diagnostic(db: &Database, site: EvaluationSite, note: String) -> Diagnostic {
+    let limit = db.execution_policy().max_evaluation_nesting;
+    with_primary(
+        Diagnostic::error(format!(
+            "compile-time evaluation is nested more than {limit} levels deep"
+        ))
+        .with_code(NESTING_EXCEEDED),
+        site_span(db, site),
+        "evaluated at compile time here",
+    )
+    .with_note(note)
+    .with_help("a function evaluated at compile time evaluates further compile-time code")
+}
+
+/// The name of the function whose body contains `site`, or `?`.
+fn site_function_name(db: &Database, site: EvaluationSite) -> String {
+    db.sites()
+        .function(site)
+        .and_then(|function| db.ast().function(function))
+        .and_then(|function| function.name())
+        .map_or_else(|| "?".to_owned(), |name| name.text().to_owned())
+}
+
 /// The compiler host of the evaluations of a database (decision record
 /// 0010-interpreter-and-host-interface, §4): serves the checked BIR of each
 /// function, building it on demand, and detects cycles.
-/// A BIR build that the host started and that was canceled is refused with
-/// [`HostError::Canceled`], so the run stops as canceled.
+///
+/// A host serves one run. It refuses a request with [`HostError::Canceled`],
+/// which stops the run, when the BIR build it started was canceled or
+/// deferred an evaluation ([`stop`](Self::stop)), or when the function's
+/// height reaches the nesting limit ([`too_deep`](Self::too_deep)).
 struct SemaHost<'db> {
     /// The database whose functions are served.
     db: &'db Database,
+    /// The nesting limit of the evaluation, or `None` for a run of
+    /// [`interpret`], which is not an evaluation.
+    limit: Option<u32>,
+    /// The served function with the largest height.
+    served: Cell<Served>,
+    /// Why a BIR build that the host started stopped without a result.
+    stop: RefCell<Option<Stop>>,
+    /// The served function whose height reaches the nesting limit.
+    too_deep: Cell<Option<FunctionId>>,
+}
+
+impl<'db> SemaHost<'db> {
+    /// A host for one run with the nesting limit `limit` that serves the
+    /// functions of `db`.
+    fn new(db: &'db Database, limit: Option<u32>) -> Self {
+        Self {
+            db,
+            limit,
+            served: Cell::default(),
+            stop: RefCell::default(),
+            too_deep: Cell::default(),
+        }
+    }
+
+    /// Serves the checked BIR `memo` of `function`, unless its height
+    /// reaches the nesting limit.
+    fn serve(&self, function: FunctionId, memo: &BirMemo) -> Result<(), HostError> {
+        if self.limit.is_some_and(|limit| memo.height >= limit) {
+            self.too_deep.set(Some(function));
+            return Err(HostError::Canceled);
+        }
+        if memo.height > self.served.get().height {
+            self.served.set(Served {
+                height: memo.height,
+                function: Some(function),
+            });
+        }
+        Ok(())
+    }
 }
 
 impl Host for SemaHost<'_> {
@@ -1125,20 +1608,29 @@ impl Host for SemaHost<'_> {
             let chain = state.close_cycle(self.db, index, Some(id));
             return Err(HostError::Cycle { chain });
         }
-        let result = match self.db.function_bir_tracked(function) {
-            Ok((CheckedFunctionBir::Built(function), _)) => Ok(function),
-            Ok((CheckedFunctionBir::HasErrors, Some(chain))) => Err(HostError::Cycle { chain }),
-            Ok((CheckedFunctionBir::HasErrors, None)) => Err(HostError::HasErrors),
-            Ok((CheckedFunctionBir::InternalError(error), _)) => {
-                Err(HostError::Internal(error.to_string()))
+        let result = match build(self.db, function) {
+            Ok((memo, cycle)) => match &memo.result {
+                CheckedFunctionBir::Built(built) => {
+                    self.serve(function, &memo).map(|()| Rc::clone(built))
+                }
+                CheckedFunctionBir::HasErrors => {
+                    Err(cycle.map_or(HostError::HasErrors, |chain| HostError::Cycle { chain }))
+                }
+                CheckedFunctionBir::InternalError(error) => {
+                    Err(HostError::Internal(error.to_string()))
+                }
+            },
+            Err(stop) => {
+                self.stop.replace(Some(stop));
+                Err(HostError::Canceled)
             }
-            Err(Canceled) => Err(HostError::Canceled),
         };
         #[cfg(test)]
         state.reach(self.db, CancelPoint::Host(function));
         result
     }
 }
+
 #[cfg(test)]
 mod tests {
     use backseat_ast::lower;
@@ -1276,6 +1768,82 @@ mod tests {
 
         reset(&db);
         assert_eq!(db.interpret(main), Ok(Ok(Value::I32(42))));
+    }
+
+    /// The chain `f0` → `f1` → `f2` → `f3` of four nested evaluations, with
+    /// the nesting limit 2.
+    fn nested_chain() -> Database {
+        let mut db = database(
+            "function f0() ~> I32 {\n    comptime f1()\n}\n\
+             function f1() ~> I32 {\n    comptime f2()\n}\n\
+             function f2() ~> I32 {\n    comptime f3()\n}\n\
+             function f3() ~> I32 {\n    comptime 3\n}\n\
+             function main() ~> I32 {\n    0\n}\n",
+        );
+        db.set_execution_policy(backseat_interpreter::ExecutionPolicy {
+            max_evaluation_nesting: 2,
+            ..backseat_interpreter::ExecutionPolicy::default()
+        });
+        db
+    }
+
+    #[test]
+    fn deferred_evaluations_memoize_their_heights() {
+        let db = nested_chain();
+        let [s0] = sites(&db, "f0")[..] else {
+            panic!("`f0` should have one site");
+        };
+        assert_eq!(
+            db.comptime_value(s0),
+            Ok(Some(Err(EvaluationFailure::NotPerformed)))
+        );
+        let state = db.evaluation_state();
+        let height = |name| state.site_memo(sites(&db, name)[0]).map(|memo| memo.height);
+        // `f3` and `f2` were evaluated from an empty stack after the stack
+        // was full; `f1` would be three levels deep.
+        assert_eq!(height("f3"), Some(1));
+        assert_eq!(height("f2"), Some(2));
+        assert_eq!(
+            state.site_memo(sites(&db, "f1")[0]).map(|memo| memo.result),
+            Some(Err(EvaluationFailure::Failed))
+        );
+        let f2 = state.bir_memo(function(&db, "f2")).unwrap();
+        assert_eq!(f2.height, 2);
+        assert_eq!(f2.deepest, Some(sites(&db, "f2")[0]));
+        assert_eq!(
+            state
+                .site_memo(sites(&db, "f2")[0])
+                .and_then(|memo| memo.deepest),
+            Some(function(&db, "f3"))
+        );
+        assert!(state.active.borrow().is_empty());
+        assert!(state.cycles.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_deferred_evaluation_canceled_memoizes_nothing_that_depends_on_it() {
+        let db = nested_chain();
+        // The evaluation of `f2` is deferred, and the flag is set when it
+        // performs the nested evaluation of `f3` from an empty stack.
+        db.evaluation_state()
+            .cancel_at(CancelPoint::Evaluation(sites(&db, "f3")[0]));
+        assert_eq!(db.diagnostics(), Err(Canceled));
+        for name in ["f0", "f1", "f2", "f3"] {
+            assert!(!is_memoized(&db, sites(&db, name)[0]), "{name}");
+            assert!(!is_built(&db, name), "{name}");
+        }
+        assert_eq!(db.evaluation_state().diagnostics(), []);
+
+        reset(&db);
+        let expected = nested_chain();
+        assert_eq!(db.diagnostics(), expected.diagnostics());
+        let codes: Vec<_> = db
+            .diagnostics()
+            .unwrap()
+            .iter()
+            .filter_map(|diagnostic| diagnostic.code().map(DiagnosticCode::as_str))
+            .collect();
+        assert_eq!(codes, ["E0044"]);
     }
 
     #[test]

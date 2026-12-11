@@ -253,6 +253,7 @@
 //! | `E0041` | An evaluation depends on its own result (cycle) | `compile-time evaluation depends on its own result` (note: ``cycle: f → g → f``) | the cycle's first evaluation in source order: the text of the first step, ``needs the checked body of `g` `` | each further step on the call that requested the body, the last one ``needs the checked body of `f`, which is still being checked`` |
 //! | `E0042` | An evaluation exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be an endless loop or a very long computation`) | the evaluation: "evaluated at compile time here" | the call stack |
 //! | `E0043` | An evaluation exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation: "evaluated at compile time here" | the call stack |
+//! | `E0044` | An evaluation is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation: "evaluated at compile time here" | |
 //!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was
@@ -449,9 +450,23 @@
 //!   cycle that comes first in source order, whichever evaluation was
 //!   requested first; its chain follows the calls executed at compile time,
 //!   runtime calls in an executed body included. Evaluations that merely call
-//!   into a function on the cycle are not performed. Since a function is
-//!   never built twice at the same time, nested evaluations recurse on the
-//!   Rust stack at most once per function of the file.
+//!   into a function on the cycle are not performed.
+//! - **Nesting:** a nested evaluation runs inside a host call of another
+//!   evaluation, which is Rust recursion. The execution policy's
+//!   `max_evaluation_nesting` (64 by default) limits the number of
+//!   evaluations on the longest chain of nested evaluations of a site, the
+//!   site included. An evaluation that would be nested more deeply fails
+//!   with `E0044`: exactly the lowest one on a chain that is too long, so
+//!   the evaluations below it succeed and the ones above it are not
+//!   performed. Its note names the function containing each evaluation of
+//!   the chain, at most 8 of them (otherwise the first three, `…` and the
+//!   last one), and counts the levels. The result is a property of the site
+//!   and doesn't depend on the order of the queries; the database never
+//!   holds more evaluations on the Rust stack than the limit, by performing
+//!   deeper evaluations first when the stack is full. A cycle with more
+//!   evaluations than the limit is reported once as `E0044` on its member
+//!   that comes first in source order, with the note
+//!   `nesting: a → b → c → a → … (more than 2 levels)`, instead of `E0041`.
 //! - **Budgets:** an evaluation that exhausts its step budget (`E0042`) or
 //!   exceeds the call-depth limit (`E0043`) is reported at its site, with
 //!   one secondary label per frame of the call stack, innermost first ("in

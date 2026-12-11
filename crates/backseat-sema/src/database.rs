@@ -9,7 +9,7 @@ use backseat_ast::{Ast, BindingId, ExprId, FunctionId, TypeExpr, TypeExprId};
 use backseat_base::Span;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{ExecutionPolicy, Value};
-use backseat_ir::{FuncId, Program};
+use backseat_ir::Program;
 
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
 use crate::builtins;
@@ -469,7 +469,7 @@ impl Database {
     /// BIR nor anything that depends on the canceled evaluation is
     /// memoized.
     pub fn function_bir(&self, function: FunctionId) -> Result<CheckedFunctionBir, Canceled> {
-        Ok(self.function_bir_tracked(function)?.0)
+        evaluation::function_bir(self, function)
     }
 
     /// The result of an evaluation site (decision record
@@ -548,29 +548,6 @@ impl Database {
         function: FunctionId,
     ) -> Result<Result<Value, InterpretError>, Canceled> {
         evaluation::interpret(self, function)
-    }
-
-    /// The checked BIR of `function` (see
-    /// [`function_bir`](Self::function_bir)), and, if it was built by this
-    /// call as a member of a pending evaluation cycle that it does not
-    /// start, the cycle's chain of functions.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Canceled`] if the build is canceled; nothing is memoized
-    /// then.
-    pub(crate) fn function_bir_tracked(
-        &self,
-        function: FunctionId,
-    ) -> Result<(CheckedFunctionBir, Option<Vec<FuncId>>), Canceled> {
-        let state = &self.derived.evaluation;
-        if let Some(result) = state.memoized_bir(function) {
-            return Ok((result, None));
-        }
-        // No borrow is held while building, which may evaluate and request
-        // the BIR of other functions.
-        let (result, cycle) = evaluation::function_bir(self, function)?;
-        Ok((state.memoize_bir(function, result), cycle))
     }
 
     /// The checked BIR program of the file, assembled from the
