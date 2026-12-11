@@ -1,0 +1,15 @@
+---
+source: crates/backseat-sema/tests/nesting.rs
+expression: analyzed.rendered()
+---
+[E0044] Error: compile-time evaluation is nested more than 64 levels deep
+    ╭─[ chain.bs:20:5 ]
+    │
+ 20 │     comptime f7()
+    │     ──────┬──────  
+    │           ╰──────── evaluated at compile time here
+    │ 
+    │ Help: a function evaluated at compile time evaluates further compile-time code
+    │ 
+    │ Note: nesting: f6 → f7 → f8 → … → f70 (65 levels)
+────╯

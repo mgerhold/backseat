@@ -70,8 +70,18 @@
 //!   errors of its own.
 //! - [`Database::bir`]: the checked BIR program of an error-free file.
 //! - [`Database::comptime_value`]: the value of a compile-time evaluation.
+//! - [`Database::interpret`]: the result of running a function with the
+//!   interpreter, for differential tests.
 //! - [`Database::execution_policy`]: the execution policy of compile-time
 //!   evaluations, part of the input.
+//!
+//! The queries that can evaluate compile-time code
+//! ([`semantic_diagnostics`](Database::semantic_diagnostics),
+//! [`diagnostics`](Database::diagnostics), [`has_errors`](Database::has_errors),
+//! [`function_bir`](Database::function_bir), [`bir`](Database::bir),
+//! [`comptime_value`](Database::comptime_value) and
+//! [`interpret`](Database::interpret)) return `Result<_, Canceled>`; see
+//! [Cancellation](#cancellation).
 //!
 //! # Name resolution
 //!
@@ -243,6 +253,7 @@
 //! | `E0041` | An evaluation depends on its own result (cycle) | `compile-time evaluation depends on its own result` (note: ``cycle: f → g → f``) | the cycle's first evaluation in source order: the text of the first step, ``needs the checked body of `g` `` | each further step on the call that requested the body, the last one ``needs the checked body of `f`, which is still being checked`` |
 //! | `E0042` | An evaluation exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be an endless loop or a very long computation`) | the evaluation: "evaluated at compile time here" | the call stack |
 //! | `E0043` | An evaluation exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation: "evaluated at compile time here" | the call stack |
+//! | `E0044` | An evaluation is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation: "evaluated at compile time here" | |
 //!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was
@@ -439,9 +450,23 @@
 //!   cycle that comes first in source order, whichever evaluation was
 //!   requested first; its chain follows the calls executed at compile time,
 //!   runtime calls in an executed body included. Evaluations that merely call
-//!   into a function on the cycle are not performed. Since a function is
-//!   never built twice at the same time, nested evaluations recurse on the
-//!   Rust stack at most once per function of the file.
+//!   into a function on the cycle are not performed.
+//! - **Nesting:** a nested evaluation runs inside a host call of another
+//!   evaluation, which is Rust recursion. The execution policy's
+//!   `max_evaluation_nesting` (64 by default) limits the number of
+//!   evaluations on the longest chain of nested evaluations of a site, the
+//!   site included. An evaluation that would be nested more deeply fails
+//!   with `E0044`: exactly the lowest one on a chain that is too long, so
+//!   the evaluations below it succeed and the ones above it are not
+//!   performed. Its note names the function containing each evaluation of
+//!   the chain, at most 8 of them (otherwise the first three, `…` and the
+//!   last one), and counts the levels. The result is a property of the site
+//!   and doesn't depend on the order of the queries; the database never
+//!   holds more evaluations on the Rust stack than the limit, by performing
+//!   deeper evaluations first when the stack is full. A cycle with more
+//!   evaluations than the limit is reported once as `E0044` on its member
+//!   that comes first in source order, with the note
+//!   `nesting: a → b → c → a → … (more than 2 levels)`, instead of `E0041`.
 //! - **Budgets:** an evaluation that exhausts its step budget (`E0042`) or
 //!   exceeds the call-depth limit (`E0043`) is reported at its site, with
 //!   one secondary label per frame of the call stack, innermost first ("in
@@ -449,9 +474,8 @@
 //!   site collapse into one label ("in `f`, called here (1023 times)"); at
 //!   most 8 labels are shown, and the note "… and N more compile-time
 //!   frames" counts the frames of the others.
-//! - **Internal errors:** a unit that cannot be built, an internal error of
-//!   the interpreter or the host, and, until queries can be canceled (#159),
-//!   a canceled evaluation are a violated compiler invariant
+//! - **Internal errors:** a unit that cannot be built and an internal error
+//!   of the interpreter or the host are a violated compiler invariant
 //!   ([`EvaluationFailure::Internal`] with an [`EvaluationInternalError`],
 //!   [`BirBuildError::Evaluation`] for the function), never a diagnostic.
 //!
@@ -467,12 +491,67 @@
 //! }
 //! ```
 //!
+//! # Interpreting a function
+//!
+//! [`Database::interpret`] runs a function with the interpreter (decision
+//! record 0010-interpreter-and-host-interface, §9), so that differential
+//! tests can compare interpreted and native execution without depending on
+//! `backseat-interpreter`. The entry is the function's
+//! [checked BIR](Database::function_bir); the run uses the host and cycle
+//! detection of compile-time evaluation and the database's
+//! [`ExecutionPolicy`], with the full budgets. It returns the function's
+//! [`Value`] or an [`InterpretError`]:
+//!
+//! - [`InterpretError::NotPerformed`]: the function or a function it calls
+//!   has no BIR because of reported errors, a failed evaluation or a
+//!   compile-time cycle included.
+//! - [`InterpretError::Failed`]: the run exhausted its step budget or
+//!   exceeded the call-depth limit, with the interpreter's
+//!   [`EvaluationError`] and its frame stack, innermost first; the entry
+//!   frame is last. Sema re-exports the types of its fields
+//!   ([`EvaluationErrorKind`], [`FrameInfo`]), so that a caller can format
+//!   the failure itself without depending on `backseat-interpreter`.
+//! - [`InterpretError::Internal`]: a violated invariant
+//!   ([`EvaluationInternalError::Function`] if the function's BIR is an
+//!   internal error, [`EvaluationInternalError::Interpretation`] if the
+//!   interpreter stops with one).
+//!
+//! A canceled run is [`Canceled`], the outer error.
+//!
+//! The run is not part of the program's analysis: it adds nothing to
+//! [`Database::diagnostics`], and its result is not memoized. The BIR it
+//! needs and the evaluations that building it performs are the memoized
+//! results of the other queries, the same whichever query asks first.
+//!
+//! # Cancellation
+//!
+//! The [`CancellationFlag`] of the [`ExecutionPolicy`] cancels the analysis
+//! (decision record 0011-execution-policy, §3). Clones share the flag, so its
+//! owner, typically the IDE when a newer document version arrives, keeps a
+//! clone and calls [`cancel`](CancellationFlag::cancel). Sema checks the flag
+//! before it starts each evaluation, nested ones included, and the
+//! interpreter checks it before every step. A query that needs an
+//! evaluation that is not memoized yet then returns [`Canceled`]
+//! ("the analysis was canceled"); cancellation is not a diagnostic.
+//!
+//! **Nothing canceled is memoized:** neither the canceled evaluation nor the
+//! evaluations and BIR builds that were waiting for it, such as the BIR of
+//! the function containing it, nor the diagnostics or the program. If the
+//! canceled operations started a compile-time cycle that was not reported
+//! yet, the results memoized since the cycle's start began may depend on it
+//! and are discarded too. Everything memoized before stays valid and is
+//! reused: after [`reset`](CancellationFlag::reset), the same query computes
+//! only what is missing. A query that needs no further evaluation answers
+//! also while the flag is set.
+//!
 //! # Example
 //!
 //! ```
 //! use backseat_ast::lower;
 //! use backseat_base::SourceMap;
-//! use backseat_sema::{CheckedBir, CheckedFunctionBir, Database, Definition, Type};
+//! use backseat_sema::{
+//!     CheckedBir, CheckedFunctionBir, Database, Definition, InterpretError, Type,
+//! };
 //!
 //! let text = "function main() ~> I32 { answer() }\nfunction answer() ~> I32 { missing }";
 //! let mut sources = SourceMap::new();
@@ -485,17 +564,20 @@
 //! assert_eq!(db.lookup("I32"), Some(Definition::BuiltinType(Type::I32)));
 //! assert_eq!(db.function_signature(*main).unwrap().return_type(), &Type::I32);
 //!
-//! let [diagnostic] = db.diagnostics() else { unreachable!() };
+//! let [diagnostic] = db.diagnostics()? else { unreachable!() };
 //! assert_eq!(diagnostic.message(), "cannot find `missing` in this file");
 //! assert_eq!(diagnostic.code().map(|code| code.as_str()), Some("E0005"));
 //! assert_eq!(sources.resolve(diagnostic.primary_label().unwrap().span())?, "missing");
 //!
 //! // A file with errors has no BIR.
-//! assert_eq!(db.bir(), CheckedBir::HasErrors);
+//! assert_eq!(db.bir()?, CheckedBir::HasErrors);
 //!
 //! // But `main` has no errors of its own, so it has BIR; `answer` has none.
-//! assert!(matches!(db.function_bir(*main), CheckedFunctionBir::Built(_)));
-//! assert_eq!(db.function_bir(*answer), CheckedFunctionBir::HasErrors);
+//! assert!(matches!(db.function_bir(*main)?, CheckedFunctionBir::Built(_)));
+//! assert_eq!(db.function_bir(*answer)?, CheckedFunctionBir::HasErrors);
+//!
+//! // `main` can be run until it calls `answer`.
+//! assert_eq!(db.interpret(*main)?, Err(InterpretError::NotPerformed));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -509,8 +591,12 @@ mod scope;
 mod ty;
 mod typeck;
 
-pub use backseat_interpreter::{CancellationFlag, EvaluationError, ExecutionPolicy, Value};
+pub use backseat_interpreter::{
+    CancellationFlag, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Value,
+};
 pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
 pub use database::{Database, Definition, FunctionSignature, Revision};
-pub use evaluation::{EvaluationFailure, EvaluationInternalError, EvaluationSite};
+pub use evaluation::{
+    Canceled, EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError,
+};
 pub use ty::Type;

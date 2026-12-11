@@ -1,0 +1,15 @@
+---
+source: crates/backseat-sema/tests/nesting.rs
+expression: analyzed.rendered()
+---
+[E0044] Error: compile-time evaluation is nested more than 2 levels deep
+   ╭─[ chain.bs:2:5 ]
+   │
+ 2 │     comptime c1()
+   │     ──────┬──────  
+   │           ╰──────── evaluated at compile time here
+   │ 
+   │ Help: a function evaluated at compile time evaluates further compile-time code
+   │ 
+   │ Note: nesting: c0 → c1 → c2 → c0 → … (more than 2 levels)
+───╯

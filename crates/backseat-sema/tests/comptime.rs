@@ -70,6 +70,7 @@ impl Analyzed {
     fn codes(&self) -> Vec<&str> {
         self.db
             .semantic_diagnostics()
+            .unwrap()
             .iter()
             .map(|diagnostic| code(diagnostic).unwrap())
             .collect()
@@ -78,9 +79,9 @@ impl Analyzed {
     /// Asserts that the file has no diagnostics at all.
     fn assert_no_diagnostics(&self) {
         assert!(
-            self.db.diagnostics().is_empty(),
+            self.db.diagnostics().unwrap().is_empty(),
             "{:#?}",
-            self.db.diagnostics()
+            self.db.diagnostics().unwrap()
         );
     }
 
@@ -93,7 +94,7 @@ impl Analyzed {
 
     /// The only semantic diagnostic; fails if there is not exactly one.
     fn single_diagnostic(&self) -> &Diagnostic {
-        let diagnostics = self.db.semantic_diagnostics();
+        let diagnostics = self.db.semantic_diagnostics().unwrap();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
         &diagnostics[0]
     }

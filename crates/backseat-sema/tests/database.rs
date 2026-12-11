@@ -37,8 +37,8 @@ fn replacing_the_input_invalidates_derived_results() {
     let first_revision = db.revision();
 
     // Query (and thereby memoize) results for the first input.
-    let [diagnostic] = db.diagnostics() else {
-        panic!("expected one diagnostic: {:#?}", db.diagnostics());
+    let [diagnostic] = db.diagnostics().unwrap() else {
+        panic!("expected one diagnostic: {:#?}", db.diagnostics().unwrap());
     };
     assert!(diagnostic.message().contains("`answer`"));
     assert_eq!(db.lookup("answer"), None);
@@ -53,7 +53,11 @@ fn replacing_the_input_invalidates_derived_results() {
         "function answer() ~> I32 { 42 }\nfunction main() ~> I32 { answer() }",
     );
     assert!(db.revision() > first_revision);
-    assert!(db.diagnostics().is_empty(), "{:#?}", db.diagnostics());
+    assert!(
+        db.diagnostics().unwrap().is_empty(),
+        "{:#?}",
+        db.diagnostics().unwrap()
+    );
     let [answer, new_main] = db.declared_functions() else {
         panic!("expected two functions");
     };
@@ -65,8 +69,8 @@ fn replacing_the_input_invalidates_derived_results() {
     let second_revision = db.revision();
     set_input(&mut db, "function main() ~> i32 { 42 }");
     assert!(db.revision() > second_revision);
-    let [diagnostic] = db.diagnostics() else {
-        panic!("expected one diagnostic: {:#?}", db.diagnostics());
+    let [diagnostic] = db.diagnostics().unwrap() else {
+        panic!("expected one diagnostic: {:#?}", db.diagnostics().unwrap());
     };
     assert!(diagnostic.message().contains("unknown type `i32`"));
     assert_eq!(db.lookup("answer"), None);
@@ -76,10 +80,10 @@ fn replacing_the_input_invalidates_derived_results() {
 fn queries_within_a_revision_are_stable() {
     let db = database("function main() ~> I32 { missing }");
     let revision = db.revision();
-    let first = db.diagnostics().to_vec();
-    assert_eq!(db.diagnostics(), first);
+    let first = db.diagnostics().unwrap().to_vec();
+    assert_eq!(db.diagnostics().unwrap(), first);
     assert_eq!(db.revision(), revision);
-    assert_eq!(db.diagnostics().len(), 1);
+    assert_eq!(db.diagnostics().unwrap().len(), 1);
 }
 
 #[test]
@@ -87,11 +91,11 @@ fn an_empty_file_has_no_functions_and_lacks_only_main() {
     let db = database("");
     assert_eq!(db.declared_functions(), []);
     assert_eq!(db.lookup("I32"), Some(Definition::BuiltinType(Type::I32)));
-    let [diagnostic] = db.diagnostics() else {
-        panic!("expected one diagnostic: {:#?}", db.diagnostics());
+    let [diagnostic] = db.diagnostics().unwrap() else {
+        panic!("expected one diagnostic: {:#?}", db.diagnostics().unwrap());
     };
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0001");
-    assert_eq!(db.entry_point_diagnostics(), db.diagnostics());
+    assert_eq!(db.entry_point_diagnostics(), db.diagnostics().unwrap());
 }
 
 #[test]
@@ -151,7 +155,7 @@ fn deeply_nested_calls_do_not_overflow_the_stack() {
     // The outer call is not callable, every call has too many arguments,
     // and the innermost argument is not declared. All labels start at 0, so
     // the order is the order in which the walk finds them.
-    let diagnostics = db.diagnostics();
+    let diagnostics = db.diagnostics().unwrap();
     assert_eq!(diagnostics.len(), DEPTH + 2);
     let codes: Vec<_> = diagnostics
         .iter()
@@ -172,8 +176,8 @@ fn the_source_text_is_part_of_the_input() {
     let text = "function main() ~> I32 { 0x2A() }";
     let mut db = database(text);
     assert_eq!(db.source_text(), text);
-    let [diagnostic] = db.diagnostics() else {
-        panic!("expected one diagnostic: {:#?}", db.diagnostics());
+    let [diagnostic] = db.diagnostics().unwrap() else {
+        panic!("expected one diagnostic: {:#?}", db.diagnostics().unwrap());
     };
     assert_eq!(diagnostic.message(), "`0x2A` of type `I32` is not callable");
 
@@ -181,8 +185,8 @@ fn the_source_text_is_part_of_the_input() {
     let (ast, syntax_diagnostics) = lower_text(text);
     db.set_input("", ast, syntax_diagnostics);
     assert_eq!(db.source_text(), "");
-    let [diagnostic] = db.diagnostics() else {
-        panic!("expected one diagnostic: {:#?}", db.diagnostics());
+    let [diagnostic] = db.diagnostics().unwrap() else {
+        panic!("expected one diagnostic: {:#?}", db.diagnostics().unwrap());
     };
     assert_eq!(diagnostic.message(), "`…` of type `I32` is not callable");
 }
@@ -191,7 +195,12 @@ fn the_source_text_is_part_of_the_input() {
 fn diagnostics_merge_syntax_and_semantic_diagnostics_in_source_order() {
     // The syntax error `;` (at 34) follows the unresolved name (at 25).
     let db = database("function main() ~> I32 { missing(1;) }");
-    let messages: Vec<_> = db.diagnostics().iter().map(Diagnostic::message).collect();
+    let messages: Vec<_> = db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(Diagnostic::message)
+        .collect();
     assert_eq!(
         messages,
         [
@@ -200,8 +209,8 @@ fn diagnostics_merge_syntax_and_semantic_diagnostics_in_source_order() {
         ]
     );
     assert_eq!(db.syntax_diagnostics().len(), 1);
-    assert_eq!(db.semantic_diagnostics().len(), 1);
-    assert!(db.has_errors());
+    assert_eq!(db.semantic_diagnostics().unwrap().len(), 1);
+    assert!(db.has_errors().unwrap());
 }
 
 #[test]
@@ -209,7 +218,12 @@ fn syntax_diagnostics_precede_semantic_diagnostics_at_the_same_position() {
     // Both the missing body and the missing `main` are reported at the end
     // of the file.
     let db = database("function f() ~> I32");
-    let messages: Vec<_> = db.diagnostics().iter().map(Diagnostic::message).collect();
+    let messages: Vec<_> = db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(Diagnostic::message)
+        .collect();
     assert_eq!(
         messages,
         [
@@ -226,13 +240,13 @@ fn diagnostics_without_a_primary_label_come_last() {
     let (ast, _) = lower_text(text);
     let unlabeled = Diagnostic::error("unlabeled");
     let db = Database::new(text, ast, std::iter::once(unlabeled.clone()).collect());
-    assert_eq!(db.diagnostics().len(), 2);
-    assert_eq!(db.diagnostics()[1], unlabeled);
+    assert_eq!(db.diagnostics().unwrap().len(), 2);
+    assert_eq!(db.diagnostics().unwrap()[1], unlabeled);
 }
 
 #[test]
 fn a_file_without_diagnostics_has_no_errors() {
     let db = database("function main() ~> I32 { 0 }");
-    assert_eq!(db.diagnostics(), []);
-    assert!(!db.has_errors());
+    assert_eq!(db.diagnostics().unwrap(), []);
+    assert!(!db.has_errors().unwrap());
 }

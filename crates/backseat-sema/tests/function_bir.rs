@@ -28,7 +28,7 @@ fn functions(db: &Database) -> Vec<FunctionId> {
 
 /// The built BIR of `function`, which must have BIR.
 fn built(db: &Database, function: FunctionId) -> Rc<Function> {
-    match db.function_bir(function) {
+    match db.function_bir(function).unwrap() {
         CheckedFunctionBir::Built(function) => function,
         other @ (CheckedFunctionBir::HasErrors | CheckedFunctionBir::InternalError(_)) => {
             panic!("{function} should have BIR: {other:?}")
@@ -41,7 +41,7 @@ fn has_bir(text: &str) -> Vec<bool> {
     let db = database(text);
     functions(&db)
         .into_iter()
-        .map(|function| match db.function_bir(function) {
+        .map(|function| match db.function_bir(function).unwrap() {
             CheckedFunctionBir::Built(_) => true,
             CheckedFunctionBir::HasErrors => false,
             CheckedFunctionBir::InternalError(error) => panic!("{text}: {error}"),
@@ -66,8 +66,8 @@ fn callees(function: &Function) -> Vec<FuncId> {
 #[test]
 fn every_function_of_an_error_free_file_has_the_bir_of_the_program() {
     let db = database("function answer() ~> I32 { 42 }\nfunction main() ~> I32 { answer() }\n");
-    let CheckedBir::Built(program) = db.bir() else {
-        panic!("expected BIR: {:?}", db.bir());
+    let CheckedBir::Built(program) = db.bir().unwrap() else {
+        panic!("expected BIR: {:?}", db.bir().unwrap());
     };
     let ids = functions(&db);
     assert_eq!(ids.len(), program.functions().count());
@@ -95,11 +95,14 @@ function other() ~> I32 { 7 }
     };
     // The error is in `answer`'s body; its callers and unrelated functions
     // still have BIR.
-    assert_eq!(db.function_bir(answer), CheckedFunctionBir::HasErrors);
+    assert_eq!(
+        db.function_bir(answer).unwrap(),
+        CheckedFunctionBir::HasErrors
+    );
     assert_eq!(callees(&built(&db, main)), [FuncId::new(0)]);
     assert_eq!(built(&db, other).name(), "other");
     // The whole file still has no BIR.
-    assert_eq!(db.bir(), CheckedBir::HasErrors);
+    assert_eq!(db.bir().unwrap(), CheckedBir::HasErrors);
 }
 
 #[test]
@@ -172,9 +175,9 @@ fn syntax_errors_outside_every_function_block_no_function() {
         "function f() ~> I32 { 1 } function main() ~> I32 { f() } }",
     ] {
         let db = database(text);
-        assert!(db.has_errors(), "{text}");
+        assert!(db.has_errors().unwrap(), "{text}");
         assert_eq!(has_bir(text), [true, true], "{text}");
-        assert_eq!(db.bir(), CheckedBir::HasErrors, "{text}");
+        assert_eq!(db.bir().unwrap(), CheckedBir::HasErrors, "{text}");
     }
 }
 
@@ -184,12 +187,12 @@ fn a_missing_main_function_blocks_no_function() {
     // lies at the end of the last function.
     for text in ["function f() ~> I32 { 1 }", "function f() ~> I32 { 1 }\n"] {
         let db = database(text);
-        let [diagnostic] = db.diagnostics() else {
+        let [diagnostic] = db.diagnostics().unwrap() else {
             panic!("{text}: expected one diagnostic");
         };
         assert_eq!(diagnostic.code().map(DiagnosticCode::as_str), Some("E0001"));
         assert_eq!(has_bir(text), [true], "{text}");
-        assert_eq!(db.bir(), CheckedBir::HasErrors, "{text}");
+        assert_eq!(db.bir().unwrap(), CheckedBir::HasErrors, "{text}");
     }
 }
 
@@ -205,7 +208,10 @@ function main() ~> I32 { f() }
         panic!("expected three functions");
     };
     assert_eq!(built(&db, first).name(), "f");
-    assert_eq!(db.function_bir(duplicate), CheckedFunctionBir::HasErrors);
+    assert_eq!(
+        db.function_bir(duplicate).unwrap(),
+        CheckedFunctionBir::HasErrors
+    );
     // The call refers to the first declaration.
     assert_eq!(callees(&built(&db, main)), [FuncId::new(0)]);
 }
@@ -218,12 +224,15 @@ fn a_call_of_a_function_with_an_erroneous_signature_blocks_the_caller() {
         panic!("expected two functions");
     };
     // The only diagnostic is the unknown type in `f`'s signature.
-    let [diagnostic] = db.diagnostics() else {
+    let [diagnostic] = db.diagnostics().unwrap() else {
         panic!("expected one diagnostic");
     };
     assert_eq!(diagnostic.code().map(DiagnosticCode::as_str), Some("E0006"));
-    assert_eq!(db.function_bir(f), CheckedFunctionBir::HasErrors);
-    assert_eq!(db.function_bir(main), CheckedFunctionBir::HasErrors);
+    assert_eq!(db.function_bir(f).unwrap(), CheckedFunctionBir::HasErrors);
+    assert_eq!(
+        db.function_bir(main).unwrap(),
+        CheckedFunctionBir::HasErrors
+    );
 }
 
 #[test]
@@ -247,7 +256,7 @@ fn functions_that_do_not_exist_are_internal_errors() {
     let missing = functions(&other)[1];
     let db = database("function main() ~> I32 { 1 }");
     assert_eq!(
-        db.function_bir(missing),
+        db.function_bir(missing).unwrap(),
         CheckedFunctionBir::InternalError(BirBuildError::MissingNode {
             node: missing.into()
         })
@@ -264,7 +273,7 @@ fn function_bir_is_memoized_per_revision() {
     let first = built(&db, main);
     assert!(Rc::ptr_eq(&first, &built(&db, main)));
     // The assembled program is built from the memoized function.
-    let CheckedBir::Built(program) = db.bir() else {
+    let CheckedBir::Built(program) = db.bir().unwrap() else {
         panic!("expected BIR");
     };
     assert_eq!(program.function(FuncId::new(0)), Some(&*first));

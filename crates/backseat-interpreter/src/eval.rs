@@ -10,7 +10,7 @@ use backseat_ir::{
 };
 
 use crate::error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError};
-use crate::host::Host;
+use crate::host::{Host, HostError};
 use crate::policy::ExecutionPolicy;
 use crate::value::Value;
 
@@ -261,10 +261,17 @@ impl Evaluator<'_> {
         if usize::try_from(limit).is_ok_and(|limit| depth >= limit) {
             return Err(at_call(EvaluationErrorKind::CallDepthExceeded { limit }));
         }
-        let function = self
-            .host
-            .function(callee)
-            .map_err(|error| at_call(EvaluationErrorKind::Host(error)))?;
+        let function = self.host.function(callee).map_err(|error| {
+            // A canceled request stops the evaluation like the flag would before the
+            // callee's first step: the failing call is the innermost stack entry, which
+            // is the callee's frame in that case.
+            at_call(match error {
+                HostError::Canceled => EvaluationErrorKind::Canceled,
+                error @ (HostError::HasErrors
+                | HostError::Cycle { .. }
+                | HostError::Internal(_)) => EvaluationErrorKind::Host(error),
+            })
+        })?;
         let args = args.iter().copied().map(operand_value).collect();
         Frame::new(function, Some(callee), span, args)
             .map_err(|error| at_call(EvaluationErrorKind::Internal(error)))

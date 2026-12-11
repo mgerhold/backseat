@@ -9,6 +9,8 @@
 
 The column "Source" in the overview records where each answer came from.
 
+Amended 2026-12-11 (approved by the project owner): the policy gains a nesting limit of compile-time evaluations, `max_evaluation_nesting`, 64 by default, with the diagnostic `E0044` ([#162](https://github.com/mgerhold/backseat/issues/162), comments "Owner preferences" and "Owner preferences, second round"); see [§1](#1-budgets), [§2](#2-configuration) and [§6](#6-diagnostics). It also amends [decision 0010](0010-interpreter-and-host-interface.md) §7, which accepted nesting bounded only by the number of functions.
+
 ## Context
 
 [Roadmap §4](../architecture/roadmap.md#4-milestone-2--compile-time-execution) asks for a minimal execution policy, instruction and call-depth budgets, and cancellation hooks suitable for IDE use. One of its acceptance criteria is that nonterminating evaluation is bounded by the configured budget and reports a recoverable diagnostic.
@@ -31,12 +33,12 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
 
 | # | Question | Rule | Source |
 | --- | --- | --- | --- |
-| 1 | Budgets | 10 000 000 steps and a call depth of 1024 per evaluation; a nested evaluation has its own budgets | owner (planning: per evaluation; before drafting: values, nesting) |
+| 1 | Budgets | 10 000 000 steps and a call depth of 1024 per evaluation; a nested evaluation has its own budgets; at most 64 levels of nested evaluations (amendment) | owner (planning: per evaluation; before drafting: values, nesting; #162: nesting limit) |
 | 2 | Configuration | `ExecutionPolicy` as input of the database, set through the driver API; tests use the same API; fixtures use the defaults | owner (planning: driver API, no CLI flags; second round: tests, input) |
 | 3 | Cancellation | a shared flag checked before every step; queries that can evaluate return `Result<_, Canceled>`; nothing canceled is memoized | owner (before drafting) |
 | 4 | Structural guarantee | the host trait offers no external operation; the proof and the capability criterion move to Milestone 3 | owner (before drafting: postponed) |
 | 5 | Determinism | no time limit, no clock, no host layout | owner (before drafting: no time limit), proposed (details) |
-| 6 | Diagnostics | `E0042` (steps) and `E0043` (call depth) with a cause hint; repeated frames collapse into one label | owner (before drafting: codes, texts; third round: collapsing, primary label) |
+| 6 | Diagnostics | `E0042` (steps) and `E0043` (call depth) with a cause hint; repeated frames collapse into one label; `E0044` (nesting, amendment) | owner (before drafting: codes, texts; third round: collapsing, primary label; #162: `E0044`) |
 | 7 | Roadmap | criterion 5 of Milestone 2 moves to Milestone 3 | owner (planning: amendment; before drafting: whole criterion) |
 
 ### 1. Budgets
@@ -45,6 +47,12 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
 - **Call-depth limit:** 1024 frames per evaluation by default (owner), counting the entry frame. A call that would push frame 1025 fails. Frames are heap data (decision 0010 §3), so the limit protects against endless recursion, not against a Rust stack overflow.
 - **Per evaluation** (owner, planning): every evaluation (decision 0010 §5) and every run of `Database::interpret` starts with the full budgets.
 - **Nested evaluations** (owner): an evaluation that runs inside a host call of an outer evaluation (decision 0010 §7) gets its own fresh budgets, and its steps don't count against the outer evaluation. Its result is memoized and shared, so it must not depend on which evaluation happened to trigger it first. The work of one top-level evaluation is bounded by the budgets times the number of evaluation sites in the file, because each site is evaluated at most once per revision.
+- **Nesting limit** (owner, amendment of 2026-12-11, #162): a nested evaluation is Rust recursion (decision 0010 §7), which overflowed a 2 MiB thread in a debug build at about 300 levels. The policy limits it:
+  - **Rule: nesting height.** The *height* of an evaluation is the number of evaluations on its longest chain of nested evaluations, itself included. An evaluation fails if its height exceeds `max_evaluation_nesting` (default 64). The height is a property of the site, so the result doesn't depend on which query starts first (Nested evaluations above). With N = 1, a single `comptime f()` of an `f` without compile-time code is fine; with 0, every evaluation fails without running.
+  - **Exactly one site per chain fails.** With N = 64 and a chain `f0 → … → f70` in which every function evaluates the next one at compile time and `f70` has compile-time code of its own, the site in `f6` fails, the one 65 levels above the bottom of the chain. The evaluations below it succeed; the ones above it need a function with errors and are not performed, so there is no cascade.
+  - **Mechanism** (owner, second round): every memoized result is stored with its height, in the journal that rolls back abandoned work (#159). Sema checks the limit when it starts a nested evaluation: the active stack holds at most N evaluations. When it is full, the stacked evaluations are abandoned without memoizing them, the blocked site is evaluated from an empty stack through a worklist of deferred sites, and the original query is retried. An evaluation fails when the host serves it a function whose memoized height is at least N; it stops at the first such function. Abandoned runs are repeated, but every site's result is computed and memoized once per revision.
+  - **Cycles longer than N** can't close on the capped stack. They are reported once as `E0044` on the cycle member that comes first in source order, the same normalization as for `E0041` (decision 0010 §7). The other members fail without a diagnostic of their own, and evaluations that only call into the cycle are not performed. A cycle of at most N evaluations is reported as `E0041`.
+  - The interpreter ignores the limit; it only bounds sema's nesting. `Database::interpret` is not an evaluation, so the limit doesn't apply to its run, only to the evaluations it triggers.
 - **Order of checks before each step:** first cancellation (§3), then the step budget. The depth check happens when a call is about to push a frame.
 - **Errors:** the interpreter's `EvaluationErrorKind` gains `StepBudgetExhausted { budget: u64 }`, `CallDepthExceeded { limit: u32 }` and `Canceled`. The stack follows decision 0010 §8 and #130: for the depth error, the innermost entry is the call that would exceed the limit.
 
@@ -56,6 +64,7 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
   pub struct ExecutionPolicy {
       pub max_steps: u64,           // default 10_000_000
       pub max_call_depth: u32,      // default 1024
+      pub max_evaluation_nesting: u32, // default 64 (amendment, #162)
       pub cancellation: CancellationFlag,
   }
   ```
@@ -64,7 +73,7 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
 - **Input of the database** (owner): `Database::new` uses the default policy. `Database::set_execution_policy` replaces it, increments the revision and discards all derived results, like `set_input`, because evaluation results and their diagnostics depend on the budgets. The cancellation flag is shared, not compared: cancelling through it changes no revision (§3).
 - **Driver API** (owner, planning): the driver lets its callers set the policy for a compilation; `check`, `build` and `dump` use the same defaults. There are no CLI flags in Milestone 2. The exact driver method is part of [#136](https://github.com/mgerhold/backseat/issues/136).
 - **Tests** (owner):
-  - Rust tests in sema and the driver set a small policy through the same API, for example a step budget of 100 to reach `E0042` with a chain of calls (see the examples).
+  - Rust tests in sema and the driver set a small policy through the same API, for example a step budget of 100 to reach `E0042` with a chain of calls (see the examples), or a small nesting limit to reach `E0044`.
   - Program fixtures (`tests/comptime/`) always run with the defaults. `E0043` is reachable there through endless recursion; `E0042` is tested only in Rust tests.
   - The fixture format of [decision 0002](0002-test-fixture-conventions.md) doesn't change.
 
@@ -104,7 +113,18 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
 
 - **`E0042`** (owner): "compile-time evaluation exceeded its budget of 10000000 steps", with the budget of the policy in use. Help: "this may be an endless loop or a very long computation". It becomes reachable with the default policy once loops or branching calls exist.
 - **`E0043`** (owner): "compile-time evaluation exceeded the call depth limit of 1024", with the limit of the policy in use. Help: "this may be endless recursion".
-- Both are errors of the program at the evaluation's site (decision 0009 §9). The primary label is on the site and reads "evaluated at compile time here" (owner), followed by the call-stack labels of decision 0010 §8. There is no hint at raising the limits, since no CLI flag exists yet.
+- **`E0044`** (owner, amendment of 2026-12-11, #162): "compile-time evaluation is nested more than 64 levels deep", with the limit of the policy in use. The primary label is on the failing site: "evaluated at compile time here". A note names the function containing each evaluation of the chain, at most 8 of them (a longer chain shows the first three, "…" and the last), with the number of levels: "nesting: f6 → f7 → f8 → … → f70 (65 levels)". For a cycle longer than the limit, the note follows the cycle from the reported member back to it: "nesting: a → b → c → a → … (more than 2 levels)". Help: "a function evaluated at compile time evaluates further compile-time code".
+
+  ```text
+  error[E0044]: compile-time evaluation is nested more than 64 levels deep
+    ╭─[ chain.bs:7:5 ]
+  7 │     comptime f7()
+    │     ──────┬──────
+    │           ╰── evaluated at compile time here
+    │ note: nesting: f6 → f7 → f8 → … → f70 (65 levels)
+    │ help: a function evaluated at compile time evaluates further compile-time code
+  ```
+- `E0042` and `E0043` are errors of the program at the evaluation's site (decision 0009 §9). The primary label is on the site and reads "evaluated at compile time here" (owner), followed by the call-stack labels of decision 0010 §8. There is no hint at raising the limits, since no CLI flag exists yet.
 - **Repeated frames** (owner, amending decision 0010 §8): consecutive stack entries with the same function and the same call site collapse into one label, "in `f`, called here (1023 times)". The cap of 8 labels counts labels after collapsing, and the note "… and N more compile-time frames" counts the frames not shown.
 - **`interpret`** returns these errors as `InterpretError::Failed` (decision 0010 §9); its caller formats them.
 
@@ -173,8 +193,10 @@ error[E0043]: compile-time evaluation exceeded the call depth limit of 1024
 - **[#134](https://github.com/mgerhold/backseat/issues/134)** gives `Database` the policy input and `set_execution_policy`, fresh budgets per evaluation, `Canceled` on the queries of §3 without memoizing canceled results, and `E0042`/`E0043` with collapsed call-stack labels.
   - Split (owner decision, 2026-12-05, #134 "Owner preferences"): `Canceled` on the queries and "nothing canceled is memoized" move to [#159](https://github.com/mgerhold/backseat/issues/159); until then, sema treats an interpreter `Canceled` error as an internal error.
 - **[#136](https://github.com/mgerhold/backseat/issues/136)** exposes the policy in the driver API and maps `Canceled` to an internal error.
-- `Database::diagnostics` and the other queries of §3 change their signatures. Their callers in the driver, the CLI and the tests are adapted in #134.
+  - Owner decision, 2026-12-05 (#134 "Owner preferences"): #159 maps `Canceled` to the driver's internal error; #136 only exposes the policy.
+- `Database::diagnostics` and the other queries of §3 change their signatures. Their callers in the driver, the CLI and the tests are adapted in #134 (moved to #159 by the split above).
 - **Documentation:**
   - Architecture §12 and §14 record the settled policy.
   - Roadmap §4 and §5 are amended (§7).
   - The development guide lists `E0042` and `E0043`.
+- **[#162](https://github.com/mgerhold/backseat/issues/162)** (amendment) adds `max_evaluation_nesting` and `E0044`; the development guide lists `E0044`.

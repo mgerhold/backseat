@@ -78,6 +78,7 @@ impl Analyzed {
     fn codes(&self) -> Vec<&str> {
         self.db
             .semantic_diagnostics()
+            .unwrap()
             .iter()
             .map(|diagnostic| Self::code(diagnostic).unwrap())
             .collect()
@@ -85,7 +86,7 @@ impl Analyzed {
 
     /// The only semantic diagnostic; fails if there is not exactly one.
     fn single_diagnostic(&self) -> &Diagnostic {
-        let diagnostics = self.db.semantic_diagnostics();
+        let diagnostics = self.db.semantic_diagnostics().unwrap();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
         &diagnostics[0]
     }
@@ -112,9 +113,9 @@ fn reference_program_type_checks_without_diagnostics() {
     let db = &analyzed.db;
     assert_eq!(analyzed.syntax_errors, 0);
     assert!(
-        db.semantic_diagnostics().is_empty(),
+        db.semantic_diagnostics().unwrap().is_empty(),
         "{:#?}",
-        db.semantic_diagnostics()
+        db.semantic_diagnostics().unwrap()
     );
     assert_eq!(db.type_of(analyzed.tail("answer")), Some(Type::I32));
     let call = analyzed.tail("main");
@@ -135,9 +136,9 @@ fn the_largest_i32_literal_is_accepted_in_every_base() {
         let analyzed = Analyzed::main_body(literal);
         assert_eq!(analyzed.syntax_errors, 0, "{literal}");
         assert!(
-            analyzed.db.semantic_diagnostics().is_empty(),
+            analyzed.db.semantic_diagnostics().unwrap().is_empty(),
             "{literal}: {:#?}",
-            analyzed.db.semantic_diagnostics()
+            analyzed.db.semantic_diagnostics().unwrap()
         );
         assert_eq!(
             analyzed.db.type_of(analyzed.tail("main")),
@@ -209,7 +210,7 @@ fn an_out_of_range_literal_causes_no_follow_up_diagnostics() {
         let analyzed = Analyzed::main_body(body);
         assert_eq!(analyzed.codes(), ["E0009"], "{body}");
         assert_eq!(
-            analyzed.primary_text(&analyzed.db.semantic_diagnostics()[0]),
+            analyzed.primary_text(&analyzed.db.semantic_diagnostics().unwrap()[0]),
             "2147483648"
         );
     }
@@ -279,7 +280,7 @@ fn a_body_with_only_a_comment_is_a_missing_tail_expression() {
         "function answer() ~> I32 { /* none */ }\nfunction main() ~> I32 {\n    // nothing\n}";
     let analyzed = Analyzed::new(text);
     assert_eq!(analyzed.syntax_errors, 0);
-    let diagnostics = analyzed.db.semantic_diagnostics();
+    let diagnostics = analyzed.db.semantic_diagnostics().unwrap();
     assert_eq!(analyzed.codes(), ["E0013", "E0013"]);
     let positions: Vec<_> = diagnostics
         .iter()
@@ -328,9 +329,12 @@ fn a_call_with_arguments_has_the_wrong_argument_count() {
         let diagnostic = analyzed
             .db
             .semantic_diagnostics()
+            .unwrap()
             .iter()
             .find(|diagnostic| Analyzed::code(diagnostic) == Some("E0010"))
-            .unwrap_or_else(|| panic!("{body}: {:#?}", analyzed.db.semantic_diagnostics()));
+            .unwrap_or_else(|| {
+                panic!("{body}: {:#?}", analyzed.db.semantic_diagnostics().unwrap())
+            });
         assert_eq!(
             diagnostic.message(),
             format!("function `answer` takes 0 arguments but {supplied}")
@@ -386,7 +390,7 @@ fn a_call_of_a_literal_is_not_callable() {
 fn not_callable_and_argument_count_are_reported_in_source_order() {
     let analyzed = Analyzed::main_body("answer(1,  2)()");
     assert_eq!(analyzed.codes(), ["E0011", "E0010"]);
-    let diagnostics = analyzed.db.semantic_diagnostics();
+    let diagnostics = analyzed.db.semantic_diagnostics().unwrap();
     assert_eq!(
         diagnostics[0].message(),
         "`answer(1,  2)` of type `I32` is not callable"
@@ -423,6 +427,7 @@ fn an_unresolved_argument_and_the_argument_count_are_both_reported() {
     let texts: Vec<_> = analyzed
         .db
         .semantic_diagnostics()
+        .unwrap()
         .iter()
         .map(|diagnostic| analyzed.primary_text(diagnostic))
         .collect();
@@ -462,6 +467,7 @@ fn diagnostics_of_a_body_are_in_source_order() {
     let texts: Vec<_> = analyzed
         .db
         .semantic_diagnostics()
+        .unwrap()
         .iter()
         .map(|diagnostic| analyzed.primary_text(diagnostic))
         .collect();
@@ -495,7 +501,7 @@ fn type_of_is_none_for_expressions_outside_the_input() {
 fn a_bare_function_name_with_another_return_type_gets_no_help() {
     // `f` returns an erroneous type, so calling it would not help.
     let analyzed = Analyzed::new("function f() ~> X { 1 }\nfunction main() ~> I32 { f }");
-    let diagnostics = analyzed.db.semantic_diagnostics();
+    let diagnostics = analyzed.db.semantic_diagnostics().unwrap();
     assert_eq!(analyzed.codes(), ["E0006", "E0012"]);
     assert_eq!(
         diagnostics[1].message(),
@@ -513,6 +519,7 @@ fn diagnostics_are_sorted_by_position_across_functions() {
     let starts: Vec<_> = analyzed
         .db
         .semantic_diagnostics()
+        .unwrap()
         .iter()
         .map(|diagnostic| Analyzed::primary(diagnostic).range().start())
         .collect();

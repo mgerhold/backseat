@@ -47,9 +47,13 @@ pub(crate) fn check(args: &CheckArgs, color: ColorMode, out: &mut impl Write) ->
         Ok(compilation) => compilation,
         Err(error) => return report_error(&error, color, out),
     };
-    render_diagnostics(&compilation, compilation.diagnostics(), color, out);
-    if compilation.has_errors() {
-        report_compile_failure(&compilation, compilation.diagnostics(), color, out)
+    let diagnostics = match compilation.diagnostics() {
+        Ok(diagnostics) => diagnostics,
+        Err(error) => return report_error(&error, color, out),
+    };
+    render_diagnostics(&compilation, diagnostics, color, out);
+    if has_errors(diagnostics) {
+        report_compile_failure(&compilation, diagnostics, color, out)
     } else {
         Outcome::Success
     }
@@ -63,7 +67,11 @@ pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) ->
         Ok(compilation) => compilation,
         Err(error) => return report_error(&error, color, out),
     };
-    render_diagnostics(&compilation, compilation.diagnostics(), color, out);
+    let diagnostics = match compilation.diagnostics() {
+        Ok(diagnostics) => diagnostics,
+        Err(error) => return report_error(&error, color, out),
+    };
+    render_diagnostics(&compilation, diagnostics, color, out);
     let options = BuildOptions {
         linker: LinkerDriver::from_environment(),
         output: args.output.clone(),
@@ -72,7 +80,7 @@ pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) ->
     match compilation.build(&options) {
         Ok(BuildOutcome::Executable(_)) => Outcome::Success,
         Ok(BuildOutcome::HasErrors) => {
-            report_compile_failure(&compilation, compilation.diagnostics(), color, out)
+            report_compile_failure(&compilation, diagnostics, color, out)
         }
         Err(error) => report_error(&error, color, out),
     }
