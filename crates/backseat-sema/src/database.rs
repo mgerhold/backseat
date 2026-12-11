@@ -4,13 +4,14 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use backseat_ast::{Ast, BindingId, ExprId, FunctionId, TypeExpr, TypeExprId};
 use backseat_base::Span;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{ExecutionPolicy, Value};
-use backseat_ir::{FuncId, Program};
+use backseat_ir::{FuncId, Function, Program};
 
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
 use crate::builtins;
@@ -469,6 +470,37 @@ impl Database {
     pub fn comptime_value(&self, site: EvaluationSite) -> Option<Result<Value, EvaluationFailure>> {
         self.sites().function(site)?;
         Some(evaluation::evaluate_site(self, site))
+    }
+
+    /// The compile-time evaluation units of the file (decision record
+    /// 0010-interpreter-and-host-interface, §5), for debugging and tests
+    /// (`backseat dump bir --comptime`): every unit as it was built during
+    /// analysis, with its name `comptime@L:C`, in source order (the
+    /// functions in declaration order, the sites of each body in source
+    /// order).
+    ///
+    /// To build the units, this query evaluates every evaluation site of
+    /// the file, as [`semantic_diagnostics`](Self::semantic_diagnostics)
+    /// does. A site has no unit if its unit was never built: the evaluation
+    /// was not performed because of errors at the site, in its function's
+    /// syntax or in the signatures it uses, or because it uses a binding
+    /// without a value ([`EvaluationFailure::NotPerformed`]), or building
+    /// the unit found an internal error. A file without errors has a unit
+    /// for each site. A built unit is included whatever the result of its
+    /// evaluation. The units are shared with the analysis and memoized per
+    /// revision.
+    #[must_use]
+    pub fn evaluation_units(&self) -> Vec<(String, Rc<Function>)> {
+        let _ = self.semantic_diagnostics();
+        let state = self.evaluation_state();
+        self.ast
+            .functions()
+            .flat_map(|(function, _)| self.sites().of(function))
+            .filter_map(|&site| {
+                let unit = state.unit(site)?;
+                Some((unit.name().to_owned(), unit))
+            })
+            .collect()
     }
 
     /// The checked BIR of `function` (see

@@ -246,6 +246,8 @@ struct Segment {
 pub(crate) struct EvaluationState {
     /// The memoized result of each evaluated site.
     values: RefCell<HashMap<EvaluationSite, Result<Value, EvaluationFailure>>>,
+    /// The evaluation unit of each site whose unit was built.
+    units: RefCell<HashMap<EvaluationSite, Rc<Function>>>,
     /// The diagnostics of failed evaluations, in the order they were found.
     diagnostics: RefCell<Vec<Diagnostic>>,
     /// The operations in progress, innermost last.
@@ -263,6 +265,11 @@ impl EvaluationState {
             .borrow()
             .get(&site)
             .and_then(|result| result.as_ref().ok().copied())
+    }
+
+    /// The evaluation unit of `site`, if it was built; never builds.
+    pub(crate) fn unit(&self, site: EvaluationSite) -> Option<Rc<Function>> {
+        self.units.borrow().get(&site).cloned()
     }
 
     /// The diagnostics of the failed evaluations so far.
@@ -472,12 +479,16 @@ enum Run {
     Evaluate(EvaluationError),
 }
 
-/// Builds the unit of `site`, named `unit`, and evaluates it with the
-/// database's execution policy. Every evaluation, a nested one included,
-/// starts with the full budgets (decision record 0011-execution-policy,
-/// §1).
+/// Builds the unit of `site`, named `unit`, records it in the evaluation
+/// state and evaluates it with the database's execution policy. Every
+/// evaluation, a nested one included, starts with the full budgets
+/// (decision record 0011-execution-policy, §1).
 fn run(db: &Database, site: EvaluationSite, unit: &str) -> Result<Value, Run> {
-    let unit = bir::unit(db, site, unit).map_err(Run::Build)?;
+    let unit = Rc::new(bir::unit(db, site, unit).map_err(Run::Build)?);
+    db.evaluation_state()
+        .units
+        .borrow_mut()
+        .insert(site, Rc::clone(&unit));
     let host = SemaHost { db };
     evaluate(&host, &unit, db.execution_policy()).map_err(Run::Evaluate)
 }

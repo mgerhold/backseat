@@ -741,3 +741,112 @@ fn nested_evaluations_through_many_functions() {
     assert_eq!(analyzed.db.diagnostics(), []);
     assert_eq!(analyzed.value("main"), Ok(Value::I32(42)));
 }
+
+/// The names of the evaluation units of `analyzed`.
+fn unit_names(analyzed: &Analyzed) -> Vec<String> {
+    analyzed
+        .db
+        .evaluation_units()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+#[test]
+fn evaluation_units_of_the_reference_program() {
+    let analyzed = Analyzed::new(COMPTIME_LET);
+    let units = analyzed.db.evaluation_units();
+    let dumps: Vec<(&str, String)> = units
+        .iter()
+        .map(|(name, unit)| (name.as_str(), unit.dump()))
+        .collect();
+    assert_eq!(
+        dumps,
+        [
+            (
+                "comptime@6:5",
+                "\
+function comptime@6:5() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn0() on_return bb1
+    bb1:
+        return
+}
+"
+                .to_owned()
+            ),
+            (
+                "comptime@7:5",
+                "\
+function comptime@7:5() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+"
+                .to_owned()
+            ),
+        ]
+    );
+    // The units are those built during analysis, shared and memoized.
+    for ((_, first), (_, second)) in units.iter().zip(analyzed.db.evaluation_units()) {
+        assert!(std::rc::Rc::ptr_eq(first, &second));
+    }
+}
+
+#[test]
+fn evaluation_units_are_in_source_order() {
+    // `main`'s evaluation builds `answer` and `forty_two` first, but the
+    // units are listed in source order.
+    let analyzed = Analyzed::new(
+        "function main() ~> I32 {\n    comptime answer()\n}\n\
+         function answer() ~> I32 {\n    comptime let base = forty_two();\n    comptime base\n}\n\
+         function forty_two() ~> I32 {\n    comptime base()\n}\n\
+         function base() ~> I32 {\n    42\n}\n",
+    );
+    assert_eq!(
+        unit_names(&analyzed),
+        [
+            "comptime@2:5",
+            "comptime@5:5",
+            "comptime@6:5",
+            "comptime@9:5"
+        ]
+    );
+}
+
+#[test]
+fn evaluation_units_without_compile_time_code() {
+    let analyzed = Analyzed::new("function main() ~> I32 { 0 }\n");
+    assert_eq!(analyzed.db.evaluation_units(), []);
+}
+
+#[test]
+fn evaluation_units_of_failed_and_not_performed_evaluations() {
+    // `x` was evaluated and failed, so it has a unit; `y` and the transfer
+    // were not performed, because `x` has no value, so they have none.
+    let analyzed = Analyzed::with_policy(
+        "function f() ~> I32 { f() }\n\
+         function main() ~> I32 {\n    comptime let x = f();\n    comptime let y = x;\n    comptime y\n}\n",
+        call_depth(4),
+    );
+    assert_eq!(analyzed.codes(), ["E0043"]);
+    assert_eq!(unit_names(&analyzed), ["comptime@3:5"]);
+
+    // A site with a reported error (`E0039`) has no unit.
+    let analyzed = Analyzed::new(
+        "function answer() ~> I32 { 42 }\nfunction main() ~> I32 { comptime answer }\n",
+    );
+    assert_eq!(analyzed.codes(), ["E0039"]);
+    assert_eq!(unit_names(&analyzed), Vec::<String>::new());
+
+    // A unit that calls a function with errors is built; its evaluation is
+    // then not performed when the call asks for the callee's BIR.
+    let analyzed = Analyzed::new(
+        "function broken() ~> I32 { missing }\nfunction main() ~> I32 { comptime broken() }\n",
+    );
+    assert_eq!(analyzed.value("main"), Err(EvaluationFailure::NotPerformed));
+    assert_eq!(unit_names(&analyzed), ["comptime@2:26"]);
+}
