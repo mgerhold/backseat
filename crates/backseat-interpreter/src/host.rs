@@ -49,6 +49,14 @@ pub enum HostError {
     /// [`EvaluationErrorKind::Canceled`]: crate::EvaluationErrorKind::Canceled
     #[error("the analysis was canceled")]
     Canceled,
+    /// The host abandoned the evaluation for a reason of its own, for
+    /// example because sema defers it or stops it with a diagnostic of its
+    /// own. The evaluation stops with
+    /// [`EvaluationErrorKind::Abandoned`]; the host records why.
+    ///
+    /// [`EvaluationErrorKind::Abandoned`]: crate::EvaluationErrorKind::Abandoned
+    #[error("the host abandoned the evaluation")]
+    Abandoned,
 }
 
 /// Formats a cycle as e.g. `fn0 → fn1 → fn0`.
@@ -80,5 +88,9 @@ mod tests {
             "broken"
         );
         assert_eq!(HostError::Canceled.to_string(), "the analysis was canceled");
+        assert_eq!(
+            HostError::Abandoned.to_string(),
+            "the host abandoned the evaluation"
+        );
     }
 }

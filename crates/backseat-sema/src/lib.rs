@@ -465,7 +465,8 @@
 //!   last one), and counts the levels. The result is a property of the site
 //!   and doesn't depend on the order of the queries; the database never
 //!   holds more evaluations on the Rust stack than the limit, by performing
-//!   deeper evaluations first when the stack is full. A cycle with more
+//!   deeper evaluations first when the stack is full (an abandoned run is
+//!   repeated, but every result is computed and memoized once). A cycle with more
 //!   evaluations than the limit is reported once as `E0044` on its member
 //!   that comes first in source order, with the note
 //!   `nesting: a → b → c → a → … (more than 2 levels)`, instead of `E0041`.

@@ -43,7 +43,10 @@
 //!   without any. Heights are memoized with the results, in the journal.
 //! - An evaluation fails with `E0044` when the host serves it a function
 //!   whose height is at least the limit, so that its own height would
-//!   exceed it. It stops at the first such function. The evaluations below
+//!   exceed it. It stops at the first such function: the host refuses the
+//!   request with [`HostError::Abandoned`], as it does when a build it
+//!   started defers an evaluation, and records why; [`HostError::Canceled`]
+//!   is only used for a real cancellation. The evaluations below
 //!   it succeeded, and the ones above it are not performed, because they
 //!   need its function, which has errors: one diagnostic, no cascade. With
 //!   the limit `0`, every evaluation fails without running.
@@ -1132,13 +1135,18 @@ fn interpret_once(
         | EvaluationErrorKind::CallDepthExceeded { .. } => InterpretError::Failed(error),
         // The run is not on the active stack, so a request of the host closes
         // no cycle, and a function on a cycle has no BIR: a cycle error
-        // here is a compiler bug. A canceled run is handled above, and the
-        // interpreter never reports a canceled request as a host error.
+        // here is a compiler bug. A canceled or abandoned run is handled
+        // above, and the interpreter never reports a canceled or abandoned
+        // request as a host error.
         EvaluationErrorKind::Host(
-            HostError::Cycle { .. } | HostError::Internal(_) | HostError::Canceled,
+            HostError::Cycle { .. }
+            | HostError::Internal(_)
+            | HostError::Canceled
+            | HostError::Abandoned,
         )
         | EvaluationErrorKind::Internal(_)
-        | EvaluationErrorKind::Canceled => {
+        | EvaluationErrorKind::Canceled
+        | EvaluationErrorKind::Abandoned => {
             InterpretError::Internal(EvaluationInternalError::Interpretation { function, error })
         }
     }))
@@ -1261,11 +1269,14 @@ fn failure(
             );
             EvaluationFailure::Failed
         }
-        // The interpreter never reports a canceled request as a host error,
-        // and a canceled run is handled by `run`.
-        EvaluationErrorKind::Host(HostError::Internal(_) | HostError::Canceled)
+        // The interpreter never reports a canceled or abandoned request as a
+        // host error, and a canceled or abandoned run is handled by `run`.
+        EvaluationErrorKind::Host(
+            HostError::Internal(_) | HostError::Canceled | HostError::Abandoned,
+        )
         | EvaluationErrorKind::Internal(_)
-        | EvaluationErrorKind::Canceled => internal(error),
+        | EvaluationErrorKind::Canceled
+        | EvaluationErrorKind::Abandoned => internal(error),
     }
 }
 
@@ -1569,10 +1580,11 @@ fn site_function_name(db: &Database, site: EvaluationSite) -> String {
 /// 0010-interpreter-and-host-interface, §4): serves the checked BIR of each
 /// function, building it on demand, and detects cycles.
 ///
-/// A host serves one run. It refuses a request with [`HostError::Canceled`],
-/// which stops the run, when the BIR build it started was canceled or
-/// deferred an evaluation ([`stop`](Self::stop)), or when the function's
-/// height reaches the nesting limit ([`too_deep`](Self::too_deep)).
+/// A host serves one run. It refuses a request with [`HostError::Canceled`]
+/// when the BIR build it started was canceled, and with
+/// [`HostError::Abandoned`] when the build deferred an evaluation (both
+/// recorded in [`stop`](Self::stop)) or when the function's height reaches
+/// the nesting limit ([`too_deep`](Self::too_deep)). Either stops the run.
 struct SemaHost<'db> {
     /// The database whose functions are served.
     db: &'db Database,
@@ -1605,7 +1617,7 @@ impl<'db> SemaHost<'db> {
     fn serve(&self, function: FunctionId, memo: &BirMemo) -> Result<(), HostError> {
         if self.limit.is_some_and(|limit| memo.height >= limit) {
             self.too_deep.set(Some(function));
-            return Err(HostError::Canceled);
+            return Err(HostError::Abandoned);
         }
         if memo.height > self.served.get().height {
             self.served.set(Served {
@@ -1645,8 +1657,12 @@ impl Host for SemaHost<'_> {
                 }
             },
             Err(stop) => {
+                let error = match stop {
+                    Stop::Canceled => HostError::Canceled,
+                    Stop::Deferred(_) => HostError::Abandoned,
+                };
                 self.stop.replace(Some(stop));
-                Err(HostError::Canceled)
+                Err(error)
             }
         };
         #[cfg(test)]

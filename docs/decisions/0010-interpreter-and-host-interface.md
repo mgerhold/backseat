@@ -13,7 +13,7 @@ Amended 2026-12-03 (approved by the project owner): two points of the per-functi
 
 Amended 2026-12-11 (approved by the project owner): `HostError::Canceled` lets the host refuse a request because the analysis was canceled while it served it, for example while it built the function; the interpreter then stops with `EvaluationErrorKind::Canceled` and the same frame stack as if it had seen the cancellation flag before the callee's first step, instead of a host error ([#159](https://github.com/mgerhold/backseat/issues/159)); see [§4](#4-host-interface).
 
-Amended 2026-12-11 by [decision 0011 §1](0011-execution-policy.md#1-budgets) (approved by the project owner, [#162](https://github.com/mgerhold/backseat/issues/162), comments "Owner preferences" and "Owner preferences, second round"): nested evaluations are capped by the execution policy's `max_evaluation_nesting` instead of being bounded only by the number of functions, with the diagnostic `E0044`; see [§7](#7-reentrancy-and-cycles). Sema's host also refuses a request with `HostError::Canceled` to stop a run that it abandons because an evaluation is deferred, or that fails with `E0044`; the interpreter treats it like any canceled request.
+Amended 2026-12-11 by [decision 0011 §1](0011-execution-policy.md#1-budgets) (approved by the project owner, [#162](https://github.com/mgerhold/backseat/issues/162), comments "Owner preferences", "Owner preferences, second round" and "Owner preferences, third round"): nested evaluations are capped by the execution policy's `max_evaluation_nesting` instead of being bounded only by the number of functions, with the diagnostic `E0044`; see [§7](#7-reentrancy-and-cycles). The new `HostError::Abandoned` lets the host stop a run for a reason of its own, which sema uses when it defers an evaluation or fails it with `E0044`; `Canceled` means only a real cancellation; see [§4](#4-host-interface).
 
 Amended by [decision 0011 §6](0011-execution-policy.md#6-diagnostics) (approved by the project owner): consecutive stack entries with the same function and call site collapse into one call-stack label ([§8](#8-errors)).
 
@@ -137,10 +137,15 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
       /// The analysis was canceled while the host served the request
       /// (decision 0011 §3; amended 2026-12-11, #159).
       Canceled,
+      /// The host abandoned the evaluation for a reason of its own
+      /// (amended 2026-12-11, #162).
+      Abandoned,
   }
   ```
 
 - **Canceled requests** (amended 2026-12-11, #159): the interpreter turns `HostError::Canceled` into `EvaluationErrorKind::Canceled`, not `Host(…)`. The failing call is the innermost entry of the stack, as for other refused requests, which is the same stack the cancellation flag gives when it is set during the request and checked before the callee's first step. Sema refuses a request with it when the build of the requested function is canceled.
+
+- **Abandoned requests** (amended 2026-12-11, #162, owner preferences, third round): the interpreter turns `HostError::Abandoned` ("the host abandoned the evaluation") into `EvaluationErrorKind::Abandoned`, with the same stack convention as other refused requests. The host keeps its own record of why. Sema uses it to stop a run when a build it started defers an evaluation because the active stack is full, or when the requested function is too deep for the nesting limit (`E0044`, decision 0011 §1). It is not a cancellation.
 
 - **Shared handle** (owner): sema memoizes each function's checked BIR behind an `Rc` and hands out clones. Frames hold their function independently of the database borrow, while nested evaluations keep adding entries to sema's memo tables. Building per-function BIR takes `&self`, and the memo tables must not keep a `RefCell` borrow across a host call. This makes `Database` `!Send`; if analysis becomes multithreaded, `Rc` becomes `Arc` (owner).
 - **Lazy requests** (owner): the interpreter requests a callee's BIR when it executes the call, not up front. A function that is never called during an evaluation doesn't affect it. In Milestone 2 every call in a body is executed, because there are no branches.
