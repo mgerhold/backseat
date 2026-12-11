@@ -330,6 +330,7 @@ Here the evaluation and the closing step have the same site; the primary label c
 - **[#130](https://github.com/mgerhold/backseat/issues/130)** creates `backseat-interpreter` with `Value`, frames, `evaluate`, `Host`, `HostError` and `EvaluationError`, tested with a test host over hand-built BIR. [#131](https://github.com/mgerhold/backseat/issues/131) adds budgets and cancellation per decision 0011, counting steps as defined in §3.
 - **[#132](https://github.com/mgerhold/backseat/issues/132)** adds `Database::function_bir` with `Rc` storage, the per-function error predicate and single-function validation in `backseat-ir`. It reimplements `Database::bir` as assembly.
 - **[#134](https://github.com/mgerhold/backseat/issues/134)** implements the host, units, `comptime_value`, constant emission, the active stack, `E0041`, the call-stack labels and `Database::interpret`. [#142](https://github.com/mgerhold/backseat/issues/142) adds `dump bir --comptime`, and [#135](https://github.com/mgerhold/backseat/issues/135) uses `interpret` for differential execution.
+  - Split (owner decision, 2026-12-05, #134 "Owner preferences"): `Database::interpret` moves to [#160](https://github.com/mgerhold/backseat/issues/160).
 - **Input for [#129](https://github.com/mgerhold/backseat/issues/129):**
   - A nested evaluation (§7) runs while an outer evaluation is suspended in a host call.
   - Its memoized result must not depend on which evaluation triggered it, so decision 0011 has to say how budgets apply to nested evaluations.

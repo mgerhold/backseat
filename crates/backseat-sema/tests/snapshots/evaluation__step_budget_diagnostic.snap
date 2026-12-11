@@ -1,0 +1,15 @@
+---
+source: crates/backseat-sema/tests/evaluation.rs
+expression: analyzed.rendered()
+---
+[E0042] Error: compile-time evaluation exceeded its budget of 100 steps
+   ╭─[ test.bs:2:5 ]
+   │
+ 2 │     comptime g49()
+   │     ───────┬───┬──  
+   │            ╰──────── evaluated at compile time here
+   │                │    
+   │                ╰──── in `g49`, called here
+   │ 
+   │ Help: this may be an endless loop or a very long computation
+───╯

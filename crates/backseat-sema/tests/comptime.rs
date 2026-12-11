@@ -1,15 +1,14 @@
 //! Tests of the semantic analysis of compile-time code (decision
 //! 0009-compile-time-expressions, §5–§8): body scopes with compile-time-only
-//! bindings, shadowing, compile-time contexts, transfers to runtime, the
-//! diagnostics `E0038`–`E0040`, and the internal "not supported yet" outcome
-//! of BIR construction until compile-time evaluation exists (#134). ASTs are
-//! built by parsing and lowering source text.
+//! bindings, shadowing, compile-time contexts, transfers to runtime and the
+//! diagnostics `E0038`–`E0040`. Evaluation itself is tested in
+//! `evaluation.rs`. ASTs are built by parsing and lowering source text.
 #![cfg(test)]
 
 use backseat_ast::{BindingId, Block, Expr, ExprId, FunctionId, NodeId, Stmt, lower};
 use backseat_base::{SourceMap, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
-use backseat_sema::{BirBuildError, CheckedBir, CheckedFunctionBir, Database, Definition, Type};
+use backseat_sema::{Database, Definition, Type};
 
 /// The first reference program of Milestone 2 (`comptime answer()`).
 const COMPTIME_ANSWER: &str =
@@ -516,49 +515,4 @@ fn nested_comptime_is_transparent() {
     assert_eq!(analyzed.syntax_codes(), ["E0037"]);
     assert_eq!(analyzed.codes(), Vec::<&str>::new());
     assert_eq!(analyzed.db.type_of(analyzed.tail()), Some(Type::I32));
-}
-
-/// The internal error of the function `name` of `analyzed`, which must have
-/// one.
-fn internal_error(analyzed: &Analyzed, name: &str) -> BirBuildError {
-    match analyzed.db.function_bir(analyzed.function(name)) {
-        CheckedFunctionBir::InternalError(error) => error,
-        other @ (CheckedFunctionBir::Built(_) | CheckedFunctionBir::HasErrors) => {
-            panic!("`{name}` should be an internal error: {other:?}")
-        }
-    }
-}
-
-#[test]
-fn compile_time_code_has_no_bir_until_evaluation_is_supported() {
-    for (text, node) in [
-        (COMPTIME_ANSWER, "comptime answer()"),
-        (COMPTIME_LET, "comptime let value = answer();"),
-    ] {
-        let analyzed = Analyzed::new(text);
-        analyzed.assert_no_diagnostics();
-        let error = internal_error(&analyzed, "main");
-        let BirBuildError::CompileTimeNotSupported { node: id } = error else {
-            panic!("unexpected error: {error:?}");
-        };
-        assert_eq!(analyzed.node_text(id), node);
-        assert_eq!(
-            error.to_string(),
-            "internal error: compile-time evaluation is not supported yet (#134)"
-        );
-        // Functions without compile-time code still have BIR.
-        assert!(matches!(
-            analyzed.db.function_bir(analyzed.function("answer")),
-            CheckedFunctionBir::Built(_)
-        ));
-        assert_eq!(analyzed.db.bir(), CheckedBir::InternalError(error));
-    }
-
-    // A function with errors has no BIR because of them.
-    let analyzed = Analyzed::main_body("comptime let value = 1;\n    value");
-    assert_eq!(
-        analyzed.db.function_bir(analyzed.function("main")),
-        CheckedFunctionBir::HasErrors
-    );
-    assert_eq!(analyzed.db.bir(), CheckedBir::HasErrors);
 }

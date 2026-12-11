@@ -75,8 +75,7 @@ fn invalid_file_reports_syntax_and_semantic_diagnostics() {
 
 #[test]
 fn compile_time_programs_check_without_diagnostics() {
-    // The reference programs of Milestone 2 (decision 0009). Checking needs no BIR, so they
-    // check although they cannot be built until compile-time evaluation exists (#134).
+    // The reference programs of Milestone 2 (decision 0009). Checking evaluates them.
     let dir = TempDir::new().unwrap();
     for (name, text) in [
         (
@@ -91,6 +90,30 @@ fn compile_time_programs_check_without_diagnostics() {
         let compilation = Compilation::load(write_file(&dir, name, text)).unwrap();
         assert_eq!(compilation.diagnostics(), [], "{name}");
     }
+}
+
+#[test]
+fn check_reports_failed_compile_time_evaluations() {
+    // Checking evaluates every compile-time expression, so a failed evaluation is reported
+    // without building.
+    let dir = TempDir::new().unwrap();
+    let path = write_file(
+        &dir,
+        "recursion.bs",
+        "function f() ~> I32 {\n    f()\n}\n\nfunction main() ~> I32 {\n    comptime f()\n}\n",
+    );
+
+    let compilation = Compilation::load(&path).unwrap();
+
+    let [diagnostic] = compilation.diagnostics() else {
+        panic!("expected one diagnostic: {:#?}", compilation.diagnostics());
+    };
+    assert_eq!(diagnostic.code().map(DiagnosticCode::as_str), Some("E0043"));
+    assert_eq!(
+        diagnostic.message(),
+        "compile-time evaluation exceeded the call depth limit of 1024"
+    );
+    assert!(compilation.has_errors());
 }
 
 #[test]

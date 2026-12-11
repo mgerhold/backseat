@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/evaluation.rs
+expression: analyzed.rendered()
+---
+[E0043] Error: compile-time evaluation exceeded the call depth limit of 1024
+   ╭─[ test.bs:6:5 ]
+   │
+ 2 │     f()
+   │     ─┬─  
+   │      ╰─── in `f`, called here (1023 times)
+   │ 
+ 6 │     comptime f()
+   │     ──────┬───┬─  
+   │           ╰─────── evaluated at compile time here
+   │               │   
+   │               ╰─── in `f`, called here
+   │ 
+   │ Help: this may be endless recursion
+───╯

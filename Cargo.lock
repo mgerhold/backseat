@@ -211,6 +211,7 @@ dependencies = [
  "backseat-ast",
  "backseat-base",
  "backseat-diagnostics",
+ "backseat-interpreter",
  "backseat-ir",
  "backseat-syntax",
  "insta",

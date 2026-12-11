@@ -6,8 +6,7 @@
 #![cfg(test)]
 
 use backseat_base::Target;
-use backseat_driver::{Compilation, DriverError, DumpOutcome, DumpStage, InternalError};
-use backseat_sema::BirBuildError;
+use backseat_driver::{Compilation, DumpOutcome, DumpStage};
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
@@ -123,7 +122,7 @@ fn bir_and_llvm_ir_require_an_error_free_program() {
 }
 
 #[test]
-fn compile_time_code_has_no_bir_or_llvm_ir_until_evaluation_is_supported() {
+fn compile_time_code_is_dumped_with_the_evaluated_constants() {
     let (_dir, compilation) = load(
         "comptime.bs",
         "function answer() ~> I32 { 42 }\n\
@@ -132,23 +131,27 @@ fn compile_time_code_has_no_bir_or_llvm_ir_until_evaluation_is_supported() {
     assert!(!compilation.has_errors());
     // The syntax stages are dumped as for any other file.
     assert!(dump(&compilation, DumpStage::Ast).contains("comptime let"));
+    // `main` returns the constant; the call of `answer` happened at compile time.
+    let bir = dump(&compilation, DumpStage::Bir);
+    let main = bir.split("function fn1 main").nth(1).unwrap();
+    assert!(main.contains("%0 = const 42: I32"), "{bir}");
+    assert!(!main.contains("call"), "{bir}");
+    let llvm_ir = dump(&compilation, DumpStage::LlvmIr);
+    assert!(!llvm_ir.contains("call i32 @answer"), "{llvm_ir}");
+}
+
+#[test]
+fn a_failed_compile_time_evaluation_is_an_error_for_bir_and_llvm_ir() {
+    let (_dir, compilation) = load(
+        "recursion.bs",
+        "function f() ~> I32 { f() }\nfunction main() ~> I32 { comptime f() }\n",
+    );
     for stage in [DumpStage::Bir, DumpStage::LlvmIr] {
-        let error = compilation
-            .dump(stage, Target::x86_64_unknown_linux_gnu())
-            .expect_err("the dump should fail");
-        assert!(
-            matches!(
-                error,
-                DriverError::Internal(InternalError::Bir(
-                    BirBuildError::CompileTimeNotSupported { .. }
-                ))
-            ),
-            "{stage:?}: {error:?}"
-        );
-        assert_eq!(error.code().as_str(), "E0034", "{stage:?}");
         assert_eq!(
-            error.to_string(),
-            "internal error: compile-time evaluation is not supported yet (#134)",
+            compilation
+                .dump(stage, Target::x86_64_unknown_linux_gnu())
+                .unwrap(),
+            DumpOutcome::HasErrors,
             "{stage:?}"
         );
     }

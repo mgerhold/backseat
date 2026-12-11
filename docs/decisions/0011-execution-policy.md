@@ -171,6 +171,7 @@ error[E0043]: compile-time evaluation exceeded the call depth limit of 1024
 
 - **[#131](https://github.com/mgerhold/backseat/issues/131)** adds `ExecutionPolicy`, `CancellationFlag`, the policy parameter of `evaluate` and the three new error kinds, with tests for each limit and for cancellation.
 - **[#134](https://github.com/mgerhold/backseat/issues/134)** gives `Database` the policy input and `set_execution_policy`, fresh budgets per evaluation, `Canceled` on the queries of §3 without memoizing canceled results, and `E0042`/`E0043` with collapsed call-stack labels.
+  - Split (owner decision, 2026-12-05, #134 "Owner preferences"): `Canceled` on the queries and "nothing canceled is memoized" move to [#159](https://github.com/mgerhold/backseat/issues/159); until then, sema treats an interpreter `Canceled` error as an internal error.
 - **[#136](https://github.com/mgerhold/backseat/issues/136)** exposes the policy in the driver API and maps `Canceled` to an internal error.
 - `Database::diagnostics` and the other queries of §3 change their signatures. Their callers in the driver, the CLI and the tests are adapted in #134.
 - **Documentation:**
