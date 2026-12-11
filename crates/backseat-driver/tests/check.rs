@@ -1,11 +1,14 @@
 //! Tests of checking a source file through the driver API: loading, diagnostics and the source
-//! map they refer to. Checking does no LLVM work and needs no linker.
+//! map they refer to, and a canceled analysis as an internal error. Checking does no LLVM work
+//! and needs no linker.
 #![cfg(test)]
 
 use std::path::{Path, PathBuf};
 
+use backseat_base::Target;
 use backseat_diagnostics::DiagnosticCode;
-use backseat_driver::{Compilation, DriverError};
+use backseat_driver::{BuildOptions, Compilation, DriverError, DumpStage, InternalError};
+use backseat_sema::Canceled;
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
@@ -26,8 +29,8 @@ fn valid_file_has_no_diagnostics() {
 
     let compilation = Compilation::load(&path).unwrap();
 
-    assert_eq!(compilation.diagnostics(), []);
-    assert!(!compilation.has_errors());
+    assert_eq!(compilation.diagnostics().unwrap(), []);
+    assert!(!compilation.has_errors().unwrap());
     assert_eq!(compilation.path(), path);
     let file = compilation.sources().get(compilation.file()).unwrap();
     assert_eq!(file.name(), path.display().to_string());
@@ -48,8 +51,8 @@ fn invalid_file_reports_syntax_and_semantic_diagnostics() {
 
     let compilation = Compilation::load(&path).unwrap();
 
-    assert!(compilation.has_errors());
-    let diagnostics = compilation.diagnostics();
+    assert!(compilation.has_errors().unwrap());
+    let diagnostics = compilation.diagnostics().unwrap();
     assert!(
         diagnostics
             .iter()
@@ -88,7 +91,7 @@ fn compile_time_programs_check_without_diagnostics() {
         ),
     ] {
         let compilation = Compilation::load(write_file(&dir, name, text)).unwrap();
-        assert_eq!(compilation.diagnostics(), [], "{name}");
+        assert_eq!(compilation.diagnostics().unwrap(), [], "{name}");
     }
 }
 
@@ -105,15 +108,79 @@ fn check_reports_failed_compile_time_evaluations() {
 
     let compilation = Compilation::load(&path).unwrap();
 
-    let [diagnostic] = compilation.diagnostics() else {
-        panic!("expected one diagnostic: {:#?}", compilation.diagnostics());
+    let [diagnostic] = compilation.diagnostics().unwrap() else {
+        panic!(
+            "expected one diagnostic: {:#?}",
+            compilation.diagnostics().unwrap()
+        );
     };
     assert_eq!(diagnostic.code().map(DiagnosticCode::as_str), Some("E0043"));
     assert_eq!(
         diagnostic.message(),
         "compile-time evaluation exceeded the call depth limit of 1024"
     );
-    assert!(compilation.has_errors());
+    assert!(compilation.has_errors().unwrap());
+}
+
+#[test]
+fn a_canceled_analysis_is_an_internal_error() {
+    // The driver never cancels; a canceled query is a compiler bug (decision 0011, §3). The
+    // flag of the database's policy is shared, so the test sets it from outside.
+    let dir = TempDir::new().unwrap();
+    let path = write_file(
+        &dir,
+        "comptime-answer.bs",
+        "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n",
+    );
+    let compilation = Compilation::load(&path).unwrap();
+    let cancellation = compilation
+        .database()
+        .execution_policy()
+        .cancellation
+        .clone();
+    cancellation.cancel();
+
+    let assert_canceled = |error: DriverError| {
+        assert!(
+            matches!(
+                error,
+                DriverError::Internal(InternalError::Canceled(Canceled))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.code().as_str(), "E0034");
+        assert_eq!(
+            error.to_string(),
+            "internal compiler error: the analysis was canceled"
+        );
+    };
+    assert_canceled(compilation.diagnostics().unwrap_err());
+    assert_canceled(compilation.has_errors().unwrap_err());
+    assert_canceled(compilation.dump_diagnostics(DumpStage::Bir).unwrap_err());
+    assert_canceled(
+        compilation
+            .dump_diagnostics(DumpStage::BirWithComptime)
+            .unwrap_err(),
+    );
+    let target = Target::x86_64_unknown_linux_gnu();
+    assert_canceled(compilation.dump(DumpStage::Bir, target).unwrap_err());
+    assert_canceled(
+        compilation
+            .dump(DumpStage::BirWithComptime, target)
+            .unwrap_err(),
+    );
+    assert_canceled(compilation.dump(DumpStage::LlvmIr, target).unwrap_err());
+    let options = BuildOptions {
+        output: Some(dir.path().join("comptime-answer")),
+        ..BuildOptions::default()
+    };
+    assert_canceled(compilation.build(&options).unwrap_err());
+    assert!(!dir.path().join("comptime-answer").exists());
+
+    // Nothing was memoized: after the reset, the file checks without diagnostics.
+    cancellation.reset();
+    assert_eq!(compilation.diagnostics().unwrap(), []);
+    assert!(!compilation.has_errors().unwrap());
 }
 
 #[test]
@@ -125,6 +192,7 @@ fn missing_entry_point_is_reported_by_check() {
 
     let codes: Vec<_> = compilation
         .diagnostics()
+        .unwrap()
         .iter()
         .map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
         .collect();

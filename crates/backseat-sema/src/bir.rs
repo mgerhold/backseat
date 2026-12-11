@@ -46,7 +46,7 @@ use backseat_ir::{
 };
 
 use crate::database::{Database, Definition};
-use crate::evaluation::{EvaluationInternalError, EvaluationSite};
+use crate::evaluation::{Canceled, EvaluationInternalError, EvaluationSite};
 use crate::resolve::node_span;
 use crate::scope::Context;
 use crate::ty::Type;
@@ -142,8 +142,8 @@ pub enum BirBuildError {
     /// A compile-time evaluation in the body of the function found a
     /// violated invariant (decision record
     /// 0010-interpreter-and-host-interface, §8): its unit could not be
-    /// built, the interpreter found BIR it cannot execute or was canceled,
-    /// or the host reported an internal error.
+    /// built, the interpreter found BIR it cannot execute, or the host
+    /// reported an internal error.
     #[error("internal error: {error}")]
     Evaluation {
         /// The site of the evaluation.
@@ -412,24 +412,29 @@ pub(crate) fn unit(db: &Database, site: EvaluationSite, name: &str) -> Result<Fu
 /// Returns the internal error of the first function that has one,
 /// [`BirBuildError::UnexpectedFunctionErrors`] for a function with errors,
 /// and [`BirBuildError::InvalidBir`] if the program does not pass
-/// [`Program::validate`].
-pub(crate) fn program(db: &Database) -> Result<Program, BirBuildError> {
+/// [`Program::validate`]. Returns [`Canceled`] if building the BIR of a
+/// function is canceled.
+pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, Canceled> {
     let mut program = Program::new();
     for (id, _) in db.ast().functions() {
-        match db.function_bir(id) {
+        match db.function_bir(id)? {
             CheckedFunctionBir::Built(function) => {
-                program.add_function(Function::clone(&function))?;
+                if let Err(error) = program.add_function(Function::clone(&function)) {
+                    return Ok(Err(error.into()));
+                }
             }
             CheckedFunctionBir::HasErrors => {
-                return Err(BirBuildError::UnexpectedFunctionErrors { function: id });
+                return Ok(Err(BirBuildError::UnexpectedFunctionErrors {
+                    function: id,
+                }));
             }
-            CheckedFunctionBir::InternalError(error) => return Err(error),
+            CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
         }
     }
-    program
+    Ok(program
         .validate()
-        .map_err(|errors| BirBuildError::InvalidBir { errors })?;
-    Ok(program)
+        .map(|()| program)
+        .map_err(|errors| BirBuildError::InvalidBir { errors }))
 }
 
 /// Builds the BIR function of one function of an input.
@@ -679,7 +684,7 @@ mod tests {
     fn build_error(text: &str) -> (Database, BirBuildError) {
         let db = database(text);
         assert!(
-            !db.diagnostics().is_empty(),
+            !db.diagnostics().unwrap().is_empty(),
             "{text} should have diagnostics"
         );
         let (first, _) = db.ast().functions().next().unwrap();

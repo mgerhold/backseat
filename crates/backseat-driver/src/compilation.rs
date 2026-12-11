@@ -183,15 +183,23 @@ impl Compilation {
     /// (see `backseat_sema::Database::diagnostics`). This is the result of checking the file:
     /// it includes the entry-point diagnostics, so the file has an error exactly when
     /// [`build`](Self::build) would stop with [`BuildOutcome::HasErrors`].
-    #[must_use]
-    pub fn diagnostics(&self) -> &[Diagnostic] {
-        self.database.diagnostics()
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] with [`InternalError::Canceled`] if semantic analysis was
+    /// canceled, which the driver never does.
+    pub fn diagnostics(&self) -> Result<&[Diagnostic], DriverError> {
+        Ok(self.database.diagnostics().map_err(InternalError::from)?)
     }
 
     /// Whether the file has any error diagnostic.
-    #[must_use]
-    pub fn has_errors(&self) -> bool {
-        self.database.has_errors()
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] with [`InternalError::Canceled`] if semantic analysis was
+    /// canceled (see [`diagnostics`](Self::diagnostics)).
+    pub fn has_errors(&self) -> Result<bool, DriverError> {
+        Ok(self.database.has_errors().map_err(InternalError::from)?)
     }
 
     /// Compiles the file to a native executable with `options`.
@@ -218,7 +226,8 @@ impl Compilation {
     /// - [`DriverError::LinkerNotFound`], [`DriverError::LinkerSpawn`] or
     ///   [`DriverError::LinkerFailed`] if linking fails.
     /// - [`DriverError::Internal`] for a compiler bug in BIR construction, LLVM lowering or
-    ///   object emission.
+    ///   object emission, and if semantic analysis was canceled ([`InternalError::Canceled`]),
+    ///   which the driver never does.
     pub fn build(&self, options: &BuildOptions) -> Result<BuildOutcome, DriverError> {
         let Some(program) = self.checked_bir()? else {
             return Ok(BuildOutcome::HasErrors);
@@ -260,14 +269,15 @@ impl Compilation {
     /// Tokens, CST and AST are dumped for every file, also if it has errors: they contain the
     /// error nodes that recovery produced. The diagnostics that belong to a dump are returned by
     /// [`dump_diagnostics`](Self::dump_diagnostics). BIR (also with the compile-time evaluation
-    /// units) and LLVM IR exist only for a program without errors; for a file with errors the result is [`DumpOutcome::HasErrors`] and no BIR or
-    /// LLVM work is done. The LLVM IR is lowered for `target` with the source file's name as
+    /// units) and LLVM IR exist only for a program without errors; for a file with errors the
+    /// result is [`DumpOutcome::HasErrors`] and no BIR or LLVM work is done. The LLVM IR is lowered for `target` with the source file's name as
     /// module name, as [`build`](Self::build) does, and has passed the LLVM verifier.
     ///
     /// # Errors
     ///
     /// [`DriverError::Internal`] for a compiler bug in lexing, BIR construction or LLVM
-    /// lowering.
+    /// lowering, and if semantic analysis was canceled ([`InternalError::Canceled`]), which the
+    /// driver never does.
     pub fn dump(&self, stage: DumpStage, target: Target) -> Result<DumpOutcome, DriverError> {
         let text = match stage {
             DumpStage::Tokens => backseat_syntax::lex(self.file, self.database.source_text())
@@ -287,7 +297,7 @@ impl Compilation {
                 } else {
                     let mut text = program.dump();
                     if stage == DumpStage::BirWithComptime {
-                        self.append_evaluation_units(&mut text);
+                        self.append_evaluation_units(&mut text)?;
                     }
                     text
                 }
@@ -313,7 +323,9 @@ impl Compilation {
     ///
     /// # Errors
     ///
-    /// [`DriverError::Internal`] if lexing rejects the text that the source map accepted.
+    /// [`DriverError::Internal`] if lexing rejects the text that the source map accepted, or if
+    /// semantic analysis was canceled ([`InternalError::Canceled`]), which the driver never
+    /// does.
     pub fn dump_diagnostics(&self, stage: DumpStage) -> Result<Cow<'_, [Diagnostic]>, DriverError> {
         Ok(match stage {
             DumpStage::Tokens => Cow::Owned(
@@ -325,28 +337,39 @@ impl Compilation {
             ),
             DumpStage::Cst | DumpStage::Ast => Cow::Borrowed(self.parse.diagnostics().as_slice()),
             DumpStage::Bir | DumpStage::BirWithComptime | DumpStage::LlvmIr => {
-                Cow::Borrowed(self.diagnostics())
+                Cow::Borrowed(self.diagnostics()?)
             }
         })
     }
 
     /// Appends the compile-time evaluation units of the file to `text`, the dump of its
     /// runtime program, in the format of [`DumpStage::BirWithComptime`].
-    fn append_evaluation_units(&self, text: &mut String) {
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] with [`InternalError::Canceled`] if semantic analysis was
+    /// canceled.
+    fn append_evaluation_units(&self, text: &mut String) -> Result<(), DriverError> {
+        let units = self
+            .database
+            .evaluation_units()
+            .map_err(InternalError::from)?;
         text.push_str("\n// compile-time evaluation units\n");
-        for (_, unit) in self.database.evaluation_units() {
+        for (_, unit) in units {
             text.push('\n');
             text.push_str(&unit.dump());
         }
+        Ok(())
     }
 
     /// The checked BIR of the file, or `None` if the file has errors.
     ///
     /// # Errors
     ///
-    /// [`DriverError::Internal`] if BIR construction found a violated invariant.
+    /// [`DriverError::Internal`] if BIR construction found a violated invariant or semantic
+    /// analysis was canceled.
     fn checked_bir(&self) -> Result<Option<&Program>, DriverError> {
-        match self.database.bir() {
+        match self.database.bir().map_err(InternalError::from)? {
             CheckedBir::Built(program) => Ok(Some(program)),
             CheckedBir::HasErrors => Ok(None),
             CheckedBir::InternalError(error) => Err(InternalError::from(error).into()),

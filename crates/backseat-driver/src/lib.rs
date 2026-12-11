@@ -30,7 +30,10 @@
 //! - **Errors:** problems that are not errors in the program, such as an unreadable source file,
 //!   a missing or failing linker or a compiler bug, are reported as [`DriverError`]. Each has
 //!   a diagnostic code ([`DriverError::code`]), grouped by cause, under which applications
-//!   report it.
+//!   report it. The semantic queries can be canceled (decision 0011-execution-policy, §3), but
+//!   the driver never cancels them, so a canceled analysis is an internal error
+//!   ([`InternalError::Canceled`]) of [`Compilation::diagnostics`],
+//!   [`Compilation::has_errors`], [`Compilation::build`] and [`Compilation::dump`].
 //!
 //! The intermediate representations are reachable through [`Compilation::parse`] (CST) and
 //! [`Compilation::database`] (semantic queries and BIR).
@@ -78,7 +81,7 @@
 //! match compilation.build(&options)? {
 //!     BuildOutcome::Executable(path) => println!("built {}", path.display()),
 //!     BuildOutcome::HasErrors => {
-//!         for diagnostic in compilation.diagnostics() {
+//!         for diagnostic in compilation.diagnostics()? {
 //!             eprintln!("error: {}", diagnostic.message());
 //!         }
 //!     }

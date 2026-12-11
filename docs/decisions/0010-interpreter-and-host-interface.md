@@ -11,6 +11,10 @@ The column "Source" in the overview records where each answer came from.
 
 Amended 2026-12-03 (approved by the project owner): two points of the per-function BIR found while implementing it (#132, comment "Owner preferences, second round"): a call of a function whose signature has an error makes the caller's BIR unavailable, because sema keeps such a function in the scope; and the span rule for a function's own errors is inclusive, except for the diagnostic of a missing `main`; see [§6](#6-checked-bir-per-function).
 
+Amended 2026-12-11 (approved by the project owner): `HostError::Canceled` lets the host refuse a request because the analysis was canceled while it served it, for example while it built the function; the interpreter then stops with `EvaluationErrorKind::Canceled` and the same frame stack as if it had seen the cancellation flag before the callee's first step, instead of a host error ([#159](https://github.com/mgerhold/backseat/issues/159)); see [§4](#4-host-interface).
+
+Amended 2026-12-11 by [decision 0011 §1](0011-execution-policy.md#1-budgets) (approved by the project owner, [#162](https://github.com/mgerhold/backseat/issues/162), comments "Owner preferences" and "Owner preferences, second round"): nested evaluations are capped by the execution policy's `max_evaluation_nesting` instead of being bounded only by the number of functions, with the diagnostic `E0044`; see [§7](#7-reentrancy-and-cycles). Sema's host also refuses a request with `HostError::Canceled` to stop a run that it abandons because an evaluation is deferred, or that fails with `E0044`; the interpreter treats it like any canceled request.
+
 Amended by [decision 0011 §6](0011-execution-policy.md#6-diagnostics) (approved by the project owner): consecutive stack entries with the same function and call site collapse into one call-stack label ([§8](#8-errors)).
 
 Amended 2026-12-11 (approved by the project owner): details of `backseat dump bir --comptime` found while implementing it (#142, comment "Owner preferences"): the query `Database::evaluation_units`, the output for a file with errors or without compile-time code, and the usage error for other stages; see [§5](#5-evaluation-unit-and-results).
@@ -130,8 +134,13 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
       Cycle { chain: Vec<FuncId> },
       /// A violated compiler invariant, described for the internal error.
       Internal(String),
+      /// The analysis was canceled while the host served the request
+      /// (decision 0011 §3; amended 2026-12-11, #159).
+      Canceled,
   }
   ```
+
+- **Canceled requests** (amended 2026-12-11, #159): the interpreter turns `HostError::Canceled` into `EvaluationErrorKind::Canceled`, not `Host(…)`. The failing call is the innermost entry of the stack, as for other refused requests, which is the same stack the cancellation flag gives when it is set during the request and checked before the callee's first step. Sema refuses a request with it when the build of the requested function is canceled.
 
 - **Shared handle** (owner): sema memoizes each function's checked BIR behind an `Rc` and hands out clones. Frames hold their function independently of the database borrow, while nested evaluations keep adding entries to sema's memo tables. Building per-function BIR takes `&self`, and the memo tables must not keep a `RefCell` borrow across a host call. This makes `Database` `!Send`; if analysis becomes multithreaded, `Rc` becomes `Arc` (owner).
 - **Lazy requests** (owner): the interpreter requests a callee's BIR when it executes the call, not up front. A function that is never called during an evaluation doesn't affect it. In Milestone 2 every call in a body is executed, because there are no branches.
@@ -151,7 +160,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
 - **`backseat dump bir --comptime`** (owner) prints the runtime program as today, followed by an empty line, the heading comment `// compile-time evaluation units` and every unit of the file in source order, separated by empty lines.
   - A unit is printed in the function format of the BIR dump with its name in place of ID and name: `function comptime@6:12() ~> I32 {`.
   - Without the flag the output is unchanged. Implemented in [#142](https://github.com/mgerhold/backseat/issues/142).
-  - Details (owner, #142): sema returns the units as built during analysis, in source order with their names (`Database::evaluation_units() -> Vec<(String, Rc<Function>)>`); the driver formats them with the BIR dump code and does not depend on `backseat-interpreter`. A file with errors behaves exactly as with `dump bir` (diagnostics only), a file without compile-time code ends with the heading, and `--comptime` with another stage is a usage error.
+  - Details (owner, #142): sema returns the units as built during analysis, in source order with their names (`Database::evaluation_units() -> Result<Vec<(String, Rc<Function>)>, Canceled>`; it runs the analysis, so it is cancelable like the queries of [decision 0011 §3](0011-execution-policy.md#3-cancellation), and a unit is memoized with its site's result, so an abandoned evaluation leaves none); the driver formats them with the BIR dump code and does not depend on `backseat-interpreter`. A file with errors behaves exactly as with `dump bir` (diagnostics only), a file without compile-time code ends with the heading, and `--comptime` with another stage is a usage error.
 - **Result query** (owner: public):
 
   ```rust
@@ -198,6 +207,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
 
 - **Reentrancy** (owner, planning): a function called at compile time may contain its own `comptime` expressions. When the interpreter requests its BIR, `function_bir` builds it on demand, which evaluates its sites, which may request further functions. Each such nesting runs a new `evaluate` (§3) inside the host call.
   - This is Rust recursion per *nested evaluation*, not per Backseat call. Its depth is bounded by the number of functions in the file, because a function can't be under construction twice (cycle detection below).
+  - *Amended 2026-12-11 by [decision 0011 §1](0011-execution-policy.md#1-budgets) (#162):* that bound is not enough: about 300 chained functions overflowed a 2 MiB thread in a debug build. The execution policy's `max_evaluation_nesting` (default 64) caps the nesting, and an evaluation nested more deeply fails with `E0044`. A cycle with more evaluations than the limit is reported as `E0044` instead of `E0041`.
 - **Active stack** (owner: sema detects): the database keeps a stack of the operations in progress: *building the BIR of function f* and *evaluating site s*.
   - **When a request closes a cycle:**
     - A request of `function_bir(f)` while building `f` is already on the stack closes a cycle; `function` then returns `HostError::Cycle` with the chain of functions from that entry to the top.

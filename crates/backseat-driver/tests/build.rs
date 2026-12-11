@@ -388,6 +388,7 @@ fn failing_program_returns_diagnostics_and_writes_nothing() {
     assert_eq!(outcome, BuildOutcome::HasErrors);
     let codes: Vec<_> = compilation
         .diagnostics()
+        .unwrap()
         .iter()
         .map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
         .collect();
@@ -415,6 +416,7 @@ fn failed_compile_time_evaluation_returns_diagnostics_and_writes_nothing() {
     assert_eq!(outcome, BuildOutcome::HasErrors);
     let codes: Vec<_> = compilation
         .diagnostics()
+        .unwrap()
         .iter()
         .map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
         .collect();
@@ -438,7 +440,7 @@ fn syntax_error_stops_before_llvm_and_linking() {
         compilation.build(&options).unwrap(),
         BuildOutcome::HasErrors
     );
-    assert!(compilation.has_errors());
+    assert!(compilation.has_errors().unwrap());
     assert_eq!(project.files(), ["broken.bs"]);
     project.assert_temp_root_empty();
 }

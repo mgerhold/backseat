@@ -100,7 +100,7 @@ fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, OutcomeError> {
         ..BuildOptions::default()
     };
     let build = compilation.build(&options)?;
-    let has_errors = compilation.has_errors();
+    let has_errors = compilation.has_errors()?;
     let (compile, executable) = match (build, has_errors) {
         (BuildOutcome::Executable(path), false) => (CompileOutcome::Success, Some(path)),
         (BuildOutcome::HasErrors, true) => (CompileOutcome::Failure, None),
@@ -109,7 +109,7 @@ fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, OutcomeError> {
         }
     };
 
-    let diagnostics: Diagnostics = compilation.diagnostics().iter().cloned().collect();
+    let diagnostics: Diagnostics = compilation.diagnostics()?.iter().cloned().collect();
     let observed = ObservedOutcome::new(
         compile,
         compilation.sources().clone(),

@@ -36,6 +36,11 @@
 //!   an evaluation that needs exactly `n` steps succeeds. Another thread can
 //!   cancel a running evaluation through a clone of the flag; it stops
 //!   before its next step.
+//! - **When the host refuses a request with [`HostError::Canceled`]**,
+//!   because the analysis was canceled while it served the request, the
+//!   evaluation stops with [`EvaluationErrorKind::Canceled`] as well, not
+//!   with a host error. The stack is the one the flag would give before the
+//!   callee's first step: the failing call is its innermost entry.
 //! - **When a call is about to push a frame**, before the host is asked for
 //!   the callee, the evaluator checks the call-depth limit
 //!   ([`EvaluationErrorKind::CallDepthExceeded`]). The entry frame counts,

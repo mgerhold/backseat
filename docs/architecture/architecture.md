@@ -168,7 +168,7 @@ The exact Rust trait, value representation and reentrant evaluation mechanism ar
 
 *Agreed* (approved by the project owner in the pull request for #128, 2026-12-03) for Milestone 2 in [decision 0010](../decisions/0010-interpreter-and-host-interface.md):
 - **The trait** `Host` has one method per operation. The first, `function(FuncId)`, returns the callee's checked BIR as `Rc<Function>`, or `HasErrors`, `Cycle` or `Internal`. The interpreter requests it lazily when it executes a call.
-- **Cycles:** sema detects evaluation cycles with a stack of active builds and evaluations, and reports them as `E0041` with the chain. The depth of nested evaluation is bounded by the number of functions.
+- **Cycles:** sema detects evaluation cycles with a stack of active builds and evaluations, and reports them as `E0041` with the chain. The depth of nested evaluation is capped by the execution policy's `max_evaluation_nesting` (default 64, amendment of decision 0011, #162); a deeper evaluation, or a cycle longer than the cap, is reported as `E0044`.
 - **Capability gate:** the gate of Milestone 3 becomes a check inside the host, with the error kind `Denied`.
 
 ## 5. Compilation model
@@ -223,9 +223,17 @@ Type checking (#73, approved by the project owner in review) adds two queries to
 Compile-time evaluation (#134, following the project owner's preferences on the issue) implements decisions [0010](../decisions/0010-interpreter-and-host-interface.md) §4–§8 and [0011](../decisions/0011-execution-policy.md) §1, §2 and §6 in `backseat-sema`:
 - **Input:** the `ExecutionPolicy` is part of the database's input; `Database::set_execution_policy` replaces it like `set_input`.
 - **Evaluation:** each evaluation site (`EvaluationSite`: a transfer or a `comptime let`) is lowered into a unit `comptime@L:C` by the same BIR builder, validated, and evaluated with fresh budgets through a host that is private to sema and serves `function_bir` on demand. `Database::comptime_value` memoizes the result per site and revision. A transfer becomes `const <value>` in the runtime BIR, and a `comptime let` becomes nothing.
-- **Diagnostics:** `semantic_diagnostics` and `diagnostics` request the BIR of every function in declaration order, so every site is evaluated, and they include `E0041`–`E0043`. The per-function error predicate keeps using the non-evaluation diagnostics only.
+- **Diagnostics:** `semantic_diagnostics` and `diagnostics` request the BIR of every function in declaration order, so every site is evaluated, and they include `E0041`–`E0044`. The per-function error predicate keeps using the non-evaluation diagnostics only.
 - **Errors:** a site with errors of its own, or in a function with syntax errors of its own, is not evaluated; an internal error of an evaluation is `BirBuildError::Evaluation`.
-- **Split** (owner, 2026-12-05): cancelable query signatures and "nothing canceled is memoized" follow in #159, so until then an interpreter `Canceled` error is an internal error; `Database::interpret` follows in #160.
+- **Split** (owner, 2026-12-05): cancelable query signatures and "nothing canceled is memoized" follow in #159; `Database::interpret` follows in #160.
+
+`Database::interpret` (#160) implements [decision 0010](../decisions/0010-interpreter-and-host-interface.md) §9: it runs a function's checked BIR with the interpreter through the same host and cycle detection, with the database's policy and full budgets, and returns `Result<Value, InterpretError>` (`NotPerformed`, `Failed(EvaluationError)`, `Internal(EvaluationInternalError)`) inside the cancellation result below. It adds nothing to the diagnostics and memoizes nothing of its own; the BIR it needs is the memoized `function_bir`.
+
+Cancellation (#159) implements [decision 0011](../decisions/0011-execution-policy.md) §3 in `backseat-sema`:
+- **Signatures:** the queries that can evaluate return `Result<_, Canceled>`: `diagnostics` and `semantic_diagnostics` (`Result<&[Diagnostic], Canceled>`), `has_errors`, `bir`, `function_bir`, `comptime_value` and `interpret`. `Canceled` is a unit error ("the analysis was canceled"), not a diagnostic.
+- **Checks:** sema checks the policy's flag before it starts each evaluation, nested ones included; the interpreter checks it before every step. An interpreter `Canceled` error cancels the evaluation instead of being an internal error; the host refuses a request whose build was canceled with `HostError::Canceled`, which the interpreter reports as `Canceled` as well ([decision 0010](../decisions/0010-interpreter-and-host-interface.md) §4, amended 2026-12-11).
+- **Nothing canceled is memoized:** a canceled operation is abandoned: the evaluations and BIR builds on the active stack store no result, and the error unwinds to the query, whose memoized whole-file results (diagnostics, program) stay unset. Cycles started by an abandoned operation are dropped unreported; since results memoized while such a cycle was pending may depend on it, every memoization of an evaluation result, a function's BIR or an evaluation diagnostic is journaled, and the database rolls back to the point where the cycle's start began. Results memoized before stay valid, and after `CancellationFlag::reset` the same query computes the rest. The mechanism is private to sema and is meant to be reused for abandoning evaluations for other reasons.
+- **Driver** (owner, 2026-12-05): nothing cancels in Milestone 2, so `InternalError::Canceled` maps `Canceled` to an internal compiler error (`E0034`). `Compilation::diagnostics` and `has_errors` return `Result<_, DriverError>`, `build` and `dump` return the internal error, and the CLI and the fixture harness pass it on.
 
 ## 7. AST storage and transactions
 
@@ -314,8 +322,9 @@ The exact permission/effect taxonomy and enforcement implementation remain open.
 *Agreed* (approved by the project owner in the pull request for #129, 2026-12-04) for Milestone 2 in [decision 0011](../decisions/0011-execution-policy.md) (#129):
 - **Budgets:** every compile-time evaluation runs with its own budgets, by default 10 000 000 steps (BIR statements and terminators) and a call depth of 1024. A nested evaluation gets fresh budgets, and there is no wall-clock limit.
 - **Configuration:** the `ExecutionPolicy` is an input of the semantic database, set through the driver API; changing it starts a new revision.
-- **Cancellation:** a shared flag is checked before every step. Sema queries that can evaluate return `Result<_, Canceled>`, and nothing canceled is memoized.
-- **Diagnostics:** an exhausted budget is reported as `E0042` (steps) or `E0043` (call depth).
+- **Cancellation:** a shared flag is checked before every step. Sema queries that can evaluate return `Result<_, Canceled>`, and nothing canceled is memoized. Implemented in #159; see §6 for the query signatures and the driver's internal error.
+- **Nesting:** at most 64 levels of nested evaluations by default (`max_evaluation_nesting`, amendment of 2026-12-11, #162). Sema memoizes the nesting height of every result, keeps at most that many evaluations on the Rust stack by performing deeper evaluations first, and fails exactly the lowest evaluation of a chain that is too long, independent of query order.
+- **Diagnostics:** an exhausted budget is reported as `E0042` (steps) or `E0043` (call depth), an evaluation nested too deeply as `E0044`.
 - **Milestone 3:** the capability gate and the proof that the interpreter has no path to host resources.
 
 ## 13. Standard library and runtime boundary

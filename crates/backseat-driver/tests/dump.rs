@@ -90,7 +90,7 @@ fn dumps_are_deterministic() {
 #[test]
 fn syntax_stages_are_dumped_for_files_with_errors() {
     let (_dir, compilation) = load("invalid.bs", INVALID_PROGRAM);
-    assert!(compilation.has_errors());
+    assert!(compilation.has_errors().unwrap());
     for stage in [DumpStage::Tokens, DumpStage::Cst, DumpStage::Ast] {
         assert!(!stage.requires_error_free_program(), "{stage:?}");
     }
@@ -133,7 +133,7 @@ fn compile_time_code_is_dumped_with_the_evaluated_constants() {
         "function answer() ~> I32 { 42 }\n\
          function main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n",
     );
-    assert!(!compilation.has_errors());
+    assert!(!compilation.has_errors().unwrap());
     // The syntax stages are dumped as for any other file.
     assert!(dump(&compilation, DumpStage::Ast).contains("comptime let"));
     // `main` returns the constant; the call of `answer` happened at compile time.
@@ -155,6 +155,7 @@ fn bir_with_comptime_appends_the_evaluation_units_to_the_bir() {
     let units: Vec<String> = compilation
         .database()
         .evaluation_units()
+        .unwrap()
         .iter()
         .map(|(_, unit)| unit.dump())
         .collect();
@@ -246,7 +247,7 @@ fn each_stage_has_the_diagnostics_of_the_stages_that_produce_it() {
             *compilation.parse().diagnostics().as_slice()
         );
     }
-    assert_eq!(compilation.diagnostics().len(), 3);
+    assert_eq!(compilation.diagnostics().unwrap().len(), 3);
     for stage in [
         DumpStage::Bir,
         DumpStage::BirWithComptime,
@@ -254,7 +255,7 @@ fn each_stage_has_the_diagnostics_of_the_stages_that_produce_it() {
     ] {
         assert_eq!(
             *compilation.dump_diagnostics(stage).unwrap(),
-            *compilation.diagnostics(),
+            *compilation.diagnostics().unwrap(),
             "{stage:?}"
         );
     }
@@ -263,7 +264,7 @@ fn each_stage_has_the_diagnostics_of_the_stages_that_produce_it() {
 #[test]
 fn semantic_errors_are_not_diagnostics_of_the_syntax_stages() {
     let (_dir, compilation) = load("unresolved.bs", "function main() ~> I32 { missing() }\n");
-    assert!(compilation.has_errors());
+    assert!(compilation.has_errors().unwrap());
     for stage in [DumpStage::Tokens, DumpStage::Cst, DumpStage::Ast] {
         assert_eq!(
             *compilation.dump_diagnostics(stage).unwrap(),

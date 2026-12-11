@@ -1,5 +1,5 @@
-//! The execution policy of an evaluation: its budgets and its cancellation
-//! flag (decision 0011).
+//! The execution policy of an evaluation: its budgets, the nesting limit of
+//! evaluations and its cancellation flag (decision 0011).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Every evaluation starts with the full budgets. Zero limits are allowed:
 /// with `max_steps = 0` the evaluation fails before its first step, and with
 /// `max_call_depth = 0` the entry frame already exceeds the limit.
+///
+/// The interpreter itself ignores
+/// [`max_evaluation_nesting`](Self::max_evaluation_nesting): it limits how
+/// deeply the compiler nests evaluations, each in a host call of another.
 #[derive(Clone, Debug)]
 pub struct ExecutionPolicy {
     /// The number of steps (executed BIR statements and terminators) an
@@ -20,6 +24,13 @@ pub struct ExecutionPolicy {
     /// have; a call that would push one more fails with
     /// [`CallDepthExceeded`](crate::EvaluationErrorKind::CallDepthExceeded).
     pub max_call_depth: u32,
+    /// The number of levels of nested compile-time evaluations, the
+    /// outermost one included, that one evaluation may need (decision 0011
+    /// §1). Sema checks it when it starts a nested evaluation, and an
+    /// evaluation that would be nested more deeply fails with a diagnostic;
+    /// with `0`, every evaluation fails without running. The interpreter
+    /// ignores it.
+    pub max_evaluation_nesting: u32,
     /// The flag checked before every step; once set, the evaluation stops
     /// with [`Canceled`](crate::EvaluationErrorKind::Canceled).
     pub cancellation: CancellationFlag,
@@ -30,14 +41,18 @@ impl ExecutionPolicy {
     pub const DEFAULT_MAX_STEPS: u64 = 10_000_000;
     /// The default call-depth limit: 1024 frames, counting the entry frame.
     pub const DEFAULT_MAX_CALL_DEPTH: u32 = 1024;
+    /// The default nesting limit of evaluations: 64 levels.
+    pub const DEFAULT_MAX_EVALUATION_NESTING: u32 = 64;
 }
 
 impl Default for ExecutionPolicy {
-    /// The default budgets and a fresh, unset cancellation flag.
+    /// The default budgets and nesting limit, and a fresh, unset
+    /// cancellation flag.
     fn default() -> Self {
         Self {
             max_steps: Self::DEFAULT_MAX_STEPS,
             max_call_depth: Self::DEFAULT_MAX_CALL_DEPTH,
+            max_evaluation_nesting: Self::DEFAULT_MAX_EVALUATION_NESTING,
             cancellation: CancellationFlag::default(),
         }
     }
@@ -80,6 +95,7 @@ mod tests {
         let policy = ExecutionPolicy::default();
         assert_eq!(policy.max_steps, 10_000_000);
         assert_eq!(policy.max_call_depth, 1024);
+        assert_eq!(policy.max_evaluation_nesting, 64);
         assert!(!policy.cancellation.is_canceled());
     }
 
