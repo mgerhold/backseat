@@ -321,7 +321,7 @@ The exact permission/effect taxonomy and enforcement implementation remain open.
 
 *Agreed* (approved by the project owner in the pull request for #129, 2026-12-04) for Milestone 2 in [decision 0011](../decisions/0011-execution-policy.md) (#129):
 - **Budgets:** every compile-time evaluation runs with its own budgets, by default 10 000 000 steps (BIR statements and terminators) and a call depth of 1024. A nested evaluation gets fresh budgets, and there is no wall-clock limit.
-- **Configuration:** the `ExecutionPolicy` is an input of the semantic database, set through the driver API; changing it starts a new revision.
+- **Configuration:** the `ExecutionPolicy` is an input of the semantic database, set through the driver API (`Compilation::set_execution_policy`, #136); changing it starts a new revision.
 - **Cancellation:** a shared flag is checked before every step. Sema queries that can evaluate return `Result<_, Canceled>`, and nothing canceled is memoized. Implemented in #159; see §6 for the query signatures and the driver's internal error.
 - **Nesting:** at most 64 levels of nested evaluations by default (`max_evaluation_nesting`, amendment of 2026-12-11, #162). Sema memoizes the nesting height of every result, keeps at most that many evaluations on the Rust stack by performing deeper evaluations first, and fails exactly the lowest evaluation of a chain that is too long, independent of query order.
 - **Diagnostics:** an exhausted budget is reported as `E0042` (steps) or `E0043` (call depth), an evaluation nested too deeply as `E0044`.

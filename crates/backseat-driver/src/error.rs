@@ -175,8 +175,12 @@ pub enum InternalError {
     /// LLVM failed to emit the object code of a verified module.
     #[error("internal compiler error during object emission: {0}")]
     ObjectEmission(#[from] ObjectEmissionError),
-    /// Semantic analysis was canceled. Nothing cancels a compilation of the driver (decision
-    /// 0011-execution-policy, §3), so this is a compiler bug.
+    /// Semantic analysis was canceled through the cancellation flag of the compilation's
+    /// execution policy ([`Compilation::set_execution_policy`]). Cancellation is not a
+    /// diagnostic (decision 0011-execution-policy, §3). The driver itself never cancels, so for
+    /// a compilation whose flag nobody sets, such as the CLI's, this is a compiler bug.
+    ///
+    /// [`Compilation::set_execution_policy`]: crate::Compilation::set_execution_policy
     #[error("internal compiler error: {0}")]
     Canceled(#[from] Canceled),
 }
