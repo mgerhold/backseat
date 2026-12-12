@@ -13,6 +13,11 @@
 //! - If the fixture has a `[run]` table and the build succeeded, the executable is run without
 //!   arguments, with empty standard input and the fixture's timeout; its exit status and
 //!   standard output are captured, standard error is discarded.
+//! - If the fixture has a `[run]` table, `main` is also interpreted with
+//!   [`Compilation::interpret_main`] and the default execution policy, whether or not the build
+//!   succeeded. The harness compares the low 8 bits of its result with the expected exit status
+//!   (differential execution, decision 0010-interpreter-and-host-interface, §9); this target only
+//!   reports the [`InterpretOutcome`] as an [`ObservedInterpretation`].
 //!
 //! A [`DriverError`] (an unreadable file, a missing or failing linker, an internal compiler
 //! error) or a disagreement between [`Compilation::has_errors`] and the build result makes the
@@ -38,8 +43,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use backseat_diagnostics::Diagnostics;
-use backseat_driver::{BuildOptions, BuildOutcome, Compilation, DriverError, LinkerDriver};
-use backseat_fixtures::{CompileOutcome, Fixture, ObservedOutcome, ObservedRun, Termination};
+use backseat_driver::{
+    BuildOptions, BuildOutcome, Compilation, DriverError, InterpretOutcome, LinkerDriver,
+};
+use backseat_fixtures::{
+    CompileOutcome, Fixture, ObservedInterpretation, ObservedOutcome, ObservedRun, Termination,
+};
 use tempfile::TempDir;
 
 /// The file name of the executable in a fixture's temporary directory.
@@ -89,7 +98,7 @@ fn main() -> ExitCode {
 }
 
 /// Compiles `fixture` through the driver API and, if its expectations have a `[run]` table,
-/// runs the executable.
+/// runs the executable and interprets `main`.
 fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, OutcomeError> {
     let compilation = Compilation::load(fixture.source_path())?;
     let dir = TempDir::new().map_err(OutcomeError::TempDir)?;
@@ -110,19 +119,28 @@ fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, OutcomeError> {
     };
 
     let diagnostics: Diagnostics = compilation.diagnostics()?.iter().cloned().collect();
-    let observed = ObservedOutcome::new(
+    let mut observed = ObservedOutcome::new(
         compile,
         compilation.sources().clone(),
         compilation.file(),
         diagnostics,
     );
-    if let Some(run) = fixture.expectations().run()
-        && let Some(executable) = executable
-    {
-        Ok(observed.with_run(execute(&executable, run.timeout())?))
-    } else {
-        Ok(observed)
+    if let Some(run) = fixture.expectations().run() {
+        if let Some(executable) = executable {
+            observed = observed.with_run(execute(&executable, run.timeout())?);
+        }
+        observed = observed.with_interpretation(interpret(&compilation)?);
     }
+    Ok(observed)
+}
+
+/// Interprets the `main` function of `compilation` and reports how the interpretation ended.
+fn interpret(compilation: &Compilation) -> Result<ObservedInterpretation, OutcomeError> {
+    Ok(match compilation.interpret_main()? {
+        InterpretOutcome::Returned(value) => ObservedInterpretation::Returned(value),
+        InterpretOutcome::NotPerformed => ObservedInterpretation::NotPerformed,
+        InterpretOutcome::Failed(message) => ObservedInterpretation::Failed(message),
+    })
 }
 
 /// Runs `executable` without arguments and with empty standard input, and captures how it
