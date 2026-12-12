@@ -1,0 +1,2 @@
+exit 255
+interpret -1

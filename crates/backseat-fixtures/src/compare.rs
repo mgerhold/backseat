@@ -6,7 +6,10 @@ use std::fmt;
 use backseat_base::{LineCol, SourceMap};
 use backseat_diagnostics::{Diagnostic, Severity};
 
-use crate::{CompileOutcome, Expectations, ExpectedDiagnostic, ObservedOutcome, Termination};
+use crate::{
+    CompileOutcome, Expectations, ExpectedDiagnostic, ObservedInterpretation, ObservedOutcome,
+    Termination,
+};
 
 /// One difference between a fixture's expectations and the observed outcome.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
@@ -33,6 +36,29 @@ pub enum Mismatch {
         expected: i32,
         /// How the program actually terminated.
         observed: Termination,
+    },
+    /// The fixture has a `[run]` table, but `main` was not interpreted.
+    #[error(
+        "interpretation: expected `main` to be interpreted, but no interpretation was observed"
+    )]
+    MissingInterpretation,
+    /// `main` was interpreted although the fixture has no `[run]` table.
+    #[error("interpretation: `main` was interpreted, but the fixture has no `[run]` table")]
+    UnexpectedInterpretation,
+    /// The interpreted `main` disagrees with the expected exit status: the low 8 bits of its
+    /// result differ, or it returned no result (differential execution).
+    #[error(
+        "interpretation: expected exit status {expected}, interpreted `main` {interpreted}, \
+         native run: {}",
+        native_status(.native.as_ref())
+    )]
+    Interpretation {
+        /// The expected exit status.
+        expected: i32,
+        /// How the interpretation of `main` ended.
+        interpreted: ObservedInterpretation,
+        /// How the native program terminated, or `None` if it was not run.
+        native: Option<Termination>,
     },
     /// The program wrote different standard output.
     #[error("stdout: expected {expected:?}, observed {observed:?}")]
@@ -196,7 +222,7 @@ pub fn observed_diagnostics(observed: &ObservedOutcome) -> Vec<ObservedDiagnosti
 /// Compares `observed` against `expectations` and returns every mismatch.
 ///
 /// The result is empty if and only if the observed outcome satisfies the
-/// expectations. Mismatches are ordered: compile outcome, execution, missing
+/// expectations. Mismatches are ordered: compile outcome, execution, interpretation, missing
 /// diagnostics (in expectation file order), unexpected diagnostics (in
 /// emission order).
 #[must_use]
@@ -229,12 +255,31 @@ pub fn compare(expectations: &Expectations, observed: &ObservedOutcome) -> Vec<M
             }
         }
     }
+    match (expectations.run(), observed.interpretation()) {
+        (Some(_), None) => mismatches.push(Mismatch::MissingInterpretation),
+        (None, Some(_)) => mismatches.push(Mismatch::UnexpectedInterpretation),
+        (None, None) => {}
+        (Some(expected), Some(interpreted)) => {
+            if interpreted.exit_status() != Some(expected.exit_status()) {
+                mismatches.push(Mismatch::Interpretation {
+                    expected: expected.exit_status(),
+                    interpreted: interpreted.clone(),
+                    native: observed.run().map(|run| run.termination().clone()),
+                });
+            }
+        }
+    }
     compare_diagnostics(
         expectations.diagnostics(),
         observed_diagnostics(observed),
         &mut mismatches,
     );
     mismatches
+}
+
+/// How the native program terminated, for the message of [`Mismatch::Interpretation`].
+fn native_status(native: Option<&Termination>) -> String {
+    native.map_or_else(|| String::from("not run"), ToString::to_string)
 }
 
 /// Matches expected against observed diagnostics one to one and records
