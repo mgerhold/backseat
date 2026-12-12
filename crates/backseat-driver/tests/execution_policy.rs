@@ -149,7 +149,7 @@ fn small_nesting_limit_reports_the_nesting_diagnostic() {
     assert_eq!(code, "E0044");
     assert_eq!(
         message,
-        "compile-time evaluation is nested more than 1 levels deep"
+        "compile-time evaluation is nested more than 1 level deep"
     );
 }
 
