@@ -10,7 +10,8 @@ use backseat_ast::AstError;
 use backseat_base::AddFileError;
 use backseat_codegen_llvm::{LoweringError, ObjectEmissionError};
 use backseat_diagnostics::DiagnosticCode;
-use backseat_sema::{BirBuildError, Canceled};
+use backseat_ir::Type;
+use backseat_sema::{BirBuildError, Canceled, EvaluationInternalError};
 use backseat_syntax::TextTooLargeError;
 
 use crate::config::LINKER_OVERRIDE_VARIABLE;
@@ -175,6 +176,18 @@ pub enum InternalError {
     /// LLVM failed to emit the object code of a verified module.
     #[error("internal compiler error during object emission: {0}")]
     ObjectEmission(#[from] ObjectEmissionError),
+    /// Interpreting `main` ([`Compilation::interpret_main`](crate::Compilation::interpret_main))
+    /// found a violated compiler invariant, in building the BIR of a function or in the
+    /// interpreter or its host.
+    #[error("internal compiler error while interpreting `main`: {0}")]
+    Interpretation(EvaluationInternalError),
+    /// The interpreted `main` returned a value that is not an `I32`, although entry-point
+    /// validation requires `main` to return `I32`.
+    #[error("internal compiler error: the interpreted `main` returned a value of type {ty}")]
+    MainResult {
+        /// The type of the returned value.
+        ty: Type,
+    },
     /// Semantic analysis was canceled. Nothing cancels a compilation of the driver (decision
     /// 0011-execution-policy, §3), so this is a compiler bug.
     #[error("internal compiler error: {0}")]
@@ -263,6 +276,12 @@ mod tests {
             ),
             (
                 DriverError::Internal(InternalError::Canceled(Canceled)),
+                "E0034",
+            ),
+            (
+                DriverError::Internal(InternalError::MainResult {
+                    ty: Type::Function(backseat_ir::FuncId::new(0)),
+                }),
                 "E0034",
             ),
         ];

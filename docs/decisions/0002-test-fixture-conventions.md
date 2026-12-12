@@ -8,6 +8,8 @@ Amended 2026-11-29 (approved by the project owner): stricter validation of fixtu
 
 Amended 2026-12-02 (approved by the project owner): fixtures without `[run]` are built into an executable (lowered, emitted and linked) but not run, so back-end errors fail them (#87); see §3. The `.bs` files of `tests/syntax/line-endings/` keep their line endings verbatim (`.gitattributes`), all other `.bs` files are checked out with LF line endings; see §1.
 
+Amended 2026-12-12 (approved by the project owner, [#135](https://github.com/mgerhold/backseat/issues/135), comment "Owner preferences"): every fixture with a `[run]` table is also interpreted, without a change to the expectation format. The low 8 bits of the interpreted `main`'s result must equal the expected exit status (differential check, [decision 0010 §9](0010-interpreter-and-host-interface.md#9-differential-execution)); see §3, §4 and §5.
+
 ## Context
 
 [Development §7.1](../architecture/development.md#71-fixture-conventions) proposes `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata, and requires the concrete convention to be defined in Milestone 0. Cargo does not discover the repository-level `tests/` directories without a test target or harness ([development §7](../architecture/development.md#7-testing-strategy)).
@@ -51,7 +53,8 @@ Expectations are written in an adjacent TOML file. This is independent of Backse
 outcome = "success"          # "success" | "failure"
 
 # Optional; only allowed with outcome = "success".
-# If present, the program is built and executed.
+# If present, the program is built and executed, and its `main` function
+# is also interpreted (differential check, see §4).
 # If absent, the program is built into an executable but not run
 # (no native execution); a program with errors is not built.
 [run]
@@ -82,12 +85,13 @@ column = 5                   # required; one-based column of the primary label s
 
 - `message` matches if it is a case-sensitive **substring** of the observed message. Fixtures do not depend on exact wording, while still identifying the diagnostic.
 - The diagnostic list is **exhaustive** for top-level diagnostics: every observed diagnostic must match exactly one expected entry, and every expected entry must match exactly one observed diagnostic. Unexpected extra diagnostics, including warnings, fail the fixture. Attached notes, help texts and secondary labels are not compared.
+- **Differential check:** with a `[run]` table, the program's `main` function is also run by the compile-time interpreter with the default execution policy, also if the build failed. The low 8 bits of its `I32` result in two's complement (`result & 0xFF`) must equal the expected `exit-status`, which is the exit status the native executable produces ([decision 0006 §1](0006-entry-point-and-linking.md#1-entry-point-and-exit-status), [decision 0010 §9](0010-interpreter-and-host-interface.md#9-differential-execution)). It is compared with the expected status, not with the observed native one, whose mismatch the exit-status check already reports. An interpretation that was not performed or failed (e.g. an exhausted step budget) is a mismatch, and so is a missing interpretation. The mismatch names the interpreted value (or the failure), the expected exit status and the observed native termination. Without a `[run]` table, `main` is not interpreted.
 - Matching is independent of emission order.
 - All mismatches of a fixture are reported together, with the fixture path, expected and observed values.
 
 ### 5. Harness mechanics
 
-- The harness is a `publish = false` test-support library crate, `crates/backseat-fixtures`, used as a dev-dependency. It handles discovery, expectation parsing and comparison. It does not invoke the compiler: callers supply a function that produces an observed outcome (compile success or failure, structured diagnostics, and exit status or stdout when run).
+- The harness is a `publish = false` test-support library crate, `crates/backseat-fixtures`, used as a dev-dependency. It handles discovery, expectation parsing and comparison. It does not invoke the compiler: callers supply a function that produces an observed outcome (compile success or failure, structured diagnostics, exit status or stdout when run, and the result of the interpreted `main` for the differential check). The comparison, including the differential check, lives in the harness; the outcome function only reports the results.
 - Each consuming crate registers a test target with `harness = false` that calls the harness with its outcome function. The harness's own self-tests use dedicated fixtures inside the harness crate, not the repository `tests/` tree.
 - Per-fixture reporting uses [`libtest-mimic`](https://crates.io/crates/libtest-mimic). Each fixture is one trial named by its test name, so `cargo test` shows per-fixture results and supports standard filtering, `--list`, `--ignored` and `--exact`.
 - Expectation files are parsed with `serde` and `toml`, with unknown fields rejected.

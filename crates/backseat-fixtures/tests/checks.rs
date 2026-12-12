@@ -14,7 +14,8 @@ use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, Diagnostics, Severity};
 use backseat_fixtures::{
     CompileOutcome, DiscoveredFixture, ExpectationError, Expectations, Fixture, FixtureError,
-    ObservedLocation, ObservedOutcome, ObservedRun, Termination, compare, discover, trials,
+    ObservedInterpretation, ObservedLocation, ObservedOutcome, ObservedRun, Termination, compare,
+    discover, trials,
 };
 
 /// The self-test fixture directory `dir` (e.g. `failing`).
@@ -82,6 +83,44 @@ const FAILING: &[(&str, &[&str])] = &[
         &["exit status: expected 42, observed exit status 1"],
     ),
     (
+        "interpretation-and-exit-status",
+        &[
+            "exit status: expected 42, observed exit status 1",
+            "interpretation: expected exit status 42, interpreted `main` returned 7 \
+             (exit status 7), native run: exit status 1",
+        ],
+    ),
+    (
+        "interpretation-failed",
+        &[
+            "interpretation: expected exit status 42, interpreted `main` failed: \
+           interpreting `main` exceeded its budget of 10 steps (in `g`, called from `main`), \
+           native run: exit status 42",
+        ],
+    ),
+    (
+        "interpretation-not-performed",
+        &[
+            "interpretation: expected exit status 42, interpreted `main` was not performed, \
+           native run: exit status 42",
+        ],
+    ),
+    (
+        "interpretation-value",
+        &[
+            "interpretation: expected exit status 42, interpreted `main` returned 300 \
+           (exit status 44), native run: exit status 42",
+        ],
+    ),
+    (
+        "interpretation-without-run",
+        &[
+            "run: expected the program to run, but no execution was observed",
+            "interpretation: expected exit status 42, interpreted `main` returned 300 \
+             (exit status 44), native run: not run",
+        ],
+    ),
+    (
         "message-case",
         &[
             r#"missing diagnostic: expected error containing "Cannot" at 1:1"#,
@@ -98,6 +137,10 @@ const FAILING: &[(&str, &[&str])] = &[
     (
         "missing-diagnostic",
         &[r#"missing diagnostic: expected error containing "missing" at 1:1"#],
+    ),
+    (
+        "missing-interpretation",
+        &["interpretation: expected `main` to be interpreted, but no interpretation was observed"],
     ),
     (
         "missing-run",
@@ -120,6 +163,10 @@ const FAILING: &[(&str, &[&str])] = &[
     (
         "unexpected-diagnostic",
         &[r#"unexpected diagnostic: warning "unused variable `x`" at 2:1"#],
+    ),
+    (
+        "unexpected-interpretation",
+        &["interpretation: `main` was interpreted, but the fixture has no `[run]` table"],
     ),
     (
         "unexpected-run",
@@ -196,6 +243,41 @@ fn all_mismatches_are_reported_together_with_the_fixture_path() {
         fixture.source_path().display()
     );
     assert_eq!(message, expected);
+}
+
+#[test]
+fn interpretation_mismatch_names_both_values() {
+    let fixture = find("failing", "interpretation-value");
+    let message = failure("interpretation-value").to_string();
+    let expected = format!(
+        "fixture `{}` failed with 1 mismatch(es):
+  - interpretation: expected exit status 42, interpreted `main` returned 300 (exit status 44), \
+native run: exit status 42",
+        fixture.source_path().display()
+    );
+    assert_eq!(message, expected);
+}
+
+#[test]
+fn interpretation_exposes_its_exit_status() {
+    assert_eq!(ObservedInterpretation::Returned(42).exit_status(), Some(42));
+    assert_eq!(
+        ObservedInterpretation::Returned(298).exit_status(),
+        Some(42)
+    );
+    assert_eq!(
+        ObservedInterpretation::Returned(-1).exit_status(),
+        Some(255)
+    );
+    assert_eq!(
+        ObservedInterpretation::Returned(i32::MIN).exit_status(),
+        Some(0)
+    );
+    assert_eq!(ObservedInterpretation::NotPerformed.exit_status(), None);
+    assert_eq!(
+        ObservedInterpretation::Failed(String::from("budget")).exit_status(),
+        None
+    );
 }
 
 #[test]
@@ -554,7 +636,8 @@ fn observed_run_exposes_its_parts() {
     let mut sources = SourceMap::new();
     let file = sources.add("main.bs", fixture.source()).unwrap();
     let observed = ObservedOutcome::new(CompileOutcome::Success, sources, file, Diagnostics::new())
-        .with_run(ObservedRun::new(Termination::Exited(42), "ignored"));
+        .with_run(ObservedRun::new(Termination::Exited(42), "ignored"))
+        .with_interpretation(ObservedInterpretation::Returned(42));
     // Without `stdout` in the expectations, standard output is not compared.
     fixture.check(&observed).unwrap();
 }

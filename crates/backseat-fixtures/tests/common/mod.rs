@@ -12,6 +12,10 @@
 //! - `run` / `norun`: run the program even without, or do not run it
 //!   despite, a `[run]` table. By default the stub runs the program if and
 //!   only if the fixture has a `[run]` table, like a real outcome function.
+//! - `interpret <value>`, `interpret not-performed`, `interpret failed
+//!   <message>`: how the interpretation of `main` ends. `nointerpret`: `main`
+//!   is not interpreted. Default: if the fixture has a `[run]` table, `main`
+//!   returns its expected exit status; otherwise `main` is not interpreted.
 //! - `crash <message>`: the outcome function fails with `<message>`.
 //! - `^<severity>[<code>]: <message>` anywhere in a line (the code is
 //!   optional): a diagnostic whose primary label starts at the `^`. Several
@@ -23,7 +27,9 @@
 
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, Diagnostics, Severity};
-use backseat_fixtures::{CompileOutcome, Fixture, ObservedOutcome, ObservedRun, Termination};
+use backseat_fixtures::{
+    CompileOutcome, Fixture, ObservedInterpretation, ObservedOutcome, ObservedRun, Termination,
+};
 
 /// The stub outcome function: interprets the directives of `fixture`.
 pub(crate) fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, String> {
@@ -38,6 +44,10 @@ pub(crate) fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, String> {
     let mut termination = Termination::Exited(0);
     let mut stdout = String::new();
     let mut run = fixture.expectations().run().is_some();
+    let mut interpretation = fixture
+        .expectations()
+        .run()
+        .map(|run| ObservedInterpretation::Returned(run.exit_status()));
     let mut diagnostics = Diagnostics::new();
     let mut line_start = 0;
     for line in fixture.source().split_inclusive('\n') {
@@ -62,6 +72,20 @@ pub(crate) fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, String> {
             }
             ("run", "") => run = true,
             ("norun", "") => run = false,
+            ("interpret", "not-performed") => {
+                interpretation = Some(ObservedInterpretation::NotPerformed);
+            }
+            ("interpret", argument) => {
+                interpretation = Some(match argument.strip_prefix("failed ") {
+                    Some(message) => ObservedInterpretation::Failed(message.to_owned()),
+                    None => ObservedInterpretation::Returned(
+                        argument
+                            .parse()
+                            .map_err(|_| format!("invalid interpreted value `{argument}`"))?,
+                    ),
+                });
+            }
+            ("nointerpret", "") => interpretation = None,
             ("crash", message) => return Err(message.to_owned()),
             _ => {
                 if let Some(column) = line.find('^') {
@@ -83,11 +107,13 @@ pub(crate) fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, String> {
             CompileOutcome::Success
         }
     });
-    let observed = ObservedOutcome::new(compile, sources, file, diagnostics);
-    Ok(if run {
-        observed.with_run(ObservedRun::new(termination, stdout))
-    } else {
-        observed
+    let mut observed = ObservedOutcome::new(compile, sources, file, diagnostics);
+    if run {
+        observed = observed.with_run(ObservedRun::new(termination, stdout));
+    }
+    Ok(match interpretation {
+        Some(interpretation) => observed.with_interpretation(interpretation),
+        None => observed,
     })
 }
 

@@ -35,7 +35,8 @@
 //! outcome = "success"          # "success" | "failure"
 //!
 //! # Optional; only allowed with outcome = "success".
-//! # If present, the program is built and executed.
+//! # If present, the program is built and executed, and its `main` function
+//! # is also interpreted (differential check).
 //! [run]
 //! exit-status = 42             # required within [run]
 //! stdout = "hello\n"           # optional; exact match
@@ -63,6 +64,13 @@
 //! - With `[run]`, the program must have exited with `exit-status` (a
 //!   timeout or abnormal termination is a mismatch) and, if given, written
 //!   exactly `stdout`. Without `[run]`, the program must not have been run.
+//! - With `[run]`, `main` must also have been interpreted, and the low 8
+//!   bits of its `I32` result (`result & 0xFF`) must equal `exit-status`
+//!   (differential execution, decision record
+//!   0010-interpreter-and-host-interface, §9). An interpretation that was
+//!   not performed or failed is a mismatch. The message names the
+//!   interpreted value, the expected exit status and the native
+//!   termination. Without `[run]`, `main` must not have been interpreted.
 //! - The diagnostic list is exhaustive and order-independent: expected and
 //!   observed top-level diagnostics are matched one to one, where a pair
 //!   matches if severity, code (if expected) and position are equal and the
@@ -120,7 +128,8 @@
 //!     // Compile `file` here and collect its diagnostics. If
 //!     // `fixture.expectations().run()` is `Some`, also build and run the
 //!     // program with its timeout and attach an `ObservedRun` with
-//!     // `ObservedOutcome::with_run`.
+//!     // `ObservedOutcome::with_run`, and interpret `main` and attach an
+//!     // `ObservedInterpretation` with `ObservedOutcome::with_interpretation`.
 //!     let diagnostics = Diagnostics::new();
 //!     Ok(ObservedOutcome::new(
 //!         CompileOutcome::Success,
@@ -165,7 +174,7 @@ pub use expectations::{
     CompileOutcome, ExpectationError, Expectations, ExpectedDiagnostic, RunExpectation,
 };
 pub use fixture::{Fixture, FixtureError};
-pub use observed::{ObservedOutcome, ObservedRun, Termination};
+pub use observed::{ObservedInterpretation, ObservedOutcome, ObservedRun, Termination};
 
 /// Discovers the fixtures below `root` and creates one trial per fixture
 /// that checks it with `outcome`.

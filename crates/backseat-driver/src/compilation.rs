@@ -9,11 +9,12 @@ use backseat_base::{FileId, SourceMap, Target};
 use backseat_codegen_llvm::{LlvmContext, lower_program};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Program;
-use backseat_sema::{CheckedBir, Database};
+use backseat_sema::{CheckedBir, Database, Definition, InterpretError, Value};
 use backseat_syntax::Parse;
 
 use crate::config::BuildOptions;
 use crate::error::{DriverError, InternalError};
+use crate::interpret::{InterpretOutcome, failure_message};
 use crate::link::link;
 
 /// The extension of Backseat source files, without the dot.
@@ -342,6 +343,47 @@ impl Compilation {
         })
     }
 
+    /// Runs the program's `main` function with the compile-time interpreter and the database's
+    /// execution policy, by default the full budgets (decision
+    /// 0010-interpreter-and-host-interface, §9, and decision 0011-execution-policy, §1). This is
+    /// the interpreted half of the differential tests, which compare the low 8 bits of the
+    /// result with the exit status of the native executable (decision
+    /// 0006-entry-point-and-linking, §1).
+    ///
+    /// The run uses `backseat_sema::Database::interpret`. It is not part of the program's
+    /// analysis and adds nothing to [`diagnostics`](Self::diagnostics). The file may have errors
+    /// in functions that `main` does not call; only the errors of `main` and of the functions
+    /// it calls prevent the run ([`InterpretOutcome::NotPerformed`]), as does a missing `main`.
+    /// A run that exhausts the step budget or exceeds the call-depth limit is
+    /// [`InterpretOutcome::Failed`] with a message that names the error and the call stack.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] if the analysis or the run was canceled
+    /// ([`InternalError::Canceled`]), which the driver never does, for a violated compiler
+    /// invariant while building the BIR or interpreting it ([`InternalError::Interpretation`]),
+    /// and if `main` returned a value that is not an `I32` ([`InternalError::MainResult`]).
+    pub fn interpret_main(&self) -> Result<InterpretOutcome, DriverError> {
+        let Some(Definition::Function(main)) = self.database.lookup("main") else {
+            return Ok(InterpretOutcome::NotPerformed);
+        };
+        let result = self.database.interpret(main).map_err(InternalError::from)?;
+        match result {
+            Ok(Value::I32(value)) => Ok(InterpretOutcome::Returned(value)),
+            Ok(value @ Value::Function(_)) => {
+                Err(InternalError::MainResult { ty: value.ty() }.into())
+            }
+            Err(InterpretError::NotPerformed) => Ok(InterpretOutcome::NotPerformed),
+            Err(InterpretError::Failed(error)) => Ok(InterpretOutcome::Failed(failure_message(
+                self.database.ast(),
+                &error,
+            ))),
+            Err(InterpretError::Internal(error)) => {
+                Err(InternalError::Interpretation(error).into())
+            }
+        }
+    }
+
     /// Appends the compile-time evaluation units of the file to `text`, the dump of its
     /// runtime program, in the format of [`DumpStage::BirWithComptime`].
     ///
@@ -415,7 +457,112 @@ fn is_same_file(output: &Path, input: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use backseat_sema::ExecutionPolicy;
+
     use super::*;
+
+    /// Loads `text` as the source file `main.bs` in a new temporary directory, which is
+    /// returned with the compilation so that it lives as long as the test needs it.
+    fn compilation(text: &str) -> (tempfile::TempDir, Compilation) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.bs");
+        std::fs::write(&path, text).unwrap();
+        let compilation = Compilation::load(path).unwrap();
+        (dir, compilation)
+    }
+
+    #[test]
+    fn interpret_main_returns_the_result_of_main() {
+        let (_dir, compilation) = compilation(
+            "function answer() ~> I32 { comptime 300 }\nfunction main() ~> I32 { answer() }\n",
+        );
+        assert_eq!(
+            compilation.interpret_main().unwrap(),
+            InterpretOutcome::Returned(300)
+        );
+        // Interpreting adds no diagnostics.
+        assert_eq!(compilation.diagnostics().unwrap(), []);
+    }
+
+    #[test]
+    fn interpret_main_ignores_errors_outside_main_and_its_callees() {
+        let (_dir, compilation) =
+            compilation("function unused() ~> I32 { missing() }\nfunction main() ~> I32 { 7 }\n");
+        assert!(compilation.has_errors().unwrap());
+        assert_eq!(
+            compilation.interpret_main().unwrap(),
+            InterpretOutcome::Returned(7)
+        );
+    }
+
+    #[test]
+    fn interpret_main_is_not_performed_for_errors_or_a_missing_main() {
+        for text in [
+            "function main() ~> I32 { missing() }\n",
+            "function f() ~> I32 { missing() }\nfunction main() ~> I32 { f() }\n",
+            "function main() ~> answer { 1 }\nfunction answer() ~> I32 { 1 }\n",
+            "function answer() ~> I32 { 42 }\n",
+            "",
+        ] {
+            let (_dir, compilation) = compilation(text);
+            assert!(compilation.has_errors().unwrap(), "{text:?}");
+            assert_eq!(
+                compilation.interpret_main().unwrap(),
+                InterpretOutcome::NotPerformed,
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn interpret_main_reports_an_exhausted_budget_with_the_stack() {
+        let (_dir, mut compilation) = compilation(
+            "function g() ~> I32 { 1 }\nfunction f() ~> I32 { g() }\nfunction main() ~> I32 { f() }\n",
+        );
+        compilation.database.set_execution_policy(ExecutionPolicy {
+            max_steps: 2,
+            ..ExecutionPolicy::default()
+        });
+        assert_eq!(
+            compilation.interpret_main().unwrap(),
+            InterpretOutcome::Failed(
+                "interpreting `main` exceeded its budget of 2 steps \
+                 (in `g`, called from `f`, called from `main`)"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn interpret_main_reports_an_exceeded_call_depth() {
+        let (_dir, mut compilation) =
+            compilation("function f() ~> I32 { f() }\nfunction main() ~> I32 { f() }\n");
+        compilation.database.set_execution_policy(ExecutionPolicy {
+            max_call_depth: 3,
+            ..ExecutionPolicy::default()
+        });
+        assert_eq!(
+            compilation.interpret_main().unwrap(),
+            InterpretOutcome::Failed(
+                "interpreting `main` exceeded the call depth limit of 3 \
+                 (in `f` (3 times), called from `main`)"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn interpret_main_reports_cancellation_as_an_internal_error() {
+        let (_dir, mut compilation) = compilation("function main() ~> I32 { 1 }\n");
+        let policy = ExecutionPolicy::default();
+        policy.cancellation.cancel();
+        compilation.database.set_execution_policy(policy);
+        let error = compilation.interpret_main().unwrap_err();
+        assert!(
+            matches!(error, DriverError::Internal(InternalError::Canceled(_))),
+            "{error:?}"
+        );
+    }
 
     #[test]
     fn default_output_path_strips_directories_and_extension() {
