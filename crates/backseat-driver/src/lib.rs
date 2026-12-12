@@ -30,8 +30,9 @@
 //! - **Errors:** problems that are not errors in the program, such as an unreadable source file,
 //!   a missing or failing linker or a compiler bug, are reported as [`DriverError`]. Each has
 //!   a diagnostic code ([`DriverError::code`]), grouped by cause, under which applications
-//!   report it. The semantic queries can be canceled (decision 0011-execution-policy, §3), but
-//!   the driver never cancels them, so a canceled analysis is an internal error
+//!   report it. The semantic queries can be canceled through the flag of the execution policy
+//!   (decision 0011-execution-policy, §3, see [Configuration](#configuration)); the driver
+//!   itself never cancels them. A canceled analysis is an internal error
 //!   ([`InternalError::Canceled`]) of [`Compilation::diagnostics`],
 //!   [`Compilation::has_errors`], [`Compilation::build`] and [`Compilation::dump`].
 //!
@@ -46,6 +47,16 @@
 //! own, except `TMPDIR` through [`std::env::temp_dir`] for temporary files. The linker override
 //! `BACKSEAT_LINKER` of decision 0006 is read by [`LinkerDriver::from_environment`], which
 //! applications call to fill [`BuildOptions::linker`]; tests pass the linker driver explicitly.
+//!
+//! The [`ExecutionPolicy`] of compile-time evaluations (decision 0011-execution-policy, §2) is
+//! part of the compilation, not of [`BuildOptions`], because checking and dumping evaluate too:
+//! [`Compilation::load`] starts with [`ExecutionPolicy::default`] (10 000 000 steps, a call
+//! depth of 1024, 64 levels of nested evaluations and a fresh [`CancellationFlag`]), and
+//! [`Compilation::set_execution_policy`] replaces it, which discards all results computed so
+//! far. An evaluation that exceeds a budget or the nesting limit is a diagnostic of the program
+//! (`E0042`, `E0043`, `E0044`); setting the flag through a clone cancels the analysis. The
+//! driver re-exports both types, so its callers need not depend on `backseat-sema`. The CLI has
+//! no options for the policy and always uses the default.
 //!
 //! # Linking and output
 //!
@@ -97,3 +108,6 @@ mod link;
 pub use compilation::{BuildOutcome, Compilation, DumpOutcome, DumpStage, default_output_path};
 pub use config::{BuildOptions, DEFAULT_LINKER_DRIVER, LINKER_OVERRIDE_VARIABLE, LinkerDriver};
 pub use error::{DriverError, InternalError};
+
+// Re-exported so that callers configure the execution policy without depending on sema.
+pub use backseat_sema::{CancellationFlag, ExecutionPolicy};

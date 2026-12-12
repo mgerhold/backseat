@@ -9,7 +9,7 @@ use backseat_base::{FileId, SourceMap, Target};
 use backseat_codegen_llvm::{LlvmContext, lower_program};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Program;
-use backseat_sema::{CheckedBir, Database};
+use backseat_sema::{CheckedBir, Database, ExecutionPolicy};
 use backseat_syntax::Parse;
 
 use crate::config::BuildOptions;
@@ -27,8 +27,10 @@ const OBJECT_FILE_NAME: &str = "program.o";
 
 /// A loaded and analyzed source file.
 ///
-/// [`Compilation::load`] reads, parses and lowers the file and sets up the semantic database;
-/// semantic analysis runs on demand (e.g. by [`diagnostics`](Self::diagnostics)). The
+/// [`Compilation::load`] reads, parses and lowers the file and sets up the semantic database
+/// with the default [`ExecutionPolicy`], which
+/// [`set_execution_policy`](Self::set_execution_policy) replaces; semantic analysis runs on
+/// demand (e.g. by [`diagnostics`](Self::diagnostics)). The
 /// compilation owns the [`SourceMap`] with the file, so that its diagnostics can be rendered
 /// (e.g. with `backseat_diagnostics::Renderer`).
 #[derive(Debug)]
@@ -149,6 +151,26 @@ impl Compilation {
         })
     }
 
+    /// Replaces the execution policy of the compile-time evaluations of checking, building and
+    /// dumping (decision 0011-execution-policy, §2): its budgets, its nesting limit and its
+    /// cancellation flag. [`load`](Self::load) starts with [`ExecutionPolicy::default`].
+    ///
+    /// The policy is an input of the semantic database
+    /// (`backseat_sema::Database::set_execution_policy`): setting it starts a new revision and
+    /// discards all results computed so far, so the next query, e.g.
+    /// [`diagnostics`](Self::diagnostics), analyzes the file again with the new policy. An
+    /// evaluation that exceeds a budget or the nesting limit is a diagnostic of the program
+    /// (`E0042`, `E0043`, `E0044`). Setting the policy's [`CancellationFlag`] through one of
+    /// its clones cancels the analysis: the queries then fail with
+    /// [`InternalError::Canceled`], nothing canceled is memoized, and after
+    /// [`CancellationFlag::reset`] the same queries compute their results.
+    ///
+    /// [`CancellationFlag`]: backseat_sema::CancellationFlag
+    /// [`CancellationFlag::reset`]: backseat_sema::CancellationFlag::reset
+    pub fn set_execution_policy(&mut self, policy: ExecutionPolicy) {
+        self.database.set_execution_policy(policy);
+    }
+
     /// The path of the source file, as given to [`load`](Self::load).
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -187,7 +209,7 @@ impl Compilation {
     /// # Errors
     ///
     /// [`DriverError::Internal`] with [`InternalError::Canceled`] if semantic analysis was
-    /// canceled, which the driver never does.
+    /// canceled through the flag of the [execution policy](Self::set_execution_policy).
     pub fn diagnostics(&self) -> Result<&[Diagnostic], DriverError> {
         Ok(self.database.diagnostics().map_err(InternalError::from)?)
     }
@@ -226,8 +248,8 @@ impl Compilation {
     /// - [`DriverError::LinkerNotFound`], [`DriverError::LinkerSpawn`] or
     ///   [`DriverError::LinkerFailed`] if linking fails.
     /// - [`DriverError::Internal`] for a compiler bug in BIR construction, LLVM lowering or
-    ///   object emission, and if semantic analysis was canceled ([`InternalError::Canceled`]),
-    ///   which the driver never does.
+    ///   object emission, and if semantic analysis was canceled ([`InternalError::Canceled`],
+    ///   see [`set_execution_policy`](Self::set_execution_policy)).
     pub fn build(&self, options: &BuildOptions) -> Result<BuildOutcome, DriverError> {
         let Some(program) = self.checked_bir()? else {
             return Ok(BuildOutcome::HasErrors);
@@ -276,8 +298,8 @@ impl Compilation {
     /// # Errors
     ///
     /// [`DriverError::Internal`] for a compiler bug in lexing, BIR construction or LLVM
-    /// lowering, and if semantic analysis was canceled ([`InternalError::Canceled`]), which the
-    /// driver never does.
+    /// lowering, and if semantic analysis was canceled ([`InternalError::Canceled`], see
+    /// [`set_execution_policy`](Self::set_execution_policy)).
     pub fn dump(&self, stage: DumpStage, target: Target) -> Result<DumpOutcome, DriverError> {
         let text = match stage {
             DumpStage::Tokens => backseat_syntax::lex(self.file, self.database.source_text())
@@ -324,8 +346,8 @@ impl Compilation {
     /// # Errors
     ///
     /// [`DriverError::Internal`] if lexing rejects the text that the source map accepted, or if
-    /// semantic analysis was canceled ([`InternalError::Canceled`]), which the driver never
-    /// does.
+    /// semantic analysis was canceled ([`InternalError::Canceled`], see
+    /// [`set_execution_policy`](Self::set_execution_policy)).
     pub fn dump_diagnostics(&self, stage: DumpStage) -> Result<Cow<'_, [Diagnostic]>, DriverError> {
         Ok(match stage {
             DumpStage::Tokens => Cow::Owned(
