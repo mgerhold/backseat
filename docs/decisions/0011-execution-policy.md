@@ -11,6 +11,8 @@ The column "Source" in the overview records where each answer came from.
 
 Amended 2026-12-11 (approved by the project owner): the policy gains a nesting limit of compile-time evaluations, `max_evaluation_nesting`, 64 by default, with the diagnostic `E0044` ([#162](https://github.com/mgerhold/backseat/issues/162), comments "Owner preferences", "Owner preferences, second round" and "Owner preferences, third round"); see [§1](#1-budgets), [§2](#2-configuration) and [§6](#6-diagnostics). It also amends [decision 0010](0010-interpreter-and-host-interface.md) §7, which accepted nesting bounded only by the number of functions.
 
+Amended 2026-12-12 (approved by the project owner, [#136](https://github.com/mgerhold/backseat/issues/136), comment "Owner preferences"): the driver method that sets the policy is `Compilation::set_execution_policy`; see [§2](#2-configuration).
+
 ## Context
 
 [Roadmap §4](../architecture/roadmap.md#4-milestone-2--compile-time-execution) asks for a minimal execution policy, instruction and call-depth budgets, and cancellation hooks suitable for IDE use. One of its acceptance criteria is that nonterminating evaluation is bounded by the configured budget and reports a recoverable diagnostic.
@@ -72,6 +74,7 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
   `ExecutionPolicy::default()` has the defaults and a fresh flag.
 - **Input of the database** (owner): `Database::new` uses the default policy. `Database::set_execution_policy` replaces it, increments the revision and discards all derived results, like `set_input`, because evaluation results and their diagnostics depend on the budgets. The cancellation flag is shared, not compared: cancelling through it changes no revision (§3).
 - **Driver API** (owner, planning): the driver lets its callers set the policy for a compilation; `check`, `build` and `dump` use the same defaults. There are no CLI flags in Milestone 2. The exact driver method is part of [#136](https://github.com/mgerhold/backseat/issues/136).
+  - *Amended 2026-12-12 (owner, #136):* `Compilation::set_execution_policy(&mut self, ExecutionPolicy)` forwards to `Database::set_execution_policy`, so it starts a new revision. `Compilation::load` uses the default policy, and the CLI is unchanged. The driver re-exports `ExecutionPolicy` and `CancellationFlag`, so its callers don't depend on `backseat-sema`. A canceled analysis stays the driver's internal error `E0034` (#159).
 - **Tests** (owner):
   - Rust tests in sema and the driver set a small policy through the same API, for example a step budget of 100 to reach `E0042` with a chain of calls (see the examples), or a small nesting limit to reach `E0044`.
   - Program fixtures (`tests/comptime/`) always run with the defaults. `E0043` is reachable there through endless recursion; `E0042` is tested only in Rust tests.
