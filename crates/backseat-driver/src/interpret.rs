@@ -2,9 +2,8 @@
 //! ([`Compilation::interpret_main`](crate::Compilation::interpret_main)) and the message of a
 //! failed run.
 
-use backseat_ast::Ast;
 use backseat_ir::FuncId;
-use backseat_sema::{EvaluationError, EvaluationErrorKind, FrameInfo};
+use backseat_sema::{Database, EvaluationError, EvaluationErrorKind, FrameInfo};
 
 /// The most stack entries, after collapsing, that the message of a failed run names.
 const MAX_STACK_ENTRIES: usize = 8;
@@ -28,13 +27,13 @@ pub enum InterpretOutcome {
 }
 
 /// The message of [`InterpretOutcome::Failed`] for the run of `main` that failed with `error`,
-/// naming the functions of the stack with their names in `ast`.
+/// naming the functions of the stack with their names in the file of `db`.
 ///
 /// The stack follows in parentheses, innermost first: "in `g`, called from `f`, called from
 /// `main`". Consecutive entries with the same function collapse into one with a count ("in `f`
 /// (1023 times)"); at most [`MAX_STACK_ENTRIES`] entries are named, followed by "… and N more
 /// frames".
-pub(crate) fn failure_message(ast: &Ast, error: &EvaluationError) -> String {
+pub(crate) fn failure_message(db: &Database, error: &EvaluationError) -> String {
     let message = match &error.kind {
         EvaluationErrorKind::StepBudgetExhausted { budget } => {
             format!("interpreting `main` exceeded its budget of {budget} steps")
@@ -55,7 +54,7 @@ pub(crate) fn failure_message(ast: &Ast, error: &EvaluationError) -> String {
             hidden = hidden.saturating_add(count);
             continue;
         }
-        let name = function_name(ast, function);
+        let name = function_name(db, function);
         let times = if count > 1 {
             format!(" ({count} times)")
         } else {
@@ -91,16 +90,15 @@ fn collapse(stack: &[FrameInfo]) -> Vec<(Option<FuncId>, usize)> {
 }
 
 /// The name of the function of a stack entry: `main` for the entry frame, otherwise the name of
-/// the function in `ast` (the BIR function `fnN` is the `N`-th function of the file), or its ID
-/// if it has no name.
-fn function_name(ast: &Ast, function: Option<FuncId>) -> String {
+/// the function of `db` with the BIR function ID ([`Database::function_of`]), or its ID if it has
+/// no name.
+fn function_name(db: &Database, function: Option<FuncId>) -> String {
     let Some(id) = function else {
         return String::from("main");
     };
-    usize::try_from(id.index())
-        .ok()
-        .and_then(|index| ast.functions().nth(index))
-        .and_then(|(_, function)| function.name())
+    db.function_of(id)
+        .and_then(|function| db.ast().function(function))
+        .and_then(|function| function.name())
         .map_or_else(|| id.to_string(), |name| name.text().to_owned())
 }
 
@@ -110,14 +108,15 @@ mod tests {
 
     use super::*;
 
-    /// The AST of `function f() …`, `function g() …` and `function main() …`, so `fn0` is `f`,
-    /// `fn1` is `g` and `fn2` is `main`.
-    fn ast() -> Ast {
+    /// The database of `function f() …`, `function g() …` and `function main() …`, so `fn0` is
+    /// `f`, `fn1` is `g` and `fn2` is `main`.
+    fn database() -> Database {
         let text = "function f() ~> I32 { g() }\nfunction g() ~> I32 { 1 }\nfunction main() ~> I32 { f() }\n";
         let mut sources = SourceMap::new();
         let file = sources.add("main.bs", text).unwrap();
         let parse = backseat_syntax::parse(file, text).unwrap();
-        backseat_ast::lower(&parse).unwrap()
+        let ast = backseat_ast::lower(&parse).unwrap();
+        Database::new(text, ast, parse.diagnostics().clone())
     }
 
     /// The stack entry of the BIR function `fnN`, or the entry frame for `None`.
@@ -135,7 +134,7 @@ mod tests {
             stack: vec![frame(Some(1)), frame(Some(0)), frame(None)],
         };
         assert_eq!(
-            failure_message(&ast(), &error),
+            failure_message(&database(), &error),
             "interpreting `main` exceeded its budget of 5 steps \
              (in `g`, called from `f`, called from `main`)"
         );
@@ -155,7 +154,7 @@ mod tests {
         // `f` 4 times (3 and the first of the alternation), then `g`, `f`, …: 11 entries with
         // the entry frame. 8 are named; the other 3 (`f`, `g`, `main`) hold one frame each.
         assert_eq!(
-            failure_message(&ast(), &error),
+            failure_message(&database(), &error),
             "interpreting `main` exceeded the call depth limit of 14 \
              (in `f` (4 times), called from `g`, called from `f`, called from `g`, \
              called from `f`, called from `g`, called from `f`, called from `g`, \
@@ -170,7 +169,7 @@ mod tests {
             stack: vec![frame(Some(7)), frame(Some(2))],
         };
         assert_eq!(
-            failure_message(&ast(), &error),
+            failure_message(&database(), &error),
             "interpreting `main` failed: the host abandoned the evaluation \
              (in `fn7`, called from `main`)"
         );
@@ -179,7 +178,7 @@ mod tests {
             stack: Vec::new(),
         };
         assert_eq!(
-            failure_message(&ast(), &error),
+            failure_message(&database(), &error),
             "interpreting `main` failed: compile-time evaluation was canceled"
         );
     }

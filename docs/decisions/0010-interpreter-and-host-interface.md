@@ -21,6 +21,8 @@ Amended 2026-12-11 (approved by the project owner): details of `backseat dump bi
 
 Amended 2026-12-13 (approved by the project owner, [#176](https://github.com/mgerhold/backseat/issues/176), comment "Owner preferences"): editorial corrections without a change of the decision: the error kind `EvaluationErrorKind::Abandoned` of the 2026-12-11 amendment is listed in [§8](#8-errors); the date of the amendment by decision 0011 §6 is given; [§1](#1-crate-and-dependencies) no longer says that the IDE crates use sema's queries, since they do not depend on sema; and [§9](#9-differential-execution) names how the fixtures use `Database::interpret`, through `Compilation::interpret_main` in the driver's fixtures target.
 
+Amended 2026-12-13 (approved by the project owner, [#177](https://github.com/mgerhold/backseat/issues/177), comment "Owner preferences"): sema exposes its translation from `FuncId` to `FunctionId` as the public query `Database::function_of(FuncId) -> Option<FunctionId>`, which names the functions of a frame stack in sema's diagnostics and in the driver's message of a failed run; see [§4](#4-host-interface).
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.
@@ -155,7 +157,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - Each later operation becomes a method of its own, such as reflection queries, requests for semantic information, or AST edits within a transaction (Milestone 3).
   - Sema is the only implementer, and the interpreter's tests use a small test host, so adding a method is a local change. A method that only some hosts support can get a default implementation that returns an "unsupported" error.
   - **The capability gate of Milestone 3** is a check inside the host before it performs an external operation, plus a new error kind `HostError::Denied`. The interpreter itself never performs an external operation (#129 decides how this is guaranteed and tested).
-- **The interpreter never sees sema types:** no `FunctionId`, no AST IDs, no diagnostics. `FuncId` and `fnN` are the same numbering ([§6](#6-checked-bir-per-function)), so sema translates between them by index.
+- **The interpreter never sees sema types:** no `FunctionId`, no AST IDs, no diagnostics. `FuncId` and `fnN` are the same numbering ([§6](#6-checked-bir-per-function)), so sema translates between them by index. The query `Database::function_of(FuncId) -> Option<FunctionId>` exposes the translation, for example to name the functions of a frame stack (amended 2026-12-13, #177).
 
 ### 5. Evaluation unit and results
 

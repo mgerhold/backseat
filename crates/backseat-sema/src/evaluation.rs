@@ -1370,10 +1370,7 @@ fn func_id(db: &Database, function: FunctionId) -> Option<FuncId> {
 /// The name of the BIR function `id` for a diagnostic: the name of the
 /// function, or the ID if it has none.
 fn function_name(db: &Database, id: FuncId) -> String {
-    db.bir_signatures()
-        .as_ref()
-        .ok()
-        .and_then(|signatures| signatures.function(id))
+    db.function_of(id)
         .and_then(|function| db.ast().function(function))
         .and_then(|function| function.name())
         .map_or_else(|| id.to_string(), |name| name.text().to_owned())

@@ -10,7 +10,7 @@ use backseat_ast::{Ast, BindingId, ExprId, FunctionId, TypeExpr, TypeExprId};
 use backseat_base::Span;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{ExecutionPolicy, Value};
-use backseat_ir::{Function, Program};
+use backseat_ir::{FuncId, Function, Program};
 
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
 use crate::builtins;
@@ -321,6 +321,21 @@ impl Database {
         Some(FunctionSignature {
             return_type: self.resolve_type(function.return_type()),
         })
+    }
+
+    /// The function of the file with the BIR function ID `id` (decision
+    /// record 0010-interpreter-and-host-interface, §4): `fnN` is the `N`-th
+    /// function of the file, counting functions without a name and
+    /// duplicates (see [`function_bir`](Self::function_bir)).
+    ///
+    /// The interpreter knows functions only by their BIR function ID, so
+    /// this query names the functions of the frames of an
+    /// [`EvaluationError`](crate::EvaluationError). It never evaluates.
+    ///
+    /// Returns `None` if the file has no function with this ID.
+    #[must_use]
+    pub fn function_of(&self, id: FuncId) -> Option<FunctionId> {
+        self.bir_signatures().as_ref().ok()?.function(id)
     }
 
     /// The type of an expression in a function body.

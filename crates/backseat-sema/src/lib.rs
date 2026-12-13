@@ -58,6 +58,8 @@
 //!   refers to, a compile-time-only binding of the body included.
 //! - [`Database::resolve_type`]: the [`Type`] a type expression denotes.
 //! - [`Database::function_signature`]: a function's [`FunctionSignature`].
+//! - [`Database::function_of`]: the function with a BIR function ID, for
+//!   naming the frames of an [`EvaluationError`].
 //! - [`Database::type_of`]: the [`Type`] of an expression in a body.
 //! - [`Database::entry_point_diagnostics`]: the diagnostics of entry-point
 //!   validation.
