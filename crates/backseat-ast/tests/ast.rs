@@ -14,8 +14,7 @@ use backseat_ast::{
 use backseat_base::{FileId, SourceMap, Span, TextRange, TextSize};
 
 /// The Milestone 1 reference program `examples/answer.bs`.
-const REFERENCE_SOURCE: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_SOURCE: &str = include_str!("../../../examples/answer.bs");
 
 /// A source file and helpers to create provenance for parts of it.
 struct Source {
@@ -509,7 +508,7 @@ fn error_nodes_are_stored_with_their_provenance() {
 
 /// The second compile-time reference program of Milestone 2
 /// (`examples/comptime-let.bs`, epic #118).
-const COMPTIME_LET_SOURCE: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+const COMPTIME_LET_SOURCE: &str = include_str!("../../../examples/comptime-let.bs");
 
 #[test]
 fn compile_time_nodes_are_stored_with_their_provenance() {

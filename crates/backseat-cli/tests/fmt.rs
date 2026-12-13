@@ -11,9 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
 
-/// The Milestone 1 reference program, which is formatted.
-const FORMATTED: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+/// The Milestone 1 reference program `examples/answer.bs`, which is formatted.
+const FORMATTED: &str = include_str!("../../../examples/answer.bs");
 
 /// The reference program before formatting.
 const UNFORMATTED: &str = "function answer()~>I32{42}\nfunction main() ~> I32 { answer( ) }";

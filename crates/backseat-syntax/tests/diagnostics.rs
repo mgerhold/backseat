@@ -462,8 +462,7 @@ fn lexing_continues_after_errors() {
 
 #[test]
 fn valid_reference_program_has_no_diagnostics() {
-    let text =
-        "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+    let text = include_str!("../../../examples/answer.bs");
     assert_eq!(diagnostics(text), []);
 }
 

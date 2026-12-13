@@ -10,8 +10,10 @@ use backseat_driver::{Compilation, DumpOutcome, DumpStage};
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
+
+/// The second Milestone 2 reference program `examples/comptime-let.bs`.
+const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
 /// A program with a syntax error and a semantic error.
 const INVALID_PROGRAM: &str =
@@ -128,11 +130,7 @@ fn bir_and_llvm_ir_require_an_error_free_program() {
 
 #[test]
 fn compile_time_code_is_dumped_with_the_evaluated_constants() {
-    let (_dir, compilation) = load(
-        "comptime.bs",
-        "function answer() ~> I32 { 42 }\n\
-         function main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n",
-    );
+    let (_dir, compilation) = load("comptime-let.bs", COMPTIME_LET_PROGRAM);
     assert!(!compilation.has_errors().unwrap());
     // The syntax stages are dumped as for any other file.
     assert!(dump(&compilation, DumpStage::Ast).contains("comptime let"));
@@ -147,11 +145,7 @@ fn compile_time_code_is_dumped_with_the_evaluated_constants() {
 
 #[test]
 fn bir_with_comptime_appends_the_evaluation_units_to_the_bir() {
-    let (_dir, compilation) = load(
-        "comptime.bs",
-        "function answer() ~> I32 { 42 }\n\
-         function main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n",
-    );
+    let (_dir, compilation) = load("comptime-let.bs", COMPTIME_LET_PROGRAM);
     let units: Vec<String> = compilation
         .database()
         .evaluation_units()

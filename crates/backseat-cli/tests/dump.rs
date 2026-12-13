@@ -2,28 +2,32 @@
 //!
 //! Every test works in a fresh temporary directory, which is the working directory of the
 //! executable, and passes the source file by a relative path, so diagnostics and the LLVM module
-//! name are stable. The tests of the compile-time examples instead run in the repository root and
-//! pass the example's path relative to it (`examples/…`), so the examples themselves are tested,
-//! not copies. `NO_COLOR` is removed from the environment of every child process. The
-//! snapshots of the reference program's dumps are behavior: review every change by hand.
+//! name are stable. The tests of the compile-time examples instead pass the example's absolute
+//! path in `examples/`, so the examples themselves are tested, not copies; their workspace stays
+//! empty. `NO_COLOR` is removed from the environment of every child process. The snapshots of
+//! the reference program's dumps are behavior: review every change by hand.
 #![cfg(test)]
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
-/// The first Milestone 2 reference program `comptime answer()`, relative to the repository root.
-const COMPTIME_ANSWER_EXAMPLE: &str = "examples/comptime-answer.bs";
+/// The absolute path of the first Milestone 2 reference program `examples/comptime-answer.bs`.
+const COMPTIME_ANSWER_EXAMPLE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/comptime-answer.bs"
+);
 
-/// The second Milestone 2 reference program, with a `comptime let`, relative to the repository
-/// root.
-const COMPTIME_LET_EXAMPLE: &str = "examples/comptime-let.bs";
+/// The absolute path of the second Milestone 2 reference program `examples/comptime-let.bs`, with
+/// a `comptime let`.
+const COMPTIME_LET_EXAMPLE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/comptime-let.bs"
+);
 
 /// A program with compile-time code, a failed evaluation (endless recursion) and a semantic
 /// error.
@@ -63,18 +67,25 @@ const EXIT_USAGE: i32 = 2;
 /// The summary that ends the diagnostics of [`INVALID_PROGRAM`].
 const INVALID_SUMMARY: &str = "\nError: could not compile `invalid.bs` due to 2 errors\n";
 
-/// A temporary working directory with one source file.
+/// A temporary working directory, empty or with one source file.
 struct Workspace {
     /// The directory; removed when the workspace is dropped.
     dir: TempDir,
 }
 
 impl Workspace {
+    /// Creates an empty workspace.
+    fn empty() -> Self {
+        Self {
+            dir: TempDir::new().unwrap(),
+        }
+    }
+
     /// Creates a workspace with the source file `name` containing `text`.
     fn with_file(name: &str, text: &str) -> Self {
-        let dir = TempDir::new().unwrap();
-        std::fs::write(dir.path().join(name), text).unwrap();
-        Self { dir }
+        let workspace = Self::empty();
+        std::fs::write(workspace.dir.path().join(name), text).unwrap();
+        workspace
     }
 
     /// The names of the files in the workspace, sorted.
@@ -105,31 +116,18 @@ impl Workspace {
     }
 }
 
-/// The repository root, the working directory for dumps of the examples.
-fn repository_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// Runs `backseat <args>` in the repository root, with `NO_COLOR` removed from its environment.
-fn backseat_in_repository_root(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_backseat"))
-        .args(args)
-        .current_dir(repository_root())
-        .env_remove("NO_COLOR")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
-}
-
-/// Runs `backseat dump <args> <example>` in the repository root on `example`, a path relative to
-/// it, asserts that it succeeded with nothing on stderr and returns stdout.
+/// Runs `backseat dump <args> <example>` in an empty workspace on `example`, an absolute path,
+/// asserts that it succeeded with nothing on stderr and wrote no file, and returns stdout.
 fn dump_example(example: &str, args: &[&str]) -> String {
+    let workspace = Workspace::empty();
     let mut command = vec!["dump"];
     command.extend_from_slice(args);
     command.push(example);
-    let output = backseat_in_repository_root(&command);
+    let output = workspace.backseat(&command);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stderr(&output), "", "{args:?}");
+    let files = workspace.files();
+    assert!(files.is_empty(), "dump must not write files: {files:?}");
     stdout(&output)
 }
 
@@ -254,14 +252,13 @@ fn bir_with_comptime_units_of_invalid_file_prints_only_diagnostics() {
 
 #[test]
 fn comptime_with_other_stages_is_a_usage_error() {
-    let output =
-        backseat_in_repository_root(&["dump", "llvm-ir", "--comptime", COMPTIME_ANSWER_EXAMPLE]);
+    let workspace = Workspace::empty();
+    let output = workspace.backseat(&["dump", "llvm-ir", "--comptime", COMPTIME_ANSWER_EXAMPLE]);
     assert_eq!(output.status.code(), Some(EXIT_USAGE));
     assert_eq!(stdout(&output), "");
     insta::assert_snapshot!(stderr(&output));
     for stage in ["tokens", "cst", "ast"] {
-        let output =
-            backseat_in_repository_root(&["dump", stage, COMPTIME_ANSWER_EXAMPLE, "--comptime"]);
+        let output = workspace.backseat(&["dump", stage, COMPTIME_ANSWER_EXAMPLE, "--comptime"]);
         assert_eq!(output.status.code(), Some(EXIT_USAGE), "{stage}");
         assert_eq!(stdout(&output), "", "{stage}");
         assert!(

@@ -14,8 +14,7 @@ use backseat_ir::{Program, StatementKind, TerminatorKind};
 use backseat_sema::{BirBuildError, CheckedBir, Database};
 
 /// The Milestone 1 reference program `examples/answer.bs`.
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// A chain of calls through several functions, each called before its
 /// definition.

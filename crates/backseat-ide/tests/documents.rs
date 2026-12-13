@@ -10,8 +10,7 @@ use backseat_ide::{
 };
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// A document identifier as the language server would pass it.
 fn id() -> DocumentId {
