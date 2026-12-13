@@ -198,7 +198,7 @@ fn join(errors: &[ValidationError]) -> String {
 
 /// Why [`build_function`] or [`unit()`] built no function.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum Failure {
+pub(crate) enum BuildFailure {
     /// The function or unit calls a function whose signature has errors.
     CalleeSignatureErrors,
     /// A transfer or a binding that the function or unit uses has no
@@ -208,13 +208,13 @@ pub(crate) enum Failure {
     Internal(BirBuildError),
 }
 
-impl From<BirBuildError> for Failure {
+impl From<BirBuildError> for BuildFailure {
     fn from(error: BirBuildError) -> Self {
         Self::Internal(error)
     }
 }
 
-impl From<CapacityError> for Failure {
+impl From<CapacityError> for BuildFailure {
     fn from(error: CapacityError) -> Self {
         Self::Internal(error.into())
     }
@@ -232,7 +232,7 @@ pub(crate) struct Signatures {
     /// The signature of every function, indexed by [`FuncId`]. A function
     /// whose signature has errors has a placeholder entry, which is never
     /// consulted: [`build_function`] returns
-    /// [`Failure::CalleeSignatureErrors`] for a call of such a function
+    /// [`BuildFailure::CalleeSignatureErrors`] for a call of such a function
     /// before validating.
     table: Vec<Signature>,
     /// Whether the signature of each function, indexed by [`FuncId`], has
@@ -330,10 +330,10 @@ pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
     }
     match build_function(db, id) {
         Ok(function) => CheckedFunctionBir::Built(Rc::new(function)),
-        Err(Failure::CalleeSignatureErrors | Failure::MissingValue) => {
+        Err(BuildFailure::CalleeSignatureErrors | BuildFailure::MissingValue) => {
             CheckedFunctionBir::HasErrors
         }
-        Err(Failure::Internal(error)) => CheckedFunctionBir::InternalError(error),
+        Err(BuildFailure::Internal(error)) => CheckedFunctionBir::InternalError(error),
     }
 }
 
@@ -342,14 +342,14 @@ pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
 ///
 /// # Errors
 ///
-/// Returns [`Failure::CalleeSignatureErrors`] if the function calls a
-/// function whose signature has errors, and [`Failure::MissingValue`] if a
+/// Returns [`BuildFailure::CalleeSignatureErrors`] if the function calls a
+/// function whose signature has errors, and [`BuildFailure::MissingValue`] if a
 /// transfer in its body has no memoized value. Returns a
-/// [`Failure::Internal`] if
+/// [`BuildFailure::Internal`] if
 /// the function has a problem that the parser or semantic analysis reports,
 /// if the AST is inconsistent, or if the built BIR does not pass
 /// [`Function::validate`].
-pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, Failure> {
+pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
     let builder = Builder { db, signatures };
     let function = builder.function(id)?;
@@ -368,12 +368,16 @@ pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, 
 ///
 /// # Errors
 ///
-/// Returns [`Failure::CalleeSignatureErrors`] if the unit calls a function
-/// whose signature has errors, and [`Failure::MissingValue`] if it uses a
-/// binding without a memoized value. Returns a [`Failure::Internal`] if the
+/// Returns [`BuildFailure::CalleeSignatureErrors`] if the unit calls a function
+/// whose signature has errors, and [`BuildFailure::MissingValue`] if it uses a
+/// binding without a memoized value. Returns a [`BuildFailure::Internal`] if the
 /// site has a problem that the parser or semantic analysis reports, if the
 /// AST is inconsistent, or if the unit does not pass [`Function::validate`].
-pub(crate) fn unit(db: &Database, site: EvaluationSite, name: &str) -> Result<Function, Failure> {
+pub(crate) fn unit(
+    db: &Database,
+    site: EvaluationSite,
+    name: &str,
+) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
     let builder = Builder { db, signatures };
     let expr = match site {
@@ -447,7 +451,7 @@ struct Builder<'db> {
 
 impl Builder<'_> {
     /// Builds the BIR function of the function `id`.
-    fn function(&self, id: FunctionId) -> Result<Function, Failure> {
+    fn function(&self, id: FunctionId) -> Result<Function, BuildFailure> {
         let missing = || missing_node(id);
         let function = self.db.ast().function(id).ok_or_else(missing)?;
         let name = function.name().ok_or_else(|| artifact(id))?;
@@ -491,7 +495,7 @@ impl Builder<'_> {
     /// transfer assigns the constant of its memoized value. In a
     /// compile-time context, a name assigns the constant of the function or
     /// of the binding's memoized value.
-    fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), Failure> {
+    fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), BuildFailure> {
         let node = self.db.ast().expr(expr).ok_or_else(|| missing_node(expr))?;
         match node {
             Expr::IntLiteral(value) => {
@@ -517,7 +521,7 @@ impl Builder<'_> {
                 }
                 let callee = self.callee(*callee)?;
                 if self.signatures.is_erroneous(callee) {
-                    return Err(Failure::CalleeSignatureErrors);
+                    return Err(BuildFailure::CalleeSignatureErrors);
                 }
                 let target = body.next_block()?;
                 body.finish(Terminator {
@@ -545,7 +549,7 @@ impl Builder<'_> {
                 let value = self
                     .db
                     .memoized_value(EvaluationSite::Transfer(expr))
-                    .ok_or(Failure::MissingValue)?;
+                    .ok_or(BuildFailure::MissingValue)?;
                 body.assign(destination, value.into(), self.span(expr));
                 Ok(())
             }
@@ -558,7 +562,7 @@ impl Builder<'_> {
     ///
     /// A name is no value in a runtime context: type checking rejects
     /// functions as runtime values and reports bindings used at runtime.
-    fn name_value(&self, expr: ExprId) -> Result<Constant, Failure> {
+    fn name_value(&self, expr: ExprId) -> Result<Constant, BuildFailure> {
         if self.context(expr) != Context::CompileTime {
             return Err(BirBuildError::NameAsValue { expr }.into());
         }
@@ -571,7 +575,10 @@ impl Builder<'_> {
                     .db
                     .binding_site(binding)
                     .ok_or_else(|| missing_node(binding))?;
-                let value = self.db.memoized_value(site).ok_or(Failure::MissingValue)?;
+                let value = self
+                    .db
+                    .memoized_value(site)
+                    .ok_or(BuildFailure::MissingValue)?;
                 Ok(value.into())
             }
             Some(Definition::BuiltinType(_)) | None => {
@@ -688,7 +695,7 @@ mod tests {
             "{text} should have diagnostics"
         );
         let (first, _) = db.ast().functions().next().unwrap();
-        let Err(Failure::Internal(error)) = build_function(&db, first) else {
+        let Err(BuildFailure::Internal(error)) = build_function(&db, first) else {
             panic!("{text} should be an internal error");
         };
         (db, error)
@@ -813,15 +820,15 @@ mod tests {
         let main = db.declared_functions()[1];
         assert_eq!(
             build_function(&db, main),
-            Err(Failure::CalleeSignatureErrors)
+            Err(BuildFailure::CalleeSignatureErrors)
         );
     }
 
     #[test]
     fn capacity_errors_are_internal_errors() {
         assert_eq!(
-            Failure::from(CapacityError::TooManyBlocks),
-            Failure::Internal(BirBuildError::Capacity(CapacityError::TooManyBlocks))
+            BuildFailure::from(CapacityError::TooManyBlocks),
+            BuildFailure::Internal(BirBuildError::Capacity(CapacityError::TooManyBlocks))
         );
         let error = BirBuildError::from(CapacityError::TooManyBlocks);
         assert_eq!(

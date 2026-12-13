@@ -102,7 +102,7 @@ use backseat_interpreter::{
 };
 use backseat_ir::{FuncId, Function};
 
-use crate::bir::{self, BirBuildError, CheckedFunctionBir, Failure};
+use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
 use crate::database::Database;
 use crate::entry_point;
 use crate::resolve::{node_span, with_primary};
@@ -1056,10 +1056,10 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
             report(db, too_deep_diagnostic(db, site, Some(served)));
             SiteMemo::failed(EvaluationFailure::Failed)
         }
-        Err(Run::Build(Failure::CalleeSignatureErrors | Failure::MissingValue)) => {
+        Err(Run::Build(BuildFailure::CalleeSignatureErrors | BuildFailure::MissingValue)) => {
             SiteMemo::failed(EvaluationFailure::NotPerformed)
         }
-        Err(Run::Build(Failure::Internal(error))) => {
+        Err(Run::Build(BuildFailure::Internal(error))) => {
             SiteMemo::failed(EvaluationFailure::Internal(EvaluationInternalError::Unit {
                 unit,
                 error: Box::new(error),
@@ -1156,7 +1156,7 @@ fn interpret_once(
 /// Why [`run`] produced no value.
 enum Run {
     /// The unit could not be built.
-    Build(Failure),
+    Build(BuildFailure),
     /// The interpreter failed.
     Evaluate(EvaluationError),
     /// The host served a function whose height is at least the nesting
