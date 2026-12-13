@@ -12,8 +12,7 @@ use backseat_syntax::{BackseatLanguage, Parse, SyntaxKind, SyntaxToken, parse, p
 use rowan::Language as _;
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// Parses `text`.
 fn parsed(text: &str) -> Parse {
@@ -435,7 +434,7 @@ fn malformed_literals_have_no_digits() {
 
 /// The second reference program of Milestone 2, `examples/comptime-let.bs`
 /// (decision 0009).
-const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
 /// The `comptime let` statements of the only function of `text`.
 fn statements(text: &str) -> Vec<ComptimeLet> {

@@ -22,8 +22,7 @@ use backseat_ir::{
 /// Statements and terminators carry spans into that source, as BIR built by
 /// semantic analysis does.
 fn reference_program() -> Program {
-    let source =
-        "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+    let source = include_str!("../../../examples/answer.bs");
     let mut sources = SourceMap::new();
     let file = sources.add("answer.bs", source).unwrap();
     let span_of = |needle: &str| {

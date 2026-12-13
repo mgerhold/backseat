@@ -18,11 +18,10 @@ use backseat_sema::{
 };
 
 /// The first reference program of Milestone 2 (`comptime answer()`).
-const COMPTIME_ANSWER: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n";
+const COMPTIME_ANSWER: &str = include_str!("../../../examples/comptime-answer.bs");
 
 /// The second reference program of Milestone 2 (`comptime let`).
-const COMPTIME_LET: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+const COMPTIME_LET: &str = include_str!("../../../examples/comptime-let.bs");
 
 /// The endless recursion of the example of decision 0011.
 const RECURSION: &str =

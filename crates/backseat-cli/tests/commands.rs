@@ -14,8 +14,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// A program with a syntax error and a semantic error.
 const INVALID_PROGRAM: &str =

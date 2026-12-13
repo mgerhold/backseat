@@ -16,9 +16,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// The URI of the document used by most tests.
 const URI: &str = "file:///project/answer.bs";
 
-/// A valid document with two functions.
-const VALID: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+/// A valid document with two functions: the reference program `examples/answer.bs`.
+const VALID: &str = include_str!("../../../examples/answer.bs");
 
 /// A document whose function body is not closed.
 const UNCLOSED: &str = "function answer() ~> I32 {\n    42\n";

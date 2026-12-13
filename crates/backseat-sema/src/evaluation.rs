@@ -1999,9 +1999,7 @@ mod tests {
     fn internal_errors_of_the_host_are_internal_errors_of_the_evaluation() {
         // Only a compiler bug can give a called function an internal error;
         // simulate it.
-        let db = database(
-            "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n",
-        );
+        let db = database(include_str!("../../../examples/comptime-answer.bs"));
         let bug = BirBuildError::MissingTailExpression {
             function: function(&db, "answer"),
         };
@@ -2025,9 +2023,7 @@ mod tests {
         );
 
         // Interpreting a function that calls it is an internal error too.
-        let db = database(
-            "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n",
-        );
+        let db = database(include_str!("../../../examples/answer.bs"));
         let main = function(&db, "main");
         db.evaluation_state().memoize_bir(
             function(&db, "answer"),
@@ -2048,9 +2044,7 @@ mod tests {
 
     #[test]
     fn binding_units_are_named_after_the_comptime_of_the_statement() {
-        let db = database(
-            "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n",
-        );
+        let db = database(include_str!("../../../examples/comptime-let.bs"));
         let binding = sites(&db, "main")[0];
         assert!(matches!(binding, EvaluationSite::Binding(_)));
         assert_eq!(unit_name(&db, binding), "comptime@6:5");

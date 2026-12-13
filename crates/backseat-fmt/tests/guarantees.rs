@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 
 use guarantees::{assert_guarantees, format};
 
-/// The Milestone 1 reference program.
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+/// The Milestone 1 reference program `examples/answer.bs`.
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
-/// The second reference program of Milestone 2 (#118), with a compile-time-only binding.
-const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+/// The second reference program of Milestone 2 (#118), `examples/comptime-let.bs`, with a
+/// compile-time-only binding.
+const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
 /// Collects the `.bs` files below `dir` into `files`, skipping hidden directories (`.git`,
 /// editor and tool state) and `target`.

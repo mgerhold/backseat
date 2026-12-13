@@ -10,8 +10,7 @@ use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use backseat_syntax::{OperatorEnvironment, Parse, parse, parse_with_environment};
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// The text before the body in [`body`].
 const PREFIX: &str = "function main() ~> I32 { ";
@@ -422,7 +421,7 @@ fn diagnostics_have_the_code_of_their_cause() {
 
 /// The second reference program of Milestone 2, `examples/comptime-let.bs`
 /// (decision 0009).
-const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
 /// The secondary labels of `diagnostic`: label text and labeled text.
 fn secondary_labels(text: &str, diagnostic: &Diagnostic) -> Vec<(String, (usize, usize), String)> {

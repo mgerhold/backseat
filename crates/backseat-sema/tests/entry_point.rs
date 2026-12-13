@@ -9,8 +9,7 @@ use backseat_diagnostics::{Diagnostic, DiagnosticCode};
 use backseat_sema::Database;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// Parses and lowers `text` into a new database; also returns the source
 /// map and the number of syntax diagnostics.
