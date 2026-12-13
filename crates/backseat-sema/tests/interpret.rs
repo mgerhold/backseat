@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use backseat_ast::{FunctionId, lower};
+use backseat_ast::{FunctionId, NodeId, lower};
 use backseat_base::SourceMap;
 use backseat_diagnostics::DiagnosticCode;
 use backseat_ir::FuncId;
@@ -424,6 +424,14 @@ fn a_function_that_is_not_in_the_input_is_an_internal_error() {
                 if *function == foreign && matches!(**error, BirBuildError::MissingNode { .. })
         ),
         "{error:?}"
+    );
+    // The message says "internal error" only where it is reported.
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the function {foreign} cannot be interpreted: the AST has no node {}",
+            NodeId::from(foreign)
+        )
     );
     assert_eq!(analyzed.db.diagnostics().unwrap(), []);
 }

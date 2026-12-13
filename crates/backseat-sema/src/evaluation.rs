@@ -177,10 +177,14 @@ pub struct Canceled;
 /// A compile-time evaluation found a violated compiler invariant (decision
 /// record 0010-interpreter-and-host-interface, §8). It is never a
 /// diagnostic of the program.
+///
+/// The message names the nested error without its prefix
+/// `internal error: `: whoever reports this error says that it is an
+/// internal error, such as [`BirBuildError::Evaluation`].
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum EvaluationInternalError {
     /// The evaluation unit could not be built.
-    #[error("the compile-time evaluation unit {unit} cannot be built: {error}")]
+    #[error("the compile-time evaluation unit {unit} cannot be built: {}", nested(.error))]
     UnitBuild {
         /// The name of the unit, `comptime@L:C`.
         unit: String,
@@ -189,7 +193,7 @@ pub enum EvaluationInternalError {
     },
     /// The interpreter stopped with an internal error, an internal error of
     /// the host, or a cycle that the database did not detect.
-    #[error("the compile-time evaluation {unit} failed: {error}")]
+    #[error("the compile-time evaluation {unit} failed: {}", nested(.error))]
     UnitEvaluation {
         /// The name of the unit, `comptime@L:C`.
         unit: String,
@@ -198,7 +202,7 @@ pub enum EvaluationInternalError {
     },
     /// The function to interpret ([`Database::interpret`]) has no BIR
     /// because building it found a violated invariant.
-    #[error("the function {function} cannot be interpreted: {error}")]
+    #[error("the function {function} cannot be interpreted: {}", nested(.error))]
     FunctionBuild {
         /// The function to interpret.
         function: FunctionId,
@@ -208,13 +212,30 @@ pub enum EvaluationInternalError {
     /// Interpreting a function ([`Database::interpret`]) stopped with an
     /// internal error of the interpreter or the host, or a cycle that the
     /// database did not detect.
-    #[error("interpreting the function {function} failed: {error}")]
+    #[error("interpreting the function {function} failed: {}", nested(.error))]
     FunctionInterpretation {
         /// The interpreted function.
         function: FunctionId,
         /// The interpreter's error with its frame stack.
         error: EvaluationError,
     },
+}
+
+/// The prefix of the messages of internal errors: of every
+/// [`BirBuildError`], of an internal error of the interpreter
+/// ([`EvaluationErrorKind::Internal`]), and of the internal errors that
+/// [`SemaHost`] reports.
+const INTERNAL_ERROR_PREFIX: &str = "internal error: ";
+
+/// The message of the internal error `error`, nested in the message of an
+/// [`EvaluationInternalError`], without its prefix
+/// [`INTERNAL_ERROR_PREFIX`], so that a reported internal error says
+/// `internal error: ` once.
+fn nested(error: &(impl std::fmt::Display + ?Sized)) -> String {
+    let message = error.to_string();
+    message
+        .strip_prefix(INTERNAL_ERROR_PREFIX)
+        .map_or_else(|| message.clone(), ToOwned::to_owned)
 }
 
 /// Why [`Database::interpret`] produced no value (decision record
@@ -2028,9 +2049,24 @@ mod tests {
             &error,
             EvaluationInternalError::UnitEvaluation { unit, .. } if unit == "comptime@6:5"
         ));
+        let answer = function(&db, "answer");
         assert_eq!(
             error.to_string(),
-            format!("the compile-time evaluation comptime@6:5 failed: {bug}")
+            format!(
+                "the compile-time evaluation comptime@6:5 failed: the body of {answer} has no tail expression"
+            )
+        );
+        // Reported as an internal error of `main`, the message says
+        // "internal error" once.
+        let main = function(&db, "main");
+        let Ok(CheckedFunctionBir::InternalError(reported)) = db.function_bir(main) else {
+            panic!("`main` should be an internal error");
+        };
+        assert_eq!(
+            reported.to_string(),
+            format!(
+                "internal error: the compile-time evaluation comptime@6:5 failed: the body of {answer} has no tail expression"
+            )
         );
 
         // Interpreting a function that calls it is an internal error too.
@@ -2040,7 +2076,7 @@ mod tests {
         let main = function(&db, "main");
         db.evaluation_state().memoize_bir(
             function(&db, "answer"),
-            CheckedFunctionBir::InternalError(bug.clone()),
+            CheckedFunctionBir::InternalError(bug),
         );
         let Ok(Err(InterpretError::Internal(error))) = db.interpret(main) else {
             panic!("the run should be an internal error");
@@ -2051,8 +2087,54 @@ mod tests {
         ));
         assert_eq!(
             error.to_string(),
-            format!("interpreting the function {main} failed: {bug}")
+            format!(
+                "interpreting the function {main} failed: the body of {} has no tail expression",
+                function(&db, "answer")
+            )
         );
+    }
+
+    #[test]
+    fn nested_internal_errors_say_internal_error_once() {
+        let db = database("function main() ~> I32 {\n    comptime 1\n}\n");
+        let main = function(&db, "main");
+        let [site] = sites(&db, "main")[..] else {
+            panic!("`main` should have one site");
+        };
+        let error = EvaluationInternalError::UnitBuild {
+            unit: "comptime@2:5".to_owned(),
+            error: Box::new(BirBuildError::MissingTailExpression { function: main }),
+        };
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the compile-time evaluation unit comptime@2:5 cannot be built: \
+                 the body of {main} has no tail expression"
+            )
+        );
+        let outer = BirBuildError::Evaluation { site, error };
+        assert_eq!(
+            outer.to_string(),
+            format!(
+                "internal error: the compile-time evaluation unit comptime@2:5 cannot be built: \
+                 the body of {main} has no tail expression"
+            )
+        );
+        // An evaluation nested in a further evaluation: still once.
+        let error = EvaluationInternalError::UnitBuild {
+            unit: "comptime@9:5".to_owned(),
+            error: Box::new(outer),
+        };
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the compile-time evaluation unit comptime@9:5 cannot be built: \
+                 the compile-time evaluation unit comptime@2:5 cannot be built: \
+                 the body of {main} has no tail expression"
+            )
+        );
+        // A message without the prefix is kept as it is.
+        assert_eq!(nested("a message"), "a message");
     }
 
     #[test]
