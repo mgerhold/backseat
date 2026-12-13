@@ -321,13 +321,10 @@ impl Signatures {
     }
 }
 
-/// The checked BIR of the function `id` of the database's input: built
-/// unless the function has errors of its own (see
+/// The checked BIR of the function `id` of the database's input, which has
+/// no errors of its own: the caller checks them first (see
 /// [`Database::function_bir`]).
 pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
-    if db.has_own_errors(id) {
-        return CheckedFunctionBir::HasErrors;
-    }
     match build_function(db, id) {
         Ok(function) => CheckedFunctionBir::Built(Rc::new(function)),
         Err(BuildFailure::CalleeSignatureErrors | BuildFailure::MissingValue) => {
@@ -343,12 +340,11 @@ pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
 /// # Errors
 ///
 /// Returns [`BuildFailure::CalleeSignatureErrors`] if the function calls a
-/// function whose signature has errors, and [`BuildFailure::MissingValue`] if a
-/// transfer in its body has no memoized value. Returns a
-/// [`BuildFailure::Internal`] if
-/// the function has a problem that the parser or semantic analysis reports,
-/// if the AST is inconsistent, or if the built BIR does not pass
-/// [`Function::validate`].
+/// function whose signature has errors, and [`BuildFailure::MissingValue`]
+/// if a transfer in its body has no memoized value. Returns a
+/// [`BuildFailure::Internal`] if the function has a problem that the parser
+/// or semantic analysis reports, if the AST is inconsistent, or if the built
+/// BIR does not pass [`Function::validate`].
 pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
     let builder = Builder { db, signatures };
@@ -368,11 +364,12 @@ pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, 
 ///
 /// # Errors
 ///
-/// Returns [`BuildFailure::CalleeSignatureErrors`] if the unit calls a function
-/// whose signature has errors, and [`BuildFailure::MissingValue`] if it uses a
-/// binding without a memoized value. Returns a [`BuildFailure::Internal`] if the
-/// site has a problem that the parser or semantic analysis reports, if the
-/// AST is inconsistent, or if the unit does not pass [`Function::validate`].
+/// Returns [`BuildFailure::CalleeSignatureErrors`] if the unit calls a
+/// function whose signature has errors, and [`BuildFailure::MissingValue`]
+/// if it uses a binding without a memoized value. Returns a
+/// [`BuildFailure::Internal`] if the site has a problem that the parser or
+/// semantic analysis reports, if the AST is inconsistent, or if the unit
+/// does not pass [`Function::validate`].
 pub(crate) fn unit(
     db: &Database,
     site: EvaluationSite,
@@ -392,16 +389,7 @@ pub(crate) fn unit(
     };
     let ty = db.type_of(expr).ok_or_else(|| missing_node(expr))?;
     let return_type = signatures.lower_type(&ty).ok_or_else(|| artifact(expr))?;
-    let mut body = Body {
-        function: Function::new(name, [], return_type)?,
-        statements: Vec::new(),
-    };
-    builder.expr(&mut body, expr, LocalId::RETURN_PLACE.into())?;
-    body.finish(Terminator {
-        kind: TerminatorKind::Return,
-        span: builder.span(expr),
-    })?;
-    let unit = body.function;
+    let unit = builder.body(name, return_type, expr)?;
     unit.validate(signatures.unit_id()?, &signatures.table)
         .map_err(|errors| BirBuildError::InvalidBir { errors })?;
     Ok(unit)
@@ -441,7 +429,8 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
         .map_err(|errors| BirBuildError::InvalidBir { errors }))
 }
 
-/// Builds the BIR function of one function of an input.
+/// Builds the BIR function of one function of an input, or the evaluation
+/// unit of one of its evaluation sites.
 struct Builder<'db> {
     /// The database whose input is built.
     db: &'db Database,
@@ -456,13 +445,10 @@ impl Builder<'_> {
         let function = self.db.ast().function(id).ok_or_else(missing)?;
         let name = function.name().ok_or_else(|| artifact(id))?;
         let signature = self.db.function_signature(id).ok_or_else(missing)?;
-        let return_type = match signature.return_type() {
-            Type::I32 => backseat_ir::Type::I32,
-            Type::Function(callee) => {
-                backseat_ir::Type::Function(self.signatures.func_id(*callee)?)
-            }
-            Type::Error => return Err(artifact(function.return_type()).into()),
-        };
+        let return_type = self
+            .signatures
+            .lower_type(signature.return_type())
+            .ok_or_else(|| artifact(function.return_type()))?;
         let body = self
             .db
             .ast()
@@ -473,15 +459,27 @@ impl Builder<'_> {
         let tail = body
             .tail()
             .ok_or(BirBuildError::MissingTailExpression { function: id })?;
+        self.body(name.text(), return_type, tail)
+    }
 
+    /// Builds the zero-parameter BIR function `name` with the return type
+    /// `return_type` that evaluates `expr` into its return place and
+    /// returns: the body of a function, whose tail expression is `expr`, or
+    /// an evaluation unit, whose operand or initializer is `expr`.
+    fn body(
+        &self,
+        name: &str,
+        return_type: backseat_ir::Type,
+        expr: ExprId,
+    ) -> Result<Function, BuildFailure> {
         let mut body = Body {
-            function: Function::new(name.text(), [], return_type)?,
+            function: Function::new(name, [], return_type)?,
             statements: Vec::new(),
         };
-        self.expr(&mut body, tail, LocalId::RETURN_PLACE.into())?;
+        self.expr(&mut body, expr, LocalId::RETURN_PLACE.into())?;
         body.finish(Terminator {
             kind: TerminatorKind::Return,
-            span: self.span(tail),
+            span: self.span(expr),
         })?;
         Ok(body.function)
     }
@@ -503,13 +501,7 @@ impl Builder<'_> {
                     .to_u64()
                     .and_then(|value| i32::try_from(value).ok())
                     .ok_or(BirBuildError::LiteralOutOfRange { expr })?;
-                body.statements.push(Statement {
-                    kind: StatementKind::Assign {
-                        place: destination,
-                        value: Constant::I32(value).into(),
-                    },
-                    span: self.span(expr),
-                });
+                body.assign(destination, Constant::I32(value), self.span(expr));
                 Ok(())
             }
             Expr::Call { callee, args } => {
