@@ -521,8 +521,8 @@
 //!   ([`EvaluationErrorKind`], [`FrameInfo`]), so that a caller can format
 //!   the failure itself without depending on `backseat-interpreter`.
 //! - [`InterpretError::Internal`]: a violated invariant
-//!   ([`EvaluationInternalError::Function`] if the function's BIR is an
-//!   internal error, [`EvaluationInternalError::Interpretation`] if the
+//!   ([`EvaluationInternalError::FunctionBuild`] if the function's BIR is an
+//!   internal error, [`EvaluationInternalError::FunctionInterpretation`] if the
 //!   interpreter stops with one).
 //!
 //! A canceled run is [`Canceled`], the outer error.

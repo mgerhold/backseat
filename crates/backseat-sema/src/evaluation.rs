@@ -181,7 +181,7 @@ pub struct Canceled;
 pub enum EvaluationInternalError {
     /// The evaluation unit could not be built.
     #[error("the compile-time evaluation unit {unit} cannot be built: {error}")]
-    Unit {
+    UnitBuild {
         /// The name of the unit, `comptime@L:C`.
         unit: String,
         /// The error of building the unit.
@@ -190,7 +190,7 @@ pub enum EvaluationInternalError {
     /// The interpreter stopped with an internal error, an internal error of
     /// the host, or a cycle that the database did not detect.
     #[error("the compile-time evaluation {unit} failed: {error}")]
-    Interpreter {
+    UnitEvaluation {
         /// The name of the unit, `comptime@L:C`.
         unit: String,
         /// The interpreter's error with its frame stack.
@@ -199,7 +199,7 @@ pub enum EvaluationInternalError {
     /// The function to interpret ([`Database::interpret`]) has no BIR
     /// because building it found a violated invariant.
     #[error("the function {function} cannot be interpreted: {error}")]
-    Function {
+    FunctionBuild {
         /// The function to interpret.
         function: FunctionId,
         /// The error of building its BIR.
@@ -209,7 +209,7 @@ pub enum EvaluationInternalError {
     /// internal error of the interpreter or the host, or a cycle that the
     /// database did not detect.
     #[error("interpreting the function {function} failed: {error}")]
-    Interpretation {
+    FunctionInterpretation {
         /// The interpreted function.
         function: FunctionId,
         /// The interpreter's error with its frame stack.
@@ -1058,12 +1058,12 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
         Err(Run::Build(BuildFailure::CalleeSignatureErrors | BuildFailure::MissingValue)) => {
             SiteMemo::failed(EvaluationFailure::NotPerformed)
         }
-        Err(Run::Build(BuildFailure::Internal(error))) => {
-            SiteMemo::failed(EvaluationFailure::Internal(EvaluationInternalError::Unit {
+        Err(Run::Build(BuildFailure::Internal(error))) => SiteMemo::failed(
+            EvaluationFailure::Internal(EvaluationInternalError::UnitBuild {
                 unit,
                 error: Box::new(error),
-            }))
-        }
+            }),
+        ),
         Err(Run::Evaluate(error)) => SiteMemo::failed(failure(db, site, id, unit, error)),
     };
     memo.unit = built;
@@ -1114,7 +1114,7 @@ fn interpret_once(
         CheckedFunctionBir::HasErrors => return Ok(Err(InterpretError::NotPerformed)),
         CheckedFunctionBir::InternalError(error) => {
             return Ok(Err(InterpretError::Internal(
-                EvaluationInternalError::Function {
+                EvaluationInternalError::FunctionBuild {
                     function,
                     error: Box::new(error),
                 },
@@ -1147,7 +1147,10 @@ fn interpret_once(
         | EvaluationErrorKind::Internal(_)
         | EvaluationErrorKind::Canceled
         | EvaluationErrorKind::Abandoned => {
-            InterpretError::Internal(EvaluationInternalError::Interpretation { function, error })
+            InterpretError::Internal(EvaluationInternalError::FunctionInterpretation {
+                function,
+                error,
+            })
         }
     }))
 }
@@ -1222,8 +1225,9 @@ fn failure(
     unit: String,
     error: EvaluationError,
 ) -> EvaluationFailure {
-    let internal =
-        |error| EvaluationFailure::Internal(EvaluationInternalError::Interpreter { unit, error });
+    let internal = |error| {
+        EvaluationFailure::Internal(EvaluationInternalError::UnitEvaluation { unit, error })
+    };
     match &error.kind {
         EvaluationErrorKind::Host(HostError::HasErrors) => EvaluationFailure::NotPerformed,
         EvaluationErrorKind::Host(HostError::Cycle { .. }) => {
@@ -2022,7 +2026,7 @@ mod tests {
         };
         assert!(matches!(
             &error,
-            EvaluationInternalError::Interpreter { unit, .. } if unit == "comptime@6:5"
+            EvaluationInternalError::UnitEvaluation { unit, .. } if unit == "comptime@6:5"
         ));
         assert_eq!(
             error.to_string(),
@@ -2043,7 +2047,7 @@ mod tests {
         };
         assert!(matches!(
             &error,
-            EvaluationInternalError::Interpretation { function, .. } if *function == main
+            EvaluationInternalError::FunctionInterpretation { function, .. } if *function == main
         ));
         assert_eq!(
             error.to_string(),

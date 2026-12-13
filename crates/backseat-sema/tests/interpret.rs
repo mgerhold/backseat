@@ -420,7 +420,7 @@ fn a_function_that_is_not_in_the_input_is_an_internal_error() {
     assert!(
         matches!(
             &error,
-            EvaluationInternalError::Function { function, error }
+            EvaluationInternalError::FunctionBuild { function, error }
                 if *function == foreign && matches!(**error, BirBuildError::MissingNode { .. })
         ),
         "{error:?}"

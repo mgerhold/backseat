@@ -595,11 +595,11 @@ impl Database {
     ///   function is `None`;
     /// - [`Internal`](InterpretError::Internal) for a violated invariant,
     ///   such as a function that does not exist in the input
-    ///   ([`EvaluationInternalError::Function`]) or an internal error of the
-    ///   interpreter ([`EvaluationInternalError::Interpretation`]).
+    ///   ([`EvaluationInternalError::FunctionBuild`]) or an internal error of the
+    ///   interpreter ([`EvaluationInternalError::FunctionInterpretation`]).
     ///
-    /// [`EvaluationInternalError::Function`]: crate::EvaluationInternalError::Function
-    /// [`EvaluationInternalError::Interpretation`]: crate::EvaluationInternalError::Interpretation
+    /// [`EvaluationInternalError::FunctionBuild`]: crate::EvaluationInternalError::FunctionBuild
+    /// [`EvaluationInternalError::FunctionInterpretation`]: crate::EvaluationInternalError::FunctionInterpretation
     pub fn interpret(
         &self,
         function: FunctionId,
