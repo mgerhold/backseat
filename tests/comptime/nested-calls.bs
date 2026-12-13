@@ -1,0 +1,15 @@
+function answer() ~> I32 {
+    inner()
+}
+
+function inner() ~> I32 {
+    innermost()
+}
+
+function innermost() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    comptime answer()
+}

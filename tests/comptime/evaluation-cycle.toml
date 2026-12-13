@@ -1,0 +1,13 @@
+# Two functions whose compile-time code needs each other's checked body: the
+# evaluation depends on its own result and is reported once, on the cycle's
+# first evaluation in source order.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0041"
+message = "compile-time evaluation depends on its own result"
+line = 2
+column = 5

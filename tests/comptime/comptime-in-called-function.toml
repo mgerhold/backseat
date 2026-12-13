@@ -1,0 +1,10 @@
+# A function that is itself called at compile time contains compile-time code.
+# Calling it is not nesting: its `comptime` expression is evaluated when
+# `forward` is checked, and the compile-time call runs its checked BIR
+# (decision 0009 §5).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

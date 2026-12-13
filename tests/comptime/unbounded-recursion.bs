@@ -1,0 +1,7 @@
+function recurse() ~> I32 {
+    recurse()
+}
+
+function main() ~> I32 {
+    comptime recurse()
+}
