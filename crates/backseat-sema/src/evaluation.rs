@@ -1334,7 +1334,7 @@ fn site_span(db: &Database, site: EvaluationSite) -> Option<Span> {
 /// The name of the unit of `site`: `comptime@L:C`, the one-based line and
 /// column of the site's start (decision record
 /// 0010-interpreter-and-host-interface, §5).
-pub(crate) fn unit_name(db: &Database, site: EvaluationSite) -> String {
+fn unit_name(db: &Database, site: EvaluationSite) -> String {
     site_span(db, site)
         .and_then(|span| line_col(db.source_text(), usize::from(span.range().start())))
         .map_or_else(
