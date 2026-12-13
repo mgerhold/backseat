@@ -1371,9 +1371,14 @@ fn func_id(db: &Database, function: FunctionId) -> Option<FuncId> {
 /// function, or the ID if it has none.
 fn function_name(db: &Database, id: FuncId) -> String {
     db.function_of(id)
-        .and_then(|function| db.ast().function(function))
-        .and_then(|function| function.name())
-        .map_or_else(|| id.to_string(), |name| name.text().to_owned())
+        .and_then(|function| ast_function_name(db, function))
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// The name of the function `function` of the input, if it has one.
+fn ast_function_name(db: &Database, function: FunctionId) -> Option<String> {
+    let name = db.ast().function(function)?.name()?;
+    Some(name.text().to_owned())
 }
 
 /// The diagnostic `E0042` or `E0043` (with `code` and `help`) for the
@@ -1463,12 +1468,7 @@ fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnos
         .iter()
         .flat_map(|segment| segment.calls.iter().copied())
         .collect();
-    let start_name = db
-        .sites()
-        .function(start.site)
-        .and_then(|function| func_id(db, function))
-        .map_or_else(|| "?".to_owned(), |id| function_name(db, id));
-    let mut chain = vec![start_name];
+    let mut chain = vec![site_function_name(db, start.site)];
     let mut labels = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         let name = step
@@ -1570,9 +1570,8 @@ fn nesting_diagnostic(db: &Database, site: EvaluationSite, note: String) -> Diag
 fn site_function_name(db: &Database, site: EvaluationSite) -> String {
     db.sites()
         .function(site)
-        .and_then(|function| db.ast().function(function))
-        .and_then(|function| function.name())
-        .map_or_else(|| "?".to_owned(), |name| name.text().to_owned())
+        .and_then(|function| ast_function_name(db, function))
+        .unwrap_or_else(|| "?".to_owned())
 }
 
 /// The compiler host of the evaluations of a database (decision record
