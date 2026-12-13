@@ -342,6 +342,28 @@ fn a_limit_of_one_allows_functions_without_compile_time_code() {
 }
 
 #[test]
+fn a_limit_of_one_uses_the_singular() {
+    let analyzed = Analyzed::new(&chain(1), 1);
+    let diagnostic = analyzed.single_diagnostic();
+    assert_eq!(
+        diagnostic.message(),
+        "compile-time evaluation is nested more than 1 level deep"
+    );
+    assert_eq!(diagnostic.notes(), ["nesting: f0 → f1 (2 levels)"]);
+
+    let analyzed = Analyzed::new(&cycle(2), 1);
+    let diagnostic = analyzed.single_diagnostic();
+    assert_eq!(
+        diagnostic.message(),
+        "compile-time evaluation is nested more than 1 level deep"
+    );
+    assert_eq!(
+        diagnostic.notes(),
+        ["nesting: c0 → c1 → c0 → … (more than 1 level)"]
+    );
+}
+
+#[test]
 fn a_cycle_longer_than_the_limit_is_reported_once() {
     let analyzed = Analyzed::new(&cycle(3), 2);
     let diagnostic = analyzed.single_diagnostic();

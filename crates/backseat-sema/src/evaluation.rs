@@ -980,8 +980,9 @@ fn long_cycle(db: &Database, pending: &[Pending]) {
     }
     let limit = db.execution_policy().max_evaluation_nesting;
     let note = format!(
-        "nesting: {} → … (more than {limit} levels)",
-        names.join(" → ")
+        "nesting: {} → … (more than {})",
+        names.join(" → "),
+        levels(limit)
     );
     report(db, nesting_diagnostic(db, first, note));
     let state = db.evaluation_state();
@@ -1525,15 +1526,15 @@ fn too_deep_diagnostic(
     served: Option<FunctionId>,
 ) -> Diagnostic {
     let state = db.evaluation_state();
-    let levels = served
+    let depth = served
         .and_then(|function| state.bir_memo(function))
         .map_or(1, |memo| memo.height.saturating_add(1));
     let mut names = vec![site_function_name(db, site)];
     let mut next = served;
-    // The heights decrease along the chain, so it has `levels` evaluations;
+    // The heights decrease along the chain, so it has `depth` evaluations;
     // the bound only guards against an inconsistent memo.
     while let Some(function) = next
-        && u32::try_from(names.len()).is_ok_and(|count| count < levels)
+        && u32::try_from(names.len()).is_ok_and(|count| count < depth)
     {
         let Some(deepest) = state.bir_memo(function).and_then(|memo| memo.deepest) else {
             break;
@@ -1548,8 +1549,17 @@ fn too_deep_diagnostic(
     } else {
         names.join(" → ")
     };
-    let unit = if levels == 1 { "level" } else { "levels" };
-    nesting_diagnostic(db, site, format!("nesting: {chain} ({levels} {unit})"))
+    nesting_diagnostic(db, site, format!("nesting: {chain} ({})", levels(depth)))
+}
+
+/// `count` levels in the texts of `E0044`, singular for one: `1 level`,
+/// `64 levels`.
+fn levels(count: u32) -> String {
+    if count == 1 {
+        "1 level".to_owned()
+    } else {
+        format!("{count} levels")
+    }
 }
 
 /// The diagnostic `E0044` on `site` with the note `note`.
@@ -1557,7 +1567,8 @@ fn nesting_diagnostic(db: &Database, site: EvaluationSite, note: String) -> Diag
     let limit = db.execution_policy().max_evaluation_nesting;
     with_primary(
         Diagnostic::error(format!(
-            "compile-time evaluation is nested more than {limit} levels deep"
+            "compile-time evaluation is nested more than {} deep",
+            levels(limit)
         ))
         .with_code(NESTING_EXCEEDED),
         site_span(db, site),

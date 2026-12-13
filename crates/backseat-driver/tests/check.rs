@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use backseat_base::Target;
 use backseat_diagnostics::DiagnosticCode;
-use backseat_driver::{BuildOptions, Compilation, DriverError, DumpStage, InternalError};
+use backseat_driver::{
+    BuildOptions, CancellationFlag, Compilation, DriverError, DumpStage, ExecutionPolicy,
+    InternalError,
+};
 use backseat_sema::Canceled;
 use tempfile::TempDir;
 
@@ -124,20 +127,20 @@ fn check_reports_failed_compile_time_evaluations() {
 
 #[test]
 fn a_canceled_analysis_is_an_internal_error() {
-    // The driver never cancels; a canceled query is a compiler bug (decision 0011, §3). The
-    // flag of the database's policy is shared, so the test sets it from outside.
+    // The driver itself never cancels (decision 0011, §3); its caller cancels through a clone
+    // of the flag of the configured policy.
     let dir = TempDir::new().unwrap();
     let path = write_file(
         &dir,
         "comptime-answer.bs",
         "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n",
     );
-    let compilation = Compilation::load(&path).unwrap();
-    let cancellation = compilation
-        .database()
-        .execution_policy()
-        .cancellation
-        .clone();
+    let mut compilation = Compilation::load(&path).unwrap();
+    let cancellation = CancellationFlag::default();
+    compilation.set_execution_policy(ExecutionPolicy {
+        cancellation: cancellation.clone(),
+        ..ExecutionPolicy::default()
+    });
     cancellation.cancel();
 
     let assert_canceled = |error: DriverError| {
