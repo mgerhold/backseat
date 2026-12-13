@@ -401,8 +401,8 @@ cases! {
 
     /// The second reference program of Milestone 2 is unchanged (decision example).
     second_reference_program_is_unchanged:
-        "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n"
-        => "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+        include_str!("../../../examples/comptime-let.bs")
+        => include_str!("../../../examples/comptime-let.bs");
     /// The compile-time example of the decision.
     compile_time_example:
         "function main() ~> I32 {\n\n    comptime   let value=answer( ) ; comptime let other = value;\n\n\n    comptime/* the transfer */value\n\n}\n"

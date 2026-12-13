@@ -54,7 +54,7 @@ fn valid_inputs_have_no_diagnostics() {
         "",
         "// only a comment",
         "function main() ~> I32 {}",
-        "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n",
+        include_str!("../../../examples/answer.bs"),
         // Body contents are not checked by the structural parser.
         "function main() ~> I32 { 1 + 2; ( }",
     ] {

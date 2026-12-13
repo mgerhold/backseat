@@ -10,17 +10,15 @@ use backseat_base::SourceMap;
 use backseat_syntax::{OperatorEnvironment, Parse, parse, parse_with_environment};
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// The first reference program of Milestone 2, `examples/comptime-answer.bs`
 /// (decision 0009).
-const COMPTIME_ANSWER_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n";
+const COMPTIME_ANSWER_PROGRAM: &str = include_str!("../../../examples/comptime-answer.bs");
 
 /// The second reference program of Milestone 2, `examples/comptime-let.bs`
 /// (decision 0009).
-const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
 /// Renders the CST dump of `parse`, the result of parsing `text` in
 /// `sources`, followed by its diagnostics (message, primary label range and

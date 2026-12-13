@@ -15,8 +15,7 @@ use backseat_sema::Canceled;
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// Writes `contents` to the file `name` in `dir` and returns its path.
 fn write_file(dir: &TempDir, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {

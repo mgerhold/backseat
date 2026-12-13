@@ -21,12 +21,11 @@ use backseat_syntax::{
 };
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// The second reference program of Milestone 2, `examples/comptime-let.bs`
 /// (decision 0009).
-const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
 /// Hand-written valid and invalid inputs.
 const CORPUS: &[&str] = &[

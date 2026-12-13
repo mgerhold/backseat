@@ -21,8 +21,7 @@ use backseat_driver::{
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// Endless recursion at compile time, which exceeds the call-depth limit.
 const RECURSION: &str =

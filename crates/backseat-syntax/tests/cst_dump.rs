@@ -10,8 +10,7 @@ use backseat_base::SourceMap;
 use backseat_syntax::parse_structure;
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
-const REFERENCE_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// Parses `text` and renders its CST dump, followed by its diagnostics
 /// (message, primary label range and text, label text, help texts).
