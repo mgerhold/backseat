@@ -15,9 +15,11 @@ Amended 2026-12-11 (approved by the project owner): `HostError::Canceled` lets t
 
 Amended 2026-12-11 by [decision 0011 §1](0011-execution-policy.md#1-budgets) (approved by the project owner, [#162](https://github.com/mgerhold/backseat/issues/162), comments "Owner preferences", "Owner preferences, second round" and "Owner preferences, third round"): nested evaluations are capped by the execution policy's `max_evaluation_nesting` instead of being bounded only by the number of functions, with the diagnostic `E0044`; see [§7](#7-reentrancy-and-cycles). The new `HostError::Abandoned` lets the host stop a run for a reason of its own, which sema uses when it defers an evaluation or fails it with `E0044`; `Canceled` means only a real cancellation; see [§4](#4-host-interface).
 
-Amended by [decision 0011 §6](0011-execution-policy.md#6-diagnostics) (approved by the project owner): consecutive stack entries with the same function and call site collapse into one call-stack label ([§8](#8-errors)).
+Amended 2026-12-04 by [decision 0011 §6](0011-execution-policy.md#6-diagnostics) (approved by the project owner): consecutive stack entries with the same function and call site collapse into one call-stack label ([§8](#8-errors)).
 
 Amended 2026-12-11 (approved by the project owner): details of `backseat dump bir --comptime` found while implementing it (#142, comment "Owner preferences"): the query `Database::evaluation_units`, the output for a file with errors or without compile-time code, and the usage error for other stages; see [§5](#5-evaluation-unit-and-results).
+
+Amended 2026-12-13 (approved by the project owner, [#176](https://github.com/mgerhold/backseat/issues/176), comment "Owner preferences"): editorial corrections without a change of the decision: the error kind `EvaluationErrorKind::Abandoned` of the 2026-12-11 amendment is listed in [§8](#8-errors); the date of the amendment by decision 0011 §6 is given; [§1](#1-crate-and-dependencies) no longer says that the IDE crates use sema's queries, since they do not depend on sema; and [§9](#9-differential-execution) names how the fixtures use `Database::interpret`, through `Compilation::interpret_main` in the driver's fixtures target.
 
 ## Context
 
@@ -61,7 +63,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - **Dependencies:** `backseat-ir` (the BIR it executes), `backseat-base` (spans in its error stack) and `thiserror`.
   - It has no dependency on `backseat-sema`, `backseat-ast`, `backseat-syntax`, `backseat-diagnostics` or LLVM. It doesn't depend on `backseat-diagnostics` because converting errors into diagnostics is the host's job.
 - **`backseat-sema` depends on it** and implements its host trait. Sema builds the evaluation units, runs the interpreter, converts its errors into diagnostics and exposes the results through queries (§5, §9).
-- **Nobody else depends on it directly** (owner): `backseat-driver`, `backseat-cli`, `backseat-fixtures` and the IDE crates use sema's queries. The host implementation stays private to sema. Values cross the sema API as the interpreter's `Value` type, which sema re-exports, so callers name it without a dependency of their own.
+- **Nobody else depends on it directly** (owner): `backseat-driver`, `backseat-cli`, `backseat-fixtures` and the IDE crates don't depend on it; those that need compile-time results (the driver, and through it the CLI and the fixture tests) use sema's queries. The IDE crates don't depend on sema at all (amended 2026-12-13, editorial). The host implementation stays private to sema. Values cross the sema API as the interpreter's `Value` type, which sema re-exports, so callers name it without a dependency of their own.
 
 ### 2. Values
 
@@ -251,6 +253,9 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
       /// The BIR cannot be executed: a compiler bug (see below).
       Internal(InternalError),
       // Budget, call depth and cancellation: added by decision 0011 (#129).
+      /// The host abandoned the evaluation with `HostError::Abandoned` (§4;
+      /// amended 2026-12-11, #162).
+      Abandoned,
   }
 
   pub struct FrameInfo {
@@ -294,7 +299,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   ```
 
   The caller (the differential test of #135) formats a `Failed` error itself; it is not converted into a diagnostic. Sema re-exports `EvaluationError` like `Value`.
-- **Comparison** (for [#135](https://github.com/mgerhold/backseat/issues/135)): for every fixture with a `[run]` table, the test interprets `main` and compares `result & 0xFF` (two's complement, the low 8 bits of the `I32` result) with the expected exit status, the same value the native executable produces ([decision 0006 §1](0006-entry-point-and-linking.md#1-entry-point-and-exit-status)). A non-`I32` result or a failure fails the test. Fixtures and the driver use `Database::interpret`; neither depends on `backseat-interpreter`.
+- **Comparison** (for [#135](https://github.com/mgerhold/backseat/issues/135)): for every fixture with a `[run]` table, the test interprets `main` and compares `result & 0xFF` (two's complement, the low 8 bits of the `I32` result) with the expected exit status, the same value the native executable produces ([decision 0006 §1](0006-entry-point-and-linking.md#1-entry-point-and-exit-status)). A non-`I32` result or a failure fails the test. The fixtures use `Database::interpret` through `Compilation::interpret_main` of the driver, which the driver's `fixtures` test target calls (amended 2026-12-13, editorial); neither the driver nor `backseat-fixtures` depends on `backseat-interpreter`.
 
 ### Examples
 

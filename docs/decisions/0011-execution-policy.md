@@ -13,6 +13,8 @@ Amended 2026-12-11 (approved by the project owner): the policy gains a nesting l
 
 Amended 2026-12-12 (approved by the project owner, [#136](https://github.com/mgerhold/backseat/issues/136), comment "Owner preferences"): the driver method that sets the policy is `Compilation::set_execution_policy`; see [§2](#2-configuration).
 
+Amended 2026-12-13 (approved by the project owner, [#176](https://github.com/mgerhold/backseat/issues/176), comment "Owner preferences"): editorial correction without a change of the decision: the texts of `E0044` use the singular for one level ("1 level"), as implemented in [#171](https://github.com/mgerhold/backseat/issues/171); see [§6](#6-diagnostics).
+
 ## Context
 
 [Roadmap §4](../architecture/roadmap.md#4-milestone-2--compile-time-execution) asks for a minimal execution policy, instruction and call-depth budgets, and cancellation hooks suitable for IDE use. One of its acceptance criteria is that nonterminating evaluation is bounded by the configured budget and reports a recoverable diagnostic.
@@ -72,7 +74,7 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
   ```
 
   `ExecutionPolicy::default()` has the defaults and a fresh flag.
-- **Input of the database** (owner): `Database::new` uses the default policy. `Database::set_execution_policy` replaces it, increments the revision and discards all derived results, like `set_input`, because evaluation results and their diagnostics depend on the budgets. The cancellation flag is shared, not compared: cancelling through it changes no revision (§3).
+- **Input of the database** (owner): `Database::new` uses the default policy. `Database::set_execution_policy` replaces it, increments the revision and discards all derived results, like `set_input`, because evaluation results and their diagnostics depend on the budgets. The cancellation flag is shared, not compared: canceling through it changes no revision (§3).
 - **Driver API** (owner, planning): the driver lets its callers set the policy for a compilation; `check`, `build` and `dump` use the same defaults. There are no CLI flags in Milestone 2. The exact driver method is part of [#136](https://github.com/mgerhold/backseat/issues/136).
   - *Amended 2026-12-12 (owner, #136):* `Compilation::set_execution_policy(&mut self, ExecutionPolicy)` forwards to `Database::set_execution_policy`, so it starts a new revision. `Compilation::load` uses the default policy, and the CLI is unchanged. The driver re-exports `ExecutionPolicy` and `CancellationFlag`, so its callers don't depend on `backseat-sema`. A canceled analysis stays the driver's internal error `E0034` (#159).
 - **Tests** (owner):
@@ -117,7 +119,7 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
 
 - **`E0042`** (owner): "compile-time evaluation exceeded its budget of 10000000 steps", with the budget of the policy in use. Help: "this may be an endless loop or a very long computation". It becomes reachable with the default policy once loops or branching calls exist.
 - **`E0043`** (owner): "compile-time evaluation exceeded the call depth limit of 1024", with the limit of the policy in use. Help: "this may be endless recursion".
-- **`E0044`** (owner, amendment of 2026-12-11, #162): "compile-time evaluation is nested more than 64 levels deep", with the limit of the policy in use. The primary label is on the failing site: "evaluated at compile time here". A note names the function containing each evaluation of the chain, at most 8 of them (a longer chain shows the first three, "…" and the last), with the number of levels: "nesting: f6 → f7 → f8 → … → f70 (65 levels)". For a cycle longer than the limit, the note follows the cycle from the reported member back to it: "nesting: a → b → c → a → … (more than 2 levels)". Help: "a function evaluated at compile time evaluates further compile-time code".
+- **`E0044`** (owner, amendment of 2026-12-11, #162): "compile-time evaluation is nested more than 64 levels deep", with the limit of the policy in use; for a limit of 1 the text reads "more than 1 level deep", and the level count in the note is singular for one level as well (amended 2026-12-13, editorial, #171). The primary label is on the failing site: "evaluated at compile time here". A note names the function containing each evaluation of the chain, at most 8 of them (a longer chain shows the first three, "…" and the last), with the number of levels: "nesting: f6 → f7 → f8 → … → f70 (65 levels)". For a cycle longer than the limit, the note follows the cycle from the reported member back to it: "nesting: a → b → c → a → … (more than 2 levels)". Help: "a function evaluated at compile time evaluates further compile-time code".
 
   ```text
   error[E0044]: compile-time evaluation is nested more than 64 levels deep

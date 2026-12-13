@@ -95,8 +95,8 @@
 //!
 //! # Plugging in an outcome function
 //!
-//! A consuming crate (in Milestone 1 the driver, whose `fixtures` target runs
-//! the repository's `tests/` fixtures) adds this crate as a dev-dependency and registers a test target without the
+//! A consuming crate (the driver, whose `fixtures` target runs the
+//! repository's `tests/` fixtures) adds this crate as a dev-dependency and registers a test target without the
 //! standard test harness:
 //!
 //! ```toml
@@ -152,7 +152,8 @@
 //!
 //! The self-tests of this crate (`tests/self_test.rs`) are a working example
 //! with a stub outcome function; `crates/backseat-driver/tests/fixtures.rs`
-//! is the outcome function that compiles and runs fixtures with the driver.
+//! is the outcome function that compiles, runs and interprets fixtures with
+//! the driver.
 
 mod compare;
 mod discovery;

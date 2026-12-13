@@ -2,11 +2,11 @@
 //! compilation pipeline, native linking and artifact production.
 //!
 //! The driver runs the stages of the other crates in order: reading the source file, parsing
-//! (`backseat-syntax`), lowering to the AST (`backseat-ast`), semantic analysis and BIR
-//! construction (`backseat-sema`), LLVM lowering and object emission (`backseat-codegen-llvm`)
-//! and linking with an external linker driver. It does not render diagnostics: they stay
-//! structured, and applications such as the CLI render them with the [`SourceMap`] of the
-//! compilation (`backseat_diagnostics::Renderer`).
+//! (`backseat-syntax`), lowering to the AST (`backseat-ast`), semantic analysis, compile-time
+//! evaluation and BIR construction (`backseat-sema`), LLVM lowering and object emission
+//! (`backseat-codegen-llvm`) and linking with an external linker driver. It does not render
+//! diagnostics: they stay structured, and applications such as the CLI render them with the
+//! [`SourceMap`] of the compilation (`backseat_diagnostics::Renderer`).
 //!
 //! [`SourceMap`]: backseat_base::SourceMap
 //!

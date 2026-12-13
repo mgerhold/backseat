@@ -6,7 +6,8 @@
 //! as a [`Value`]. Its calls name functions of the program; the evaluator
 //! obtains each callee's checked BIR lazily, when it executes the call,
 //! through the compiler [`Host`]. The semantic database implements the host;
-//! the interpreter depends only on `backseat-ir` and `backseat-base`.
+//! the interpreter depends only on `backseat-ir`, `backseat-base` and
+//! `thiserror`.
 //!
 //! # Execution
 //!
@@ -28,7 +29,9 @@
 //! Every evaluation runs with an [`ExecutionPolicy`] (decision 0011,
 //! `docs/decisions/0011-execution-policy.md`): a step budget, a call-depth
 //! limit and a [`CancellationFlag`]. The defaults are 10 000 000 steps and
-//! 1024 frames.
+//! 1024 frames. The policy's nesting limit of evaluations
+//! ([`ExecutionPolicy::max_evaluation_nesting`]) is checked by the host,
+//! not by the interpreter.
 //!
 //! - **Before each step**, the evaluator checks first the cancellation flag
 //!   ([`EvaluationErrorKind::Canceled`]) and then the step budget

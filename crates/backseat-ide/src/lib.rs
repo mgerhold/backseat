@@ -8,7 +8,9 @@
 //! depends only on `backseat-base`, `backseat-diagnostics` and
 //! `backseat-syntax`, and builds without LLVM.
 //!
-//! Milestone 1 offers three services for an open document:
+//! It offers three services for an open document, unchanged since
+//! Milestone 1 (the syntax diagnostics include those of the compile-time
+//! syntax of Milestone 2):
 //!
 //! - the **document store** ([`DocumentStore`]): open a document with an
 //!   identifier, a text and a version, replace its full text with a newer

@@ -8,7 +8,7 @@
 
 Backseat's compiler, interpreter, standard library and developer tools are maintained in one repository. The implementation language is Rust, with a Cargo workspace. The agreed development environment uses Nix Flakes and direnv. The initial supported compilation target is x86-64 Linux.
 
-The Milestone 0 setup described in this guide exists in the repository: the Cargo workspace, the pinned Nix flake with direnv integration, CI, the fixture harness and the lint configuration. The exact toolchain versions are recorded in [decision 0001](../decisions/0001-toolchain-versions.md). The Milestone 1 pipeline is implemented as well: the crates of [§2](#2-repository-layout), the commands `check`, `build`, `dump`, `fmt` and `lsp` ([§5](#5-cli-and-developer-facing-tooling)) and the tests of [§7](#7-testing-strategy). Parts of this guide that describe later milestones (further crates, CLI commands, editor integration) remain intended designs and are marked as such.
+The Milestone 0 setup described in this guide exists in the repository: the Cargo workspace, the pinned Nix flake with direnv integration, CI, the fixture harness and the lint configuration. The exact toolchain versions are recorded in [decision 0001](../decisions/0001-toolchain-versions.md). The Milestone 1 pipeline is implemented as well: the crates of [§2](#2-repository-layout), the commands `check`, `build`, `dump`, `fmt` and `lsp` ([§5](#5-cli-and-developer-facing-tooling)) and the tests of [§7](#7-testing-strategy). The compile-time execution of Milestone 2 is implemented on top of it: the compile-time syntax, the interpreter crate `backseat-interpreter`, compile-time evaluation in `backseat-sema`, the execution policy of the driver API ([§5](#5-cli-and-developer-facing-tooling)), `backseat dump bir --comptime` ([§5.1](#51-inspecting-the-compiler)) and differential execution of the fixtures ([§7.1](#71-fixture-conventions)). Parts of this guide that describe later milestones (further crates, CLI commands, editor integration) remain intended designs and are marked as such.
 
 ## 2. Repository layout
 
@@ -69,19 +69,19 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fifteen crates immediately. At the end of Milestone 1, the workspace contains these crates (the repository also has `examples/` and the fixture directories `tests/syntax/`, `tests/semantics/` and `tests/codegen/`; Milestone 2 adds the fixture directory `tests/comptime/` and the examples `comptime-answer.bs` and `comptime-let.bs`); crates added in Milestone 2 are marked as such:
+This is the intended destination, not a requirement to create fifteen crates immediately. The workspace contains these crates (the repository also has `examples/` and the fixture directories `tests/syntax/`, `tests/semantics/` and `tests/codegen/` from Milestone 1; Milestone 2 added the fixture directory `tests/comptime/` and the examples `comptime-answer.bs` and `comptime-let.bs`); crates and parts added in Milestone 2 are marked as such:
 
-| Crate | Milestone 1 state |
+| Crate | State |
 | --- | --- |
 | `backseat-base` | Source files and source map, spans, line index, the target configuration |
 | `backseat-diagnostics` | The structured diagnostic model and its Ariadne renderer |
-| `backseat-syntax` | The lexer, the structural parser, the expression stage and the lossless CST of the Milestone 1 grammar ([decision 0005](../decisions/0005-milestone-1-grammar.md)) |
+| `backseat-syntax` | The lexer, the structural parser, the expression stage and the lossless CST of the Milestone 1 grammar ([decision 0005](../decisions/0005-milestone-1-grammar.md)); Milestone 2: the compile-time syntax of [decision 0009](../decisions/0009-compile-time-expressions.md) |
 | `backseat-ast` | AST storage with typed IDs and provenance, lowering from the CST |
-| `backseat-sema` | The semantic database for one file: name resolution, type checking, entry-point validation and BIR construction |
+| `backseat-sema` | The semantic database for one file: name resolution, type checking, entry-point validation and BIR construction; Milestone 2: per-function BIR, compile-time evaluation through `backseat-interpreter`, cancelable queries and `Database::interpret` ([decision 0010](../decisions/0010-interpreter-and-host-interface.md), [decision 0011](../decisions/0011-execution-policy.md)) |
 | `backseat-ir` | BIR for constants, calls and returns, its validator and dump |
 | `backseat-interpreter` | Milestone 2: the compile-time interpreter of [decision 0010](../decisions/0010-interpreter-and-host-interface.md) — values, frames as data, the evaluator and the `Host` trait; depends only on `backseat-ir`, `backseat-base` and `thiserror` |
 | `backseat-codegen-llvm` | LLVM lowering, the LLVM verifier, the target machine and object emission; the only crate that depends on LLVM |
-| `backseat-driver` | Checking, dumping and building one source file, native linking with `clang -fuse-ld=lld` ([decision 0006](../decisions/0006-entry-point-and-linking.md)); its tests need `clang` and `ld.lld` from the dev shell |
+| `backseat-driver` | Checking, dumping and building one source file, native linking with `clang -fuse-ld=lld` ([decision 0006](../decisions/0006-entry-point-and-linking.md)); Milestone 2: the execution policy of a compilation and interpreting `main` for differential tests; its tests need `clang` and `ld.lld` from the dev shell |
 | `backseat-fmt` | The formatter of [decision 0008](../decisions/0008-formatting-rules.md); builds without LLVM and without `backseat-interpreter` |
 | `backseat-ide` | The document store, syntax diagnostics and document symbols; builds without LLVM |
 | `backseat-lsp` | The language server over `backseat-ide` ([decision 0007](../decisions/0007-lsp-library.md)); builds without LLVM |
@@ -117,7 +117,7 @@ Ownership checking, layout analysis and other large subsystems may initially res
 The following are architectural constraints:
 
 - Only `backseat-codegen-llvm` directly depends on LLVM bindings. LLVM-specific types do not appear in the shared AST, BIR, interpreter or semantic interfaces.
-- The interpreter depends on shared representations and a compiler host interface, not the concrete semantic database. The semantic engine provides the implementation of this interface. Concretely ([decision 0010 §1](../decisions/0010-interpreter-and-host-interface.md#1-crate-and-dependencies)): `backseat-interpreter` depends only on `backseat-ir`, `backseat-base` and `thiserror`. `backseat-sema` is the only crate that depends on it; the driver, the CLI, the fixtures and the IDE crates use sema's queries instead.
+- The interpreter depends on shared representations and a compiler host interface, not the concrete semantic database. The semantic engine provides the implementation of this interface. Concretely ([decision 0010 §1](../decisions/0010-interpreter-and-host-interface.md#1-crate-and-dependencies)): `backseat-interpreter` depends only on `backseat-ir`, `backseat-base` and `thiserror`. `backseat-sema` is the only crate that depends on it; no other crate (driver, CLI, fixtures, IDE crates) depends on it, and those that need compile-time results use sema's queries instead.
 - The formatter uses the shared lexer/parser/CST and operator configuration; it does not depend on executing user compile-time code.
 - IDE services consume source and semantic APIs. The LSP layer adapts those services to the protocol; it is not the owner of the language model.
 - Structured diagnostics are independent of their rendering target. Neither terminal presentation nor LSP transport determines the compiler's internal error representation.
@@ -270,7 +270,7 @@ Use structured `tracing` instrumentation for phase transitions, semantic query e
 
 The language server grows with the compiler: syntax diagnostics and document symbols first; navigation and references with name resolution; hover and completion with type checking; generated declaration inspection with metaprogramming; ownership diagnostics and refactoring as relevant analyses mature.
 
-The server operates on the editor's current document versions, including unsaved edits. Protocol-specific text position conversion belongs at the LSP boundary. Cancellation and resource limits become important as compile-time execution is introduced. Normal editor analysis must not grant arbitrary external capabilities to interpreted code.
+The server operates on the editor's current document versions, including unsaved edits. Protocol-specific text position conversion belongs at the LSP boundary. Since Milestone 2, compile-time execution has resource limits and a cancellation hook, provided by the driver API ([§5](#5-cli-and-developer-facing-tooling)); the language server does not use them yet, since it runs no semantic analysis. Normal editor analysis must not grant arbitrary external capabilities to interpreted code.
 
 The formatter should be usable even for incomplete source. It preserves comments, uses the relevant fixed operator grammar and avoids guessing expression grouping when grammar information is unavailable. Format changes must be idempotent and preserve program meaning for the supported subset.
 
@@ -399,7 +399,7 @@ cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
 
 Doctests and branch coverage are not measured, since both need a nightly compiler. Write tests that check behavior, not tests that only execute lines; use the report to find untested behavior in new code.
 
-### 7.3 Milestone 1 test suites
+### 7.3 Test suites
 
 `cargo test --workspace --locked` runs all of them; besides the unit tests in the crates, they are:
 
@@ -408,7 +408,7 @@ Doctests and branch coverage are not measured, since both need a nightly compile
 | Syntax | `backseat-syntax/tests/`: `insta` snapshots of tokens, CSTs and diagnostics, and `lossless.rs`, which checks over a corpus, every prefix of the reference program and generated inputs that the tokens and the CST reproduce the input byte for byte, including whitespace and comments, and that parsing does not panic |
 | AST | `backseat-ast/tests/`: storage, provenance and lowering snapshots |
 | Semantics and BIR | `backseat-sema/tests/` (name resolution, type checking, entry point, BIR construction, compile-time code and its evaluation: values, constants in the BIR, cycles, budgets and their rendered diagnostics, the evaluation units, cancellation of the queries; unit tests in `evaluation.rs` cancel deterministically at a chosen evaluation or host request and check that nothing canceled is memoized), `backseat-ir/tests/` (BIR dump, also of a single function) |
-| Native code | `backseat-codegen-llvm/tests/` (LLVM smoke test, lowering snapshots, object emission), `backseat-driver/tests/` (`check`, `dump` and `build` through the driver API, including checking the compile-time examples, building and running `examples/answer.bs`, `examples/comptime-answer.bs` and `examples/comptime-let.bs` with the constant instead of the call of `answer` in the BIR of `main`, and a canceled analysis as an internal error), unit tests of `Compilation::interpret_main` in `backseat-driver` (a returned value, not performed for errors or a missing `main`, an exhausted step budget and an exceeded call-depth limit with their messages, cancellation as an internal error) |
+| Native code | `backseat-codegen-llvm/tests/` (LLVM smoke test, lowering snapshots, object emission), `backseat-driver/tests/` (`check`, `dump` and `build` through the driver API, including checking the compile-time examples, building and running `examples/answer.bs`, `examples/comptime-answer.bs` and `examples/comptime-let.bs` with the constant instead of the call of `answer` in the BIR of `main`, and a canceled analysis as an internal error), `execution_policy.rs` in `backseat-driver/tests/` (a policy set with `Compilation::set_execution_policy` applies to checking, building and dumping: a small step budget, call-depth limit and nesting limit report `E0042`, `E0043` and `E0044`, and setting a policy after a query recomputes), unit tests of `Compilation::interpret_main` in `backseat-driver` (a returned value, not performed for errors or a missing `main`, an exhausted step budget and an exceeded call-depth limit with their messages, cancellation as an internal error) |
 | Program fixtures | the `fixtures` target of `backseat-driver` ([§7.1](#71-fixture-conventions)), which builds, runs and interprets the fixtures (differential execution), including those of compile-time code in `tests/comptime/`; the harness's self-tests in `backseat-fixtures/tests/` (every mismatch kind, including a differential mismatch whose message names the interpreted value, the expected exit status and the native termination) |
 | CLI | `backseat-cli/tests/`, which run the built executable: `check` and `build`, `dump` snapshots of every stage of the reference program and of `dump bir` with and without `--comptime` for the Milestone 2 reference programs, read from `examples/comptime-answer.bs` and `examples/comptime-let.bs`, `fmt` and an `lsp` session over stdio |
 | Formatter | `backseat-fmt/tests/`: a before/after case for each rule of decision 0008 and the guarantees of its §9 (idempotence, preserved tokens and comments, verbatim regions) over every `.bs` file in the repository, every prefix of the reference program and of the second reference program of Milestone 2 (#127), and generated inputs |
@@ -418,7 +418,7 @@ Doctests and branch coverage are not measured, since both need a nightly compile
 
 ## 8. CI and contribution conventions
 
-Use GitHub Actions for the initial CI workflow, running inside the pinned Nix environment. The proposed baseline includes Rust formatting checks, Clippy, workspace builds and tests, native LLVM smoke tests and representative end-to-end Backseat programs. The formatter, LSP, interpreter and differential tests ([§7.1](#71-fixture-conventions), [§7.3](#73-milestone-1-test-suites)) run as part of the workspace tests. Pin third-party CI actions to reviewed immutable revisions where practical.
+Use GitHub Actions for the initial CI workflow, running inside the pinned Nix environment. The proposed baseline includes Rust formatting checks, Clippy, workspace builds and tests, native LLVM smoke tests and representative end-to-end Backseat programs. The formatter, LSP, interpreter and differential tests ([§7.1](#71-fixture-conventions), [§7.3](#73-test-suites)) run as part of the workspace tests. Pin third-party CI actions to reviewed immutable revisions where practical.
 
 ### 8.1 CI workflow
 

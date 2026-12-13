@@ -70,6 +70,8 @@
 //!   errors of its own.
 //! - [`Database::bir`]: the checked BIR program of an error-free file.
 //! - [`Database::comptime_value`]: the value of a compile-time evaluation.
+//! - [`Database::evaluation_units`]: the compile-time evaluation units of the
+//!   file, for debugging.
 //! - [`Database::interpret`]: the result of running a function with the
 //!   interpreter, for differential tests.
 //! - [`Database::execution_policy`]: the execution policy of compile-time
@@ -79,8 +81,10 @@
 //! ([`semantic_diagnostics`](Database::semantic_diagnostics),
 //! [`diagnostics`](Database::diagnostics), [`has_errors`](Database::has_errors),
 //! [`function_bir`](Database::function_bir), [`bir`](Database::bir),
-//! [`comptime_value`](Database::comptime_value) and
-//! [`interpret`](Database::interpret)) return `Result<_, Canceled>`; see
+//! [`comptime_value`](Database::comptime_value),
+//! [`interpret`](Database::interpret) and
+//! [`evaluation_units`](Database::evaluation_units)) return
+//! `Result<_, Canceled>`; see
 //! [Cancellation](#cancellation).
 //!
 //! # Name resolution
