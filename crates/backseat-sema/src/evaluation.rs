@@ -118,12 +118,15 @@ const CALL_DEPTH_EXCEEDED: &str = "E0043";
 /// the nesting limit allows.
 const NESTING_EXCEEDED: &str = "E0044";
 
-/// The largest number of functions that the note of `E0044` names; a
-/// longer chain is shortened to its first [`SHORTENED_CHAIN_HEAD`]
-/// functions, an ellipsis and its last function.
+/// The largest number of functions that the chain in the note of `E0044`
+/// names in full; a longer chain is shortened to its first
+/// [`SHORTENED_CHAIN_HEAD`] functions ([`chain_note`]). The chain of
+/// nested evaluations then ends with an ellipsis and its last function,
+/// and the chain of a cycle with more evaluations than the nesting limit
+/// ends with the ellipsis that it ends with anyway.
 const MAX_CHAIN_NAMES: usize = 8;
 /// The number of functions at the start of a shortened chain in the note of
-/// `E0044`.
+/// `E0044` (see [`MAX_CHAIN_NAMES`]).
 const SHORTENED_CHAIN_HEAD: usize = 3;
 
 /// The largest number of call-stack labels of a diagnostic, counted after
@@ -974,13 +977,10 @@ fn long_cycle(db: &Database, pending: &[Pending]) {
         names.push(site_function_name(db, site));
     }
     names.push(site_function_name(db, first));
-    if names.len() > MAX_CHAIN_NAMES {
-        names.truncate(SHORTENED_CHAIN_HEAD);
-    }
     let limit = db.execution_policy().max_evaluation_nesting;
     let note = format!(
-        "nesting: {} → … (more than {})",
-        names.join(" → "),
+        "nesting: {} (more than {})",
+        chain_note(&names, true),
         levels(limit)
     );
     report(db, nesting_diagnostic(db, first, note));
@@ -1530,14 +1530,31 @@ fn too_deep_diagnostic(
         names.push(site_function_name(db, deepest));
         next = state.site_memo(deepest).and_then(|memo| memo.deepest);
     }
-    let chain = if names.len() > MAX_CHAIN_NAMES {
-        let last = names.last().cloned().unwrap_or_default();
-        names.truncate(SHORTENED_CHAIN_HEAD);
-        format!("{} → … → {last}", names.join(" → "))
-    } else {
-        names.join(" → ")
-    };
+    let chain = chain_note(&names, false);
     nesting_diagnostic(db, site, format!("nesting: {chain} ({})", levels(depth)))
+}
+
+/// The chain of function names `names` in the note of `E0044`, joined with
+/// arrows; an `open` chain, the walk along a cycle, continues with an
+/// ellipsis. A chain of more than [`MAX_CHAIN_NAMES`] names is shortened to
+/// its first [`SHORTENED_CHAIN_HEAD`] names and an ellipsis, followed by
+/// its last name unless it is open: `f6 → f7 → f8 → … → f70`, and
+/// `a → b → c → …` for a cycle.
+fn chain_note(names: &[String], open: bool) -> String {
+    let shortened = names.len() > MAX_CHAIN_NAMES;
+    let shown = if shortened {
+        names.get(..SHORTENED_CHAIN_HEAD).unwrap_or(names)
+    } else {
+        names
+    };
+    let mut chain = shown.join(" → ");
+    if shortened || open {
+        chain.push_str(" → …");
+    }
+    if let Some(last) = names.last().filter(|_| shortened && !open) {
+        chain = format!("{chain} → {last}");
+    }
+    chain
 }
 
 /// `count` levels in the texts of `E0044`, singular for one: `1 level`,
@@ -2050,6 +2067,24 @@ mod tests {
         assert_eq!(line_col("ab\r\ncd", 4), Some(LineCol::new(1, 0)));
         assert_eq!(line_col("äb", 2), Some(LineCol::new(0, 1)));
         assert_eq!(line_col("ab", 3), None);
+    }
+
+    #[test]
+    fn chain_notes_shorten_long_chains() {
+        let names = |count: usize| -> Vec<String> { (0..count).map(|n| format!("f{n}")).collect() };
+        assert_eq!(chain_note(&names(1), false), "f0");
+        assert_eq!(
+            chain_note(&names(8), false),
+            "f0 → f1 → f2 → f3 → f4 → f5 → f6 → f7"
+        );
+        assert_eq!(chain_note(&names(9), false), "f0 → f1 → f2 → … → f8");
+        // The walk along a cycle continues with an ellipsis.
+        assert_eq!(chain_note(&names(3), true), "f0 → f1 → f2 → …");
+        assert_eq!(
+            chain_note(&names(8), true),
+            "f0 → f1 → f2 → f3 → f4 → f5 → f6 → f7 → …"
+        );
+        assert_eq!(chain_note(&names(9), true), "f0 → f1 → f2 → …");
     }
 
     #[test]
