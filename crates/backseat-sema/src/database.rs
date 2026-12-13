@@ -746,21 +746,14 @@ impl Database {
             .functions()
             .filter_map(|(id, _)| Some((id, node_span(self, id.into())?)))
             .collect();
-        let mut functions = HashSet::new();
-        let labels = diagnostics
-            .filter(|diagnostic| diagnostic.severity() == Severity::Error)
-            .filter(|diagnostic| {
-                diagnostic.code().map(DiagnosticCode::as_str) != Some(entry_point::NO_MAIN)
+        diagnostics
+            .flat_map(|diagnostic| {
+                spans
+                    .iter()
+                    .filter(|&&(_, span)| span_owns_error(span, diagnostic))
+                    .map(|&(id, _)| id)
             })
-            .filter_map(Diagnostic::primary_label);
-        for label in labels {
-            let label = label.span();
-            functions.extend(spans.iter().filter_map(|&(id, span)| {
-                (span.file() == label.file() && span.range().contains_range(label.range()))
-                    .then_some(id)
-            }));
-        }
-        functions
+            .collect()
     }
 
     /// The types of the expressions in function bodies (memoized).
@@ -781,6 +774,21 @@ impl Database {
             .scope
             .get_or_init(|| FileScope::build(&self.ast))
     }
+}
+
+/// Whether the error `diagnostic` belongs to the source range `span`, of a
+/// function or an evaluation site: its severity is [`Severity::Error`], it
+/// is not the diagnostic for a missing `main` function (`E0001`), which
+/// belongs to no function, and the range of its primary label lies within
+/// `span`, both ends inclusive (see
+/// [`Database::function_bir`]).
+pub(crate) fn span_owns_error(span: Span, diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity() == Severity::Error
+        && diagnostic.code().map(DiagnosticCode::as_str) != Some(entry_point::NO_MAIN)
+        && diagnostic.primary_label().is_some_and(|label| {
+            let label = label.span();
+            label.file() == span.file() && span.range().contains_range(label.range())
+        })
 }
 
 /// Sorts `diagnostics` stably by the start of their primary label;
@@ -821,6 +829,39 @@ mod tests {
             format!("internal error: {main} has errors, but the file has none")
         );
         assert_eq!(db.bir(), Ok(CheckedBir::InternalError(error)));
+    }
+
+    #[test]
+    fn a_span_owns_the_errors_whose_primary_label_lies_within_it() {
+        use backseat_base::{SourceMap, TextRange, TextSize};
+
+        let mut sources = SourceMap::new();
+        let file = sources.add("a.bs", "0123456789").unwrap();
+        let other = sources.add("b.bs", "0123456789").unwrap();
+        let span = |file, start, end| {
+            Span::new(
+                file,
+                TextRange::new(TextSize::new(start), TextSize::new(end)),
+            )
+        };
+        let owner = span(file, 2, 6);
+        let error = |label| Diagnostic::error("error").with_primary_span(label);
+
+        // Both ends are inclusive, so an empty label at the end belongs to it.
+        assert!(span_owns_error(owner, &error(span(file, 2, 6))));
+        assert!(span_owns_error(owner, &error(span(file, 6, 6))));
+        assert!(!span_owns_error(owner, &error(span(file, 5, 7))));
+        assert!(!span_owns_error(owner, &error(span(other, 3, 4))));
+        assert!(!span_owns_error(owner, &Diagnostic::error("no label")));
+        assert!(!span_owns_error(
+            owner,
+            &Diagnostic::warning("warning").with_primary_span(span(file, 3, 4))
+        ));
+        // A missing `main` belongs to no function.
+        assert!(!span_owns_error(
+            owner,
+            &error(span(file, 6, 6)).with_code(entry_point::NO_MAIN)
+        ));
     }
 
     #[test]

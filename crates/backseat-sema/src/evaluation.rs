@@ -96,15 +96,14 @@ use std::rc::Rc;
 
 use backseat_ast::{BindingId, Expr, ExprId, FunctionId, Stmt, StmtId};
 use backseat_base::{LineCol, Span, TextSize};
-use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
+use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{
     EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Value,
 };
 use backseat_ir::{FuncId, Function};
 
 use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
-use crate::database::Database;
-use crate::entry_point;
+use crate::database::{Database, span_owns_error};
 use crate::resolve::{node_span, with_primary};
 use crate::scope::Context;
 
@@ -1016,7 +1015,7 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
     let Some(function) = db.sites().function(site) else {
         return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
     };
-    if db.has_own_syntax_errors(function) || has_errors(db, site) {
+    if db.has_own_syntax_errors(function) || site_has_own_errors(db, site) {
         return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
     }
     for &earlier in db.sites().of(function) {
@@ -1299,9 +1298,9 @@ fn report(db: &Database, diagnostic: Diagnostic) {
 
 /// Whether `site` has errors of its own that are already reported: it has
 /// the error type (for example a transfer of a function, or a call of a
-/// function whose signature has errors), or a semantic diagnostic of
-/// severity error has its primary label within the site.
-fn has_errors(db: &Database, site: EvaluationSite) -> bool {
+/// function whose signature has errors), or the site owns a semantic error
+/// ([`span_owns_error`]).
+fn site_has_own_errors(db: &Database, site: EvaluationSite) -> bool {
     let expr = match site {
         EvaluationSite::Transfer(expr) => Some(expr),
         EvaluationSite::Binding(stmt) => db
@@ -1320,15 +1319,7 @@ fn has_errors(db: &Database, site: EvaluationSite) -> bool {
     };
     db.check_diagnostics()
         .iter()
-        .filter(|diagnostic| diagnostic.severity() == Severity::Error)
-        .filter(|diagnostic| {
-            diagnostic.code().map(DiagnosticCode::as_str) != Some(entry_point::NO_MAIN)
-        })
-        .filter_map(Diagnostic::primary_label)
-        .any(|label| {
-            let label = label.span();
-            label.file() == span.file() && span.range().contains_range(label.range())
-        })
+        .any(|diagnostic| span_owns_error(span, diagnostic))
 }
 
 /// The source span of `site`: the whole `comptime` expression of a transfer
@@ -1686,6 +1677,7 @@ impl Host for SemaHost<'_> {
 mod tests {
     use backseat_ast::lower;
     use backseat_base::SourceMap;
+    use backseat_diagnostics::DiagnosticCode;
 
     use super::*;
     use crate::CheckedBir;
