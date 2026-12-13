@@ -89,18 +89,23 @@ pub enum CheckedFunctionBir {
 ///
 /// Every variant indicates a compiler bug. The database returns this error
 /// instead of panicking (see [`Database::bir`]).
+///
+/// The message describes the violated invariant without the prefix
+/// `internal error: `: internal errors nest (an internal error of an
+/// evaluation contains the error of building its unit, and so on), so only
+/// whoever reports the error adds the prefix, once, for example the driver.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum BirBuildError {
     /// An integer literal does not fit into `I32`, although type checking
     /// reports such literals.
-    #[error("internal error: the integer literal {expr} is out of range for `I32`")]
+    #[error("the integer literal {expr} is out of range for `I32`")]
     LiteralOutOfRange {
         /// The literal.
         expr: ExprId,
     },
     /// A callee is not a name that denotes a function. Type checking
     /// reports calls of anything else.
-    #[error("internal error: the callee {expr} is not a direct reference to a function")]
+    #[error("the callee {expr} is not a direct reference to a function")]
     IndirectCallee {
         /// The callee.
         expr: ExprId,
@@ -111,21 +116,21 @@ pub enum BirBuildError {
     /// a runtime value mismatches the return type `I32` or the (empty)
     /// parameter list, a binding used at runtime is reported, and a name
     /// that is unresolved or denotes a type has the error type.
-    #[error("internal error: the name {expr} is used as a runtime value or denotes no value")]
+    #[error("the name {expr} is used as a runtime value or denotes no value")]
     NameAsValue {
         /// The name expression.
         expr: ExprId,
     },
     /// A call passes arguments. Milestone 1 functions have no parameters,
     /// so type checking reports every argument.
-    #[error("internal error: the call {expr} passes arguments to a function without parameters")]
+    #[error("the call {expr} passes arguments to a function without parameters")]
     UnexpectedArguments {
         /// The call expression.
         expr: ExprId,
     },
     /// A function body has no tail expression. Type checking reports such
     /// bodies.
-    #[error("internal error: the body of {function} has no tail expression")]
+    #[error("the body of {function} has no tail expression")]
     MissingTailExpression {
         /// The function.
         function: FunctionId,
@@ -135,9 +140,7 @@ pub enum BirBuildError {
     /// malformed argument list), although the input has no syntax errors:
     /// the syntax diagnostics given to the database do not belong to the
     /// AST.
-    #[error(
-        "internal error: {node} is an error-recovery artifact, but the input has no syntax errors"
-    )]
+    #[error("{node} is an error-recovery artifact, but the input has no syntax errors")]
     ErrorRecoveryArtifact {
         /// The erroneous node.
         node: NodeId,
@@ -147,7 +150,7 @@ pub enum BirBuildError {
     /// 0010-interpreter-and-host-interface, §8): its unit could not be
     /// built, the interpreter found BIR it cannot execute, or the host
     /// reported an internal error.
-    #[error("internal error: {error}")]
+    #[error("{error}")]
     Evaluation {
         /// The site of the evaluation.
         site: EvaluationSite,
@@ -155,7 +158,7 @@ pub enum BirBuildError {
         error: EvaluationInternalError,
     },
     /// The AST refers to a node that does not exist in it.
-    #[error("internal error: the AST has no node {node}")]
+    #[error("the AST has no node {node}")]
     MissingNode {
         /// The missing node.
         node: NodeId,
@@ -163,16 +166,16 @@ pub enum BirBuildError {
     /// A function has errors of its own (its
     /// [`Database::function_bir`] is [`CheckedFunctionBir::HasErrors`]),
     /// although the file has no errors.
-    #[error("internal error: {function} has errors, but the file has none")]
+    #[error("{function} has errors, but the file has none")]
     UnexpectedFunctionErrors {
         /// The function.
         function: FunctionId,
     },
     /// A BIR table ran out of IDs.
-    #[error("internal error: {0}")]
+    #[error("{0}")]
     Capacity(#[from] CapacityError),
     /// The built BIR violates structural BIR rules.
-    #[error("internal error: the built BIR is invalid: {}", join(.errors))]
+    #[error("the built BIR is invalid: {}", join(.errors))]
     InvalidBir {
         /// Every violation reported by [`Function::validate`] or
         /// [`Program::validate`].
@@ -711,7 +714,7 @@ mod tests {
         assert_eq!(text(&db, expr), "0x8000_0000");
         assert_eq!(
             error.to_string(),
-            format!("internal error: the integer literal {expr} is out of range for `I32`")
+            format!("the integer literal {expr} is out of range for `I32`")
         );
     }
 
@@ -746,9 +749,7 @@ mod tests {
         assert_eq!(text(&db, expr), "main");
         assert_eq!(
             error.to_string(),
-            format!(
-                "internal error: the name {expr} is used as a runtime value or denotes no value"
-            )
+            format!("the name {expr} is used as a runtime value or denotes no value")
         );
     }
 
@@ -810,7 +811,7 @@ mod tests {
         };
         assert_eq!(
             error.to_string(),
-            "internal error: the built BIR is invalid: fn1 has no entry block; \
+            "the built BIR is invalid: fn1 has no entry block; \
              fn0, bb0, terminator: unknown block bb3"
         );
     }
@@ -834,7 +835,7 @@ mod tests {
         let error = BirBuildError::from(CapacityError::TooManyBlocks);
         assert_eq!(
             error.to_string(),
-            "internal error: a BIR function cannot have more than 4294967295 basic blocks"
+            "a BIR function cannot have more than 4294967295 basic blocks"
         );
     }
 }

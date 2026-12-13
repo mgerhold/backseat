@@ -841,7 +841,7 @@ mod tests {
         let error = BirBuildError::UnexpectedFunctionErrors { function: main };
         assert_eq!(
             error.to_string(),
-            format!("internal error: {main} has errors, but the file has none")
+            format!("{main} has errors, but the file has none")
         );
         assert_eq!(db.bir(), Ok(CheckedBir::InternalError(error)));
     }

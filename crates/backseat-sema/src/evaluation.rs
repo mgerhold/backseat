@@ -178,13 +178,14 @@ pub struct Canceled;
 /// record 0010-interpreter-and-host-interface, §8). It is never a
 /// diagnostic of the program.
 ///
-/// The message names the nested error without its prefix
-/// `internal error: `: whoever reports this error says that it is an
-/// internal error, such as [`BirBuildError::Evaluation`].
+/// The message describes the violated invariant without the prefix
+/// `internal error: `, like the nested [`BirBuildError`] and the nested
+/// internal error of the interpreter or the host: only whoever reports the
+/// error adds the prefix, once, for example the driver.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum EvaluationInternalError {
     /// The evaluation unit could not be built.
-    #[error("the compile-time evaluation unit {unit} cannot be built: {}", nested(.error))]
+    #[error("the compile-time evaluation unit {unit} cannot be built: {error}")]
     UnitBuild {
         /// The name of the unit, `comptime@L:C`.
         unit: String,
@@ -193,7 +194,7 @@ pub enum EvaluationInternalError {
     },
     /// The interpreter stopped with an internal error, an internal error of
     /// the host, or a cycle that the database did not detect.
-    #[error("the compile-time evaluation {unit} failed: {}", nested(.error))]
+    #[error("the compile-time evaluation {unit} failed: {}", description(.error))]
     UnitEvaluation {
         /// The name of the unit, `comptime@L:C`.
         unit: String,
@@ -202,7 +203,7 @@ pub enum EvaluationInternalError {
     },
     /// The function to interpret ([`Database::interpret`]) has no BIR
     /// because building it found a violated invariant.
-    #[error("the function {function} cannot be interpreted: {}", nested(.error))]
+    #[error("the function {function} cannot be interpreted: {error}")]
     FunctionBuild {
         /// The function to interpret.
         function: FunctionId,
@@ -212,7 +213,7 @@ pub enum EvaluationInternalError {
     /// Interpreting a function ([`Database::interpret`]) stopped with an
     /// internal error of the interpreter or the host, or a cycle that the
     /// database did not detect.
-    #[error("interpreting the function {function} failed: {}", nested(.error))]
+    #[error("interpreting the function {function} failed: {}", description(.error))]
     FunctionInterpretation {
         /// The interpreted function.
         function: FunctionId,
@@ -221,21 +222,21 @@ pub enum EvaluationInternalError {
     },
 }
 
-/// The prefix of the messages of internal errors: of every
-/// [`BirBuildError`], of an internal error of the interpreter
-/// ([`EvaluationErrorKind::Internal`]), and of the internal errors that
-/// [`SemaHost`] reports.
-const INTERNAL_ERROR_PREFIX: &str = "internal error: ";
-
-/// The message of the internal error `error`, nested in the message of an
-/// [`EvaluationInternalError`], without its prefix
-/// [`INTERNAL_ERROR_PREFIX`], so that a reported internal error says
-/// `internal error: ` once.
-fn nested(error: &(impl std::fmt::Display + ?Sized)) -> String {
-    let message = error.to_string();
-    message
-        .strip_prefix(INTERNAL_ERROR_PREFIX)
-        .map_or_else(|| message.clone(), ToOwned::to_owned)
+/// The message of the interpreter's `error` nested in an
+/// [`EvaluationInternalError`]: an internal error of the interpreter or the
+/// host is described without the prefix `internal error: ` that
+/// [`EvaluationErrorKind`] adds when it reports one, and any other error as
+/// the interpreter reports it.
+fn description(error: &EvaluationError) -> String {
+    match &error.kind {
+        EvaluationErrorKind::Internal(internal) => internal.to_string(),
+        EvaluationErrorKind::Host(HostError::Internal(description)) => description.clone(),
+        EvaluationErrorKind::Host(_)
+        | EvaluationErrorKind::StepBudgetExhausted { .. }
+        | EvaluationErrorKind::CallDepthExceeded { .. }
+        | EvaluationErrorKind::Canceled
+        | EvaluationErrorKind::Abandoned => error.to_string(),
+    }
 }
 
 /// Why [`Database::interpret`] produced no value (decision record
@@ -1676,9 +1677,9 @@ impl Host for SemaHost<'_> {
             .bir_signatures()
             .as_ref()
             .map_err(|error| HostError::Internal(error.to_string()))?;
-        let function = signatures.function(id).ok_or_else(|| {
-            HostError::Internal(format!("internal error: the program has no function {id}"))
-        })?;
+        let function = signatures
+            .function(id)
+            .ok_or_else(|| HostError::Internal(format!("the program has no function {id}")))?;
         let state = self.db.evaluation_state();
         if let Some(index) = state.position(Activity::Build(function)) {
             let chain = state.close_cycle(self.db, index, Some(id));
@@ -2054,8 +2055,9 @@ mod tests {
                 "the compile-time evaluation comptime@6:5 failed: the body of {answer} has no tail expression"
             )
         );
-        // Reported as an internal error of `main`, the message says
-        // "internal error" once.
+        // As the internal error of `main`, the message still has no prefix
+        // `internal error: `; whoever reports it, such as the driver, adds it
+        // once.
         let main = function(&db, "main");
         let Ok(CheckedFunctionBir::InternalError(reported)) = db.function_bir(main) else {
             panic!("`main` should be an internal error");
@@ -2063,7 +2065,7 @@ mod tests {
         assert_eq!(
             reported.to_string(),
             format!(
-                "internal error: the compile-time evaluation comptime@6:5 failed: the body of {answer} has no tail expression"
+                "the compile-time evaluation comptime@6:5 failed: the body of {answer} has no tail expression"
             )
         );
 
@@ -2108,11 +2110,13 @@ mod tests {
                  the body of {main} has no tail expression"
             )
         );
+        // The nested errors have no prefix `internal error: `; whoever reports
+        // the outermost one adds it once.
         let outer = BirBuildError::Evaluation { site, error };
         assert_eq!(
             outer.to_string(),
             format!(
-                "internal error: the compile-time evaluation unit comptime@2:5 cannot be built: \
+                "the compile-time evaluation unit comptime@2:5 cannot be built: \
                  the body of {main} has no tail expression"
             )
         );
@@ -2129,8 +2133,38 @@ mod tests {
                  the body of {main} has no tail expression"
             )
         );
-        // A message without the prefix is kept as it is.
-        assert_eq!(nested("a message"), "a message");
+        // The interpreter reports an internal error of the host with the
+        // prefix; nested in an evaluation's internal error, it has none.
+        let interpreter = EvaluationError {
+            kind: EvaluationErrorKind::Host(HostError::Internal("broken".to_owned())),
+            stack: Vec::new(),
+        };
+        assert_eq!(interpreter.to_string(), "internal error: broken");
+        let error = EvaluationInternalError::UnitEvaluation {
+            unit: "comptime@2:5".to_owned(),
+            error: interpreter,
+        };
+        assert_eq!(
+            error.to_string(),
+            "the compile-time evaluation comptime@2:5 failed: broken"
+        );
+        // Other errors of the interpreter are named as it reports them.
+        let error = EvaluationInternalError::FunctionInterpretation {
+            function: main,
+            error: EvaluationError {
+                kind: EvaluationErrorKind::Host(HostError::Cycle {
+                    chain: vec![FuncId::new(0), FuncId::new(0)],
+                }),
+                stack: Vec::new(),
+            },
+        };
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "interpreting the function {main} failed: compile-time evaluation depends on \
+                 its own result (cycle: fn0 → fn0)"
+            )
+        );
     }
 
     #[test]
