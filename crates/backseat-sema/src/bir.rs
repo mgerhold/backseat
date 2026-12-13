@@ -105,10 +105,13 @@ pub enum BirBuildError {
         /// The callee.
         expr: ExprId,
     },
-    /// A name is used as a value other than as a callee. Type checking
-    /// reports every such use in Milestone 1: a function used as a value
-    /// mismatches the return type `I32` or the (empty) parameter list.
-    #[error("internal error: the name {expr} is used as a value outside of a callee")]
+    /// A name other than a callee is used as a value in a runtime context,
+    /// or it denotes no value in a compile-time context, where a function or
+    /// a binding is a value. Type checking reports both: a function used as
+    /// a runtime value mismatches the return type `I32` or the (empty)
+    /// parameter list, a binding used at runtime is reported, and a name
+    /// that is unresolved or denotes a type has the error type.
+    #[error("internal error: the name {expr} is used as a runtime value or denotes no value")]
     NameAsValue {
         /// The name expression.
         expr: ExprId,
@@ -741,6 +744,12 @@ mod tests {
             panic!("unexpected error: {error:?}");
         };
         assert_eq!(text(&db, expr), "main");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "internal error: the name {expr} is used as a runtime value or denotes no value"
+            )
+        );
     }
 
     #[test]
