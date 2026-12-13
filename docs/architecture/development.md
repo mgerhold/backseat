@@ -399,7 +399,7 @@ cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
 
 Doctests and branch coverage are not measured, since both need a nightly compiler. Write tests that check behavior, not tests that only execute lines; use the report to find untested behavior in new code.
 
-### 7.3 Milestone 1 test suites
+### 7.3 Test suites
 
 `cargo test --workspace --locked` runs all of them; besides the unit tests in the crates, they are:
 
@@ -408,7 +408,7 @@ Doctests and branch coverage are not measured, since both need a nightly compile
 | Syntax | `backseat-syntax/tests/`: `insta` snapshots of tokens, CSTs and diagnostics, and `lossless.rs`, which checks over a corpus, every prefix of the reference program and generated inputs that the tokens and the CST reproduce the input byte for byte, including whitespace and comments, and that parsing does not panic |
 | AST | `backseat-ast/tests/`: storage, provenance and lowering snapshots |
 | Semantics and BIR | `backseat-sema/tests/` (name resolution, type checking, entry point, BIR construction, compile-time code and its evaluation: values, constants in the BIR, cycles, budgets and their rendered diagnostics, the evaluation units, cancellation of the queries; unit tests in `evaluation.rs` cancel deterministically at a chosen evaluation or host request and check that nothing canceled is memoized), `backseat-ir/tests/` (BIR dump, also of a single function) |
-| Native code | `backseat-codegen-llvm/tests/` (LLVM smoke test, lowering snapshots, object emission), `backseat-driver/tests/` (`check`, `dump` and `build` through the driver API, including checking the compile-time examples, building and running `examples/answer.bs`, `examples/comptime-answer.bs` and `examples/comptime-let.bs` with the constant instead of the call of `answer` in the BIR of `main`, and a canceled analysis as an internal error), unit tests of `Compilation::interpret_main` in `backseat-driver` (a returned value, not performed for errors or a missing `main`, an exhausted step budget and an exceeded call-depth limit with their messages, cancellation as an internal error) |
+| Native code | `backseat-codegen-llvm/tests/` (LLVM smoke test, lowering snapshots, object emission), `backseat-driver/tests/` (`check`, `dump` and `build` through the driver API, including checking the compile-time examples, building and running `examples/answer.bs`, `examples/comptime-answer.bs` and `examples/comptime-let.bs` with the constant instead of the call of `answer` in the BIR of `main`, and a canceled analysis as an internal error), `execution_policy.rs` in `backseat-driver/tests/` (a policy set with `Compilation::set_execution_policy` applies to checking, building and dumping: a small step budget, call-depth limit and nesting limit report `E0042`, `E0043` and `E0044`, and setting a policy after a query recomputes), unit tests of `Compilation::interpret_main` in `backseat-driver` (a returned value, not performed for errors or a missing `main`, an exhausted step budget and an exceeded call-depth limit with their messages, cancellation as an internal error) |
 | Program fixtures | the `fixtures` target of `backseat-driver` ([§7.1](#71-fixture-conventions)), which builds, runs and interprets the fixtures (differential execution), including those of compile-time code in `tests/comptime/`; the harness's self-tests in `backseat-fixtures/tests/` (every mismatch kind, including a differential mismatch whose message names the interpreted value, the expected exit status and the native termination) |
 | CLI | `backseat-cli/tests/`, which run the built executable: `check` and `build`, `dump` snapshots of every stage of the reference program and of `dump bir` with and without `--comptime` for the Milestone 2 reference programs, read from `examples/comptime-answer.bs` and `examples/comptime-let.bs`, `fmt` and an `lsp` session over stdio |
 | Formatter | `backseat-fmt/tests/`: a before/after case for each rule of decision 0008 and the guarantees of its §9 (idempotence, preserved tokens and comments, verbatim regions) over every `.bs` file in the repository, every prefix of the reference program and of the second reference program of Milestone 2 (#127), and generated inputs |
@@ -418,7 +418,7 @@ Doctests and branch coverage are not measured, since both need a nightly compile
 
 ## 8. CI and contribution conventions
 
-Use GitHub Actions for the initial CI workflow, running inside the pinned Nix environment. The proposed baseline includes Rust formatting checks, Clippy, workspace builds and tests, native LLVM smoke tests and representative end-to-end Backseat programs. The formatter, LSP, interpreter and differential tests ([§7.1](#71-fixture-conventions), [§7.3](#73-milestone-1-test-suites)) run as part of the workspace tests. Pin third-party CI actions to reviewed immutable revisions where practical.
+Use GitHub Actions for the initial CI workflow, running inside the pinned Nix environment. The proposed baseline includes Rust formatting checks, Clippy, workspace builds and tests, native LLVM smoke tests and representative end-to-end Backseat programs. The formatter, LSP, interpreter and differential tests ([§7.1](#71-fixture-conventions), [§7.3](#73-test-suites)) run as part of the workspace tests. Pin third-party CI actions to reviewed immutable revisions where practical.
 
 ### 8.1 CI workflow
 
