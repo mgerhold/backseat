@@ -1,0 +1,12 @@
+# Only `I32` values can cross to runtime; a value of a function type cannot be
+# transferred (decision 0009 §7).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0039"
+message = "cannot transfer a value of type function `answer` to runtime"
+line = 7
+column = 5

@@ -2,11 +2,14 @@
 //!
 //! Every test works in a fresh temporary directory, which is the working directory of the
 //! executable, and passes the source file by a relative path, so diagnostics and the LLVM module
-//! name are stable. `NO_COLOR` is removed from the environment of every child process. The
+//! name are stable. The tests of the compile-time examples instead run in the repository root and
+//! pass the example's path relative to it (`examples/…`), so the examples themselves are tested,
+//! not copies. `NO_COLOR` is removed from the environment of every child process. The
 //! snapshots of the reference program's dumps are behavior: review every change by hand.
 #![cfg(test)]
 
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
@@ -15,13 +18,12 @@ use tempfile::TempDir;
 const REFERENCE_PROGRAM: &str =
     "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
 
-/// The first Milestone 2 reference program `comptime answer()` (epic #118).
-const COMPTIME_ANSWER_PROGRAM: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n";
+/// The first Milestone 2 reference program `comptime answer()`, relative to the repository root.
+const COMPTIME_ANSWER_EXAMPLE: &str = "examples/comptime-answer.bs";
 
-/// The second Milestone 2 reference program, with a `comptime let` (epic #118).
-const COMPTIME_LET_PROGRAM: &str = "function answer() ~> I32 {\n    42\n}\n\n\
-     function main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
+/// The second Milestone 2 reference program, with a `comptime let`, relative to the repository
+/// root.
+const COMPTIME_LET_EXAMPLE: &str = "examples/comptime-let.bs";
 
 /// A program with compile-time code, a failed evaluation (endless recursion) and a semantic
 /// error.
@@ -103,6 +105,34 @@ impl Workspace {
     }
 }
 
+/// The repository root, the working directory for dumps of the examples.
+fn repository_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Runs `backseat <args>` in the repository root, with `NO_COLOR` removed from its environment.
+fn backseat_in_repository_root(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_backseat"))
+        .args(args)
+        .current_dir(repository_root())
+        .env_remove("NO_COLOR")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// Runs `backseat dump <args> <example>` in the repository root on `example`, a path relative to
+/// it, asserts that it succeeded with nothing on stderr and returns stdout.
+fn dump_example(example: &str, args: &[&str]) -> String {
+    let mut command = vec!["dump"];
+    command.extend_from_slice(args);
+    command.push(example);
+    let output = backseat_in_repository_root(&command);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "", "{args:?}");
+    stdout(&output)
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).unwrap()
 }
@@ -158,50 +188,30 @@ fn dumps_llvm_ir_of_reference_program() {
 
 #[test]
 fn dumps_bir_of_comptime_answer_program() {
-    insta::assert_snapshot!(dump_program(
-        "comptime-answer.bs",
-        COMPTIME_ANSWER_PROGRAM,
-        &["bir"]
-    ));
+    insta::assert_snapshot!(dump_example(COMPTIME_ANSWER_EXAMPLE, &["bir"]));
 }
 
 #[test]
 fn dumps_bir_with_comptime_units_of_comptime_answer_program() {
-    let dump = dump_program(
-        "comptime-answer.bs",
-        COMPTIME_ANSWER_PROGRAM,
-        &["bir", "--comptime"],
-    );
+    let dump = dump_example(COMPTIME_ANSWER_EXAMPLE, &["bir", "--comptime"]);
     insta::assert_snapshot!(dump);
     // The flag only appends to the BIR dump, and `--comptime` may come first.
-    let bir = dump_program("comptime-answer.bs", COMPTIME_ANSWER_PROGRAM, &["bir"]);
+    let bir = dump_example(COMPTIME_ANSWER_EXAMPLE, &["bir"]);
     assert!(dump.starts_with(&format!("{bir}\n")), "{dump}");
     assert_eq!(
-        dump_program(
-            "comptime-answer.bs",
-            COMPTIME_ANSWER_PROGRAM,
-            &["--comptime", "bir"]
-        ),
+        dump_example(COMPTIME_ANSWER_EXAMPLE, &["--comptime", "bir"]),
         dump
     );
 }
 
 #[test]
 fn dumps_bir_of_comptime_let_program() {
-    insta::assert_snapshot!(dump_program(
-        "comptime-let.bs",
-        COMPTIME_LET_PROGRAM,
-        &["bir"]
-    ));
+    insta::assert_snapshot!(dump_example(COMPTIME_LET_EXAMPLE, &["bir"]));
 }
 
 #[test]
 fn dumps_bir_with_comptime_units_of_comptime_let_program() {
-    insta::assert_snapshot!(dump_program(
-        "comptime-let.bs",
-        COMPTIME_LET_PROGRAM,
-        &["bir", "--comptime"]
-    ));
+    insta::assert_snapshot!(dump_example(COMPTIME_LET_EXAMPLE, &["bir", "--comptime"]));
 }
 
 #[test]
@@ -244,13 +254,14 @@ fn bir_with_comptime_units_of_invalid_file_prints_only_diagnostics() {
 
 #[test]
 fn comptime_with_other_stages_is_a_usage_error() {
-    let workspace = Workspace::with_file("answer.bs", COMPTIME_ANSWER_PROGRAM);
-    let output = workspace.backseat(&["dump", "llvm-ir", "--comptime", "answer.bs"]);
+    let output =
+        backseat_in_repository_root(&["dump", "llvm-ir", "--comptime", COMPTIME_ANSWER_EXAMPLE]);
     assert_eq!(output.status.code(), Some(EXIT_USAGE));
     assert_eq!(stdout(&output), "");
     insta::assert_snapshot!(stderr(&output));
     for stage in ["tokens", "cst", "ast"] {
-        let output = workspace.backseat(&["dump", stage, "answer.bs", "--comptime"]);
+        let output =
+            backseat_in_repository_root(&["dump", stage, COMPTIME_ANSWER_EXAMPLE, "--comptime"]);
         assert_eq!(output.status.code(), Some(EXIT_USAGE), "{stage}");
         assert_eq!(stdout(&output), "", "{stage}");
         assert!(

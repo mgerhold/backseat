@@ -58,6 +58,19 @@ echo $?   # 42
 
 `build` links with `clang` and `ld.lld` from the environment.
 
+### Compile-time examples
+
+Two examples compute the same value at compile time ([decision 0009](docs/decisions/0009-compile-time-expressions.md)). [`examples/comptime-answer.bs`](examples/comptime-answer.bs) calls `answer()` with `comptime`; [`examples/comptime-let.bs`](examples/comptime-let.bs) binds the result to a compile-time-only binding with `comptime let` and transfers its value to runtime with `comptime value`. Both exit with 42, like `examples/answer.bs`, but the executable contains the constant 42 instead of a call of `answer`, which the BIR dump shows:
+
+```sh
+cargo run -q -p backseat-cli -- build examples/comptime-answer.bs -o target/comptime-answer
+./target/comptime-answer
+echo $?   # 42
+cargo run -q -p backseat-cli -- dump bir examples/comptime-answer.bs
+# in `main`: %0 = const 42: I32 (no call of `answer`)
+cargo run -q -p backseat-cli -- dump bir --comptime examples/comptime-let.bs   # also the compile-time evaluation units
+```
+
 ### Using the CLI
 
 In the commands below, `backseat` stands for the built executable `target/debug/backseat` (after `cargo build`) or for `cargo run -q -p backseat-cli --`.

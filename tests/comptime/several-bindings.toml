@@ -1,0 +1,9 @@
+# Several compile-time-only bindings, one initialized from another; an unused
+# binding is valid without a warning, and only the last one is transferred to
+# runtime (decision 0009 §6–§8).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

@@ -79,21 +79,19 @@ fn invalid_file_reports_syntax_and_semantic_diagnostics() {
     );
 }
 
+/// The path of the example `name` in the repository's `examples/` directory. Tests read the
+/// examples from their own paths (not copies), so that changes to them are tested.
+fn example(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(name)
+}
+
 #[test]
-fn compile_time_programs_check_without_diagnostics() {
+fn compile_time_examples_check_without_diagnostics() {
     // The reference programs of Milestone 2 (decision 0009). Checking evaluates them.
-    let dir = TempDir::new().unwrap();
-    for (name, text) in [
-        (
-            "comptime-answer.bs",
-            "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n",
-        ),
-        (
-            "comptime-let.bs",
-            "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n",
-        ),
-    ] {
-        let compilation = Compilation::load(write_file(&dir, name, text)).unwrap();
+    for name in ["comptime-answer.bs", "comptime-let.bs"] {
+        let compilation = Compilation::load(example(name)).unwrap();
         assert_eq!(compilation.diagnostics().unwrap(), [], "{name}");
     }
 }
@@ -130,12 +128,7 @@ fn a_canceled_analysis_is_an_internal_error() {
     // The driver itself never cancels (decision 0011, §3); its caller cancels through a clone
     // of the flag of the configured policy.
     let dir = TempDir::new().unwrap();
-    let path = write_file(
-        &dir,
-        "comptime-answer.bs",
-        "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n",
-    );
-    let mut compilation = Compilation::load(&path).unwrap();
+    let mut compilation = Compilation::load(example("comptime-answer.bs")).unwrap();
     let cancellation = CancellationFlag::default();
     compilation.set_execution_policy(ExecutionPolicy {
         cancellation: cancellation.clone(),

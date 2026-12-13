@@ -1,0 +1,11 @@
+function first() ~> I32 {
+    comptime second()
+}
+
+function second() ~> I32 {
+    comptime first()
+}
+
+function main() ~> I32 {
+    first()
+}

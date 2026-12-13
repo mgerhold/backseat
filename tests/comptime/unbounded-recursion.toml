@@ -1,0 +1,13 @@
+# Endless recursion at compile time is bounded by the default execution policy
+# (decision 0011) and reported as a diagnostic instead of hanging the compiler
+# (roadmap §4).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0043"
+message = "compile-time evaluation exceeded the call depth limit of 1024"
+line = 6
+column = 5

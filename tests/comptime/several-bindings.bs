@@ -1,0 +1,14 @@
+function zero() ~> I32 {
+    0
+}
+
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    comptime let first = zero();
+    comptime let second = answer();
+    comptime let third = second;
+    comptime third
+}

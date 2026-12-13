@@ -14,19 +14,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use backseat_driver::{BuildOptions, BuildOutcome, Compilation, DriverError, LinkerDriver};
+use backseat_base::Target;
+use backseat_driver::{
+    BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage, LinkerDriver,
+};
 use tempfile::TempDir;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
 const REFERENCE_PROGRAM: &str =
     "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
-
-/// The first compile-time reference program of Milestone 2 (`comptime answer()`).
-const COMPTIME_ANSWER: &str =
-    "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime answer()\n}\n";
-
-/// The second compile-time reference program of Milestone 2 (`comptime let`).
-const COMPTIME_LET: &str = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    comptime let value = answer();\n    comptime value\n}\n";
 
 /// Endless recursion at compile time, which exceeds the call-depth limit.
 const RECURSION: &str =
@@ -158,26 +154,62 @@ fn reference_program_exits_with_42() {
     project.assert_temp_root_empty();
 }
 
-#[test]
-fn reference_example_builds_and_exits_with_42() {
-    // The example in the repository, read from its own path (not a copy), so that changes to it
-    // are tested.
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/answer.bs");
+/// The path of the example `name` in the repository's `examples/` directory. Tests read the
+/// examples from their own paths (not copies), so that changes to them are tested.
+fn example(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(name)
+}
+
+/// Builds the example `name` into a fresh directory, runs the executable and returns the
+/// compilation and the exit code.
+fn build_and_run_example(name: &str) -> (Compilation, Option<i32>) {
     let dir = TempDir::new().unwrap();
-    let output = dir.path().join("answer");
+    let output = dir.path().join("program");
     let options = BuildOptions {
         output: Some(output.clone()),
         temp_root: Some(dir.path().to_owned()),
         ..BuildOptions::default()
     };
+    let compilation = Compilation::load(example(name)).unwrap();
 
-    let outcome = Compilation::load(&example)
+    let outcome = compilation.build(&options).unwrap();
+
+    assert_eq!(outcome, BuildOutcome::Executable(output.clone()), "{name}");
+    (compilation, run(&output).code())
+}
+
+/// The BIR dump of `compilation` after the signature of `main`, which is the last function of
+/// every example.
+fn bir_of_main(compilation: &Compilation) -> String {
+    let DumpOutcome::Text(bir) = compilation
+        .dump(DumpStage::Bir, Target::x86_64_unknown_linux_gnu())
         .unwrap()
-        .build(&options)
-        .unwrap();
+    else {
+        panic!("the BIR was not dumped");
+    };
+    let (_, main) = bir.split_once(" main() ~> I32 {").unwrap();
+    main.to_owned()
+}
 
-    assert_eq!(outcome, BuildOutcome::Executable(output.clone()));
-    assert_eq!(run(&output).code(), Some(42));
+#[test]
+fn examples_build_and_exit_with_42() {
+    // The compile-time examples produce the same exit status as their runtime counterpart
+    // `answer.bs`, and the runtime body of `main` contains the value computed at compile time
+    // instead of a call of `answer` (`fn0`) at that site (roadmap §4).
+    let (runtime, status) = build_and_run_example("answer.bs");
+    assert_eq!(status, Some(42));
+    let main = bir_of_main(&runtime);
+    assert!(main.contains("%0 = call const fn0()"), "{main}");
+    for name in ["comptime-answer.bs", "comptime-let.bs"] {
+        let (compilation, status) = build_and_run_example(name);
+        assert_eq!(status, Some(42), "{name}");
+        let main = bir_of_main(&compilation);
+        assert!(main.contains("%0 = const 42: I32"), "{name}: {main}");
+        assert!(!main.contains("call"), "{name}: {main}");
+        assert!(!main.contains("fn0"), "{name}: {main}");
+    }
 }
 
 #[test]
@@ -396,13 +428,6 @@ fn failing_program_returns_diagnostics_and_writes_nothing() {
     assert!(!output.exists());
     assert_eq!(project.files(), ["mismatch.bs"]);
     project.assert_temp_root_empty();
-}
-
-#[test]
-fn compile_time_reference_programs_exit_with_42() {
-    // The value is computed at compile time and built into the executable as a constant.
-    assert_eq!(exit_code(COMPTIME_ANSWER), 42);
-    assert_eq!(exit_code(COMPTIME_LET), 42);
 }
 
 #[test]
