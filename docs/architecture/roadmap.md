@@ -111,7 +111,7 @@ function main() ~> I32 {
 }
 ```
 
-Add a second example using `comptime let` and explicit value transfer to runtime. Exact test spellings must follow the supported language subset.
+Add a second example using `comptime let` and explicit value transfer to runtime. Exact test spellings must follow the supported language subset. Both examples exist as `examples/comptime-answer.bs` and `examples/comptime-let.bs`, in the spellings of [decision 0009](../decisions/0009-compile-time-expressions.md).
 
 ### Deliverables
 
