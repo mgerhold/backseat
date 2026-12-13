@@ -1,0 +1,2 @@
+exit 42
+interpret failed interpreting `main` exceeded its budget of 10 steps (in `g`, called from `main`)

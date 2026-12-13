@@ -27,6 +27,13 @@
 //!   BIR and LLVM IR need a program without errors and are [`DumpOutcome::HasErrors`] otherwise.
 //!   [`Compilation::dump_diagnostics`] selects the diagnostics of a stage: lexical for tokens,
 //!   lexical and syntax for CST and AST, and all (including semantic) for BIR and LLVM IR.
+//! - **Interpret:** [`Compilation::interpret_main`] runs the program's `main` function with
+//!   the compile-time interpreter (`backseat_sema::Database::interpret`) and returns
+//!   [`InterpretOutcome::Returned`] with its `I32` result, [`InterpretOutcome::NotPerformed`]
+//!   if `main` is missing or it or a function it calls has errors, or
+//!   [`InterpretOutcome::Failed`] with a message for an exhausted step budget or an exceeded
+//!   call-depth limit. The fixture tests compare the result with the native exit status
+//!   (differential execution, decision 0010-interpreter-and-host-interface, §9).
 //! - **Errors:** problems that are not errors in the program, such as an unreadable source file,
 //!   a missing or failing linker or a compiler bug, are reported as [`DriverError`]. Each has
 //!   a diagnostic code ([`DriverError::code`]), grouped by cause, under which applications
@@ -34,7 +41,8 @@
 //!   (decision 0011-execution-policy, §3, see [Configuration](#configuration)); the driver
 //!   itself never cancels them. A canceled analysis is an internal error
 //!   ([`InternalError::Canceled`]) of [`Compilation::diagnostics`],
-//!   [`Compilation::has_errors`], [`Compilation::build`] and [`Compilation::dump`].
+//!   [`Compilation::has_errors`], [`Compilation::build`], [`Compilation::dump`] and
+//!   [`Compilation::interpret_main`].
 //!
 //! The intermediate representations are reachable through [`Compilation::parse`] (CST) and
 //! [`Compilation::database`] (semantic queries and BIR).
@@ -103,11 +111,13 @@
 mod compilation;
 mod config;
 mod error;
+mod interpret;
 mod link;
 
 pub use compilation::{BuildOutcome, Compilation, DumpOutcome, DumpStage, default_output_path};
 pub use config::{BuildOptions, DEFAULT_LINKER_DRIVER, LINKER_OVERRIDE_VARIABLE, LinkerDriver};
 pub use error::{DriverError, InternalError};
+pub use interpret::InterpretOutcome;
 
 // Re-exported so that callers configure the execution policy without depending on sema.
 pub use backseat_sema::{CancellationFlag, ExecutionPolicy};

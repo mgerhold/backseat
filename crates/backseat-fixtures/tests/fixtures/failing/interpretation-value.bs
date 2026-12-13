@@ -1,0 +1,2 @@
+exit 42
+interpret 300

@@ -27,6 +27,8 @@ pub struct ObservedOutcome {
     diagnostics: Diagnostics,
     /// The program execution, if the program was run.
     run: Option<ObservedRun>,
+    /// The interpretation of `main`, if it was interpreted.
+    interpretation: Option<ObservedInterpretation>,
 }
 
 impl ObservedOutcome {
@@ -47,6 +49,7 @@ impl ObservedOutcome {
             file,
             diagnostics,
             run: None,
+            interpretation: None,
         }
     }
 
@@ -54,6 +57,14 @@ impl ObservedOutcome {
     #[must_use]
     pub fn with_run(mut self, run: ObservedRun) -> Self {
         self.run = Some(run);
+        self
+    }
+
+    /// Adds the observed interpretation of the program's `main` function, the interpreted half
+    /// of the differential check.
+    #[must_use]
+    pub fn with_interpretation(mut self, interpretation: ObservedInterpretation) -> Self {
+        self.interpretation = Some(interpretation);
         self
     }
 
@@ -85,6 +96,12 @@ impl ObservedOutcome {
     #[must_use]
     pub const fn run(&self) -> Option<&ObservedRun> {
         self.run.as_ref()
+    }
+
+    /// The observed interpretation of `main`, or `None` if it was not interpreted.
+    #[must_use]
+    pub const fn interpretation(&self) -> Option<&ObservedInterpretation> {
+        self.interpretation.as_ref()
     }
 }
 
@@ -139,6 +156,49 @@ impl fmt::Display for Termination {
             Self::Abnormal(description) => {
                 write!(formatter, "abnormal termination ({description})")
             }
+        }
+    }
+}
+
+/// How the interpretation of a program's `main` function by the compile-time interpreter ended
+/// (differential execution, decision record 0010-interpreter-and-host-interface, §9).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ObservedInterpretation {
+    /// `main` returned this `I32` value. Its low 8 bits must equal the expected exit status.
+    Returned(i32),
+    /// `main` was not interpreted because it or a function it calls has errors, or because the
+    /// program has no `main`.
+    NotPerformed,
+    /// The interpretation failed, e.g. because it exhausted its step budget; the string
+    /// describes the error and its call stack.
+    Failed(String),
+}
+
+impl ObservedInterpretation {
+    /// The exit status that the interpreted `main` corresponds to: the low 8 bits of its
+    /// result in two's complement (`result & 0xFF`, decision record
+    /// 0006-entry-point-and-linking, §1), or `None` if it returned no value.
+    #[must_use]
+    pub const fn exit_status(&self) -> Option<i32> {
+        match self {
+            Self::Returned(value) => Some(*value & 0xFF),
+            Self::NotPerformed | Self::Failed(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for ObservedInterpretation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Returned(value) => {
+                write!(
+                    formatter,
+                    "returned {value} (exit status {})",
+                    *value & 0xFF
+                )
+            }
+            Self::NotPerformed => formatter.write_str("was not performed"),
+            Self::Failed(message) => write!(formatter, "failed: {message}"),
         }
     }
 }

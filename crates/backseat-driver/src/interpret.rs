@@ -1,0 +1,186 @@
+//! The result of interpreting a program's `main` function
+//! ([`Compilation::interpret_main`](crate::Compilation::interpret_main)) and the message of a
+//! failed run.
+
+use backseat_ast::Ast;
+use backseat_ir::FuncId;
+use backseat_sema::{EvaluationError, EvaluationErrorKind, FrameInfo};
+
+/// The most stack entries, after collapsing, that the message of a failed run names.
+const MAX_STACK_ENTRIES: usize = 8;
+
+/// The result of [`Compilation::interpret_main`](crate::Compilation::interpret_main): the
+/// program's `main` function run by the compile-time interpreter (decision
+/// 0010-interpreter-and-host-interface, §9).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum InterpretOutcome {
+    /// `main` returned this `I32` value. Its low 8 bits are the exit status that the native
+    /// executable produces (decision 0006-entry-point-and-linking, §1).
+    Returned(i32),
+    /// `main` was not run: the file has no `main` function, or `main` or a function it calls
+    /// has errors, which [`Compilation::diagnostics`](crate::Compilation::diagnostics) reports.
+    NotPerformed,
+    /// The run failed with a program error, an exhausted step budget or an exceeded call-depth
+    /// limit. The message names the error and the call stack, innermost first, e.g.
+    /// "interpreting `main` exceeded its budget of 10000000 steps (in `g`, called from
+    /// `main`)".
+    Failed(String),
+}
+
+/// The message of [`InterpretOutcome::Failed`] for the run of `main` that failed with `error`,
+/// naming the functions of the stack with their names in `ast`.
+///
+/// The stack follows in parentheses, innermost first: "in `g`, called from `f`, called from
+/// `main`". Consecutive entries with the same function collapse into one with a count ("in `f`
+/// (1023 times)"); at most [`MAX_STACK_ENTRIES`] entries are named, followed by "… and N more
+/// frames".
+pub(crate) fn failure_message(ast: &Ast, error: &EvaluationError) -> String {
+    let message = match &error.kind {
+        EvaluationErrorKind::StepBudgetExhausted { budget } => {
+            format!("interpreting `main` exceeded its budget of {budget} steps")
+        }
+        EvaluationErrorKind::CallDepthExceeded { limit } => {
+            format!("interpreting `main` exceeded the call depth limit of {limit}")
+        }
+        kind @ (EvaluationErrorKind::Host(_)
+        | EvaluationErrorKind::Internal(_)
+        | EvaluationErrorKind::Canceled
+        | EvaluationErrorKind::Abandoned) => format!("interpreting `main` failed: {kind}"),
+    };
+    let entries = collapse(&error.stack);
+    let mut parts = Vec::new();
+    let mut hidden = 0_usize;
+    for (index, (function, count)) in entries.into_iter().enumerate() {
+        if index >= MAX_STACK_ENTRIES {
+            hidden = hidden.saturating_add(count);
+            continue;
+        }
+        let name = function_name(ast, function);
+        let times = if count > 1 {
+            format!(" ({count} times)")
+        } else {
+            String::new()
+        };
+        let prefix = if index == 0 { "in" } else { "called from" };
+        parts.push(format!("{prefix} `{name}`{times}"));
+    }
+    if hidden > 0 {
+        let frames = if hidden == 1 { "frame" } else { "frames" };
+        parts.push(format!("… and {hidden} more {frames}"));
+    }
+    if parts.is_empty() {
+        message
+    } else {
+        format!("{message} ({})", parts.join(", "))
+    }
+}
+
+/// Collapses consecutive entries of `stack` with the same function into one entry with their
+/// count. The entry frame (`None`) is `main` itself.
+fn collapse(stack: &[FrameInfo]) -> Vec<(Option<FuncId>, usize)> {
+    let mut entries: Vec<(Option<FuncId>, usize)> = Vec::new();
+    for frame in stack {
+        match entries.last_mut() {
+            Some((function, count)) if *function == frame.function => {
+                *count = count.saturating_add(1);
+            }
+            _ => entries.push((frame.function, 1)),
+        }
+    }
+    entries
+}
+
+/// The name of the function of a stack entry: `main` for the entry frame, otherwise the name of
+/// the function in `ast` (the BIR function `fnN` is the `N`-th function of the file), or its ID
+/// if it has no name.
+fn function_name(ast: &Ast, function: Option<FuncId>) -> String {
+    let Some(id) = function else {
+        return String::from("main");
+    };
+    usize::try_from(id.index())
+        .ok()
+        .and_then(|index| ast.functions().nth(index))
+        .and_then(|(_, function)| function.name())
+        .map_or_else(|| id.to_string(), |name| name.text().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use backseat_base::SourceMap;
+
+    use super::*;
+
+    /// The AST of `function f() …`, `function g() …` and `function main() …`, so `fn0` is `f`,
+    /// `fn1` is `g` and `fn2` is `main`.
+    fn ast() -> Ast {
+        let text = "function f() ~> I32 { g() }\nfunction g() ~> I32 { 1 }\nfunction main() ~> I32 { f() }\n";
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        backseat_ast::lower(&parse).unwrap()
+    }
+
+    /// The stack entry of the BIR function `fnN`, or the entry frame for `None`.
+    fn frame(function: Option<u32>) -> FrameInfo {
+        FrameInfo {
+            function: function.map(FuncId::new),
+            call_span: None,
+        }
+    }
+
+    #[test]
+    fn budget_message_names_the_stack_innermost_first() {
+        let error = EvaluationError {
+            kind: EvaluationErrorKind::StepBudgetExhausted { budget: 5 },
+            stack: vec![frame(Some(1)), frame(Some(0)), frame(None)],
+        };
+        assert_eq!(
+            failure_message(&ast(), &error),
+            "interpreting `main` exceeded its budget of 5 steps \
+             (in `g`, called from `f`, called from `main`)"
+        );
+    }
+
+    #[test]
+    fn depth_message_collapses_repeated_frames_and_caps_the_entries() {
+        let mut stack = vec![frame(Some(0)); 3];
+        for index in 0..10 {
+            stack.push(frame(Some(index % 2)));
+        }
+        stack.push(frame(None));
+        let error = EvaluationError {
+            kind: EvaluationErrorKind::CallDepthExceeded { limit: 14 },
+            stack,
+        };
+        // `f` 4 times (3 and the first of the alternation), then `g`, `f`, …: 11 entries with
+        // the entry frame. 8 are named; the other 3 (`f`, `g`, `main`) hold one frame each.
+        assert_eq!(
+            failure_message(&ast(), &error),
+            "interpreting `main` exceeded the call depth limit of 14 \
+             (in `f` (4 times), called from `g`, called from `f`, called from `g`, \
+             called from `f`, called from `g`, called from `f`, called from `g`, \
+             … and 3 more frames)"
+        );
+    }
+
+    #[test]
+    fn other_kinds_and_unknown_functions_are_named_as_they_are() {
+        let error = EvaluationError {
+            kind: EvaluationErrorKind::Abandoned,
+            stack: vec![frame(Some(7)), frame(Some(2))],
+        };
+        assert_eq!(
+            failure_message(&ast(), &error),
+            "interpreting `main` failed: the host abandoned the evaluation \
+             (in `fn7`, called from `main`)"
+        );
+        let error = EvaluationError {
+            kind: EvaluationErrorKind::Canceled,
+            stack: Vec::new(),
+        };
+        assert_eq!(
+            failure_message(&ast(), &error),
+            "interpreting `main` failed: compile-time evaluation was canceled"
+        );
+    }
+}
