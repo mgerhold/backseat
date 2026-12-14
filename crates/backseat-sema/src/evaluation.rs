@@ -106,6 +106,7 @@ use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
 use crate::database::{Database, span_owns_error};
 use crate::resolve::{node_span, with_primary};
 use crate::scope::Context;
+use crate::walk::{ExprWalk, WalkEvent};
 
 /// Code of the diagnostic for an evaluation that depends on its own result.
 const EVALUATION_CYCLE: &str = "E0041";
@@ -295,23 +296,25 @@ impl Sites {
             }
             // A pre-order walk visits the transfers in source order. The
             // operand of a transfer is a compile-time context, so it contains
-            // no further transfers.
-            let mut stack: Vec<ExprId> = block.tail().into_iter().collect();
-            while let Some(expr) = stack.pop() {
-                match ast.expr(expr) {
-                    Some(Expr::Comptime { .. })
-                        if db.body_scopes().context(expr) == Some(Context::Runtime) =>
-                    {
-                        list.push(EvaluationSite::Transfer(expr));
+            // no further transfers and is skipped.
+            if let Some(tail) = block.tail() {
+                let mut walk = ExprWalk::new(ast, tail);
+                while let Some(event) = walk.next() {
+                    let WalkEvent::Enter(expr) = event else {
+                        continue;
+                    };
+                    match ast.expr(expr) {
+                        Some(Expr::Comptime { .. }) => {
+                            if db.body_scopes().context(expr) == Some(Context::Runtime) {
+                                list.push(EvaluationSite::Transfer(expr));
+                            }
+                            walk.skip_children();
+                        }
+                        Some(
+                            Expr::Call { .. } | Expr::IntLiteral(_) | Expr::Name(_) | Expr::Error,
+                        )
+                        | None => {}
                     }
-                    Some(Expr::Call { callee, args }) => {
-                        stack.extend(args.iter().rev());
-                        stack.push(*callee);
-                    }
-                    Some(
-                        Expr::Comptime { .. } | Expr::IntLiteral(_) | Expr::Name(_) | Expr::Error,
-                    )
-                    | None => {}
                 }
             }
             for &site in &list {

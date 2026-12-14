@@ -20,6 +20,7 @@ use crate::database::{Database, Definition};
 use crate::resolve::{check_name_use, function_name_span, node_span, with_primary};
 use crate::scope::Context;
 use crate::ty::Type;
+use crate::walk::{ExprWalk, WalkEvent};
 
 /// Code of the diagnostic for an integer literal outside the range of
 /// `I32`.
@@ -76,26 +77,16 @@ fn body_roots(db: &Database, block: &Block) -> Vec<ExprId> {
 
 /// Infers the types of the expression `root` and its subexpressions.
 ///
-/// Children are inferred before their parents. The walk uses an explicit
-/// stack instead of recursion, so deeply nested calls cannot overflow the
-/// call stack.
+/// Each expression is inferred at its `Exit` event, so children are
+/// inferred before their parents. The [`ExprWalk`] does not recurse, so
+/// deeply nested calls cannot overflow the call stack.
 fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
-    // Each entry is an expression and whether its children are inferred.
-    let mut stack = vec![(root, false)];
-    while let Some((id, children_inferred)) = stack.pop() {
+    for event in ExprWalk::new(db.ast(), root) {
+        let WalkEvent::Exit(id) = event else {
+            continue;
+        };
         let ty = match db.ast().expr(id) {
-            Some(Expr::Call { callee, args }) if !children_inferred => {
-                stack.push((id, true));
-                stack.extend(args.iter().rev().map(|&arg| (arg, false)));
-                stack.push((*callee, false));
-                continue;
-            }
             Some(Expr::Call { callee, .. }) => call_type(db, types.get(callee)),
-            Some(Expr::Comptime { operand }) if !children_inferred => {
-                stack.push((id, true));
-                stack.push((*operand, false));
-                continue;
-            }
             Some(Expr::Comptime { operand }) => {
                 comptime_type(db, id, types.get(operand).cloned().unwrap_or(Type::Error))
             }
@@ -281,11 +272,14 @@ fn closing_brace_span(db: &Database, function: &Function) -> Option<Span> {
 /// unresolved names, types used as values, out-of-range literals, calls of
 /// values that are not functions and wrong argument counts.
 ///
-/// Uses an explicit stack instead of recursion, so deeply nested calls
-/// cannot overflow the call stack.
+/// The problems are reported in a pre-order walk, at the `Enter` event of
+/// each expression. The [`ExprWalk`] does not recurse, so deeply nested
+/// calls cannot overflow the call stack.
 fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
+    for event in ExprWalk::new(db.ast(), root) {
+        let WalkEvent::Enter(id) = event else {
+            continue;
+        };
         match db.ast().expr(id) {
             Some(Expr::Name(name)) => diagnostics.extend(check_name_use(db, id, name)),
             Some(Expr::IntLiteral(value)) => {
@@ -308,12 +302,9 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                 diagnostics.extend(check_callable(db, *callee));
                 diagnostics.extend(check_call_through_binding(db, *callee));
                 diagnostics.extend(check_argument_count(db, *callee, args));
-                stack.extend(args.iter().rev());
-                stack.push(*callee);
             }
             Some(Expr::Comptime { operand }) => {
                 diagnostics.extend(check_transfer(db, id, *operand));
-                stack.push(*operand);
             }
             Some(Expr::Error) | None => {}
         }

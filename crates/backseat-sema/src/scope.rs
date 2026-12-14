@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use backseat_ast::{Ast, Binding, BindingId, Expr, ExprId, FunctionId, Stmt};
 
 use crate::database::{Database, Definition};
+use crate::walk::{ExprWalk, WalkEvent};
 
 /// The functions declared in one file, keyed by name.
 ///
@@ -122,8 +123,12 @@ impl BodyScopes {
     /// with the bindings `bindings` in scope, and records the context of it
     /// and its subexpressions.
     ///
-    /// Uses an explicit stack instead of recursion, so deeply nested
-    /// expressions cannot overflow the call stack.
+    /// The operand of a `comptime` expression is a compile-time context, so
+    /// the walk tracks the outermost `comptime` expression it is inside of
+    /// from its `Enter` to its `Exit` event; a nested `comptime` (reported
+    /// by the parser) stays in the compile-time context. The [`ExprWalk`]
+    /// does not recurse, so deeply nested expressions cannot overflow the
+    /// call stack.
     fn walk(
         &mut self,
         db: &Database,
@@ -131,10 +136,26 @@ impl BodyScopes {
         context: Context,
         bindings: &HashMap<&str, BindingId>,
     ) {
-        let mut stack = vec![(root, context)];
-        while let Some((id, context)) = stack.pop() {
+        let ast = db.ast();
+        // The outermost `comptime` expression that the walk is inside of.
+        let mut outermost_comptime = None;
+        for event in ExprWalk::new(ast, root) {
+            let id = match event {
+                WalkEvent::Enter(id) => id,
+                WalkEvent::Exit(id) => {
+                    if outermost_comptime == Some(id) {
+                        outermost_comptime = None;
+                    }
+                    continue;
+                }
+            };
+            let context = if outermost_comptime.is_some() {
+                Context::CompileTime
+            } else {
+                context
+            };
             self.contexts.insert(id, context);
-            match db.ast().expr(id) {
+            match ast.expr(id) {
                 Some(Expr::Name(name)) => {
                     let definition = bindings.get(name.as_str()).map_or_else(
                         || db.lookup(name),
@@ -144,15 +165,10 @@ impl BodyScopes {
                         self.names.insert(id, definition);
                     }
                 }
-                Some(Expr::Call { callee, args }) => {
-                    stack.extend(args.iter().rev().map(|&arg| (arg, context)));
-                    stack.push((*callee, context));
+                Some(Expr::Comptime { .. }) => {
+                    outermost_comptime.get_or_insert(id);
                 }
-                // The operand of a `comptime` expression is a compile-time
-                // context; a nested `comptime` (reported by the parser)
-                // stays in it.
-                Some(Expr::Comptime { operand }) => stack.push((*operand, Context::CompileTime)),
-                Some(Expr::IntLiteral(_) | Expr::Error) | None => {}
+                Some(Expr::Call { .. } | Expr::IntLiteral(_) | Expr::Error) | None => {}
             }
         }
     }
