@@ -414,7 +414,8 @@ fn a_function_that_is_not_in_the_input_is_an_internal_error() {
     let analyzed = Analyzed::new("function main() ~> I32 { 0 }\n");
     let foreign = other.function("main");
     assert!(analyzed.db.ast().function(foreign).is_none());
-    let error = internal(analyzed.db.interpret(foreign).unwrap());
+    let result = analyzed.db.interpret(foreign).unwrap();
+    let error = internal(result.clone());
     assert!(
         matches!(
             &error,
@@ -423,11 +424,20 @@ fn a_function_that_is_not_in_the_input_is_an_internal_error() {
         ),
         "{error:?}"
     );
-    // The message says "internal error" only where it is reported.
+    // The message says "internal compiler error" once, where it is reported:
+    // the nested error has no prefix, and `InterpretError::Internal` adds it.
     assert_eq!(
         error.to_string(),
         format!(
             "the function {foreign} cannot be interpreted: the AST has no node {}",
+            NodeId::from(foreign)
+        )
+    );
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        format!(
+            "internal compiler error: the function {foreign} cannot be interpreted: the AST \
+             has no node {}",
             NodeId::from(foreign)
         )
     );
