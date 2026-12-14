@@ -80,7 +80,7 @@ class Counter {
 
 ### 2.3 Lexical structure
 
-> **Decided** in [decision 0005](../decisions/0005-milestone-1-grammar.md). The record is authoritative for the details, the full grammar of the Milestone 1 subset and the rules marked provisional there (literal type, built-in `I32` scope, empty parameter lists, absence of statements and separators). [Decision 0009](../decisions/0009-compile-time-expressions.md) amends it for Milestone 2 with the keywords `comptime` and `let`, the `;` token and the `comptime let` statement. *Proposed for Milestone 3a:* [decision 0013](../decisions/0013-compile-time-blocks.md) (not yet accepted) adds compile-time blocks among the declarations, expression statements, the built-in type `Unit` and the keyword `unit` for its value (both spellings provisional).
+> **Decided** in [decision 0005](../decisions/0005-milestone-1-grammar.md). The record is authoritative for the details, the full grammar of the Milestone 1 subset and the rules marked provisional there (literal type, built-in `I32` scope, empty parameter lists, absence of statements and separators). [Decision 0009](../decisions/0009-compile-time-expressions.md) amends it for Milestone 2 with the keywords `comptime` and `let`, the `;` token and the `comptime let` statement.
 
 - **Source text** is UTF-8. Whitespace is space, tab, `\n` and `\r\n`; a lone `\r`, other Unicode whitespace and a byte order mark are errors (the byte order mark provisionally).
 - **Comments:** `//` line comments up to the end of the line, and `/* */` block comments, which **nest**. Doc comments are not specified yet; `///` and `/** */` are ordinary comments for now.
@@ -357,8 +357,6 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 ## 14. Compile-time execution and runtime boundary
 
 > **Milestone 2 subset** decided in [decision 0009](../decisions/0009-compile-time-expressions.md): `comptime <expression>` (lowest-precedence prefix, core syntax) and the statement `comptime let <name> = <expression>;` with Rust-style shadowing; a binding used at runtime is an error; only `I32` values are transferred to runtime (provisional); every compile-time evaluation runs once per compilation, in source order within a body. `comptime { ... }`, runtime `let` and type annotations on bindings are not supported yet. The rules marked provisional there are not long-term semantics.
-
-> **Milestone 3a subset** proposed in [decision 0013](../decisions/0013-compile-time-blocks.md) (not yet accepted): `comptime { … }` among the declarations only, as an unnamed declaration named `comptime@L:C` in diagnostics; inside it, expression statements and an optional tail expression whose value is discarded, without bindings; expression statements in function bodies; the built-in type `Unit` with the value `unit` (provisional spellings), not transferable to runtime. Compile-time blocks in function bodies stay unsupported.
 
 - `comptime { ... }` is an **expression** as well as an execution context.
 - A standalone `comptime` expression evaluates at compile time, including when written within an otherwise runtime function.

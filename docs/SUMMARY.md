@@ -27,4 +27,3 @@
   - [0010 — Interpreter and host interface](decisions/0010-interpreter-and-host-interface.md)
   - [0011 — Execution policy](decisions/0011-execution-policy.md)
   - [0012 — Milestone 3 slices](decisions/0012-milestone-3-slices.md)
-  - [0013 — Compile-time blocks](decisions/0013-compile-time-blocks.md)
