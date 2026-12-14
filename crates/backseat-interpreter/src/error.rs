@@ -23,10 +23,16 @@ pub struct EvaluationError {
 }
 
 /// The kinds of [`EvaluationError`].
+///
+/// An internal error, of the interpreter ([`InternalError`]) or of the host
+/// ([`HostError::Internal`]), is reported here: the message of the kind
+/// adds the prefix `internal error: ` to its description, which has none
+/// itself. Whoever nests the error in an internal error of its own uses the
+/// description instead, so that the prefix appears once.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum EvaluationErrorKind {
     /// The host refused a request.
-    #[error("{0}")]
+    #[error("{}", host_message(.0))]
     Host(HostError),
     /// The BIR cannot be executed: a compiler bug.
     #[error("internal error: {0}")]
@@ -64,6 +70,19 @@ pub struct FrameInfo {
     /// The span of the call terminator that created the frame; `None` for
     /// the entry frame and for calls without a span.
     pub call_span: Option<Span>,
+}
+
+/// The message of the refused request `error` as an [`EvaluationErrorKind`]:
+/// the description of an internal error of the host with the prefix
+/// `internal error: `, any other refusal as it is.
+fn host_message(error: &HostError) -> String {
+    match error {
+        HostError::Internal(description) => format!("internal error: {description}"),
+        HostError::HasErrors
+        | HostError::Cycle { .. }
+        | HostError::Canceled
+        | HostError::Abandoned => error.to_string(),
+    }
 }
 
 /// BIR that violates an assumption of the interpreter.
@@ -158,6 +177,10 @@ mod tests {
             (
                 EvaluationErrorKind::CallDepthExceeded { limit: 1024 },
                 "compile-time evaluation exceeded the call depth limit of 1024",
+            ),
+            (
+                EvaluationErrorKind::Host(HostError::Internal("broken".to_owned())),
+                "internal error: broken",
             ),
             (
                 EvaluationErrorKind::Canceled,

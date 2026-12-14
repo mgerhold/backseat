@@ -89,40 +89,48 @@ pub enum CheckedFunctionBir {
 ///
 /// Every variant indicates a compiler bug. The database returns this error
 /// instead of panicking (see [`Database::bir`]).
+///
+/// The message describes the violated invariant without the prefix
+/// `internal error: `: internal errors nest (an internal error of an
+/// evaluation contains the error of building its unit, and so on), so only
+/// whoever reports the error adds the prefix, once, for example the driver.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum BirBuildError {
     /// An integer literal does not fit into `I32`, although type checking
     /// reports such literals.
-    #[error("internal error: the integer literal {expr} is out of range for `I32`")]
+    #[error("the integer literal {expr} is out of range for `I32`")]
     LiteralOutOfRange {
         /// The literal.
         expr: ExprId,
     },
     /// A callee is not a name that denotes a function. Type checking
     /// reports calls of anything else.
-    #[error("internal error: the callee {expr} is not a direct reference to a function")]
+    #[error("the callee {expr} is not a direct reference to a function")]
     IndirectCallee {
         /// The callee.
         expr: ExprId,
     },
-    /// A name is used as a value other than as a callee. Type checking
-    /// reports every such use in Milestone 1: a function used as a value
-    /// mismatches the return type `I32` or the (empty) parameter list.
-    #[error("internal error: the name {expr} is used as a value outside of a callee")]
+    /// A name other than a callee is used as a value in a runtime context,
+    /// or it denotes no value in a compile-time context, where a function or
+    /// a binding is a value. Type checking reports both: a function used as
+    /// a runtime value mismatches the return type `I32` or the (empty)
+    /// parameter list, a binding used at runtime is reported, and a name
+    /// that is unresolved or denotes a type has the error type.
+    #[error("the name {expr} is used as a runtime value or denotes no value")]
     NameAsValue {
         /// The name expression.
         expr: ExprId,
     },
     /// A call passes arguments. Milestone 1 functions have no parameters,
     /// so type checking reports every argument.
-    #[error("internal error: the call {expr} passes arguments to a function without parameters")]
+    #[error("the call {expr} passes arguments to a function without parameters")]
     UnexpectedArguments {
         /// The call expression.
         expr: ExprId,
     },
     /// A function body has no tail expression. Type checking reports such
     /// bodies.
-    #[error("internal error: the body of {function} has no tail expression")]
+    #[error("the body of {function} has no tail expression")]
     MissingTailExpression {
         /// The function.
         function: FunctionId,
@@ -132,9 +140,7 @@ pub enum BirBuildError {
     /// malformed argument list), although the input has no syntax errors:
     /// the syntax diagnostics given to the database do not belong to the
     /// AST.
-    #[error(
-        "internal error: {node} is an error-recovery artifact, but the input has no syntax errors"
-    )]
+    #[error("{node} is an error-recovery artifact, but the input has no syntax errors")]
     ErrorRecoveryArtifact {
         /// The erroneous node.
         node: NodeId,
@@ -144,7 +150,7 @@ pub enum BirBuildError {
     /// 0010-interpreter-and-host-interface, §8): its unit could not be
     /// built, the interpreter found BIR it cannot execute, or the host
     /// reported an internal error.
-    #[error("internal error: {error}")]
+    #[error("{error}")]
     Evaluation {
         /// The site of the evaluation.
         site: EvaluationSite,
@@ -152,7 +158,7 @@ pub enum BirBuildError {
         error: EvaluationInternalError,
     },
     /// The AST refers to a node that does not exist in it.
-    #[error("internal error: the AST has no node {node}")]
+    #[error("the AST has no node {node}")]
     MissingNode {
         /// The missing node.
         node: NodeId,
@@ -160,16 +166,16 @@ pub enum BirBuildError {
     /// A function has errors of its own (its
     /// [`Database::function_bir`] is [`CheckedFunctionBir::HasErrors`]),
     /// although the file has no errors.
-    #[error("internal error: {function} has errors, but the file has none")]
+    #[error("{function} has errors, but the file has none")]
     UnexpectedFunctionErrors {
         /// The function.
         function: FunctionId,
     },
     /// A BIR table ran out of IDs.
-    #[error("internal error: {0}")]
+    #[error("{0}")]
     Capacity(#[from] CapacityError),
     /// The built BIR violates structural BIR rules.
-    #[error("internal error: the built BIR is invalid: {}", join(.errors))]
+    #[error("the built BIR is invalid: {}", join(.errors))]
     InvalidBir {
         /// Every violation reported by [`Function::validate`] or
         /// [`Program::validate`].
@@ -198,7 +204,7 @@ fn join(errors: &[ValidationError]) -> String {
 
 /// Why [`build_function`] or [`unit()`] built no function.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum Failure {
+pub(crate) enum BuildFailure {
     /// The function or unit calls a function whose signature has errors.
     CalleeSignatureErrors,
     /// A transfer or a binding that the function or unit uses has no
@@ -208,13 +214,13 @@ pub(crate) enum Failure {
     Internal(BirBuildError),
 }
 
-impl From<BirBuildError> for Failure {
+impl From<BirBuildError> for BuildFailure {
     fn from(error: BirBuildError) -> Self {
         Self::Internal(error)
     }
 }
 
-impl From<CapacityError> for Failure {
+impl From<CapacityError> for BuildFailure {
     fn from(error: CapacityError) -> Self {
         Self::Internal(error.into())
     }
@@ -232,7 +238,7 @@ pub(crate) struct Signatures {
     /// The signature of every function, indexed by [`FuncId`]. A function
     /// whose signature has errors has a placeholder entry, which is never
     /// consulted: [`build_function`] returns
-    /// [`Failure::CalleeSignatureErrors`] for a call of such a function
+    /// [`BuildFailure::CalleeSignatureErrors`] for a call of such a function
     /// before validating.
     table: Vec<Signature>,
     /// Whether the signature of each function, indexed by [`FuncId`], has
@@ -321,19 +327,16 @@ impl Signatures {
     }
 }
 
-/// The checked BIR of the function `id` of the database's input: built
-/// unless the function has errors of its own (see
+/// The checked BIR of the function `id` of the database's input, which has
+/// no errors of its own: the caller checks them first (see
 /// [`Database::function_bir`]).
 pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
-    if db.has_own_errors(id) {
-        return CheckedFunctionBir::HasErrors;
-    }
     match build_function(db, id) {
         Ok(function) => CheckedFunctionBir::Built(Rc::new(function)),
-        Err(Failure::CalleeSignatureErrors | Failure::MissingValue) => {
+        Err(BuildFailure::CalleeSignatureErrors | BuildFailure::MissingValue) => {
             CheckedFunctionBir::HasErrors
         }
-        Err(Failure::Internal(error)) => CheckedFunctionBir::InternalError(error),
+        Err(BuildFailure::Internal(error)) => CheckedFunctionBir::InternalError(error),
     }
 }
 
@@ -342,14 +345,13 @@ pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
 ///
 /// # Errors
 ///
-/// Returns [`Failure::CalleeSignatureErrors`] if the function calls a
-/// function whose signature has errors, and [`Failure::MissingValue`] if a
-/// transfer in its body has no memoized value. Returns a
-/// [`Failure::Internal`] if
-/// the function has a problem that the parser or semantic analysis reports,
-/// if the AST is inconsistent, or if the built BIR does not pass
-/// [`Function::validate`].
-pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, Failure> {
+/// Returns [`BuildFailure::CalleeSignatureErrors`] if the function calls a
+/// function whose signature has errors, and [`BuildFailure::MissingValue`]
+/// if a transfer in its body has no memoized value. Returns a
+/// [`BuildFailure::Internal`] if the function has a problem that the parser
+/// or semantic analysis reports, if the AST is inconsistent, or if the built
+/// BIR does not pass [`Function::validate`].
+pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
     let builder = Builder { db, signatures };
     let function = builder.function(id)?;
@@ -368,12 +370,17 @@ pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, 
 ///
 /// # Errors
 ///
-/// Returns [`Failure::CalleeSignatureErrors`] if the unit calls a function
-/// whose signature has errors, and [`Failure::MissingValue`] if it uses a
-/// binding without a memoized value. Returns a [`Failure::Internal`] if the
-/// site has a problem that the parser or semantic analysis reports, if the
-/// AST is inconsistent, or if the unit does not pass [`Function::validate`].
-pub(crate) fn unit(db: &Database, site: EvaluationSite, name: &str) -> Result<Function, Failure> {
+/// Returns [`BuildFailure::CalleeSignatureErrors`] if the unit calls a
+/// function whose signature has errors, and [`BuildFailure::MissingValue`]
+/// if it uses a binding without a memoized value. Returns a
+/// [`BuildFailure::Internal`] if the site has a problem that the parser or
+/// semantic analysis reports, if the AST is inconsistent, or if the unit
+/// does not pass [`Function::validate`].
+pub(crate) fn unit(
+    db: &Database,
+    site: EvaluationSite,
+    name: &str,
+) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
     let builder = Builder { db, signatures };
     let expr = match site {
@@ -388,16 +395,7 @@ pub(crate) fn unit(db: &Database, site: EvaluationSite, name: &str) -> Result<Fu
     };
     let ty = db.type_of(expr).ok_or_else(|| missing_node(expr))?;
     let return_type = signatures.lower_type(&ty).ok_or_else(|| artifact(expr))?;
-    let mut body = Body {
-        function: Function::new(name, [], return_type)?,
-        statements: Vec::new(),
-    };
-    builder.expr(&mut body, expr, LocalId::RETURN_PLACE.into())?;
-    body.finish(Terminator {
-        kind: TerminatorKind::Return,
-        span: builder.span(expr),
-    })?;
-    let unit = body.function;
+    let unit = builder.body(name, return_type, expr)?;
     unit.validate(signatures.unit_id()?, &signatures.table)
         .map_err(|errors| BirBuildError::InvalidBir { errors })?;
     Ok(unit)
@@ -437,7 +435,8 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
         .map_err(|errors| BirBuildError::InvalidBir { errors }))
 }
 
-/// Builds the BIR function of one function of an input.
+/// Builds the BIR function of one function of an input, or the evaluation
+/// unit of one of its evaluation sites.
 struct Builder<'db> {
     /// The database whose input is built.
     db: &'db Database,
@@ -447,18 +446,15 @@ struct Builder<'db> {
 
 impl Builder<'_> {
     /// Builds the BIR function of the function `id`.
-    fn function(&self, id: FunctionId) -> Result<Function, Failure> {
+    fn function(&self, id: FunctionId) -> Result<Function, BuildFailure> {
         let missing = || missing_node(id);
         let function = self.db.ast().function(id).ok_or_else(missing)?;
         let name = function.name().ok_or_else(|| artifact(id))?;
         let signature = self.db.function_signature(id).ok_or_else(missing)?;
-        let return_type = match signature.return_type() {
-            Type::I32 => backseat_ir::Type::I32,
-            Type::Function(callee) => {
-                backseat_ir::Type::Function(self.signatures.func_id(*callee)?)
-            }
-            Type::Error => return Err(artifact(function.return_type()).into()),
-        };
+        let return_type = self
+            .signatures
+            .lower_type(signature.return_type())
+            .ok_or_else(|| artifact(function.return_type()))?;
         let body = self
             .db
             .ast()
@@ -469,15 +465,27 @@ impl Builder<'_> {
         let tail = body
             .tail()
             .ok_or(BirBuildError::MissingTailExpression { function: id })?;
+        self.body(name.text(), return_type, tail)
+    }
 
+    /// Builds the zero-parameter BIR function `name` with the return type
+    /// `return_type` that evaluates `expr` into its return place and
+    /// returns: the body of a function, whose tail expression is `expr`, or
+    /// an evaluation unit, whose operand or initializer is `expr`.
+    fn body(
+        &self,
+        name: &str,
+        return_type: backseat_ir::Type,
+        expr: ExprId,
+    ) -> Result<Function, BuildFailure> {
         let mut body = Body {
-            function: Function::new(name.text(), [], return_type)?,
+            function: Function::new(name, [], return_type)?,
             statements: Vec::new(),
         };
-        self.expr(&mut body, tail, LocalId::RETURN_PLACE.into())?;
+        self.expr(&mut body, expr, LocalId::RETURN_PLACE.into())?;
         body.finish(Terminator {
             kind: TerminatorKind::Return,
-            span: self.span(tail),
+            span: self.span(expr),
         })?;
         Ok(body.function)
     }
@@ -491,7 +499,7 @@ impl Builder<'_> {
     /// transfer assigns the constant of its memoized value. In a
     /// compile-time context, a name assigns the constant of the function or
     /// of the binding's memoized value.
-    fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), Failure> {
+    fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), BuildFailure> {
         let node = self.db.ast().expr(expr).ok_or_else(|| missing_node(expr))?;
         match node {
             Expr::IntLiteral(value) => {
@@ -499,13 +507,7 @@ impl Builder<'_> {
                     .to_u64()
                     .and_then(|value| i32::try_from(value).ok())
                     .ok_or(BirBuildError::LiteralOutOfRange { expr })?;
-                body.statements.push(Statement {
-                    kind: StatementKind::Assign {
-                        place: destination,
-                        value: Constant::I32(value).into(),
-                    },
-                    span: self.span(expr),
-                });
+                body.assign(destination, Constant::I32(value), self.span(expr));
                 Ok(())
             }
             Expr::Call { callee, args } => {
@@ -517,7 +519,7 @@ impl Builder<'_> {
                 }
                 let callee = self.callee(*callee)?;
                 if self.signatures.is_erroneous(callee) {
-                    return Err(Failure::CalleeSignatureErrors);
+                    return Err(BuildFailure::CalleeSignatureErrors);
                 }
                 let target = body.next_block()?;
                 body.finish(Terminator {
@@ -545,7 +547,7 @@ impl Builder<'_> {
                 let value = self
                     .db
                     .memoized_value(EvaluationSite::Transfer(expr))
-                    .ok_or(Failure::MissingValue)?;
+                    .ok_or(BuildFailure::MissingValue)?;
                 body.assign(destination, value.into(), self.span(expr));
                 Ok(())
             }
@@ -558,7 +560,7 @@ impl Builder<'_> {
     ///
     /// A name is no value in a runtime context: type checking rejects
     /// functions as runtime values and reports bindings used at runtime.
-    fn name_value(&self, expr: ExprId) -> Result<Constant, Failure> {
+    fn name_value(&self, expr: ExprId) -> Result<Constant, BuildFailure> {
         if self.context(expr) != Context::CompileTime {
             return Err(BirBuildError::NameAsValue { expr }.into());
         }
@@ -571,7 +573,10 @@ impl Builder<'_> {
                     .db
                     .binding_site(binding)
                     .ok_or_else(|| missing_node(binding))?;
-                let value = self.db.memoized_value(site).ok_or(Failure::MissingValue)?;
+                let value = self
+                    .db
+                    .memoized_value(site)
+                    .ok_or(BuildFailure::MissingValue)?;
                 Ok(value.into())
             }
             Some(Definition::BuiltinType(_)) | None => {
@@ -688,7 +693,7 @@ mod tests {
             "{text} should have diagnostics"
         );
         let (first, _) = db.ast().functions().next().unwrap();
-        let Err(Failure::Internal(error)) = build_function(&db, first) else {
+        let Err(BuildFailure::Internal(error)) = build_function(&db, first) else {
             panic!("{text} should be an internal error");
         };
         (db, error)
@@ -709,7 +714,7 @@ mod tests {
         assert_eq!(text(&db, expr), "0x8000_0000");
         assert_eq!(
             error.to_string(),
-            format!("internal error: the integer literal {expr} is out of range for `I32`")
+            format!("the integer literal {expr} is out of range for `I32`")
         );
     }
 
@@ -742,6 +747,10 @@ mod tests {
             panic!("unexpected error: {error:?}");
         };
         assert_eq!(text(&db, expr), "main");
+        assert_eq!(
+            error.to_string(),
+            format!("the name {expr} is used as a runtime value or denotes no value")
+        );
     }
 
     #[test]
@@ -802,7 +811,7 @@ mod tests {
         };
         assert_eq!(
             error.to_string(),
-            "internal error: the built BIR is invalid: fn1 has no entry block; \
+            "the built BIR is invalid: fn1 has no entry block; \
              fn0, bb0, terminator: unknown block bb3"
         );
     }
@@ -813,20 +822,20 @@ mod tests {
         let main = db.declared_functions()[1];
         assert_eq!(
             build_function(&db, main),
-            Err(Failure::CalleeSignatureErrors)
+            Err(BuildFailure::CalleeSignatureErrors)
         );
     }
 
     #[test]
     fn capacity_errors_are_internal_errors() {
         assert_eq!(
-            Failure::from(CapacityError::TooManyBlocks),
-            Failure::Internal(BirBuildError::Capacity(CapacityError::TooManyBlocks))
+            BuildFailure::from(CapacityError::TooManyBlocks),
+            BuildFailure::Internal(BirBuildError::Capacity(CapacityError::TooManyBlocks))
         );
         let error = BirBuildError::from(CapacityError::TooManyBlocks);
         assert_eq!(
             error.to_string(),
-            "internal error: a BIR function cannot have more than 4294967295 basic blocks"
+            "a BIR function cannot have more than 4294967295 basic blocks"
         );
     }
 }

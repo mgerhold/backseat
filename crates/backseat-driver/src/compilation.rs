@@ -397,7 +397,7 @@ impl Compilation {
             }
             Err(InterpretError::NotPerformed) => Ok(InterpretOutcome::NotPerformed),
             Err(InterpretError::Failed(error)) => Ok(InterpretOutcome::Failed(failure_message(
-                self.database.ast(),
+                &self.database,
                 &error,
             ))),
             Err(InterpretError::Internal(error)) => {

@@ -11,20 +11,20 @@
 //! A [`Database`] owns its **input**, the source text of one file, its
 //! [`Ast`](backseat_ast::Ast) (produced from the text by
 //! [`backseat_ast::lower`]) and the syntax diagnostics of parsing the text
-//! (`backseat_syntax::Parse::diagnostics`: lexical, structural and
-//! expression diagnostics), together with a [`Revision`]. The text is part
-//! of the input so that diagnostic messages can quote source code exactly
-//! as written (`` `0x2A()` of type `I32` is not callable``), via the spans
-//! of the AST's provenance. The syntax diagnostics are part of it so that
-//! the database knows whether the file is free of errors: it reports them
-//! together with the semantic diagnostics, and it builds BIR only for a
-//! file without any error. [`Database::new`] and [`Database::set_input`]
-//! take the three parts of the input as separate arguments. Semantic information is never stored in the
-//! AST (architecture document §3.2); the database derives it from the input
-//! and keeps it separately, keyed by node IDs. The fourth part of the input
-//! is the [`ExecutionPolicy`] of compile-time evaluations (decision record
-//! 0011-execution-policy, §2): [`Database::new`] uses the default policy,
-//! and [`Database::set_execution_policy`] replaces it.
+//! (`backseat_syntax::Parse::diagnostics`: lexical, structural and expression
+//! diagnostics), together with a [`Revision`]. The text is part of the input
+//! so that diagnostic messages can quote source code exactly as written
+//! (`` `0x2A()` of type `I32` is not callable``), via the spans of the AST's
+//! provenance. The syntax diagnostics are part of it so that the database
+//! knows whether the file is free of errors: it reports them together with
+//! the semantic diagnostics, and it builds BIR only for a file without any
+//! error. [`Database::new`] and [`Database::set_input`] take the three parts
+//! of the input as separate arguments. Semantic information is never stored
+//! in the AST (architecture document §3.2); the database derives it from the
+//! input and keeps it separately, keyed by node IDs. The fourth part of the
+//! input is the [`ExecutionPolicy`] of compile-time evaluations (decision
+//! record 0011-execution-policy, §2): [`Database::new`] uses the default
+//! policy, and [`Database::set_execution_policy`] replaces it.
 //!
 //! - **Input changes:** [`Database::set_input`] and
 //!   [`Database::set_execution_policy`] replace the input, increment the
@@ -32,17 +32,17 @@
 //!   conservative invalidation that the first implementation may use
 //!   (architecture document §6, §9): there is no dependency tracking yet,
 //!   and no result survives an input change.
-//! - **Memoization:** within a revision, the scope of the file (its
-//!   declared functions), the types of all expressions, the entry-point
-//!   diagnostics, the semantic and all diagnostics, the result of each
-//!   compile-time evaluation, the BIR of each function and the BIR program
-//!   are computed on first use and memoized; the other queries are cheap lookups on top of the scope and
-//!   are recomputed on each call. Queries take `&self`; only input changes
-//!   need `&mut self`, so the database is not `Send`: the BIR of each
-//!   function is shared through an [`Rc`](std::rc::Rc) (decision record
-//!   0010-interpreter-and-host-interface, §4). How results are stored is private to the database, so
-//!   it can change (finer invalidation, Salsa, architecture document §9)
-//!   without changing the query interface.
+//! - **Memoization:** within a revision, the scope of the file (its declared
+//!   functions), the types of all expressions, the entry-point diagnostics,
+//!   the semantic and all diagnostics, the result of each compile-time
+//!   evaluation, the BIR of each function and the BIR program are computed on
+//!   first use and memoized; the other queries are cheap lookups on top of
+//!   the scope and are recomputed on each call. Queries take `&self`; only
+//!   input changes need `&mut self`, so the database is not `Send`: the BIR
+//!   of each function is shared through an [`Rc`](std::rc::Rc) (decision
+//!   record 0010-interpreter-and-host-interface, §4). How results are stored
+//!   is private to the database, so it can change (finer invalidation, Salsa,
+//!   architecture document §9) without changing the query interface.
 //! - **Queries vs. actions:** all queries are pure functions of the input.
 //!   Replacing the input is the only state-changing operation. Compile-time
 //!   evaluations are memoized queries too: Milestone 2 compile-time code has
@@ -58,6 +58,8 @@
 //!   refers to, a compile-time-only binding of the body included.
 //! - [`Database::resolve_type`]: the [`Type`] a type expression denotes.
 //! - [`Database::function_signature`]: a function's [`FunctionSignature`].
+//! - [`Database::function_of`]: the function with a BIR function ID, for
+//!   naming the frames of an [`EvaluationError`].
 //! - [`Database::type_of`]: the [`Type`] of an expression in a body.
 //! - [`Database::entry_point_diagnostics`]: the diagnostics of entry-point
 //!   validation.
@@ -79,25 +81,25 @@
 //!
 //! The queries that can evaluate compile-time code
 //! ([`semantic_diagnostics`](Database::semantic_diagnostics),
-//! [`diagnostics`](Database::diagnostics), [`has_errors`](Database::has_errors),
+//! [`diagnostics`](Database::diagnostics),
+//! [`has_errors`](Database::has_errors),
 //! [`function_bir`](Database::function_bir), [`bir`](Database::bir),
 //! [`comptime_value`](Database::comptime_value),
 //! [`interpret`](Database::interpret) and
 //! [`evaluation_units`](Database::evaluation_units)) return
-//! `Result<_, Canceled>`; see
-//! [Cancellation](#cancellation).
+//! `Result<_, Canceled>`; see [Cancellation](#cancellation).
 //!
 //! # Name resolution
 //!
-//! The file has a single namespace (decision 0005-milestone-1-grammar,
-//! §5). A name is looked up first among the functions of the file, then in
-//! the built-in scope. The functions are collected before any name is
-//! resolved, so a call may precede the callee's definition. There is no
-//! overloading: the first declaration of a name declares it, later ones are
-//! duplicates, and a name always resolves to the first declaration (whose
-//! duplicates' return types and bodies are still resolved). A
-//! function without a name (from erroneous source) declares nothing, but
-//! its return type and body are still resolved.
+//! The file has a single namespace (decision 0005-milestone-1-grammar, §5). A
+//! name is looked up first among the functions of the file, then in the
+//! built-in scope. The functions are collected before any name is resolved,
+//! so a call may precede the callee's definition. There is no overloading:
+//! the first declaration of a name declares it, later ones are duplicates,
+//! and a name always resolves to the first declaration (whose duplicates'
+//! return types and bodies are still resolved). A function without a name
+//! (from erroneous source) declares nothing, but its return type and body are
+//! still resolved.
 //!
 //! **Body scopes** (decision 0009-compile-time-expressions, §6): a
 //! `comptime let` statement introduces a compile-time-only binding
@@ -143,10 +145,10 @@
 //! Every expression of every body has a type ([`Database::type_of`]),
 //! inferred bottom-up (decision 0005-milestone-1-grammar, §6, §8, §9):
 //!
-//! - An integer literal has type `I32` if its value is at most
-//!   2 147 483 647 (in any base); a larger value is reported at the literal
-//!   and the literal has the error type. Values are unbounded, so
-//!   arbitrarily long literals are handled without overflow.
+//! - An integer literal has type `I32` if its value is at most 2 147 483 647
+//!   (in any base); a larger value is reported at the literal and the literal
+//!   has the error type. Values are unbounded, so arbitrarily long literals
+//!   are handled without overflow.
 //! - A name that denotes a function has the function's [`Type::Function`];
 //!   it is not called implicitly. A name that denotes a binding has the
 //!   binding's type, the type of its initializer, in a compile-time context,
@@ -193,12 +195,11 @@
 //! Entry-point validation (decision 0006-entry-point-and-linking, §2) is a
 //! separate query, [`Database::entry_point_diagnostics`]. Every Milestone 1
 //! program is an executable, so `check` and `build` both run it, and
-//! [`Database::diagnostics`] includes its diagnostics. A
-//! file must declare a function `main` that returns `I32`; a duplicate
-//! `main` is reported by the duplicate check, and an erroneous return type
-//! is not reported again. A missing `main` is not reported if a function
-//! of the file has no name (a syntax error), because that function may be
-//! the intended `main`.
+//! [`Database::diagnostics`] includes its diagnostics. A file must declare a
+//! function `main` that returns `I32`; a duplicate `main` is reported by the
+//! duplicate check, and an erroneous return type is not reported again. A
+//! missing `main` is not reported if a function of the file has no name (a
+//! syntax error), because that function may be the intended `main`.
 //!
 //! # Diagnostics
 //!
@@ -267,23 +268,21 @@
 //! and are assigned in order of introduction; development guide §6 lists
 //! all assigned codes.
 //!
-//! Each problem is reported once, where it occurs: every use of an
-//! unresolved name or of a type as a value is one diagnostic, and nothing
-//! else is reported because of it ([`Database::resolve_name`] returns no
-//! value for it, so type checking gives it the error type). Likewise, a
-//! runtime use of a binding has the error type, and so has a transfer of a
-//! value that is not `I32`. Error nodes of
-//! the AST and missing function names have been reported by the lexer or
-//! parser and produce no semantic diagnostic; their syntax diagnostics are
-//! part of [`Database::diagnostics`].
+//! Each problem is reported once, where it occurs: every use of an unresolved
+//! name or of a type as a value is one diagnostic, and nothing else is
+//! reported because of it ([`Database::resolve_name`] returns no value for
+//! it, so type checking gives it the error type). Likewise, a runtime use of
+//! a binding has the error type, and so has a transfer of a value that is not
+//! `I32`. Error nodes of the AST and missing function names have been
+//! reported by the lexer or parser and produce no semantic diagnostic; their
+//! syntax diagnostics are part of [`Database::diagnostics`].
 //!
 //! # BIR construction
 //!
 //! BIR is built per function from the checked AST (decision record
-//! 0010-interpreter-and-host-interface, §6).
-//! [`Database::function_bir`] returns the BIR of one function, which the
-//! interpreter requests when it executes a call. Its result is a
-//! [`CheckedFunctionBir`]:
+//! 0010-interpreter-and-host-interface, §6). [`Database::function_bir`]
+//! returns the BIR of one function, which the interpreter requests when it
+//! executes a call. Its result is a [`CheckedFunctionBir`]:
 //!
 //! - [`CheckedFunctionBir::Built`]: the function has no errors of its own,
 //!   and this is its BIR ([`backseat_ir::Function`]), shared through an
@@ -345,13 +344,13 @@
 //!
 //! The mapping:
 //!
-//! - **Functions:** one BIR function per function of the file, in
-//!   declaration order and with the same name, so `FuncId` `fnN` is the
-//!   `N`-th function of the file. The count includes functions without a
-//!   name and duplicates, which have no BIR, so the ID of a function does
-//!   not depend on errors elsewhere in the file. Since an error-free file has no duplicate
-//!   names, the names are unique. Milestone 1 functions have no parameters,
-//!   so each BIR function has only its return place `%0`.
+//! - **Functions:** one BIR function per function of the file, in declaration
+//!   order and with the same name, so `FuncId` `fnN` is the `N`-th function
+//!   of the file. The count includes functions without a name and duplicates,
+//!   which have no BIR, so the ID of a function does not depend on errors
+//!   elsewhere in the file. Since an error-free file has no duplicate names,
+//!   the names are unique. Milestone 1 functions have no parameters, so each
+//!   BIR function has only its return place `%0`.
 //! - **Integer literals** become `I32` constants. Type checking has
 //!   checked their range; a literal out of range is an internal error.
 //! - **Calls** become call terminators (`%0 = call const fn1() on_return
@@ -461,16 +460,16 @@
 //!   evaluation, which is Rust recursion. The execution policy's
 //!   `max_evaluation_nesting` (64 by default) limits the number of
 //!   evaluations on the longest chain of nested evaluations of a site, the
-//!   site included. An evaluation that would be nested more deeply fails
-//!   with `E0044`: exactly the lowest one on a chain that is too long, so
-//!   the evaluations below it succeed and the ones above it are not
-//!   performed. Its note names the function containing each evaluation of
-//!   the chain, at most 8 of them (otherwise the first three, `…` and the
-//!   last one), and counts the levels. The result is a property of the site
-//!   and doesn't depend on the order of the queries; the database never
-//!   holds more evaluations on the Rust stack than the limit, by performing
-//!   deeper evaluations first when the stack is full (an abandoned run is
-//!   repeated, but every result is computed and memoized once). A cycle with more
+//!   site included. An evaluation that would be nested more deeply fails with
+//!   `E0044`: exactly the lowest one on a chain that is too long, so the
+//!   evaluations below it succeed and the ones above it are not performed.
+//!   Its note names the function containing each evaluation of the chain, at
+//!   most 8 of them (otherwise the first three, `…` and the last one), and
+//!   counts the levels. The result is a property of the site and doesn't
+//!   depend on the order of the queries; the database never holds more
+//!   evaluations on the Rust stack than the limit, by performing deeper
+//!   evaluations first when the stack is full (an abandoned run is repeated,
+//!   but every result is computed and memoized once). A cycle with more
 //!   evaluations than the limit is reported once as `E0044` on its member
 //!   that comes first in source order, with the note
 //!   `nesting: a → b → c → a → … (more than 2 levels)`, instead of `E0041`.
@@ -519,9 +518,9 @@
 //!   ([`EvaluationErrorKind`], [`FrameInfo`]), so that a caller can format
 //!   the failure itself without depending on `backseat-interpreter`.
 //! - [`InterpretError::Internal`]: a violated invariant
-//!   ([`EvaluationInternalError::Function`] if the function's BIR is an
-//!   internal error, [`EvaluationInternalError::Interpretation`] if the
-//!   interpreter stops with one).
+//!   ([`EvaluationInternalError::FunctionBuild`] if the function's BIR is an
+//!   internal error, [`EvaluationInternalError::FunctionInterpretation`] if
+//!   the interpreter stops with one).
 //!
 //! A canceled run is [`Canceled`], the outer error.
 //!
@@ -537,9 +536,9 @@
 //! owner, typically the IDE when a newer document version arrives, keeps a
 //! clone and calls [`cancel`](CancellationFlag::cancel). Sema checks the flag
 //! before it starts each evaluation, nested ones included, and the
-//! interpreter checks it before every step. A query that needs an
-//! evaluation that is not memoized yet then returns [`Canceled`]
-//! ("the analysis was canceled"); cancellation is not a diagnostic.
+//! interpreter checks it before every step. A query that needs an evaluation
+//! that is not memoized yet then returns [`Canceled`] ("the analysis was
+//! canceled"); cancellation is not a diagnostic.
 //!
 //! **Nothing canceled is memoized:** neither the canceled evaluation nor the
 //! evaluations and BIR builds that were waiting for it, such as the BIR of

@@ -157,6 +157,9 @@ impl DriverError {
 }
 
 /// A compiler bug detected by one of the compilation stages.
+///
+/// This is where the driver reports an internal error, so each message says that it is one; the
+/// errors of the stages that it wraps describe the violated invariant without that prefix.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum InternalError {
@@ -166,9 +169,8 @@ pub enum InternalError {
     /// Lowering the CST to the AST failed.
     #[error("internal compiler error while building the AST: {0}")]
     Ast(#[from] AstError),
-    /// BIR construction found a violated invariant. Its message already says that it is an
-    /// internal error.
-    #[error(transparent)]
+    /// BIR construction found a violated invariant.
+    #[error("internal error: {0}")]
     Bir(#[from] BirBuildError),
     /// Lowering the checked BIR to LLVM IR failed.
     #[error("internal compiler error during LLVM lowering: {0}")]
@@ -292,5 +294,32 @@ mod tests {
         for (error, expected) in cases {
             assert_eq!(error.code().as_str(), expected, "{error}");
         }
+    }
+
+    #[test]
+    fn internal_errors_say_internal_error_once() {
+        let text = "function main() ~> I32 { 0 }";
+        let mut sources = backseat_base::SourceMap::new();
+        let file = sources.add("main.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        let ast = backseat_ast::lower(&parse).unwrap();
+        let (main, _) = ast.functions().next().unwrap();
+        let bug = || BirBuildError::MissingTailExpression { function: main };
+
+        assert_eq!(
+            InternalError::Bir(bug()).to_string(),
+            format!("internal error: the body of {main} has no tail expression")
+        );
+        let nested = EvaluationInternalError::FunctionBuild {
+            function: main,
+            error: Box::new(bug()),
+        };
+        assert_eq!(
+            InternalError::Interpretation(nested).to_string(),
+            format!(
+                "internal compiler error while interpreting `main`: the function {main} cannot \
+                 be interpreted: the body of {main} has no tail expression"
+            )
+        );
     }
 }

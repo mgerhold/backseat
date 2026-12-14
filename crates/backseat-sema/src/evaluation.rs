@@ -96,15 +96,14 @@ use std::rc::Rc;
 
 use backseat_ast::{BindingId, Expr, ExprId, FunctionId, Stmt, StmtId};
 use backseat_base::{LineCol, Span, TextSize};
-use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
+use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{
     EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Value,
 };
 use backseat_ir::{FuncId, Function};
 
-use crate::bir::{self, BirBuildError, CheckedFunctionBir, Failure};
-use crate::database::Database;
-use crate::entry_point;
+use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
+use crate::database::{Database, span_owns_error};
 use crate::resolve::{node_span, with_primary};
 use crate::scope::Context;
 
@@ -119,12 +118,15 @@ const CALL_DEPTH_EXCEEDED: &str = "E0043";
 /// the nesting limit allows.
 const NESTING_EXCEEDED: &str = "E0044";
 
-/// The largest number of functions that the note of `E0044` names; a
-/// longer chain is shortened to its first [`SHORTENED_CHAIN_HEAD`]
-/// functions, an ellipsis and its last function.
+/// The largest number of functions that the chain in the note of `E0044`
+/// names in full; a longer chain is shortened to its first
+/// [`SHORTENED_CHAIN_HEAD`] functions ([`chain_note`]). The chain of
+/// nested evaluations then ends with an ellipsis and its last function,
+/// and the chain of a cycle with more evaluations than the nesting limit
+/// ends with the ellipsis that it ends with anyway.
 const MAX_CHAIN_NAMES: usize = 8;
 /// The number of functions at the start of a shortened chain in the note of
-/// `E0044`.
+/// `E0044` (see [`MAX_CHAIN_NAMES`]).
 const SHORTENED_CHAIN_HEAD: usize = 3;
 
 /// The largest number of call-stack labels of a diagnostic, counted after
@@ -175,11 +177,16 @@ pub struct Canceled;
 /// A compile-time evaluation found a violated compiler invariant (decision
 /// record 0010-interpreter-and-host-interface, §8). It is never a
 /// diagnostic of the program.
+///
+/// The message describes the violated invariant without the prefix
+/// `internal error: `, like the nested [`BirBuildError`] and the nested
+/// internal error of the interpreter or the host: only whoever reports the
+/// error adds the prefix, once, for example the driver.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum EvaluationInternalError {
     /// The evaluation unit could not be built.
     #[error("the compile-time evaluation unit {unit} cannot be built: {error}")]
-    Unit {
+    UnitBuild {
         /// The name of the unit, `comptime@L:C`.
         unit: String,
         /// The error of building the unit.
@@ -187,8 +194,8 @@ pub enum EvaluationInternalError {
     },
     /// The interpreter stopped with an internal error, an internal error of
     /// the host, or a cycle that the database did not detect.
-    #[error("the compile-time evaluation {unit} failed: {error}")]
-    Interpreter {
+    #[error("the compile-time evaluation {unit} failed: {}", description(.error))]
+    UnitEvaluation {
         /// The name of the unit, `comptime@L:C`.
         unit: String,
         /// The interpreter's error with its frame stack.
@@ -197,7 +204,7 @@ pub enum EvaluationInternalError {
     /// The function to interpret ([`Database::interpret`]) has no BIR
     /// because building it found a violated invariant.
     #[error("the function {function} cannot be interpreted: {error}")]
-    Function {
+    FunctionBuild {
         /// The function to interpret.
         function: FunctionId,
         /// The error of building its BIR.
@@ -206,13 +213,30 @@ pub enum EvaluationInternalError {
     /// Interpreting a function ([`Database::interpret`]) stopped with an
     /// internal error of the interpreter or the host, or a cycle that the
     /// database did not detect.
-    #[error("interpreting the function {function} failed: {error}")]
-    Interpretation {
+    #[error("interpreting the function {function} failed: {}", description(.error))]
+    FunctionInterpretation {
         /// The interpreted function.
         function: FunctionId,
         /// The interpreter's error with its frame stack.
         error: EvaluationError,
     },
+}
+
+/// The message of the interpreter's `error` nested in an
+/// [`EvaluationInternalError`]: an internal error of the interpreter or the
+/// host is described without the prefix `internal error: ` that
+/// [`EvaluationErrorKind`] adds when it reports one, and any other error as
+/// the interpreter reports it.
+fn description(error: &EvaluationError) -> String {
+    match &error.kind {
+        EvaluationErrorKind::Internal(internal) => internal.to_string(),
+        EvaluationErrorKind::Host(HostError::Internal(description)) => description.clone(),
+        EvaluationErrorKind::Host(_)
+        | EvaluationErrorKind::StepBudgetExhausted { .. }
+        | EvaluationErrorKind::CallDepthExceeded { .. }
+        | EvaluationErrorKind::Canceled
+        | EvaluationErrorKind::Abandoned => error.to_string(),
+    }
 }
 
 /// Why [`Database::interpret`] produced no value (decision record
@@ -975,13 +999,10 @@ fn long_cycle(db: &Database, pending: &[Pending]) {
         names.push(site_function_name(db, site));
     }
     names.push(site_function_name(db, first));
-    if names.len() > MAX_CHAIN_NAMES {
-        names.truncate(SHORTENED_CHAIN_HEAD);
-    }
     let limit = db.execution_policy().max_evaluation_nesting;
     let note = format!(
-        "nesting: {} → … (more than {})",
-        names.join(" → "),
+        "nesting: {} (more than {})",
+        chain_note(&names, true),
         levels(limit)
     );
     report(db, nesting_diagnostic(db, first, note));
@@ -1016,7 +1037,7 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
     let Some(function) = db.sites().function(site) else {
         return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
     };
-    if db.has_own_syntax_errors(function) || has_errors(db, site) {
+    if db.has_own_syntax_errors(function) || site_has_own_errors(db, site) {
         return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
     }
     for &earlier in db.sites().of(function) {
@@ -1056,15 +1077,15 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
             report(db, too_deep_diagnostic(db, site, Some(served)));
             SiteMemo::failed(EvaluationFailure::Failed)
         }
-        Err(Run::Build(Failure::CalleeSignatureErrors | Failure::MissingValue)) => {
+        Err(Run::Build(BuildFailure::CalleeSignatureErrors | BuildFailure::MissingValue)) => {
             SiteMemo::failed(EvaluationFailure::NotPerformed)
         }
-        Err(Run::Build(Failure::Internal(error))) => {
-            SiteMemo::failed(EvaluationFailure::Internal(EvaluationInternalError::Unit {
+        Err(Run::Build(BuildFailure::Internal(error))) => SiteMemo::failed(
+            EvaluationFailure::Internal(EvaluationInternalError::UnitBuild {
                 unit,
                 error: Box::new(error),
-            }))
-        }
+            }),
+        ),
         Err(Run::Evaluate(error)) => SiteMemo::failed(failure(db, site, id, unit, error)),
     };
     memo.unit = built;
@@ -1115,7 +1136,7 @@ fn interpret_once(
         CheckedFunctionBir::HasErrors => return Ok(Err(InterpretError::NotPerformed)),
         CheckedFunctionBir::InternalError(error) => {
             return Ok(Err(InterpretError::Internal(
-                EvaluationInternalError::Function {
+                EvaluationInternalError::FunctionBuild {
                     function,
                     error: Box::new(error),
                 },
@@ -1148,7 +1169,10 @@ fn interpret_once(
         | EvaluationErrorKind::Internal(_)
         | EvaluationErrorKind::Canceled
         | EvaluationErrorKind::Abandoned => {
-            InterpretError::Internal(EvaluationInternalError::Interpretation { function, error })
+            InterpretError::Internal(EvaluationInternalError::FunctionInterpretation {
+                function,
+                error,
+            })
         }
     }))
 }
@@ -1156,7 +1180,7 @@ fn interpret_once(
 /// Why [`run`] produced no value.
 enum Run {
     /// The unit could not be built.
-    Build(Failure),
+    Build(BuildFailure),
     /// The interpreter failed.
     Evaluate(EvaluationError),
     /// The host served a function whose height is at least the nesting
@@ -1223,8 +1247,9 @@ fn failure(
     unit: String,
     error: EvaluationError,
 ) -> EvaluationFailure {
-    let internal =
-        |error| EvaluationFailure::Internal(EvaluationInternalError::Interpreter { unit, error });
+    let internal = |error| {
+        EvaluationFailure::Internal(EvaluationInternalError::UnitEvaluation { unit, error })
+    };
     match &error.kind {
         EvaluationErrorKind::Host(HostError::HasErrors) => EvaluationFailure::NotPerformed,
         EvaluationErrorKind::Host(HostError::Cycle { .. }) => {
@@ -1299,9 +1324,9 @@ fn report(db: &Database, diagnostic: Diagnostic) {
 
 /// Whether `site` has errors of its own that are already reported: it has
 /// the error type (for example a transfer of a function, or a call of a
-/// function whose signature has errors), or a semantic diagnostic of
-/// severity error has its primary label within the site.
-fn has_errors(db: &Database, site: EvaluationSite) -> bool {
+/// function whose signature has errors), or the site owns a semantic error
+/// ([`span_owns_error`]).
+fn site_has_own_errors(db: &Database, site: EvaluationSite) -> bool {
     let expr = match site {
         EvaluationSite::Transfer(expr) => Some(expr),
         EvaluationSite::Binding(stmt) => db
@@ -1320,15 +1345,7 @@ fn has_errors(db: &Database, site: EvaluationSite) -> bool {
     };
     db.check_diagnostics()
         .iter()
-        .filter(|diagnostic| diagnostic.severity() == Severity::Error)
-        .filter(|diagnostic| {
-            diagnostic.code().map(DiagnosticCode::as_str) != Some(entry_point::NO_MAIN)
-        })
-        .filter_map(Diagnostic::primary_label)
-        .any(|label| {
-            let label = label.span();
-            label.file() == span.file() && span.range().contains_range(label.range())
-        })
+        .any(|diagnostic| span_owns_error(span, diagnostic))
 }
 
 /// The source span of `site`: the whole `comptime` expression of a transfer
@@ -1343,7 +1360,7 @@ fn site_span(db: &Database, site: EvaluationSite) -> Option<Span> {
 /// The name of the unit of `site`: `comptime@L:C`, the one-based line and
 /// column of the site's start (decision record
 /// 0010-interpreter-and-host-interface, §5).
-pub(crate) fn unit_name(db: &Database, site: EvaluationSite) -> String {
+fn unit_name(db: &Database, site: EvaluationSite) -> String {
     site_span(db, site)
         .and_then(|span| line_col(db.source_text(), usize::from(span.range().start())))
         .map_or_else(
@@ -1379,13 +1396,15 @@ fn func_id(db: &Database, function: FunctionId) -> Option<FuncId> {
 /// The name of the BIR function `id` for a diagnostic: the name of the
 /// function, or the ID if it has none.
 fn function_name(db: &Database, id: FuncId) -> String {
-    db.bir_signatures()
-        .as_ref()
-        .ok()
-        .and_then(|signatures| signatures.function(id))
-        .and_then(|function| db.ast().function(function))
-        .and_then(|function| function.name())
-        .map_or_else(|| id.to_string(), |name| name.text().to_owned())
+    db.function_of(id)
+        .and_then(|function| ast_function_name(db, function))
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// The name of the function `function` of the input, if it has one.
+fn ast_function_name(db: &Database, function: FunctionId) -> Option<String> {
+    let name = db.ast().function(function)?.name()?;
+    Some(name.text().to_owned())
 }
 
 /// The diagnostic `E0042` or `E0043` (with `code` and `help`) for the
@@ -1475,12 +1494,7 @@ fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnos
         .iter()
         .flat_map(|segment| segment.calls.iter().copied())
         .collect();
-    let start_name = db
-        .sites()
-        .function(start.site)
-        .and_then(|function| func_id(db, function))
-        .map_or_else(|| "?".to_owned(), |id| function_name(db, id));
-    let mut chain = vec![start_name];
+    let mut chain = vec![site_function_name(db, start.site)];
     let mut labels = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         let name = step
@@ -1542,14 +1556,31 @@ fn too_deep_diagnostic(
         names.push(site_function_name(db, deepest));
         next = state.site_memo(deepest).and_then(|memo| memo.deepest);
     }
-    let chain = if names.len() > MAX_CHAIN_NAMES {
-        let last = names.last().cloned().unwrap_or_default();
-        names.truncate(SHORTENED_CHAIN_HEAD);
-        format!("{} → … → {last}", names.join(" → "))
-    } else {
-        names.join(" → ")
-    };
+    let chain = chain_note(&names, false);
     nesting_diagnostic(db, site, format!("nesting: {chain} ({})", levels(depth)))
+}
+
+/// The chain of function names `names` in the note of `E0044`, joined with
+/// arrows; an `open` chain, the walk along a cycle, continues with an
+/// ellipsis. A chain of more than [`MAX_CHAIN_NAMES`] names is shortened to
+/// its first [`SHORTENED_CHAIN_HEAD`] names and an ellipsis, followed by
+/// its last name unless it is open: `f6 → f7 → f8 → … → f70`, and
+/// `a → b → c → …` for a cycle.
+fn chain_note(names: &[String], open: bool) -> String {
+    let shortened = names.len() > MAX_CHAIN_NAMES;
+    let shown = if shortened {
+        names.get(..SHORTENED_CHAIN_HEAD).unwrap_or(names)
+    } else {
+        names
+    };
+    let mut chain = shown.join(" → ");
+    if shortened || open {
+        chain.push_str(" → …");
+    }
+    if let Some(last) = names.last().filter(|_| shortened && !open) {
+        chain = format!("{chain} → {last}");
+    }
+    chain
 }
 
 /// `count` levels in the texts of `E0044`, singular for one: `1 level`,
@@ -1582,9 +1613,8 @@ fn nesting_diagnostic(db: &Database, site: EvaluationSite, note: String) -> Diag
 fn site_function_name(db: &Database, site: EvaluationSite) -> String {
     db.sites()
         .function(site)
-        .and_then(|function| db.ast().function(function))
-        .and_then(|function| function.name())
-        .map_or_else(|| "?".to_owned(), |name| name.text().to_owned())
+        .and_then(|function| ast_function_name(db, function))
+        .unwrap_or_else(|| "?".to_owned())
 }
 
 /// The compiler host of the evaluations of a database (decision record
@@ -1647,9 +1677,9 @@ impl Host for SemaHost<'_> {
             .bir_signatures()
             .as_ref()
             .map_err(|error| HostError::Internal(error.to_string()))?;
-        let function = signatures.function(id).ok_or_else(|| {
-            HostError::Internal(format!("internal error: the program has no function {id}"))
-        })?;
+        let function = signatures
+            .function(id)
+            .ok_or_else(|| HostError::Internal(format!("the program has no function {id}")))?;
         let state = self.db.evaluation_state();
         if let Some(index) = state.position(Activity::Build(function)) {
             let chain = state.close_cycle(self.db, index, Some(id));
@@ -1686,6 +1716,7 @@ impl Host for SemaHost<'_> {
 mod tests {
     use backseat_ast::lower;
     use backseat_base::SourceMap;
+    use backseat_diagnostics::DiagnosticCode;
 
     use super::*;
     use crate::CheckedBir;
@@ -2015,11 +2046,27 @@ mod tests {
         };
         assert!(matches!(
             &error,
-            EvaluationInternalError::Interpreter { unit, .. } if unit == "comptime@6:5"
+            EvaluationInternalError::UnitEvaluation { unit, .. } if unit == "comptime@6:5"
         ));
+        let answer = function(&db, "answer");
         assert_eq!(
             error.to_string(),
-            format!("the compile-time evaluation comptime@6:5 failed: {bug}")
+            format!(
+                "the compile-time evaluation comptime@6:5 failed: the body of {answer} has no tail expression"
+            )
+        );
+        // As the internal error of `main`, the message still has no prefix
+        // `internal error: `; whoever reports it, such as the driver, adds it
+        // once.
+        let main = function(&db, "main");
+        let Ok(CheckedFunctionBir::InternalError(reported)) = db.function_bir(main) else {
+            panic!("`main` should be an internal error");
+        };
+        assert_eq!(
+            reported.to_string(),
+            format!(
+                "the compile-time evaluation comptime@6:5 failed: the body of {answer} has no tail expression"
+            )
         );
 
         // Interpreting a function that calls it is an internal error too.
@@ -2027,18 +2074,96 @@ mod tests {
         let main = function(&db, "main");
         db.evaluation_state().memoize_bir(
             function(&db, "answer"),
-            CheckedFunctionBir::InternalError(bug.clone()),
+            CheckedFunctionBir::InternalError(bug),
         );
         let Ok(Err(InterpretError::Internal(error))) = db.interpret(main) else {
             panic!("the run should be an internal error");
         };
         assert!(matches!(
             &error,
-            EvaluationInternalError::Interpretation { function, .. } if *function == main
+            EvaluationInternalError::FunctionInterpretation { function, .. } if *function == main
         ));
         assert_eq!(
             error.to_string(),
-            format!("interpreting the function {main} failed: {bug}")
+            format!(
+                "interpreting the function {main} failed: the body of {} has no tail expression",
+                function(&db, "answer")
+            )
+        );
+    }
+
+    #[test]
+    fn nested_internal_errors_say_internal_error_once() {
+        let db = database("function main() ~> I32 {\n    comptime 1\n}\n");
+        let main = function(&db, "main");
+        let [site] = sites(&db, "main")[..] else {
+            panic!("`main` should have one site");
+        };
+        let error = EvaluationInternalError::UnitBuild {
+            unit: "comptime@2:5".to_owned(),
+            error: Box::new(BirBuildError::MissingTailExpression { function: main }),
+        };
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the compile-time evaluation unit comptime@2:5 cannot be built: \
+                 the body of {main} has no tail expression"
+            )
+        );
+        // The nested errors have no prefix `internal error: `; whoever reports
+        // the outermost one adds it once.
+        let outer = BirBuildError::Evaluation { site, error };
+        assert_eq!(
+            outer.to_string(),
+            format!(
+                "the compile-time evaluation unit comptime@2:5 cannot be built: \
+                 the body of {main} has no tail expression"
+            )
+        );
+        // An evaluation nested in a further evaluation: still once.
+        let error = EvaluationInternalError::UnitBuild {
+            unit: "comptime@9:5".to_owned(),
+            error: Box::new(outer),
+        };
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the compile-time evaluation unit comptime@9:5 cannot be built: \
+                 the compile-time evaluation unit comptime@2:5 cannot be built: \
+                 the body of {main} has no tail expression"
+            )
+        );
+        // The interpreter reports an internal error of the host with the
+        // prefix; nested in an evaluation's internal error, it has none.
+        let interpreter = EvaluationError {
+            kind: EvaluationErrorKind::Host(HostError::Internal("broken".to_owned())),
+            stack: Vec::new(),
+        };
+        assert_eq!(interpreter.to_string(), "internal error: broken");
+        let error = EvaluationInternalError::UnitEvaluation {
+            unit: "comptime@2:5".to_owned(),
+            error: interpreter,
+        };
+        assert_eq!(
+            error.to_string(),
+            "the compile-time evaluation comptime@2:5 failed: broken"
+        );
+        // Other errors of the interpreter are named as it reports them.
+        let error = EvaluationInternalError::FunctionInterpretation {
+            function: main,
+            error: EvaluationError {
+                kind: EvaluationErrorKind::Host(HostError::Cycle {
+                    chain: vec![FuncId::new(0), FuncId::new(0)],
+                }),
+                stack: Vec::new(),
+            },
+        };
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "interpreting the function {main} failed: compile-time evaluation depends on \
+                 its own result (cycle: fn0 → fn0)"
+            )
         );
     }
 
@@ -2056,6 +2181,24 @@ mod tests {
         assert_eq!(line_col("ab\r\ncd", 4), Some(LineCol::new(1, 0)));
         assert_eq!(line_col("äb", 2), Some(LineCol::new(0, 1)));
         assert_eq!(line_col("ab", 3), None);
+    }
+
+    #[test]
+    fn chain_notes_shorten_long_chains() {
+        let names = |count: usize| -> Vec<String> { (0..count).map(|n| format!("f{n}")).collect() };
+        assert_eq!(chain_note(&names(1), false), "f0");
+        assert_eq!(
+            chain_note(&names(8), false),
+            "f0 → f1 → f2 → f3 → f4 → f5 → f6 → f7"
+        );
+        assert_eq!(chain_note(&names(9), false), "f0 → f1 → f2 → … → f8");
+        // The walk along a cycle continues with an ellipsis.
+        assert_eq!(chain_note(&names(3), true), "f0 → f1 → f2 → …");
+        assert_eq!(
+            chain_note(&names(8), true),
+            "f0 → f1 → f2 → f3 → f4 → f5 → f6 → f7 → …"
+        );
+        assert_eq!(chain_note(&names(9), true), "f0 → f1 → f2 → …");
     }
 
     #[test]

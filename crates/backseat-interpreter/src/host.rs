@@ -38,7 +38,10 @@ pub enum HostError {
         /// the cycle back to it.
         chain: Vec<FuncId>,
     },
-    /// A violated compiler invariant, described for the internal error.
+    /// A violated compiler invariant, described for the internal error
+    /// without the prefix `internal error: `, which
+    /// [`EvaluationErrorKind`](crate::EvaluationErrorKind) adds when it
+    /// reports the error.
     #[error("{0}")]
     Internal(String),
     /// The analysis was canceled while the host served the request, for

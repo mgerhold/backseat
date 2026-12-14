@@ -251,6 +251,28 @@ function g() ~> I32 { 2 }
 }
 
 #[test]
+fn function_of_maps_bir_function_ids_back_to_functions() {
+    // Functions without a name and duplicates have IDs too.
+    let text = "\
+function () ~> I32 { 1 }
+function main() ~> I32 { g() }
+function g() ~> I32 { 2 }
+function g() ~> I32 { 3 }
+";
+    let db = database(text);
+    for (index, function) in functions(&db).into_iter().enumerate() {
+        let id = FuncId::new(u32::try_from(index).unwrap());
+        assert_eq!(db.function_of(id), Some(function), "{id}");
+    }
+    assert_eq!(db.function_of(FuncId::new(4)), None);
+    assert_eq!(db.function_of(FuncId::new(u32::MAX)), None);
+    // Answering never evaluates, so it also answers while the analysis is
+    // canceled.
+    db.execution_policy().cancellation.cancel();
+    assert_eq!(db.function_of(FuncId::new(1)), Some(functions(&db)[1]));
+}
+
+#[test]
 fn functions_that_do_not_exist_are_internal_errors() {
     let other = database("function f() ~> I32 { 1 }\nfunction main() ~> I32 { 2 }");
     let missing = functions(&other)[1];
