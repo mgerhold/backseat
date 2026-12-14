@@ -23,6 +23,8 @@ Amended 2026-12-13 (approved by the project owner, [#176](https://github.com/mge
 
 Amended 2026-12-13 (approved by the project owner, [#177](https://github.com/mgerhold/backseat/issues/177), comment "Owner preferences"): sema exposes its translation from `FuncId` to `FunctionId` as the public query `Database::function_of(FuncId) -> Option<FunctionId>`, which names the functions of a frame stack in sema's diagnostics and in the driver's message of a failed run; see [§4](#4-host-interface).
 
+Amended 2026-12-14 (approved by the project owner, [#197](https://github.com/mgerhold/backseat/issues/197), comment "Owner preferences"): editorial update without a change of the decision: [decision 0012](0012-milestone-3-slices.md) splits Milestone 3 into three slices, and the references to Milestone 3 in [§4](#4-host-interface) and [§5](#5-evaluation-unit-and-results) name and link the slice where the referenced item now lives, Milestone 3a for the capability gate and effectful compile-time code.
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.
@@ -154,9 +156,9 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
 - **Shared handle** (owner): sema memoizes each function's checked BIR behind an `Rc` and hands out clones. Frames hold their function independently of the database borrow, while nested evaluations keep adding entries to sema's memo tables. Building per-function BIR takes `&self`, and the memo tables must not keep a `RefCell` borrow across a host call. This makes `Database` `!Send`; if analysis becomes multithreaded, `Rc` becomes `Arc` (owner).
 - **Lazy requests** (owner): the interpreter requests a callee's BIR when it executes the call, not up front. A function that is never called during an evaluation doesn't affect it. In Milestone 2 every call in a body is executed, because there are no branches.
 - **Extension** (owner):
-  - Each later operation becomes a method of its own, such as reflection queries, requests for semantic information, or AST edits within a transaction (Milestone 3).
+  - Each later operation becomes a method of its own, such as reflection queries, requests for semantic information, or AST edits within a transaction ([Milestone 3](../architecture/roadmap.md#5-milestone-3--metaprogramming-proof-of-concept)).
   - Sema is the only implementer, and the interpreter's tests use a small test host, so adding a method is a local change. A method that only some hosts support can get a default implementation that returns an "unsupported" error.
-  - **The capability gate of Milestone 3** is a check inside the host before it performs an external operation, plus a new error kind `HostError::Denied`. The interpreter itself never performs an external operation (#129 decides how this is guaranteed and tested).
+  - **The capability gate of [Milestone 3a](../architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate)** is a check inside the host before it performs an external operation, plus a new error kind `HostError::Denied`. The interpreter itself never performs an external operation (#129 decides how this is guaranteed and tested).
 - **The interpreter never sees sema types:** no `FunctionId`, no AST IDs, no diagnostics. `FuncId` and `fnN` are the same numbering ([§6](#6-checked-bir-per-function)), so sema translates between them by index. The query `Database::function_of(FuncId) -> Option<FunctionId>` exposes the translation, for example to name the functions of a frame stack (amended 2026-12-13, #177).
 
 ### 5. Evaluation unit and results
@@ -195,7 +197,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - `None` means the site is not an evaluation: a `comptime` expression inside a compile-time context, which decision 0009 §5 reports as nested, or an ID that isn't a `comptime` expression or statement.
   - **Memoization:** the result is memoized per site and revision, like the other derived results; a new input discards it ([architecture §6](../architecture/architecture.md#6-semantic-state-management)). A site is evaluated at most once per revision, whichever query asks first, which implements "exactly once per compilation" (decision 0009 §9).
   - Evaluating a site first evaluates the earlier sites of the same body (source order). Their values are inputs of the unit.
-  - Milestone 2 evaluations have no effects, so memoizing them is correct. Effectful compile-time code (Milestone 3) will be an action that is scheduled, not a memoized query ([architecture §6](../architecture/architecture.md#6-semantic-state-management)); this query then covers the effect-free subset only.
+  - Milestone 2 evaluations have no effects, so memoizing them is correct. Effectful compile-time code ([Milestone 3a](../architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate)) will be an action that is scheduled, not a memoized query ([architecture §6](../architecture/architecture.md#6-semantic-state-management)); this query then covers the effect-free subset only.
 - **Results in the runtime program** (owner, planning): building a function's runtime BIR lowers a transfer as `place = const <value>` with the memoized value. A `comptime let` lowers to nothing. In the reference programs, `main` becomes `%0 = const 42: I32` and `return`, with no call of `answer`.
 
 ### 6. Checked BIR per function
