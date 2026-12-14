@@ -260,6 +260,36 @@ mod tests {
     }
 
     #[test]
+    fn internal_errors_of_the_driver_say_internal_compiler_error_once() {
+        // The CLI never cancels; a canceled analysis is the internal error that a library
+        // caller can provoke through the driver.
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/comptime-answer.bs"
+        );
+        let mut compilation = Compilation::load(path).unwrap();
+        let cancellation = backseat_driver::CancellationFlag::default();
+        compilation.set_execution_policy(backseat_driver::ExecutionPolicy {
+            cancellation: cancellation.clone(),
+            ..backseat_driver::ExecutionPolicy::default()
+        });
+        cancellation.cancel();
+        let error = compilation.diagnostics().unwrap_err();
+
+        let mut out = Vec::new();
+        assert_eq!(
+            report_error(&error, ColorMode::Disabled, &mut out),
+            Outcome::Failure
+        );
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "[E0034] Error: internal compiler error: the analysis was canceled\n  Note: this is a \
+             bug in the Backseat compiler; please report it at \
+             https://github.com/mgerhold/backseat/issues\n"
+        );
+    }
+
+    #[test]
     fn summary_counts_errors_in_singular_and_plural() {
         assert_eq!(
             summary_message("answer.bs", 1),

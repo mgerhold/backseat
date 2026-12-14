@@ -179,9 +179,10 @@ pub struct Canceled;
 /// diagnostic of the program.
 ///
 /// The message describes the violated invariant without the prefix
-/// `internal error: `, like the nested [`BirBuildError`] and the nested
-/// internal error of the interpreter or the host: only whoever reports the
-/// error adds the prefix, once, for example the driver.
+/// `internal compiler error: `, like the nested [`BirBuildError`] and the
+/// nested internal error of the interpreter or the host: only whoever
+/// reports the error adds the prefix, once, for example
+/// [`InterpretError::Internal`] or the driver.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum EvaluationInternalError {
     /// The evaluation unit could not be built.
@@ -224,7 +225,7 @@ pub enum EvaluationInternalError {
 
 /// The message of the interpreter's `error` nested in an
 /// [`EvaluationInternalError`]: an internal error of the interpreter or the
-/// host is described without the prefix `internal error: ` that
+/// host is described without the prefix `internal compiler error: ` that
 /// [`EvaluationErrorKind`] adds when it reports one, and any other error as
 /// the interpreter reports it.
 fn description(error: &EvaluationError) -> String {
@@ -255,8 +256,12 @@ pub enum InterpretError {
     /// and its frame stack.
     #[error("{0}")]
     Failed(EvaluationError),
-    /// A violated compiler invariant.
-    #[error("{0}")]
+    /// A violated compiler invariant. This is where sema reports the
+    /// [`EvaluationInternalError`], so the message adds the prefix
+    /// `internal compiler error: ` to its description, which has none itself;
+    /// a caller that nests the error in an internal error of its own, such as
+    /// the driver, uses the [`EvaluationInternalError`] instead.
+    #[error("internal compiler error: {0}")]
     Internal(EvaluationInternalError),
 }
 
@@ -2056,8 +2061,8 @@ mod tests {
             )
         );
         // As the internal error of `main`, the message still has no prefix
-        // `internal error: `; whoever reports it, such as the driver, adds it
-        // once.
+        // `internal compiler error: `; whoever reports it, such as the
+        // driver, adds it once.
         let main = function(&db, "main");
         let Ok(CheckedFunctionBir::InternalError(reported)) = db.function_bir(main) else {
             panic!("`main` should be an internal error");
@@ -2110,8 +2115,8 @@ mod tests {
                  the body of {main} has no tail expression"
             )
         );
-        // The nested errors have no prefix `internal error: `; whoever reports
-        // the outermost one adds it once.
+        // The nested errors have no prefix `internal compiler error: `;
+        // whoever reports the outermost one adds it once.
         let outer = BirBuildError::Evaluation { site, error };
         assert_eq!(
             outer.to_string(),
@@ -2139,7 +2144,7 @@ mod tests {
             kind: EvaluationErrorKind::Host(HostError::Internal("broken".to_owned())),
             stack: Vec::new(),
         };
-        assert_eq!(interpreter.to_string(), "internal error: broken");
+        assert_eq!(interpreter.to_string(), "internal compiler error: broken");
         let error = EvaluationInternalError::UnitEvaluation {
             unit: "comptime@2:5".to_owned(),
             error: interpreter,

@@ -91,7 +91,7 @@ pub enum CheckedFunctionBir {
 /// instead of panicking (see [`Database::bir`]).
 ///
 /// The message describes the violated invariant without the prefix
-/// `internal error: `: internal errors nest (an internal error of an
+/// `internal compiler error: `: internal errors nest (an internal error of an
 /// evaluation contains the error of building its unit, and so on), so only
 /// whoever reports the error adds the prefix, once, for example the driver.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]

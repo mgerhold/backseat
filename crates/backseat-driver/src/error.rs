@@ -158,30 +158,32 @@ impl DriverError {
 
 /// A compiler bug detected by one of the compilation stages.
 ///
-/// This is where the driver reports an internal error, so each message says that it is one; the
-/// errors of the stages that it wraps describe the violated invariant without that prefix.
+/// This is where the driver reports an internal error, so each message has the form
+/// `internal compiler error: <description>`, naming the stage that found the bug where the
+/// wrapped error does not, e.g. `internal compiler error: LLVM lowering: …`. The errors of the
+/// stages that it wraps describe the violated invariant without that prefix, so it appears once.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum InternalError {
     /// Parsing rejected a text that the source map accepted.
-    #[error("internal compiler error while parsing: {0}")]
+    #[error("internal compiler error: parsing: {0}")]
     Parse(#[from] TextTooLargeError),
     /// Lowering the CST to the AST failed.
-    #[error("internal compiler error while building the AST: {0}")]
+    #[error("internal compiler error: building the AST: {0}")]
     Ast(#[from] AstError),
     /// BIR construction found a violated invariant.
-    #[error("internal error: {0}")]
+    #[error("internal compiler error: {0}")]
     Bir(#[from] BirBuildError),
     /// Lowering the checked BIR to LLVM IR failed.
-    #[error("internal compiler error during LLVM lowering: {0}")]
+    #[error("internal compiler error: LLVM lowering: {0}")]
     Lowering(#[from] LoweringError),
     /// LLVM failed to emit the object code of a verified module.
-    #[error("internal compiler error during object emission: {0}")]
+    #[error("internal compiler error: object emission: {0}")]
     ObjectEmission(#[from] ObjectEmissionError),
     /// Interpreting `main` ([`Compilation::interpret_main`](crate::Compilation::interpret_main))
     /// found a violated compiler invariant, in building the BIR of a function or in the
     /// interpreter or its host.
-    #[error("internal compiler error while interpreting `main`: {0}")]
+    #[error("internal compiler error: interpreting `main`: {0}")]
     Interpretation(EvaluationInternalError),
     /// The interpreted `main` returned a value that is not an `I32`, although entry-point
     /// validation requires `main` to return `I32`.
@@ -297,29 +299,90 @@ mod tests {
     }
 
     #[test]
-    fn internal_errors_say_internal_error_once() {
-        let text = "function main() ~> I32 { 0 }";
+    fn internal_errors_say_internal_compiler_error_once() {
+        let text = "function main() ~> I32 { comptime 0 }";
         let mut sources = backseat_base::SourceMap::new();
         let file = sources.add("main.bs", text).unwrap();
         let parse = backseat_syntax::parse(file, text).unwrap();
         let ast = backseat_ast::lower(&parse).unwrap();
-        let (main, _) = ast.functions().next().unwrap();
+        let (main, function) = ast.functions().next().unwrap();
+        let tail = ast.block(function.body()).unwrap().tail().unwrap();
         let bug = || BirBuildError::MissingTailExpression { function: main };
+        let node = backseat_ast::NodeId::from(main);
 
-        assert_eq!(
-            InternalError::Bir(bug()).to_string(),
-            format!("internal error: the body of {main} has no tail expression")
-        );
-        let nested = EvaluationInternalError::FunctionBuild {
-            function: main,
-            error: Box::new(bug()),
-        };
-        assert_eq!(
-            InternalError::Interpretation(nested).to_string(),
-            format!(
-                "internal compiler error while interpreting `main`: the function {main} cannot \
-                 be interpreted: the body of {main} has no tail expression"
-            )
-        );
+        // `InternalError::Parse` is not listed: a `TextTooLargeError` cannot be created without
+        // a text of more than 4 GiB.
+        let cases = [
+            (
+                InternalError::Ast(AstError::UnknownNode { node }),
+                format!(
+                    "internal compiler error: building the AST: {node} does not exist in this AST"
+                ),
+            ),
+            (
+                InternalError::Bir(bug()),
+                format!("internal compiler error: the body of {main} has no tail expression"),
+            ),
+            (
+                InternalError::Bir(BirBuildError::Evaluation {
+                    site: backseat_sema::EvaluationSite::Transfer(tail),
+                    error: EvaluationInternalError::UnitBuild {
+                        unit: "comptime@1:26".to_owned(),
+                        error: Box::new(bug()),
+                    },
+                }),
+                format!(
+                    "internal compiler error: the compile-time evaluation unit comptime@1:26 \
+                     cannot be built: the body of {main} has no tail expression"
+                ),
+            ),
+            (
+                InternalError::Lowering(LoweringError::Internal {
+                    message: "cannot store const fn0 in %0: types differ".to_owned(),
+                }),
+                "internal compiler error: LLVM lowering: cannot store const fn0 in %0: types \
+                 differ"
+                    .to_owned(),
+            ),
+            (
+                InternalError::Lowering(LoweringError::MissingMain),
+                "internal compiler error: LLVM lowering: cannot lower a program without a `main` \
+                 function"
+                    .to_owned(),
+            ),
+            (
+                InternalError::ObjectEmission(ObjectEmissionError::Emission {
+                    message: "failure".to_owned(),
+                }),
+                "internal compiler error: object emission: LLVM failed to emit the object file: \
+                 failure"
+                    .to_owned(),
+            ),
+            (
+                InternalError::Interpretation(EvaluationInternalError::FunctionBuild {
+                    function: main,
+                    error: Box::new(bug()),
+                }),
+                format!(
+                    "internal compiler error: interpreting `main`: the function {main} cannot be \
+                     interpreted: the body of {main} has no tail expression"
+                ),
+            ),
+            (
+                InternalError::MainResult {
+                    ty: Type::Function(backseat_ir::FuncId::new(0)),
+                },
+                "internal compiler error: the interpreted `main` returned a value of type function fn0"
+                    .to_owned(),
+            ),
+            (
+                InternalError::Canceled(Canceled),
+                "internal compiler error: the analysis was canceled".to_owned(),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(DriverError::Internal(error).to_string(), expected);
+        }
     }
 }
