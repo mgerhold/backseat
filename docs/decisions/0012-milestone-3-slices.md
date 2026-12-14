@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed*. The project owner decided to split Milestone 3 while planning it ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14) and answered the questions of this record before drafting ([#197](https://github.com/mgerhold/backseat/issues/197), comment "Owner preferences", 2026-12-14). The record becomes binding when the owner accepts it.
+*Accepted* (approved by the project owner, 2026-12-14, [#219](https://github.com/mgerhold/backseat/issues/219)). The project owner decided to split Milestone 3 while planning it ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14) and answered the questions of this record before drafting ([#197](https://github.com/mgerhold/backseat/issues/197), comment "Owner preferences", 2026-12-14).
 
 The column "Source" in the overview records where each answer came from.
 
@@ -55,6 +55,8 @@ Deliverables are split by dependency (owner). Three deliverables are split; the 
 | D7 Minimal class/module lifecycle hooks and partial declaration reflection sufficient to validate the design. | 3b, 3c | **split:** partial declaration reflection → 3b; lifecycle hooks → 3c |
 | D8 Basic IDE navigation/hover for supported declarations, including source provenance of generated declarations where feasible. | 3c | |
 | D9 A capability gate in the compiler host interface: granted and denied capabilities, with diagnostics. | 3a | moved from Milestone 2 by decision 0011 §7 |
+
+Added by this record (owner, review of PR [#218](https://github.com/mgerhold/backseat/pull/218)): compile-time blocks among the declarations of a file, with expression statements and a minimal unit type, as a 3a deliverable. The former §5 had no such item; it is a prerequisite of criteria C1 and C2, and its spellings are decided by [#198](https://github.com/mgerhold/backseat/issues/198).
 
 ### 3. Acceptance criteria
 
