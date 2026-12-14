@@ -39,7 +39,7 @@ pub enum HostError {
         chain: Vec<FuncId>,
     },
     /// A violated compiler invariant, described for the internal error
-    /// without the prefix `internal error: `, which
+    /// without the prefix `internal compiler error: `, which
     /// [`EvaluationErrorKind`](crate::EvaluationErrorKind) adds when it
     /// reports the error.
     #[error("{0}")]

@@ -26,16 +26,17 @@ pub struct EvaluationError {
 ///
 /// An internal error, of the interpreter ([`InternalError`]) or of the host
 /// ([`HostError::Internal`]), is reported here: the message of the kind
-/// adds the prefix `internal error: ` to its description, which has none
-/// itself. Whoever nests the error in an internal error of its own uses the
-/// description instead, so that the prefix appears once.
+/// adds the prefix `internal compiler error: ` to its description, which
+/// has none itself. Whoever nests the error in an internal error of its own
+/// uses the description instead, so that the prefix appears once, at the
+/// level that reports the error.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum EvaluationErrorKind {
     /// The host refused a request.
     #[error("{}", host_message(.0))]
     Host(HostError),
     /// The BIR cannot be executed: a compiler bug.
-    #[error("internal error: {0}")]
+    #[error("internal compiler error: {0}")]
     Internal(InternalError),
     /// The evaluation executed as many steps as its policy allows and has
     /// steps left to execute.
@@ -74,10 +75,10 @@ pub struct FrameInfo {
 
 /// The message of the refused request `error` as an [`EvaluationErrorKind`]:
 /// the description of an internal error of the host with the prefix
-/// `internal error: `, any other refusal as it is.
+/// `internal compiler error: `, any other refusal as it is.
 fn host_message(error: &HostError) -> String {
     match error {
-        HostError::Internal(description) => format!("internal error: {description}"),
+        HostError::Internal(description) => format!("internal compiler error: {description}"),
         HostError::HasErrors
         | HostError::Cycle { .. }
         | HostError::Canceled
@@ -159,7 +160,7 @@ mod tests {
         };
         assert_eq!(
             error.to_string(),
-            "internal error: cannot call a value of type I32"
+            "internal compiler error: cannot call a value of type I32"
         );
         let error = EvaluationError {
             kind: EvaluationErrorKind::Host(HostError::HasErrors),
@@ -180,7 +181,7 @@ mod tests {
             ),
             (
                 EvaluationErrorKind::Host(HostError::Internal("broken".to_owned())),
-                "internal error: broken",
+                "internal compiler error: broken",
             ),
             (
                 EvaluationErrorKind::Canceled,
