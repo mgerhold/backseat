@@ -14,6 +14,8 @@ Amended by [decision 0009](0009-compile-time-expressions.md) (Milestone 2): keyw
 
 Amended 2026-12-04 (approved by the project owner, [#156](https://github.com/mgerhold/backseat/issues/156)): the list of design-record spellings in [§4](#4-keywords) follows the renaming of `Self` to `This` in [language design record §2.1](../language/language-design-decisions.md#21-core-spellings).
 
+Amended 2026-12-14 (proposed by [decision 0013](0013-compile-time-blocks.md), [#198](https://github.com/mgerhold/backseat/issues/198); takes effect when decision 0013 is accepted): the keyword `unit` ([§4](#4-keywords)), the built-in type `Unit` ([§5](#5-i32)), compile-time blocks among the declarations, expression statements and the `unit` literal in the grammar ([§8](#8-grammar)), a body without a tail expression has type `Unit` ([§9](#9-body-without-a-tail-expression)), and `comptime` as a synchronization point of the structural parser ([§10](#10-stage-split-and-core-operator-environment)). The other rules of this record stay valid.
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended by the decisions of the features that need them, and they must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
 ## Context
@@ -107,6 +109,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - All other spellings of [language design record §2.1](../language/language-design-decisions.md#21-core-spellings) (`let`, `mutable`, `this`, `This`, `comptime`, `virtual`, `override`, `final`, `import`, `export`, `public`, `protected`, `private`, `and`, `or`, `not`) are ordinary identifiers in Milestone 1. Each becomes reserved together with the feature that uses it.
 - Consequence: a Milestone 1 program may name a function, for example, `let`, and it stops compiling when `let` becomes a keyword. This is accepted; there is no compatibility guarantee before a stable release.
 - *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §1 reserves `comptime` and `let`.
+- *Milestone 3a (proposed):* [decision 0013](0013-compile-time-blocks.md) §6 reserves `unit` (provisional).
 
 ### 5. `I32`
 
@@ -114,6 +117,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - A **provisional built-in scope** contains exactly one entry: the type `I32`. It is a bootstrap mechanism in the sense of [architecture §13](../architecture/architecture.md#13-standard-library-and-runtime-boundary): it is isolated in semantic analysis, documented there as provisional, and replaced by the `core` library and the prelude ([language design record §19.1](../language/language-design-decisions.md#191-prelude-rules)) when these exist.
 - **Lookup (provisional):** Milestone 1 has a single namespace. A name is looked up first among the functions of the file, then in the built-in scope. File declarations therefore take precedence over built-in names, as explicit declarations take precedence over prelude names in the language design. A function named `I32` is allowed; `~> I32` then resolves to that function and is rejected because it is not a type.
 - Unknown type names (`~> i32`) and names that resolve to something other than a type are semantic errors with the primary label on the type name (#72).
+- *Milestone 3a (proposed):* [decision 0013](0013-compile-time-blocks.md) §4 adds the built-in type `Unit` to this scope.
 
 ### 6. Integer literals
 
@@ -234,6 +238,7 @@ arguments      = expression , { "," , expression } , [ "," ] ;
 - **Type expression (provisional):** a single identifier. Types are compile-time values in the language design ([§10](../language/language-design-decisions.md#10-type-expressions-type-factories-and-inference)), so later type expressions (`Array(I32, 3)`) will need a richer grammar, possibly via the expression stage.
 - **Block:** contains at most one expression, the **tail expression**, which is the function's result. There are no statements and **no separators** in Milestone 1: `;` is a `Punct` and therefore rejected, and two expressions in a row (`{ 1 2 }`) are a syntax error ("expected `}`"). *Amendment:* a `;` anywhere in a body (after the tail expression as in `{ 42; }`, alone, or inside an argument list) has the dedicated message "`;` is not supported yet; the last expression of a body is its value", labeled on the `;`; every other `Punct` is an unsupported operator. The meaning of `;`, statements and `{ 42; }` is decided with the features that introduce them. An empty block is syntactically valid ([§9](#9-body-without-a-tail-expression)).
   *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §3 adds `comptime let` statements before the tail expression; every other `;` keeps the dedicated message above.
+  *Milestone 3a (proposed):* [decision 0013](0013-compile-time-blocks.md) §1 adds compile-time blocks among the declarations, expression statements and the `unit` literal, and removes the dedicated `;` message.
 - **Expressions:** an integer literal, a name, or a call.
   - **Bare function names are valid expressions** (owner decision). A name that resolves to a function denotes that function as a value of a function type; it is not called implicitly. `function main() ~> I32 { answer }` is therefore a return type mismatch, not a syntax error.
   - **Calls** are a postfix operation on any expression. `answer()` calls `answer`; `answer()()` is syntactically valid and rejected semantically because `answer()` has type `I32`, which is not callable; `42()` is rejected semantically in the same way.
@@ -249,6 +254,8 @@ A block without a tail expression (empty, or only trivia such as a comment) is s
 - Primary label: the closing `}` of the block, with the label text "expected a value of type `I32` before here". Secondary label: the return type, "return type declared here".
 
 The wording says nothing about a unit type or about what an empty block evaluates to; this is left to the decision that introduces statements or a unit type. Since every Milestone 1 function must return `I32`, an empty body is always an error in Milestone 1.
+
+*Milestone 3a (proposed):* [decision 0013](0013-compile-time-blocks.md) §3 gives a body without a tail expression the type `Unit`; it is valid in a function returning `Unit`.
 
 ### 10. Stage split and core operator environment
 
