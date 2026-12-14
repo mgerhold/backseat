@@ -79,6 +79,11 @@ impl LlvmModule<'_> {
 }
 
 /// Lowering a BIR program to LLVM IR failed.
+///
+/// Lowering checked BIR fails only because of a compiler bug, so the caller reports every
+/// variant as an internal compiler error. The messages describe the problem without the prefix
+/// `internal compiler error: `; only the level that reports the error adds it, once (the
+/// driver's `InternalError::Lowering`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LoweringError {
     /// The program violates structural BIR rules; see [`Program::validate`].
@@ -123,7 +128,7 @@ pub enum LoweringError {
     Verification(#[from] VerificationError),
     /// An internal invariant of the lowering was violated, e.g. an LLVM builder operation
     /// failed. This indicates a compiler bug.
-    #[error("internal error during LLVM lowering: {message}")]
+    #[error("{message}")]
     Internal {
         /// Description of the violated invariant.
         message: String,
@@ -579,10 +584,7 @@ mod tests {
                 message: expected.to_owned(),
             }
         );
-        assert_eq!(
-            error.to_string(),
-            format!("internal error during LLVM lowering: {expected}")
-        );
+        assert_eq!(error.to_string(), expected);
     }
 
     #[test]
