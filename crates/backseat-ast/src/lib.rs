@@ -54,11 +54,11 @@
 //! Not enforced yet: that a node has at most one parent (allocating two
 //! parents with the same child is not rejected) and that every allocated
 //! node is attached. Removal, replacement and transactions are not
-//! implemented; they are planned for Milestone 3 (architecture document
-//! §14). The design leaves room for them: IDs are never reused, so removal
-//! can mark a node as detached without invalidating other IDs, and edits
-//! already go through the store, where a transaction mechanism can record or
-//! isolate them.
+//! implemented; they are planned for Milestone 3a (roadmap §5.1,
+//! architecture document §14). The design leaves room for them: IDs are
+//! never reused, so removal can mark a node as detached without invalidating
+//! other IDs, and edits already go through the store, where a transaction
+//! mechanism can record or isolate them.
 //!
 //! # ID scheme
 //!

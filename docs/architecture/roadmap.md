@@ -15,7 +15,9 @@ The milestone ordering and acceptance criteria below are proposed planning detai
 | 0 | Reproducible project skeleton | Toolchain and test infrastructure |
 | 1 | First native executable | Complete source-to-native pipeline |
 | 2 | Compile-time execution | Shared BIR semantics and interpreter boundary |
-| 3 | Metaprogramming proof | Transactional state, reflection and semantic dependencies |
+| 3a | Compile-time injection in one file | Transactional state and the capability gate |
+| 3b | Reflection and type factories | Reflection and nominal identity |
+| 3c | Modules and metaprogramming tooling | Semantic dependencies and declaration scheduling |
 | 4 | Library-defined language extension | Configurable grammar and transformation bootstrap |
 | 5 | Ownership and borrowing proof | Sound control-flow and destruction model |
 | 6 | Language expansion | Rich type system, libraries and runtime capabilities |
@@ -129,7 +131,7 @@ Add a second example using `comptime let` and explicit value transfer to runtime
 - Direct runtime access to a compile-time-only binding is rejected.
 - Recursive or otherwise nonterminating evaluation is bounded by the configured execution budget and reports a recoverable diagnostic.
 
-The criterion "Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly" moved to Milestone 3 ([decision 0011 §7](../decisions/0011-execution-policy.md#7-roadmap-amendment), approved by the project owner).
+The criterion "Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly" moved to Milestone 3 ([decision 0011 §7](../decisions/0011-execution-policy.md#7-roadmap-amendment), approved by the project owner), now [Milestone 3a](#51-milestone-3a--injection-transactions-and-the-capability-gate) ([decision 0012](../decisions/0012-milestone-3-slices.md)).
 
 No JIT or separate bytecode format is required. Full virtual memory semantics need only grow with supported BIR operations.
 
@@ -137,33 +139,70 @@ No JIT or separate bytecode format is required. Full virtual memory semantics ne
 
 **Goal:** Generate, inspect and modify declarations at compile time and subsequently compile the resulting program.
 
-### Deliverables
+Milestone 3 is split into three slices, 3a, 3b and 3c ([decision 0012](../decisions/0012-milestone-3-slices.md), amending this section; *Proposed*). Every former deliverable and acceptance criterion of this section belongs to exactly one slice, or is split between slices as noted; the criteria keep their texts. The former section is mapped to the slices in decision 0012 §2–§4.
 
-- First-class compile-time type values and basic reflection handles.
-- Minimal type factory support preserving fresh nominal identity; explicit sharing/memoization tested once a minimal facility exists.
+### 5.1 Milestone 3a — Injection, transactions and the capability gate
+
+**Goal:** Inject declarations at compile time into the same file inside an AST transaction that can be rolled back, and compile and run the resulting program natively. External capabilities requested by compile-time code are granted or denied explicitly.
+
+#### Deliverables
+
 - Token sequence construction and `inject(...)` using the originating compile-time call site.
-- Stable AST IDs, provenance, capability-checked edits and transactions with rollback.
-- Revision-aware semantic database and dependency invalidation, initially conservative.
-- File-based module discovery, imports, initialization, lifecycle state, sequential declaration scheduling and declaration-level dependency tracking.
-- Minimal class/module lifecycle hooks and partial declaration reflection sufficient to validate the design.
-- Basic IDE navigation/hover for supported declarations, including source provenance of generated declarations where feasible.
+- Stable AST IDs, provenance, capability-checked edits and transactions with rollback. Edit capabilities tied to module ownership follow in [Milestone 3c](#53-milestone-3c--modules-imports-hooks-the-scheduler-and-ide-features).
+- Revision-aware semantic database: a transactional view, with conservative invalidation. Declaration-level dependency tracking follows in Milestone 3c.
 - A capability gate in the compiler host interface: granted and denied capabilities, with diagnostics (moved from Milestone 2, [decision 0011 §7](../decisions/0011-execution-policy.md#7-roadmap-amendment)).
 
-### Acceptance criteria
+#### Acceptance criteria
 
 - A compile-time block injects a function; a later declaration resolves and calls it, and the generated native program runs correctly.
 - A helper invoked by a compile-time block injects at that originating call site.
-- Reflection observes the declarations introduced so far in a partially constructed class or module.
 - A rename or move preserves AST node identity. Replacement receives a distinct identity and detaches the original node.
 - A semantic query sees modifications within an active transaction. A temporary semantic inconsistency is recoverable; an uncaught execution error rolls back changes and retains the original subtree for tooling.
 - Queries after rollback or commit cannot return stale results from the wrong revision or transaction.
+- Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly; a test shows that the interpreter has no path to host resources other than through the host interface (moved from Milestone 2).
+
+The identity criterion (rename, move, replacement) is validated at the level of the AST store's API; a source-level edit API comes with reflection in [Milestone 3b](#52-milestone-3b--types-as-values-reflection-classes-and-factories). The guarantee that injections are not replayed is covered by the transaction criteria above.
+
+Define a minimal injection API without treating provisional language spellings as settled.
+
+### 5.2 Milestone 3b — Types as values, reflection, classes and factories
+
+**Goal:** Inspect and generate declarations through compile-time type values and reflection, and create nominal types with type factories.
+
+#### Deliverables
+
+- First-class compile-time type values and basic reflection handles.
+- Minimal type factory support preserving fresh nominal identity; explicit sharing/memoization tested once a minimal facility exists.
+- Partial declaration reflection sufficient to validate the design. Minimal class/module lifecycle hooks follow in Milestone 3c.
+
+#### Acceptance criteria
+
+- Reflection observes the declarations introduced so far in a partially constructed class or module.
 - Independent factory invocations yield distinct nominal types unless sharing was explicitly requested; invalidation does not accidentally change identity or replay observable actions within the same evaluation.
+
+The criterion on partially constructed declarations covers a class and the single-file module; multi-file modules add nothing new to it.
+
+Define a minimal reflection API without treating provisional language spellings as settled.
+
+### 5.3 Milestone 3c — Modules, imports, hooks, the scheduler and IDE features
+
+**Goal:** Process programs of several files with modules, imports, initialization and lifecycle hooks under a sequential declaration scheduler with declaration-level dependency tracking, and support generated declarations in the IDE.
+
+#### Deliverables
+
+- File-based module discovery, imports, initialization, lifecycle state, sequential declaration scheduling and declaration-level dependency tracking.
+- Dependency invalidation of the revision-aware semantic database based on declaration-level dependency tracking (the transactional view and conservative invalidation are part of Milestone 3a).
+- Edit capabilities tied to module ownership (capability-checked edits are part of Milestone 3a).
+- Minimal class/module lifecycle hooks sufficient to validate the design (partial declaration reflection is part of Milestone 3b).
+- Basic IDE navigation/hover for supported declarations, including source provenance of generated declarations where feasible.
+
+#### Acceptance criteria
+
 - Legal circular imports are accepted in the supported subset; an actual circular compile-time dependency produces a diagnostic with the dependency chain.
 - Module initialization precedes ordinary processing and hooks execute in registration order for future events only.
 - IDE analysis can cancel or report a blocked evaluation without hanging or silently granting external permissions.
-- Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly; a test shows that the interpreter has no path to host resources other than through the host interface (moved from Milestone 2).
 
-Before implementing the complete scheduler, specify the minimum cross-module declaration visibility and checkpoint rules required by these examples. Define a minimal reflection and injection API without treating provisional language spellings as settled.
+Before implementing the complete scheduler, specify the minimum cross-module declaration visibility and checkpoint rules required by these examples. Milestone 3a fixes only the order of compile-time blocks within one file ([#199](https://github.com/mgerhold/backseat/issues/199)).
 
 ## 6. Milestone 4 — Library-defined language extensions
 

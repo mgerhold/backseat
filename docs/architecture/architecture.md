@@ -169,7 +169,7 @@ The exact Rust trait, value representation and reentrant evaluation mechanism ar
 *Agreed* (approved by the project owner in the pull request for #128, 2026-12-03) for Milestone 2 in [decision 0010](../decisions/0010-interpreter-and-host-interface.md):
 - **The trait** `Host` has one method per operation. The first, `function(FuncId)`, returns the callee's checked BIR as `Rc<Function>`, or `HasErrors`, `Cycle` or `Internal`; the amendments of 2026-12-11 add `Canceled` (the analysis was canceled while the host served the request, #159) and `Abandoned` (sema stops the run for a reason of its own, #162). The interpreter requests it lazily when it executes a call.
 - **Cycles:** sema detects evaluation cycles with a stack of active builds and evaluations, and reports them as `E0041` with the chain. The depth of nested evaluation is capped by the execution policy's `max_evaluation_nesting` (default 64, amendment of decision 0011, #162); a deeper evaluation, or a cycle longer than the cap, is reported as `E0044`.
-- **Capability gate:** the gate of Milestone 3 becomes a check inside the host, with the error kind `Denied`.
+- **Capability gate:** the gate of [Milestone 3a](roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate) becomes a check inside the host, with the error kind `Denied`.
 
 ## 5. Compilation model
 
@@ -325,7 +325,7 @@ The exact permission/effect taxonomy and enforcement implementation remain open.
 - **Cancellation:** a shared flag is checked before every step. Sema queries that can evaluate return `Result<_, Canceled>`, and nothing canceled is memoized. Implemented in #159; see §6 for the query signatures and the driver's internal error.
 - **Nesting:** at most 64 levels of nested evaluations by default (`max_evaluation_nesting`, amendment of 2026-12-11, #162). Sema memoizes the nesting height of every result, keeps at most that many evaluations on the Rust stack by performing deeper evaluations first, and fails exactly the lowest evaluation of a chain that is too long, independent of query order.
 - **Diagnostics:** an exhausted budget is reported as `E0042` (steps) or `E0043` (call depth), an evaluation nested too deeply as `E0044`.
-- **Milestone 3:** the capability gate and the proof that the interpreter has no path to host resources.
+- **[Milestone 3a](roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate):** the capability gate and the proof that the interpreter has no path to host resources.
 
 ## 13. Standard library and runtime boundary
 
@@ -341,8 +341,8 @@ The ten decisions above establish the overall architecture. The following still 
 | --- | --- |
 | CST/AST lowering API (Milestone 1 lowering agreed in §3.2), BIR instruction definitions (Milestone 1 subset agreed in §3.3; entry-point ABI and linking: [decision 0006](../decisions/0006-entry-point-and-linking.md)) | 1 |
 | Interpreter values, target model, host interface (Milestone 2 subset: [decision 0010](../decisions/0010-interpreter-and-host-interface.md)), budgets and cancellation ([decision 0011](../decisions/0011-execution-policy.md)) | 2 |
-| Permissions and the capability gate | 3 |
-| AST transaction mechanism, evaluation identity, semantic invalidation, lifecycle/checkpoint and cross-module visibility rules | 3 |
+| Permissions and the capability gate | 3a |
+| AST transaction mechanism, evaluation identity, semantic invalidation, lifecycle/checkpoint and cross-module visibility rules | 3a–3c ([roadmap §5](roadmap.md#5-milestone-3--metaprogramming-proof-of-concept)): transactions and conservative invalidation in 3a, cross-module visibility and checkpoints in 3c |
 | Declarative operator syntax, activation, tokenization and parsing bootstrap | Basic scaffolding in 1; full proof in 4 |
 | Ownership dataflow, lifetime constraints, cleanup elaboration | BIR groundwork in 1; full proof in 5 |
 | Salsa suitability | After representative metaprogramming and library-extension examples |
