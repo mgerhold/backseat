@@ -139,7 +139,7 @@ No JIT or separate bytecode format is required. Full virtual memory semantics ne
 
 **Goal:** Generate, inspect and modify declarations at compile time and subsequently compile the resulting program.
 
-Milestone 3 is split into three slices, 3a, 3b and 3c ([decision 0012](../decisions/0012-milestone-3-slices.md), amending this section; *Proposed*). Every former deliverable and acceptance criterion of this section belongs to exactly one slice, or is split between slices as noted; the criteria keep their texts. The former section is mapped to the slices in decision 0012 §2–§4.
+Milestone 3 is split into three slices, 3a, 3b and 3c ([decision 0012](../decisions/0012-milestone-3-slices.md), amending this section). Every former deliverable and acceptance criterion of this section belongs to exactly one slice, or is split between slices as noted; the criteria keep their texts. The former section is mapped to the slices in decision 0012 §2–§4.
 
 ### 5.1 Milestone 3a — Injection, transactions and the capability gate
 
@@ -147,6 +147,7 @@ Milestone 3 is split into three slices, 3a, 3b and 3c ([decision 0012](../decisi
 
 #### Deliverables
 
+- Compile-time blocks among the declarations of a file, with expression statements and a minimal unit type (added by [decision 0012](../decisions/0012-milestone-3-slices.md#2-deliverables)).
 - Token sequence construction and `inject(...)` using the originating compile-time call site.
 - Stable AST IDs, provenance, capability-checked edits and transactions with rollback. Edit capabilities tied to module ownership follow in [Milestone 3c](#53-milestone-3c--modules-imports-hooks-the-scheduler-and-ide-features).
 - Revision-aware semantic database: a transactional view, with conservative invalidation. Declaration-level dependency tracking follows in Milestone 3c.
