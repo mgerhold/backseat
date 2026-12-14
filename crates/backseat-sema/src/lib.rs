@@ -416,7 +416,9 @@
 //!
 //! - **Unit:** the operand or initializer is lowered by the BIR builder into
 //!   a standalone, zero-parameter BIR function named `comptime@L:C`, the
-//!   one-based line and column of the site's `comptime`. Units are not part
+//!   one-based line and column of the site's `comptime`, computed with the
+//!   [`LineIndex`](backseat_base::LineIndex) of the source text, which is
+//!   memoized per revision. Units are not part
 //!   of the program, and a name that denotes an earlier binding becomes the
 //!   constant of the binding's value. The unit is validated like a function
 //!   and then evaluated with the database's [`ExecutionPolicy`]; every

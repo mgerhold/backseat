@@ -95,7 +95,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use backseat_ast::{BindingId, Expr, ExprId, FunctionId, Stmt, StmtId};
-use backseat_base::{LineCol, Span, TextSize};
+use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{
     EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Value,
@@ -1370,27 +1370,11 @@ fn site_span(db: &Database, site: EvaluationSite) -> Option<Span> {
 /// 0010-interpreter-and-host-interface, §5).
 fn unit_name(db: &Database, site: EvaluationSite) -> String {
     site_span(db, site)
-        .and_then(|span| line_col(db.source_text(), usize::from(span.range().start())))
+        .and_then(|span| db.line_index()?.line_col(span.range().start()).ok())
         .map_or_else(
             || "comptime@?:?".to_owned(),
             |line_col| format!("comptime@{line_col}"),
         )
-}
-
-/// The line and column of the byte offset `offset` in `text`, with the
-/// semantics of [`LineCol`]: lines end at `\n` (also as part of `\r\n`), and
-/// columns count characters.
-fn line_col(text: &str, offset: usize) -> Option<LineCol> {
-    let before = text.get(..offset)?;
-    let line = before.matches('\n').count();
-    let line_start = before
-        .rfind('\n')
-        .map_or(0, |index| index.saturating_add(1));
-    let column = before.get(line_start..)?.chars().count();
-    Some(LineCol::new(
-        u32::try_from(line).ok()?,
-        u32::try_from(column).ok()?,
-    ))
 }
 
 /// The BIR function ID of `function`.
@@ -2184,11 +2168,21 @@ mod tests {
     }
 
     #[test]
-    fn line_col_counts_lines_and_characters() {
-        assert_eq!(line_col("ab\ncd", 4), Some(LineCol::new(1, 1)));
-        assert_eq!(line_col("ab\r\ncd", 4), Some(LineCol::new(1, 0)));
-        assert_eq!(line_col("äb", 2), Some(LineCol::new(0, 1)));
-        assert_eq!(line_col("ab", 3), None);
+    fn unit_names_count_crlf_as_one_terminator_and_characters_as_columns() {
+        // `größe` and `€` occupy more bytes than columns, and every line
+        // ends with `\r\n`.
+        let db = database(
+            "// größe €\r\n\
+             function main() ~> I32 {\r\n\
+             /* ä */ comptime let value = 1;\r\n\
+             \tcomptime value\r\n\
+             }\r\n",
+        );
+        let names: Vec<String> = sites(&db, "main")
+            .into_iter()
+            .map(|site| unit_name(&db, site))
+            .collect();
+        assert_eq!(names, ["comptime@3:9", "comptime@4:2"]);
     }
 
     #[test]
