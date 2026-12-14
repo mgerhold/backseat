@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use backseat_ast::{Ast, BindingId, ExprId, FunctionId, TypeExpr, TypeExprId};
-use backseat_base::Span;
+use backseat_base::{LineIndex, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{ExecutionPolicy, Value};
 use backseat_ir::{FuncId, Function, Program};
@@ -121,6 +121,9 @@ struct Derived {
     /// The memoized evaluations, their diagnostics and the operations in
     /// progress.
     evaluation: EvaluationState,
+    /// The line index of the source text, or `None` if the text is too
+    /// large to index.
+    line_index: OnceLock<Option<LineIndex>>,
     /// The BIR signatures of the functions.
     bir_signatures: OnceLock<Result<Signatures, BirBuildError>>,
     /// The BIR program of the file, or `None` if the file has errors.
@@ -718,6 +721,15 @@ impl Database {
     /// The evaluation site of the `comptime let` that introduces `binding`.
     pub(crate) fn binding_site(&self, binding: BindingId) -> Option<EvaluationSite> {
         self.sites().binding(binding)
+    }
+
+    /// The line index of the source text (memoized), or `None` if the text
+    /// is longer than `u32::MAX` bytes and thus has no line index.
+    pub(crate) fn line_index(&self) -> Option<&LineIndex> {
+        self.derived
+            .line_index
+            .get_or_init(|| LineIndex::new(&self.text).ok())
+            .as_ref()
     }
 
     /// The BIR signatures of the functions of the file (memoized).
