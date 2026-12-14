@@ -171,6 +171,11 @@ The exact Rust trait, value representation and reentrant evaluation mechanism ar
 - **Cycles:** sema detects evaluation cycles with a stack of active builds and evaluations, and reports them as `E0041` with the chain. The depth of nested evaluation is capped by the execution policy's `max_evaluation_nesting` (default 64, amendment of decision 0011, #162); a deeper evaluation, or a cycle longer than the cap, is reported as `E0044`.
 - **Capability gate:** the gate of [Milestone 3a](roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate) becomes a check inside the host, with the error kind `Denied`.
 
+*Proposed* in [decision 0015](../decisions/0015-capability-gate.md) (#201; takes effect when it is accepted):
+- **Error types:** `HostError` is split into `Refused(Refusal)`, `Canceled` and `Abandoned`; `Refusal` holds `HasErrors`, `Cycle`, `Denied(Capability)`, `Rejected` (proposed by decision 0014) and `Internal`. `evaluate` takes the entry as `Rc<Function>` and returns `Canceled` and `Abandoned` apart from `EvaluationError`, whose kind no longer has them (#181).
+- **External operations:** the intrinsic `read_env` (compile-time-only) is the first host operation that reaches outside the compiler, as the method `Host::read_env`. Sema's host checks the request's form and the grant, and only then asks an environment provider that the driver supplies; the interpreter never sees the provider.
+- **Intrinsics** are a fixed set of built-in names with a BIR terminator of their own; unknown names are unresolved, and calls reachable at runtime from `main` are rejected statically.
+
 ## 5. Compilation model
 
 **Decision 3 — Agreed:** Use hybrid sequential orchestration and demand-driven semantic evaluation.
@@ -326,6 +331,12 @@ The exact permission/effect taxonomy and enforcement implementation remain open.
 - **Nesting:** at most 64 levels of nested evaluations by default (`max_evaluation_nesting`, amendment of 2026-12-11, #162). Sema memoizes the nesting height of every result, keeps at most that many evaluations on the Rust stack by performing deeper evaluations first, and fails exactly the lowest evaluation of a chain that is too long, independent of query order.
 - **Diagnostics:** an exhausted budget is reported as `E0042` (steps) or `E0043` (call depth), an evaluation nested too deeply as `E0044`.
 - **[Milestone 3a](roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate):** the capability gate and the proof that the interpreter has no path to host resources.
+
+*Proposed* for Milestone 3a in [decision 0015](../decisions/0015-capability-gate.md) (#201; takes effect when it is accepted):
+- **Grants:** the `ExecutionPolicy` holds a set of granted capabilities, empty by default, set through `Compilation::set_execution_policy` only; there is no CLI flag, so the CLI grants nothing. The only capability is reading one named environment variable (`ReadEnv(name)`, provisional).
+- **Environment:** the driver supplies an environment provider (by default the process environment; tests pass a fixed map); changing it starts a new revision. Each granted read is recorded once per revision and never repeated or rolled back.
+- **Diagnostics:** a denied capability (`E0045`), an unusable variable (`E0046`), a malformed intrinsic argument (`E0047`) and a compile-time-only intrinsic called at runtime (`E0048`). A denied request fails its evaluation or block, and a block rolls back its transaction.
+- **No other path:** a test scans the sources of the interpreter and of the crates linked into it for `std::fs`, `std::net`, `std::process`, `std::env`, `std::time` and further forms, and checks an allowlist of those crates.
 
 ## 13. Standard library and runtime boundary
 

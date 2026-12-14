@@ -17,6 +17,8 @@ Amended 2026-12-13 (approved by the project owner, [#176](https://github.com/mge
 
 Amended 2026-12-14 (approved by the project owner, [#197](https://github.com/mgerhold/backseat/issues/197), comment "Owner preferences"): editorial update without a change of the decision: [decision 0012](0012-milestone-3-slices.md) splits Milestone 3 into three slices, and the references to Milestone 3 in [§1](#1-budgets) and [§4](#4-structural-guarantee) name and link the slice where the referenced item now lives, Milestone 3a for the capability gate and effectful compile-time code. [§7](#7-roadmap-amendment) notes that its deliverable and criterion now belong to Milestone 3a.
 
+Amended 2026-12-14 (proposed by [decision 0015](0015-capability-gate.md), [#201](https://github.com/mgerhold/backseat/issues/201); takes effect when decision 0015 is accepted): the capability gate. The policy gains the grant set `capabilities`, empty by default, set through `Compilation::set_execution_policy`, and the driver gains `Compilation::set_environment` for the environment provider ([§2](#2-configuration)); the structural guarantee is proven by a source scan of the interpreter and the crates linked into it, and requested capabilities are rejected by the gate ([§4](#4-structural-guarantee)); the environment is an input, recorded once per revision ([§5](#5-determinism)); the criterion moved to Milestone 3a is met as described in decision 0015 §5 ([§7](#7-roadmap-amendment)). The other rules of this record stay valid.
+
 ## Context
 
 [Roadmap §4](../architecture/roadmap.md#4-milestone-2--compile-time-execution) asks for a minimal execution policy, instruction and call-depth budgets, and cancellation hooks suitable for IDE use. One of its acceptance criteria is that nonterminating evaluation is bounded by the configured budget and reports a recoverable diagnostic.
@@ -76,13 +78,16 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
   ```
 
   `ExecutionPolicy::default()` has the defaults and a fresh flag.
+  - *Milestone 3a (proposed):* [decision 0015](0015-capability-gate.md) §1 adds the field `capabilities: BTreeSet<Capability>`, the capabilities granted to compile-time code, empty by default; `Capability` (`ReadEnv(String)`, provisional) is defined next to the policy and re-exported by sema and the driver.
 - **Input of the database** (owner): `Database::new` uses the default policy. `Database::set_execution_policy` replaces it, increments the revision and discards all derived results, like `set_input`, because evaluation results and their diagnostics depend on the budgets. The cancellation flag is shared, not compared: canceling through it changes no revision (§3).
 - **Driver API** (owner, planning): the driver lets its callers set the policy for a compilation; `check`, `build` and `dump` use the same defaults. There are no CLI flags in Milestone 2. The exact driver method is part of [#136](https://github.com/mgerhold/backseat/issues/136).
   - *Amended 2026-12-12 (owner, #136):* `Compilation::set_execution_policy(&mut self, ExecutionPolicy)` forwards to `Database::set_execution_policy`, so it starts a new revision. `Compilation::load` uses the default policy, and the CLI is unchanged. The driver re-exports `ExecutionPolicy` and `CancellationFlag`, so its callers don't depend on `backseat-sema`. A canceled analysis stays the driver's internal error `E0034` (#159).
+  - *Milestone 3a (proposed):* [decision 0015](0015-capability-gate.md) §9: grants are set through `set_execution_policy` only, with no new method for grants and no CLI flag. `Compilation::set_environment` sets the environment provider (by default the process environment), and `Database::set_environment` starts a new revision like `set_execution_policy`.
 - **Tests** (owner):
   - Rust tests in sema and the driver set a small policy through the same API, for example a step budget of 100 to reach `E0042` with a chain of calls (see the examples), or a small nesting limit to reach `E0044`.
   - Program fixtures (`tests/comptime/`) always run with the defaults. `E0043` is reachable there through endless recursion; `E0042` is tested only in Rust tests.
   - The fixture format of [decision 0002](0002-test-fixture-conventions.md) doesn't change.
+  - *Milestone 3a (proposed):* Rust tests grant capabilities and pass a fixed environment through the same API; program fixtures run with the default policy, so they show denied capabilities only ([decision 0015](0015-capability-gate.md) §9).
 
 ### 3. Cancellation
 
@@ -110,12 +115,14 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
 
 - The interpreter performs no external operation, and its host trait (decision 0010 §4) offers none: the only operation is `function`. Decision 0010 §4 also names where the capability gate of [Milestone 3a](../architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate) attaches: a check inside the host and an error kind `HostError::Denied`.
 - **Postponed** (owner): proving the guarantee with a test (for example a scan of the interpreter's sources for `std::fs`, `std::net`, `std::process`, `std::env` and `std::time`), and the rejection of requested capabilities, move to Milestone 3 together with the **whole capability criterion** (§7). The dependency test of #130, which keeps `backseat-sema`, the AST, the syntax and LLVM out of the interpreter's dependency tree, stays.
+- *Milestone 3a (proposed):* [decision 0015](0015-capability-gate.md) §7 proves the guarantee with an integration test of `backseat-interpreter` that scans the sources of the interpreter and of every non-proc-macro package linked into it for `std::fs`, `std::net`, `std::process`, `std::env` and `std::time` (and further forms), and checks an allowlist of those packages; `clippy.toml` is unchanged. §4 and §5 reject requested capabilities through the gate, and unsupported or misused intrinsics statically.
 
 ### 5. Determinism
 
 - **No wall-clock time limit** (owner). The interpreter never reads the clock, and budgets count steps and frames only. The same program and policy produce the same result on every machine and under any load.
 - The interpreter uses no host layout or endianness (decision 0010 §2) and no randomness. The order of evaluations is deterministic (decision 0010 §6).
 - Cancellation is the only nondeterministic input. It never produces a memoized result or a diagnostic (§3).
+- *Milestone 3a (proposed):* environment variables read by granted capabilities are an input of the database through its environment provider, like the source text, and each is read at most once per revision ([decision 0015](0015-capability-gate.md) §6); this keeps cancellation the only nondeterministic input.
 
 ### 6. Diagnostics
 
@@ -144,6 +151,7 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
   - The moved criterion, extended by: "a test shows that the interpreter has no path to host resources other than through the host interface."
 - The epic #118 notes the amendment.
 - Since [decision 0012](0012-milestone-3-slices.md) split Milestone 3 (amendment of 2026-12-14), the deliverable and the criterion belong to [Milestone 3a](../architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate).
+- *Milestone 3a (proposed):* [decision 0015](0015-capability-gate.md) §5 describes how the criterion is met: unknown intrinsics are unresolved names (`E0005`), calls of compile-time-only intrinsics reachable at runtime are `E0048`, capabilities that are not granted are denied (`E0045`), and the source scan of §7 is the test.
 
 ### Examples
 
