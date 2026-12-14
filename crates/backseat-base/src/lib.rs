@@ -28,11 +28,14 @@
 //!
 //! # Lines and columns
 //!
-//! Every [`SourceFile`] has a line index, computed once when the file is
+//! Every [`SourceFile`] has a [`LineIndex`], computed once when the file is
 //! added, that converts byte offsets to [`LineCol`] positions
 //! ([`SourceFile::line_col`], [`SourceMap::line_col`]) and back
 //! ([`SourceFile::offset`], [`SourceMap::offset`]). The start and end of a
-//! span are resolved with [`SourceMap::line_col_range`].
+//! span are resolved with [`SourceMap::line_col_range`]. A text that is not
+//! part of a source map, such as the input of the semantic database, gets
+//! the same conversions from a [`LineIndex`] built with [`LineIndex::new`].
+//! The rules below apply to both; "file" stands for the indexed text.
 //!
 //! - **Zero-based internally**: [`LineCol::line`] and [`LineCol::column`]
 //!   start at `0`. The [`Display`](std::fmt::Display) form of [`LineCol`] is
@@ -88,7 +91,9 @@ mod source;
 mod span;
 pub mod target;
 
-pub use line_index::{LineCol, LineColError, LineColRange, OffsetError, PositionError};
+pub use line_index::{
+    LineCol, LineColError, LineColRange, LineIndex, OffsetError, PositionError, TextTooLargeError,
+};
 pub use source::{AddFileError, FileId, SourceFile, SourceMap};
 pub use span::{Span, SpanError};
 pub use target::{Endianness, Target, UnsupportedTargetError};

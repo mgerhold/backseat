@@ -32,9 +32,8 @@ pub struct SourceFile {
     name: String,
     /// Full text of the file.
     text: String,
-    /// Length of `text` in bytes, at most `u32::MAX`.
-    len: TextSize,
-    /// Line start offsets of `text`, for line/column conversion.
+    /// Line index of `text`, for line/column conversion; it also holds the
+    /// length of `text`, at most `u32::MAX` bytes.
     line_index: LineIndex,
 }
 
@@ -55,7 +54,7 @@ impl SourceFile {
     /// Length of the text in bytes, which is also the end-of-file offset.
     #[must_use]
     pub const fn len(&self) -> TextSize {
-        self.len
+        self.line_index.len()
     }
 
     /// Returns `true` if the file has no text.
@@ -101,18 +100,21 @@ impl SourceMap {
     ) -> Result<FileId, AddFileError> {
         let name = name.into();
         let text = text.into();
-        let len = text_len(text.len()).ok_or_else(|| AddFileError::FileTooLarge {
-            name: name.clone(),
-            len: text.len(),
-        })?;
+        let line_index = match LineIndex::new(&text) {
+            Ok(line_index) => line_index,
+            Err(error) => {
+                return Err(AddFileError::FileTooLarge {
+                    name,
+                    len: error.len,
+                });
+            }
+        };
         let id = u32::try_from(self.files.len())
             .map(FileId)
             .map_err(|_| AddFileError::TooManyFiles)?;
-        let line_index = LineIndex::new(&text);
         self.files.push(SourceFile {
             name,
             text,
-            len,
             line_index,
         });
         Ok(id)
@@ -148,7 +150,7 @@ impl SourceMap {
 }
 
 /// Converts a byte length to a [`TextSize`], or `None` if it does not fit.
-fn text_len(len: usize) -> Option<TextSize> {
+pub(crate) fn text_len(len: usize) -> Option<TextSize> {
     u32::try_from(len).ok().map(TextSize::new)
 }
 
@@ -156,11 +158,12 @@ fn text_len(len: usize) -> Option<TextSize> {
 /// offset, a line or column number, a line count) or by the number of files
 /// in a source map to `u32`.
 ///
-/// [`SourceMap::add`] rejects files longer than `u32::MAX` bytes and stops
-/// assigning IDs after `u32::MAX` files, so every such value fits.
+/// [`LineIndex::new`] rejects texts longer than `u32::MAX` bytes, and with
+/// it [`SourceMap::add`], which also stops assigning IDs after `u32::MAX`
+/// files, so every such value fits.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "callers only pass values bounded by the u32 limits enforced in SourceMap::add"
+    reason = "callers only pass values bounded by the u32 limits enforced in LineIndex::new and SourceMap::add"
 )]
 pub(crate) fn to_u32(value: usize) -> u32 {
     debug_assert!(

@@ -1,14 +1,13 @@
-//! Line index of a source file and conversion between byte offsets and
-//! line/column positions.
+//! Line index of a text and conversion between byte offsets and line/column
+//! positions.
 //!
 //! See the crate documentation for the line and column semantics.
 
 use std::fmt;
-use std::ops::Range;
 
 use text_size::{TextRange, TextSize};
 
-use crate::source::{FileId, SourceFile, SourceMap, to_u32};
+use crate::source::{FileId, SourceFile, SourceMap, text_len, to_u32};
 use crate::span::Span;
 
 /// A zero-based line/column position in a source file.
@@ -81,111 +80,238 @@ impl LineColRange {
     }
 }
 
-/// Start offsets of all lines of a text, computed once per source file.
+/// Line index of a text: converts between byte offsets in the text and
+/// [`LineCol`] positions.
+///
+/// The index is built once per text with [`LineIndex::new`] and answers
+/// every conversion without the text, with the line and column semantics
+/// described in the [crate documentation](crate#lines-and-columns). Every
+/// [`SourceFile`] has one; build one directly for a text that is not part
+/// of a [`SourceMap`].
+///
+/// The errors of the conversions refer to the indexed text as "the file".
+///
+/// # Example
+///
+/// ```
+/// use backseat_base::{LineCol, LineIndex, TextSize};
+///
+/// // Byte offsets: 'a' 0, '\r' 1, '\n' 2, 'ä' 3..5, 'b' 5.
+/// let index = LineIndex::new("a\r\näb")?;
+/// assert_eq!(index.line_count(), 2);
+///
+/// let position = index.line_col(TextSize::new(5))?;
+/// assert_eq!(position, LineCol::new(1, 1));
+/// assert_eq!(position.to_string(), "2:2");
+/// assert_eq!(index.offset(position)?, TextSize::new(5));
+///
+/// // Inside the `ä`.
+/// assert!(index.line_col(TextSize::new(4)).is_err());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct LineIndex {
-    /// Byte offset of the first byte of every line, in ascending order. The
-    /// first entry is always `0`, so there is at least one line.
-    line_starts: Vec<TextSize>,
+pub struct LineIndex {
+    /// Length of the text in bytes, which is also the end-of-text offset.
+    len: TextSize,
+    /// Byte range of the content of every line, without its terminator, in
+    /// ascending order. There is always at least one line.
+    lines: Vec<TextRange>,
+    /// Every character of the text that occupies more than one UTF-8 byte,
+    /// in ascending order.
+    multi_byte_chars: Vec<MultiByteChar>,
+}
+
+/// A character that occupies more than one UTF-8 byte.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct MultiByteChar {
+    /// Byte offset of the first byte of the character.
+    start: TextSize,
+    /// Number of UTF-8 bytes of the character (2 to 4).
+    len: u32,
+}
+
+impl MultiByteChar {
+    /// Byte offset one past the last byte of the character.
+    fn end(self) -> TextSize {
+        self.start + TextSize::new(self.len)
+    }
+
+    /// Number of bytes that the character occupies beyond the single column
+    /// it counts as.
+    const fn extra_bytes(self) -> u32 {
+        self.len.saturating_sub(1)
+    }
 }
 
 impl LineIndex {
-    /// Builds the index of `text`, which must be at most `u32::MAX` bytes long.
-    pub(crate) fn new(text: &str) -> Self {
-        let line_starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(index, _)| index + 1))
-            .map(|offset| TextSize::new(to_u32(offset)))
-            .collect();
-        Self { line_starts }
+    /// Builds the line index of `text`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TextTooLargeError`] if the text is longer than
+    /// `u32::MAX` bytes, the limit of [`TextSize`] offsets.
+    pub fn new(text: &str) -> Result<Self, TextTooLargeError> {
+        let len = text_len(text.len()).ok_or(TextTooLargeError { len: text.len() })?;
+        // The length check above bounds every offset below by `u32::MAX`.
+        let range = |start: usize, end: usize| {
+            TextRange::new(TextSize::new(to_u32(start)), TextSize::new(to_u32(end)))
+        };
+        let mut lines = Vec::new();
+        let mut multi_byte_chars = Vec::new();
+        let mut line_start = 0;
+        let mut after_cr = false;
+        for (index, ch) in text.char_indices() {
+            if ch == '\n' {
+                // A `\r` directly before the `\n` is part of the terminator;
+                // it lies in the current line, so `index - 1 >= line_start`.
+                let end = if after_cr {
+                    index.saturating_sub(1)
+                } else {
+                    index
+                };
+                lines.push(range(line_start, end));
+                line_start = index.saturating_add(1);
+            } else if ch.len_utf8() > 1 {
+                multi_byte_chars.push(MultiByteChar {
+                    start: TextSize::new(to_u32(index)),
+                    len: to_u32(ch.len_utf8()),
+                });
+            }
+            after_cr = ch == '\r';
+        }
+        lines.push(range(line_start, text.len()));
+        Ok(Self {
+            len,
+            lines,
+            multi_byte_chars,
+        })
+    }
+
+    /// Length of the indexed text in bytes.
+    pub(crate) const fn len(&self) -> TextSize {
+        self.len
     }
 
     /// Number of lines; always at least one.
-    const fn line_count(&self) -> usize {
-        self.line_starts.len()
+    ///
+    /// A text with `n` line terminators has `n + 1` lines, so an empty text
+    /// has one line and a text ending with a terminator has an empty last
+    /// line.
+    #[must_use]
+    pub const fn line_count(&self) -> usize {
+        self.lines.len()
     }
 
-    /// Byte range of the content of line `line` (without its terminator), or
-    /// `None` if the line does not exist.
-    fn line_content(&self, text: &str, line: usize) -> Option<TextRange> {
-        let start = *self.line_starts.get(line)?;
-        let end = match self.line_starts.get(line + 1) {
-            Some(&next) => {
-                // The line ends with `\n`, possibly preceded by `\r`.
-                let mut end = usize::from(next) - 1;
-                if end > usize::from(start) && text.as_bytes().get(end - 1) == Some(&b'\r') {
-                    end -= 1;
-                }
-                TextSize::new(to_u32(end))
-            }
-            None => TextSize::new(to_u32(text.len())),
+    /// Converts a byte offset in the indexed text to its zero-based
+    /// line/column position.
+    ///
+    /// The end-of-text offset (the length of the text) is valid.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`OffsetError`] if the offset is beyond the end of the
+    /// text, inside a multi-byte character, or between the `\r` and `\n` of
+    /// a CRLF line terminator.
+    pub fn line_col(&self, offset: TextSize) -> Result<LineCol, OffsetError> {
+        let out_of_bounds = OffsetError::OutOfBounds {
+            offset,
+            file_len: self.len,
         };
-        Some(TextRange::new(start, end))
-    }
-
-    /// Converts `offset` to a line/column position; see
-    /// [`SourceFile::line_col`].
-    fn line_col(&self, text: &str, offset: TextSize) -> Result<LineCol, OffsetError> {
-        let file_len = TextSize::new(to_u32(text.len()));
-        if offset > file_len {
-            return Err(OffsetError::OutOfBounds { offset, file_len });
+        if offset > self.len {
+            return Err(out_of_bounds);
         }
-        if !text.is_char_boundary(offset.into()) {
+        let chars_before = self
+            .multi_byte_chars
+            .partition_point(|multi_byte| multi_byte.start < offset);
+        let last_char_before = chars_before
+            .checked_sub(1)
+            .and_then(|index| self.multi_byte_chars.get(index));
+        if last_char_before.is_some_and(|multi_byte| offset < multi_byte.end()) {
             return Err(OffsetError::NotCharBoundary { offset });
         }
-        // The first entry is `0 <= offset`, so the partition point is at
-        // least one.
-        let line = self.line_starts.partition_point(|&start| start <= offset) - 1;
-        // `line` is a valid index and `offset` is a character boundary, so
-        // the `OutOfBounds` fallbacks below are unreachable.
-        let out_of_bounds = OffsetError::OutOfBounds { offset, file_len };
-        let content = self.line_content(text, line).ok_or(out_of_bounds)?;
+        // The first line starts at `0 <= offset`, so the partition point is
+        // at least one, and the `OutOfBounds` fallback is unreachable.
+        let line = self
+            .lines
+            .partition_point(|content| content.start() <= offset)
+            .saturating_sub(1);
+        let content = *self.lines.get(line).ok_or(out_of_bounds)?;
         if offset > content.end() {
             // Offsets in a `\n` terminator belong to the next line, so only
             // the offset between `\r` and `\n` of a CRLF can get here.
             return Err(OffsetError::InsideCrlf { offset });
         }
-        let column = text
-            .get(Range::<usize>::from(TextRange::new(
-                content.start(),
-                offset,
-            )))
-            .ok_or(out_of_bounds)?
-            .chars()
-            .count();
-        Ok(LineCol::new(to_u32(line), to_u32(column)))
+        let line_start = TextRange::new(content.start(), offset);
+        let column = u32::from(line_start.len()) - extra_bytes(self.chars_in(line_start));
+        Ok(LineCol::new(to_u32(line), column))
     }
 
-    /// Converts `line_col` to a byte offset; see [`SourceFile::offset`].
-    fn offset(&self, text: &str, line_col: LineCol) -> Result<TextSize, LineColError> {
-        let line_out_of_bounds = LineColError::LineOutOfBounds {
-            line_col,
-            line_count: to_u32(self.line_count()),
-        };
-        let line = line_col.line as usize;
-        let content = self.line_content(text, line).ok_or(line_out_of_bounds)?;
-        // Line contents always start and end at character boundaries.
-        let line_text = text
-            .get(Range::<usize>::from(content))
-            .ok_or(line_out_of_bounds)?;
-        let mut chars = line_text.char_indices().map(|(index, _)| index);
-        let column = line_col.column as usize;
-        let index = if let Some(index) = chars.nth(column) {
-            index
-        } else {
-            // `nth` consumed all characters, so the column is at or past
-            // the end of the line.
-            let line_len = line_text.chars().count();
-            if column == line_len {
-                line_text.len()
-            } else {
-                return Err(LineColError::ColumnOutOfBounds {
-                    line_col,
-                    line_len: to_u32(line_len),
-                });
+    /// Converts a zero-based line/column position in the indexed text to
+    /// its byte offset.
+    ///
+    /// The column equal to the number of characters in the line (the
+    /// position just before the line terminator, or the end of the text in
+    /// the last line) is valid.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LineColError`] if the line does not exist or the column
+    /// lies beyond the end of the line.
+    pub fn offset(&self, line_col: LineCol) -> Result<TextSize, LineColError> {
+        let content = *self.lines.get(line_col.line() as usize).ok_or_else(|| {
+            LineColError::LineOutOfBounds {
+                line_col,
+                line_count: to_u32(self.line_count()),
             }
-        };
-        Ok(content.start() + TextSize::new(to_u32(index)))
+        })?;
+        let chars = self.chars_in(content);
+        let line_len = u32::from(content.len()) - extra_bytes(chars);
+        let column = line_col.column();
+        if column > line_len {
+            return Err(LineColError::ColumnOutOfBounds { line_col, line_len });
+        }
+        // Add the extra bytes of the multi-byte characters before the
+        // column.
+        let mut extra = 0;
+        for multi_byte in chars {
+            let column_of_char = u32::from(multi_byte.start - content.start()) - extra;
+            if column_of_char >= column {
+                break;
+            }
+            extra += multi_byte.extra_bytes();
+        }
+        Ok(content.start() + TextSize::new(column + extra))
     }
+
+    /// The multi-byte characters that start in `range`.
+    fn chars_in(&self, range: TextRange) -> &[MultiByteChar] {
+        let first = self
+            .multi_byte_chars
+            .partition_point(|multi_byte| multi_byte.start < range.start());
+        let end = self
+            .multi_byte_chars
+            .partition_point(|multi_byte| multi_byte.start < range.end());
+        self.multi_byte_chars.get(first..end).unwrap_or_default()
+    }
+}
+
+/// The total number of extra bytes of `chars` (see
+/// [`MultiByteChar::extra_bytes`]).
+fn extra_bytes(chars: &[MultiByteChar]) -> u32 {
+    chars
+        .iter()
+        .map(|multi_byte| multi_byte.extra_bytes())
+        .sum()
+}
+
+/// Error returned by [`LineIndex::new`] for a text that is longer than
+/// `u32::MAX` bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
+#[error("text is too large ({len} bytes; at most {max} bytes are supported)", max = u32::MAX)]
+#[non_exhaustive]
+pub struct TextTooLargeError {
+    /// Length of the rejected text in bytes.
+    pub len: usize,
 }
 
 impl SourceFile {
@@ -200,7 +326,7 @@ impl SourceFile {
     /// file, inside a multi-byte character, or between the `\r` and `\n` of a
     /// CRLF line terminator.
     pub fn line_col(&self, offset: TextSize) -> Result<LineCol, OffsetError> {
-        self.line_index().line_col(self.text(), offset)
+        self.line_index().line_col(offset)
     }
 
     /// Converts a zero-based line/column position in this file to its byte
@@ -215,7 +341,7 @@ impl SourceFile {
     /// Returns a [`LineColError`] if the line does not exist or the column
     /// lies beyond the end of the line.
     pub fn offset(&self, line_col: LineCol) -> Result<TextSize, LineColError> {
-        self.line_index().offset(self.text(), line_col)
+        self.line_index().offset(line_col)
     }
 
     /// Number of lines in the file; always at least one.
@@ -609,6 +735,90 @@ mod tests {
         // Every `char` start plus the end of file, minus the four `\n`s that
         // follow a `\r` of a CRLF.
         assert_eq!(checked, text.chars().count() + 1 - 4);
+    }
+
+    #[test]
+    fn line_index_converts_a_plain_text() {
+        // Byte offsets: 'a' 0, 'b' 1, '\r' 2, '\n' 3, 'ä' 4..6, '€' 6..9,
+        // '\n' 9, '🦀' 10..14, 'x' 14.
+        let index = LineIndex::new("ab\r\nä€\n🦀x").unwrap();
+        assert_eq!(index.line_count(), 3);
+        for (o, p) in [
+            (0, pos(0, 0)),
+            (2, pos(0, 2)), // end of a line ending with `\r\n`
+            (4, pos(1, 0)),
+            (6, pos(1, 1)),
+            (9, pos(1, 2)), // end of a line ending with `\n`
+            (10, pos(2, 0)),
+            (14, pos(2, 1)),
+            (15, pos(2, 2)), // end of text
+        ] {
+            assert_eq!(index.line_col(offset(o)), Ok(p), "offset {o}");
+            assert_eq!(index.offset(p), Ok(offset(o)), "position {p:?}");
+        }
+    }
+
+    #[test]
+    fn line_index_rejects_invalid_offsets_and_positions() {
+        // Byte offsets: 'a' 0, '\r' 1, '\n' 2, 'ä' 3..5.
+        let index = LineIndex::new("a\r\nä").unwrap();
+        assert_eq!(
+            index.line_col(offset(6)),
+            Err(OffsetError::OutOfBounds {
+                offset: offset(6),
+                file_len: offset(5),
+            })
+        );
+        assert_eq!(
+            index.line_col(offset(4)),
+            Err(OffsetError::NotCharBoundary { offset: offset(4) })
+        );
+        assert_eq!(
+            index.line_col(offset(2)),
+            Err(OffsetError::InsideCrlf { offset: offset(2) })
+        );
+        assert_eq!(
+            index.offset(pos(2, 0)),
+            Err(LineColError::LineOutOfBounds {
+                line_col: pos(2, 0),
+                line_count: 2,
+            })
+        );
+        assert_eq!(
+            index.offset(pos(1, 2)),
+            Err(LineColError::ColumnOutOfBounds {
+                line_col: pos(1, 2),
+                line_len: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn line_index_of_an_empty_text() {
+        let index = LineIndex::new("").unwrap();
+        assert_eq!(index.line_count(), 1);
+        assert_eq!(index.line_col(offset(0)), Ok(pos(0, 0)));
+        assert_eq!(index.offset(pos(0, 0)), Ok(offset(0)));
+        assert!(index.line_col(offset(1)).is_err());
+    }
+
+    #[test]
+    fn source_files_use_the_line_index_of_their_text() {
+        let text = "fn main() {\r\n    größe\n}";
+        let file = file(text);
+        assert_eq!(file.line_index(), &LineIndex::new(text).unwrap());
+        assert_eq!(file.line_index().len(), file.len());
+    }
+
+    // Allocating a text above 4 GiB is impractical in a unit test, so only
+    // the error message is tested; the size check is `text_len`, which is
+    // tested in the `source` module.
+    #[test]
+    fn text_too_large_error_message() {
+        assert_eq!(
+            TextTooLargeError { len: 5_000_000_000 }.to_string(),
+            "text is too large (5000000000 bytes; at most 4294967295 bytes are supported)"
+        );
     }
 
     #[test]
