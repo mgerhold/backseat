@@ -596,6 +596,7 @@ mod resolve;
 mod scope;
 mod ty;
 mod typeck;
+mod walk;
 
 pub use backseat_interpreter::{
     CancellationFlag, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Value,
