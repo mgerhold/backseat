@@ -395,7 +395,7 @@ fn renaming_a_function_keeps_its_id_and_the_references_to_it() {
     let before = ast.clone();
 
     let new_name = Ident::new("the_answer", source.nth("answer", 0));
-    ast.set_function_name(ids.answer, Some(new_name.clone()))
+    ast.rename_function(ids.answer, Some(new_name.clone()))
         .unwrap();
 
     // The function has the new name and is still the same node.
@@ -431,7 +431,7 @@ fn renaming_a_function_keeps_its_id_and_the_references_to_it() {
     );
 
     // A name can also be removed and set again.
-    ast.set_function_name(ids.answer, None).unwrap();
+    ast.rename_function(ids.answer, None).unwrap();
     assert_eq!(ast.function(ids.answer).unwrap().name(), None);
 }
 
@@ -743,7 +743,7 @@ fn references_to_unknown_nodes_are_rejected() {
         })
     );
     assert_eq!(
-        ast.set_function_name(ids.main, None),
+        ast.rename_function(ids.main, None),
         Err(AstError::UnknownNode {
             node: ids.main.into()
         })

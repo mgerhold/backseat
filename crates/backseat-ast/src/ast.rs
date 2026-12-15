@@ -1,9 +1,15 @@
-//! The AST store: per-kind node arenas and the file root.
+//! The AST store: per-kind node arenas, the parent column and the file
+//! root.
+
+mod edit;
+
+pub use edit::{DeclPosition, ExprSlot};
 
 use crate::id::{
-    BindingId, BlockId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, StmtId, TypeExprId,
+    BindingId, BlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, StmtId,
+    TypeExprId,
 };
-use crate::node::{Binding, Block, Expr, Function, Ident, ParamList, Stmt, TypeExpr};
+use crate::node::{Binding, Block, Expr, Function, ParamList, Stmt, TypeExpr};
 use crate::provenance::Provenance;
 
 /// Error returned when the AST rejects an allocation or edit.
@@ -23,20 +29,67 @@ pub enum AstError {
         /// The unknown ID.
         node: NodeId,
     },
+    /// A node must be detached but has a parent: the declaration of an
+    /// insert, the replacement of a replace, or a child of a new node.
+    #[error("{node} already has a parent")]
+    Attached {
+        /// The node that has a parent.
+        node: NodeId,
+    },
+    /// A node must be attached but has no parent: the declaration of a
+    /// remove or move, the anchor of a [`DeclPosition`], or the replaced
+    /// node of a replace.
+    #[error("{node} is detached")]
+    Detached {
+        /// The node without a parent.
+        node: NodeId,
+    },
+    /// A move would leave a mandatory slot (a callee, an operand, the
+    /// expression of a statement) empty.
+    #[error("{slot} cannot be left empty")]
+    SlotRequired {
+        /// The slot that the move would leave empty.
+        slot: ExprSlot,
+    },
+    /// The target slot of a move is not open: a block's tail that is
+    /// present, or a mandatory slot, which is always occupied.
+    #[error("{slot} is occupied")]
+    SlotOccupied {
+        /// The occupied slot.
+        slot: ExprSlot,
+    },
+    /// The node of a slot has no such slot: a callee or argument of an
+    /// expression that is not a call, an operand of an expression that is
+    /// not a compile-time expression, or an argument index greater than the
+    /// number of arguments.
+    #[error("{slot} does not exist")]
+    NoSlot {
+        /// The slot that does not exist.
+        slot: ExprSlot,
+    },
+    /// An edit would place a node into its own subtree.
+    #[error("{node} cannot be placed into its own subtree")]
+    ContainsItself {
+        /// The node that would contain itself.
+        node: NodeId,
+    },
 }
 
-/// One arena: the nodes of one kind and their provenance, both indexed by
-/// the ID's index.
+/// One arena: the nodes of one kind, their provenance and their parents,
+/// all indexed by the ID's index.
 ///
-/// Node data and provenance are separate columns, in the manner of ECS
-/// components, so that further per-node information can be added as further
-/// columns without changing the node types.
+/// Node data, provenance and parent are separate columns, in the manner of
+/// ECS components, so that further per-node information can be added as
+/// further columns without changing the node types.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Arena<T> {
     /// The node data.
     nodes: Vec<T>,
     /// The provenance of each node; always as long as `nodes`.
     provenance: Vec<Provenance>,
+    /// The parent of each node, or `None` for a detached node; always as
+    /// long as `nodes`.
+    parents: Vec<Option<NodeId>>,
 }
 
 impl<T> Arena<T> {
@@ -45,21 +98,18 @@ impl<T> Arena<T> {
         Self {
             nodes: Vec::new(),
             provenance: Vec::new(),
+            parents: Vec::new(),
         }
     }
 
-    /// Appends a node and returns its index, or `None` if all `u32` indices
-    /// are in use.
+    /// Appends a detached node and returns its index, or `None` if all
+    /// `u32` indices are in use.
     fn alloc(&mut self, node: T, provenance: Provenance) -> Option<u32> {
         let index = u32::try_from(self.nodes.len()).ok()?;
         self.nodes.push(node);
         self.provenance.push(provenance);
+        self.parents.push(None);
         Some(index)
-    }
-
-    /// Whether a node with the index exists.
-    fn contains(&self, index: u32) -> bool {
-        self.get(index).is_some()
     }
 
     /// The node with the index.
@@ -76,6 +126,17 @@ impl<T> Arena<T> {
     fn provenance(&self, index: u32) -> Option<&Provenance> {
         self.provenance.get(usize::try_from(index).ok()?)
     }
+
+    /// The parent entry of the node with the index (`None` inside for a
+    /// detached node), or `None` if the node does not exist.
+    fn parent(&self, index: u32) -> Option<&Option<NodeId>> {
+        self.parents.get(usize::try_from(index).ok()?)
+    }
+
+    /// Mutable access to the parent entry of the node with the index.
+    fn parent_mut(&mut self, index: u32) -> Option<&mut Option<NodeId>> {
+        self.parents.get_mut(usize::try_from(index).ok()?)
+    }
 }
 
 /// The AST of one source file: the file root and arenas that own all nodes.
@@ -86,8 +147,8 @@ impl<T> Arena<T> {
 pub struct Ast {
     /// Provenance of the file root.
     root_provenance: Provenance,
-    /// The function declarations of the file root, in source order.
-    items: Vec<FunctionId>,
+    /// The declarations of the file root, in order.
+    items: Vec<DeclId>,
     /// All function declarations.
     functions: Arena<Function>,
     /// All parameter lists.
@@ -125,19 +186,48 @@ impl Ast {
     /// Allocates a function declaration, appends it to the declarations of
     /// the file root and returns its ID.
     ///
+    /// This is the building method that lowering uses; to create a
+    /// declaration without attaching it, use [`Ast::alloc_function`].
+    ///
     /// # Errors
     ///
     /// Returns [`AstError::UnknownNode`] if the parameter list, return type
-    /// or body does not exist, and [`AstError::TooManyNodes`] if the
-    /// function arena is full.
+    /// or body does not exist, [`AstError::Attached`] if one of them already
+    /// has a parent, and [`AstError::TooManyNodes`] if the function arena is
+    /// full.
     pub fn add_function(
         &mut self,
         function: Function,
         provenance: Provenance,
     ) -> Result<FunctionId, AstError> {
-        self.check(function.params().into())?;
-        self.check(function.return_type().into())?;
-        self.check(function.body().into())?;
+        let id = self.alloc_function(function, provenance)?;
+        self.items.push(id.into());
+        self.set_parent(id.into(), Some(NodeId::Root))?;
+        Ok(id)
+    }
+
+    /// Allocates a detached function declaration and returns its ID.
+    ///
+    /// The declaration is not part of the file root until
+    /// [`Ast::insert_decl`] attaches it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if the parameter list, return type
+    /// or body does not exist, [`AstError::Attached`] if one of them already
+    /// has a parent, and [`AstError::TooManyNodes`] if the function arena is
+    /// full.
+    pub fn alloc_function(
+        &mut self,
+        function: Function,
+        provenance: Provenance,
+    ) -> Result<FunctionId, AstError> {
+        let children = [
+            function.params().into(),
+            function.return_type().into(),
+            function.body().into(),
+        ];
+        self.check_children(&children)?;
         let id = alloc(
             &mut self.functions,
             function,
@@ -145,7 +235,7 @@ impl Ast {
             NodeKind::Function,
         )
         .map(FunctionId::new)?;
-        self.items.push(id);
+        self.adopt(&children, id.into())?;
         Ok(id)
     }
 
@@ -194,20 +284,24 @@ impl Ast {
     /// # Errors
     ///
     /// Returns [`AstError::UnknownNode`] if a statement or the tail
-    /// expression does not exist, and [`AstError::TooManyNodes`] if the
-    /// block arena is full.
+    /// expression does not exist, [`AstError::Attached`] if one of them
+    /// already has a parent or occurs twice, and [`AstError::TooManyNodes`]
+    /// if the block arena is full.
     pub fn alloc_block(
         &mut self,
         block: Block,
         provenance: Provenance,
     ) -> Result<BlockId, AstError> {
-        for statement in block.statements() {
-            self.check((*statement).into())?;
-        }
-        if let Some(tail) = block.tail() {
-            self.check(tail.into())?;
-        }
-        alloc(&mut self.blocks, block, provenance, NodeKind::Block).map(BlockId::new)
+        let children: Vec<NodeId> = block
+            .statements()
+            .iter()
+            .map(|&statement| statement.into())
+            .chain(block.tail().map(NodeId::from))
+            .collect();
+        self.check_children(&children)?;
+        let id = alloc(&mut self.blocks, block, provenance, NodeKind::Block).map(BlockId::new)?;
+        self.adopt(&children, id.into())?;
+        Ok(id)
     }
 
     /// Allocates an expression and returns its ID.
@@ -216,20 +310,22 @@ impl Ast {
     ///
     /// Returns [`AstError::UnknownNode`] if an expression that `expr` refers
     /// to (the callee or an argument of a call, the operand of a
-    /// compile-time expression) does not exist, and
+    /// compile-time expression) does not exist, [`AstError::Attached`] if
+    /// one of them already has a parent or occurs twice, and
     /// [`AstError::TooManyNodes`] if the expression arena is full.
     pub fn alloc_expr(&mut self, expr: Expr, provenance: Provenance) -> Result<ExprId, AstError> {
-        match &expr {
-            Expr::Call { callee, args } => {
-                self.check((*callee).into())?;
-                for arg in args {
-                    self.check((*arg).into())?;
-                }
-            }
-            Expr::Comptime { operand } => self.check((*operand).into())?,
-            Expr::IntLiteral(_) | Expr::Name(_) | Expr::Error => {}
-        }
-        alloc(&mut self.exprs, expr, provenance, NodeKind::Expr).map(ExprId::new)
+        let children: Vec<NodeId> = match &expr {
+            Expr::Call { callee, args } => std::iter::once(*callee)
+                .chain(args.iter().copied())
+                .map(NodeId::from)
+                .collect(),
+            Expr::Comptime { operand } => vec![(*operand).into()],
+            Expr::IntLiteral(_) | Expr::Name(_) | Expr::Error => Vec::new(),
+        };
+        self.check_children(&children)?;
+        let id = alloc(&mut self.exprs, expr, provenance, NodeKind::Expr).map(ExprId::new)?;
+        self.adopt(&children, id.into())?;
+        Ok(id)
     }
 
     /// Allocates a statement and returns its ID.
@@ -237,19 +333,20 @@ impl Ast {
     /// # Errors
     ///
     /// Returns [`AstError::UnknownNode`] if the binding or the initializer
-    /// of a `comptime let` does not exist, and [`AstError::TooManyNodes`]
-    /// if the statement arena is full.
+    /// of a `comptime let` does not exist, [`AstError::Attached`] if one of
+    /// them already has a parent, and [`AstError::TooManyNodes`] if the
+    /// statement arena is full.
     pub fn alloc_stmt(&mut self, stmt: Stmt, provenance: Provenance) -> Result<StmtId, AstError> {
-        match &stmt {
+        let children: [NodeId; 2] = match &stmt {
             Stmt::ComptimeLet {
                 binding,
                 initializer,
-            } => {
-                self.check((*binding).into())?;
-                self.check((*initializer).into())?;
-            }
-        }
-        alloc(&mut self.stmts, stmt, provenance, NodeKind::Stmt).map(StmtId::new)
+            } => [(*binding).into(), (*initializer).into()],
+        };
+        self.check_children(&children)?;
+        let id = alloc(&mut self.stmts, stmt, provenance, NodeKind::Stmt).map(StmtId::new)?;
+        self.adopt(&children, id.into())?;
+        Ok(id)
     }
 
     /// Allocates a binding and returns its ID.
@@ -265,43 +362,22 @@ impl Ast {
         alloc(&mut self.bindings, binding, provenance, NodeKind::Binding).map(BindingId::new)
     }
 
-    /// Replaces the name of a function declaration (renaming).
-    ///
-    /// The function keeps its ID, so IDs held elsewhere (the file root, side
-    /// tables of semantic analysis) still refer to it. Name references in
-    /// expressions are text and are not changed; which declaration they
-    /// resolve to is derived information.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AstError::UnknownNode`] if the function does not exist.
-    pub fn set_function_name(
-        &mut self,
-        function: FunctionId,
-        name: Option<Ident>,
-    ) -> Result<(), AstError> {
-        self.functions
-            .get_mut(function.index())
-            .ok_or(AstError::UnknownNode {
-                node: NodeId::Function(function),
-            })?
-            .set_name(name);
-        Ok(())
-    }
-
     /// Provenance of the file root.
     #[must_use]
     pub const fn root_provenance(&self) -> &Provenance {
         &self.root_provenance
     }
 
-    /// The function declarations of the file root with their IDs, in source
-    /// order.
+    /// The function declarations of the file root with their IDs, in their
+    /// order in the root (source order for a lowered file).
+    ///
+    /// Detached declarations are not part of the file root and are not
+    /// included; they are still available through [`Ast::function`].
     pub fn functions(&self) -> impl Iterator<Item = (FunctionId, &Function)> {
-        // Every item was allocated by `add_function`, so the lookup succeeds.
-        self.items
-            .iter()
-            .filter_map(|&id| Some((id, self.functions.get(id.index())?)))
+        // Every item is an allocated node, so the lookup succeeds.
+        self.items.iter().filter_map(|&decl| match decl {
+            DeclId::Function(id) => Some((id, self.functions.get(id.index())?)),
+        })
     }
 
     /// The function declaration with the ID, or `None` if it does not exist.
@@ -361,23 +437,101 @@ impl Ast {
         }
     }
 
-    /// Checks that a node exists.
-    fn check(&self, node: NodeId) -> Result<(), AstError> {
-        let exists = match node {
-            NodeId::Root => true,
-            NodeId::Function(id) => self.functions.contains(id.index()),
-            NodeId::ParamList(id) => self.param_lists.contains(id.index()),
-            NodeId::TypeExpr(id) => self.type_exprs.contains(id.index()),
-            NodeId::Block(id) => self.blocks.contains(id.index()),
-            NodeId::Expr(id) => self.exprs.contains(id.index()),
-            NodeId::Stmt(id) => self.stmts.contains(id.index()),
-            NodeId::Binding(id) => self.bindings.contains(id.index()),
+    /// The parent of a node: the file root for an attached declaration, the
+    /// node that refers to it for every other attached node.
+    ///
+    /// Returns `None` for the file root, for a detached node (allocated and
+    /// not attached yet, or detached by a removal or replacement) and for an
+    /// ID that does not exist. A node inside a detached subtree still has its
+    /// parent; only the root of the detached subtree has none.
+    #[must_use]
+    pub fn parent(&self, node: impl Into<NodeId>) -> Option<NodeId> {
+        self.parent_of(node.into()).ok().flatten()
+    }
+
+    /// The parent of a node, `None` for a detached node or the file root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if the node does not exist.
+    fn parent_of(&self, node: NodeId) -> Result<Option<NodeId>, AstError> {
+        let parent = match node {
+            NodeId::Root => Some(&None),
+            NodeId::Function(id) => self.functions.parent(id.index()),
+            NodeId::ParamList(id) => self.param_lists.parent(id.index()),
+            NodeId::TypeExpr(id) => self.type_exprs.parent(id.index()),
+            NodeId::Block(id) => self.blocks.parent(id.index()),
+            NodeId::Expr(id) => self.exprs.parent(id.index()),
+            NodeId::Stmt(id) => self.stmts.parent(id.index()),
+            NodeId::Binding(id) => self.bindings.parent(id.index()),
         };
-        if exists {
-            Ok(())
-        } else {
-            Err(AstError::UnknownNode { node })
+        parent.copied().ok_or(AstError::UnknownNode { node })
+    }
+
+    /// Sets the parent of a node in the parent column.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if the node does not exist or is
+    /// the file root, which has no parent entry.
+    fn set_parent(&mut self, node: NodeId, parent: Option<NodeId>) -> Result<(), AstError> {
+        let entry = match node {
+            NodeId::Root => None,
+            NodeId::Function(id) => self.functions.parent_mut(id.index()),
+            NodeId::ParamList(id) => self.param_lists.parent_mut(id.index()),
+            NodeId::TypeExpr(id) => self.type_exprs.parent_mut(id.index()),
+            NodeId::Block(id) => self.blocks.parent_mut(id.index()),
+            NodeId::Expr(id) => self.exprs.parent_mut(id.index()),
+            NodeId::Stmt(id) => self.stmts.parent_mut(id.index()),
+            NodeId::Binding(id) => self.bindings.parent_mut(id.index()),
+        };
+        *entry.ok_or(AstError::UnknownNode { node })? = parent;
+        Ok(())
+    }
+
+    /// Checks that the children of a node about to be allocated exist, are
+    /// detached and are distinct, so that each gets exactly one parent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] for the first child that does not
+    /// exist and otherwise [`AstError::Attached`] for the first child that
+    /// has a parent or occurs a second time.
+    fn check_children(&self, children: &[NodeId]) -> Result<(), AstError> {
+        for &child in children {
+            self.parent_of(child)?;
         }
+        for (position, &child) in children.iter().enumerate() {
+            let earlier = children.get(..position).unwrap_or_default();
+            if self.parent_of(child)?.is_some() || earlier.contains(&child) {
+                return Err(AstError::Attached { node: child });
+            }
+        }
+        Ok(())
+    }
+
+    /// Records `parent` as the parent of each of the checked `children`.
+    fn adopt(&mut self, children: &[NodeId], parent: NodeId) -> Result<(), AstError> {
+        for &child in children {
+            self.set_parent(child, Some(parent))?;
+        }
+        Ok(())
+    }
+
+    /// Whether `node` is `ancestor` or lies in its subtree.
+    ///
+    /// The walk follows the parent column, which is acyclic: allocation
+    /// only adopts existing nodes, and edits refuse to place a node into its
+    /// own subtree ([`AstError::ContainsItself`]).
+    fn is_within(&self, node: NodeId, ancestor: NodeId) -> bool {
+        let mut current = Some(node);
+        while let Some(node) = current {
+            if node == ancestor {
+                return true;
+            }
+            current = self.parent_of(node).ok().flatten();
+        }
+        false
     }
 }
 
