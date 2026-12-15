@@ -8,7 +8,8 @@
 use backseat_base::Target;
 use backseat_codegen_llvm::{LlvmContext, LoweringError, lower_program};
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Program, Statement, Terminator, Type,
+    BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Program, Statement, Terminator,
+    TokenSequenceHandle, Type,
 };
 
 /// Lowers `program` for `x86_64-unknown-linux-gnu` into a module named `test.bs` and returns
@@ -244,6 +245,102 @@ fn unit_is_erased() {
     ))
     .unwrap();
     program.add_function(main).unwrap();
+
+    insta::assert_snapshot!(lower(&program).unwrap());
+}
+
+#[test]
+fn functions_involving_token_sequences_trap() {
+    let tokens = |index| Constant::TokenSequence(TokenSequenceHandle::new(index));
+    let mut program = Program::new();
+    // `make() ~> TokenSequence` returns a literal: its return type becomes `void`.
+    let mut make = Function::new("make", [], Type::TokenSequence).unwrap();
+    make.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            tokens(0).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let make = program.add_function(make).unwrap();
+
+    // `take(%1: TokenSequence) ~> I32` involves the type through its parameter, which is left
+    // out of the LLVM signature.
+    let mut take = Function::new("take", [Type::TokenSequence], Type::I32).unwrap();
+    take.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::I32(7).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let take = program.add_function(take).unwrap();
+
+    // `emit() ~> Unit` discards the result of `make()` in a local of the type.
+    let mut emit = Function::new("emit", [], Type::Unit).unwrap();
+    let discarded = emit.add_local(Type::TokenSequence).unwrap();
+    emit.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(make, Vec::new(), discarded.into(), BlockId::new(1)),
+    ))
+    .unwrap();
+    emit.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::Unit.into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let emit = program.add_function(emit).unwrap();
+
+    // `pass() ~> I32` involves the type only through the constant of its argument.
+    let mut pass = Function::new("pass", [], Type::I32).unwrap();
+    pass.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(
+            take,
+            vec![tokens(1).into()],
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    pass.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let pass = program.add_function(pass).unwrap();
+
+    // `port() ~> I32` calls `emit` and `pass` without involving the type itself, so it is
+    // lowered normally.
+    let mut port = Function::new("port", [], Type::I32).unwrap();
+    let unit = port.add_local(Type::Unit).unwrap();
+    port.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(emit, Vec::new(), unit.into(), BlockId::new(1)),
+    ))
+    .unwrap();
+    port.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(
+            pass,
+            Vec::new(),
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(2),
+        ),
+    ))
+    .unwrap();
+    port.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(port).unwrap();
+    program.add_function(constant_function("main", 42)).unwrap();
 
     insta::assert_snapshot!(lower(&program).unwrap());
 }

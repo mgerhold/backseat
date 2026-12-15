@@ -12,6 +12,7 @@ use backseat_ir::{
 use inkwell::basic_block::BasicBlock as LlvmBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
+use inkwell::intrinsics::Intrinsic;
 use inkwell::module::{Linkage, Module};
 use inkwell::types::{BasicMetadataTypeEnum, FunctionType, IntType};
 use inkwell::values::{BasicMetadataValueEnum, FunctionValue, IntValue, PointerValue};
@@ -27,6 +28,10 @@ const BACKSEAT_MAIN_SYMBOL: &str = "backseat.main";
 
 /// The LLVM name of the generated C-ABI entry-point wrapper (decision 0006, §1).
 const ENTRY_POINT_SYMBOL: &str = "main";
+
+/// The LLVM intrinsic that the body of a function involving `TokenSequence` calls (decision
+/// 0016, §2).
+const TRAP_INTRINSIC: &str = "llvm.trap";
 
 /// Owns the LLVM state that lowered modules live in.
 ///
@@ -173,6 +178,14 @@ fn internal(message: impl Display) -> LoweringError {
 ///   `Unit` are left out of the LLVM signature, and unit arguments are left out of calls. Unit
 ///   locals (the return place of such a function included) get no storage, assignments to them
 ///   are dropped, and the result of a call of a unit function is not stored (it has none).
+/// - `TokenSequence` has no runtime representation (decision 0016, §2). A function that
+///   *involves* it, because its return type, a parameter or another local has the type
+///   [`Type::TokenSequence`] or an instruction uses a [`Constant::TokenSequence`], keeps its
+///   place in the module but gets a body that only traps: a call of `llvm.trap` followed by
+///   `unreachable`. A `TokenSequence` return type is lowered as `void`, and a `TokenSequence`
+///   parameter is left out like a unit parameter. Semantic analysis guarantees that the native
+///   program never executes such a function (`E0048`); a function that merely calls a function
+///   returning another type is lowered normally.
 /// - Every local `%k` of type `I32` (the return place `%0`, the parameters and all other locals)
 ///   gets an `alloca` named `_k` in an extra entry block `start`, which also stores each incoming
 ///   parameter `argk` in its local and then branches to `bb0`. The extra block is needed because
@@ -320,8 +333,8 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
         Ok(())
     }
 
-    /// The LLVM type of a parameter or the return value of `function`, or `None` for `Unit`,
-    /// which is erased.
+    /// The LLVM type of a parameter or the return value of `function`, or `None` for `Unit` and
+    /// `TokenSequence`, which are erased.
     fn signature_type(
         &self,
         function: FuncId,
@@ -329,7 +342,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
     ) -> Result<Option<IntType<'ctx>>, LoweringError> {
         match ty {
             Type::I32 => Ok(Some(self.i32_type())),
-            Type::Unit => Ok(None),
+            Type::Unit | Type::TokenSequence => Ok(None),
             Type::Function(_) => Err(LoweringError::UnsupportedSignature { function, ty }),
         }
     }
@@ -341,6 +354,9 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
         value: FunctionValue<'ctx>,
     ) -> Result<(), LoweringError> {
         let start = self.context.append_basic_block(value, "start");
+        if involves_token_sequence(function) {
+            return self.define_trap(start);
+        }
         let blocks: Vec<LlvmBlock<'ctx>> = function
             .blocks()
             .map(|(id, _)| self.context.append_basic_block(value, &id.to_string()))
@@ -369,6 +385,18 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
         Ok(())
     }
 
+    /// Fills the block `start`, the only block of a function involving `TokenSequence`, with a
+    /// call of `llvm.trap` followed by `unreachable`.
+    fn define_trap(&self, start: LlvmBlock<'ctx>) -> Result<(), LoweringError> {
+        let trap = Intrinsic::find(TRAP_INTRINSIC)
+            .and_then(|trap| trap.get_declaration(self.module, &[]))
+            .ok_or_else(|| internal(format!("the intrinsic `{TRAP_INTRINSIC}` is missing")))?;
+        self.builder.position_at_end(start);
+        self.builder.build_call(trap, &[], "").map_err(internal)?;
+        self.builder.build_unreachable().map_err(internal)?;
+        Ok(())
+    }
+
     /// Allocates storage for every local of `function` in the block `start` and leaves the
     /// builder positioned at its end.
     fn allocate_locals(
@@ -385,7 +413,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
                     .build_alloca(self.i32_type(), &local_name(local))
                     .map(Some)
                     .map_err(internal),
-                Type::Unit | Type::Function(_) => Ok(None),
+                Type::Unit | Type::TokenSequence | Type::Function(_) => Ok(None),
             })
             .collect()
     }
@@ -421,6 +449,34 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
             .copied()
             .ok_or_else(|| internal(format!("unknown function {id}")))
     }
+}
+
+/// Whether `function` involves `TokenSequence` (decision 0016, §2): its return type, a
+/// parameter or another local has the type, or a statement or terminator uses a token-sequence
+/// constant.
+fn involves_token_sequence(function: &Function) -> bool {
+    let is_tokens =
+        |operand: &Operand| matches!(operand, Operand::Constant(Constant::TokenSequence(_)));
+    function
+        .locals()
+        .any(|(_, decl)| decl.ty() == Type::TokenSequence)
+        || function.blocks().any(|(_, block)| {
+            block
+                .statements
+                .iter()
+                .any(|statement| match &statement.kind {
+                    StatementKind::Assign { value, .. } => is_tokens(value),
+                })
+                || block
+                    .terminator
+                    .as_ref()
+                    .is_some_and(|terminator| match &terminator.kind {
+                        TerminatorKind::Return => false,
+                        TerminatorKind::Call { callee, args, .. } => {
+                            is_tokens(callee) || args.iter().any(is_tokens)
+                        }
+                    })
+        })
 }
 
 /// The state of lowering the body of one function.
@@ -501,9 +557,9 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
                 .lowerer
                 .i32_type()
                 .const_int(u64::from(value.cast_unsigned()), false)),
-            Operand::Constant(Constant::Unit | Constant::Function(_)) => {
-                Err(internal(format!("{operand} is not an I32 value")))
-            }
+            Operand::Constant(
+                Constant::Unit | Constant::TokenSequence(_) | Constant::Function(_),
+            ) => Err(internal(format!("{operand} is not an I32 value"))),
         }
     }
 

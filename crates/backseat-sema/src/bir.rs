@@ -7,8 +7,10 @@
 //! statements and the tail expression of the body to basic blocks, in
 //! source order:
 //!
-//! - An integer literal becomes an assignment of an `I32` constant, and the
-//!   unit literal an assignment of the constant `const unit`.
+//! - An integer literal becomes an assignment of an `I32` constant, the
+//!   unit literal an assignment of the constant `const unit`, and a
+//!   token-sequence literal an assignment of the constant of its handle
+//!   (`const tokens0`; decision 0016-token-sequences-and-inject, §2).
 //! - A call becomes a call terminator whose callee is the called function's
 //!   constant; the code after the call continues in a fresh block.
 //! - A transfer (a `comptime` expression in a runtime context) becomes an
@@ -161,17 +163,14 @@ pub enum BirBuildError {
         /// What went wrong.
         error: EvaluationInternalError,
     },
-    /// The AST contains a construct of Milestone 3a that semantic analysis
-    /// does not support yet: a token-sequence literal (decision 0016).
-    /// Semantic analysis treats it like an error node and reports nothing
-    /// for it, so that no program that contains one is built until #208
-    /// gives it its meaning.
-    #[error("the {construct} {node} is not supported by semantic analysis yet")]
-    Unsupported {
-        /// What the node is, e.g. `token-sequence literal`.
-        construct: &'static str,
-        /// The node.
-        node: NodeId,
+    /// A token-sequence literal has no handle (decision
+    /// 0016-token-sequences-and-inject, §2): it is not a literal of a
+    /// function body of the input, or the input has more literals than
+    /// handles exist.
+    #[error("the token-sequence literal {expr} has no handle")]
+    MissingTokenSequenceHandle {
+        /// The literal.
+        expr: ExprId,
     },
     /// The file contains a compile-time block among its declarations, which
     /// is not run yet (decision 0013; running blocks is #209). No program
@@ -218,18 +217,6 @@ fn missing_node(node: impl Into<NodeId>) -> BirBuildError {
 fn artifact(node: impl Into<NodeId>) -> BirBuildError {
     BirBuildError::ErrorRecoveryArtifact { node: node.into() }
 }
-
-/// The internal error for the expression `expr`, a `construct` that
-/// semantic analysis does not support yet.
-fn unsupported(construct: &'static str, expr: ExprId) -> BirBuildError {
-    BirBuildError::Unsupported {
-        construct,
-        node: expr.into(),
-    }
-}
-
-/// What a token-sequence literal is, for [`BirBuildError::Unsupported`].
-const TOKEN_SEQUENCE_LITERAL: &str = "token-sequence literal";
 
 /// Joins validation errors into one message, separated by `; `.
 fn join(errors: &[ValidationError]) -> String {
@@ -352,6 +339,7 @@ impl Signatures {
         match ty {
             Type::I32 => Some(backseat_ir::Type::I32),
             Type::Unit => Some(backseat_ir::Type::Unit),
+            Type::TokenSequence => Some(backseat_ir::Type::TokenSequence),
             Type::Function(callee) => self.func_id(*callee).ok().map(backseat_ir::Type::Function),
             Type::Error => None,
         }
@@ -597,7 +585,8 @@ impl Builder<'_> {
 
     /// Appends the evaluation of `expr` into `destination` to `body`.
     ///
-    /// A literal is assigned in the current block. A call finishes the
+    /// A literal, the token-sequence literal included, is assigned in the
+    /// current block. A call finishes the
     /// current block and continues in the next one. Arguments are never
     /// evaluated: Milestone 1 functions have no parameters, so no call of an
     /// error-free file has arguments, and the callee is always a name. A
@@ -660,7 +649,18 @@ impl Builder<'_> {
                 body.assign(destination, Constant::Unit, self.span(expr));
                 Ok(())
             }
-            Expr::TokenSequence(_) => Err(unsupported(TOKEN_SEQUENCE_LITERAL, expr).into()),
+            Expr::TokenSequence(_) => {
+                let handle = self
+                    .db
+                    .token_sequence_handle(expr)
+                    .ok_or(BirBuildError::MissingTokenSequenceHandle { expr })?;
+                body.assign(
+                    destination,
+                    Constant::TokenSequence(handle),
+                    self.span(expr),
+                );
+                Ok(())
+            }
             Expr::Error => Err(artifact(expr).into()),
         }
     }
@@ -715,10 +715,13 @@ impl Builder<'_> {
                 }
             },
             Some(Expr::Error) => Err(artifact(expr)),
-            Some(Expr::TokenSequence(_)) => Err(unsupported(TOKEN_SEQUENCE_LITERAL, expr)),
-            Some(Expr::IntLiteral(_) | Expr::Unit | Expr::Call { .. } | Expr::Comptime { .. }) => {
-                Err(BirBuildError::IndirectCallee { expr })
-            }
+            Some(
+                Expr::IntLiteral(_)
+                | Expr::Unit
+                | Expr::TokenSequence(_)
+                | Expr::Call { .. }
+                | Expr::Comptime { .. },
+            ) => Err(BirBuildError::IndirectCallee { expr }),
             None => Err(missing_node(expr)),
         }
     }
@@ -984,6 +987,23 @@ mod tests {
         assert_eq!(
             build_function(&db, main),
             Err(BuildFailure::CalleeSignatureErrors)
+        );
+    }
+
+    #[test]
+    fn literals_without_a_handle_are_internal_errors() {
+        // Every literal of a function body has a handle; one that does not
+        // is reported with the literal.
+        let db = database("function main() ~> I32 { `{ x }`; 0 }");
+        let main = db.declared_functions()[0];
+        let body = db.ast().function(main).unwrap().body();
+        let statement = db.ast().block(body).unwrap().statements()[0];
+        let literal = db.ast().stmt(statement).unwrap().expr();
+        assert!(db.token_sequence_handle(literal).is_some());
+        let error = BirBuildError::MissingTokenSequenceHandle { expr: literal };
+        assert_eq!(
+            error.to_string(),
+            format!("the token-sequence literal {literal} has no handle")
         );
     }
 
