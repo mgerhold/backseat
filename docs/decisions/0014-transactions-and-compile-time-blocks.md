@@ -6,7 +6,7 @@
 
 This record amends [decision 0010](0010-interpreter-and-host-interface.md) (host interface §4, evaluation units and memoization §5, checked BIR per function §6, reentrancy §7) and [decision 0011](0011-execution-policy.md) (budgets and the nesting deferral §1, cancellation §3), and settles open points of [architecture §6, §7 and §9](../architecture/architecture.md#6-semantic-state-management).
 
-Amended 2026-12-15 (proposed by [decision 0016](0016-token-sequences-and-inject.md), [#199](https://github.com/mgerhold/backseat/issues/199); takes effect when decision 0016 is accepted): `Provenance::Injected` gains the span of the `inject` call ([§1](#1-edits-and-identity)); the outcome of a block that is not performed or fails keeps the `E0005` diagnostics of the functions its run requested, and those whose name a later block injected are reported with a note after the last block ([§3](#3-blocks-as-scheduled-actions), [§7](#7-temporary-inconsistency-and-failure)); the host's steps of `inject` are fixed ([§8](#8-host-interface)). The other rules of this record stay valid.
+Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#199](https://github.com/mgerhold/backseat/issues/199), approved by the project owner 2026-12-15): `Provenance::Injected` gains the span of the `inject` call ([§1](#1-edits-and-identity)); the outcome of a block that is not performed or fails keeps the `E0005` diagnostics of the functions its run requested, and those whose name a later block injected are reported with a note after the last block ([§3](#3-blocks-as-scheduled-actions), [§7](#7-temporary-inconsistency-and-failure)); the host's steps of `inject` are fixed ([§8](#8-host-interface)). The other rules of this record stay valid.
 
 ## Context
 
@@ -141,7 +141,7 @@ pub enum Provenance {
 
 `Provenance::span` returns the source span or the tokens' span. Where it returns `None`, sema uses the span of the originating block. Every node of an injected declaration has this provenance, the declaration included.
 
-*Milestone 3a (proposed):* [decision 0016](0016-token-sequences-and-inject.md) §4 adds the field `call: Span`, the span of the `inject` call that injected the node, also when the call is in a helper.
+*Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §4 adds the field `call: Span`, the span of the `inject` call that injected the node, also when the call is in a helper.
 
 ### 2. Journal, commit and rollback
 
@@ -190,7 +190,7 @@ pub struct RolledBack {
 - **Not memoized** (owner): a block's run is not a query. Its outcome is the record of an action that happened, not a derived result: no query recomputes it, and invalidation never replays it.
 - **Never replayed** (owner): within a revision, a block runs at most once to completion. The only exception is cancellation, where a run that left no trace is started again from the start (§4).
 - **Block bodies in the final analysis** (proposed): ordinary analysis of the constructed program does not check the bodies of blocks again. A block's body was checked in the view at its start, and the namespace of the final program would hide that a name was only injected later. The diagnostics of the check are part of the block's outcome.
-- *Milestone 3a (proposed):* [decision 0016](0016-token-sequences-and-inject.md) §8: the outcome of a block that is not performed or fails also keeps the `E0005` diagnostics from the checks of the functions whose BIR its run requested. After the last block, a kept `E0005` whose name a later block injected is reported with the note "injected only by a later compile-time block; blocks run in source order", a label on that block and the help "move that block before this one"; the other kept diagnostics of functions are dropped, because the final analysis reports them.
+- *Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §8: the outcome of a block that is not performed or fails also keeps the `E0005` diagnostics from the checks of the functions whose BIR its run requested. After the last block, a kept `E0005` whose name a later block injected is reported with the note "injected only by a later compile-time block; blocks run in source order", a label on that block and the help "move that block before this one"; the other kept diagnostics of functions are dropped, because the final analysis reports them.
 - **Units:** a block's unit is kept in its outcome and listed by `Database::evaluation_units` in source order together with the other units (proposed; it appears in `backseat dump bir --comptime`).
 
 **Nesting and the #159 and #162 machinery during a block** (owner: evaluations called from a block are never deferred or abandoned by the nesting rule):
@@ -247,7 +247,7 @@ pub struct RolledBack {
   - A failure through `HasErrors` or `Cycle` has **no diagnostic of its own**, as in decision 0010 §7–§8: the cause is reported where it is.
   - **Kept diagnostics:** at a rollback, the transaction's diagnostics about nodes of the detached declarations are moved into the block's outcome and reported. Analysis of the program never sees these declarations again, so without this a failure caused by an error in code that the block itself injected would have no diagnostic.
 - **Own errors of a function** (proposed, amends [decision 0010 §6](0010-interpreter-and-host-interface.md#6-checked-bir-per-function)): injected nodes have spans inside other declarations, such as the token sequence in the body of `emit`. The span rule would therefore count an error of an injected `answer` as an error of `emit`. Semantic diagnostics are attributed to the declaration whose check produced them; the span rule stays for syntax diagnostics, which exist only for source text, because an unparsable injection fails the intrinsic.
-- *Milestone 3a (proposed):* [decision 0016](0016-token-sequences-and-inject.md) §5 and §6: the diagnostics of a rejected injection (syntax errors, an injected block, an empty sequence, a duplicate `E0004`) have their primary label at the tokens inside the literal and labels on the `inject` call, the call stack and the block; they belong to the block's outcome, not to the function that contains the literal.
+- *Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §5 and §6: the diagnostics of a rejected injection (syntax errors, an injected block, an empty sequence, a duplicate `E0004`) have their primary label at the tokens inside the literal and labels on the `inject` call, the call stack and the block; they belong to the block's outcome, not to the function that contains the literal.
 
 ### 8. Host interface
 
@@ -278,7 +278,7 @@ pub enum HostError {
   2. Apply #199's rules (parsing the tokens, duplicates) and #201's gate, if one applies.
   3. Allocate the declaration's nodes with `Provenance::Injected`, and `insert_decl` it **after the block and after the declarations that the block injected before**, so that the injections of one block keep their order.
   4. Advance the internal revision (§5).
-- *Milestone 3a (proposed):* [decision 0016](0016-token-sequences-and-inject.md) §3–§6: step 1's refusal is the diagnostic `E0049`; in step 2 the tokens are parsed as a source file with the structural stage, the core operator environment and the expression stage, an injected compile-time block (`E0023`) and an empty sequence (`E0021`) are rejected, duplicates are `E0004`, and a call inserts all its declarations or none.
+- *Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §3–§6: step 1's refusal is the diagnostic `E0049`; in step 2 the tokens are parsed as a source file with the structural stage, the core operator environment and the expression stage, an injected compile-time block (`E0023`) and an empty sequence (`E0021`) are rejected, duplicates are `E0004`, and a call inserts all its declarations or none.
 - **`HostError::Rejected`** follows the pattern of `Abandoned`: the interpreter turns it into a program error `EvaluationErrorKind::Host(HostError::Rejected)` with its frame stack, and the host builds the diagnostic from its own record. `Denied` (#201) works the same way.
 - **No default implementation:** sema's host and the interpreter's test host implement `inject`. Further edit methods (remove, replace, rename, move from compile-time code) come with reflection in Milestone 3b.
 

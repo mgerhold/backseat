@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* ([#199](https://github.com/mgerhold/backseat/issues/199)); it takes effect when the project owner accepts it. The project owner gave preferences while planning Milestone 3a ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14), in the review of decision 0013 ([#199](https://github.com/mgerhold/backseat/issues/199), comment "Owner preferences (early)", 2026-12-14) and before drafting ([#199](https://github.com/mgerhold/backseat/issues/199), comment "Owner preferences", 2026-12-15). The column "Source" in the overview records where each answer came from; rules marked "proposed" are proposed by this record for review.
+*Accepted* (approved by the project owner, 2026-12-15, [#199](https://github.com/mgerhold/backseat/issues/199)). The project owner gave preferences while planning Milestone 3a ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14), in the review of decision 0013 ([#199](https://github.com/mgerhold/backseat/issues/199), comment "Owner preferences (early)", 2026-12-14) and before drafting ([#199](https://github.com/mgerhold/backseat/issues/199), comment "Owner preferences", 2026-12-15). The column "Source" in the overview records where each answer came from; rules marked "proposed" were proposed by this record and accepted with it.
 
 This record builds on the accepted decisions [0013](0013-compile-time-blocks.md) (compile-time blocks, `Unit`, `unit`), [0014](0014-transactions-and-compile-time-blocks.md) (transactions, blocks as scheduled actions, `Host::inject`, `TokenSequenceHandle`, `Rejected`) and [0015](0015-capability-gate.md) (intrinsics in the built-in scope, the intrinsic BIR terminator, `Refusal`, `E0045`–`E0048`). Rules fixed there are cited, not decided again.
 
@@ -271,7 +271,7 @@ How it is found and reported (proposed, amends decision 0014 §3 and §7):
 
 ### 11. Amendments
 
-Each amended record gets a dated note in its Status and short notes in the amended sections, marked *Milestone 3a (proposed)*; they take effect when this record is accepted.
+Each amended record gets a dated note in its Status and short notes in the amended sections, marked *Milestone 3a*.
 
 - **[Decision 0005](0005-milestone-1-grammar.md):** §7 (`` `{ `` and `` }` `` are tokens; the backtick otherwise stays a `Punct`), §8 (the token table), §10 (the structural stage matches both kinds of delimiters by kind; literals are units for recovery), §5 (the built-in scope gains `TokenSequence`).
 - **[Decision 0009](0009-compile-time-expressions.md):** §5 (the contents of a literal are not part of any context), §8 (`TokenSequence` values can be bound and are not transferable), §9 (an evaluation can also run during a block's run; the constructed program evaluates it again and uses that result).
@@ -279,7 +279,7 @@ Each amended record gets a dated note in its Status and short notes in the amend
 - **[Decision 0013](0013-compile-time-blocks.md):** §1 (the grammar gains `token_sequence`; `inject` cannot generate a block).
 - **[Decision 0014](0014-transactions-and-compile-time-blocks.md):** §1 (`Provenance::Injected` gains `call`), §3 and §7 (kept `E0005` diagnostics and their report after the last block), §8 (the host's step 2: parsing, blocks, emptiness, duplicates; all or nothing; `E0049` for step 1).
 - **[Decision 0015](0015-capability-gate.md):** §2 (`⟨Tokens⟩` is `TokenSequence`, the literal is spelled `` `{ … }` ``, trivia is defined here, a wrong argument type is `E0012`, `Intrinsic::Inject`), §5 (`E0048` covers compile-time-only functions and literals; the trap lowering covers functions involving `TokenSequence`), §10 (spelled examples and the help of `E0047`).
-- **[Language design record](../language/language-design-decisions.md):** §15 and §25.2 point to this record as proposed.
+- **[Language design record](../language/language-design-decisions.md):** §15 and §25.2 point to this record.
 
 ### Examples
 
