@@ -170,6 +170,7 @@ The exact Rust trait, value representation and reentrant evaluation mechanism ar
 - **The trait** `Host` has one method per operation. The first, `function(FuncId)`, returns the callee's checked BIR as `Rc<Function>`, or `HasErrors`, `Cycle` or `Internal`; the amendments of 2026-12-11 add `Canceled` (the analysis was canceled while the host served the request, #159) and `Abandoned` (sema stops the run for a reason of its own, #162). The interpreter requests it lazily when it executes a call.
 - **Cycles:** sema detects evaluation cycles with a stack of active builds and evaluations, and reports them as `E0041` with the chain. The depth of nested evaluation is capped by the execution policy's `max_evaluation_nesting` (default 64, amendment of decision 0011, #162); a deeper evaluation, or a cycle longer than the cap, is reported as `E0044`.
 - **Capability gate:** the gate of [Milestone 3a](roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate) becomes a check inside the host, with the error kind `Denied`.
+- **Edits** (decided by [decision 0014](../decisions/0014-transactions-and-compile-time-blocks.md), #200): `inject` is a host method that takes an opaque token-sequence handle; the originating site is the compile-time block whose run the host serves, and a request from any other run is refused with the new error kind `Rejected`.
 
 ## 5. Compilation model
 
@@ -235,6 +236,11 @@ Cancellation (#159) implements [decision 0011](../decisions/0011-execution-polic
 - **Nothing canceled is memoized:** a canceled operation is abandoned: the evaluations and BIR builds on the active stack store no result, and the error unwinds to the query, whose memoized whole-file results (diagnostics, program) stay unset. Cycles started by an abandoned operation are dropped unreported; since results memoized while such a cycle was pending may depend on it, every memoization of an evaluation result, a function's BIR or an evaluation diagnostic is journaled, and the database rolls back to the point where the cycle's start began. Results memoized before stay valid, and after `CancellationFlag::reset` the same query computes the rest. The mechanism is private to sema and is meant to be reused for abandoning evaluations for other reasons.
 - **Driver** (owner, 2026-12-05): nothing cancels in Milestone 2, so `InternalError::Canceled` maps `Canceled` to an internal compiler error (`E0034`). `Compilation::diagnostics` and `has_errors` return `Result<_, DriverError>`, `build` and `dump` return the internal error, and the CLI and the fixture harness pass it on.
 
+Decided by [decision 0014](../decisions/0014-transactions-and-compile-time-blocks.md) ([#200](https://github.com/mgerhold/backseat/issues/200)) for Milestone 3a: executing compile-time blocks is the database's action **construct the program**.
+- **Action:** once per revision, before ordinary analysis, the database copies the input AST into a program store and runs every compile-time block of the input in source order, each in its own AST transaction. A block's run is never memoized and never replayed; its outcome (committed, rolled back with its record, or not performed) is kept for the revision. No orchestration is added to the driver or the IDE.
+- **Transactional view:** queries triggered by a block's run read the store as it stands, with the transaction's uncommitted edits. Derived results belong to an internal revision that every edit, commit and rollback advances, which discards them, so no result survives into another transaction state (criterion 6). `Database::revision` keeps meaning the revision of the input.
+- **Input:** the lowered AST stays the input; the constructed program is derived from it. A new input or execution policy discards the program and reruns every block. The queries that read the program become cancelable.
+
 ## 7. AST storage and transactions
 
 **Decision 5 — Agreed:** Use specialized, ECS-inspired, ID-based AST storage with stable identities, transactional edits and separate semantic information. Do not adopt a general-purpose ECS framework.
@@ -254,6 +260,13 @@ Each `comptime` block defines an AST transaction. Changes are visible to queries
 Query results must not leak incorrectly between the transactional view and committed state. Commit and rollback must correctly update or discard affected derived information. The choice between a change journal, copy-on-write, snapshots or another mechanism is open. The language guarantee of stable identity across AST edits does not by itself require retaining every ID across arbitrary editor revisions or separate compiler processes.
 
 The `backseat-ast` crate implements the Milestone 1 storage, extended in Milestone 2 by arenas for statements and bindings ([§3.2](#32-ast)): one arena per node kind with typed IDs and a separate provenance column, children allocated before their parents, and edits only through methods of the store. Removal, replacement and transactions are not implemented yet. Its crate documentation describes the ID scheme and storage design.
+
+Decided by [decision 0014](../decisions/0014-transactions-and-compile-time-blocks.md) ([#200](https://github.com/mgerhold/backseat/issues/200)) for Milestone 3a; this settles the open choice of mechanism above:
+- **Mechanism:** a change journal in the AST store (`begin`, `commit`, `roll_back`). Edits require an active transaction; beginning a second one, or editing without one, is an `AstError` that sema reports as an internal error. There are no nested transactions: a helper joins the transaction of the block that called it.
+- **Edits:** insert, remove, replace, rename and move for declarations (functions and compile-time blocks); replace and move for expression subtrees. Rename and move keep the ID; a replacement has its own ID; removal and replacement detach the original, which stays in the store with its ID. A node has at most one parent, and IDs are never reused, also not after a rollback.
+- **Rollback:** restores the tree as it was before the transaction. The declarations that the transaction had attached stay in the store, detached, in the block's rollback record: diagnostics can label them and dumps can show them, but analysis never sees them.
+- **Failure:** only an uncaught execution failure of the block rolls back (budget, cycle, denied capability, failed intrinsic); errors in injected code are ordinary diagnostics. A canceled block rolls back and runs again from the start in the next analysis.
+- **Provenance:** injected nodes have `Provenance::Injected`, which names the originating block and the source span of their tokens, if any.
 
 ## 8. Extensible parsing
 
@@ -280,6 +293,8 @@ Incrementality has three distinct levels:
 - **Native code generation:** later reuse code generation work for unaffected functions or compilation units.
 
 Semantic queries, cache storage and invalidation are behind internal abstractions. Compile-time action scheduling is distinct from query recomputation. Editing source can require rebuilding a semantic state; any replay of externally observable actions must follow the execution policy and language semantics rather than being an incidental cache behavior.
+
+Decided by [decision 0014](../decisions/0014-transactions-and-compile-time-blocks.md) ([#200](https://github.com/mgerhold/backseat/issues/200)) for Milestone 3a: invalidation stays conservative. A new input discards every derived result, the constructed program and every injected declaration, and reruns every compile-time block from the start, together with the external effects the policy grants (how their results are recorded is decided in [#201](https://github.com/mgerhold/backseat/issues/201)). Within a revision, every edit, commit and rollback of a transaction discards the derived results; blocks are never replayed by query recomputation.
 
 Evaluate Salsa after representative examples exist for transactional AST changes, reflection, identity-sensitive type factories and cyclic semantic dependencies. Salsa is not an initial required dependency. Persistent compilation caches and incremental native code generation are deferred.
 
@@ -342,7 +357,7 @@ The ten decisions above establish the overall architecture. The following still 
 | CST/AST lowering API (Milestone 1 lowering agreed in §3.2), BIR instruction definitions (Milestone 1 subset agreed in §3.3; entry-point ABI and linking: [decision 0006](../decisions/0006-entry-point-and-linking.md)) | 1 |
 | Interpreter values, target model, host interface (Milestone 2 subset: [decision 0010](../decisions/0010-interpreter-and-host-interface.md)), budgets and cancellation ([decision 0011](../decisions/0011-execution-policy.md)) | 2 |
 | Permissions and the capability gate | 3a |
-| AST transaction mechanism, evaluation identity, semantic invalidation, lifecycle/checkpoint and cross-module visibility rules | 3a–3c ([roadmap §5](roadmap.md#5-milestone-3--metaprogramming-proof-of-concept)): transactions and conservative invalidation in 3a, cross-module visibility and checkpoints in 3c |
+| AST transaction mechanism, evaluation identity, semantic invalidation, lifecycle/checkpoint and cross-module visibility rules | 3a–3c ([roadmap §5](roadmap.md#5-milestone-3--metaprogramming-proof-of-concept)): transactions and conservative invalidation in 3a (decided in [decision 0014](../decisions/0014-transactions-and-compile-time-blocks.md)), cross-module visibility and checkpoints in 3c |
 | Declarative operator syntax, activation, tokenization and parsing bootstrap | Basic scaffolding in 1; full proof in 4 |
 | Ownership dataflow, lifetime constraints, cleanup elaboration | BIR groundwork in 1; full proof in 5 |
 | Salsa suitability | After representative metaprogramming and library-extension examples |
