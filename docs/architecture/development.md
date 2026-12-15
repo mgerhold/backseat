@@ -467,7 +467,7 @@ Suggested development conventions:
 - Keep changes focused, with tests passing. Review compiler dumps and diagnostics when behavior changes.
 - Update design documentation when introducing or changing language semantics, architectural invariants or agreed implementation decisions.
 
-Branch, pull request and commit message conventions are established in [AGENTS.md §6](../../AGENTS.md#6-branches-and-pull-requests) and enforced by the [commit policy workflow](../../.github/workflows/commit-policy.yml). Release, licensing and governance policies are not defined yet.
+Branch, pull request and commit message conventions are established in [AGENTS.md §6](../../AGENTS.md#6-branches-and-pull-requests) and enforced by the [commit policy workflow](../../.github/workflows/commit-policy.yml). Pull requests start as drafts and are marked ready only when they can be merged. The ruleset on `main` requires every check of CI ([§8.1](#81-ci-workflow)), the documentation site ([§8.4](#84-documentation-site)) and the commit policy to pass. Release, licensing and governance policies are not defined yet.
 
 ### 8.3 Dependency updates
 
