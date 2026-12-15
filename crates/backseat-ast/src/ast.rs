@@ -2,8 +2,10 @@
 //! root.
 
 mod edit;
+mod transaction;
 
 pub use edit::{DeclPosition, ExprSlot};
+pub use transaction::RolledBack;
 
 use crate::id::{
     BindingId, BlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, StmtId,
@@ -73,6 +75,15 @@ pub enum AstError {
         /// The node that would contain itself.
         node: NodeId,
     },
+    /// An edit, [`Ast::commit`] or [`Ast::roll_back`] without an active
+    /// transaction.
+    #[error("no AST transaction is active")]
+    NoTransaction,
+    /// [`Ast::begin`] while a transaction is active (transactions do not
+    /// nest), or the building method [`Ast::add_function`] inside a
+    /// transaction.
+    #[error("an AST transaction is already active")]
+    TransactionActive,
 }
 
 /// One arena: the nodes of one kind, their provenance and their parents,
@@ -163,6 +174,9 @@ pub struct Ast {
     stmts: Arena<Stmt>,
     /// All bindings.
     bindings: Arena<Binding>,
+    /// The journal of the active transaction, or `None` outside a
+    /// transaction.
+    journal: Option<Vec<transaction::Change>>,
 }
 
 impl Ast {
@@ -180,6 +194,7 @@ impl Ast {
             exprs: Arena::new(),
             stmts: Arena::new(),
             bindings: Arena::new(),
+            journal: None,
         }
     }
 
@@ -187,11 +202,15 @@ impl Ast {
     /// the file root and returns its ID.
     ///
     /// This is the building method that lowering uses; to create a
-    /// declaration without attaching it, use [`Ast::alloc_function`].
+    /// declaration without attaching it, use [`Ast::alloc_function`]. It is
+    /// not an edit and is not journaled, so it is refused inside a
+    /// transaction, where [`Ast::alloc_function`] and [`Ast::insert_decl`]
+    /// attach a declaration.
     ///
     /// # Errors
     ///
-    /// Returns [`AstError::UnknownNode`] if the parameter list, return type
+    /// Returns [`AstError::TransactionActive`] inside a transaction,
+    /// [`AstError::UnknownNode`] if the parameter list, return type
     /// or body does not exist, [`AstError::Attached`] if one of them already
     /// has a parent, and [`AstError::TooManyNodes`] if the function arena is
     /// full.
@@ -200,6 +219,9 @@ impl Ast {
         function: Function,
         provenance: Provenance,
     ) -> Result<FunctionId, AstError> {
+        if self.in_transaction() {
+            return Err(AstError::TransactionActive);
+        }
         let id = self.alloc_function(function, provenance)?;
         self.items.push(id.into());
         self.set_parent(id.into(), Some(NodeId::Root))?;

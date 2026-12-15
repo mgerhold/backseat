@@ -394,6 +394,8 @@ fn renaming_a_function_keeps_its_id_and_the_references_to_it() {
     let side_table: HashMap<FunctionId, &str> = HashMap::from([(ids.answer, "answer's data")]);
     let before = ast.clone();
 
+    // Edits require a transaction; committing it keeps the rename.
+    ast.begin().unwrap();
     let new_name = Ident::new("the_answer", source.nth("answer", 0));
     ast.rename_function(ids.answer, Some(new_name.clone()))
         .unwrap();
@@ -432,6 +434,8 @@ fn renaming_a_function_keeps_its_id_and_the_references_to_it() {
 
     // A name can also be removed and set again.
     ast.rename_function(ids.answer, None).unwrap();
+    assert_eq!(ast.function(ids.answer).unwrap().name(), None);
+    ast.commit().unwrap();
     assert_eq!(ast.function(ids.answer).unwrap().name(), None);
 }
 
@@ -742,6 +746,7 @@ fn references_to_unknown_nodes_are_rejected() {
             node: ids.main_body.into()
         })
     );
+    ast.begin().unwrap();
     assert_eq!(
         ast.rename_function(ids.main, None),
         Err(AstError::UnknownNode {

@@ -58,12 +58,11 @@
 //!   Since children exist before their parents and edits refuse to place a
 //!   node into its own subtree, the AST is acyclic.
 //! - After allocation, nodes change only through the [edits](#edits) of
-//!   the store. Read access returns shared references.
+//!   the store, inside a [transaction](#transactions). Read access returns
+//!   shared references.
 //!
-//! Transactions are not implemented yet; they follow in Milestone 3a
-//! (decision 0014-transactions-and-compile-time-blocks, §2). Not enforced:
-//! that every allocated node is attached; detached nodes are allowed and
-//! are not part of the program.
+//! Not enforced: that every allocated node is attached; detached nodes are
+//! allowed and are not part of the program.
 //!
 //! # Edits
 //!
@@ -92,7 +91,8 @@
 //! [dump](Ast::dump) do not show it. Edits do not change provenance.
 //!
 //! **Preconditions.** Each violated precondition is an [`AstError`], and a
-//! rejected edit changes nothing: [`AstError::UnknownNode`] for an ID that
+//! rejected edit changes nothing: [`AstError::NoTransaction`] for an edit
+//! outside a [transaction](#transactions), [`AstError::UnknownNode`] for an ID that
 //! does not exist, [`AstError::Attached`] for a node that must be detached
 //! (the argument of an insert, a replacement), [`AstError::Detached`] for a
 //! node that must be attached (the argument of a remove or of a
@@ -115,6 +115,9 @@
 //! let ids: Vec<_> = ast.functions().map(|(id, _)| id).collect();
 //! let (a, b) = (ids[0], ids[1]);
 //!
+//! // Edits require a transaction.
+//! ast.begin()?;
+//!
 //! // Rename and move keep the ID.
 //! let name = ast.function(a).and_then(|function| function.name()).cloned();
 //! ast.rename_function(a, name.map(|name| Ident::new("first", name.provenance().clone())))?;
@@ -126,6 +129,72 @@
 //! assert_eq!(ast.functions().count(), 1);
 //! assert_eq!(ast.parent(b), None);
 //! assert!(ast.function(b).is_some());
+//! ast.commit()?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Transactions
+//!
+//! Every edit happens inside a **transaction** (decision
+//! 0014-transactions-and-compile-time-blocks, §2), the AST side of a
+//! compile-time block. The store keeps an undo journal:
+//!
+//! | Method | Effect |
+//! | --- | --- |
+//! | [`Ast::begin`] | starts a transaction with an empty journal |
+//! | [`Ast::commit`] | ends it and keeps its edits |
+//! | [`Ast::roll_back`] | ends it and undoes its edits, latest first; returns [`RolledBack`] |
+//! | [`Ast::in_transaction`] | whether a transaction is active |
+//!
+//! - **What is journaled:** every successful edit, as what is needed to
+//!   invert it: the index of a declaration inserted into, removed from,
+//!   replaced in or moved within the file root, the old name of a renamed
+//!   function, and the slot and old occupant of an expression edit,
+//!   together with the parent links involved. A rejected edit changes
+//!   nothing and records nothing.
+//! - **Not journaled:** allocations, which only append to the arenas, and
+//!   provenance, which never changes. The `alloc_*` methods work with or
+//!   without a transaction.
+//! - **Rollback** restores the file root, the parents, the names and the
+//!   expression slots of every node that existed before [`Ast::begin`].
+//!   Nodes allocated in the transaction **stay in the store** with their
+//!   IDs, because IDs are never reused. The declarations that the
+//!   transaction had attached to the file root and that the rollback
+//!   detaches are returned in [`RolledBack::detached`], in their order in
+//!   the root; they keep their subtrees and provenance and can be inspected
+//!   through the getters, but [`Ast::functions`] and the dump no longer show
+//!   them. An allocation that adopted an older detached node keeps it as
+//!   its child: allocation is not undone.
+//! - **No nesting:** [`Ast::begin`] while a transaction is active fails
+//!   with [`AstError::TransactionActive`]; an edit, [`Ast::commit`] or
+//!   [`Ast::roll_back`] without one fails with [`AstError::NoTransaction`].
+//!   [`Ast::add_function`], the building method of lowering, is not an
+//!   edit and fails with [`AstError::TransactionActive`] inside a
+//!   transaction. These errors are misuse of the store: semantic analysis
+//!   reports them as internal errors.
+//!
+//! [`lower`](lower()) builds a new AST without a transaction, and its
+//! result has none active.
+//!
+//! ```
+//! use backseat_ast::{DeclPosition, lower};
+//! use backseat_base::SourceMap;
+//!
+//! let text = "function a() ~> I32 { 1 }\nfunction b() ~> I32 { 2 }";
+//! let mut sources = SourceMap::new();
+//! let file = sources.add("main.bs", text)?;
+//! let mut ast = lower(&backseat_syntax::parse(file, text)?)?;
+//! let ids: Vec<_> = ast.functions().map(|(id, _)| id).collect();
+//! let (a, b) = (ids[0], ids[1]);
+//! let before = ast.dump();
+//!
+//! ast.begin()?;
+//! ast.remove_decl(a.into())?;
+//! ast.insert_decl(a.into(), DeclPosition::After(b.into()))?;
+//! let rolled_back = ast.roll_back()?;
+//! assert_eq!(ast.dump(), before);
+//! assert!(rolled_back.detached.is_empty());
+//! assert!(!ast.in_transaction());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -419,7 +488,7 @@ mod lower;
 mod node;
 mod provenance;
 
-pub use ast::{Ast, AstError, DeclPosition, ExprSlot};
+pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack};
 pub use id::{
     BindingId, BlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, StmtId,
     TypeExprId,
