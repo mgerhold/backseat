@@ -16,6 +16,8 @@ Amended 2026-12-04 (approved by the project owner, [#156](https://github.com/mge
 
 Amended 2026-12-14 (by [decision 0013](0013-compile-time-blocks.md), [#198](https://github.com/mgerhold/backseat/issues/198), approved by the project owner 2026-12-15): the keyword `unit` ([§4](#4-keywords)), the built-in type `Unit` ([§5](#5-i32)), compile-time blocks among the declarations, expression statements and the `unit` literal in the grammar ([§8](#8-grammar)), a body without a tail expression has type `Unit` ([§9](#9-body-without-a-tail-expression)), and `comptime` as a synchronization point of the structural parser ([§10](#10-stage-split-and-core-operator-environment)). The other rules of this record stay valid.
 
+Amended 2026-12-15 (proposed by [decision 0016](0016-token-sequences-and-inject.md), [#199](https://github.com/mgerhold/backseat/issues/199); takes effect when decision 0016 is accepted): the tokens `` `{ `` and `` }` `` of token-sequence literals ([§7](#7-punctuation-and-symbol-characters), [§8](#8-grammar)), the built-in type `TokenSequence` ([§5](#5-i32)), and the matching of `{ … }` and `` `{ … }` `` by kind in the structural stage ([§10](#10-stage-split-and-core-operator-environment)). The other rules of this record stay valid.
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended by the decisions of the features that need them, and they must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
 ## Context
@@ -118,6 +120,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - **Lookup (provisional):** Milestone 1 has a single namespace. A name is looked up first among the functions of the file, then in the built-in scope. File declarations therefore take precedence over built-in names, as explicit declarations take precedence over prelude names in the language design. A function named `I32` is allowed; `~> I32` then resolves to that function and is rejected because it is not a type.
 - Unknown type names (`~> i32`) and names that resolve to something other than a type are semantic errors with the primary label on the type name (#72).
 - *Milestone 3a:* [decision 0013](0013-compile-time-blocks.md) §4 adds the built-in type `Unit` to this scope.
+- *Milestone 3a (proposed):* [decision 0016](0016-token-sequences-and-inject.md) §2 adds the built-in type `TokenSequence` (provisional name) to this scope.
 
 ### 6. Integer literals
 
@@ -180,6 +183,7 @@ The range check is semantic and not lexical because the permitted range depends 
 
 - `~>` is a single token (longest match), because it is fixed core syntax needed by the structural parser. A `~` not followed by `>` is a `Punct`.
 - *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §2 makes `;` the dedicated token `Semicolon`; `=` stays a `Punct`.
+- *Milestone 3a (proposed):* [decision 0016](0016-token-sequences-and-inject.md) §1: a backtick immediately followed by `{` is the token `` `{ ``, and `}` immediately followed by a backtick is the token `` }` ``; they open and close a token-sequence literal. Every other backtick stays a `Punct`. Both join the fixed multi-character symbol tokens named below.
 - **Every other ASCII graphic character** that is not a letter, digit, `_` or one of the punctuation tokens above becomes a **single-character `Punct` token**, without a lexical diagnostic. Adjacent `Punct` tokens are not combined: `+=` is `Punct(+)` followed by `Punct(=)`. Whether two tokens are adjacent (written without trivia in between) is visible from their ranges.
 - `//` and `/*` start comments and take precedence over `Punct(/)`.
 - `Punct` tokens are rejected by the parser that meets them: by the structural parser outside function bodies, and by the expression stage inside them ("unsupported operator `+`"). The lexer does not decide which symbol characters form operators.
@@ -212,6 +216,8 @@ The lexer produces the following token kinds. Concatenating the texts of all tok
 | `Error` | unexpected characters ([§2](#2-whitespace-and-line-terminators), [§7](#7-punctuation-and-symbol-characters)) |
 
 The token names are illustrative; #67 chooses the Rust names.
+
+*Milestone 3a (proposed):* [decision 0016](0016-token-sequences-and-inject.md) §1 adds the tokens `` `{ `` and `` }` `` of token-sequence literals.
 
 #### Syntax
 
@@ -260,6 +266,8 @@ The wording says nothing about a unit type or about what an empty block evaluate
 ### 10. Stage split and core operator environment
 
 **Stage 1 — structural parsing (#68)** handles everything outside function bodies: `function`, the name, the parameter list, `~>`, the type expression and the braces of the body. The **unresolved token group** of a function is every token (including trivia) between the body's `{` and the `}` that matches it. To find the matching `}`, the structural parser counts only `{` and `}` tokens; parentheses are matched by the expression stage, so a stray `(` cannot swallow the rest of the file. If the file ends before the matching `}`, the structural parser reports "unclosed `{`" with the primary label on the opening `{`, and the group extends to the end of the file. Recovery after other structural errors resynchronizes at the next `function` keyword or `}` (#68).
+
+*Milestone 3a (proposed):* [decision 0016](0016-token-sequences-and-inject.md) §1: the structural parser matches `{ … }` and `` `{ … }` `` by kind with a stack of open delimiters. A closing delimiter closes the innermost open delimiter of its kind; delimiters of the other kind opened after it are unclosed (`E0022`), and a `` }` `` without an open `` `{ `` is `E0021` and closes the innermost `{`. Without token-sequence literals, the result is the same as counting braces. Recovery skips a literal as one unit.
 
 *Amendment:* recovery in a **function header** (the name, `(`, `)`, `~>`, the type expression and the `{` of the body) follows these rules:
 
