@@ -9,10 +9,19 @@
 //!
 //! - Four spaces per indentation level, LF line endings, no trailing whitespace (also inside
 //!   comments), exactly one final `\n`; a file without elements becomes a single `\n`.
-//! - Exactly one blank line between functions; no blank lines at the start and end of the file;
-//!   blank lines next to comments or after the `;` of a statement become exactly one, except
-//!   directly after `{` or `(` and before `}` or `)`.
+//! - Exactly one blank line between declarations (functions and compile-time blocks); no blank
+//!   lines at the start and end of the file; blank lines next to comments or after the `;` of a
+//!   statement become exactly one, except directly after `{` or `(` and before `}` or `)`.
 //! - `function name() ~> Type {`, a multi-line body (`{ }` if it is truly empty), `f(a, b)`.
+//! - `comptime {` with contents laid out like a body (`comptime { }` if truly empty) and
+//!   expression statements `expression;` (decision 0013, §8): whatever follows a `;` starts a
+//!   new line.
+//! - A token-sequence literal `` `{ … }` `` (decision 0016) whose contents parse as
+//!   declarations without errors has them formatted by these rules, one level deeper than the
+//!   line that opens it, with `` }` `` on its own line at that line's level (`` `{ }` `` if
+//!   there are none). Other contents are kept as written, apart from LF line endings and
+//!   trailing whitespace. A literal is measured up to its first line break in the width check.
+//!   The contents are parsed, never executed.
 //! - `comptime expression` and `comptime let name = initializer;` (decision 0009): each
 //!   statement on its own line at the body's indentation, the tail expression on its own line;
 //!   a blank line after a statement is kept as exactly one. Comments inside these constructs
@@ -34,10 +43,11 @@
 //!
 //! # Syntax errors
 //!
-//! Only functions without lexical or syntax diagnostics are formatted. A function is erroneous
-//! if a label of a diagnostic overlaps it or its leading comments (the own-line comments
-//! directly above it, up to a blank line). Erroneous functions, stray tokens and comments with
-//! a diagnostic outside functions are kept byte-for-byte together with the whitespace around
+//! Only declarations (functions and compile-time blocks) without lexical or syntax diagnostics
+//! are formatted. A declaration is erroneous if a label of a diagnostic overlaps it or its
+//! leading comments (the own-line comments directly above it, up to a blank line). Erroneous
+//! declarations, stray tokens and comments with a diagnostic outside declarations are kept
+//! byte-for-byte together with the whitespace around
 //! them, in **verbatim regions** ([`Formatted::verbatim_regions`]), which are exempt from all
 //! rules above.
 //!
@@ -46,6 +56,8 @@
 //! For every input text `x`, with `fmt` the formatted text of `x`:
 //!
 //! - **Idempotence:** formatting `fmt` gives `fmt` again.
+//! - **Output form** of an input without errors: LF line endings, no trailing whitespace, no
+//!   tab outside comments and outside literal contents kept as written.
 //! - **Tokens:** the non-trivia tokens of `fmt` are those of `x`, except for `,` tokens added
 //!   before the `)` of split argument lists.
 //! - **Comments:** the comment texts are unchanged except for whitespace at the ends of lines
@@ -74,6 +86,7 @@
 
 mod function;
 mod input;
+mod literal;
 mod plan;
 mod writer;
 
@@ -111,7 +124,7 @@ impl Formatted {
     }
 
     /// The lexical and syntax diagnostics of the input, as reported by the parser. If there are
-    /// any, only the functions without errors were formatted.
+    /// any, only the declarations without errors were formatted.
     #[must_use]
     pub const fn diagnostics(&self) -> &Diagnostics {
         &self.diagnostics
@@ -136,13 +149,13 @@ impl Formatted {
 pub fn format(file: FileId, text: &str) -> Result<Formatted, TextTooLargeError> {
     let parse = backseat_syntax::parse(file, text)?;
     let root = parse.syntax();
-    let input = Input::new(text, &root);
+    let input = Input::new(file, text, &root, 0);
     let items = plan::plan(&input, &root, parse.diagnostics().as_slice());
     let verbatim_regions = items
         .iter()
         .filter_map(|item| match item {
             TopItem::Verbatim(range) => Some(*range),
-            TopItem::Comment(_) | TopItem::Function(_) => None,
+            TopItem::Comment(_) | TopItem::Declaration(_) => None,
         })
         .collect();
     Ok(Formatted {
@@ -155,35 +168,42 @@ pub fn format(file: FileId, text: &str) -> Result<Formatted, TextTooLargeError> 
 /// Writes the top-level items of a file (decision 0008, §2, §3 and §7).
 fn write_file(input: &Input<'_>, items: &[TopItem]) -> String {
     let mut writer = Writer::new(input);
-    // The comments and verbatim regions since the last function or the start of the file.
-    let mut pending: Vec<GapItem> = Vec::new();
-    // Whether the last function has been written, or `false` at the start of the file.
-    let mut after_function = false;
-    for item in items {
-        match item {
-            TopItem::Comment(index) => pending.push(GapItem::Comment(*index)),
-            TopItem::Verbatim(range) => pending.push(GapItem::Verbatim(*range)),
-            TopItem::Function(elements) => {
-                let has_verbatim = pending
-                    .iter()
-                    .any(|item| matches!(item, GapItem::Verbatim(_)));
-                let gap = if after_function && !has_verbatim {
-                    Gap::between_functions()
-                } else {
-                    Gap::free()
-                };
-                let y_newlines = input.newlines_before(*elements.start());
-                writer.gap(&pending, y_newlines, !after_function, &gap);
-                pending.clear();
-                function::write_function(&mut writer, *elements.start(), *elements.end());
-                after_function = true;
-            }
-        }
-    }
-    writer.gap(&pending, None, !after_function, &Gap::free());
-    let ends_verbatim = matches!(pending.last(), Some(GapItem::Verbatim(_)));
+    let ends_verbatim = matches!(items.last(), Some(TopItem::Verbatim(_)));
+    write_items(&mut writer, items);
     if writer.is_empty() || !ends_verbatim {
         writer.final_newline();
     }
     writer.finish()
+}
+
+/// Writes the top-level items of a file or of the contents of a token-sequence literal, without
+/// a final newline (decision 0008, §3 and §7).
+pub(crate) fn write_items(writer: &mut Writer<'_, '_>, items: &[TopItem]) {
+    let input = writer.input();
+    // The comments and verbatim regions since the last declaration or the start of the file.
+    let mut pending: Vec<GapItem> = Vec::new();
+    // Whether the last declaration has been written, or `false` at the start of the file.
+    let mut after_declaration = false;
+    for item in items {
+        match item {
+            TopItem::Comment(index) => pending.push(GapItem::Comment(*index)),
+            TopItem::Verbatim(range) => pending.push(GapItem::Verbatim(*range)),
+            TopItem::Declaration(elements) => {
+                let has_verbatim = pending
+                    .iter()
+                    .any(|item| matches!(item, GapItem::Verbatim(_)));
+                let gap = if after_declaration && !has_verbatim {
+                    Gap::between_declarations()
+                } else {
+                    Gap::free()
+                };
+                let y_newlines = input.newlines_before(*elements.start());
+                writer.gap(&pending, y_newlines, !after_declaration, &gap);
+                pending.clear();
+                function::write_declaration(writer, *elements.start(), *elements.end());
+                after_declaration = true;
+            }
+        }
+    }
+    writer.gap(&pending, None, !after_declaration, &Gap::free());
 }
