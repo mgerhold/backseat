@@ -32,7 +32,7 @@ pub struct ExecutionPolicy {
     /// ignores it.
     pub max_evaluation_nesting: u32,
     /// The flag checked before every step; once set, the evaluation stops
-    /// with [`Canceled`](crate::EvaluationErrorKind::Canceled).
+    /// with [`Stopped::Canceled`](crate::Stopped::Canceled).
     pub cancellation: CancellationFlag,
 }
 

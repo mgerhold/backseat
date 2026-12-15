@@ -525,9 +525,9 @@ impl Database {
     /// The compile-time evaluation units of the file (decision record
     /// 0010-interpreter-and-host-interface, §5), for debugging and tests
     /// (`backseat dump bir --comptime`): every unit as it was built during
-    /// analysis, with its name `comptime@L:C`, in source order (the
-    /// functions in declaration order, the sites of each body in source
-    /// order).
+    /// analysis, in source order (the functions in declaration order, the
+    /// sites of each body in source order). Each unit's own name
+    /// ([`Function::name`]) is `comptime@L:C` (decision 0015 §8.3).
     ///
     /// To build the units, this query evaluates every evaluation site of
     /// the file, as [`semantic_diagnostics`](Self::semantic_diagnostics)
@@ -549,17 +549,14 @@ impl Database {
     /// Returns [`Canceled`] if an evaluation is canceled (see the
     /// [crate documentation](crate#cancellation)), like
     /// [`semantic_diagnostics`](Self::semantic_diagnostics).
-    pub fn evaluation_units(&self) -> Result<Vec<(String, Rc<Function>)>, Canceled> {
+    pub fn evaluation_units(&self) -> Result<Vec<Rc<Function>>, Canceled> {
         self.semantic_diagnostics()?;
         let state = self.evaluation_state();
         Ok(self
             .ast
             .functions()
             .flat_map(|(function, _)| self.sites().of(function))
-            .filter_map(|&site| {
-                let unit = state.unit(site)?;
-                Some((unit.name().to_owned(), unit))
-            })
+            .filter_map(|&site| state.unit(site))
             .collect())
     }
 
