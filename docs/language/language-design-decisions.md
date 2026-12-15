@@ -375,6 +375,8 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 
 ## 15. Token sequences, ASTs, and generated declarations
 
+> **Milestone 3a subset** decided in [decision 0016](../decisions/0016-token-sequences-and-inject.md): token-sequence literals `` `{ … }` `` whose contents stay unparsed tokens, of the compile-time-only built-in type `TokenSequence` (both spellings provisional), which functions may return and `comptime let` may bind but which can't be transferred to runtime; `inject(tokens: TokenSequence) ~> Unit` injects one or more function declarations at the originating compile-time block, and only while a block runs; duplicates fail the block; compile-time blocks run first, in source order, and a name injected only by a later block is an unresolved name with a note; ordinary `comptime` expressions are evaluated after all blocks; generated names resolve at the injection site, without hygiene. Rules fixed by decisions [0013](../decisions/0013-compile-time-blocks.md), [0014](../decisions/0014-transactions-and-compile-time-blocks.md) and [0015](../decisions/0015-capability-gate.md) are cited there.
+
 - Compile-time code can create, inspect, combine, transform, and reuse **token sequences**.
 - `inject(...)` is presented as a compile-time-only **function/intrinsic**, not special statement syntax; it can only be called from within `comptime` execution.
 - When a helper called by compile-time code injects declarations, insertion happens at the **originating compile-time call site**.
@@ -577,6 +579,7 @@ The following are explicitly **not** settled simply by this document:
 - Exact module preamble, `prelude` directive, hook-registration APIs, and submodule declaration syntax.
 - Final destructor body/receiver syntax and base-initializer spelling.
 - AST/reflection concrete class hierarchy, capability API, and error wrapper representation.
+- Spelling of token-sequence literals and the name of their type. *Milestone 3a:* [decision 0016](../decisions/0016-token-sequences-and-inject.md) spells them `` `{ … }` `` and `TokenSequence`, both provisional.
 - Exact class/enum/class-pattern syntax, and source conventions for library-defined patterns.
 - Names and complete contracts for `Copyable`, `Callable`, `Sendable`, `Shareable`, allocator wrappers, and array builders.
 - Exact effect taxonomy, permission profiles, and optional constant-evaluation annotations.

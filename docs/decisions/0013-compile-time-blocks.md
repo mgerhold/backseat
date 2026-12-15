@@ -6,6 +6,8 @@
 
 This record amends [decision 0009](0009-compile-time-expressions.md) (forms and the block grammar §3, compile-time contexts §5, transfer §8, diagnostics §10) and [decision 0005](0005-milestone-1-grammar.md) (keywords §4, the built-in scope §5, the grammar §8, the body without a tail expression §9, the structural stage §10).
 
+Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#199](https://github.com/mgerhold/backseat/issues/199), approved by the project owner 2026-12-15): the grammar of [§1](#grammar) gains the token-sequence literal as a `primary`, and `inject` cannot generate a compile-time block (`E0023`). The other rules of this record stay valid.
+
 Rules marked **provisional** apply to Milestone 3a only. They are expected to be replaced or extended by the decisions of the features that need them, and must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
 ## Context
@@ -96,6 +98,8 @@ arguments      = expression , { "," , expression } , [ "," ] ;
 
 `"unit"` is the keyword token of [§6](#6-keywords), `";"` the `Semicolon` token and `"="` a `Punct` token with the text `=` (decision 0009 §2). The rule that decision 0009 calls `block_contents` (the contents of a function body) is renamed `body_contents`; `block_contents` now names the contents of a compile-time block. [#199](https://github.com/mgerhold/backseat/issues/199) adds the token-sequence expression that `inject` takes as its argument.
 
+*Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §1 adds `` token_sequence = "`{" , token_group , "}`" `` as a further alternative of `primary`; the token group is matched by kind and stays unparsed.
+
 The grammar admits forms that the parser rejects as constraints: a `comptime_expr` inside a compile-time context (decision 0009 §5, `E0037`), and `let` or `comptime let` inside a block ([§2](#2-statements-in-a-block)).
 
 #### Rules
@@ -110,6 +114,7 @@ The grammar admits forms that the parser rejects as constraints: a `comptime_exp
 - **AST** (owner): a compile-time block is an **unnamed declaration** of the file. It has its own node kind and typed ID, as every node does ([architecture §7](../architecture/architecture.md#7-ast-storage-and-transactions)), its provenance (the span from `comptime` to `}`), and a body, which is a block node with statements and an optional tail expression like a function body. The file root lists the functions and the compile-time blocks of the file in source order. Node and ID names are chosen by [#203](https://github.com/mgerhold/backseat/issues/203).
 - **Name** (owner): a block declares no name. It is not part of the file's namespace, cannot be referred to and never conflicts with another declaration. Diagnostics, dumps and internal errors name it `comptime@L:C`, the one-based line and column of its `comptime` keyword as diagnostics show them, like the evaluation units of [decision 0010 §5](0010-interpreter-and-host-interface.md#5-evaluation-unit-and-results). The name is derived from the provenance and is not stored. A block is not a function: it has no `FuncId`, and `fnN` in the BIR dump keeps meaning the `N`-th declared function.
 - **Not decided here:** what running a block means, in which order blocks run and what they see ([#199](https://github.com/mgerhold/backseat/issues/199), [#200](https://github.com/mgerhold/backseat/issues/200)), and whether `inject` can generate a compile-time block (#199; a generated block has no source position, so its name would need another form).
+- *Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §4: `inject` cannot generate a compile-time block; an injected `comptime { … }` is `E0023`.
 
 ### 2. Statements in a block
 

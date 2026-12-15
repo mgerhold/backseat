@@ -30,3 +30,4 @@
   - [0013 — Compile-time blocks](decisions/0013-compile-time-blocks.md)
   - [0014 — Transactions and compile-time blocks](decisions/0014-transactions-and-compile-time-blocks.md)
   - [0015 — Capability gate](decisions/0015-capability-gate.md)
+  - [0016 — Token sequences and inject](decisions/0016-token-sequences-and-inject.md)
