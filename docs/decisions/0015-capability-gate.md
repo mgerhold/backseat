@@ -2,13 +2,13 @@
 
 ## Status
 
-*Proposed*. The project owner gave preferences before drafting ([#201](https://github.com/mgerhold/backseat/issues/201), comment "Owner preferences", 2026-12-14), some of them while planning Milestone 3a ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14). The column "Source" in the overview records where each answer came from; rules marked "proposed" are this record's proposals for review.
+*Accepted* (approved by the project owner, 2026-12-15, [#201](https://github.com/mgerhold/backseat/issues/201)). The project owner gave preferences before drafting ([#201](https://github.com/mgerhold/backseat/issues/201), comment "Owner preferences", 2026-12-14), some of them while planning Milestone 3a ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14). The column "Source" in the overview records where each answer came from; rules marked "proposed" were proposed by this record and accepted with it.
 
-This record amends [decision 0010](0010-interpreter-and-host-interface.md) (execution state §3, host interface §4, evaluation units §5, errors §8) and [decision 0011](0011-execution-policy.md) (configuration §2, structural guarantee §4, determinism §5, roadmap §7), and settles the three review items of [#181](https://github.com/mgerhold/backseat/issues/181) as amendments of decision 0010. The amendments take effect when this record is accepted.
+This record amends [decision 0010](0010-interpreter-and-host-interface.md) (execution state §3, host interface §4, evaluation units §5, errors §8) and [decision 0011](0011-execution-policy.md) (configuration §2, structural guarantee §4, determinism §5, roadmap §7), and settles the three review items of [#181](https://github.com/mgerhold/backseat/issues/181) as amendments of decision 0010.
 
-**Numbering:** this record assumes that the parallel records of Milestone 3a take the numbers before it: [decision 0013](0013-compile-time-blocks.md) ([#198](https://github.com/mgerhold/backseat/issues/198), compile-time blocks and the unit type, merged with status *Proposed*) and 0014 ([#200](https://github.com/mgerhold/backseat/issues/200), transactions and effectful blocks, PR [#223](https://github.com/mgerhold/backseat/pull/223), open). Neither is accepted yet. Neither reserves a diagnostic code, so the codes of [§10](#10-diagnostics) start at `E0045`. They assume that the record of [#199](https://github.com/mgerhold/backseat/issues/199), not yet written, reserves none either; if it reserves codes first, this record's codes move behind them before it is accepted.
+**Numbering:** this record assumes that the parallel records of Milestone 3a take the numbers before it: [decision 0013](0013-compile-time-blocks.md) ([#198](https://github.com/mgerhold/backseat/issues/198), compile-time blocks and the unit type) and 0014 ([#200](https://github.com/mgerhold/backseat/issues/200), transactions and effectful blocks, PR [#223](https://github.com/mgerhold/backseat/pull/223)), both accepted by the project owner on 2026-12-15. Neither reserves a diagnostic code, so the codes of [§10](#10-diagnostics) start at `E0045`. They assume that the record of [#199](https://github.com/mgerhold/backseat/issues/199), not yet written, reserves none either; if it reserves codes first, this record's codes move behind them.
 
-**Relation to decision 0014** (proposed): this record builds on its `HostError::Rejected` (a failed intrinsic, reported from the host's record), its `TokenSequenceHandle`, its internal revisions and its rule that a canceled block runs again. With both records accepted, `Rejected` becomes a variant of `Refusal` (§8.1).
+**Relation to decision 0014:** this record builds on its `HostError::Rejected` (a failed intrinsic, reported from the host's record), its `TokenSequenceHandle`, its internal revisions and its rule that a canceled block runs again. Since both records are accepted, `Rejected` becomes a variant of `Refusal` (§8.1).
 
 Rules marked **provisional** apply to Milestone 3a only; the general capability API and effect taxonomy remain open ([language design record §25.2](../language/language-design-decisions.md#252-syntax-or-library-api-details-that-can-be-refined-during-development)).
 
@@ -409,7 +409,7 @@ Each amended record gets a dated note in its Status and short notes in the amend
   - **§4:** the structural guarantee is proven by the source scan of §7, and requested capabilities are rejected by the gate.
   - **§5:** the environment, read through the provider and recorded once per revision, is an input like the source text; cancellation stays the only nondeterministic input.
   - **§7:** the criterion moved to Milestone 3a is met as described in §5 of this record.
-- **[Architecture](../architecture/architecture.md):** §4.1 (the host interface: the split error types, `read_env`, the gate) and §12 (the grant set, the provider, the read log, the scan) note the proposed details.
+- **[Architecture](../architecture/architecture.md):** §4.1 (the host interface: the split error types, `read_env`, the gate) and §12 (the grant set, the provider, the read log, the scan) note the decided details.
 
 ### Examples
 
