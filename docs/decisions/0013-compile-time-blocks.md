@@ -2,9 +2,9 @@
 
 ## Status
 
-*Proposed*. The project owner gave preferences before drafting ([#198](https://github.com/mgerhold/backseat/issues/198), comment "Owner preferences", 2026-12-14), some of them while planning Milestone 3a ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14). The column "Source" in the overview records where each answer came from; rules marked "proposed" are this record's proposals for review.
+*Accepted* (approved by the project owner, 2026-12-15, [#198](https://github.com/mgerhold/backseat/issues/198)). The project owner gave preferences before drafting ([#198](https://github.com/mgerhold/backseat/issues/198), comment "Owner preferences", 2026-12-14), some of them while planning Milestone 3a ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14). The column "Source" in the overview records where each answer came from; rules marked "proposed" were proposed by this record and accepted with it.
 
-This record amends [decision 0009](0009-compile-time-expressions.md) (forms and the block grammar §3, compile-time contexts §5, transfer §8, diagnostics §10) and [decision 0005](0005-milestone-1-grammar.md) (keywords §4, the built-in scope §5, the grammar §8, the body without a tail expression §9, the structural stage §10). The amendments take effect when this record is accepted.
+This record amends [decision 0009](0009-compile-time-expressions.md) (forms and the block grammar §3, compile-time contexts §5, transfer §8, diagnostics §10) and [decision 0005](0005-milestone-1-grammar.md) (keywords §4, the built-in scope §5, the grammar §8, the body without a tail expression §9, the structural stage §10).
 
 Rules marked **provisional** apply to Milestone 3a only. They are expected to be replaced or extended by the decisions of the features that need them, and must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
