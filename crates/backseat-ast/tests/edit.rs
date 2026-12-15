@@ -2,7 +2,9 @@
 //! criterion 4 (rename and move keep the ID; a replacement has its own ID
 //! and the detached original keeps its content), insert and remove of
 //! declarations, moves and replacements of expressions, the parent column
-//! and every error of the edit API.
+//! and every error of the edit API. Edits require a transaction, so every
+//! test edits inside one; transactions themselves are tested in
+//! `transaction.rs`.
 #![cfg(test)]
 
 use std::collections::HashMap;
@@ -20,12 +22,14 @@ const PROGRAM: &str = "function a() ~> I32 { f(1, 2) }\n\
 function b() ~> I32 { comptime let x = g(); comptime x }\n\
 function c() ~> I32 { }\n";
 
-/// Parses and lowers [`PROGRAM`].
+/// Parses and lowers [`PROGRAM`] and begins a transaction.
 fn program() -> Ast {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", PROGRAM).unwrap();
     let parse = backseat_syntax::parse(file, PROGRAM).unwrap();
-    lower(&parse).unwrap()
+    let mut ast = lower(&parse).unwrap();
+    ast.begin().unwrap();
+    ast
 }
 
 /// Some provenance for nodes built by the tests.
@@ -353,6 +357,10 @@ fn a_removed_declaration_is_detached_and_can_be_inserted_again() {
     // Inserting it again keeps its identity and restores the tree.
     ast.insert_decl(b.into(), DeclPosition::After(a.into()))
         .unwrap();
+    // The journals differ, so the stores are compared after committing.
+    let mut before = before;
+    before.commit().unwrap();
+    ast.commit().unwrap();
     assert_eq!(ast, before);
 }
 
@@ -842,8 +850,12 @@ fn allocation_rejects_children_that_already_have_a_parent() {
         ast.alloc_function(a_function.clone(), provenance()),
         Err(attached(params.into()))
     );
+    // The building method is refused inside a transaction, so it is
+    // checked after committing a copy.
+    let mut committed = ast.clone();
+    committed.commit().unwrap();
     assert_eq!(
-        ast.add_function(a_function, provenance()),
+        committed.add_function(a_function, provenance()),
         Err(attached(params.into()))
     );
     let b = function(&ast, "b");

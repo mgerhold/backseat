@@ -179,6 +179,7 @@ version = "0.1.0"
 dependencies = [
  "backseat-base",
  "backseat-ir",
+ "serde_json",
  "thiserror",
 ]
 

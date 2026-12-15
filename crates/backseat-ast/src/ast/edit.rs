@@ -2,11 +2,14 @@
 //! rename and move for declarations; replace and move for expression
 //! subtrees.
 //!
-//! Every edit checks all of its preconditions before it changes anything,
-//! so a rejected edit leaves the store unchanged.
+//! Every edit requires an active transaction and checks all of its
+//! preconditions before it changes anything, so a rejected edit leaves the
+//! store unchanged. A successful edit is recorded in the journal of the
+//! transaction ([`super::transaction`]).
 
 use std::fmt;
 
+use super::transaction::Change;
 use super::{Ast, AstError};
 use crate::id::{BlockId, DeclId, ExprId, FunctionId, NodeId, StmtId};
 use crate::node::{Expr, Ident, Stmt};
@@ -93,17 +96,21 @@ impl Ast {
     ///
     /// # Errors
     ///
+    /// - [`AstError::NoTransaction`] if no transaction is active;
     /// - [`AstError::UnknownNode`] if `decl` or the anchor of `at` does not
     ///   exist;
     /// - [`AstError::Attached`] if `decl` is attached;
     /// - [`AstError::Detached`] if the anchor of `at` is detached.
     pub fn insert_decl(&mut self, decl: DeclId, at: DeclPosition) -> Result<(), AstError> {
+        self.require_transaction()?;
         if self.parent_of(decl.into())?.is_some() {
             return Err(AstError::Attached { node: decl.into() });
         }
         let index = self.position_index(at)?;
         self.items.insert(index, decl);
-        self.set_parent(decl.into(), Some(NodeId::Root))
+        self.set_parent(decl.into(), Some(NodeId::Root))?;
+        self.record(Change::DeclInserted { decl, index });
+        Ok(())
     }
 
     /// Detaches an attached declaration from the file root.
@@ -113,12 +120,16 @@ impl Ast {
     ///
     /// # Errors
     ///
-    /// Returns [`AstError::UnknownNode`] if `decl` does not exist and
+    /// Returns [`AstError::NoTransaction`] if no transaction is active,
+    /// [`AstError::UnknownNode`] if `decl` does not exist and
     /// [`AstError::Detached`] if it is detached.
     pub fn remove_decl(&mut self, decl: DeclId) -> Result<(), AstError> {
+        self.require_transaction()?;
         let index = self.decl_index(decl)?;
         self.items.remove(index);
-        self.set_parent(decl.into(), None)
+        self.set_parent(decl.into(), None)?;
+        self.record(Change::DeclRemoved { decl, index });
+        Ok(())
     }
 
     /// Puts the detached declaration `new` in the place of the attached
@@ -129,11 +140,13 @@ impl Ast {
     ///
     /// # Errors
     ///
+    /// - [`AstError::NoTransaction`] if no transaction is active;
     /// - [`AstError::UnknownNode`] if `old` or `new` does not exist;
     /// - [`AstError::Detached`] if `old` is detached;
     /// - [`AstError::Attached`] if `new` is attached (including when `new`
     ///   is `old`).
     pub fn replace_decl(&mut self, old: DeclId, new: DeclId) -> Result<(), AstError> {
+        self.require_transaction()?;
         let new_parent = self.parent_of(new.into())?;
         let index = self.decl_index(old)?;
         if new_parent.is_some() {
@@ -145,7 +158,9 @@ impl Ast {
             .ok_or_else(|| AstError::Detached { node: old.into() })?;
         *item = new;
         self.set_parent(old.into(), None)?;
-        self.set_parent(new.into(), Some(NodeId::Root))
+        self.set_parent(new.into(), Some(NodeId::Root))?;
+        self.record(Change::DeclReplaced { old, new, index });
+        Ok(())
     }
 
     /// Replaces the name of a function declaration (renaming).
@@ -158,18 +173,23 @@ impl Ast {
     ///
     /// # Errors
     ///
-    /// Returns [`AstError::UnknownNode`] if the function does not exist.
+    /// Returns [`AstError::NoTransaction`] if no transaction is active and
+    /// [`AstError::UnknownNode`] if the function does not exist.
     pub fn rename_function(
         &mut self,
         function: FunctionId,
         name: Option<Ident>,
     ) -> Result<(), AstError> {
-        self.functions
-            .get_mut(function.index())
-            .ok_or_else(|| AstError::UnknownNode {
-                node: function.into(),
-            })?
-            .set_name(name);
+        self.require_transaction()?;
+        let node =
+            self.functions
+                .get_mut(function.index())
+                .ok_or_else(|| AstError::UnknownNode {
+                    node: function.into(),
+                })?;
+        let old = node.name().cloned();
+        node.set_name(name);
+        self.record(Change::FunctionRenamed { function, old });
         Ok(())
     }
 
@@ -181,10 +201,12 @@ impl Ast {
     ///
     /// # Errors
     ///
+    /// - [`AstError::NoTransaction`] if no transaction is active;
     /// - [`AstError::UnknownNode`] if `decl` or the anchor of `to` does not
     ///   exist;
     /// - [`AstError::Detached`] if `decl` or the anchor of `to` is detached.
     pub fn move_decl(&mut self, decl: DeclId, to: DeclPosition) -> Result<(), AstError> {
+        self.require_transaction()?;
         let from = self.decl_index(decl)?;
         let mut index = self.position_index(to)?;
         if from < index {
@@ -192,6 +214,11 @@ impl Ast {
         }
         self.items.remove(from);
         self.items.insert(index, decl);
+        self.record(Change::DeclMoved {
+            decl,
+            from,
+            to: index,
+        });
         Ok(())
     }
 
@@ -205,12 +232,14 @@ impl Ast {
     ///
     /// # Errors
     ///
+    /// - [`AstError::NoTransaction`] if no transaction is active;
     /// - [`AstError::UnknownNode`] if `old` or `new` does not exist;
     /// - [`AstError::Detached`] if `old` is detached;
     /// - [`AstError::Attached`] if `new` is attached (including when `new`
     ///   is `old`);
     /// - [`AstError::ContainsItself`] if `old` lies in the subtree of `new`.
     pub fn replace_expr(&mut self, old: ExprId, new: ExprId) -> Result<(), AstError> {
+        self.require_transaction()?;
         let old_parent = self.parent_of(old.into())?;
         let new_parent = self.parent_of(new.into())?;
         let slot = old_parent
@@ -224,7 +253,9 @@ impl Ast {
         }
         self.overwrite_slot(slot, new)?;
         self.set_parent(old.into(), None)?;
-        self.set_parent(new.into(), Some(slot.node()))
+        self.set_parent(new.into(), Some(slot.node()))?;
+        self.record(Change::ExprReplaced { slot, old, new });
+        Ok(())
     }
 
     /// Moves an expression with its subtree into the open slot `to`.
@@ -239,6 +270,7 @@ impl Ast {
     ///
     /// # Errors
     ///
+    /// - [`AstError::NoTransaction`] if no transaction is active;
     /// - [`AstError::UnknownNode`] if `expr` or the node of `to` does not
     ///   exist;
     /// - [`AstError::SlotRequired`] if `expr` is in a mandatory slot;
@@ -247,6 +279,7 @@ impl Ast {
     /// - [`AstError::ContainsItself`] if the node of `to` is `expr` or lies
     ///   in its subtree.
     pub fn move_expr(&mut self, expr: ExprId, to: ExprSlot) -> Result<(), AstError> {
+        self.require_transaction()?;
         let source = match self.parent_of(expr.into())? {
             Some(parent) => Some(
                 self.slot_of(expr, parent)
@@ -267,7 +300,13 @@ impl Ast {
             self.vacate_slot(source)?;
         }
         self.fill_slot(to, expr)?;
-        self.set_parent(expr.into(), Some(to.node()))
+        self.set_parent(expr.into(), Some(to.node()))?;
+        self.record(Change::ExprMoved {
+            expr,
+            from: source,
+            to,
+        });
+        Ok(())
     }
 
     /// The index of an attached declaration in the file root.
@@ -376,7 +415,7 @@ impl Ast {
     ///
     /// Returns [`AstError::NoSlot`] if the slot does not exist, which the
     /// caller has ruled out.
-    fn overwrite_slot(&mut self, slot: ExprSlot, new: ExprId) -> Result<(), AstError> {
+    pub(super) fn overwrite_slot(&mut self, slot: ExprSlot, new: ExprId) -> Result<(), AstError> {
         let missing = AstError::NoSlot { slot };
         match slot {
             ExprSlot::Tail(block) => {
@@ -418,7 +457,7 @@ impl Ast {
     /// Returns [`AstError::SlotRequired`] for a mandatory slot and
     /// [`AstError::NoSlot`] if the slot does not exist; the caller has ruled
     /// out both.
-    fn vacate_slot(&mut self, slot: ExprSlot) -> Result<(), AstError> {
+    pub(super) fn vacate_slot(&mut self, slot: ExprSlot) -> Result<(), AstError> {
         let missing = AstError::NoSlot { slot };
         match slot {
             ExprSlot::Tail(block) => {
@@ -450,7 +489,7 @@ impl Ast {
     /// Returns [`AstError::SlotOccupied`] for a mandatory slot and
     /// [`AstError::NoSlot`] if the slot does not exist; the caller has ruled
     /// out both.
-    fn fill_slot(&mut self, slot: ExprSlot, expr: ExprId) -> Result<(), AstError> {
+    pub(super) fn fill_slot(&mut self, slot: ExprSlot, expr: ExprId) -> Result<(), AstError> {
         let missing = AstError::NoSlot { slot };
         match slot {
             ExprSlot::Tail(block) => {

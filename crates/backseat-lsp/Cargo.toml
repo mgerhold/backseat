@@ -13,7 +13,7 @@ backseat-diagnostics = { path = "../backseat-diagnostics" }
 backseat-ide = { path = "../backseat-ide" }
 gen-lsp-types = "0.11.0"
 lsp-server = "0.10.0"
-serde_json = "1.0.154"
+serde_json.workspace = true
 thiserror.workspace = true
 
 [lints]
