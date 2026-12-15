@@ -9,6 +9,7 @@ use rowan::{Checkpoint, GreenNodeBuilder, NodeOrToken, WalkEvent};
 use crate::SyntaxKind;
 use crate::codes;
 use crate::cst::SyntaxToken;
+use crate::delimiter::{GroupMatch, match_group};
 use crate::operator::{OperatorEnvironment, OperatorForm};
 use crate::parser::{Parse, quote, raw};
 
@@ -40,15 +41,26 @@ pub(crate) fn parse_expressions(structure: &Parse, environment: &OperatorEnviron
                         .next_sibling_or_token()
                         .and_then(NodeOrToken::into_token)
                         .filter(|token| token.kind() == SyntaxKind::RBrace);
+                    // The `comptime` keyword of a compile-time block whose
+                    // body this group is.
+                    let block = node
+                        .parent()
+                        .and_then(|body| body.parent())
+                        .filter(|parent| parent.kind() == SyntaxKind::ComptimeBlock)
+                        .and_then(|parent| parent.first_token())
+                        .filter(|token| token.kind() == SyntaxKind::ComptimeKw);
+                    let tokens: Vec<SyntaxToken> = node
+                        .descendants_with_tokens()
+                        .filter_map(NodeOrToken::into_token)
+                        .collect();
                     GroupParser {
                         file: structure.file(),
                         environment,
-                        tokens: node
-                            .descendants_with_tokens()
-                            .filter_map(NodeOrToken::into_token)
-                            .collect(),
+                        literals: match_group(tokens.iter().map(SyntaxToken::kind)),
+                        tokens,
                         position: 0,
                         closing,
+                        block,
                         builder: &mut builder,
                         diagnostics: &mut diagnostics,
                         reported: false,
@@ -128,7 +140,7 @@ impl Frame {
 /// message if none is found.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Position {
-    /// The tail expression of a body, after the statements.
+    /// The start of a statement or the tail expression of a body.
     Tail,
     /// An argument of a call.
     Argument,
@@ -191,10 +203,18 @@ struct GroupParser<'parse> {
     environment: &'parse OperatorEnvironment,
     /// The tokens of the group, including trivia.
     tokens: Vec<SyntaxToken>,
+    /// The delimiters of the group matched by kind, which give the extent of
+    /// each token-sequence literal.
+    literals: GroupMatch,
     /// The index of the next token that has not been added to the tree.
     position: usize,
-    /// The `}` that closes the body, or `None` if the file ends before it.
+    /// The `}` that closes the body, or `None` if the file ends before it
+    /// (or a `` }` `` closes it, which the structural parser reported).
     closing: Option<SyntaxToken>,
+    /// The `comptime` keyword of the compile-time block whose body the group
+    /// is, or `None` for a function body. The whole body of a block is a
+    /// compile-time context (decision 0013, §1).
+    block: Option<SyntaxToken>,
     /// The builder of the green tree, in which the group node is open.
     builder: &'parse mut GreenNodeBuilder<'static>,
     /// The diagnostics, to which the syntax errors of the group are added.
@@ -211,21 +231,42 @@ struct GroupParser<'parse> {
 }
 
 impl GroupParser<'_> {
-    /// Parses the group: `block_contents = { statement } , [ expression ] ;`.
-    /// Remaining tokens are skipped into one error node.
+    /// Parses the group: `body_contents = { statement } , [ expression ] ;`
+    /// for a function body and `block_contents = { expr_stmt } ,
+    /// [ expression ] ;` for a compile-time block (decision 0013, §1). After
+    /// the first problem, the remaining tokens are skipped into one error
+    /// node.
     fn group(mut self) {
-        while self.at_statement() {
-            self.statement();
-        }
-        if self.peek().is_some() {
-            let parsed = self.expression();
-            if let Some(first) = self.peek() {
-                if parsed {
-                    self.report_after_expression(&first, "`}`");
-                } else {
-                    self.report_expression_start(Some(&first), Position::Tail);
-                }
+        while let Some(first) = self.peek() {
+            if self.at_statement() && self.block.is_none() {
+                self.statement();
+                continue;
+            }
+            if self.at_statement() || first.kind() == SyntaxKind::LetKw {
+                // A binding in a block, or a runtime `let`.
+                self.report_binding(&first);
                 self.skip_rest();
+                break;
+            }
+            self.add_trivia();
+            let start = self.builder.checkpoint();
+            if !self.expression() {
+                self.report_expression_start(Some(&first), Position::Tail);
+                self.skip_rest();
+                break;
+            }
+            match self.peek() {
+                None => break,
+                Some(token) if token.kind() == SyntaxKind::Semicolon => {
+                    self.builder.start_node_at(start, raw(SyntaxKind::ExprStmt));
+                    self.bump();
+                    self.builder.finish_node();
+                }
+                Some(token) => {
+                    self.report_after_expression(&token, "`;` or `}`");
+                    self.skip_rest();
+                    break;
+                }
             }
         }
         self.add_trivia();
@@ -236,6 +277,22 @@ impl GroupParser<'_> {
     fn at_statement(&self) -> bool {
         self.peek_kind() == Some(SyntaxKind::ComptimeKw)
             && self.peek_second_kind() == Some(SyntaxKind::LetKw)
+    }
+
+    /// Reports a binding where none is allowed: `let` or `comptime let`
+    /// (starting at `first`) in a compile-time block, or a runtime `let`.
+    fn report_binding(&mut self, first: &SyntaxToken) {
+        let range = if first.kind() == SyntaxKind::ComptimeKw {
+            let end = self.non_trivia().nth(1).map_or_else(
+                || first.text_range().end(),
+                |token| token.text_range().end(),
+            );
+            TextRange::new(first.text_range().start(), end)
+        } else {
+            first.text_range()
+        };
+        let (diagnostic, label) = self.binding();
+        self.error(diagnostic, range, label);
     }
 
     /// Parses a statement, `comptime let name = initializer;`; the next
@@ -348,24 +405,59 @@ impl GroupParser<'_> {
         }
     }
 
-    /// Parses an atom, an integer literal or a name, and returns its
-    /// position, or returns `None` without consuming anything if the next
-    /// token is not an atom.
+    /// Parses an atom, an integer literal, a name, the unit literal or a
+    /// token-sequence literal, and returns its position, or returns `None`
+    /// without consuming anything if the next token is not an atom.
     fn atom(&mut self) -> Option<Checkpoint> {
         let token = self.peek()?.kind();
         let kind = if token == SyntaxKind::IntLiteral {
             SyntaxKind::Literal
         } else if token == SyntaxKind::Ident {
             SyntaxKind::NameRef
+        } else if token == SyntaxKind::UnitKw {
+            SyntaxKind::UnitLiteral
+        } else if token == SyntaxKind::TokensOpen {
+            SyntaxKind::TokenSequence
         } else {
             return None;
         };
         self.add_trivia();
         let start = self.builder.checkpoint();
         self.builder.start_node(raw(kind));
-        self.bump();
+        if kind == SyntaxKind::TokenSequence {
+            self.literal_contents();
+        } else {
+            self.bump();
+        }
         self.builder.finish_node();
         Some(start)
+    }
+
+    /// Adds the tokens of the token-sequence literal whose `` `{ `` is the
+    /// next token, without parsing them: every token up to the matching
+    /// `` }` ``, or, if the literal is unclosed, up to its last non-trivia
+    /// token (decision 0016, §1). An unclosed literal was reported by the
+    /// structural parser and counts as the group's first problem.
+    fn literal_contents(&mut self) {
+        let extent = self.literals.literal(self.position);
+        let end = extent.map_or(self.tokens.len(), |extent| extent.end);
+        if extent.is_none_or(|extent| !extent.closed) {
+            self.reported = true;
+        }
+        let last = self
+            .tokens
+            .get(..end)
+            .unwrap_or_default()
+            .iter()
+            .rposition(|token| !token.kind().is_trivia())
+            .map_or(self.position, |last| last + 1);
+        while self.position < last {
+            let Some(token) = self.tokens.get(self.position) else {
+                break;
+            };
+            self.builder.token(raw(token.kind()), token.text());
+            self.position += 1;
+        }
     }
 
     /// Starts a compile-time expression; the next token is its `comptime`.
@@ -424,16 +516,19 @@ impl GroupParser<'_> {
     }
 
     /// The `comptime` keyword that starts the compile-time context of the
-    /// next token, if it is in one: the keyword of the `comptime let` whose
-    /// initializer is being parsed, or of the outermost open compile-time
-    /// expression.
+    /// next token, if it is in one: the keyword of the compile-time block
+    /// whose body is parsed, of the `comptime let` whose initializer is
+    /// being parsed, or of the outermost open compile-time expression.
     fn compile_time_context(&self) -> Option<SyntaxToken> {
-        self.statement.clone().or_else(|| {
-            self.frames.iter().find_map(|frame| match frame {
-                Frame::Comptime { keyword, .. } => Some(keyword.clone()),
-                Frame::Arguments { .. } => None,
+        self.block
+            .clone()
+            .or_else(|| self.statement.clone())
+            .or_else(|| {
+                self.frames.iter().find_map(|frame| match frame {
+                    Frame::Comptime { keyword, .. } => Some(keyword.clone()),
+                    Frame::Arguments { .. } => None,
+                })
             })
-        })
     }
 
     /// The number of levels that the open frames add above the next
@@ -532,7 +627,8 @@ impl GroupParser<'_> {
 
     /// Skips the tokens of an erroneous argument into an error node: the
     /// tokens up to the next `,` or `)` outside parentheses and braces, or to
-    /// the end of the group.
+    /// the end of the group. A token-sequence literal is skipped as one
+    /// unit; an unclosed one counts as a reported problem.
     fn skip_argument(&mut self) {
         let ends_argument =
             |kind: SyntaxKind| matches!(kind, SyntaxKind::Comma | SyntaxKind::RParen);
@@ -553,6 +649,10 @@ impl GroupParser<'_> {
                 braces += 1;
             } else if kind == SyntaxKind::RBrace {
                 braces = braces.saturating_sub(1);
+            } else if kind == SyntaxKind::TokensOpen {
+                self.add_trivia();
+                self.literal_contents();
+                continue;
             }
             self.bump();
         }
@@ -587,18 +687,24 @@ impl GroupParser<'_> {
             return;
         } else if kind == SyntaxKind::Punct {
             unsupported_operator(token)
-        } else if kind == SyntaxKind::Semicolon && position != Position::Initializer {
-            semicolon()
+        } else if kind == SyntaxKind::Semicolon && position == Position::Tail {
+            // An empty statement (decision 0013, §2).
+            let (diagnostic, label) = unexpected_token(token, position.expectation());
+            (diagnostic.with_help("remove this `;`"), label)
         } else if kind == SyntaxKind::LetKw && position != Position::Operand {
-            runtime_let()
+            self.binding()
         } else if kind == SyntaxKind::LParen {
             not_supported_yet(Diagnostic::error(
                 "parenthesized expressions are not supported yet",
             ))
         } else if kind == SyntaxKind::LBrace && position == Position::Operand {
+            // Inside a compile-time block, the nested `comptime` has been
+            // reported instead.
             not_supported_yet(
-                Diagnostic::error("compile-time blocks are not supported yet")
-                    .with_help("use `comptime <expression>`"),
+                Diagnostic::error("compile-time blocks in function bodies are not supported yet")
+                    .with_help(
+                        "use `comptime <expression>`, or move the block among the declarations",
+                    ),
             )
         } else if kind == SyntaxKind::LBrace {
             not_supported_yet(Diagnostic::error("nested blocks are not supported yet"))
@@ -618,10 +724,8 @@ impl GroupParser<'_> {
             return;
         } else if kind == SyntaxKind::Punct {
             unsupported_operator(token)
-        } else if kind == SyntaxKind::Semicolon {
-            semicolon()
         } else if kind == SyntaxKind::LetKw {
-            runtime_let()
+            self.binding()
         } else if kind == SyntaxKind::LParen {
             // A `(` here is a call, which the environment lacks.
             (
@@ -629,10 +733,11 @@ impl GroupParser<'_> {
                     .with_code(codes::UNSUPPORTED_OPERATOR),
                 UNSUPPORTED_OPERATOR_LABEL.to_owned(),
             )
-        } else if expected == "`}`" && self.starts_second_expression(kind) {
-            let (diagnostic, label) = unexpected_token(token, "`}`");
+        } else if expected == "`;` or `}`" && starts_expression(kind) {
+            // A second expression (or statement) without `;` before it.
+            let (diagnostic, label) = unexpected_token(token, expected);
             (
-                diagnostic.with_help("a body contains at most one expression"),
+                diagnostic.with_help("end the statement before it with `;`"),
                 label,
             )
         } else {
@@ -641,10 +746,22 @@ impl GroupParser<'_> {
         self.error(diagnostic, token.text_range(), label);
     }
 
-    /// Whether the next token, of kind `kind`, starts an expression rather
-    /// than a statement.
-    fn starts_second_expression(&self, kind: SyntaxKind) -> bool {
-        starts_expression(kind) && !self.at_statement()
+    /// The diagnostic and its label text for a `let`, or a `comptime let`
+    /// at the start of a statement, where no binding is allowed: in a
+    /// compile-time block (decision 0013, §5) or, in a function body, a
+    /// runtime `let` (decision 0009, §3).
+    fn binding(&self) -> (Diagnostic, String) {
+        if self.block.is_some() {
+            not_supported_yet(
+                Diagnostic::error("bindings are not supported in compile-time blocks yet")
+                    .with_help("compute the value in a function and call it from the block"),
+            )
+        } else {
+            not_supported_yet(
+                Diagnostic::error("runtime `let` bindings are not supported yet")
+                    .with_help("use `comptime let` for a compile-time-only binding"),
+            )
+        }
     }
 
     /// Reports that `part` of a `comptime let` statement is not found where
@@ -675,7 +792,7 @@ impl GroupParser<'_> {
             self.reported = true;
             return;
         } else if kind == SyntaxKind::LetKw {
-            runtime_let()
+            self.binding()
         } else {
             unexpected_token(token, expected)
         };
@@ -781,7 +898,11 @@ impl GroupParser<'_> {
 const fn starts_expression(kind: SyntaxKind) -> bool {
     matches!(
         kind,
-        SyntaxKind::IntLiteral | SyntaxKind::Ident | SyntaxKind::ComptimeKw
+        SyntaxKind::IntLiteral
+            | SyntaxKind::Ident
+            | SyntaxKind::UnitKw
+            | SyntaxKind::TokensOpen
+            | SyntaxKind::ComptimeKw
     )
 }
 
@@ -811,23 +932,6 @@ fn unsupported_operator(token: &SyntaxToken) -> (Diagnostic, String) {
         Diagnostic::error(format!("unsupported operator {}", quote(token.text())))
             .with_code(codes::UNSUPPORTED_OPERATOR),
         UNSUPPORTED_OPERATOR_LABEL.to_owned(),
-    )
-}
-
-/// The diagnostic and its label text for a `;` outside a `comptime let`
-/// (decision 0005, §8; decision 0009, §3).
-fn semicolon() -> (Diagnostic, String) {
-    not_supported_yet(Diagnostic::error(
-        "`;` is not supported yet; the last expression of a body is its value",
-    ))
-}
-
-/// The diagnostic and its label text for a runtime `let`, a `let` not
-/// preceded by `comptime` (decision 0009, §3).
-fn runtime_let() -> (Diagnostic, String) {
-    not_supported_yet(
-        Diagnostic::error("runtime `let` bindings are not supported yet")
-            .with_help("use `comptime let` for a compile-time-only binding"),
     )
 }
 

@@ -12,6 +12,30 @@ use backseat_syntax::parse_structure;
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
+/// The first reference program of Milestone 3a (#189), with the spellings
+/// of decisions 0013 and 0016.
+const INJECT_ANSWER_PROGRAM: &str = "function main() ~> I32 {
+    answer()
+}
+
+comptime {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+";
+
+/// The second reference program of Milestone 3a (#189), with the spellings
+/// of decisions 0013 and 0016.
+const INJECT_HELPER_PROGRAM: &str = "function emit() ~> Unit {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+
+comptime {
+    emit();
+}
+
+function main() ~> I32 { answer() }
+";
+
 /// Parses `text` and renders its CST dump, followed by its diagnostics
 /// (message, primary label range and text, label text, help texts).
 fn render(text: &str) -> String {
@@ -157,5 +181,78 @@ fn header_ended_by_end_of_file() {
 fn lexical_errors_in_header() {
     insta::assert_snapshot!(render(
         "function main€() ~> I32 { 0x }\nfunction ma€in() ~> I32 {}"
+    ));
+}
+
+#[test]
+fn inject_answer_reference_program() {
+    insta::assert_snapshot!(render(INJECT_ANSWER_PROGRAM));
+}
+
+#[test]
+fn inject_helper_reference_program() {
+    insta::assert_snapshot!(render(INJECT_HELPER_PROGRAM));
+}
+
+#[test]
+fn compile_time_blocks_between_functions() {
+    // Decision 0013, §1: trivia between `comptime` and `{` belongs to the
+    // block, trivia around it to the file.
+    insta::assert_snapshot!(render(
+        "// before\ncomptime /* c */ { f(); }\nfunction f() ~> Unit { }\ncomptime {}\n"
+    ));
+}
+
+#[test]
+fn compile_time_keyword_without_a_block() {
+    insta::assert_snapshot!(render(
+        "comptime answer();\ncomptime let x = 1;\nfunction main() ~> I32 { 0 }\ncomptime"
+    ));
+}
+
+#[test]
+fn compile_time_keyword_in_a_function_header() {
+    insta::assert_snapshot!(render("function main( comptime { }"));
+}
+
+#[test]
+fn unclosed_compile_time_block() {
+    insta::assert_snapshot!(render("comptime {\n    f();\n"));
+}
+
+#[test]
+fn token_sequence_delimiters() {
+    // Decision 0016, §1: the structural parser matches both kinds; the
+    // contents stay tokens of the group.
+    insta::assert_snapshot!(render(
+        "comptime { inject(`{ function f() ~> I32 { `{ x }` } }`); }"
+    ));
+}
+
+#[test]
+fn unclosed_token_sequence() {
+    insta::assert_snapshot!(render(
+        "comptime { inject(`{ function f() ~> I32 { 1 } ); }\nfunction main() ~> I32 { 0 }"
+    ));
+}
+
+#[test]
+fn brace_closed_by_a_token_sequence_closer() {
+    insta::assert_snapshot!(render(
+        "comptime { inject(`{ function f() ~> I32 { 42 }`); }"
+    ));
+}
+
+#[test]
+fn token_sequence_closer_without_a_literal() {
+    insta::assert_snapshot!(render(
+        "function main() ~> I32 { 42 }`\nfunction f() ~> I32 { 1 }"
+    ));
+}
+
+#[test]
+fn token_sequence_at_the_top_level() {
+    insta::assert_snapshot!(render(
+        "`{ function f() ~> I32 { 1 } }`\nfunction main() ~> I32 { 0 }"
     ));
 }

@@ -4,6 +4,6 @@ outcome = "failure"
 [[diagnostics]]
 severity = "error"
 code = "E0021"
-message = "expected `}`, found `2`"
+message = "expected `;` or `}`, found `2`"
 line = 2
 column = 7

@@ -64,14 +64,282 @@ fn valid_inputs_have_no_diagnostics() {
 
 #[test]
 fn stray_tokens_outside_functions() {
+    // Decision 0013, §7: the message names both declarations.
     assert_single(
         "function a() ~> I32 { 1 }\n+ 1 } ) x\nfunction b() ~> I32 { 2 }",
-        "expected `function`, found `+`",
+        "expected `function` or `comptime`, found `+`",
         26,
         "+",
     );
-    assert_single("42", "expected `function`, found `42`", 0, "42");
-    assert_single("`", "expected `function`, found `` ` ``", 0, "`");
+    assert_single(
+        "42",
+        "expected `function` or `comptime`, found `42`",
+        0,
+        "42",
+    );
+    assert_single(
+        "`",
+        "expected `function` or `comptime`, found `` ` ``",
+        0,
+        "`",
+    );
+    // The stray tokens end at the next `comptime` keyword.
+    assert_single(
+        "42 43\ncomptime { }",
+        "expected `function` or `comptime`, found `42`",
+        0,
+        "42",
+    );
+    assert_eq!(
+        diagnostics("42")[0].primary_label().unwrap().message(),
+        Some("expected `function` or `comptime`")
+    );
+}
+
+#[test]
+fn compile_time_blocks_among_the_declarations() {
+    // Decision 0013, §1: before, between and after functions, any number.
+    for text in [
+        "comptime { }",
+        "comptime {}\ncomptime { 1 + }",
+        "function a() ~> I32 { 1 }\ncomptime { a(); }\nfunction b() ~> I32 { 2 }\ncomptime { }",
+        "comptime /* c */ { // c\n}",
+        // The structural stage does not look into the group.
+        "comptime { comptime let x = 1; let ; }",
+    ] {
+        assert_eq!(diagnostics(text), [], "{text:?}");
+    }
+    // An unclosed block is reported like an unclosed body.
+    assert_single("comptime { f();", "unclosed `{`", 9, "{");
+}
+
+#[test]
+fn compile_time_keyword_without_a_block() {
+    // Decision 0013, §1 and §7: the label is on the token after `comptime`.
+    let message = "expected `{`, found `answer`";
+    assert_single("comptime answer();", message, 9, "answer");
+    assert_single(
+        "comptime answer();\nfunction main() ~> I32 { 0 }",
+        message,
+        9,
+        "answer",
+    );
+    assert_single("comptime let x = 1;", "expected `{`, found `let`", 9, "let");
+    let diagnostic = &diagnostics("comptime answer();")[0];
+    assert_eq!(
+        diagnostic.help(),
+        ["compile-time code among the declarations is a block: `comptime { … }`"]
+    );
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("expected `{`")
+    );
+    // Before another declaration or the end of the file, the label is
+    // empty, right after `comptime`.
+    for (text, found) in [
+        ("comptime", "end of file"),
+        ("comptime // c\n", "end of file"),
+        ("comptime function main() ~> I32 { 0 }", "`function`"),
+        ("comptime comptime { }", "`comptime`"),
+    ] {
+        let diagnostics = diagnostics(text);
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic for {text:?}, got {diagnostics:#?}");
+        };
+        assert_eq!(
+            summary(text, diagnostic),
+            (
+                format!("expected `{{`, found {found}"),
+                (8, 8),
+                String::new()
+            ),
+            "{text:?}"
+        );
+    }
+    // Characters that the lexer reported get no syntax diagnostic.
+    let messages: Vec<_> = diagnostics("comptime € x")
+        .iter()
+        .map(|diagnostic| diagnostic.message().to_owned())
+        .collect();
+    assert_eq!(messages, ["unexpected character `€` (U+20AC)"]);
+}
+
+#[test]
+fn compile_time_keyword_ends_a_function_header() {
+    // Decision 0013, §1: `comptime` ends a function early, like `function`.
+    let text = "function main() ~> comptime { }";
+    assert_eq!(
+        diagnostics(text)
+            .iter()
+            .map(|diagnostic| summary(text, diagnostic))
+            .collect::<Vec<_>>(),
+        [(
+            "expected a type name, found `comptime`".to_owned(),
+            (18, 18),
+            String::new()
+        )]
+    );
+    let text = "function main( comptime { }";
+    assert_eq!(
+        diagnostics(text)
+            .iter()
+            .map(|diagnostic| summary(text, diagnostic))
+            .collect::<Vec<_>>(),
+        [(
+            "expected `)`, found `comptime`".to_owned(),
+            (14, 14),
+            String::new()
+        )]
+    );
+}
+
+#[test]
+fn unit_is_a_keyword() {
+    // Decision 0013, §6 and §7.
+    assert_single(
+        "function unit() ~> I32 { 0 }",
+        "expected a function name, found `unit`",
+        9,
+        "unit",
+    );
+    let text = "function f() ~> unit { }";
+    assert_single(text, "expected a type name, found `unit`", 16, "unit");
+    let diagnostic = &diagnostics(text)[0];
+    assert_eq!(diagnostic.help(), ["the unit type is written `Unit`"]);
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("expected a type name")
+    );
+    // `Unit`, `units` and `unit_` are identifiers.
+    for text in [
+        "function f() ~> Unit { }",
+        "function units() ~> I32 { 0 }",
+        "function unit_() ~> I32 { 0 }",
+    ] {
+        assert_eq!(diagnostics(text), [], "{text:?}");
+    }
+}
+
+#[test]
+fn unclosed_token_sequence() {
+    // Decision 0016, §10: the body's `}` closes the block and leaves the
+    // literal unclosed.
+    let text = "comptime { inject(`{ function f() ~> I32 { 1 } ); }";
+    assert_single(text, "unclosed token sequence", 18, "`{");
+    let diagnostic = &diagnostics(text)[0];
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("this `` `{ `` is never closed")
+    );
+    assert_eq!(
+        diagnostic.help(),
+        ["add `` }` `` to close the token sequence"]
+    );
+    // At the end of the file, both the body and the literal are unclosed.
+    let text = "function main() ~> I32 { `{ x";
+    let summaries: Vec<_> = diagnostics(text)
+        .iter()
+        .map(|diagnostic| summary(text, diagnostic))
+        .collect();
+    assert_eq!(
+        summaries,
+        [
+            ("unclosed `{`".to_owned(), (23, 24), "{".to_owned()),
+            (
+                "unclosed token sequence".to_owned(),
+                (25, 27),
+                "`{".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn brace_inside_a_token_sequence_closed_by_the_literal() {
+    // Decision 0016, §10: `}` directly followed by a backtick is the closer.
+    let text = "comptime { inject(`{ function f() ~> I32 { 42 }`); }";
+    assert_single(text, "unclosed `{`", 41, "{");
+    let diagnostic = &diagnostics(text)[0];
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("this `{` is never closed")
+    );
+    assert_eq!(
+        diagnostic.help(),
+        [
+            "a `}` directly followed by a backtick closes the token sequence; add another `}` \
+             before it to close the block first"
+        ]
+    );
+    // Another `}` before the closer closes both.
+    assert_eq!(
+        diagnostics("comptime { inject(`{ function f() ~> I32 { 42 } }`); }"),
+        []
+    );
+}
+
+#[test]
+fn closer_without_an_open_token_sequence() {
+    // Decision 0016, §10: the `` }` `` closes the body like a `}`.
+    let text = "function main() ~> I32 { 42 }`";
+    assert_single(text, "unexpected `` }` ``", 28, "}`");
+    let diagnostic = &diagnostics(text)[0];
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("no token sequence is open here")
+    );
+    assert_eq!(
+        diagnostic.help(),
+        ["to close a block, write `}` without a backtick"]
+    );
+    // Inside the body, it closes an inner `{`.
+    assert_single(
+        "function main() ~> I32 { { 1 }` }",
+        "unexpected `` }` ``",
+        29,
+        "}`",
+    );
+}
+
+#[test]
+fn token_sequences_are_matched_by_kind() {
+    // Decision 0016, §1: braces inside a literal balance, nested literals
+    // are matched, and comments hide delimiters.
+    for text in [
+        "comptime { inject(`{ function answer() ~> I32 { 42 } }`); }",
+        "function make() ~> I32 { `{ function make() ~> I32 { `{ x }` } }` }",
+        "comptime { `{ /* }` */ }`; `{ // }`\n }` }",
+        "comptime { `{ ( }` }",
+        "comptime { `{ }`{ } }",
+    ] {
+        assert_eq!(diagnostics(text), [], "{text:?}");
+    }
+}
+
+#[test]
+fn token_sequences_are_units_for_recovery() {
+    // Decision 0016, §1: a literal at the top level is one run of stray
+    // tokens, and no declaration is parsed from it.
+    let text = "`{ function f() ~> I32 { 1 } }`\nfunction main() ~> I32 { 0 }";
+    assert_single(
+        text,
+        "expected `function` or `comptime`, found `` `{ ``",
+        0,
+        "`{",
+    );
+    // In a header and a parameter list, too.
+    assert_single(
+        "function main() `{ function }` ~> I32 { 0 }",
+        "expected `~>`, found `` `{ ``",
+        16,
+        "`{",
+    );
+    assert_single(
+        "function main(`{ ) function }`) ~> I32 { 0 }",
+        "parameters are not supported yet",
+        14,
+        "`{ ) function }`",
+    );
 }
 
 #[test]
@@ -105,17 +373,27 @@ fn keywords_are_not_function_names() {
         9,
         "let",
     );
-    assert_single(
-        "function comptime() ~> I32 { 3 }",
-        "expected a function name, found `comptime`",
-        9,
-        "comptime",
-    );
-    assert_single(
-        "comptime let x = 1;",
-        "expected `function`, found `comptime`",
-        0,
-        "comptime",
+    // Decision 0013, §1: `comptime` ends the function and starts a block,
+    // which lacks its `{`.
+    let text = "function comptime() ~> I32 { 3 }";
+    let summaries: Vec<_> = diagnostics(text)
+        .iter()
+        .map(|diagnostic| summary(text, diagnostic))
+        .collect();
+    assert_eq!(
+        summaries,
+        [
+            (
+                "expected a function name, found `comptime`".to_owned(),
+                (8, 8),
+                String::new()
+            ),
+            (
+                "expected `{`, found `(`".to_owned(),
+                (17, 18),
+                "(".to_owned()
+            ),
+        ]
     );
     assert_eq!(diagnostics("function mutable() ~> I32 { 3 }"), []);
 }
@@ -301,7 +579,7 @@ fn separate_errors_are_reported_separately() {
                 "I32".to_owned()
             ),
             (
-                "expected `function`, found `+`".to_owned(),
+                "expected `function` or `comptime`, found `+`".to_owned(),
                 (24, 25),
                 "+".to_owned()
             ),
@@ -349,7 +627,7 @@ fn diagnostics_are_ordered_by_position() {
     assert_eq!(
         messages,
         [
-            "expected `function`, found `+`",
+            "expected `function` or `comptime`, found `+`",
             "missing digits after `0x`",
             "unterminated block comment",
         ]
@@ -377,8 +655,13 @@ fn diagnostics_have_the_code_of_their_cause() {
         ("function () ~> I32 { 42 }", "E0021"),
         ("function main() I32 { 42 }", "E0021"),
         ("function main()", "E0021"),
+        ("comptime answer();", "E0021"),
+        ("function f() ~> unit { }", "E0021"),
+        ("function main() ~> I32 { 42 }`", "E0021"),
         // Unclosed delimiter.
         ("function main() ~> I32 {", "E0022"),
+        ("comptime { `{ }", "E0022"),
+        ("comptime { `{ { }` }", "E0022"),
         // Syntax not supported yet.
         ("function main(x) ~> I32 {}", "E0023"),
     ];

@@ -1,0 +1,62 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"comptime { inject(`{ function f() ~> I32 { 1 } ); }\\nfunction main() ~> I32 { 0 }\")"
+---
+SourceFile@0..80
+  ComptimeBlock@0..51
+    ComptimeKw@0..8 "comptime"
+    Whitespace@8..9 " "
+    Block@9..51
+      LBrace@9..10 "{"
+      TokenGroup@10..50
+        Whitespace@10..11 " "
+        Ident@11..17 "inject"
+        LParen@17..18 "("
+        TokensOpen@18..20 "`{"
+        Whitespace@20..21 " "
+        FunctionKw@21..29 "function"
+        Whitespace@29..30 " "
+        Ident@30..31 "f"
+        LParen@31..32 "("
+        RParen@32..33 ")"
+        Whitespace@33..34 " "
+        Arrow@34..36 "~>"
+        Whitespace@36..37 " "
+        Ident@37..40 "I32"
+        Whitespace@40..41 " "
+        LBrace@41..42 "{"
+        Whitespace@42..43 " "
+        IntLiteral@43..44 "1"
+        Whitespace@44..45 " "
+        RBrace@45..46 "}"
+        Whitespace@46..47 " "
+        RParen@47..48 ")"
+        Semicolon@48..49 ";"
+        Whitespace@49..50 " "
+      RBrace@50..51 "}"
+  Whitespace@51..52 "\n"
+  Function@52..80
+    FunctionKw@52..60 "function"
+    Whitespace@60..61 " "
+    Ident@61..65 "main"
+    ParameterList@65..67
+      LParen@65..66 "("
+      RParen@66..67 ")"
+    Whitespace@67..68 " "
+    ReturnType@68..74
+      Arrow@68..70 "~>"
+      Whitespace@70..71 " "
+      TypeName@71..74
+        Ident@71..74 "I32"
+    Whitespace@74..75 " "
+    Block@75..80
+      LBrace@75..76 "{"
+      TokenGroup@76..79
+        Whitespace@76..77 " "
+        IntLiteral@77..78 "0"
+        Whitespace@78..79 " "
+      RBrace@79..80 "}"
+--- diagnostics ---
+error: unclosed token sequence @ 18..20 "`{"
+  label: this `` `{ `` is never closed
+  help: add `` }` `` to close the token sequence

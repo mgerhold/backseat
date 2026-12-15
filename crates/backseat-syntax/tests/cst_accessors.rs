@@ -5,8 +5,9 @@
 
 use backseat_base::SourceMap;
 use backseat_syntax::cst::{
-    ArgumentList, AstNode as _, Block, Call, ComptimeExpr, ComptimeLet, Expr, Function, Literal,
-    NameRef, ParameterList, ReturnType, SourceFile, Stmt, TokenGroup, TypeName,
+    ArgumentList, AstNode as _, Block, Call, ComptimeBlock, ComptimeExpr, ComptimeLet, Expr,
+    ExprStmt, Function, Literal, NameRef, ParameterList, ReturnType, SourceFile, Stmt, TokenGroup,
+    TokenSequence, TypeName, UnitLiteral,
 };
 use backseat_syntax::{BackseatLanguage, Parse, SyntaxKind, SyntaxToken, parse, parse_structure};
 use rowan::Language as _;
@@ -266,6 +267,8 @@ fn describe(expression: &Expr) -> String {
         Expr::Comptime(comptime) => {
             format!("comptime {}", describe(&comptime.operand().unwrap()))
         }
+        Expr::Unit(unit) => text(unit.unit_kw()).unwrap(),
+        Expr::TokenSequence(tokens) => tokens.syntax().to_string(),
     }
 }
 
@@ -436,14 +439,18 @@ fn malformed_literals_have_no_digits() {
 /// (decision 0009).
 const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
-/// The `comptime let` statements of the only function of `text`.
+/// The `comptime let` statements of the only function of `text`, after
+/// checking that it has no other statements.
 fn statements(text: &str) -> Vec<ComptimeLet> {
     let [function] = functions(text).try_into().unwrap();
     function
         .body()
         .unwrap()
         .statements()
-        .map(|Stmt::ComptimeLet(statement)| statement)
+        .map(|statement| match statement {
+            Stmt::ComptimeLet(statement) => statement,
+            Stmt::Expr(statement) => panic!("unexpected expression statement {statement:?}"),
+        })
         .collect()
 }
 
@@ -618,4 +625,118 @@ fn compile_time_casts_check_the_kind() {
     }
     assert!(Stmt::can_cast(SyntaxKind::ComptimeLet));
     assert!(!Stmt::can_cast(SyntaxKind::ComptimeExpr));
+}
+
+/// The token-sequence literal `expression`, after checking that it is one.
+fn token_sequence(expression: Option<Expr>) -> TokenSequence {
+    match expression {
+        Some(Expr::TokenSequence(tokens)) => tokens,
+        other => panic!("expected a token sequence, got {other:?}"),
+    }
+}
+
+/// The texts of the contents of `literal`.
+fn contents(literal: &TokenSequence) -> Vec<String> {
+    literal
+        .contents()
+        .map(|token| token.text().to_owned())
+        .collect()
+}
+
+#[test]
+fn compile_time_blocks() {
+    let source = "comptime { f(); }\nfunction main() ~> I32 { 0 }\ncomptime { }";
+    let root = parsed(source).source_file();
+    let blocks: Vec<ComptimeBlock> = root.comptime_blocks().collect();
+    let [first, second] = blocks.as_slice() else {
+        panic!("expected two blocks, got {blocks:?}");
+    };
+    assert_eq!(text(first.comptime_kw()), Some("comptime".to_owned()));
+    assert_eq!(first.body().unwrap().syntax().to_string(), "{ f(); }");
+    assert_eq!(second.body().unwrap().statements().count(), 0);
+    assert_eq!(second.body().unwrap().tail_expression(), None);
+    assert_eq!(root.functions().count(), 1);
+    // An erroneous `comptime` without a block is no block.
+    let root = parsed("comptime answer();").source_file();
+    assert_eq!(root.comptime_blocks().count(), 0);
+    assert_eq!(ComptimeBlock::cast(root.syntax().clone()), None);
+}
+
+#[test]
+fn expression_statements() {
+    let [function] = functions("function main() ~> I32 { f(); comptime let x = 1; 42; x }")
+        .try_into()
+        .unwrap();
+    let body = function.body().unwrap();
+    let statements: Vec<_> = body.statements().collect();
+    let [
+        Stmt::Expr(call),
+        Stmt::ComptimeLet(binding),
+        Stmt::Expr(literal),
+    ] = statements.as_slice()
+    else {
+        panic!("unexpected statements {statements:?}");
+    };
+    assert_eq!(describe(&call.expression().unwrap()), "f()");
+    assert_eq!(text(call.semicolon()), Some(";".to_owned()));
+    assert_eq!(text(binding.name()), Some("x".to_owned()));
+    assert_eq!(describe(&literal.expression().unwrap()), "42");
+    assert_eq!(describe(&body.tail_expression().unwrap()), "x");
+    assert!(Stmt::can_cast(SyntaxKind::ExprStmt));
+    assert_eq!(
+        Stmt::cast(call.syntax().clone()).map(|statement| statement.syntax().kind()),
+        Some(SyntaxKind::ExprStmt)
+    );
+    assert_eq!(Stmt::cast(body.syntax().clone()), None);
+    assert_eq!(ExprStmt::cast(body.syntax().clone()), None);
+}
+
+#[test]
+fn unit_literal() {
+    let Some(Expr::Unit(unit)) = tail_of("unit") else {
+        panic!("expected the unit literal");
+    };
+    assert_eq!(text(unit.unit_kw()), Some("unit".to_owned()));
+    assert_eq!(describe(&Expr::Unit(unit.clone())), "unit");
+    assert_eq!(UnitLiteral::cast(unit.syntax().parent().unwrap()), None);
+}
+
+#[test]
+fn token_sequence_literals() {
+    let literal = token_sequence(tail_of("`{ function f() ~> I32 { `{ x }` } }`"));
+    assert_eq!(text(literal.open()), Some("`{".to_owned()));
+    assert_eq!(
+        literal.close().map(|token| token.text_range().start()),
+        literal
+            .syntax()
+            .last_token()
+            .map(|token| token.text_range().start())
+    );
+    assert_eq!(
+        contents(&literal).concat(),
+        " function f() ~> I32 { `{ x }` } "
+    );
+    // Trivia is kept.
+    let literal = token_sequence(tail_of("`{ /* c */ x // d\n }`"));
+    assert_eq!(
+        contents(&literal),
+        [" ", "/* c */", " ", "x", " ", "// d", "\n "]
+    );
+    // An empty literal.
+    let literal = token_sequence(tail_of("`{}`"));
+    assert_eq!(contents(&literal), Vec::<String>::new());
+    assert_eq!(text(literal.close()), Some("}`".to_owned()));
+    // An unclosed literal has no closer; its contents end at its last token,
+    // even if that is the closer of a nested literal.
+    let text_of = "comptime { inject(`{ `{ x }` ); }";
+    let root = parsed(text_of).source_file();
+    let literal = root
+        .syntax()
+        .descendants()
+        .find_map(TokenSequence::cast)
+        .unwrap();
+    assert_eq!(literal.close(), None);
+    assert_eq!(contents(&literal).concat(), " `{ x }` );");
+    assert_eq!(describe(&Expr::TokenSequence(literal)), "`{ `{ x }` );");
+    assert_eq!(TokenSequence::cast(root.syntax().clone()), None);
 }

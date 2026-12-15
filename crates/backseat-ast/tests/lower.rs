@@ -657,3 +657,24 @@ fn deeply_nested_compile_time_expressions_lower() {
     // The dump traverses the AST without recursion as well.
     assert!(ast.dump().lines().count() > 255);
 }
+
+#[test]
+fn milestone_3a_syntax_is_not_lowered_yet() {
+    // Until #203, compile-time blocks are skipped, and expression
+    // statements, `unit` and token sequences become error nodes.
+    let text = "comptime { f(); }\nfunction a() ~> I32 { f(); 0 }\nfunction b() ~> Unit { unit }\n\
+                function c() ~> I32 { `{ x }` }\n";
+    let (_, ast) = lower_text(text);
+    let tails: Vec<_> = ast
+        .functions()
+        .map(|(_, function)| {
+            let block = ast.block(function.body()).unwrap();
+            assert_eq!(block.statements(), []);
+            ast.expr(block.tail().unwrap()).cloned()
+        })
+        .collect();
+    assert_eq!(
+        tails,
+        [Some(Expr::Error), Some(Expr::Error), Some(Expr::Error)]
+    );
+}

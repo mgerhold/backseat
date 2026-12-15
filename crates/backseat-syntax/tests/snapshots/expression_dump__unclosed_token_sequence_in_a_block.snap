@@ -1,0 +1,44 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render(\"comptime { inject(`{ function f() ~> I32 { 1 } ); }\")"
+---
+SourceFile@0..51
+  ComptimeBlock@0..51
+    ComptimeKw@0..8 "comptime"
+    Whitespace@8..9 " "
+    Block@9..51
+      LBrace@9..10 "{"
+      TokenGroup@10..50
+        Whitespace@10..11 " "
+        Call@11..49
+          NameRef@11..17
+            Ident@11..17 "inject"
+          ArgumentList@17..49
+            LParen@17..18 "("
+            TokenSequence@18..49
+              TokensOpen@18..20 "`{"
+              Whitespace@20..21 " "
+              FunctionKw@21..29 "function"
+              Whitespace@29..30 " "
+              Ident@30..31 "f"
+              LParen@31..32 "("
+              RParen@32..33 ")"
+              Whitespace@33..34 " "
+              Arrow@34..36 "~>"
+              Whitespace@36..37 " "
+              Ident@37..40 "I32"
+              Whitespace@40..41 " "
+              LBrace@41..42 "{"
+              Whitespace@42..43 " "
+              IntLiteral@43..44 "1"
+              Whitespace@44..45 " "
+              RBrace@45..46 "}"
+              Whitespace@46..47 " "
+              RParen@47..48 ")"
+              Semicolon@48..49 ";"
+        Whitespace@49..50 " "
+      RBrace@50..51 "}"
+--- diagnostics ---
+error: unclosed token sequence @ 18..20 "`{"
+  label: this `` `{ `` is never closed
+  help: add `` }` `` to close the token sequence

@@ -1,0 +1,59 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"comptime answer();\\ncomptime let x = 1;\\nfunction main() ~> I32 { 0 }\\ncomptime\")"
+---
+SourceFile@0..76
+  ErrorNode@0..18
+    ComptimeKw@0..8 "comptime"
+    Whitespace@8..9 " "
+    Ident@9..15 "answer"
+    LParen@15..16 "("
+    RParen@16..17 ")"
+    Semicolon@17..18 ";"
+  Whitespace@18..19 "\n"
+  ErrorNode@19..38
+    ComptimeKw@19..27 "comptime"
+    Whitespace@27..28 " "
+    LetKw@28..31 "let"
+    Whitespace@31..32 " "
+    Ident@32..33 "x"
+    Whitespace@33..34 " "
+    Punct@34..35 "="
+    Whitespace@35..36 " "
+    IntLiteral@36..37 "1"
+    Semicolon@37..38 ";"
+  Whitespace@38..39 "\n"
+  Function@39..67
+    FunctionKw@39..47 "function"
+    Whitespace@47..48 " "
+    Ident@48..52 "main"
+    ParameterList@52..54
+      LParen@52..53 "("
+      RParen@53..54 ")"
+    Whitespace@54..55 " "
+    ReturnType@55..61
+      Arrow@55..57 "~>"
+      Whitespace@57..58 " "
+      TypeName@58..61
+        Ident@58..61 "I32"
+    Whitespace@61..62 " "
+    Block@62..67
+      LBrace@62..63 "{"
+      TokenGroup@63..66
+        Whitespace@63..64 " "
+        IntLiteral@64..65 "0"
+        Whitespace@65..66 " "
+      RBrace@66..67 "}"
+  Whitespace@67..68 "\n"
+  ErrorNode@68..76
+    ComptimeKw@68..76 "comptime"
+--- diagnostics ---
+error: expected `{`, found `answer` @ 9..15 "answer"
+  label: expected `{`
+  help: compile-time code among the declarations is a block: `comptime { … }`
+error: expected `{`, found `let` @ 28..31 "let"
+  label: expected `{`
+  help: compile-time code among the declarations is a block: `comptime { … }`
+error: expected `{`, found end of file @ 76..76 ""
+  label: expected `{`
+  help: compile-time code among the declarations is a block: `comptime { … }`

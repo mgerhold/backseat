@@ -20,6 +20,30 @@ const COMPTIME_ANSWER_PROGRAM: &str = include_str!("../../../examples/comptime-a
 /// (decision 0009).
 const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
+/// The first reference program of Milestone 3a (#189), with the spellings
+/// of decisions 0013 and 0016.
+const INJECT_ANSWER_PROGRAM: &str = "function main() ~> I32 {
+    answer()
+}
+
+comptime {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+";
+
+/// The second reference program of Milestone 3a (#189), with the spellings
+/// of decisions 0013 and 0016.
+const INJECT_HELPER_PROGRAM: &str = "function emit() ~> Unit {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+
+comptime {
+    emit();
+}
+
+function main() ~> I32 { answer() }
+";
+
 /// Renders the CST dump of `parse`, the result of parsing `text` in
 /// `sources`, followed by its diagnostics (message, primary label range and
 /// text, label text, secondary labels, help texts).
@@ -366,4 +390,67 @@ fn statement_after_the_tail_expression() {
 #[test]
 fn comptime_without_operand() {
     insta::assert_snapshot!(render_body("f(comptime) comptime"));
+}
+
+#[test]
+fn inject_answer_reference_program() {
+    insta::assert_snapshot!(render(INJECT_ANSWER_PROGRAM));
+}
+
+#[test]
+fn inject_helper_reference_program() {
+    insta::assert_snapshot!(render(INJECT_HELPER_PROGRAM));
+}
+
+#[test]
+fn compile_time_block_with_a_discarded_tail() {
+    // The example of decision 0013: statements and a tail in a block.
+    insta::assert_snapshot!(render(
+        "function answer() ~> I32 {\n    42\n}\n\ncomptime {\n    answer();\n    answer()\n}\n"
+    ));
+}
+
+#[test]
+fn expression_statements_in_a_body() {
+    // The example of decision 0013: statements in any order.
+    insta::assert_snapshot!(render(
+        "function nothing() ~> Unit {\n    unit\n}\n\nfunction main() ~> I32 {\n    nothing();\n    comptime let value = 42;\n    nothing();\n    comptime value\n}\n"
+    ));
+}
+
+#[test]
+fn comptime_expression_statement() {
+    insta::assert_snapshot!(render_body("comptime f(); 0"));
+}
+
+#[test]
+fn empty_statement_in_a_block() {
+    insta::assert_snapshot!(render("comptime { f();; }"));
+}
+
+#[test]
+fn binding_in_a_block() {
+    insta::assert_snapshot!(render("comptime {\n    comptime let x = answer();\n}\n"));
+}
+
+#[test]
+fn nested_comptime_in_a_block() {
+    insta::assert_snapshot!(render("comptime { comptime answer(); }"));
+}
+
+#[test]
+fn token_sequence_with_trivia_and_nested_literals() {
+    insta::assert_snapshot!(render_body("f(`{ /* }` */ `{ x }` // }`\n }`, `{}`)"));
+}
+
+#[test]
+fn unclosed_token_sequence_in_a_block() {
+    insta::assert_snapshot!(render(
+        "comptime { inject(`{ function f() ~> I32 { 1 } ); }"
+    ));
+}
+
+#[test]
+fn token_sequence_after_an_expression() {
+    insta::assert_snapshot!(render_body("f() `{ x }`"));
 }

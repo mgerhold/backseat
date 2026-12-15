@@ -78,9 +78,9 @@ macro_rules! typed_node {
 }
 
 typed_node!(
-    /// The root node ([`SyntaxKind::SourceFile`]): the function declarations
-    /// of a file, the trivia between and around them and the skipped tokens
-    /// between them.
+    /// The root node ([`SyntaxKind::SourceFile`]): the declarations (function
+    /// declarations and compile-time blocks) of a file, the trivia between
+    /// and around them and the skipped tokens between them.
     SourceFile
 );
 
@@ -88,6 +88,12 @@ typed_node!(
     /// A function declaration ([`SyntaxKind::Function`]):
     /// `function name() ~> Type { … }`.
     Function
+);
+
+typed_node!(
+    /// A compile-time block among the declarations
+    /// ([`SyntaxKind::ComptimeBlock`], decision 0013, §1): `comptime { … }`.
+    ComptimeBlock
 );
 
 typed_node!(
@@ -109,8 +115,8 @@ typed_node!(
 );
 
 typed_node!(
-    /// The body of a function ([`SyntaxKind::Block`]): `{`, the unresolved
-    /// token group and `}`.
+    /// The body of a function or of a compile-time block
+    /// ([`SyntaxKind::Block`]): `{`, the unresolved token group and `}`.
     Block
 );
 
@@ -121,12 +127,13 @@ typed_node!(
     ///
     /// In the structural CST, these are unresolved tokens; in the
     /// full CST, they are the statements, at most one expression (the tail
-    /// expression), trivia and an error node for tokens after them.
+    /// expression) after them, trivia and an error node for tokens after
+    /// them.
     TokenGroup
 );
 
 typed_node!(
-    /// A compile-time-only binding ([`SyntaxKind::ComptimeLet`]), the only
+    /// A compile-time-only binding ([`SyntaxKind::ComptimeLet`]), a
     /// statement: `comptime let name = initializer;`.
     ///
     /// Missing parts of a malformed statement are absent; see the
@@ -135,9 +142,21 @@ typed_node!(
 );
 
 typed_node!(
+    /// An expression statement ([`SyntaxKind::ExprStmt`]): an expression
+    /// followed by `;`, e.g. `emit();` (decision 0013, §2–§3).
+    ExprStmt
+);
+
+typed_node!(
     /// An integer literal expression ([`SyntaxKind::Literal`]), valid or
     /// malformed.
     Literal
+);
+
+typed_node!(
+    /// The unit literal ([`SyntaxKind::UnitLiteral`]): `unit` (decision 0013,
+    /// §4).
+    UnitLiteral
 );
 
 typed_node!(
@@ -167,33 +186,54 @@ typed_node!(
     ComptimeExpr
 );
 
-/// A statement of a body. The only statement is a
-/// [`comptime let`](ComptimeLet).
+typed_node!(
+    /// A token-sequence literal ([`SyntaxKind::TokenSequence`], decision
+    /// 0016, §1): `` `{ ``, the unparsed tokens including trivia, and the
+    /// matching `` }` ``, e.g. `` `{ function answer() ~> I32 { 42 } }` ``.
+    ///
+    /// The contents are tokens of this node; nested literals among them are
+    /// tokens too.
+    TokenSequence
+);
+
+/// A statement of a body: a [`comptime let`](ComptimeLet) or an
+/// [expression statement](ExprStmt).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Stmt {
     /// A compile-time-only binding.
     ComptimeLet(ComptimeLet),
+    /// An expression statement.
+    Expr(ExprStmt),
 }
 
 impl AstNode for Stmt {
     type Language = BackseatLanguage;
 
     fn can_cast(kind: SyntaxKind) -> bool {
-        kind == SyntaxKind::ComptimeLet
+        matches!(kind, SyntaxKind::ComptimeLet | SyntaxKind::ExprStmt)
     }
 
     fn cast(syntax: SyntaxNode) -> Option<Self> {
-        ComptimeLet::cast(syntax).map(Self::ComptimeLet)
+        let kind = syntax.kind();
+        if kind == SyntaxKind::ComptimeLet {
+            Some(Self::ComptimeLet(ComptimeLet { syntax }))
+        } else if kind == SyntaxKind::ExprStmt {
+            Some(Self::Expr(ExprStmt { syntax }))
+        } else {
+            None
+        }
     }
 
     fn syntax(&self) -> &SyntaxNode {
         match self {
             Self::ComptimeLet(statement) => &statement.syntax,
+            Self::Expr(statement) => &statement.syntax,
         }
     }
 }
 
-/// An expression: a literal, a name, a call or a compile-time expression.
+/// An expression: a literal, a name, a call, a compile-time expression,
+/// the unit literal or a token-sequence literal.
 ///
 /// Error nodes are not expressions: where the expression stage finds no
 /// valid expression, the tree has an [`SyntaxKind::ErrorNode`] or nothing.
@@ -207,6 +247,10 @@ pub enum Expr {
     Call(Call),
     /// A compile-time expression.
     Comptime(ComptimeExpr),
+    /// The unit literal.
+    Unit(UnitLiteral),
+    /// A token-sequence literal.
+    TokenSequence(TokenSequence),
 }
 
 impl AstNode for Expr {
@@ -215,7 +259,12 @@ impl AstNode for Expr {
     fn can_cast(kind: SyntaxKind) -> bool {
         matches!(
             kind,
-            SyntaxKind::Literal | SyntaxKind::NameRef | SyntaxKind::Call | SyntaxKind::ComptimeExpr
+            SyntaxKind::Literal
+                | SyntaxKind::NameRef
+                | SyntaxKind::Call
+                | SyntaxKind::ComptimeExpr
+                | SyntaxKind::UnitLiteral
+                | SyntaxKind::TokenSequence
         )
     }
 
@@ -229,6 +278,10 @@ impl AstNode for Expr {
             Some(Self::Call(Call { syntax }))
         } else if kind == SyntaxKind::ComptimeExpr {
             Some(Self::Comptime(ComptimeExpr { syntax }))
+        } else if kind == SyntaxKind::UnitLiteral {
+            Some(Self::Unit(UnitLiteral { syntax }))
+        } else if kind == SyntaxKind::TokenSequence {
+            Some(Self::TokenSequence(TokenSequence { syntax }))
         } else {
             None
         }
@@ -240,6 +293,8 @@ impl AstNode for Expr {
             Self::NameRef(name) => &name.syntax,
             Self::Call(call) => &call.syntax,
             Self::Comptime(comptime) => &comptime.syntax,
+            Self::Unit(unit) => &unit.syntax,
+            Self::TokenSequence(tokens) => &tokens.syntax,
         }
     }
 }
@@ -248,6 +303,26 @@ impl SourceFile {
     /// The function declarations, in source order.
     pub fn functions(&self) -> impl Iterator<Item = Function> + use<> {
         self.syntax.children().filter_map(Function::cast)
+    }
+
+    /// The compile-time blocks among the declarations, in source order.
+    pub fn comptime_blocks(&self) -> impl Iterator<Item = ComptimeBlock> + use<> {
+        self.syntax.children().filter_map(ComptimeBlock::cast)
+    }
+}
+
+impl ComptimeBlock {
+    /// The `comptime` keyword.
+    #[must_use]
+    pub fn comptime_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ComptimeKw)
+    }
+
+    /// The body: `{`, the statements and the optional tail expression, and
+    /// `}`. The parser always creates it.
+    #[must_use]
+    pub fn body(&self) -> Option<Block> {
+        child_node(&self.syntax)
     }
 }
 
@@ -333,7 +408,9 @@ impl Block {
         child_node(&self.syntax)
     }
 
-    /// The closing `}`, which is missing if the file ends before it.
+    /// The closing `}`, which is missing if the file ends before it or if a
+    /// `` }` `` without an open token-sequence literal closes the body (a
+    /// syntax error).
     #[must_use]
     pub fn r_brace(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::RBrace)
@@ -421,6 +498,20 @@ impl ComptimeLet {
     }
 }
 
+impl ExprStmt {
+    /// The expression.
+    #[must_use]
+    pub fn expression(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+
+    /// The `;` that terminates the statement.
+    #[must_use]
+    pub fn semicolon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Semicolon)
+    }
+}
+
 impl Literal {
     /// The integer literal token.
     #[must_use]
@@ -434,6 +525,14 @@ impl Literal {
     #[must_use]
     pub fn digits(&self) -> Option<IntLiteralDigits> {
         literal::digits(self.int_literal()?.text())
+    }
+}
+
+impl UnitLiteral {
+    /// The `unit` keyword.
+    #[must_use]
+    pub fn unit_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::UnitKw)
     }
 }
 
@@ -491,6 +590,55 @@ impl ComptimeExpr {
     #[must_use]
     pub fn operand(&self) -> Option<Expr> {
         child_node(&self.syntax)
+    }
+}
+
+impl TokenSequence {
+    /// The opening `` `{ ``.
+    #[must_use]
+    pub fn open(&self) -> Option<SyntaxToken> {
+        self.syntax
+            .first_token()
+            .filter(|token| token.kind() == SyntaxKind::TokensOpen)
+    }
+
+    /// The `` }` `` that closes the literal, which is missing if the literal
+    /// is unclosed (a syntax error).
+    #[must_use]
+    pub fn close(&self) -> Option<SyntaxToken> {
+        // The literal is closed if its last token closes its first: the
+        // depth of the nested literals among its tokens returns to zero.
+        let mut depth = 0_usize;
+        let mut last = None;
+        for token in self.all_tokens() {
+            if token.kind() == SyntaxKind::TokensOpen {
+                depth += 1;
+            } else if token.kind() == SyntaxKind::TokensClose {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    last = Some(token);
+                    break;
+                }
+            }
+        }
+        last
+    }
+
+    /// The contents: the tokens between `` `{ `` and `` }` `` (or the end of
+    /// an unclosed literal) in source order, including trivia and the
+    /// delimiters of nested literals.
+    pub fn contents(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
+        let close = self.close();
+        self.all_tokens()
+            .skip(1)
+            .take_while(move |token| close.as_ref() != Some(token))
+    }
+
+    /// Every token of the node, the delimiters included.
+    fn all_tokens(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
     }
 }
 

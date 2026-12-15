@@ -1,0 +1,52 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"// before\\ncomptime /* c */ { f(); }\\nfunction f() ~> Unit { }\\ncomptime {}\\n\")"
+---
+SourceFile@0..73
+  LineComment@0..9 "// before"
+  Whitespace@9..10 "\n"
+  ComptimeBlock@10..35
+    ComptimeKw@10..18 "comptime"
+    Whitespace@18..19 " "
+    BlockComment@19..26 "/* c */"
+    Whitespace@26..27 " "
+    Block@27..35
+      LBrace@27..28 "{"
+      TokenGroup@28..34
+        Whitespace@28..29 " "
+        Ident@29..30 "f"
+        LParen@30..31 "("
+        RParen@31..32 ")"
+        Semicolon@32..33 ";"
+        Whitespace@33..34 " "
+      RBrace@34..35 "}"
+  Whitespace@35..36 "\n"
+  Function@36..60
+    FunctionKw@36..44 "function"
+    Whitespace@44..45 " "
+    Ident@45..46 "f"
+    ParameterList@46..48
+      LParen@46..47 "("
+      RParen@47..48 ")"
+    Whitespace@48..49 " "
+    ReturnType@49..56
+      Arrow@49..51 "~>"
+      Whitespace@51..52 " "
+      TypeName@52..56
+        Ident@52..56 "Unit"
+    Whitespace@56..57 " "
+    Block@57..60
+      LBrace@57..58 "{"
+      TokenGroup@58..59
+        Whitespace@58..59 " "
+      RBrace@59..60 "}"
+  Whitespace@60..61 "\n"
+  ComptimeBlock@61..72
+    ComptimeKw@61..69 "comptime"
+    Whitespace@69..70 " "
+    Block@70..72
+      LBrace@70..71 "{"
+      TokenGroup@71..71
+      RBrace@71..72 "}"
+  Whitespace@72..73 "\n"
+--- diagnostics ---

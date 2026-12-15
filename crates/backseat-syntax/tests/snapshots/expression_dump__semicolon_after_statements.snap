@@ -34,12 +34,10 @@ SourceFile@0..49
             IntLiteral@42..43 "1"
           Semicolon@43..44 ";"
         Whitespace@44..45 " "
-        NameRef@45..46
-          Ident@45..46 "x"
-        ErrorNode@46..47
+        ExprStmt@45..47
+          NameRef@45..46
+            Ident@45..46 "x"
           Semicolon@46..47 ";"
         Whitespace@47..48 " "
       RBrace@48..49 "}"
 --- diagnostics ---
-error: `;` is not supported yet; the last expression of a body is its value @ 46..47 ";"
-  label: not supported yet

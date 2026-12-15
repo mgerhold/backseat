@@ -1,12 +1,12 @@
 # Diagnostic positions in a file with CRLF line endings: `\r\n` is one line terminator, so the
-# `;` is at line 2, column 7.
+# second `;` is at line 2, column 8.
 
 [compile]
 outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
-code = "E0023"
-message = "`;` is not supported yet; the last expression of a body is its value"
+code = "E0021"
+message = "expected an expression or `}`, found `;`"
 line = 2
-column = 7
+column = 8

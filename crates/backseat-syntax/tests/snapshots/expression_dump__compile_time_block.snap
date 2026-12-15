@@ -35,6 +35,6 @@ SourceFile@0..48
         Whitespace@46..47 " "
       RBrace@47..48 "}"
 --- diagnostics ---
-error: compile-time blocks are not supported yet @ 34..35 "{"
+error: compile-time blocks in function bodies are not supported yet @ 34..35 "{"
   label: not supported yet
-  help: use `comptime <expression>`
+  help: use `comptime <expression>`, or move the block among the declarations

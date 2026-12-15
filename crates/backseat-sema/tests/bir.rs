@@ -203,8 +203,8 @@ fn files_with_syntax_diagnostics_have_no_bir() {
         "function main() ~> I32 { main(,) }",
         // The parser drops the parameter and leaves no trace in the AST.
         "function main(x) ~> I32 { 42 }",
-        // The parser reports the `;` and keeps the tail expression.
-        "function main() ~> I32 { 42; }",
+        // The parser reports the empty statement.
+        "function main() ~> I32 { ; 42 }",
     ] {
         let analyzed = Analyzed::new(text);
         assert!(analyzed.syntax_errors > 0, "{text}");

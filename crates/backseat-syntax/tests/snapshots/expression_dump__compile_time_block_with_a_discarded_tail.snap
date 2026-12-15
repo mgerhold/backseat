@@ -1,0 +1,54 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render(\"function answer() ~> I32 {\\n    42\\n}\\n\\ncomptime {\\n    answer();\\n    answer()\\n}\\n\")"
+---
+SourceFile@0..77
+  Function@0..35
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..15 "answer"
+    ParameterList@15..17
+      LParen@15..16 "("
+      RParen@16..17 ")"
+    Whitespace@17..18 " "
+    ReturnType@18..24
+      Arrow@18..20 "~>"
+      Whitespace@20..21 " "
+      TypeName@21..24
+        Ident@21..24 "I32"
+    Whitespace@24..25 " "
+    Block@25..35
+      LBrace@25..26 "{"
+      TokenGroup@26..34
+        Whitespace@26..31 "\n    "
+        Literal@31..33
+          IntLiteral@31..33 "42"
+        Whitespace@33..34 "\n"
+      RBrace@34..35 "}"
+  Whitespace@35..37 "\n\n"
+  ComptimeBlock@37..76
+    ComptimeKw@37..45 "comptime"
+    Whitespace@45..46 " "
+    Block@46..76
+      LBrace@46..47 "{"
+      TokenGroup@47..75
+        Whitespace@47..52 "\n    "
+        ExprStmt@52..61
+          Call@52..60
+            NameRef@52..58
+              Ident@52..58 "answer"
+            ArgumentList@58..60
+              LParen@58..59 "("
+              RParen@59..60 ")"
+          Semicolon@60..61 ";"
+        Whitespace@61..66 "\n    "
+        Call@66..74
+          NameRef@66..72
+            Ident@66..72 "answer"
+          ArgumentList@72..74
+            LParen@72..73 "("
+            RParen@73..74 ")"
+        Whitespace@74..75 "\n"
+      RBrace@75..76 "}"
+  Whitespace@76..77 "\n"
+--- diagnostics ---

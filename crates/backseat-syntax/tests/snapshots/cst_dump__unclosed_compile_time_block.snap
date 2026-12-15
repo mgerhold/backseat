@@ -1,0 +1,21 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"comptime {\\n    f();\\n\")"
+---
+SourceFile@0..20
+  ComptimeBlock@0..20
+    ComptimeKw@0..8 "comptime"
+    Whitespace@8..9 " "
+    Block@9..20
+      LBrace@9..10 "{"
+      TokenGroup@10..20
+        Whitespace@10..15 "\n    "
+        Ident@15..16 "f"
+        LParen@16..17 "("
+        RParen@17..18 ")"
+        Semicolon@18..19 ";"
+        Whitespace@19..20 "\n"
+--- diagnostics ---
+error: unclosed `{` @ 9..10 "{"
+  label: this `{` is never closed
+  help: add a `}` that closes the body

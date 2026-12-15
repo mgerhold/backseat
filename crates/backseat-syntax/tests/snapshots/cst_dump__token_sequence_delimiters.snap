@@ -1,0 +1,42 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"comptime { inject(`{ function f() ~> I32 { `{ x }` } }`); }\")"
+---
+SourceFile@0..59
+  ComptimeBlock@0..59
+    ComptimeKw@0..8 "comptime"
+    Whitespace@8..9 " "
+    Block@9..59
+      LBrace@9..10 "{"
+      TokenGroup@10..58
+        Whitespace@10..11 " "
+        Ident@11..17 "inject"
+        LParen@17..18 "("
+        TokensOpen@18..20 "`{"
+        Whitespace@20..21 " "
+        FunctionKw@21..29 "function"
+        Whitespace@29..30 " "
+        Ident@30..31 "f"
+        LParen@31..32 "("
+        RParen@32..33 ")"
+        Whitespace@33..34 " "
+        Arrow@34..36 "~>"
+        Whitespace@36..37 " "
+        Ident@37..40 "I32"
+        Whitespace@40..41 " "
+        LBrace@41..42 "{"
+        Whitespace@42..43 " "
+        TokensOpen@43..45 "`{"
+        Whitespace@45..46 " "
+        Ident@46..47 "x"
+        Whitespace@47..48 " "
+        TokensClose@48..50 "}`"
+        Whitespace@50..51 " "
+        RBrace@51..52 "}"
+        Whitespace@52..53 " "
+        TokensClose@53..55 "}`"
+        RParen@55..56 ")"
+        Semicolon@56..57 ";"
+        Whitespace@57..58 " "
+      RBrace@58..59 "}"
+--- diagnostics ---

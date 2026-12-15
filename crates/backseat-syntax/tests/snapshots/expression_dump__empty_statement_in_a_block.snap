@@ -1,0 +1,28 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render(\"comptime { f();; }\")"
+---
+SourceFile@0..18
+  ComptimeBlock@0..18
+    ComptimeKw@0..8 "comptime"
+    Whitespace@8..9 " "
+    Block@9..18
+      LBrace@9..10 "{"
+      TokenGroup@10..17
+        Whitespace@10..11 " "
+        ExprStmt@11..15
+          Call@11..14
+            NameRef@11..12
+              Ident@11..12 "f"
+            ArgumentList@12..14
+              LParen@12..13 "("
+              RParen@13..14 ")"
+          Semicolon@14..15 ";"
+        ErrorNode@15..16
+          Semicolon@15..16 ";"
+        Whitespace@16..17 " "
+      RBrace@17..18 "}"
+--- diagnostics ---
+error: expected an expression or `}`, found `;` @ 15..16 ";"
+  label: expected an expression or `}`
+  help: remove this `;`

@@ -1,0 +1,23 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"function main( comptime { }\")"
+---
+SourceFile@0..27
+  Function@0..14
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..14
+      LParen@13..14 "("
+  Whitespace@14..15 " "
+  ComptimeBlock@15..27
+    ComptimeKw@15..23 "comptime"
+    Whitespace@23..24 " "
+    Block@24..27
+      LBrace@24..25 "{"
+      TokenGroup@25..26
+        Whitespace@25..26 " "
+      RBrace@26..27 "}"
+--- diagnostics ---
+error: expected `)`, found `comptime` @ 14..14 ""
+  label: expected `)`

@@ -192,14 +192,15 @@ impl Lowerer {
     /// Lowers a body: its statements in source order, then its tail.
     fn block(&mut self, block: &cst::Block) -> Result<BlockId, AstError> {
         let range = block.syntax().text_range();
-        // The parser puts the statements before everything else, so the
-        // elements that are not statements are the tail segment.
+        // The elements that are not `comptime let` statements are the tail
+        // segment. Expression statements (decision 0013) are not lowered
+        // yet (#203): they make the tail segment erroneous.
         let mut statements = Vec::new();
         let mut contents: Vec<SyntaxElement> = Vec::new();
         if let Some(group) = block.token_group() {
             for element in group.syntax().children_with_tokens() {
-                match element.as_node().cloned().and_then(cst::Stmt::cast) {
-                    Some(statement) => statements.push(self.statement(&statement)?),
+                match element.as_node().cloned().and_then(cst::ComptimeLet::cast) {
+                    Some(statement) => statements.push(self.comptime_let(&statement)?),
                     None => contents.push(element),
                 }
             }
@@ -216,13 +217,6 @@ impl Lowerer {
         }
         let tail = tail.map(|tail| self.lower_expr(tail)).transpose()?;
         self.alloc_block(statements, tail, range)
-    }
-
-    /// Lowers a statement.
-    fn statement(&mut self, statement: &cst::Stmt) -> Result<StmtId, AstError> {
-        match statement {
-            cst::Stmt::ComptimeLet(statement) => self.comptime_let(statement),
-        }
     }
 
     /// Lowers a `comptime let` statement: its binding, then its
@@ -295,6 +289,12 @@ impl Lowerer {
                         value.map_or(Expr::Error, Expr::IntLiteral),
                         literal.syntax().text_range(),
                     )
+                }
+                // The unit and token-sequence literals (decisions 0013 and
+                // 0016) are not lowered yet (#203).
+                Operand::Expr(cst::Expr::Unit(unit)) => (Expr::Error, unit.syntax().text_range()),
+                Operand::Expr(cst::Expr::TokenSequence(tokens)) => {
+                    (Expr::Error, tokens.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::NameRef(name)) => (
                     name.ident()

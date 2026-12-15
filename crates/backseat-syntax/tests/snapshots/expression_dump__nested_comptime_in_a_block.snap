@@ -1,0 +1,29 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render(\"comptime { comptime answer(); }\")"
+---
+SourceFile@0..31
+  ComptimeBlock@0..31
+    ComptimeKw@0..8 "comptime"
+    Whitespace@8..9 " "
+    Block@9..31
+      LBrace@9..10 "{"
+      TokenGroup@10..30
+        Whitespace@10..11 " "
+        ExprStmt@11..29
+          ComptimeExpr@11..28
+            ComptimeKw@11..19 "comptime"
+            Whitespace@19..20 " "
+            Call@20..28
+              NameRef@20..26
+                Ident@20..26 "answer"
+              ArgumentList@26..28
+                LParen@26..27 "("
+                RParen@27..28 ")"
+          Semicolon@28..29 ";"
+        Whitespace@29..30 " "
+      RBrace@30..31 "}"
+--- diagnostics ---
+error: nested `comptime` is not allowed @ 11..19 "comptime"
+  label: already in a compile-time context
+  secondary: compile-time context starts here @ 0..8 "comptime"

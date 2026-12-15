@@ -205,7 +205,7 @@ fn diagnostics_merge_syntax_and_semantic_diagnostics_in_source_order() {
         messages,
         [
             "cannot find `missing` in this file",
-            "`;` is not supported yet; the last expression of a body is its value",
+            "expected `,` or `)`, found `;`",
         ]
     );
     assert_eq!(db.syntax_diagnostics().len(), 1);

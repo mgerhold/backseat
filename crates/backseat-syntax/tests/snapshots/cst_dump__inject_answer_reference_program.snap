@@ -1,0 +1,63 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: render(INJECT_ANSWER_PROGRAM)
+---
+SourceFile@0..105
+  Function@0..39
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..22
+      Arrow@16..18 "~>"
+      Whitespace@18..19 " "
+      TypeName@19..22
+        Ident@19..22 "I32"
+    Whitespace@22..23 " "
+    Block@23..39
+      LBrace@23..24 "{"
+      TokenGroup@24..38
+        Whitespace@24..29 "\n    "
+        Ident@29..35 "answer"
+        LParen@35..36 "("
+        RParen@36..37 ")"
+        Whitespace@37..38 "\n"
+      RBrace@38..39 "}"
+  Whitespace@39..41 "\n\n"
+  ComptimeBlock@41..104
+    ComptimeKw@41..49 "comptime"
+    Whitespace@49..50 " "
+    Block@50..104
+      LBrace@50..51 "{"
+      TokenGroup@51..103
+        Whitespace@51..56 "\n    "
+        Ident@56..62 "inject"
+        LParen@62..63 "("
+        TokensOpen@63..65 "`{"
+        Whitespace@65..66 " "
+        FunctionKw@66..74 "function"
+        Whitespace@74..75 " "
+        Ident@75..81 "answer"
+        LParen@81..82 "("
+        RParen@82..83 ")"
+        Whitespace@83..84 " "
+        Arrow@84..86 "~>"
+        Whitespace@86..87 " "
+        Ident@87..90 "I32"
+        Whitespace@90..91 " "
+        LBrace@91..92 "{"
+        Whitespace@92..93 " "
+        IntLiteral@93..95 "42"
+        Whitespace@95..96 " "
+        RBrace@96..97 "}"
+        Whitespace@97..98 " "
+        TokensClose@98..100 "}`"
+        RParen@100..101 ")"
+        Semicolon@101..102 ";"
+        Whitespace@102..103 "\n"
+      RBrace@103..104 "}"
+  Whitespace@104..105 "\n"
+--- diagnostics ---

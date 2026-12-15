@@ -55,5 +55,5 @@ SourceFile@0..58
       RBrace@56..57 "}"
   Whitespace@57..58 "\n"
 --- diagnostics ---
-error: expected `function`, found `+` @ 26..27 "+"
-  label: expected `function`
+error: expected `function` or `comptime`, found `+` @ 26..27 "+"
+  label: expected `function` or `comptime`
