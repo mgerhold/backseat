@@ -84,6 +84,13 @@ pub enum AstError {
     /// transaction.
     #[error("an AST transaction is already active")]
     TransactionActive,
+    /// An allocation inside a transaction would adopt a node that existed
+    /// before the transaction began, which a rollback could not restore.
+    #[error("{node} existed before the active AST transaction and cannot be adopted inside it")]
+    AdoptsOlderNode {
+        /// The older node.
+        node: NodeId,
+    },
 }
 
 /// One arena: the nodes of one kind, their provenance and their parents,
@@ -176,7 +183,7 @@ pub struct Ast {
     bindings: Arena<Binding>,
     /// The journal of the active transaction, or `None` outside a
     /// transaction.
-    journal: Option<Vec<transaction::Change>>,
+    journal: Option<transaction::Journal>,
 }
 
 impl Ast {
@@ -239,6 +246,9 @@ impl Ast {
     /// or body does not exist, [`AstError::Attached`] if one of them already
     /// has a parent, and [`AstError::TooManyNodes`] if the function arena is
     /// full.
+    ///
+    /// Inside a transaction, returns [`AstError::AdoptsOlderNode`] if one
+    /// of them existed before the transaction began.
     pub fn alloc_function(
         &mut self,
         function: Function,
@@ -309,6 +319,9 @@ impl Ast {
     /// expression does not exist, [`AstError::Attached`] if one of them
     /// already has a parent or occurs twice, and [`AstError::TooManyNodes`]
     /// if the block arena is full.
+    ///
+    /// Inside a transaction, returns [`AstError::AdoptsOlderNode`] if one
+    /// of them existed before the transaction began.
     pub fn alloc_block(
         &mut self,
         block: Block,
@@ -335,6 +348,9 @@ impl Ast {
     /// compile-time expression) does not exist, [`AstError::Attached`] if
     /// one of them already has a parent or occurs twice, and
     /// [`AstError::TooManyNodes`] if the expression arena is full.
+    ///
+    /// Inside a transaction, returns [`AstError::AdoptsOlderNode`] if one
+    /// of them existed before the transaction began.
     pub fn alloc_expr(&mut self, expr: Expr, provenance: Provenance) -> Result<ExprId, AstError> {
         let children: Vec<NodeId> = match &expr {
             Expr::Call { callee, args } => std::iter::once(*callee)
@@ -358,6 +374,9 @@ impl Ast {
     /// of a `comptime let` does not exist, [`AstError::Attached`] if one of
     /// them already has a parent, and [`AstError::TooManyNodes`] if the
     /// statement arena is full.
+    ///
+    /// Inside a transaction, returns [`AstError::AdoptsOlderNode`] if one
+    /// of them existed before the transaction began.
     pub fn alloc_stmt(&mut self, stmt: Stmt, provenance: Provenance) -> Result<StmtId, AstError> {
         let children: [NodeId; 2] = match &stmt {
             Stmt::ComptimeLet {
@@ -512,13 +531,16 @@ impl Ast {
     }
 
     /// Checks that the children of a node about to be allocated exist, are
-    /// detached and are distinct, so that each gets exactly one parent.
+    /// detached and are distinct, so that each gets exactly one parent, and
+    /// inside a transaction that they were allocated in it.
     ///
     /// # Errors
     ///
     /// Returns [`AstError::UnknownNode`] for the first child that does not
-    /// exist and otherwise [`AstError::Attached`] for the first child that
-    /// has a parent or occurs a second time.
+    /// exist, otherwise [`AstError::Attached`] for the first child that
+    /// has a parent or occurs a second time, and otherwise
+    /// [`AstError::AdoptsOlderNode`] for the first child that existed
+    /// before the active transaction.
     fn check_children(&self, children: &[NodeId]) -> Result<(), AstError> {
         for &child in children {
             self.parent_of(child)?;
@@ -528,6 +550,13 @@ impl Ast {
             if self.parent_of(child)?.is_some() || earlier.contains(&child) {
                 return Err(AstError::Attached { node: child });
             }
+        }
+        if let Some(journal) = &self.journal
+            && let Some(&child) = children
+                .iter()
+                .find(|&&child| journal.existed_before(child))
+        {
+            return Err(AstError::AdoptsOlderNode { node: child });
         }
         Ok(())
     }
