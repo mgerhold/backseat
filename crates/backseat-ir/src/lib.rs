@@ -5,7 +5,7 @@
 //! and basic blocks of statements ended by a terminator; it does not require
 //! SSA (architecture document §3.3). This crate defines the Milestone 1
 //! subset (constants, direct calls and returns), extended by the unit type
-//! of Milestone 3a.
+//! and the token-sequence type of Milestone 3a.
 //!
 //! # Structure
 //!
@@ -22,12 +22,18 @@
 //!   and continues at a target block.
 //! - Types ([`Type`]) are `I32`, the unit type `Unit` (decision record
 //!   0013-compile-time-blocks, §4), whose only value is the constant
-//!   `const unit`, and the per-function type of a function reference, the
-//!   type of a function [`Constant`] such as a callee. `Unit` is an
-//!   ordinary type in BIR: a function without a useful result returns it,
-//!   and the value of an expression statement is stored in a local that is
-//!   never read, also if it is a unit value. Only native code generation
-//!   erases it.
+//!   `const unit`, the compile-time-only type `TokenSequence` (decision
+//!   record 0016-token-sequences-and-inject, §2), and the per-function type
+//!   of a function reference, the type of a function [`Constant`] such as a
+//!   callee. `Unit` is an ordinary type in BIR: a function without a useful
+//!   result returns it, and the value of an expression statement is stored
+//!   in a local that is never read, also if it is a unit value. Only native
+//!   code generation erases it.
+//! - A value of type `TokenSequence` is a [`TokenSequenceHandle`], an
+//!   opaque reference to a token sequence that the host owns; its constant
+//!   is dumped as `const tokens0`. BIR never looks into a sequence. The type
+//!   has no runtime representation: native code generation lowers every
+//!   function that involves it with a body that traps.
 //!
 //! Construction does not enforce the structural rules, so a BIR program can
 //! be built step by step and inspected while incomplete.
@@ -115,5 +121,5 @@ pub use instruction::{
     BasicBlock, Operand, Place, Statement, StatementKind, Terminator, TerminatorKind,
 };
 pub use program::{CapacityError, Function, LocalDecl, Program, Signature};
-pub use ty::{Constant, Type};
+pub use ty::{Constant, TokenSequenceHandle, Type};
 pub use validate::{Location, Position, ValidationError};

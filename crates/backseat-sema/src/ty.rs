@@ -8,7 +8,8 @@ use backseat_ast::FunctionId;
 /// such as `I32` is only a name, and [`Database::resolve_type`](crate::Database::resolve_type)
 /// determines the type it denotes.
 ///
-/// A type expression can denote [`Type::I32`] or [`Type::Unit`]. Bare
+/// A type expression can denote [`Type::I32`], [`Type::Unit`] or
+/// [`Type::TokenSequence`]. Bare
 /// function names used as values have a [function type](Type::Function)
 /// (decision 0005-milestone-1-grammar, §8).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -20,6 +21,13 @@ pub enum Type {
     /// provided by the provisional built-in scope. Its only value is the
     /// literal `unit`; it is the type of a body without a tail expression.
     Unit,
+    /// The compile-time-only type `TokenSequence` of token-sequence literals
+    /// (decision 0016-token-sequences-and-inject, §2), provided by the
+    /// provisional built-in scope. Its values exist only during
+    /// compile-time execution: they can be returned and bound with
+    /// `comptime let`, but not transferred to runtime, and a function whose
+    /// signature involves the type is compile-time-only.
+    TokenSequence,
     /// The type of a bare function name: the function itself as a value.
     ///
     /// Each declared function has its own function type, identified by the
@@ -57,5 +65,6 @@ mod tests {
         assert!(Type::Error.is_error());
         assert!(!Type::I32.is_error());
         assert!(!Type::Unit.is_error());
+        assert!(!Type::TokenSequence.is_error());
     }
 }

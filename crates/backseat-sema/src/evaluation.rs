@@ -1565,13 +1565,13 @@ fn too_deep_diagnostic(
     nesting_diagnostic(db, site, format!("nesting: {chain} ({})", levels(depth)))
 }
 
-/// The chain of function names `names` in the note of `E0044`, joined with
-/// arrows; an `open` chain, the walk along a cycle, continues with an
+/// The chain of function names `names` in the note of `E0044` (and of the
+/// runtime chain of `E0048`), joined with arrows; an `open` chain, the walk along a cycle, continues with an
 /// ellipsis. A chain of more than [`MAX_CHAIN_NAMES`] names is shortened to
 /// its first [`SHORTENED_CHAIN_HEAD`] names and an ellipsis, followed by
 /// its last name unless it is open: `f6 → f7 → f8 → … → f70`, and
 /// `a → b → c → …` for a cycle.
-fn chain_note(names: &[String], open: bool) -> String {
+pub(crate) fn chain_note(names: &[String], open: bool) -> String {
     let shortened = names.len() > MAX_CHAIN_NAMES;
     let shown = if shortened {
         names.get(..SHORTENED_CHAIN_HEAD).unwrap_or(names)

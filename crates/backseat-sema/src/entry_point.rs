@@ -63,7 +63,7 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
 fn return_type_diagnostic(return_type: &Type, span: Option<Span>) -> Option<Diagnostic> {
     match return_type {
         Type::I32 | Type::Error => None,
-        Type::Unit | Type::Function(_) => Some(with_primary(
+        Type::Unit | Type::TokenSequence | Type::Function(_) => Some(with_primary(
             Diagnostic::error("`main` must return `I32`").with_code(MAIN_RETURN_TYPE),
             span,
             "expected `I32`",

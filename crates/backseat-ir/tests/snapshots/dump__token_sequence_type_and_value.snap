@@ -1,0 +1,20 @@
+---
+source: crates/backseat-ir/tests/dump.rs
+expression: program.dump()
+---
+function fn0 make() ~> TokenSequence {
+    local %0: TokenSequence // return place
+    bb0:
+        %0 = const tokens0
+        return
+}
+
+function fn1 emit() ~> Unit {
+    local %0: Unit // return place
+    local %1: TokenSequence
+    bb0:
+        %1 = call const fn0() on_return bb1
+    bb1:
+        %0 = const unit
+        return
+}

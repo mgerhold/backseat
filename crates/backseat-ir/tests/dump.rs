@@ -4,7 +4,8 @@
 
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Program, Statement, Terminator, Type,
+    BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Program, Statement, Terminator,
+    TokenSequenceHandle, Type,
 };
 
 /// The BIR of the Milestone 1 reference program `examples/answer.bs`:
@@ -162,6 +163,43 @@ fn unit_type_and_value() {
     ))
     .unwrap();
     program.add_function(main).unwrap();
+
+    assert_eq!(program.validate(), Ok(()));
+    insta::assert_snapshot!(program.dump());
+}
+
+#[test]
+fn token_sequence_type_and_value() {
+    // `function make() ~> TokenSequence { `{ x }` }` and a caller that
+    // discards the result of a call of it in a temporary local.
+    let mut program = Program::new();
+    let mut make = Function::new("make", [], Type::TokenSequence).unwrap();
+    make.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::TokenSequence(TokenSequenceHandle::new(0)).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let make = program.add_function(make).unwrap();
+
+    let mut emit = Function::new("emit", [], Type::Unit).unwrap();
+    let discarded = emit.add_local(Type::TokenSequence).unwrap();
+    emit.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(make, Vec::new(), discarded.into(), BlockId::new(1)),
+    ))
+    .unwrap();
+    emit.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::Unit.into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(emit).unwrap();
 
     assert_eq!(program.validate(), Ok(()));
     insta::assert_snapshot!(program.dump());

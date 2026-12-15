@@ -1,0 +1,13 @@
+function make() ~> TokenSequence {
+    `{ function answer() ~> I32 { 42 } }`
+}
+
+function emit() ~> Unit {
+    `{ x }`;
+}
+
+function main() ~> I32 {
+    make();
+    emit();
+    0
+}
