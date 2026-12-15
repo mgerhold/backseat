@@ -85,6 +85,34 @@ node_id!(
     "binding"
 );
 
+/// A declaration of the file root (decision 0014, §1).
+///
+/// Declarations are the nodes that the file root lists and that
+/// [`Ast::insert_decl`](crate::Ast::insert_decl) and the other declaration
+/// edits operate on. Milestone 3a adds compile-time blocks as a second kind
+/// once the parser produces them; until then, every declaration is a
+/// function.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum DeclId {
+    /// A function declaration.
+    Function(FunctionId),
+}
+
+impl From<FunctionId> for DeclId {
+    fn from(id: FunctionId) -> Self {
+        Self::Function(id)
+    }
+}
+
+/// Formats the ID of the declaration, e.g. `fn0`.
+impl fmt::Display for DeclId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Function(id) => id.fmt(f),
+        }
+    }
+}
+
 /// ID of any node of an [`Ast`](crate::Ast), including the file root.
 ///
 /// Used where an API accepts nodes of every kind, such as
@@ -128,6 +156,14 @@ impl fmt::Display for NodeId {
 impl From<FunctionId> for NodeId {
     fn from(id: FunctionId) -> Self {
         Self::Function(id)
+    }
+}
+
+impl From<DeclId> for NodeId {
+    fn from(id: DeclId) -> Self {
+        match id {
+            DeclId::Function(id) => Self::Function(id),
+        }
     }
 }
 
@@ -236,6 +272,14 @@ mod tests {
                 "root", "fn0", "params1", "type2", "block3", "expr4", "stmt5", "binding6"
             ]
         );
+    }
+
+    #[test]
+    fn declaration_ids_convert_to_node_ids_and_display_as_them() {
+        let decl = DeclId::from(FunctionId::new(3));
+        assert_eq!(decl, DeclId::Function(FunctionId::new(3)));
+        assert_eq!(NodeId::from(decl), NodeId::Function(FunctionId::new(3)));
+        assert_eq!(decl.to_string(), "fn3");
     }
 
     #[test]

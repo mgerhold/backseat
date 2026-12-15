@@ -86,7 +86,7 @@ impl Function {
         self.name.as_ref()
     }
 
-    /// Replaces the name; used by [`Ast::set_function_name`](crate::Ast::set_function_name).
+    /// Replaces the name; used by [`Ast::rename_function`](crate::Ast::rename_function).
     pub(crate) fn set_name(&mut self, name: Option<Ident>) {
         self.name = name;
     }
@@ -181,6 +181,12 @@ impl Block {
     #[must_use]
     pub const fn tail(&self) -> Option<ExprId> {
         self.tail
+    }
+
+    /// Replaces the tail expression; used by the expression edits of the
+    /// [`Ast`](crate::Ast).
+    pub(crate) const fn set_tail(&mut self, tail: Option<ExprId>) {
+        self.tail = tail;
     }
 }
 
@@ -339,6 +345,12 @@ impl ArgumentList {
     #[must_use]
     pub const fn is_malformed(&self) -> bool {
         self.malformed
+    }
+
+    /// Mutable access to the arguments; used by the expression edits of the
+    /// [`Ast`](crate::Ast).
+    pub(crate) const fn args_mut(&mut self) -> &mut Vec<ExprId> {
+        &mut self.args
     }
 }
 
