@@ -63,13 +63,18 @@ pub(crate) fn infer(db: &Database) -> ExprTypes {
 }
 
 /// The root expressions of a body in source order: the initializers of its
-/// statements, then its tail expression.
+/// `comptime let` statements, then its tail expression.
+///
+/// Expression statements are not checked yet (#207): like error nodes, they
+/// are skipped, and building the BIR of a body that contains one is an
+/// internal error ([`BirBuildError::Unsupported`](crate::BirBuildError::Unsupported)).
 fn body_roots(db: &Database, block: &Block) -> Vec<ExprId> {
     block
         .statements()
         .iter()
         .filter_map(|&statement| match db.ast().stmt(statement)? {
             Stmt::ComptimeLet { initializer, .. } => Some(*initializer),
+            Stmt::Expr { .. } => None,
         })
         .chain(block.tail())
         .collect()
@@ -109,7 +114,9 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                     .unwrap_or(Type::Error),
                 Some(Definition::Binding(_) | Definition::BuiltinType(_)) | None => Type::Error,
             },
-            Some(Expr::Error) | None => Type::Error,
+            // The unit and token-sequence literals are not checked yet
+            // (#207, #208) and are treated like error nodes.
+            Some(Expr::Unit | Expr::TokenSequence(_) | Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -306,7 +313,7 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             Some(Expr::Comptime { operand }) => {
                 diagnostics.extend(check_transfer(db, id, *operand));
             }
-            Some(Expr::Error) | None => {}
+            Some(Expr::Unit | Expr::TokenSequence(_) | Expr::Error) | None => {}
         }
     }
 }

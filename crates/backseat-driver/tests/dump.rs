@@ -5,7 +5,7 @@
 //! (`backseat-cli/tests/dump.rs`).
 #![cfg(test)]
 
-use backseat_base::Target;
+use backseat_base::{LineIndex, Target};
 use backseat_driver::{Compilation, DumpOutcome, DumpStage};
 use tempfile::TempDir;
 
@@ -61,7 +61,10 @@ fn dumps_come_from_the_owning_crates() {
     );
     assert_eq!(
         dump(&compilation, DumpStage::Ast),
-        compilation.database().ast().dump()
+        compilation
+            .database()
+            .ast()
+            .dump(&LineIndex::new(compilation.database().source_text()).unwrap())
     );
     let bir = dump(&compilation, DumpStage::Bir);
     assert!(bir.contains("function fn0 answer() ~> I32 {"), "{bir}");
@@ -104,7 +107,10 @@ fn syntax_stages_are_dumped_for_files_with_errors() {
     );
     assert_eq!(
         dump(&compilation, DumpStage::Ast),
-        compilation.database().ast().dump()
+        compilation
+            .database()
+            .ast()
+            .dump(&LineIndex::new(compilation.database().source_text()).unwrap())
     );
     assert!(dump(&compilation, DumpStage::Ast).contains("missing"));
 }

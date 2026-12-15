@@ -7,20 +7,36 @@
 
 use std::fmt;
 
-use backseat_base::FileId;
+use backseat_base::{FileId, LineIndex, Span};
 
 use crate::ast::Ast;
-use crate::id::{BindingId, BlockId, ExprId, FunctionId, ParamListId, StmtId, TypeExprId};
-use crate::node::{ArgumentList, Expr, Ident, Stmt, TypeExpr};
+use crate::id::{
+    BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, FunctionId, ParamListId, StmtId,
+    TypeExprId,
+};
+use crate::node::{ArgumentList, Expr, Ident, Stmt, Token, TypeExpr};
 use crate::provenance::Provenance;
 
 impl Ast {
     /// Returns the textual dump of the AST: the file root and, below it, the
-    /// tree of every function declaration in source order.
+    /// tree of every declaration in the order of the file root.
+    ///
+    /// `lines` is the line index of the source text, from which the name
+    /// `comptime@L:C` of a compile-time block is derived
+    /// ([`Ast::comptime_block_name`]).
     #[must_use]
-    pub fn dump(&self) -> String {
-        self.to_string()
+    pub fn dump(&self, lines: &LineIndex) -> String {
+        Dump { ast: self, lines }.to_string()
     }
+}
+
+/// The [dump](Ast::dump) of an AST, with the line index for the names of
+/// compile-time blocks.
+struct Dump<'ast> {
+    /// The dumped AST.
+    ast: &'ast Ast,
+    /// The line index of the source text.
+    lines: &'ast LineIndex,
 }
 
 /// A node that remains to be written, with its depth and the role it has in
@@ -39,6 +55,8 @@ struct Pending<'ast> {
 enum Node<'ast> {
     /// A function declaration.
     Function(FunctionId),
+    /// A compile-time block.
+    ComptimeBlock(ComptimeBlockId),
     /// The name of a function declaration, which may be missing.
     Name(Option<&'ast Ident>),
     /// A parameter list.
@@ -55,25 +73,37 @@ enum Node<'ast> {
     Stmt(StmtId),
     /// A binding.
     Binding(BindingId),
+    /// A token of a token-sequence literal.
+    Token(&'ast Token),
 }
 
 /// Formats the AST as its [dump](Ast::dump).
 ///
 /// The tree is traversed with an explicit stack instead of recursion, so
 /// deeply nested expressions cannot overflow the call stack.
-impl fmt::Display for Ast {
+impl fmt::Display for Dump<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ast = self.ast;
         f.write_str("file")?;
-        write_provenance(f, Some(self.root_provenance()), None)?;
+        if let Some(span) = ast.root_provenance().span() {
+            write_span(f, span, None)?;
+        }
         writeln!(f)?;
-        let root_file = self.root_provenance().span().map(backseat_base::Span::file);
+        let root_file = ast.root_provenance().span().map(Span::file);
 
-        let mut stack: Vec<Pending<'_>> = self
-            .functions()
-            .map(|(id, _)| Pending {
-                depth: 1,
-                label: "function",
-                node: Node::Function(id),
+        let mut stack: Vec<Pending<'_>> = ast
+            .decls()
+            .map(|decl| match decl {
+                DeclId::Function(id) => Pending {
+                    depth: 1,
+                    label: "function",
+                    node: Node::Function(id),
+                },
+                DeclId::ComptimeBlock(id) => Pending {
+                    depth: 1,
+                    label: "comptime block",
+                    node: Node::ComptimeBlock(id),
+                },
             })
             .collect();
         stack.reverse();
@@ -84,8 +114,10 @@ impl fmt::Display for Ast {
             }
             write!(f, "{label}: ")?;
             let mut children = Vec::new();
-            let provenance = self.write_node(f, node, &mut children)?;
-            write_provenance(f, provenance, root_file)?;
+            let span = self.write_node(f, node, &mut children)?;
+            if let Some(span) = span {
+                write_span(f, span, root_file)?;
+            }
             writeln!(f)?;
             // The children are in order; push them so that they pop in order.
             stack.extend(children.into_iter().rev().map(|(label, node)| Pending {
@@ -98,26 +130,38 @@ impl fmt::Display for Ast {
     }
 }
 
-impl Ast {
+impl<'ast> Dump<'ast> {
     /// Writes the ID and the details of `node`, appends its children with
-    /// their roles to `children` in order and returns its provenance.
-    fn write_node<'ast>(
-        &'ast self,
+    /// their roles to `children` in order and returns its source span.
+    fn write_node(
+        &self,
         f: &mut fmt::Formatter<'_>,
         node: Node<'ast>,
         children: &mut Vec<(&'static str, Node<'ast>)>,
-    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+    ) -> Result<Option<Span>, fmt::Error> {
+        let ast = self.ast;
         let mut child = |label, node| children.push((label, node));
         let provenance = match node {
             Node::Function(id) => {
                 write!(f, "{id}")?;
-                if let Some(function) = self.function(id) {
+                if let Some(function) = ast.function(id) {
                     child("name", Node::Name(function.name()));
                     child("params", Node::ParamList(function.params()));
                     child("return type", Node::TypeExpr(function.return_type()));
                     child("body", Node::Block(function.body()));
                 }
-                self.provenance(id)
+                ast.provenance(id)
+            }
+            Node::ComptimeBlock(id) => {
+                write!(f, "{id} {}", ast.comptime_block_name(id, self.lines))?;
+                if let Some(block) = ast.comptime_block(id) {
+                    child("body", Node::Block(block.body()));
+                }
+                ast.provenance(id)
+            }
+            Node::Token(token) => {
+                write!(f, "{:?} {:?}", token.kind(), token.text())?;
+                return Ok(Some(token.span()));
             }
             Node::Name(None) => {
                 f.write_str("<missing>")?;
@@ -129,20 +173,20 @@ impl Ast {
             }
             Node::ParamList(id) => {
                 write!(f, "{id}")?;
-                self.provenance(id)
+                ast.provenance(id)
             }
             Node::TypeExpr(id) => {
                 write!(f, "{id}")?;
-                match self.type_expr(id) {
+                match ast.type_expr(id) {
                     Some(TypeExpr::Name(name)) => write!(f, " name {name:?}")?,
                     Some(TypeExpr::Error) => f.write_str(" error")?,
                     None => {}
                 }
-                self.provenance(id)
+                ast.provenance(id)
             }
             Node::Block(id) => {
                 write!(f, "{id}")?;
-                if let Some(block) = self.block(id) {
+                if let Some(block) = ast.block(id) {
                     for statement in block.statements() {
                         child("statement", Node::Stmt(*statement));
                     }
@@ -150,36 +194,26 @@ impl Ast {
                         child("tail", Node::Expr(tail));
                     }
                 }
-                self.provenance(id)
+                ast.provenance(id)
             }
             Node::Expr(id) => {
                 write!(f, "{id}")?;
                 self.write_expr_details(f, id, children)?;
-                self.provenance(id)
+                ast.provenance(id)
             }
             Node::Stmt(id) => {
                 write!(f, "{id}")?;
-                match self.stmt(id) {
-                    Some(Stmt::ComptimeLet {
-                        binding,
-                        initializer,
-                    }) => {
-                        f.write_str(" comptime let")?;
-                        child("binding", Node::Binding(*binding));
-                        child("initializer", Node::Expr(*initializer));
-                    }
-                    None => {}
-                }
-                self.provenance(id)
+                self.write_stmt_details(f, id, children)?;
+                ast.provenance(id)
             }
             Node::Binding(id) => {
                 write!(f, "{id}")?;
-                match self.binding(id).map(crate::Binding::name) {
+                match ast.binding(id).map(crate::Binding::name) {
                     Some(Some(name)) => write!(f, " {:?}", name.text())?,
                     Some(None) => f.write_str(" <missing>")?,
                     None => {}
                 }
-                self.provenance(id)
+                ast.provenance(id)
             }
             Node::Arguments(args) => {
                 f.write_str(if args.is_malformed() {
@@ -193,18 +227,43 @@ impl Ast {
                 Some(args.provenance())
             }
         };
-        Ok(provenance)
+        Ok(provenance.and_then(Provenance::span))
+    }
+
+    /// Writes the details of the statement `id` and appends its children
+    /// with their roles to `children` in order.
+    fn write_stmt_details(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        id: StmtId,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> fmt::Result {
+        match self.ast.stmt(id) {
+            Some(Stmt::ComptimeLet {
+                binding,
+                initializer,
+            }) => {
+                children.push(("binding", Node::Binding(*binding)));
+                children.push(("initializer", Node::Expr(*initializer)));
+                f.write_str(" comptime let")
+            }
+            Some(Stmt::Expr { expr }) => {
+                children.push(("expression", Node::Expr(*expr)));
+                f.write_str(" expression")
+            }
+            None => Ok(()),
+        }
     }
 
     /// Writes the details of the expression `id` and appends its children
     /// with their roles to `children` in order.
-    fn write_expr_details<'ast>(
-        &'ast self,
+    fn write_expr_details(
+        &self,
         f: &mut fmt::Formatter<'_>,
         id: ExprId,
         children: &mut Vec<(&'static str, Node<'ast>)>,
     ) -> fmt::Result {
-        match self.expr(id) {
+        match self.ast.expr(id) {
             Some(Expr::IntLiteral(value)) => write!(f, " int {value}"),
             Some(Expr::Name(name)) => write!(f, " name {name:?}"),
             Some(Expr::Call { callee, args }) => {
@@ -216,29 +275,27 @@ impl Ast {
                 children.push(("operand", Node::Expr(*operand)));
                 f.write_str(" comptime")
             }
+            Some(Expr::Unit) => f.write_str(" unit"),
+            Some(Expr::TokenSequence(tokens)) => {
+                for token in tokens.tokens() {
+                    children.push(("token", Node::Token(token)));
+                }
+                f.write_str(" tokens")
+            }
             Some(Expr::Error) => f.write_str(" error"),
             None => Ok(()),
         }
     }
 }
 
-/// Writes ` @ <start>..<end>` for a source provenance, with the file ID
-/// before the range if the span is not in `root_file`.
-fn write_provenance(
-    f: &mut fmt::Formatter<'_>,
-    provenance: Option<&Provenance>,
-    root_file: Option<FileId>,
-) -> fmt::Result {
-    match provenance {
-        None => Ok(()),
-        Some(Provenance::Source(span)) => {
-            let range = span.range();
-            let (start, end) = (u32::from(range.start()), u32::from(range.end()));
-            if Some(span.file()) == root_file {
-                write!(f, " @ {start}..{end}")
-            } else {
-                write!(f, " @ {} {start}..{end}", span.file())
-            }
-        }
+/// Writes ` @ <start>..<end>` for a span, with the file ID before the range
+/// if the span is not in `root_file`.
+fn write_span(f: &mut fmt::Formatter<'_>, span: Span, root_file: Option<FileId>) -> fmt::Result {
+    let range = span.range();
+    let (start, end) = (u32::from(range.start()), u32::from(range.end()));
+    if Some(span.file()) == root_file {
+        write!(f, " @ {start}..{end}")
+    } else {
+        write!(f, " @ {} {start}..{end}", span.file())
     }
 }

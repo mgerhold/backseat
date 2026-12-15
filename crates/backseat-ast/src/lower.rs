@@ -11,7 +11,10 @@ use backseat_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken}
 use crate::ast::{Ast, AstError};
 use crate::id::{BlockId, ExprId, ParamListId, StmtId, TypeExprId};
 use crate::int_value::IntValue;
-use crate::node::{ArgumentList, Binding, Block, Expr, Function, Ident, ParamList, Stmt, TypeExpr};
+use crate::node::{
+    ArgumentList, Binding, Block, ComptimeBlock, Expr, Function, Ident, ParamList, Stmt, Token,
+    TokenSequence, TypeExpr,
+};
 use crate::provenance::Provenance;
 
 /// Lowers the CST of a parsed file to an AST.
@@ -43,8 +46,13 @@ pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
             source_file.syntax().text_range(),
         ))),
     };
-    for function in source_file.functions() {
-        lowerer.function(&function)?;
+    // Functions and compile-time blocks, in source order.
+    for node in source_file.syntax().children() {
+        if let Some(function) = cst::Function::cast(node.clone()) {
+            lowerer.function(&function)?;
+        } else if let Some(block) = cst::ComptimeBlock::cast(node) {
+            lowerer.comptime_block(&block)?;
+        }
     }
     Ok(lowerer.ast)
 }
@@ -147,6 +155,23 @@ impl Lowerer {
         Ok(())
     }
 
+    /// Lowers a compile-time block and adds it to the file root.
+    fn comptime_block(&mut self, block: &cst::ComptimeBlock) -> Result<(), AstError> {
+        let syntax = block.syntax();
+        let body = if let Some(body) = block.body() {
+            self.block(&body)?
+        } else {
+            // The parser always creates the body; without one, the block
+            // is incomplete, like a function without a body.
+            let range = gap(syntax, None);
+            let tail = self.lower_expr(Operand::Error(range))?;
+            self.alloc_block(Vec::new(), Some(tail), range)?
+        };
+        self.ast
+            .add_comptime_block(ComptimeBlock::new(body), self.source(syntax.text_range()))?;
+        Ok(())
+    }
+
     /// Allocates an empty parameter list with the range.
     fn param_list(&mut self, range: TextRange) -> Result<ParamListId, AstError> {
         let provenance = self.source(range);
@@ -189,18 +214,22 @@ impl Lowerer {
         }
     }
 
-    /// Lowers a body: its statements in source order, then its tail.
+    /// Lowers a body of a function or a compile-time block: its statements
+    /// in source order, then its tail.
     fn block(&mut self, block: &cst::Block) -> Result<BlockId, AstError> {
         let range = block.syntax().text_range();
-        // The elements that are not `comptime let` statements are the tail
-        // segment. Expression statements (decision 0013) are not lowered
-        // yet (#203): they make the tail segment erroneous.
+        // The elements that are not statements are the tail segment.
         let mut statements = Vec::new();
         let mut contents: Vec<SyntaxElement> = Vec::new();
         if let Some(group) = block.token_group() {
             for element in group.syntax().children_with_tokens() {
-                match element.as_node().cloned().and_then(cst::ComptimeLet::cast) {
-                    Some(statement) => statements.push(self.comptime_let(&statement)?),
+                match element.as_node().cloned().and_then(cst::Stmt::cast) {
+                    Some(cst::Stmt::ComptimeLet(statement)) => {
+                        statements.push(self.comptime_let(&statement)?);
+                    }
+                    Some(cst::Stmt::Expr(statement)) => {
+                        statements.push(self.expr_stmt(&statement)?);
+                    }
                     None => contents.push(element),
                 }
             }
@@ -267,6 +296,24 @@ impl Lowerer {
         )
     }
 
+    /// Lowers an expression statement: its expression.
+    fn expr_stmt(&mut self, statement: &cst::ExprStmt) -> Result<StmtId, AstError> {
+        let syntax = statement.syntax();
+        let semicolon = statement
+            .semicolon()
+            .map(|token| token.text_range().start());
+        // The parser creates an expression statement only for an expression
+        // followed by `;`; the other cases keep a CST without them lowerable.
+        let expr = match statement.expression() {
+            Some(expr) if semicolon.is_some() => Operand::Expr(expr),
+            Some(expr) => Operand::Error(expr.syntax().text_range()),
+            None => Operand::Error(gap(syntax, semicolon)),
+        };
+        let expr = self.lower_expr(expr)?;
+        let provenance = self.source(syntax.text_range());
+        self.ast.alloc_stmt(Stmt::Expr { expr }, provenance)
+    }
+
     /// Lowers an expression and returns its ID.
     ///
     /// Calls and compile-time expressions nest arbitrarily deeply in their
@@ -290,11 +337,9 @@ impl Lowerer {
                         literal.syntax().text_range(),
                     )
                 }
-                // The unit and token-sequence literals (decisions 0013 and
-                // 0016) are not lowered yet (#203).
-                Operand::Expr(cst::Expr::Unit(unit)) => (Expr::Error, unit.syntax().text_range()),
+                Operand::Expr(cst::Expr::Unit(unit)) => (Expr::Unit, unit.syntax().text_range()),
                 Operand::Expr(cst::Expr::TokenSequence(tokens)) => {
-                    (Expr::Error, tokens.syntax().text_range())
+                    (self.token_sequence(&tokens), tokens.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::NameRef(name)) => (
                     name.ident()
@@ -376,6 +421,28 @@ impl Lowerer {
                 done = self.ast.alloc_expr(expr, self.source(call.range))?;
             }
         }
+    }
+}
+
+impl Lowerer {
+    /// The expression of a token-sequence literal: its unparsed contents
+    /// with the kind, text and span of each token, or an error if the
+    /// literal is unclosed (incomplete, reported by the parser).
+    fn token_sequence(&self, literal: &cst::TokenSequence) -> Expr {
+        if literal.close().is_none() {
+            return Expr::Error;
+        }
+        let tokens = literal
+            .contents()
+            .map(|token| {
+                Token::new(
+                    token.kind(),
+                    token.text(),
+                    Span::new(self.file, token.text_range()),
+                )
+            })
+            .collect();
+        Expr::TokenSequence(TokenSequence::new(tokens))
     }
 }
 

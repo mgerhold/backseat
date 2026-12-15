@@ -1,0 +1,99 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+assertion_line: 758
+expression: "render_all(&[\"function f() ~> I32 { `{}` }\",\n\"function f() ~> I32 { `{ a /* b */\\n  // c\\n}` }\",\n\"function f() ~> I32 { `{ `{ x }` { comptime y } ( }` }\",\n\"comptime { inject(`{ function g() ~> I32 { 1 } }`); `{ }`; }\",])"
+---
+--- source ---
+function f() ~> I32 { `{}` }
+--- ast ---
+file @ file #0 0..28
+  function: fn0 @ 0..28
+    name: "f" @ 9..10
+    params: params0 @ 10..12
+    return type: type0 name "I32" @ 16..19
+    body: block0 @ 20..28
+      tail: expr0 tokens @ 22..26
+--- syntax diagnostics ---
+
+--- source ---
+function f() ~> I32 { `{ a /* b */
+  // c
+}` }
+--- ast ---
+file @ file #0 0..46
+  function: fn0 @ 0..46
+    name: "f" @ 9..10
+    params: params0 @ 10..12
+    return type: type0 name "I32" @ 16..19
+    body: block0 @ 20..46
+      tail: expr0 tokens @ 22..44
+        token: Whitespace " " @ 24..25
+        token: Ident "a" @ 25..26
+        token: Whitespace " " @ 26..27
+        token: BlockComment "/* b */" @ 27..34
+        token: Whitespace "\n  " @ 34..37
+        token: LineComment "// c" @ 37..41
+        token: Whitespace "\n" @ 41..42
+--- syntax diagnostics ---
+
+--- source ---
+function f() ~> I32 { `{ `{ x }` { comptime y } ( }` }
+--- ast ---
+file @ file #0 0..54
+  function: fn0 @ 0..54
+    name: "f" @ 9..10
+    params: params0 @ 10..12
+    return type: type0 name "I32" @ 16..19
+    body: block0 @ 20..54
+      tail: expr0 tokens @ 22..52
+        token: Whitespace " " @ 24..25
+        token: TokensOpen "`{" @ 25..27
+        token: Whitespace " " @ 27..28
+        token: Ident "x" @ 28..29
+        token: Whitespace " " @ 29..30
+        token: TokensClose "}`" @ 30..32
+        token: Whitespace " " @ 32..33
+        token: LBrace "{" @ 33..34
+        token: Whitespace " " @ 34..35
+        token: ComptimeKw "comptime" @ 35..43
+        token: Whitespace " " @ 43..44
+        token: Ident "y" @ 44..45
+        token: Whitespace " " @ 45..46
+        token: RBrace "}" @ 46..47
+        token: Whitespace " " @ 47..48
+        token: LParen "(" @ 48..49
+        token: Whitespace " " @ 49..50
+--- syntax diagnostics ---
+
+--- source ---
+comptime { inject(`{ function g() ~> I32 { 1 } }`); `{ }`; }
+--- ast ---
+file @ file #0 0..60
+  comptime block: comptime0 comptime@1:1 @ 0..60
+    body: block0 @ 9..60
+      statement: stmt0 expression @ 11..51
+        expression: expr2 call @ 11..50
+          callee: expr0 name "inject" @ 11..17
+          arguments: list @ 17..50
+            argument: expr1 tokens @ 18..49
+              token: Whitespace " " @ 20..21
+              token: FunctionKw "function" @ 21..29
+              token: Whitespace " " @ 29..30
+              token: Ident "g" @ 30..31
+              token: LParen "(" @ 31..32
+              token: RParen ")" @ 32..33
+              token: Whitespace " " @ 33..34
+              token: Arrow "~>" @ 34..36
+              token: Whitespace " " @ 36..37
+              token: Ident "I32" @ 37..40
+              token: Whitespace " " @ 40..41
+              token: LBrace "{" @ 41..42
+              token: Whitespace " " @ 42..43
+              token: IntLiteral "1" @ 43..44
+              token: Whitespace " " @ 44..45
+              token: RBrace "}" @ 45..46
+              token: Whitespace " " @ 46..47
+      statement: stmt1 expression @ 52..58
+        expression: expr3 tokens @ 52..57
+          token: Whitespace " " @ 54..55
+--- syntax diagnostics ---

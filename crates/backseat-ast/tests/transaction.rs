@@ -1,19 +1,22 @@
 //! Tests of the transactions of the AST store (decision 0014, §2): begin,
 //! commit and rollback; the transaction requirement of every edit; the
 //! declarations returned by a rollback; and generated sequences of edits
-//! whose rollback restores the store exactly.
+//! whose rollback restores the store exactly. Both kinds of declarations,
+//! functions and compile-time blocks, and expression statements take part.
 #![cfg(test)]
 
 use backseat_ast::{
-    ArgumentList, Ast, AstError, Block, BlockId, DeclId, DeclPosition, Expr, ExprId, ExprSlot,
-    Function, FunctionId, Ident, IntValue, NodeId, ParamList, Provenance, RolledBack, Stmt,
-    TypeExpr, lower,
+    ArgumentList, Ast, AstError, Block, BlockId, ComptimeBlock, ComptimeBlockId, DeclId,
+    DeclPosition, Expr, ExprId, ExprSlot, Function, FunctionId, Ident, IntValue, NodeId, ParamList,
+    Provenance, RolledBack, Stmt, StmtId, TypeExpr, lower,
 };
-use backseat_base::{SourceMap, Span, TextRange, TextSize};
+use backseat_base::{LineIndex, SourceMap, Span, TextRange, TextSize};
 
-/// A file with calls with arguments, a `comptime let`, a compile-time
-/// expression and a body without a tail.
+/// A file with calls with arguments, a compile-time block with expression
+/// statements, the unit literal and a token-sequence literal, a
+/// `comptime let`, a compile-time expression and a body without a tail.
 const PROGRAM: &str = "function a() ~> I32 { f(1, g(2, 3)) }\n\
+comptime { h(unit); `{ y }`; k() }\n\
 function b() ~> I32 { comptime let x = g(4); comptime h(x, 5) }\n\
 function c() ~> I32 { }\n\
 function d() ~> I32 { k() }\n";
@@ -24,6 +27,11 @@ fn program() -> Ast {
     let file = sources.add("test.bs", PROGRAM).unwrap();
     let parse = backseat_syntax::parse(file, PROGRAM).unwrap();
     lower(&parse).unwrap()
+}
+
+/// The dump of `ast`, a store whose nodes come from [`PROGRAM`].
+fn dump(ast: &Ast) -> String {
+    ast.dump(&LineIndex::new(PROGRAM).unwrap())
 }
 
 /// Some provenance for nodes built by the tests; `offset` distinguishes
@@ -44,7 +52,12 @@ fn roots(ast: &Ast) -> Vec<FunctionId> {
 
 /// The declarations of the file root, in order.
 fn decls(ast: &Ast) -> Vec<DeclId> {
-    roots(ast).into_iter().map(DeclId::from).collect()
+    ast.decls().collect()
+}
+
+/// The compile-time blocks of the file root, in order.
+fn blocks(ast: &Ast) -> Vec<ComptimeBlockId> {
+    ast.comptime_blocks().map(|(id, _)| id).collect()
 }
 
 /// The tail expression of a function's body.
@@ -75,6 +88,23 @@ fn alloc_function(ast: &mut Ast, name: &str, value: u32) -> FunctionId {
         provenance(value),
     )
     .unwrap()
+}
+
+/// Allocates a detached compile-time block `comptime { name(value); }`.
+fn alloc_block(ast: &mut Ast, name: &str, value: u32) -> ComptimeBlockId {
+    let argument = int(ast, value);
+    let call = call(ast, name, vec![argument]);
+    let statement = ast
+        .alloc_stmt(Stmt::Expr { expr: call }, provenance(value))
+        .unwrap();
+    let body = ast
+        .alloc_block(
+            Block::with_statements(vec![statement], None),
+            provenance(value),
+        )
+        .unwrap();
+    ast.alloc_comptime_block(ComptimeBlock::new(body), provenance(value))
+        .unwrap()
 }
 
 /// Allocates a detached integer literal.
@@ -154,7 +184,9 @@ fn every_edit_is_rejected_without_a_transaction() {
     let [a, b, ..] = roots(&ast)[..] else {
         panic!()
     };
+    let block = blocks(&ast)[0];
     let detached = alloc_function(&mut ast, "new", 7);
+    let detached_block = alloc_block(&mut ast, "new", 9);
     let literal = int(&mut ast, 8);
     let a_tail = tail(&ast, a);
     let b_body = ast.function(b).unwrap().body();
@@ -162,10 +194,14 @@ fn every_edit_is_rejected_without_a_transaction() {
 
     let results = [
         ast.insert_decl(detached.into(), DeclPosition::End),
+        ast.insert_decl(detached_block.into(), DeclPosition::End),
         ast.remove_decl(a.into()),
+        ast.remove_decl(block.into()),
         ast.replace_decl(a.into(), detached.into()),
+        ast.replace_decl(block.into(), detached_block.into()),
         ast.rename_function(a, None),
         ast.move_decl(a.into(), DeclPosition::End),
+        ast.move_decl(block.into(), DeclPosition::End),
         ast.replace_expr(a_tail, literal),
         ast.move_expr(literal, ExprSlot::Tail(b_body)),
     ];
@@ -192,7 +228,7 @@ fn the_transaction_requirement_is_checked_before_other_preconditions() {
 }
 
 #[test]
-fn allocation_works_inside_a_transaction_but_add_function_is_refused() {
+fn allocation_works_inside_a_transaction_but_the_building_methods_are_refused() {
     let mut ast = program();
     ast.begin().unwrap();
     let function = alloc_function(&mut ast, "new", 1);
@@ -213,10 +249,24 @@ fn allocation_works_inside_a_transaction_but_add_function_is_refused() {
     );
     assert_eq!(ast, before);
 
-    // Outside the transaction the building method works again.
+    let block = alloc_block(&mut ast, "new", 2);
+    assert_eq!(ast.parent(block), None);
+    let body = ast.alloc_block(Block::new(None), provenance(0)).unwrap();
+    let before = ast.clone();
+    assert_eq!(
+        ast.add_comptime_block(ComptimeBlock::new(body), provenance(0)),
+        Err(AstError::TransactionActive)
+    );
+    assert_eq!(ast, before);
+
+    // Outside the transaction the building methods work again.
     ast.commit().unwrap();
     let added = ast.add_function(built, provenance(0)).unwrap();
     assert_eq!(roots(&ast).last(), Some(&added));
+    let added = ast
+        .add_comptime_block(ComptimeBlock::new(body), provenance(0))
+        .unwrap();
+    assert_eq!(decls(&ast).last(), Some(&DeclId::from(added)));
 }
 
 #[test]
@@ -237,8 +287,9 @@ fn transaction_errors_describe_themselves() {
 type Edit = fn(&mut Ast, Fixture) -> Result<(), AstError>;
 
 /// One edit of each kind on [`program`] with a fresh detached function
-/// `new` and literal; each returns the result of the edit.
-const EDITS: [(&str, Edit); 9] = [
+/// `new`, compile-time block and literal; each returns the result of the
+/// edit.
+const EDITS: [(&str, Edit); 15] = [
     ("insert", |ast, f| {
         ast.insert_decl(f.new.into(), DeclPosition::Before(f.b.into()))
     }),
@@ -276,6 +327,23 @@ const EDITS: [(&str, Edit); 9] = [
             },
         )
     }),
+    ("insert a block", |ast, f| {
+        ast.insert_decl(f.new_block.into(), DeclPosition::After(f.a.into()))
+    }),
+    ("remove a block", |ast, f| ast.remove_decl(f.block.into())),
+    ("replace a block with a function", |ast, f| {
+        ast.replace_decl(f.block.into(), f.new.into())
+    }),
+    ("replace a function with a block", |ast, f| {
+        ast.replace_decl(f.b.into(), f.new_block.into())
+    }),
+    ("move a block", |ast, f| {
+        ast.move_decl(f.block.into(), DeclPosition::Before(f.a.into()))
+    }),
+    (
+        "replace the expression of an expression statement",
+        |ast, f| ast.replace_expr(f.statement_expr, f.literal),
+    ),
 ];
 
 /// The nodes that [`EDITS`] use.
@@ -297,6 +365,12 @@ struct Fixture {
     new: FunctionId,
     /// A detached literal.
     literal: ExprId,
+    /// The compile-time block.
+    block: ComptimeBlockId,
+    /// The expression `h(unit)` of the first statement of `block`.
+    statement_expr: ExprId,
+    /// A detached compile-time block.
+    new_block: ComptimeBlockId,
 }
 
 /// [`program`] with the nodes of a [`Fixture`].
@@ -312,8 +386,13 @@ fn fixture() -> (Ast, Fixture) {
     let argument = args.as_slice()[1];
     let c_body = ast.function(c).unwrap().body();
     let d_call = tail(&ast, d);
+    let block = blocks(&ast)[0];
+    let block_body = ast.comptime_block(block).unwrap().body();
+    let statement = ast.block(block_body).unwrap().statements()[0];
+    let statement_expr = ast.stmt(statement).unwrap().expr();
     let new = alloc_function(&mut ast, "new", 1);
     let literal = int(&mut ast, 2);
+    let new_block = alloc_block(&mut ast, "new", 3);
     let fixture = Fixture {
         a,
         b,
@@ -323,6 +402,9 @@ fn fixture() -> (Ast, Fixture) {
         d_call,
         new,
         literal,
+        block,
+        statement_expr,
+        new_block,
     };
     (ast, fixture)
 }
@@ -334,7 +416,7 @@ fn rollback_after_each_kind_of_edit_restores_the_previous_state() {
         let before = ast.clone();
         ast.begin().unwrap();
         edit(&mut ast, fixture).unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_ne!(ast.dump(), before.dump(), "{name} changed nothing");
+        assert_ne!(dump(&ast), dump(&before), "{name} changed nothing");
 
         ast.roll_back().unwrap();
         // No node was allocated in the transaction, so the stores are equal.
@@ -407,7 +489,7 @@ fn rollback_returns_the_declarations_the_transaction_attached() {
         [DeclId::from(fixture.new), DeclId::from(inner)]
     );
     assert_eq!(decls(&ast), decls(&before));
-    assert_eq!(ast.dump(), before.dump());
+    assert_eq!(dump(&ast), dump(&before));
     // They stay in the store, detached, and can be inspected.
     for decl in [fixture.new, inner, gone] {
         assert_eq!(ast.parent(decl), None);
@@ -483,32 +565,61 @@ impl Rng {
     }
 }
 
-/// The function and expression IDs that a generated test knows: every
+/// The declaration and expression IDs that a generated test knows: every
 /// node of the store lies in the subtree of one of them.
 #[derive(Clone, Default)]
 struct Known {
-    /// Every function.
-    functions: Vec<FunctionId>,
+    /// Every declaration: function or compile-time block.
+    decls: Vec<DeclId>,
     /// Expressions seen so far, so that detached expression subtrees stay
     /// known; the others are found by walking.
     exprs: Vec<ExprId>,
 }
 
 impl Known {
-    /// The functions of a freshly lowered `ast`, which contain all its
+    /// The declarations of a freshly lowered `ast`, which contain all its
     /// nodes.
     fn of(ast: &Ast) -> Self {
         Self {
-            functions: roots(ast),
+            decls: decls(ast),
             exprs: Vec::new(),
         }
+    }
+
+    /// Every known function.
+    fn functions(&self) -> Vec<FunctionId> {
+        self.decls
+            .iter()
+            .filter_map(|&decl| match decl {
+                DeclId::Function(id) => Some(id),
+                DeclId::ComptimeBlock(_) => None,
+            })
+            .collect()
+    }
+
+    /// Every statement in the subtrees of the known nodes.
+    fn stmts(&self, ast: &Ast) -> Vec<StmtId> {
+        self.nodes(ast)
+            .into_iter()
+            .filter_map(|node| match node {
+                NodeId::Stmt(id) => Some(id),
+                NodeId::Root
+                | NodeId::Function(_)
+                | NodeId::ComptimeBlock(_)
+                | NodeId::ParamList(_)
+                | NodeId::TypeExpr(_)
+                | NodeId::Block(_)
+                | NodeId::Expr(_)
+                | NodeId::Binding(_) => None,
+            })
+            .collect()
     }
 
     /// Every node in the subtrees of the known nodes, without duplicates.
     fn nodes(&self, ast: &Ast) -> Vec<NodeId> {
         let mut nodes = Vec::new();
         let mut stack: Vec<NodeId> = self
-            .functions
+            .decls
             .iter()
             .map(|&id| id.into())
             .chain(self.exprs.iter().map(|&id| id.into()))
@@ -532,6 +643,7 @@ impl Known {
                 NodeId::Expr(id) => Some(id),
                 NodeId::Root
                 | NodeId::Function(_)
+                | NodeId::ComptimeBlock(_)
                 | NodeId::ParamList(_)
                 | NodeId::TypeExpr(_)
                 | NodeId::Block(_)
@@ -549,6 +661,7 @@ impl Known {
                 NodeId::Block(id) => Some(id),
                 NodeId::Root
                 | NodeId::Function(_)
+                | NodeId::ComptimeBlock(_)
                 | NodeId::ParamList(_)
                 | NodeId::TypeExpr(_)
                 | NodeId::Expr(_)
@@ -570,6 +683,7 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
                 function.body().into(),
             ]
         }
+        NodeId::ComptimeBlock(id) => vec![ast.comptime_block(id).unwrap().body().into()],
         NodeId::Block(id) => {
             let block = ast.block(id).unwrap();
             block
@@ -584,6 +698,7 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
                 binding,
                 initializer,
             } => vec![(*binding).into(), (*initializer).into()],
+            Stmt::Expr { expr } => vec![(*expr).into()],
         },
         NodeId::Expr(id) => match ast.expr(id).unwrap() {
             Expr::Call { callee, args } => std::iter::once(*callee)
@@ -591,7 +706,11 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
                 .map(NodeId::from)
                 .collect(),
             Expr::Comptime { operand } => vec![(*operand).into()],
-            Expr::IntLiteral(_) | Expr::Name(_) | Expr::Error => Vec::new(),
+            Expr::IntLiteral(_)
+            | Expr::Name(_)
+            | Expr::Unit
+            | Expr::TokenSequence(_)
+            | Expr::Error => Vec::new(),
         },
         NodeId::Root | NodeId::ParamList(_) | NodeId::TypeExpr(_) | NodeId::Binding(_) => {
             Vec::new()
@@ -607,6 +726,7 @@ fn snapshot(ast: &Ast, nodes: &[NodeId]) -> (Vec<DeclId>, Vec<String>) {
         .map(|&node| {
             let data = match node {
                 NodeId::Function(id) => format!("{:?}", ast.function(id)),
+                NodeId::ComptimeBlock(id) => format!("{:?}", ast.comptime_block(id)),
                 NodeId::ParamList(id) => format!("{:?}", ast.param_list(id)),
                 NodeId::TypeExpr(id) => format!("{:?}", ast.type_expr(id)),
                 NodeId::Block(id) => format!("{:?}", ast.block(id)),
@@ -626,8 +746,8 @@ fn snapshot(ast: &Ast, nodes: &[NodeId]) -> (Vec<DeclId>, Vec<String>) {
 }
 
 /// The kinds of generated steps, for counting the successful edits.
-const STEP_KINDS: [&str; 9] = [
-    "allocate",
+const STEP_KINDS: [&str; 11] = [
+    "allocate a function",
     "insert_decl",
     "remove_decl",
     "replace_decl",
@@ -636,6 +756,8 @@ const STEP_KINDS: [&str; 9] = [
     "replace_expr",
     "move_expr",
     "allocate a call",
+    "allocate a block",
+    "replace the expression of a statement",
 ];
 
 /// Performs one random step on `ast` with arguments drawn from the known
@@ -644,7 +766,8 @@ const STEP_KINDS: [&str; 9] = [
 /// [`STEP_KINDS`] and whether it succeeded.
 fn random_step(ast: &mut Ast, known: &mut Known, rng: &mut Rng) -> (usize, bool) {
     let kind = rng.below(STEP_KINDS.len());
-    let functions = known.functions.clone();
+    let decls = known.decls.clone();
+    let functions = known.functions();
     let exprs = known.all_exprs(ast);
     // Remember every expression, so that one detached by this step stays
     // known.
@@ -654,23 +777,23 @@ fn random_step(ast: &mut Ast, known: &mut Known, rng: &mut Rng) -> (usize, bool)
         }
     }
     let position = |rng: &mut Rng| match rng.below(3) {
-        0 => DeclPosition::Before(rng.pick(&functions).into()),
-        1 => DeclPosition::After(rng.pick(&functions).into()),
+        0 => DeclPosition::Before(rng.pick(&decls)),
+        1 => DeclPosition::After(rng.pick(&decls)),
         _ => DeclPosition::End,
     };
     let result = match kind {
         0 => {
             let value = u32::try_from(rng.below(100)).unwrap();
             let function = alloc_function(ast, "generated", value);
-            known.functions.push(function);
+            known.decls.push(function.into());
             Ok(())
         }
         1 => {
             let at = position(rng);
-            ast.insert_decl(rng.pick(&functions).into(), at)
+            ast.insert_decl(rng.pick(&decls), at)
         }
-        2 => ast.remove_decl(rng.pick(&functions).into()),
-        3 => ast.replace_decl(rng.pick(&functions).into(), rng.pick(&functions).into()),
+        2 => ast.remove_decl(rng.pick(&decls)),
+        3 => ast.replace_decl(rng.pick(&decls), rng.pick(&decls)),
         4 => {
             let name = match rng.below(3) {
                 0 => None,
@@ -680,7 +803,7 @@ fn random_step(ast: &mut Ast, known: &mut Known, rng: &mut Rng) -> (usize, bool)
         }
         5 => {
             let to = position(rng);
-            ast.move_decl(rng.pick(&functions).into(), to)
+            ast.move_decl(rng.pick(&decls), to)
         }
         6 => ast.replace_expr(rng.pick(&exprs), rng.pick(&exprs)),
         7 => {
@@ -698,11 +821,22 @@ fn random_step(ast: &mut Ast, known: &mut Known, rng: &mut Rng) -> (usize, bool)
             };
             ast.move_expr(rng.pick(&exprs), slot)
         }
-        _ => {
+        8 => {
             let argument = int(ast, 0);
             let new_call = call(ast, "generated", vec![argument]);
             known.exprs.push(new_call);
             Ok(())
+        }
+        9 => {
+            let value = u32::try_from(rng.below(100)).unwrap();
+            let block = alloc_block(ast, "generated", value);
+            known.decls.push(block.into());
+            Ok(())
+        }
+        _ => {
+            let statement = rng.pick(&known.stmts(ast));
+            let expr = ast.stmt(statement).unwrap().expr();
+            ast.replace_expr(expr, rng.pick(&exprs))
         }
     };
     (kind, result.is_ok())
@@ -722,7 +856,7 @@ fn rollback_of_generated_edit_sequences_restores_the_store() {
         for _ in 0..4 {
             let nodes = known.nodes(&ast);
             let before = snapshot(&ast, &nodes);
-            let dump = ast.dump();
+            let dumped = dump(&ast);
             ast.begin().unwrap();
             for _ in 0..=rng.below(12) {
                 let (kind, succeeded) = random_step(&mut ast, &mut known, &mut rng);
@@ -737,15 +871,14 @@ fn rollback_of_generated_edit_sequences_restores_the_store() {
                 let rolled_back = ast.roll_back().unwrap();
                 rollbacks += 1;
                 assert_eq!(snapshot(&ast, &nodes), before, "seed {seed}");
-                assert_eq!(ast.dump(), dump, "seed {seed}");
+                assert_eq!(dump(&ast), dumped, "seed {seed}");
                 let expected: Vec<DeclId> = attached
                     .into_iter()
                     .filter(|decl| !before.0.contains(decl))
                     .collect();
                 assert_eq!(rolled_back.detached, expected, "seed {seed}");
                 for decl in rolled_back.detached {
-                    let DeclId::Function(function) = decl;
-                    assert_eq!(ast.parent(function), None);
+                    assert_eq!(ast.parent(decl), None);
                     detached += 1;
                 }
             }

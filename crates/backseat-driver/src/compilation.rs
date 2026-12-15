@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use backseat_base::{FileId, SourceMap, Target};
+use backseat_base::{FileId, LineIndex, SourceMap, Target};
 use backseat_codegen_llvm::{LlvmContext, lower_program};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Program;
@@ -307,7 +307,13 @@ impl Compilation {
                 .map_err(InternalError::from)?
                 .dump(),
             DumpStage::Cst => self.parse.dump(),
-            DumpStage::Ast => self.database.ast().dump(),
+            DumpStage::Ast => {
+                // The line index names compile-time blocks `comptime@L:C`. The source map
+                // accepted the text, so it is not too large for one.
+                let lines =
+                    LineIndex::new(self.database.source_text()).map_err(InternalError::from)?;
+                self.database.ast().dump(&lines)
+            }
             DumpStage::Bir | DumpStage::BirWithComptime | DumpStage::LlvmIr => {
                 let Some(program) = self.checked_bir()? else {
                     return Ok(DumpOutcome::HasErrors);

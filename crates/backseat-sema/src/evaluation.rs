@@ -309,7 +309,12 @@ impl Sites {
                             walk.skip_children();
                         }
                         Some(
-                            Expr::Call { .. } | Expr::IntLiteral(_) | Expr::Name(_) | Expr::Error,
+                            Expr::Call { .. }
+                            | Expr::IntLiteral(_)
+                            | Expr::Name(_)
+                            | Expr::Unit
+                            | Expr::TokenSequence(_)
+                            | Expr::Error,
                         )
                         | None => {}
                     }
@@ -1335,10 +1340,7 @@ fn report(db: &Database, diagnostic: Diagnostic) {
 fn site_has_own_errors(db: &Database, site: EvaluationSite) -> bool {
     let expr = match site {
         EvaluationSite::Transfer(expr) => Some(expr),
-        EvaluationSite::Binding(stmt) => db
-            .ast()
-            .stmt(stmt)
-            .map(|Stmt::ComptimeLet { initializer, .. }| *initializer),
+        EvaluationSite::Binding(stmt) => db.ast().stmt(stmt).map(Stmt::expr),
     };
     if expr
         .and_then(|expr| db.type_of(expr))

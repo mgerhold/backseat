@@ -1,0 +1,154 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+assertion_line: 771
+expression: "render_all(&[\"comptime answer();\\nfunction main() ~> I32 { 0 }\",\n\"function main() ~> I32 { 0 }\\ncomptime {\\n    f();\",\n\"comptime { f() g(); h(); }\", \"comptime { comptime let x = 1; f(); }\",\n\"comptime { f(); comptime g(); }\", \"comptime { f();; }\",\n\"function main() ~> I32 { comptime { f(); } 0 }\",\n\"function main() ~> I32 { f(`{ x ) }\",\n\"function main() ~> I32 { f() `{ x }` }\", \"comptime { `{ x }\",\n\"function unit() ~> I32 { 0 }\",])"
+---
+--- source ---
+comptime answer();
+function main() ~> I32 { 0 }
+--- ast ---
+file @ file #0 0..47
+  function: fn0 @ 19..47
+    name: "main" @ 28..32
+    params: params0 @ 32..34
+    return type: type0 name "I32" @ 38..41
+    body: block0 @ 42..47
+      tail: expr0 int 0 @ 44..45
+--- syntax diagnostics ---
+expected `{`, found `answer` @ 9..15
+
+--- source ---
+function main() ~> I32 { 0 }
+comptime {
+    f();
+--- ast ---
+file @ file #0 0..48
+  function: fn0 @ 0..28
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..28
+      tail: expr0 int 0 @ 25..26
+  comptime block: comptime0 comptime@2:1 @ 29..48
+    body: block1 @ 38..48
+      statement: stmt0 expression @ 44..48
+        expression: expr2 call @ 44..47
+          callee: expr1 name "f" @ 44..45
+          arguments: list @ 45..47
+      tail: expr3 error @ 48..48
+--- syntax diagnostics ---
+unclosed `{` @ 38..39
+
+--- source ---
+comptime { f() g(); h(); }
+--- ast ---
+file @ file #0 0..26
+  comptime block: comptime0 comptime@1:1 @ 0..26
+    body: block0 @ 9..26
+      tail: expr0 error @ 11..24
+--- syntax diagnostics ---
+expected `;` or `}`, found `g` @ 15..16
+
+--- source ---
+comptime { comptime let x = 1; f(); }
+--- ast ---
+file @ file #0 0..37
+  comptime block: comptime0 comptime@1:1 @ 0..37
+    body: block0 @ 9..37
+      tail: expr0 error @ 11..35
+--- syntax diagnostics ---
+bindings are not supported in compile-time blocks yet @ 11..23
+
+--- source ---
+comptime { f(); comptime g(); }
+--- ast ---
+file @ file #0 0..31
+  comptime block: comptime0 comptime@1:1 @ 0..31
+    body: block0 @ 9..31
+      statement: stmt0 expression @ 11..15
+        expression: expr1 call @ 11..14
+          callee: expr0 name "f" @ 11..12
+          arguments: list @ 12..14
+      statement: stmt1 expression @ 16..29
+        expression: expr4 comptime @ 16..28
+          operand: expr3 call @ 25..28
+            callee: expr2 name "g" @ 25..26
+            arguments: list @ 26..28
+--- syntax diagnostics ---
+nested `comptime` is not allowed @ 16..24
+
+--- source ---
+comptime { f();; }
+--- ast ---
+file @ file #0 0..18
+  comptime block: comptime0 comptime@1:1 @ 0..18
+    body: block0 @ 9..18
+      statement: stmt0 expression @ 11..15
+        expression: expr1 call @ 11..14
+          callee: expr0 name "f" @ 11..12
+          arguments: list @ 12..14
+      tail: expr2 error @ 15..16
+--- syntax diagnostics ---
+expected an expression or `}`, found `;` @ 15..16
+
+--- source ---
+function main() ~> I32 { comptime { f(); } 0 }
+--- ast ---
+file @ file #0 0..46
+  function: fn0 @ 0..46
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..46
+      tail: expr0 error @ 25..44
+--- syntax diagnostics ---
+compile-time blocks in function bodies are not supported yet @ 34..35
+
+--- source ---
+function main() ~> I32 { f(`{ x ) }
+--- ast ---
+file @ file #0 0..35
+  function: fn0 @ 0..35
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..35
+      tail: expr0 error @ 25..33
+--- syntax diagnostics ---
+unclosed token sequence @ 27..29
+
+--- source ---
+function main() ~> I32 { f() `{ x }` }
+--- ast ---
+file @ file #0 0..38
+  function: fn0 @ 0..38
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..38
+      tail: expr0 error @ 25..36
+--- syntax diagnostics ---
+expected `;` or `}`, found `` `{ `` @ 29..31
+
+--- source ---
+comptime { `{ x }
+--- ast ---
+file @ file #0 0..17
+  comptime block: comptime0 comptime@1:1 @ 0..17
+    body: block0 @ 9..17
+      tail: expr0 error @ 11..15
+--- syntax diagnostics ---
+unclosed token sequence @ 11..13
+
+--- source ---
+function unit() ~> I32 { 0 }
+--- ast ---
+file @ file #0 0..28
+  function: fn0 @ 0..28
+    name: <missing>
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..28
+      tail: expr0 int 0 @ 25..26
+--- syntax diagnostics ---
+expected a function name, found `unit` @ 9..13

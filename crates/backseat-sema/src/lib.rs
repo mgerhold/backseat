@@ -182,6 +182,23 @@
 //! function returns `I32`; a body of only statements has no tail expression
 //! (decision 0009, §3).
 //!
+//! **Syntax of Milestone 3a** (decisions 0013-compile-time-blocks and
+//! 0016-token-sequences-and-inject) is not analyzed yet, and fails loudly
+//! instead (#203, until #207, #208 and #209):
+//!
+//! - Compile-time blocks among the declarations are not checked: nothing
+//!   in them is resolved, typed or reported.
+//! - An expression statement is treated like an error node: its expression
+//!   is not resolved, typed or reported. The unit literal and
+//!   token-sequence literals have the error type and are not reported.
+//!   A body whose last statement is an expression statement has no tail
+//!   expression, as before.
+//! - [`Database::bir`] of a file without errors that contains a block is
+//!   the internal error [`BirBuildError::ComptimeBlockNotRun`], and the BIR
+//!   of a function with one of the new expressions or statements is the
+//!   internal error [`BirBuildError::Unsupported`]. `check` therefore stays
+//!   quiet, but no program that contains the new syntax is ever built.
+//!
 //! **No cascades:** nothing is reported for the error type. A callee with
 //! the error type produces neither "not callable" nor an argument count
 //! error, and an erroneous return type or tail expression produces neither

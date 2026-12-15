@@ -2,14 +2,18 @@
 //! programs and of erroneous inputs (compared with reviewed `insta`
 //! snapshots in `tests/snapshots/`), provenance, integer literal values,
 //! robustness against every prefix of the reference programs and deeply
-//! nested expressions.
+//! nested expressions; compile-time blocks, expression statements, the unit
+//! literal and token-sequence literals (#203).
 #![cfg(test)]
 
 use std::fmt::Write as _;
 
-use backseat_ast::{Ast, BindingId, Expr, IntValue, NodeId, Stmt, TypeExpr, lower};
-use backseat_base::SourceMap;
-use backseat_syntax::{parse, parse_structure};
+use backseat_ast::{
+    Ast, BindingId, DeclId, Expr, ExprId, IntValue, NodeId, Stmt, Token, TokenSequence, TypeExpr,
+    lower,
+};
+use backseat_base::{LineIndex, SourceMap};
+use backseat_syntax::{SyntaxKind, parse, parse_structure};
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
@@ -21,6 +25,30 @@ const COMPTIME_ANSWER_PROGRAM: &str = include_str!("../../../examples/comptime-a
 /// The second compile-time reference program of Milestone 2
 /// (`examples/comptime-let.bs`, epic #118).
 const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
+
+/// The first reference program of Milestone 3a (#189), with the spellings
+/// of decisions 0013 and 0016.
+const INJECT_ANSWER_PROGRAM: &str = "function main() ~> I32 {
+    answer()
+}
+
+comptime {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+";
+
+/// The second reference program of Milestone 3a (#189), with the spellings
+/// of decisions 0013 and 0016.
+const INJECT_HELPER_PROGRAM: &str = "function emit() ~> Unit {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+
+comptime {
+    emit();
+}
+
+function main() ~> I32 { answer() }
+";
 
 /// A program that uses every kind of node and trivia in every position.
 const RICH_PROGRAM: &str = "// leading comment\nfunction /* a */ answer /* b */ ( /* c */ ) /* d */ ~> /* e */ I32 /* f */ {\n    // tail\n    f /* g */ ( /* h */ 0x2A /* i */ , g()() , ) /* j */\n}\n// trailing comment\n";
@@ -41,7 +69,10 @@ fn render(text: &str) -> String {
     let file = sources.add("test.bs", text).unwrap();
     let parse = parse(file, text).unwrap();
     let ast = lower(&parse).unwrap();
-    let mut output = format!("--- source ---\n{text}\n--- ast ---\n{}", ast.dump());
+    let mut output = format!(
+        "--- source ---\n{text}\n--- ast ---\n{}",
+        ast.dump(&LineIndex::new(text).unwrap())
+    );
     output.push_str("--- syntax diagnostics ---\n");
     for diagnostic in parse.diagnostics() {
         let span = diagnostic.primary_label().unwrap().span();
@@ -68,15 +99,27 @@ fn render_all(texts: &[&str]) -> String {
 
 /// Every node of `ast` (and every function name) in preorder, each with a
 /// label and the text of its provenance span, resolved through `sources`.
-/// The nodes of a body are its statements (each followed by its binding
-/// and the initializer's expressions), then the tail's expressions.
+/// The nodes of a body are its statements (each followed by the binding of
+/// a `comptime let` and the statement's expressions), then the tail's
+/// expressions. The tokens of a token-sequence literal follow it, labeled
+/// with their kinds.
 fn provenance_texts(sources: &SourceMap, ast: &Ast) -> Vec<(String, String)> {
     let text = |node: NodeId| {
         let span = ast.provenance(node).unwrap().span().unwrap();
         sources.resolve(span).unwrap().to_owned()
     };
     let mut result = vec![("root".to_owned(), text(NodeId::Root))];
-    for (id, function) in ast.functions() {
+    for decl in ast.decls() {
+        let id = match decl {
+            DeclId::Function(id) => id,
+            DeclId::ComptimeBlock(id) => {
+                result.push((id.to_string(), text(id.into())));
+                let body = ast.comptime_block(id).unwrap().body();
+                body_texts(sources, ast, body, &mut result);
+                continue;
+            }
+        };
+        let function = ast.function(id).unwrap();
         result.push((id.to_string(), text(id.into())));
         if let Some(name) = function.name() {
             let span = name.provenance().span().unwrap();
@@ -91,36 +134,57 @@ fn provenance_texts(sources: &SourceMap, ast: &Ast) -> Vec<(String, String)> {
         ));
         let return_type = function.return_type();
         result.push((return_type.to_string(), text(return_type.into())));
-        let body = function.body();
-        result.push((body.to_string(), text(body.into())));
-        let block = ast.block(body).unwrap();
-        let mut roots = Vec::new();
-        for &statement in block.statements() {
-            result.push((statement.to_string(), text(statement.into())));
-            let Stmt::ComptimeLet {
-                binding,
-                initializer,
-            } = ast.stmt(statement).unwrap();
+        body_texts(sources, ast, function.body(), &mut result);
+    }
+    result
+}
+
+/// Appends the labels and texts of the body `body` and its nodes to
+/// `result` (see [`provenance_texts`]).
+fn body_texts(
+    sources: &SourceMap,
+    ast: &Ast,
+    body: backseat_ast::BlockId,
+    result: &mut Vec<(String, String)>,
+) {
+    let text = |node: NodeId| {
+        let span = ast.provenance(node).unwrap().span().unwrap();
+        sources.resolve(span).unwrap().to_owned()
+    };
+    result.push((body.to_string(), text(body.into())));
+    let block = ast.block(body).unwrap();
+    let mut roots: Vec<ExprId> = Vec::new();
+    for &statement in block.statements() {
+        result.push((statement.to_string(), text(statement.into())));
+        let statement = ast.stmt(statement).unwrap();
+        if let Stmt::ComptimeLet { binding, .. } = statement {
             result.push((binding.to_string(), text((*binding).into())));
-            roots.push(*initializer);
         }
-        roots.extend(block.tail());
-        for root in roots {
-            let mut stack = vec![root];
-            while let Some(expr) = stack.pop() {
-                result.push((expr.to_string(), text(expr.into())));
-                match ast.expr(expr) {
-                    Some(Expr::Call { callee, args }) => {
-                        stack.extend(args.iter().rev());
-                        stack.push(*callee);
-                    }
-                    Some(Expr::Comptime { operand }) => stack.push(*operand),
-                    _ => {}
+        roots.push(statement.expr());
+    }
+    roots.extend(block.tail());
+    for root in roots {
+        let mut stack = vec![root];
+        while let Some(expr) = stack.pop() {
+            result.push((expr.to_string(), text(expr.into())));
+            match ast.expr(expr) {
+                Some(Expr::Call { callee, args }) => {
+                    stack.extend(args.iter().rev());
+                    stack.push(*callee);
                 }
+                Some(Expr::Comptime { operand }) => stack.push(*operand),
+                Some(Expr::TokenSequence(tokens)) => {
+                    for token in tokens.tokens() {
+                        result.push((
+                            format!("{:?}", token.kind()),
+                            sources.resolve(token.span()).unwrap().to_owned(),
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
     }
-    result
 }
 
 /// The `(label, text)` pairs of `expected` as owned strings.
@@ -141,7 +205,9 @@ fn range_of(ast: &Ast, node: impl Into<NodeId>) -> (u32, u32) {
 fn first_binding(ast: &Ast, n: usize) -> BindingId {
     let (_, function) = ast.functions().nth(n).unwrap();
     let statement = ast.block(function.body()).unwrap().statements()[0];
-    let Stmt::ComptimeLet { binding, .. } = ast.stmt(statement).unwrap();
+    let Some(Stmt::ComptimeLet { binding, .. }) = ast.stmt(statement) else {
+        panic!("the first statement is not a `comptime let`")
+    };
     *binding
 }
 
@@ -158,7 +224,11 @@ fn literal_value(literal: &str) -> Option<IntValue> {
     match tail_of(&format!("function main() ~> I32 {{ {literal} }}")) {
         Expr::IntLiteral(value) => Some(value),
         Expr::Error => None,
-        other @ (Expr::Name(_) | Expr::Call { .. } | Expr::Comptime { .. }) => {
+        other @ (Expr::Name(_)
+        | Expr::Call { .. }
+        | Expr::Comptime { .. }
+        | Expr::Unit
+        | Expr::TokenSequence(_)) => {
             panic!("unexpected expression {other:?}")
         }
     }
@@ -435,7 +505,7 @@ fn deeply_nested_calls_lower() {
             assert_eq!(ast.expr(tail), Some(&Expr::Error));
         }
         // The dump traverses the AST without recursion as well.
-        assert!(ast.dump().lines().count() > 2);
+        assert!(ast.dump(&LineIndex::new(&text).unwrap()).lines().count() > 2);
     }
 }
 
@@ -560,10 +630,13 @@ fn missing_parts_of_compile_time_syntax_have_empty_spans() {
         let (_, ast) = lower_text(text);
         let (_, function) = ast.functions().next().unwrap();
         let statement = ast.block(function.body()).unwrap().statements()[0];
-        let Stmt::ComptimeLet {
+        let Some(Stmt::ComptimeLet {
             binding,
             initializer,
-        } = ast.stmt(statement).unwrap().clone();
+        }) = ast.stmt(statement).cloned()
+        else {
+            panic!("the first statement is not a `comptime let`")
+        };
         let name = ast
             .binding(binding)
             .unwrap()
@@ -655,26 +728,192 @@ fn deeply_nested_compile_time_expressions_lower() {
     assert_eq!(depth, 255);
     assert_eq!(ast.expr(current), Some(&Expr::Name("x".into())));
     // The dump traverses the AST without recursion as well.
-    assert!(ast.dump().lines().count() > 255);
+    assert!(ast.dump(&LineIndex::new(&text).unwrap()).lines().count() > 255);
 }
 
 #[test]
-fn milestone_3a_syntax_is_not_lowered_yet() {
-    // Until #203, compile-time blocks are skipped, and expression
-    // statements, `unit` and token sequences become error nodes.
-    let text = "comptime { f(); }\nfunction a() ~> I32 { f(); 0 }\nfunction b() ~> Unit { unit }\n\
-                function c() ~> I32 { `{ x }` }\n";
-    let (_, ast) = lower_text(text);
-    let tails: Vec<_> = ast
-        .functions()
-        .map(|(_, function)| {
-            let block = ast.block(function.body()).unwrap();
-            assert_eq!(block.statements(), []);
-            ast.expr(block.tail().unwrap()).cloned()
+fn milestone_3a_reference_programs() {
+    insta::assert_snapshot!(render_all(&[INJECT_ANSWER_PROGRAM, INJECT_HELPER_PROGRAM]));
+}
+
+#[test]
+fn compile_time_blocks_and_statements() {
+    insta::assert_snapshot!(render_all(&[
+        // Blocks before, between and after functions; an empty block, one
+        // with only a comment and one with a tail expression.
+        "comptime { }\nfunction f() ~> I32 { 1 }\ncomptime {\n    // nothing\n}\n\
+         comptime { f(); g(f()); h() }\n",
+        // Expression statements of every kind of expression in a body,
+        // mixed with `comptime let`, with and without a tail.
+        "function main() ~> I32 {\n    42;\n    comptime let x = f();\n    f;\n    g(x);\n    \
+         comptime h();\n    unit;\n    `{ y }`;\n    0\n}",
+        "function main() ~> I32 { f(); }",
+        // The unit literal as a tail, an argument and an operand.
+        "function f() ~> Unit { unit }\nfunction g() ~> I32 { h(unit, comptime unit) }",
+    ]));
+}
+
+#[test]
+fn token_sequence_literals() {
+    insta::assert_snapshot!(render_all(&[
+        // Empty, with trivia and comments, nested, with braces and with a
+        // `comptime` that is not nested compile-time code.
+        "function f() ~> I32 { `{}` }",
+        "function f() ~> I32 { `{ a /* b */\n  // c\n}` }",
+        "function f() ~> I32 { `{ `{ x }` { comptime y } ( }` }",
+        // As an argument, a statement and in a block.
+        "comptime { inject(`{ function g() ~> I32 { 1 } }`); `{ }`; }",
+    ]));
+}
+
+#[test]
+fn erroneous_milestone_3a_syntax() {
+    insta::assert_snapshot!(render_all(&[
+        // A `comptime` among the declarations without `{` is not a block.
+        "comptime answer();\nfunction main() ~> I32 { 0 }",
+        // An unclosed block, an unclosed block body and a statement
+        // without `;` before `}`... and the first problem in a block.
+        "function main() ~> I32 { 0 }\ncomptime {\n    f();",
+        "comptime { f() g(); h(); }",
+        // Bindings and nested `comptime` in a block.
+        "comptime { comptime let x = 1; f(); }",
+        "comptime { f(); comptime g(); }",
+        // An empty statement, and a block in a body.
+        "comptime { f();; }",
+        "function main() ~> I32 { comptime { f(); } 0 }",
+        // An unclosed token sequence, and one after a complete expression.
+        "function main() ~> I32 { f(`{ x ) }",
+        "function main() ~> I32 { f() `{ x }` }",
+        "comptime { `{ x }",
+        // `unit` where a name is expected.
+        "function unit() ~> I32 { 0 }",
+    ]));
+}
+
+#[test]
+fn provenance_of_milestone_3a_nodes_is_their_source_text() {
+    let (sources, ast) = lower_text(INJECT_HELPER_PROGRAM);
+    let expected = owned(&[
+        ("root", INJECT_HELPER_PROGRAM),
+        (
+            "fn0",
+            "function emit() ~> Unit {\n    inject(`{ function answer() ~> I32 { 42 } }`);\n}",
+        ),
+        ("fn0 name", "emit"),
+        ("params0", "()"),
+        ("type0", "Unit"),
+        (
+            "block0",
+            "{\n    inject(`{ function answer() ~> I32 { 42 } }`);\n}",
+        ),
+        ("stmt0", "inject(`{ function answer() ~> I32 { 42 } }`);"),
+        ("expr2", "inject(`{ function answer() ~> I32 { 42 } }`)"),
+        ("expr0", "inject"),
+        ("expr1", "`{ function answer() ~> I32 { 42 } }`"),
+        ("Whitespace", " "),
+        ("FunctionKw", "function"),
+        ("Whitespace", " "),
+        ("Ident", "answer"),
+        ("LParen", "("),
+        ("RParen", ")"),
+        ("Whitespace", " "),
+        ("Arrow", "~>"),
+        ("Whitespace", " "),
+        ("Ident", "I32"),
+        ("Whitespace", " "),
+        ("LBrace", "{"),
+        ("Whitespace", " "),
+        ("IntLiteral", "42"),
+        ("Whitespace", " "),
+        ("RBrace", "}"),
+        ("Whitespace", " "),
+        ("comptime0", "comptime {\n    emit();\n}"),
+        ("block1", "{\n    emit();\n}"),
+        ("stmt1", "emit();"),
+        ("expr4", "emit()"),
+        ("expr3", "emit"),
+        ("fn1", "function main() ~> I32 { answer() }"),
+        ("fn1 name", "main"),
+        ("params1", "()"),
+        ("type1", "I32"),
+        ("block2", "{ answer() }"),
+        ("expr6", "answer()"),
+        ("expr5", "answer"),
+    ]);
+    assert_eq!(provenance_texts(&sources, &ast), expected);
+}
+
+#[test]
+fn the_file_root_lists_functions_and_blocks_in_source_order() {
+    let (_, ast) = lower_text(INJECT_ANSWER_PROGRAM);
+    let decls: Vec<_> = ast.decls().collect();
+    let (main, _) = ast.functions().next().unwrap();
+    let (block, _) = ast.comptime_blocks().next().unwrap();
+    assert_eq!(decls, [DeclId::from(main), DeclId::from(block)]);
+    assert_eq!(ast.parent(block), Some(NodeId::Root));
+}
+
+#[test]
+fn token_sequences_keep_kind_text_and_span_of_every_token() {
+    let text = "function f() ~> I32 { `{ a\t`{ b }` { } }` }";
+    let (sources, _) = lower_text(text);
+    let tail = tail_of(text);
+    let Expr::TokenSequence(tokens) = tail else {
+        panic!("{tail:?}")
+    };
+    let shown: Vec<_> = tokens
+        .tokens()
+        .iter()
+        .map(|token| {
+            (
+                token.kind(),
+                token.text().to_owned(),
+                sources.resolve(token.span()).unwrap().to_owned(),
+            )
         })
         .collect();
-    assert_eq!(
-        tails,
-        [Some(Expr::Error), Some(Expr::Error), Some(Expr::Error)]
-    );
+    let expected: Vec<_> = [
+        (SyntaxKind::Whitespace, " "),
+        (SyntaxKind::Ident, "a"),
+        (SyntaxKind::Whitespace, "\t"),
+        (SyntaxKind::TokensOpen, "`{"),
+        (SyntaxKind::Whitespace, " "),
+        (SyntaxKind::Ident, "b"),
+        (SyntaxKind::Whitespace, " "),
+        (SyntaxKind::TokensClose, "}`"),
+        (SyntaxKind::Whitespace, " "),
+        (SyntaxKind::LBrace, "{"),
+        (SyntaxKind::Whitespace, " "),
+        (SyntaxKind::RBrace, "}"),
+        (SyntaxKind::Whitespace, " "),
+    ]
+    .into_iter()
+    .map(|(kind, text)| (kind, text.to_owned(), text.to_owned()))
+    .collect();
+    assert_eq!(shown, expected);
+    // A token is plain data of its literal.
+    let first = Token::new(SyntaxKind::Ident, "a", tokens.tokens()[1].span());
+    assert_eq!(tokens.tokens()[1], first);
+    assert_eq!(TokenSequence::default().tokens(), []);
+}
+
+#[test]
+fn an_unclosed_token_sequence_is_an_error_expression() {
+    // The literal extends to the end of the file and swallows the `}`.
+    assert_eq!(tail_of("function f() ~> I32 { `{ x }"), Expr::Error);
+}
+
+#[test]
+fn every_prefix_of_the_milestone_3a_reference_programs_lowers() {
+    for program in [INJECT_ANSWER_PROGRAM, INJECT_HELPER_PROGRAM] {
+        for end in 0..=program.len() {
+            let text = program.get(..end).unwrap();
+            let (_, ast) = lower_text(text);
+            assert!(
+                ast.dump(&LineIndex::new(text).unwrap())
+                    .starts_with("file @ file #0 0.."),
+                "{text:?}"
+            );
+        }
+    }
 }
