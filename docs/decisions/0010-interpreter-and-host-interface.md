@@ -27,6 +27,8 @@ Amended 2026-12-14 (approved by the project owner, [#197](https://github.com/mge
 
 Amended 2026-12-14 (by [decision 0014](0014-transactions-and-compile-time-blocks.md), [#200](https://github.com/mgerhold/backseat/issues/200), approved by the project owner 2026-12-15): AST transactions and effectful compile-time blocks of Milestone 3a. The host gains `inject` with an opaque token-sequence handle and `HostError::Rejected`, and only the run of a compile-time block may edit ([§4](#4-host-interface)). A compile-time block is a scheduled action with a unit `comptime@L:C` that is never memoized; `comptime_value` covers the effect-free evaluations, memoized per internal revision, and `evaluation_units` lists the units of blocks ([§5](#5-evaluation-unit-and-results)). While the program is constructed, `FuncId`s are arena indices, and semantic diagnostics count as a function's own errors by the declaration whose check produced them, not by span ([§6](#6-checked-bir-per-function)). A block's run is a root of the active stack, and no evaluation is deferred inside it ([§7](#7-reentrancy-and-cycles)). The other rules of this record stay valid.
 
+Amended 2026-12-14 (by [decision 0015](0015-capability-gate.md), [#201](https://github.com/mgerhold/backseat/issues/201), approved by the project owner 2026-12-15): the capability gate and the review items of [#181](https://github.com/mgerhold/backseat/issues/181). `evaluate` takes the entry as `Rc<Function>` and returns `Canceled` and `Abandoned` apart from `EvaluationError` (`Stopped`), and executes intrinsic calls ([§3](#3-execution-state-and-steps)); `HostError` is split into `HostError { Refused, Canceled, Abandoned }` and `Refusal`, which holds the error kind of the gate, `Denied(Capability)`, and the host gains `read_env` ([§4](#4-host-interface)); `Database::evaluation_units` returns the units without their names ([§5](#5-evaluation-unit-and-results)); `EvaluationErrorKind` loses `Canceled` and `Abandoned`, and a refused intrinsic request has the intrinsic call as the innermost stack entry ([§8](#8-errors)). The other rules of this record stay valid.
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.
@@ -122,6 +124,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - `entry` is a zero-parameter function: the synthesized evaluation unit (§5) or, for differential execution, a declared function (§9). Its calls name `FuncId`s of the program, which the evaluator resolves through the host.
   - `&dyn Host` keeps one compiled evaluator regardless of the host type; the cost of the indirect call per Backseat call is irrelevant next to the host's work.
   - `evaluate` has no other inputs: no global state, no thread-local state, no host I/O.
+  - *Milestone 3a:* [decision 0015](0015-capability-gate.md) §8 changes the signature to `evaluate(host: &dyn Host, entry: Rc<Function>, policy: &ExecutionPolicy) -> Result<Value, Stopped>`, where `Stopped` is `Failed(EvaluationError)`, `Canceled { stack }` or `Abandoned { stack }` ([#181](https://github.com/mgerhold/backseat/issues/181)); §2 adds an intrinsic terminator, which costs one step and calls the intrinsic's host method without pushing a frame.
 
 ### 4. Host interface
 
@@ -162,6 +165,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - Sema is the only implementer, and the interpreter's tests use a small test host, so adding a method is a local change. A method that only some hosts support can get a default implementation that returns an "unsupported" error.
   - **The capability gate of [Milestone 3a](../architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate)** is a check inside the host before it performs an external operation, plus a new error kind `HostError::Denied`. The interpreter itself never performs an external operation (#129 decides how this is guaranteed and tested).
   - *Milestone 3a:* [decision 0014](0014-transactions-and-compile-time-blocks.md) §8 adds `fn inject(&self, tokens: TokenSequenceHandle) -> Result<(), HostError>` and `HostError::Rejected` (the host rejected the request and reports why). The originating site is the compile-time block whose run the host serves; an edit from any other run, such as a memoized evaluation, is rejected.
+  - *Milestone 3a:* [decision 0015](0015-capability-gate.md) §4 and §8 split `HostError` into `HostError { Refused(Refusal), Canceled, Abandoned }` and `Refusal { HasErrors, Cycle, Denied(Capability), Rejected, Internal }` (with `Rejected` of decision 0014), so the gate's error kind is `Refusal::Denied`; §2 adds the method `Host::read_env`, the first operation that reaches outside the compiler, which sema serves through an environment provider after the gate allowed the request.
 - **The interpreter never sees sema types:** no `FunctionId`, no AST IDs, no diagnostics. `FuncId` and `fnN` are the same numbering ([§6](#6-checked-bir-per-function)), so sema translates between them by index. The query `Database::function_of(FuncId) -> Option<FunctionId>` exposes the translation, for example to name the functions of a frame stack (amended 2026-12-13, #177).
 
 ### 5. Evaluation unit and results
@@ -175,6 +179,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - A unit is printed in the function format of the BIR dump with its name in place of ID and name: `function comptime@6:12() ~> I32 {`.
   - Without the flag the output is unchanged. Implemented in [#142](https://github.com/mgerhold/backseat/issues/142).
   - Details (owner, #142): sema returns the units as built during analysis, in source order with their names (`Database::evaluation_units() -> Result<Vec<(String, Rc<Function>)>, Canceled>`; it runs the analysis, so it is cancelable like the queries of [decision 0011 §3](0011-execution-policy.md#3-cancellation), and a unit is memoized with its site's result, so an abandoned evaluation leaves none); the driver formats them with the BIR dump code and does not depend on `backseat-interpreter`. A file with errors behaves exactly as with `dump bir` (diagnostics only), a file without compile-time code ends with the heading, and `--comptime` with another stage is a usage error.
+  - *Milestone 3a:* [decision 0015](0015-capability-gate.md) §8.3 changes the result to `Result<Vec<Rc<Function>>, Canceled>`; the driver takes each unit's name from `Function::name` ([#181](https://github.com/mgerhold/backseat/issues/181)).
 - **Result query** (owner: public):
 
   ```rust
@@ -275,10 +280,12 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   }
   ```
 
+- *Milestone 3a:* [decision 0015](0015-capability-gate.md) §8.1 removes `Canceled` and `Abandoned` from `EvaluationErrorKind` (they become variants of `Stopped`, §3) and changes `Host(HostError)` to `Host(Refusal)`; §4 puts the intrinsic call first in the stack of a refused intrinsic request, as `FrameInfo { function: None, call_span: Some(…) }`.
 - **Program errors:**
   - A cycle (§7).
   - The budget and depth errors of #129, with the codes of decision 0011 after `E0041`.
   - `HostError::HasErrors` ends the evaluation without a diagnostic.
+  - *Milestone 3a:* a denied capability, an unset or non-`I32` environment variable and an intrinsic argument of the wrong form ([decision 0015](0015-capability-gate.md) §10, `E0045`–`E0047`).
 - **Program error diagnostics** have the primary label on the evaluation's site, followed by **one secondary label per frame's call site, innermost first**, reading "in `g`, called here" (owner). At most **8** frames are shown, followed by the note "… and N more compile-time frames". Consecutive entries with the same function and call site collapse into one label, "in `f`, called here (1023 times)", and the cap counts labels after collapsing (amended by decision 0011 §6). The cycle diagnostic uses its step labels instead (§7).
 - **Internal errors** (owner): the interpreter doesn't re-validate BIR, but it checks every assumption it relies on and returns `InternalError` instead of panicking. The assumptions are:
   - A local is assigned before it is read.
