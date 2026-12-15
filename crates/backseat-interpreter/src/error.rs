@@ -3,8 +3,35 @@
 use backseat_base::Span;
 use backseat_ir::{BlockId, FuncId, LocalId, Type};
 
-use crate::host::HostError;
+use crate::host::Refusal;
 use crate::value::Value;
+
+/// Why [`evaluate`](crate::evaluate) returned no value (decision 0015
+/// §8.1): the evaluation failed, or it was stopped without a failure.
+#[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
+pub enum Stopped {
+    /// The evaluation failed: an error of the program or of the compiler.
+    #[error(transparent)]
+    Failed(#[from] EvaluationError),
+    /// The cancellation flag of the policy was set, or the host refused a
+    /// request with [`HostError::Canceled`](crate::HostError::Canceled).
+    #[error("compile-time evaluation was canceled")]
+    Canceled {
+        /// The active frames, innermost first, with the conventions of
+        /// [`EvaluationError::stack`].
+        stack: Vec<FrameInfo>,
+    },
+    /// The host abandoned the evaluation: it refused a request with
+    /// [`HostError::Abandoned`](crate::HostError::Abandoned), and the host
+    /// knows why.
+    #[error("the host abandoned the evaluation")]
+    Abandoned {
+        /// The active frames, innermost first, with the conventions of
+        /// [`EvaluationError::stack`]: the failing call is the innermost
+        /// entry.
+        stack: Vec<FrameInfo>,
+    },
+}
 
 /// An evaluation failed (decision 0010 §8).
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
@@ -25,7 +52,7 @@ pub struct EvaluationError {
 /// The kinds of [`EvaluationError`].
 ///
 /// An internal error, of the interpreter ([`InternalError`]) or of the host
-/// ([`HostError::Internal`]), is reported here: the message of the kind
+/// ([`Refusal::Internal`]), is reported here: the message of the kind
 /// adds the prefix `internal compiler error: ` to its description, which
 /// has none itself. Whoever nests the error in an internal error of its own
 /// uses the description instead, so that the prefix appears once, at the
@@ -34,7 +61,7 @@ pub struct EvaluationError {
 pub enum EvaluationErrorKind {
     /// The host refused a request.
     #[error("{}", host_message(.0))]
-    Host(HostError),
+    Host(Refusal),
     /// The BIR cannot be executed: a compiler bug.
     #[error("internal compiler error: {0}")]
     Internal(InternalError),
@@ -52,14 +79,6 @@ pub enum EvaluationErrorKind {
         /// The call-depth limit of the policy in use.
         limit: u32,
     },
-    /// The cancellation flag of the policy was set.
-    #[error("compile-time evaluation was canceled")]
-    Canceled,
-    /// The host abandoned the evaluation: it refused a request with
-    /// [`HostError::Abandoned`], and the host
-    /// knows why.
-    #[error("the host abandoned the evaluation")]
-    Abandoned,
 }
 
 /// An entry of the frame stack of an [`EvaluationError`].
@@ -73,16 +92,14 @@ pub struct FrameInfo {
     pub call_span: Option<Span>,
 }
 
-/// The message of the refused request `error` as an [`EvaluationErrorKind`]:
-/// the description of an internal error of the host with the prefix
-/// `internal compiler error: `, any other refusal as it is.
-fn host_message(error: &HostError) -> String {
-    match error {
-        HostError::Internal(description) => format!("internal compiler error: {description}"),
-        HostError::HasErrors
-        | HostError::Cycle { .. }
-        | HostError::Canceled
-        | HostError::Abandoned => error.to_string(),
+/// The message of the refused request `refusal` as an
+/// [`EvaluationErrorKind`]: the description of an internal error of the
+/// host with the prefix `internal compiler error: `, any other refusal as
+/// it is.
+fn host_message(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::Internal(description) => format!("internal compiler error: {description}"),
+        Refusal::HasErrors | Refusal::Cycle { .. } => refusal.to_string(),
     }
 }
 
@@ -163,7 +180,7 @@ mod tests {
             "internal compiler error: cannot call a value of type I32"
         );
         let error = EvaluationError {
-            kind: EvaluationErrorKind::Host(HostError::HasErrors),
+            kind: EvaluationErrorKind::Host(Refusal::HasErrors),
             stack: Vec::new(),
         };
         assert_eq!(
@@ -180,16 +197,8 @@ mod tests {
                 "compile-time evaluation exceeded the call depth limit of 1024",
             ),
             (
-                EvaluationErrorKind::Host(HostError::Internal("broken".to_owned())),
+                EvaluationErrorKind::Host(Refusal::Internal("broken".to_owned())),
                 "internal compiler error: broken",
-            ),
-            (
-                EvaluationErrorKind::Canceled,
-                "compile-time evaluation was canceled",
-            ),
-            (
-                EvaluationErrorKind::Abandoned,
-                "the host abandoned the evaluation",
             ),
         ];
         for (kind, text) in cases {
@@ -198,6 +207,35 @@ mod tests {
                 stack: Vec::new(),
             };
             assert_eq!(error.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn stops_display() {
+        let failed = EvaluationError {
+            kind: EvaluationErrorKind::StepBudgetExhausted { budget: 3 },
+            stack: Vec::new(),
+        };
+        assert_eq!(
+            Stopped::from(failed.clone()),
+            Stopped::Failed(failed.clone())
+        );
+        let cases = [
+            (
+                Stopped::Failed(failed),
+                "compile-time evaluation exceeded its budget of 3 steps",
+            ),
+            (
+                Stopped::Canceled { stack: Vec::new() },
+                "compile-time evaluation was canceled",
+            ),
+            (
+                Stopped::Abandoned { stack: Vec::new() },
+                "the host abandoned the evaluation",
+            ),
+        ];
+        for (stopped, text) in cases {
+            assert_eq!(stopped.to_string(), text);
         }
     }
 

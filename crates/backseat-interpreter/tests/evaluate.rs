@@ -12,7 +12,7 @@ use std::thread;
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_interpreter::{
     CancellationFlag, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Host,
-    HostError, InternalError, Value, evaluate,
+    HostError, InternalError, Refusal, Stopped, Value, evaluate,
 };
 use backseat_ir::{
     BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Operand, Statement, Terminator,
@@ -49,10 +49,9 @@ impl TestHost {
 impl Host for TestHost {
     fn function(&self, function: FuncId) -> Result<Rc<Function>, HostError> {
         self.requests.borrow_mut().push(function);
-        self.functions
-            .get(&function)
-            .cloned()
-            .unwrap_or_else(|| Err(HostError::Internal(format!("unknown function {function}"))))
+        self.functions.get(&function).cloned().unwrap_or_else(|| {
+            Err(Refusal::Internal(format!("unknown function {function}")).into())
+        })
     }
 }
 
@@ -118,11 +117,11 @@ fn frame(function: u32, call_span: Span) -> FrameInfo {
 }
 
 /// An internal error with `stack`.
-fn internal(error: InternalError, stack: Vec<FrameInfo>) -> EvaluationError {
-    EvaluationError {
+fn internal(error: InternalError, stack: Vec<FrameInfo>) -> Stopped {
+    Stopped::Failed(EvaluationError {
         kind: EvaluationErrorKind::Internal(error),
         stack,
-    }
+    })
 }
 
 #[test]
@@ -133,17 +132,61 @@ fn reference_program_main_evaluates_to_42() {
     host.add(1, calls("main", 0, Vec::new(), span(1)));
     let main = host.functions[&FuncId::new(1)].clone().unwrap();
     assert_eq!(
-        evaluate(&host, &main, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::clone(&main), &ExecutionPolicy::default()),
         Ok(Value::I32(42))
     );
     assert_eq!(host.requests(), [FuncId::new(0)]);
+}
+
+/// A host that records, on each request, how many references to `entry` exist.
+struct EntryCountingHost {
+    /// The host that answers the requests.
+    inner: TestHost,
+    /// The entry whose references are counted.
+    entry: Rc<Function>,
+    /// The strong count of `entry` at each request.
+    counts: RefCell<Vec<usize>>,
+}
+
+impl Host for EntryCountingHost {
+    fn function(&self, function: FuncId) -> Result<Rc<Function>, HostError> {
+        self.counts.borrow_mut().push(Rc::strong_count(&self.entry));
+        self.inner.function(function)
+    }
+}
+
+#[test]
+fn the_entry_frame_executes_the_passed_entry_without_a_copy() {
+    // The entry calls fn0. While the host serves the call, the entry is referenced by the
+    // test, by the host and by the evaluation, whose entry frame holds the passed `Rc`
+    // itself. With a copy of the function, only the test and the host would reference it.
+    let (inner, unit) = chain(1);
+    let unit = Rc::new(unit);
+    let host = EntryCountingHost {
+        inner,
+        entry: Rc::clone(&unit),
+        counts: RefCell::new(Vec::new()),
+    };
+    assert_eq!(
+        evaluate(&host, Rc::clone(&unit), &ExecutionPolicy::default()),
+        Ok(Value::I32(42))
+    );
+    let counts = host.counts.borrow().clone();
+    assert_eq!(counts.len(), 1);
+    assert!(counts.iter().all(|&count| count > 2), "{counts:?}");
+    // The evaluation releases the entry when it returns.
+    assert_eq!(Rc::strong_count(&unit), 2);
 }
 
 #[test]
 fn entry_without_calls_requests_nothing() {
     let host = TestHost::default();
     assert_eq!(
-        evaluate(&host, &returns("unit", -7), &ExecutionPolicy::default()),
+        evaluate(
+            &host,
+            Rc::new(returns("unit", -7)),
+            &ExecutionPolicy::default()
+        ),
         Ok(Value::I32(-7))
     );
     assert_eq!(host.requests(), Vec::<FuncId>::new());
@@ -162,7 +205,7 @@ fn entry_may_return_a_function_value() {
     .unwrap();
     let host = TestHost::default();
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
         Ok(Value::Function(FuncId::new(3)))
     );
     // A function value is not a call: the function is not requested.
@@ -200,7 +243,7 @@ fn nested_calls_return_into_their_callers() {
     ))
     .unwrap();
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
         Ok(Value::I32(5))
     );
     assert_eq!(
@@ -226,7 +269,7 @@ fn arguments_are_passed_to_parameters() {
     host.add(0, callee);
     let unit = calls("unit", 0, vec![Constant::I32(1).into()], span(1));
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
         Ok(Value::I32(3))
     );
 }
@@ -251,7 +294,10 @@ fn deep_call_chains_do_not_use_the_rust_stack() {
                 max_call_depth: DEPTH + 1,
                 ..ExecutionPolicy::default()
             };
-            (evaluate(&host, &unit, &policy), host.requests().len())
+            (
+                evaluate(&host, Rc::new(unit), &policy),
+                host.requests().len(),
+            )
         })
         .unwrap()
         .join()
@@ -264,29 +310,29 @@ fn host_errors_stop_the_evaluation_with_the_failing_call_innermost() {
     // The entry calls fn0 at span 1, fn0 calls fn1 at span 2, and fn1 calls fn2 at
     // span 3, which the host refuses.
     let refusals = [
-        HostError::HasErrors,
-        HostError::Cycle {
+        Refusal::HasErrors,
+        Refusal::Cycle {
             chain: vec![FuncId::new(2), FuncId::new(2)],
         },
-        HostError::Internal("broken".to_owned()),
+        Refusal::Internal("broken".to_owned()),
     ];
     for refusal in refusals {
         let mut host = TestHost::default();
         host.add(0, calls("f", 1, Vec::new(), span(2)));
         host.add(1, calls("g", 2, Vec::new(), span(3)));
-        host.refuse(2, refusal.clone());
+        host.refuse(2, HostError::Refused(refusal.clone()));
         let unit = calls("unit", 0, Vec::new(), span(1));
         assert_eq!(
-            evaluate(&host, &unit, &ExecutionPolicy::default()),
-            Err(EvaluationError {
-                kind: EvaluationErrorKind::Host(refusal),
-                stack: vec![
+            evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+            Err(failed(
+                EvaluationErrorKind::Host(refusal),
+                vec![
                     frame(2, span(3)),
                     frame(1, span(2)),
                     frame(0, span(1)),
                     ENTRY
                 ],
-            })
+            ))
         );
     }
 }
@@ -295,12 +341,13 @@ fn host_errors_stop_the_evaluation_with_the_failing_call_innermost() {
 fn unknown_functions_are_host_errors() {
     let host = TestHost::default();
     let unit = calls("unit", 9, Vec::new(), span(1));
-    let error = evaluate(&host, &unit, &ExecutionPolicy::default()).unwrap_err();
     assert_eq!(
-        error.kind,
-        EvaluationErrorKind::Host(HostError::Internal("unknown function fn9".to_owned()))
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+        Err(failed(
+            EvaluationErrorKind::Host(Refusal::Internal("unknown function fn9".to_owned())),
+            vec![frame(9, span(1)), ENTRY]
+        ))
     );
-    assert_eq!(error.stack, [frame(9, span(1)), ENTRY]);
 }
 
 #[test]
@@ -317,7 +364,7 @@ fn reading_an_unassigned_return_place_is_an_internal_error() {
     host.add(0, callee);
     let unit = calls("unit", 0, Vec::new(), span(1));
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
         Err(internal(
             InternalError::UnassignedLocal {
                 local: LocalId::RETURN_PLACE
@@ -340,7 +387,11 @@ fn storing_a_value_of_another_type_is_an_internal_error() {
     ))
     .unwrap();
     assert_eq!(
-        evaluate(&TestHost::default(), &unit, &ExecutionPolicy::default()),
+        evaluate(
+            &TestHost::default(),
+            Rc::new(unit),
+            &ExecutionPolicy::default()
+        ),
         Err(internal(
             InternalError::TypeMismatch {
                 local: LocalId::RETURN_PLACE,
@@ -366,7 +417,7 @@ fn returning_into_a_destination_of_another_type_is_an_internal_error() {
     ))
     .unwrap();
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
         Err(internal(
             InternalError::TypeMismatch {
                 local,
@@ -389,7 +440,7 @@ fn arguments_of_another_type_are_internal_errors_of_the_call() {
         span(1),
     );
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
         Err(internal(
             InternalError::TypeMismatch {
                 local: LocalId::new(1),
@@ -417,7 +468,7 @@ fn calling_a_non_function_value_is_an_internal_error() {
     .unwrap();
     let host = TestHost::default();
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
         Err(internal(
             InternalError::NotAFunction {
                 callee: Value::I32(0)
@@ -435,7 +486,7 @@ fn missing_blocks_are_internal_errors() {
     host.add(0, Function::new("f", [], Type::I32).unwrap());
     let unit = calls("unit", 0, Vec::new(), span(1));
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
         Err(internal(
             InternalError::MissingBlock {
                 block: BlockId::ENTRY
@@ -460,7 +511,7 @@ fn missing_blocks_are_internal_errors() {
     ))
     .unwrap();
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
         Err(internal(
             InternalError::MissingBlock {
                 block: BlockId::new(7)
@@ -482,7 +533,11 @@ fn missing_locals_are_internal_errors() {
     ))
     .unwrap();
     assert_eq!(
-        evaluate(&TestHost::default(), &unit, &ExecutionPolicy::default()),
+        evaluate(
+            &TestHost::default(),
+            Rc::new(unit),
+            &ExecutionPolicy::default()
+        ),
         Err(internal(
             InternalError::MissingLocal {
                 local: LocalId::new(4)
@@ -497,7 +552,11 @@ fn blocks_without_terminator_are_internal_errors() {
     let mut unit = Function::new("unit", [], Type::I32).unwrap();
     unit.add_block(BasicBlock::new()).unwrap();
     assert_eq!(
-        evaluate(&TestHost::default(), &unit, &ExecutionPolicy::default()),
+        evaluate(
+            &TestHost::default(),
+            Rc::new(unit),
+            &ExecutionPolicy::default()
+        ),
         Err(internal(
             InternalError::MissingTerminator {
                 block: BlockId::ENTRY
@@ -514,7 +573,7 @@ fn wrong_argument_counts_are_internal_errors() {
     host.add(0, Function::new("f", [Type::I32], Type::I32).unwrap());
     let unit = calls("unit", 0, Vec::new(), span(1));
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
         Err(internal(
             InternalError::ArgumentCount {
                 expected: 1,
@@ -527,7 +586,11 @@ fn wrong_argument_counts_are_internal_errors() {
     // The entry is evaluated without arguments.
     let entry = Function::new("unit", [Type::I32, Type::I32], Type::I32).unwrap();
     assert_eq!(
-        evaluate(&TestHost::default(), &entry, &ExecutionPolicy::default()),
+        evaluate(
+            &TestHost::default(),
+            Rc::new(entry),
+            &ExecutionPolicy::default()
+        ),
         Err(internal(
             InternalError::ArgumentCount {
                 expected: 2,
@@ -565,9 +628,9 @@ fn policy(max_steps: u64, max_call_depth: u32) -> ExecutionPolicy {
     }
 }
 
-/// The error of an evaluation stopped with `kind` and `stack`.
-const fn stopped(kind: EvaluationErrorKind, stack: Vec<FrameInfo>) -> EvaluationError {
-    EvaluationError { kind, stack }
+/// The stop of an evaluation that failed with `kind` and `stack`.
+fn failed(kind: EvaluationErrorKind, stack: Vec<FrameInfo>) -> Stopped {
+    Stopped::Failed(EvaluationError { kind, stack })
 }
 
 #[test]
@@ -581,8 +644,8 @@ fn unbounded_recursion_stops_at_the_call_depth_limit() {
     let mut stack = vec![frame(0, span(2)); 1023];
     stack.extend([frame(0, span(1)), ENTRY]);
     assert_eq!(
-        evaluate(&host, &unit, &ExecutionPolicy::default()),
-        Err(stopped(
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+        Err(failed(
             EvaluationErrorKind::CallDepthExceeded { limit: 1024 },
             stack
         ))
@@ -595,12 +658,15 @@ fn unbounded_recursion_stops_at_the_call_depth_limit() {
 fn the_call_depth_limit_counts_the_entry_frame() {
     // Three links and the entry need four frames.
     let (host, unit) = chain(3);
-    assert_eq!(evaluate(&host, &unit, &policy(1000, 4)), Ok(Value::I32(42)));
+    assert_eq!(
+        evaluate(&host, Rc::new(unit), &policy(1000, 4)),
+        Ok(Value::I32(42))
+    );
 
     let (host, unit) = chain(3);
     assert_eq!(
-        evaluate(&host, &unit, &policy(1000, 3)),
-        Err(stopped(
+        evaluate(&host, Rc::new(unit), &policy(1000, 3)),
+        Err(failed(
             EvaluationErrorKind::CallDepthExceeded { limit: 3 },
             vec![
                 frame(2, span(2)),
@@ -617,21 +683,21 @@ fn the_call_depth_limit_counts_the_entry_frame() {
 fn a_call_depth_limit_of_zero_fails_at_the_entry_frame() {
     let host = TestHost::default();
     assert_eq!(
-        evaluate(&host, &returns("unit", 1), &policy(1000, 0)),
-        Err(stopped(
+        evaluate(&host, Rc::new(returns("unit", 1)), &policy(1000, 0)),
+        Err(failed(
             EvaluationErrorKind::CallDepthExceeded { limit: 0 },
             vec![ENTRY]
         ))
     );
     // A limit of 1 allows the entry frame, but no call.
     assert_eq!(
-        evaluate(&host, &returns("unit", 1), &policy(1000, 1)),
+        evaluate(&host, Rc::new(returns("unit", 1)), &policy(1000, 1)),
         Ok(Value::I32(1))
     );
     let (host, unit) = chain(1);
     assert_eq!(
-        evaluate(&host, &unit, &policy(1000, 1)),
-        Err(stopped(
+        evaluate(&host, Rc::new(unit), &policy(1000, 1)),
+        Err(failed(
             EvaluationErrorKind::CallDepthExceeded { limit: 1 },
             vec![frame(0, span(1)), ENTRY]
         ))
@@ -648,8 +714,8 @@ fn a_call_chain_longer_than_the_step_budget_stops_at_the_budget() {
     let mut stack: Vec<FrameInfo> = (1..100).rev().map(|id| frame(id, span(2))).collect();
     stack.extend([frame(0, span(1)), ENTRY]);
     assert_eq!(
-        evaluate(&host, &unit, &policy(100, 1024)),
-        Err(stopped(
+        evaluate(&host, Rc::new(unit), &policy(100, 1024)),
+        Err(failed(
             EvaluationErrorKind::StepBudgetExhausted { budget: 100 },
             stack
         ))
@@ -662,13 +728,13 @@ fn an_evaluation_may_use_exactly_its_step_budget() {
     // 50 links need 102 steps; the last one is the entry's return.
     let (host, unit) = chain(50);
     assert_eq!(
-        evaluate(&host, &unit, &policy(102, 1024)),
+        evaluate(&host, Rc::new(unit), &policy(102, 1024)),
         Ok(Value::I32(42))
     );
     let (host, unit) = chain(50);
     assert_eq!(
-        evaluate(&host, &unit, &policy(101, 1024)),
-        Err(stopped(
+        evaluate(&host, Rc::new(unit), &policy(101, 1024)),
+        Err(failed(
             EvaluationErrorKind::StepBudgetExhausted { budget: 101 },
             vec![ENTRY]
         ))
@@ -679,8 +745,8 @@ fn an_evaluation_may_use_exactly_its_step_budget() {
 fn a_step_budget_of_zero_fails_before_the_first_step() {
     let (host, unit) = chain(1);
     assert_eq!(
-        evaluate(&host, &unit, &policy(0, 1024)),
-        Err(stopped(
+        evaluate(&host, Rc::new(unit), &policy(0, 1024)),
+        Err(failed(
             EvaluationErrorKind::StepBudgetExhausted { budget: 0 },
             vec![ENTRY]
         ))
@@ -691,12 +757,13 @@ fn a_step_budget_of_zero_fails_before_the_first_step() {
 #[test]
 fn a_canceled_flag_stops_the_evaluation_before_its_first_step() {
     let (host, unit) = chain(1);
+    let unit = Rc::new(unit);
     // Cancellation is checked before the step budget.
     let canceled = policy(0, 1024);
     canceled.cancellation.cancel();
     assert_eq!(
-        evaluate(&host, &unit, &canceled),
-        Err(stopped(EvaluationErrorKind::Canceled, vec![ENTRY]))
+        evaluate(&host, Rc::clone(&unit), &canceled),
+        Err(Stopped::Canceled { stack: vec![ENTRY] })
     );
     assert_eq!(host.requests(), Vec::<FuncId>::new());
 
@@ -706,7 +773,7 @@ fn a_canceled_flag_stops_the_evaluation_before_its_first_step() {
         max_steps: 1000,
         ..canceled
     };
-    assert_eq!(evaluate(&host, &unit, &reset), Ok(Value::I32(42)));
+    assert_eq!(evaluate(&host, unit, &reset), Ok(Value::I32(42)));
 }
 
 /// A host that, on each request, notifies `requested` and then blocks until `resume`
@@ -750,14 +817,13 @@ fn cancellation_from_another_thread_stops_a_running_evaluation() {
             flag.cancel();
             resume.send(()).unwrap();
         });
-        evaluate(&host, &unit, &policy)
+        evaluate(&host, Rc::new(unit), &policy)
     });
     assert_eq!(
         result,
-        Err(stopped(
-            EvaluationErrorKind::Canceled,
-            vec![frame(0, span(1)), ENTRY]
-        ))
+        Err(Stopped::Canceled {
+            stack: vec![frame(0, span(1)), ENTRY]
+        })
     );
     assert_eq!(host.inner.requests(), [FuncId::new(0)]);
 }
@@ -771,11 +837,10 @@ fn a_canceled_host_request_stops_the_evaluation_like_the_flag() {
     host.refuse(0, HostError::Canceled);
     let policy = ExecutionPolicy::default();
     assert_eq!(
-        evaluate(&host, &unit, &policy),
-        Err(stopped(
-            EvaluationErrorKind::Canceled,
-            vec![frame(0, span(1)), ENTRY]
-        ))
+        evaluate(&host, Rc::new(unit), &policy),
+        Err(Stopped::Canceled {
+            stack: vec![frame(0, span(1)), ENTRY]
+        })
     );
     assert!(!policy.cancellation.is_canceled());
     assert_eq!(host.requests(), [FuncId::new(0)]);
@@ -790,11 +855,10 @@ fn an_abandoned_host_request_stops_the_evaluation() {
     host.refuse(1, HostError::Abandoned);
     let policy = ExecutionPolicy::default();
     assert_eq!(
-        evaluate(&host, &unit, &policy),
-        Err(stopped(
-            EvaluationErrorKind::Abandoned,
-            vec![frame(1, span(2)), frame(0, span(1)), ENTRY]
-        ))
+        evaluate(&host, Rc::new(unit), &policy),
+        Err(Stopped::Abandoned {
+            stack: vec![frame(1, span(2)), frame(0, span(1)), ENTRY]
+        })
     );
     assert!(!policy.cancellation.is_canceled());
     assert_eq!(host.requests(), [FuncId::new(0), FuncId::new(1)]);

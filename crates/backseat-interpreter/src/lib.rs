@@ -2,8 +2,9 @@
 //! BIR (decision record 0010, `docs/decisions/0010-interpreter-and-host-interface.md`,
 //! which is authoritative).
 //!
-//! [`evaluate`] runs a zero-parameter entry function and returns its result
-//! as a [`Value`]. Its calls name functions of the program; the evaluator
+//! [`evaluate`] runs a zero-parameter entry function, given as an
+//! `Rc<Function>` that the entry frame executes without a copy, and returns
+//! its result as a [`Value`] or why it [`Stopped`]. Its calls name functions of the program; the evaluator
 //! obtains each callee's checked BIR lazily, when it executes the call,
 //! through the compiler [`Host`]. The semantic database implements the host;
 //! the interpreter depends only on `backseat-ir`, `backseat-base` and
@@ -34,20 +35,20 @@
 //! not by the interpreter.
 //!
 //! - **Before each step**, the evaluator checks first the cancellation flag
-//!   ([`EvaluationErrorKind::Canceled`]) and then the step budget
+//!   ([`Stopped::Canceled`]) and then the step budget
 //!   ([`EvaluationErrorKind::StepBudgetExhausted`]). With a budget of `n`,
 //!   an evaluation that needs exactly `n` steps succeeds. Another thread can
 //!   cancel a running evaluation through a clone of the flag; it stops
 //!   before its next step.
 //! - **When the host refuses a request with [`HostError::Canceled`]**,
 //!   because the analysis was canceled while it served the request, the
-//!   evaluation stops with [`EvaluationErrorKind::Canceled`] as well, not
-//!   with a host error. The stack is the one the flag would give before the
+//!   evaluation stops with [`Stopped::Canceled`] as well, not with a
+//!   failure. The stack is the one the flag would give before the
 //!   callee's first step: the failing call is its innermost entry.
 //! - **When the host refuses a request with [`HostError::Abandoned`]**,
 //!   because it abandons the evaluation for a reason of its own (sema
 //!   defers it, or fails it with a diagnostic of its own), the evaluation
-//!   stops with [`EvaluationErrorKind::Abandoned`] and the same stack. It is
+//!   stops with [`Stopped::Abandoned`] and the same stack. It is
 //!   not a cancellation.
 //! - **When a call is about to push a frame**, before the host is asked for
 //!   the callee, the evaluator checks the call-depth limit
@@ -73,6 +74,15 @@
 //!
 //! # Errors
 //!
+//! [`evaluate`] returns [`Stopped`]: [`Stopped::Failed`] with an
+//! [`EvaluationError`] if the evaluation failed, an error of the program or
+//! of the compiler, or [`Stopped::Canceled`] or [`Stopped::Abandoned`] if it
+//! stopped without a failure (decision 0015 §8.1). Each carries the frame
+//! stack, innermost first. The kinds of an evaluation error
+//! ([`EvaluationErrorKind`]) are only failures, so a request the host
+//! refuses fails it only with a [`Refusal`], never with a canceled or
+//! abandoned request ([`HostError`]).
+//!
 //! An [`EvaluationError`] has a kind and the frame stack, innermost first.
 //! Each [`FrameInfo`] names the frame's function and the span of the call
 //! that created it; the entry frame, last in the stack, has neither.
@@ -80,7 +90,7 @@
 //! If a call fails, the failing call is the innermost entry of the stack:
 //! the callee and the span of the failing call terminator, although no frame
 //! was pushed for it. This holds for a request the host refuses
-//! ([`HostError`]), for a call that would exceed the call-depth limit and
+//! ([`HostError`], whether it fails or stops the evaluation), for a call that would exceed the call-depth limit and
 //! for internal errors when entering the callee (a wrong
 //! argument count or argument type). A callee operand that is not a
 //! function has no callee, so the stack then starts with the caller's frame.
@@ -95,8 +105,8 @@ mod host;
 mod policy;
 mod value;
 
-pub use error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError};
+pub use error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError, Stopped};
 pub use eval::evaluate;
-pub use host::{Host, HostError};
+pub use host::{Host, HostError, Refusal};
 pub use policy::{CancellationFlag, ExecutionPolicy};
 pub use value::Value;

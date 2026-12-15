@@ -9,7 +9,7 @@ use backseat_ir::{
     BlockId, FuncId, Function, LocalId, Operand, Place, StatementKind, TerminatorKind,
 };
 
-use crate::error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError};
+use crate::error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError, Stopped};
 use crate::host::{Host, HostError};
 use crate::policy::ExecutionPolicy;
 use crate::value::Value;
@@ -27,18 +27,23 @@ use crate::value::Value;
 /// step budget; a call checks the call-depth limit before it requests the
 /// callee from the host. The entry frame counts towards the call depth.
 ///
+/// The entry frame executes `entry` itself, without cloning the function.
+///
 /// # Errors
 ///
-/// Returns an [`EvaluationError`] with the stack of active frames if the
-/// host refuses a request, the BIR violates an assumption of the
-/// interpreter (see [`InternalError`]), the evaluation exhausts its step
-/// budget or exceeds its call-depth limit, or the policy's cancellation
-/// flag is set.
+/// Returns [`Stopped::Failed`] with an [`EvaluationError`] and the stack of
+/// active frames if the host refuses a request with a
+/// [`Refusal`](crate::Refusal), the BIR violates an assumption of the
+/// interpreter (see [`InternalError`]), or the evaluation exhausts its step
+/// budget or exceeds its call-depth limit. Returns [`Stopped::Canceled`] if
+/// the policy's cancellation flag is set or the host refuses a request with
+/// [`HostError::Canceled`], and [`Stopped::Abandoned`] if the host refuses
+/// a request with [`HostError::Abandoned`].
 pub fn evaluate(
     host: &dyn Host,
-    entry: &Function,
+    entry: Rc<Function>,
     policy: &ExecutionPolicy,
-) -> Result<Value, EvaluationError> {
+) -> Result<Value, Stopped> {
     let entry_info = FrameInfo {
         function: None,
         call_span: None,
@@ -47,13 +52,12 @@ pub fn evaluate(
         return Err(EvaluationError {
             kind: EvaluationErrorKind::CallDepthExceeded { limit: 0 },
             stack: vec![entry_info],
-        });
-    }
-    let current = Frame::new(Rc::new(entry.clone()), None, None, Vec::new()).map_err(|error| {
-        EvaluationError {
-            kind: EvaluationErrorKind::Internal(error),
-            stack: vec![entry_info],
         }
+        .into());
+    }
+    let current = Frame::new(entry, None, None, Vec::new()).map_err(|error| EvaluationError {
+        kind: EvaluationErrorKind::Internal(error),
+        stack: vec![entry_info],
     })?;
     Evaluator {
         host,
@@ -115,10 +119,20 @@ struct Suspended {
 
 /// Why a step failed, before the frame stack is attached.
 struct Failure {
-    /// The error.
-    kind: EvaluationErrorKind,
+    /// Why the evaluation stops.
+    halt: Halt,
     /// The failing call, if a call failed: the innermost stack entry.
     call: Option<FrameInfo>,
+}
+
+/// Why the evaluation stops: a [`Stopped`] without its stack.
+enum Halt {
+    /// The evaluation failed ([`Stopped::Failed`]).
+    Failed(EvaluationErrorKind),
+    /// The evaluation was canceled ([`Stopped::Canceled`]).
+    Canceled,
+    /// The host abandoned the evaluation ([`Stopped::Abandoned`]).
+    Abandoned,
 }
 
 impl From<InternalError> for Failure {
@@ -131,13 +145,21 @@ impl From<EvaluationErrorKind> for Failure {
     /// A failure that is not a failing call: the stack starts with the
     /// current frame.
     fn from(kind: EvaluationErrorKind) -> Self {
-        Self { kind, call: None }
+        Halt::Failed(kind).into()
+    }
+}
+
+impl From<Halt> for Failure {
+    /// A stop that is not at a failing call: the stack starts with the
+    /// current frame.
+    fn from(halt: Halt) -> Self {
+        Self { halt, call: None }
     }
 }
 
 impl Evaluator<'_> {
     /// Executes steps until the entry frame returns or a step fails.
-    fn run(mut self) -> Result<Value, EvaluationError> {
+    fn run(mut self) -> Result<Value, Stopped> {
         loop {
             match self.check_policy().and_then(|()| self.step()) {
                 Ok(None) => {}
@@ -152,7 +174,7 @@ impl Evaluator<'_> {
     /// canceled and that its step budget allows one more step.
     fn check_policy(&self) -> Result<(), Failure> {
         if self.policy.cancellation.is_canceled() {
-            return Err(EvaluationErrorKind::Canceled.into());
+            return Err(Halt::Canceled.into());
         }
         if self.steps >= self.policy.max_steps {
             return Err(EvaluationErrorKind::StepBudgetExhausted {
@@ -164,16 +186,17 @@ impl Evaluator<'_> {
     }
 
     /// Attaches the stack of active frames to `failure`, innermost first.
-    fn error(&self, failure: Failure) -> EvaluationError {
+    fn error(&self, failure: Failure) -> Stopped {
         let stack = failure
             .call
             .into_iter()
             .chain(iter::once(self.current.info()))
             .chain(self.callers.iter().rev().map(|caller| caller.frame.info()))
             .collect();
-        EvaluationError {
-            kind: failure.kind,
-            stack,
+        match failure.halt {
+            Halt::Failed(kind) => EvaluationError { kind, stack }.into(),
+            Halt::Canceled => Stopped::Canceled { stack },
+            Halt::Abandoned => Stopped::Abandoned { stack },
         }
     }
 
@@ -249,8 +272,8 @@ impl Evaluator<'_> {
                 return Err(InternalError::NotAFunction { callee: value }.into());
             }
         };
-        let at_call = |kind| Failure {
-            kind,
+        let at_call = |halt| Failure {
+            halt,
             call: Some(FrameInfo {
                 function: Some(callee),
                 call_span: span,
@@ -259,7 +282,9 @@ impl Evaluator<'_> {
         let depth = self.callers.len().saturating_add(1);
         let limit = self.policy.max_call_depth;
         if usize::try_from(limit).is_ok_and(|limit| depth >= limit) {
-            return Err(at_call(EvaluationErrorKind::CallDepthExceeded { limit }));
+            return Err(at_call(Halt::Failed(
+                EvaluationErrorKind::CallDepthExceeded { limit },
+            )));
         }
         let function = self.host.function(callee).map_err(|error| {
             // A canceled request stops the evaluation like the flag would before the
@@ -267,16 +292,14 @@ impl Evaluator<'_> {
             // is the callee's frame in that case. An abandoned request stops it the same
             // way, with its own kind.
             at_call(match error {
-                HostError::Canceled => EvaluationErrorKind::Canceled,
-                HostError::Abandoned => EvaluationErrorKind::Abandoned,
-                error @ (HostError::HasErrors
-                | HostError::Cycle { .. }
-                | HostError::Internal(_)) => EvaluationErrorKind::Host(error),
+                HostError::Refused(refusal) => Halt::Failed(EvaluationErrorKind::Host(refusal)),
+                HostError::Canceled => Halt::Canceled,
+                HostError::Abandoned => Halt::Abandoned,
             })
         })?;
         let args = args.iter().copied().map(operand_value).collect();
         Frame::new(function, Some(callee), span, args)
-            .map_err(|error| at_call(EvaluationErrorKind::Internal(error)))
+            .map_err(|error| at_call(Halt::Failed(EvaluationErrorKind::Internal(error))))
     }
 }
 

@@ -1,5 +1,5 @@
-//! The Backseat abstract syntax tree (AST): ID-based node storage, source
-//! provenance and a debug dump.
+//! The Backseat abstract syntax tree (AST): ID-based node storage with
+//! edits, source provenance and a debug dump.
 //!
 //! The AST is a program representation of its own, separate from the
 //! immutable CST and transformable (architecture document §3.2). This crate
@@ -7,7 +7,8 @@
 //! 0005-milestone-1-grammar) and of the compile-time syntax of Milestone 2
 //! (decision 0009-compile-time-expressions):
 //!
-//! - the file root, a list of function declarations;
+//! - the file root, a list of declarations ([`DeclId`]), currently function
+//!   declarations;
 //! - [`Function`]: name ([`Ident`]), [`ParamList`] (always empty in
 //!   Milestone 1), return type and body;
 //! - [`TypeExpr`]: a type name;
@@ -37,42 +38,114 @@
 //! ID-based, without a general ECS framework:
 //!
 //! - Each node kind has its own arena in the [`Ast`]. An arena stores the
-//!   node data and, as a separate column, the [`Provenance`] of every node.
-//!   Further per-node information can be added as further columns.
+//!   node data and, as separate columns, the [`Provenance`] and the parent
+//!   of every node. Further per-node information can be added as further
+//!   columns.
 //! - Nodes refer to their children by typed ID, never by Rust reference.
 //! - Nodes are allocated bottom-up: [`Ast::alloc_expr`],
 //!   [`Ast::alloc_binding`], [`Ast::alloc_stmt`], [`Ast::alloc_block`],
-//!   [`Ast::alloc_type_expr`] and [`Ast::alloc_param_list`] allocate a node
-//!   that is not yet attached to a parent, and [`Ast::add_function`]
-//!   allocates a function declaration
-//!   and appends it to the file root. Each allocation checks that the IDs
-//!   the new node refers to exist, so the AST never contains dangling IDs.
-//!   Since children exist before their parents, the AST is acyclic.
-//! - After allocation, nodes change only through methods of the store, such
-//!   as [`Ast::set_function_name`]. Read access returns shared references.
+//!   [`Ast::alloc_type_expr`], [`Ast::alloc_param_list`] and
+//!   [`Ast::alloc_function`] allocate a node that is not yet attached to a
+//!   parent (**detached**), and [`Ast::add_function`], the building method
+//!   that lowering uses, allocates a function declaration and appends it
+//!   to the file root. Each allocation checks that the IDs the new node
+//!   refers to exist, so the AST never contains dangling IDs.
+//! - **Every node has at most one parent**, recorded in the parent column
+//!   and returned by [`Ast::parent`]: the file root for an attached
+//!   declaration, the referring node for every other attached node, none
+//!   for a detached node. An allocation whose children already have a
+//!   parent, or that names a child twice, fails with [`AstError::Attached`].
+//!   Since children exist before their parents and edits refuse to place a
+//!   node into its own subtree, the AST is acyclic.
+//! - After allocation, nodes change only through the [edits](#edits) of
+//!   the store. Read access returns shared references.
 //!
-//! Not enforced yet: that a node has at most one parent (allocating two
-//! parents with the same child is not rejected) and that every allocated
-//! node is attached. Removal, replacement and transactions are not
-//! implemented; they are planned for Milestone 3a (roadmap §5.1,
-//! architecture document §14). The design leaves room for them: IDs are
-//! never reused, so removal can mark a node as detached without invalidating
-//! other IDs, and edits already go through the store, where a transaction
-//! mechanism can record or isolate them.
+//! Transactions are not implemented yet; they follow in Milestone 3a
+//! (decision 0014-transactions-and-compile-time-blocks, §2). Not enforced:
+//! that every allocated node is attached; detached nodes are allowed and
+//! are not part of the program.
+//!
+//! # Edits
+//!
+//! The store edits **declarations** of the file root (identified by
+//! [`DeclId`]; currently functions) and **expression subtrees** (decision
+//! 0014-transactions-and-compile-time-blocks, §1). Statements, bindings,
+//! blocks, parameter lists and type expressions have no edits of their own.
+//!
+//! | Method | Effect |
+//! | --- | --- |
+//! | [`Ast::insert_decl`] | attaches a detached declaration at a [`DeclPosition`] |
+//! | [`Ast::remove_decl`] | detaches an attached declaration |
+//! | [`Ast::replace_decl`] | puts a detached declaration in the place of an attached one, which is detached |
+//! | [`Ast::rename_function`] | replaces the name of a function |
+//! | [`Ast::move_decl`] | moves an attached declaration within the file root |
+//! | [`Ast::replace_expr`] | puts a detached expression in the [`ExprSlot`] of an attached one, which is detached with its subtree |
+//! | [`Ast::move_expr`] | moves an expression with its subtree into an open slot: a block's absent tail or a new argument |
+//!
+//! **Identity.** Rename and move keep the ID of the node and of every node
+//! in its subtree. A replacement is a different node with its own ID.
+//! Removal and replacement **detach** the original: it stays in the store
+//! with its ID, its provenance and its whole subtree, without a parent, and
+//! can be inspected through the getters, inserted or moved again (a remove
+//! followed by an insert keeps the identity) or stay detached. A detached
+//! node is not reachable from the file root: [`Ast::functions`] and the
+//! [dump](Ast::dump) do not show it. Edits do not change provenance.
+//!
+//! **Preconditions.** Each violated precondition is an [`AstError`], and a
+//! rejected edit changes nothing: [`AstError::UnknownNode`] for an ID that
+//! does not exist, [`AstError::Attached`] for a node that must be detached
+//! (the argument of an insert, a replacement), [`AstError::Detached`] for a
+//! node that must be attached (the argument of a remove or of a
+//! declaration move, an anchor of a position, a replaced node),
+//! [`AstError::SlotRequired`] for a move that would leave a mandatory slot
+//! (callee, operand, a statement's expression) empty,
+//! [`AstError::SlotOccupied`] for a target slot that is not open,
+//! [`AstError::NoSlot`] for a slot that its node does not have, and
+//! [`AstError::ContainsItself`] for an edit that would place a node into
+//! its own subtree.
+//!
+//! ```
+//! use backseat_ast::{DeclPosition, Ident, lower};
+//! use backseat_base::SourceMap;
+//!
+//! let text = "function a() ~> I32 { 1 }\nfunction b() ~> I32 { 2 }";
+//! let mut sources = SourceMap::new();
+//! let file = sources.add("main.bs", text)?;
+//! let mut ast = lower(&backseat_syntax::parse(file, text)?)?;
+//! let ids: Vec<_> = ast.functions().map(|(id, _)| id).collect();
+//! let (a, b) = (ids[0], ids[1]);
+//!
+//! // Rename and move keep the ID.
+//! let name = ast.function(a).and_then(|function| function.name()).cloned();
+//! ast.rename_function(a, name.map(|name| Ident::new("first", name.provenance().clone())))?;
+//! ast.move_decl(a.into(), DeclPosition::After(b.into()))?;
+//! assert_eq!(ast.functions().map(|(id, _)| id).collect::<Vec<_>>(), [b, a]);
+//!
+//! // A removed declaration stays in the store, detached.
+//! ast.remove_decl(b.into())?;
+//! assert_eq!(ast.functions().count(), 1);
+//! assert_eq!(ast.parent(b), None);
+//! assert!(ast.function(b).is_some());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 //!
 //! # ID scheme
 //!
 //! There is one ID type per node kind ([`FunctionId`], [`ParamListId`],
 //! [`TypeExprId`], [`BlockId`], [`ExprId`], [`StmtId`], [`BindingId`]),
 //! plus [`NodeId`], which names a
-//! node of any kind or the file root. An ID is the position of its node in
+//! node of any kind or the file root, and [`DeclId`], which names a
+//! declaration of the file root. An ID is the position of its node in
 //! the arena of its kind, allocated densely from 0 in allocation order, so
 //! allocation is deterministic and [`index`](ExprId::index) can key side
 //! tables. Only the store creates IDs.
 //!
-//! - An ID is stable: renaming a function or otherwise editing a node keeps
-//!   its ID, so IDs held elsewhere, such as in the file root, in parent
-//!   nodes or in semantic side tables, still refer to the same node.
+//! - An ID is stable: renaming or moving a node keeps its ID and the IDs of
+//!   its subtree, so IDs held elsewhere, such as in the file root, in parent
+//!   nodes or in semantic side tables, still refer to the same node. A
+//!   replacement has its own ID (see [Edits](#edits)).
+//! - IDs are never reused: a detached node keeps its ID and stays in its
+//!   arena.
 //! - An ID is meaningful only together with the [`Ast`] that allocated it.
 //!   IDs do not contain the file, and using an ID with another AST names an
 //!   unrelated node or none. Lookups return `None` and edits return
@@ -346,9 +419,10 @@ mod lower;
 mod node;
 mod provenance;
 
-pub use ast::{Ast, AstError};
+pub use ast::{Ast, AstError, DeclPosition, ExprSlot};
 pub use id::{
-    BindingId, BlockId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, StmtId, TypeExprId,
+    BindingId, BlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, StmtId,
+    TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::lower;

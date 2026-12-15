@@ -151,7 +151,7 @@ fn bir_with_comptime_appends_the_evaluation_units_to_the_bir() {
         .evaluation_units()
         .unwrap()
         .iter()
-        .map(|(_, unit)| unit.dump())
+        .map(|unit| unit.dump())
         .collect();
     assert_eq!(units.len(), 2);
     assert_eq!(
