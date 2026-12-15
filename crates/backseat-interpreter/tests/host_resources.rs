@@ -409,13 +409,22 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// The target whose dependency graph is scanned: the project's explicit target
+/// (architecture §11).
+const TARGET: &str = "x86_64-unknown-linux-gnu";
+
 /// The packages in the normal dependency tree of `backseat-interpreter`, itself included,
 /// that are not proc-macro crates: their names and the directories of their library
 /// targets.
+///
+/// The dependency graph is resolved for [`TARGET`] only. Without the filter, `cargo metadata`
+/// needs the sources of the dependencies of every platform, which `--offline` cannot provide
+/// where only the packages for this target were downloaded (as in CI).
 fn linked_packages() -> BTreeMap<String, PathBuf> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--locked", "--offline", "--format-version", "1"])
+        .args(["--filter-platform", TARGET])
         .arg("--manifest-path")
         .arg(&manifest)
         .output()
