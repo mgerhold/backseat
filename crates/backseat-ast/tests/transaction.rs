@@ -5,9 +5,9 @@
 #![cfg(test)]
 
 use backseat_ast::{
-    ArgumentList, Ast, AstError, Block, BlockId, DeclId, DeclPosition, Expr, ExprId, ExprSlot,
-    Function, FunctionId, Ident, IntValue, NodeId, ParamList, Provenance, RolledBack, Stmt,
-    TypeExpr, lower,
+    ArgumentList, Ast, AstError, Binding, Block, BlockId, DeclId, DeclPosition, Expr, ExprId,
+    ExprSlot, Function, FunctionId, Ident, IntValue, NodeId, ParamList, Provenance, RolledBack,
+    Stmt, TypeExpr, lower,
 };
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 
@@ -229,6 +229,11 @@ fn transaction_errors_describe_themselves() {
         AstError::TransactionActive.to_string(),
         "an AST transaction is already active"
     );
+    let node = NodeId::Expr(int(&mut Ast::new(provenance(0)), 0));
+    assert_eq!(
+        AstError::AdoptsOlderNode { node }.to_string(),
+        "expr0 existed before the active AST transaction and cannot be adopted inside it"
+    );
 }
 
 // Rollback and commit after each kind of edit.
@@ -443,17 +448,200 @@ fn ids_are_not_reused_after_a_rollback() {
     );
 }
 
+// Allocations inside a transaction adopt only nodes of the transaction.
+
 #[test]
-fn an_allocation_keeps_an_adopted_older_node_after_a_rollback() {
+fn an_expression_or_block_inside_a_transaction_cannot_adopt_an_older_node() {
+    let mut ast = program();
+    // Detached expressions allocated before the transaction.
+    let older_expr = int(&mut ast, 1);
+    let older_name = ast
+        .alloc_expr(Expr::Name("f".into()), provenance(0))
+        .unwrap();
+    ast.begin().unwrap();
+    let new_expr = int(&mut ast, 2);
+    let before = ast.clone();
+
+    let older = |node: NodeId| Some(AstError::AdoptsOlderNode { node });
+    assert_eq!(
+        ast.alloc_expr(
+            Expr::Comptime {
+                operand: older_expr
+            },
+            provenance(0)
+        )
+        .err(),
+        older(older_expr.into())
+    );
+    assert_eq!(
+        ast.alloc_expr(
+            Expr::Call {
+                callee: new_expr,
+                args: ArgumentList::new(vec![older_expr], provenance(0)),
+            },
+            provenance(0)
+        )
+        .err(),
+        older(older_expr.into())
+    );
+    assert_eq!(
+        ast.alloc_expr(
+            Expr::Call {
+                callee: older_name,
+                args: ArgumentList::new(Vec::new(), provenance(0)),
+            },
+            provenance(0)
+        )
+        .err(),
+        older(older_name.into())
+    );
+    assert_eq!(
+        ast.alloc_block(Block::new(Some(older_expr)), provenance(0))
+            .err(),
+        older(older_expr.into())
+    );
+    // Rejected allocations change nothing; the older nodes stay detached.
+    assert_eq!(ast, before);
+    assert_eq!(ast.parent(older_expr), None);
+    assert_eq!(ast.parent(older_name), None);
+
+    // An older detached node can still be attached by a journaled edit.
+    let c_body = ast.function(roots(&ast)[2]).unwrap().body();
+    ast.move_expr(older_expr, ExprSlot::Tail(c_body)).unwrap();
+    ast.roll_back().unwrap();
+    assert_eq!(ast.parent(older_expr), None);
+}
+
+#[test]
+fn a_statement_or_function_inside_a_transaction_cannot_adopt_an_older_node() {
+    let mut ast = program();
+    // Detached nodes allocated before the transaction.
+    let older_expr = int(&mut ast, 1);
+    let older_binding = ast
+        .alloc_binding(Binding::new(None), provenance(0))
+        .unwrap();
+    let older_params = ast
+        .alloc_param_list(ParamList::new(), provenance(0))
+        .unwrap();
+    let older_block = ast.alloc_block(Block::new(None), provenance(0)).unwrap();
+    ast.begin().unwrap();
+    let new_expr = int(&mut ast, 2);
+    let new_binding = ast
+        .alloc_binding(Binding::new(None), provenance(0))
+        .unwrap();
+    let new_type = ast
+        .alloc_type_expr(TypeExpr::Name("I32".into()), provenance(0))
+        .unwrap();
+    let new_block = ast.alloc_block(Block::new(None), provenance(0)).unwrap();
+    let before = ast.clone();
+
+    let older = |node: NodeId| Some(AstError::AdoptsOlderNode { node });
+    assert_eq!(
+        ast.alloc_stmt(
+            Stmt::ComptimeLet {
+                binding: older_binding,
+                initializer: new_expr
+            },
+            provenance(0)
+        )
+        .err(),
+        older(older_binding.into())
+    );
+    assert_eq!(
+        ast.alloc_stmt(
+            Stmt::ComptimeLet {
+                binding: new_binding,
+                initializer: older_expr
+            },
+            provenance(0)
+        )
+        .err(),
+        older(older_expr.into())
+    );
+    assert_eq!(
+        ast.alloc_function(
+            Function::new(None, older_params, new_type, new_block),
+            provenance(0)
+        )
+        .err(),
+        older(older_params.into())
+    );
+    assert_eq!(
+        ast.alloc_function(
+            Function::new(None, older_params, new_type, older_block),
+            provenance(0)
+        )
+        .err(),
+        older(older_params.into())
+    );
+    // Rejected allocations change nothing; the older nodes stay detached.
+    assert_eq!(ast, before);
+    for node in [
+        NodeId::from(older_expr),
+        older_binding.into(),
+        older_params.into(),
+        older_block.into(),
+    ] {
+        assert_eq!(ast.parent(node), None);
+    }
+}
+
+#[test]
+fn an_attached_child_is_reported_before_an_older_one() {
+    let mut ast = program();
+    let a_call = tail(&ast, roots(&ast)[0]);
+    ast.begin().unwrap();
+    assert_eq!(
+        ast.alloc_block(Block::new(Some(a_call)), provenance(0)),
+        Err(AstError::Attached {
+            node: a_call.into()
+        })
+    );
+}
+
+#[test]
+fn an_allocation_inside_a_transaction_adopts_nodes_of_the_transaction() {
+    let mut ast = program();
+    let before = ast.clone();
+    ast.begin().unwrap();
+    let argument = int(&mut ast, 1);
+    let new_call = call(&mut ast, "f", vec![argument]);
+    let comptime = ast
+        .alloc_expr(Expr::Comptime { operand: new_call }, provenance(0))
+        .unwrap();
+    let block = ast
+        .alloc_block(Block::new(Some(comptime)), provenance(0))
+        .unwrap();
+    assert_eq!(ast.parent(argument), Some(new_call.into()));
+    assert_eq!(ast.parent(new_call), Some(comptime.into()));
+    assert_eq!(ast.parent(comptime), Some(block.into()));
+    let function = alloc_function(&mut ast, "new", 3);
+    ast.insert_decl(function.into(), DeclPosition::End).unwrap();
+    let rolled_back = ast.roll_back().unwrap();
+    assert_eq!(rolled_back.detached, [DeclId::from(function)]);
+    assert_eq!(ast.dump(), before.dump());
+    // The nodes of the transaction stay in the store with their links.
+    assert_eq!(ast.parent(comptime), Some(block.into()));
+}
+
+#[test]
+fn an_allocation_outside_a_transaction_adopts_any_detached_node() {
     let mut ast = program();
     let older = int(&mut ast, 1);
     ast.begin().unwrap();
+    ast.commit().unwrap();
+    // `older` existed before the committed transaction; no transaction is
+    // active now, so it can be adopted.
     let new_call = call(&mut ast, "f", vec![older]);
     assert_eq!(ast.parent(older), Some(new_call.into()));
-    ast.roll_back().unwrap();
-    // Allocation is not undone: the new call still refers to `older`.
-    assert_eq!(ast.parent(older), Some(new_call.into()));
-    assert_eq!(ast.parent(new_call), None);
+    // A later transaction treats `new_call` as older.
+    ast.begin().unwrap();
+    assert_eq!(
+        ast.alloc_block(Block::new(Some(new_call)), provenance(0)),
+        Err(AstError::AdoptsOlderNode {
+            node: new_call.into()
+        })
+    );
 }
 
 // Generated sequences of edits.
@@ -483,52 +671,58 @@ impl Rng {
     }
 }
 
-/// The function and expression IDs that a generated test knows: every
-/// node of the store lies in the subtree of one of them.
+/// Every node of the store that a generated test works on, attached or
+/// not, recorded when it is lowered or allocated; checked to be complete
+/// by [`Known::assert_complete`].
 #[derive(Clone, Default)]
 struct Known {
-    /// Every function.
-    functions: Vec<FunctionId>,
-    /// Expressions seen so far, so that detached expression subtrees stay
-    /// known; the others are found by walking.
-    exprs: Vec<ExprId>,
+    /// Every node, in the order the test learned of it.
+    nodes: Vec<NodeId>,
+    /// The number of nodes known when the last transaction began.
+    at_begin: usize,
 }
 
 impl Known {
-    /// The functions of a freshly lowered `ast`, which contain all its
-    /// nodes.
+    /// The nodes of a freshly lowered `ast`, all reachable from the root.
     fn of(ast: &Ast) -> Self {
-        Self {
-            functions: roots(ast),
-            exprs: Vec::new(),
-        }
-    }
-
-    /// Every node in the subtrees of the known nodes, without duplicates.
-    fn nodes(&self, ast: &Ast) -> Vec<NodeId> {
         let mut nodes = Vec::new();
-        let mut stack: Vec<NodeId> = self
-            .functions
-            .iter()
-            .map(|&id| id.into())
-            .chain(self.exprs.iter().map(|&id| id.into()))
-            .collect();
+        let mut stack: Vec<NodeId> = roots(ast).into_iter().map(NodeId::from).collect();
         while let Some(node) = stack.pop() {
-            if nodes.contains(&node) {
-                continue;
-            }
             nodes.push(node);
             stack.extend(children(ast, node));
         }
-        nodes.sort();
-        nodes
+        let known = Self { nodes, at_begin: 0 };
+        known.assert_complete(ast);
+        known
     }
 
-    /// Every expression in the subtrees of the known nodes.
-    fn all_exprs(&self, ast: &Ast) -> Vec<ExprId> {
-        self.nodes(ast)
-            .into_iter()
-            .filter_map(|node| match node {
+    /// Records an allocated node.
+    fn add(&mut self, node: impl Into<NodeId>) {
+        self.nodes.push(node.into());
+    }
+
+    /// Every function.
+    fn functions(&self) -> Vec<FunctionId> {
+        self.nodes
+            .iter()
+            .filter_map(|&node| match node {
+                NodeId::Function(id) => Some(id),
+                NodeId::Root
+                | NodeId::ParamList(_)
+                | NodeId::TypeExpr(_)
+                | NodeId::Block(_)
+                | NodeId::Expr(_)
+                | NodeId::Stmt(_)
+                | NodeId::Binding(_) => None,
+            })
+            .collect()
+    }
+
+    /// Every expression.
+    fn exprs(&self) -> Vec<ExprId> {
+        self.nodes
+            .iter()
+            .filter_map(|&node| match node {
                 NodeId::Expr(id) => Some(id),
                 NodeId::Root
                 | NodeId::Function(_)
@@ -541,11 +735,11 @@ impl Known {
             .collect()
     }
 
-    /// Every block in the subtrees of the known nodes.
-    fn blocks(&self, ast: &Ast) -> Vec<BlockId> {
-        self.nodes(ast)
-            .into_iter()
-            .filter_map(|node| match node {
+    /// Every block.
+    fn blocks(&self) -> Vec<BlockId> {
+        self.nodes
+            .iter()
+            .filter_map(|&node| match node {
                 NodeId::Block(id) => Some(id),
                 NodeId::Root
                 | NodeId::Function(_)
@@ -556,6 +750,65 @@ impl Known {
                 | NodeId::Binding(_) => None,
             })
             .collect()
+    }
+
+    /// The number of known nodes of the kind of `node`.
+    fn count_like(&self, node: NodeId) -> usize {
+        self.nodes
+            .iter()
+            .filter(|known| std::mem::discriminant(*known) == std::mem::discriminant(&node))
+            .count()
+    }
+
+    /// Asserts that every node of `ast` is known: the next node of each
+    /// kind, allocated in a copy, gets the index after the known ones.
+    fn assert_complete(&self, ast: &Ast) {
+        let mut copy = ast.clone();
+        if copy.in_transaction() {
+            copy.commit().unwrap();
+        }
+        let binding = copy
+            .alloc_binding(Binding::new(None), provenance(0))
+            .unwrap();
+        let initializer = int(&mut copy, 0);
+        let stmt = copy
+            .alloc_stmt(
+                Stmt::ComptimeLet {
+                    binding,
+                    initializer,
+                },
+                provenance(0),
+            )
+            .unwrap();
+        let params = copy
+            .alloc_param_list(ParamList::new(), provenance(0))
+            .unwrap();
+        let return_type = copy
+            .alloc_type_expr(TypeExpr::Name("I32".into()), provenance(0))
+            .unwrap();
+        let body = copy.alloc_block(Block::new(None), provenance(0)).unwrap();
+        let function = copy
+            .alloc_function(
+                Function::new(None, params, return_type, body),
+                provenance(0),
+            )
+            .unwrap();
+        let fresh: [(NodeId, u32); 7] = [
+            (binding.into(), binding.index()),
+            (initializer.into(), initializer.index()),
+            (stmt.into(), stmt.index()),
+            (params.into(), params.index()),
+            (return_type.into(), return_type.index()),
+            (body.into(), body.index()),
+            (function.into(), function.index()),
+        ];
+        for (node, index) in fresh {
+            assert_eq!(
+                usize::try_from(index).unwrap(),
+                self.count_like(node),
+                "unknown nodes of the kind of {node}"
+            );
+        }
     }
 }
 
@@ -625,9 +878,21 @@ fn snapshot(ast: &Ast, nodes: &[NodeId]) -> (Vec<DeclId>, Vec<String>) {
     (decls(ast), described)
 }
 
+/// Allocates a detached function like [`alloc_function`] and records all
+/// its nodes in `known`.
+fn alloc_known_function(ast: &mut Ast, known: &mut Known, value: u32) -> FunctionId {
+    let function = alloc_function(ast, "generated", value);
+    let mut stack = vec![NodeId::from(function)];
+    while let Some(node) = stack.pop() {
+        known.add(node);
+        stack.extend(children(ast, node));
+    }
+    function
+}
+
 /// The kinds of generated steps, for counting the successful edits.
-const STEP_KINDS: [&str; 9] = [
-    "allocate",
+const STEP_KINDS: [&str; 10] = [
+    "allocate a function",
     "insert_decl",
     "remove_decl",
     "replace_decl",
@@ -636,23 +901,16 @@ const STEP_KINDS: [&str; 9] = [
     "replace_expr",
     "move_expr",
     "allocate a call",
+    "allocate a call adopting a known expression",
 ];
 
 /// Performs one random step on `ast` with arguments drawn from the known
-/// nodes; the edit may be rejected. Allocations only adopt nodes that they
-/// allocate themselves. Returns the index of the step's kind in
-/// [`STEP_KINDS`] and whether it succeeded.
+/// nodes; the edit or allocation may be rejected. Returns the index of
+/// the step's kind in [`STEP_KINDS`] and whether it succeeded.
 fn random_step(ast: &mut Ast, known: &mut Known, rng: &mut Rng) -> (usize, bool) {
     let kind = rng.below(STEP_KINDS.len());
-    let functions = known.functions.clone();
-    let exprs = known.all_exprs(ast);
-    // Remember every expression, so that one detached by this step stays
-    // known.
-    for &expr in &exprs {
-        if !known.exprs.contains(&expr) {
-            known.exprs.push(expr);
-        }
-    }
+    let functions = known.functions();
+    let exprs = known.exprs();
     let position = |rng: &mut Rng| match rng.below(3) {
         0 => DeclPosition::Before(rng.pick(&functions).into()),
         1 => DeclPosition::After(rng.pick(&functions).into()),
@@ -661,8 +919,7 @@ fn random_step(ast: &mut Ast, known: &mut Known, rng: &mut Rng) -> (usize, bool)
     let result = match kind {
         0 => {
             let value = u32::try_from(rng.below(100)).unwrap();
-            let function = alloc_function(ast, "generated", value);
-            known.functions.push(function);
+            alloc_known_function(ast, known, value);
             Ok(())
         }
         1 => {
@@ -687,7 +944,7 @@ fn random_step(ast: &mut Ast, known: &mut Known, rng: &mut Rng) -> (usize, bool)
             let node = rng.pick(&exprs);
             let index = u32::try_from(rng.below(4)).unwrap();
             let slot = match rng.below(5) {
-                0 => ExprSlot::Tail(rng.pick(&known.blocks(ast))),
+                0 => ExprSlot::Tail(rng.pick(&known.blocks())),
                 1 => ExprSlot::Argument { call: node, index },
                 2 => ExprSlot::Callee(node),
                 3 => ExprSlot::Operand(node),
@@ -698,14 +955,55 @@ fn random_step(ast: &mut Ast, known: &mut Known, rng: &mut Rng) -> (usize, bool)
             };
             ast.move_expr(rng.pick(&exprs), slot)
         }
-        _ => {
+        8 => {
             let argument = int(ast, 0);
-            let new_call = call(ast, "generated", vec![argument]);
-            known.exprs.push(new_call);
-            Ok(())
+            known.add(argument);
+            allocate_call(ast, known, argument)
+        }
+        _ => {
+            // Inside a transaction, this succeeds only for a detached
+            // expression allocated in the same transaction.
+            let argument = rng.pick(&exprs);
+            let result = allocate_call(ast, known, argument);
+            if result.is_ok() && ast.in_transaction() {
+                let older = &known.nodes[..known.at_begin];
+                assert!(!older.contains(&argument.into()));
+            }
+            result
         }
     };
     (kind, result.is_ok())
+}
+
+/// Allocates the call `generated(argument)` and records its nodes.
+///
+/// # Errors
+///
+/// The error of the allocation of the call, which then changed nothing;
+/// its callee is allocated and known, but detached.
+fn allocate_call(ast: &mut Ast, known: &mut Known, argument: ExprId) -> Result<(), AstError> {
+    let callee = ast
+        .alloc_expr(Expr::Name("generated".into()), provenance(0))
+        .unwrap();
+    known.add(callee);
+    let before = ast.clone();
+    let new_call = ast.alloc_expr(
+        Expr::Call {
+            callee,
+            args: ArgumentList::new(vec![argument], provenance(0)),
+        },
+        provenance(0),
+    );
+    match new_call {
+        Ok(new_call) => {
+            known.add(new_call);
+            Ok(())
+        }
+        Err(error) => {
+            assert_eq!(*ast, before);
+            Err(error)
+        }
+    }
 }
 
 #[test]
@@ -720,7 +1018,10 @@ fn rollback_of_generated_edit_sequences_restores_the_store() {
         // Several transactions in a row, so that later ones start from an
         // edited store with detached nodes.
         for _ in 0..4 {
-            let nodes = known.nodes(&ast);
+            // Every node that exists before `begin`, attached or not.
+            known.assert_complete(&ast);
+            let nodes = known.nodes.clone();
+            known.at_begin = nodes.len();
             let before = snapshot(&ast, &nodes);
             let dump = ast.dump();
             ast.begin().unwrap();
@@ -730,9 +1031,9 @@ fn rollback_of_generated_edit_sequences_restores_the_store() {
             }
             let attached = decls(&ast);
             if rng.below(2) == 0 {
-                let before_commit = snapshot(&ast, &known.nodes(&ast));
+                let before_commit = snapshot(&ast, &known.nodes);
                 ast.commit().unwrap();
-                assert_eq!(snapshot(&ast, &known.nodes(&ast)), before_commit);
+                assert_eq!(snapshot(&ast, &known.nodes), before_commit);
             } else {
                 let rolled_back = ast.roll_back().unwrap();
                 rollbacks += 1;
