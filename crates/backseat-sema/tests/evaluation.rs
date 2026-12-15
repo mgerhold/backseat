@@ -789,7 +789,7 @@ fn unit_names(analyzed: &Analyzed) -> Vec<String> {
         .evaluation_units()
         .unwrap()
         .into_iter()
-        .map(|(name, _)| name)
+        .map(|unit| unit.name().to_owned())
         .collect()
 }
 
@@ -799,7 +799,7 @@ fn evaluation_units_of_the_reference_program() {
     let units = analyzed.db.evaluation_units().unwrap();
     let dumps: Vec<(&str, String)> = units
         .iter()
-        .map(|(name, unit)| (name.as_str(), unit.dump()))
+        .map(|unit| (unit.name(), unit.dump()))
         .collect();
     assert_eq!(
         dumps,
@@ -832,7 +832,7 @@ function comptime@7:5() ~> I32 {
         ]
     );
     // The units are those built during analysis, shared and memoized.
-    for ((_, first), (_, second)) in units.iter().zip(analyzed.db.evaluation_units().unwrap()) {
+    for (first, second) in units.iter().zip(analyzed.db.evaluation_units().unwrap()) {
         assert!(std::rc::Rc::ptr_eq(first, &second));
     }
 }

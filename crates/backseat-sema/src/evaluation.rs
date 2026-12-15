@@ -98,7 +98,7 @@ use backseat_ast::{BindingId, Expr, ExprId, FunctionId, Stmt, StmtId};
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{
-    EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Value,
+    EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Refusal, Stopped, Value,
 };
 use backseat_ir::{FuncId, Function};
 
@@ -232,12 +232,10 @@ pub enum EvaluationInternalError {
 fn description(error: &EvaluationError) -> String {
     match &error.kind {
         EvaluationErrorKind::Internal(internal) => internal.to_string(),
-        EvaluationErrorKind::Host(HostError::Internal(description)) => description.clone(),
-        EvaluationErrorKind::Host(_)
+        EvaluationErrorKind::Host(Refusal::Internal(description)) => description.clone(),
+        EvaluationErrorKind::Host(Refusal::HasErrors | Refusal::Cycle { .. })
         | EvaluationErrorKind::StepBudgetExhausted { .. }
-        | EvaluationErrorKind::CallDepthExceeded { .. }
-        | EvaluationErrorKind::Canceled
-        | EvaluationErrorKind::Abandoned => error.to_string(),
+        | EvaluationErrorKind::CallDepthExceeded { .. } => error.to_string(),
     }
 }
 
@@ -461,7 +459,7 @@ struct PendingCycle {
     /// detected, the start included.
     members: Vec<ActivityId>,
     /// The functions of the builds on the cycle, with the function whose
-    /// request closed it at the end, for [`HostError::Cycle`].
+    /// request closed it at the end, for [`Refusal::Cycle`].
     chain: Vec<FuncId>,
     /// The segments of the member evaluations, innermost first.
     segments: Vec<Segment>,
@@ -1152,37 +1150,47 @@ fn interpret_once(
         }
     };
     let host = SemaHost::new(db, None);
-    let result = backseat_interpreter::evaluate(&host, &entry, db.execution_policy());
+    let result = backseat_interpreter::evaluate(&host, entry, db.execution_policy());
     if let Some(stop) = host.stop.take() {
         return Err(stop);
     }
-    if is_canceled(&result) {
-        return Err(Stop::Canceled);
-    }
-    Ok(result.map_err(|error| match error.kind {
-        EvaluationErrorKind::Host(HostError::HasErrors) => InterpretError::NotPerformed,
+    let error = match result {
+        Ok(value) => return Ok(Ok(value)),
+        Err(Stopped::Failed(error)) => error,
+        Err(Stopped::Canceled { .. }) => return Err(Stop::Canceled),
+        Err(Stopped::Abandoned { stack }) => abandoned_without_reason(stack),
+    };
+    Ok(Err(match error.kind {
+        EvaluationErrorKind::Host(Refusal::HasErrors) => InterpretError::NotPerformed,
         EvaluationErrorKind::StepBudgetExhausted { .. }
         | EvaluationErrorKind::CallDepthExceeded { .. } => InterpretError::Failed(error),
         // The run is not on the active stack, so a request of the host closes
         // no cycle, and a function on a cycle has no BIR: a cycle error
-        // here is a compiler bug. A canceled or abandoned run is handled
-        // above, and the interpreter never reports a canceled or abandoned
-        // request as a host error.
-        EvaluationErrorKind::Host(
-            HostError::Cycle { .. }
-            | HostError::Internal(_)
-            | HostError::Canceled
-            | HostError::Abandoned,
-        )
-        | EvaluationErrorKind::Internal(_)
-        | EvaluationErrorKind::Canceled
-        | EvaluationErrorKind::Abandoned => {
+        // here is a compiler bug.
+        EvaluationErrorKind::Host(Refusal::Cycle { .. } | Refusal::Internal(_))
+        | EvaluationErrorKind::Internal(_) => {
             InterpretError::Internal(EvaluationInternalError::FunctionInterpretation {
                 function,
                 error,
             })
         }
     }))
+}
+
+/// The internal error of a run that the host abandoned without recording
+/// why, with the interpreter's `stack`.
+///
+/// The host abandons a run only when a BIR build it started stops
+/// ([`SemaHost::stop`]) or when it serves a function that is nested too
+/// deeply ([`SemaHost::too_deep`]); both are handled before the run's
+/// result. An abandoned run without either is a compiler bug.
+fn abandoned_without_reason(stack: Vec<FrameInfo>) -> EvaluationError {
+    EvaluationError {
+        kind: EvaluationErrorKind::Host(Refusal::Internal(
+            "the host abandoned the evaluation without recording why".to_owned(),
+        )),
+        stack,
+    }
 }
 
 /// Why [`run`] produced no value.
@@ -1224,26 +1232,21 @@ fn run(
 ) -> Result<(Value, Served), Run> {
     let unit = Rc::clone(built.insert(Rc::new(bir::unit(db, site, unit).map_err(Run::Build)?)));
     let host = SemaHost::new(db, Some(db.execution_policy().max_evaluation_nesting));
-    let result = backseat_interpreter::evaluate(&host, &unit, db.execution_policy());
+    let result = backseat_interpreter::evaluate(&host, unit, db.execution_policy());
     if let Some(stop) = host.stop.take() {
         return Err(Run::Stop(stop));
     }
     if let Some(function) = host.too_deep.get() {
         return Err(Run::TooDeep(function));
     }
-    if is_canceled(&result) {
-        return Err(Run::Stop(Stop::Canceled));
+    match result {
+        Ok(value) => Ok((value, host.served.get())),
+        Err(Stopped::Failed(error)) => Err(Run::Evaluate(error)),
+        // The interpreter saw the flag, or the host refused a request with
+        // `HostError::Canceled`, which records the stop handled above.
+        Err(Stopped::Canceled { .. }) => Err(Run::Stop(Stop::Canceled)),
+        Err(Stopped::Abandoned { stack }) => Err(Run::Evaluate(abandoned_without_reason(stack))),
     }
-    result
-        .map(|value| (value, host.served.get()))
-        .map_err(Run::Evaluate)
-}
-
-/// Whether a run that ended with `result` was canceled: the interpreter
-/// stopped because the flag is set or because the host refused a request
-/// with [`HostError::Canceled`]; both are [`EvaluationErrorKind::Canceled`].
-fn is_canceled(result: &Result<Value, EvaluationError>) -> bool {
-    matches!(result, Err(error) if error.kind == EvaluationErrorKind::Canceled)
 }
 
 /// The failure of the evaluation `id` of `site` (unit `unit`) with the
@@ -1259,8 +1262,8 @@ fn failure(
         EvaluationFailure::Internal(EvaluationInternalError::UnitEvaluation { unit, error })
     };
     match &error.kind {
-        EvaluationErrorKind::Host(HostError::HasErrors) => EvaluationFailure::NotPerformed,
-        EvaluationErrorKind::Host(HostError::Cycle { .. }) => {
+        EvaluationErrorKind::Host(Refusal::HasErrors) => EvaluationFailure::NotPerformed,
+        EvaluationErrorKind::Host(Refusal::Cycle { .. }) => {
             let segment = Segment {
                 site,
                 calls: error
@@ -1303,14 +1306,9 @@ fn failure(
             );
             EvaluationFailure::Failed
         }
-        // The interpreter never reports a canceled or abandoned request as a
-        // host error, and a canceled or abandoned run is handled by `run`.
-        EvaluationErrorKind::Host(
-            HostError::Internal(_) | HostError::Canceled | HostError::Abandoned,
-        )
-        | EvaluationErrorKind::Internal(_)
-        | EvaluationErrorKind::Canceled
-        | EvaluationErrorKind::Abandoned => internal(error),
+        EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
+            internal(error)
+        }
     }
 }
 
@@ -1668,25 +1666,25 @@ impl Host for SemaHost<'_> {
             .db
             .bir_signatures()
             .as_ref()
-            .map_err(|error| HostError::Internal(error.to_string()))?;
+            .map_err(|error| Refusal::Internal(error.to_string()))?;
         let function = signatures
             .function(id)
-            .ok_or_else(|| HostError::Internal(format!("the program has no function {id}")))?;
+            .ok_or_else(|| Refusal::Internal(format!("the program has no function {id}")))?;
         let state = self.db.evaluation_state();
         if let Some(index) = state.position(Activity::Build(function)) {
             let chain = state.close_cycle(self.db, index, Some(id));
-            return Err(HostError::Cycle { chain });
+            return Err(Refusal::Cycle { chain }.into());
         }
         let result = match build(self.db, function) {
             Ok((memo, cycle)) => match &memo.result {
                 CheckedFunctionBir::Built(built) => {
                     self.serve(function, &memo).map(|()| Rc::clone(built))
                 }
-                CheckedFunctionBir::HasErrors => {
-                    Err(cycle.map_or(HostError::HasErrors, |chain| HostError::Cycle { chain }))
-                }
+                CheckedFunctionBir::HasErrors => Err(cycle
+                    .map_or(Refusal::HasErrors, |chain| Refusal::Cycle { chain })
+                    .into()),
                 CheckedFunctionBir::InternalError(error) => {
-                    Err(HostError::Internal(error.to_string()))
+                    Err(Refusal::Internal(error.to_string()).into())
                 }
             },
             Err(stop) => {
@@ -1848,7 +1846,7 @@ mod tests {
     /// only for sites whose result is memoized; returns their names.
     fn checked_unit_names(db: &Database) -> Vec<String> {
         let units = db.evaluation_units().unwrap();
-        let names: Vec<String> = units.iter().map(|(name, _)| name.clone()).collect();
+        let names: Vec<String> = units.iter().map(|unit| unit.name().to_owned()).collect();
         let mut unique = names.clone();
         unique.dedup();
         assert_eq!(unique, names);
@@ -2128,7 +2126,7 @@ mod tests {
         // The interpreter reports an internal error of the host with the
         // prefix; nested in an evaluation's internal error, it has none.
         let interpreter = EvaluationError {
-            kind: EvaluationErrorKind::Host(HostError::Internal("broken".to_owned())),
+            kind: EvaluationErrorKind::Host(Refusal::Internal("broken".to_owned())),
             stack: Vec::new(),
         };
         assert_eq!(interpreter.to_string(), "internal compiler error: broken");
@@ -2144,7 +2142,7 @@ mod tests {
         let error = EvaluationInternalError::FunctionInterpretation {
             function: main,
             error: EvaluationError {
-                kind: EvaluationErrorKind::Host(HostError::Cycle {
+                kind: EvaluationErrorKind::Host(Refusal::Cycle {
                     chain: vec![FuncId::new(0), FuncId::new(0)],
                 }),
                 stack: Vec::new(),
@@ -2156,6 +2154,23 @@ mod tests {
                 "interpreting the function {main} failed: compile-time evaluation depends on \
                  its own result (cycle: fn0 → fn0)"
             )
+        );
+        // A run that the host abandoned without recording why is an internal
+        // error of the host with the interpreter's stack.
+        let stack = vec![FrameInfo {
+            function: None,
+            call_span: None,
+        }];
+        let abandoned = abandoned_without_reason(stack.clone());
+        assert_eq!(abandoned.stack, stack);
+        let error = EvaluationInternalError::UnitEvaluation {
+            unit: "comptime@2:5".to_owned(),
+            error: abandoned,
+        };
+        assert_eq!(
+            error.to_string(),
+            "the compile-time evaluation comptime@2:5 failed: the host abandoned the \
+             evaluation without recording why"
         );
     }
 

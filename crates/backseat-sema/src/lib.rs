@@ -517,8 +517,9 @@
 //!   exceeded the call-depth limit, with the interpreter's
 //!   [`EvaluationError`] and its frame stack, innermost first; the entry
 //!   frame is last. Sema re-exports the types of its fields
-//!   ([`EvaluationErrorKind`], [`FrameInfo`]), so that a caller can format
-//!   the failure itself without depending on `backseat-interpreter`.
+//!   ([`EvaluationErrorKind`], [`Refusal`], [`FrameInfo`]), so that a caller
+//!   can format the failure itself without depending on
+//!   `backseat-interpreter`.
 //! - [`InterpretError::Internal`]: a violated invariant
 //!   ([`EvaluationInternalError::FunctionBuild`] if the function's BIR is an
 //!   internal error, [`EvaluationInternalError::FunctionInterpretation`] if
@@ -601,7 +602,8 @@ mod typeck;
 mod walk;
 
 pub use backseat_interpreter::{
-    CancellationFlag, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Value,
+    CancellationFlag, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Refusal,
+    Value,
 };
 pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
 pub use database::{Database, Definition, FunctionSignature, Revision};

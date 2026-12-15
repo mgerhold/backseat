@@ -419,7 +419,7 @@ impl Compilation {
             .evaluation_units()
             .map_err(InternalError::from)?;
         text.push_str("\n// compile-time evaluation units\n");
-        for (_, unit) in units {
+        for unit in units {
             text.push('\n');
             text.push_str(&unit.dump());
         }

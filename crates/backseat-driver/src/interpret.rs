@@ -41,10 +41,9 @@ pub(crate) fn failure_message(db: &Database, error: &EvaluationError) -> String 
         EvaluationErrorKind::CallDepthExceeded { limit } => {
             format!("interpreting `main` exceeded the call depth limit of {limit}")
         }
-        kind @ (EvaluationErrorKind::Host(_)
-        | EvaluationErrorKind::Internal(_)
-        | EvaluationErrorKind::Canceled
-        | EvaluationErrorKind::Abandoned) => format!("interpreting `main` failed: {kind}"),
+        kind @ (EvaluationErrorKind::Host(_) | EvaluationErrorKind::Internal(_)) => {
+            format!("interpreting `main` failed: {kind}")
+        }
     };
     let entries = collapse(&error.stack);
     let mut parts = Vec::new();
@@ -105,6 +104,7 @@ fn function_name(db: &Database, function: Option<FuncId>) -> String {
 #[cfg(test)]
 mod tests {
     use backseat_base::SourceMap;
+    use backseat_sema::Refusal;
 
     use super::*;
 
@@ -165,21 +165,21 @@ mod tests {
     #[test]
     fn other_kinds_and_unknown_functions_are_named_as_they_are() {
         let error = EvaluationError {
-            kind: EvaluationErrorKind::Abandoned,
+            kind: EvaluationErrorKind::Host(Refusal::HasErrors),
             stack: vec![frame(Some(7)), frame(Some(2))],
         };
         assert_eq!(
             failure_message(&database(), &error),
-            "interpreting `main` failed: the host abandoned the evaluation \
+            "interpreting `main` failed: the function or a function it depends on has errors \
              (in `fn7`, called from `main`)"
         );
         let error = EvaluationError {
-            kind: EvaluationErrorKind::Canceled,
+            kind: EvaluationErrorKind::Host(Refusal::Internal("broken".to_owned())),
             stack: Vec::new(),
         };
         assert_eq!(
             failure_message(&database(), &error),
-            "interpreting `main` failed: compile-time evaluation was canceled"
+            "interpreting `main` failed: internal compiler error: broken"
         );
     }
 }
