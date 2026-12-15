@@ -2,9 +2,9 @@
 
 ## Status
 
-*Proposed*. The project owner gave preferences before drafting ([#200](https://github.com/mgerhold/backseat/issues/200), comment "Owner preferences", 2026-12-14), some of them while planning Milestone 3a ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14). The column "Source" in the overview records where each answer came from; rules marked "proposed" are this record's proposals for review.
+*Accepted* (approved by the project owner, 2026-12-15, [#200](https://github.com/mgerhold/backseat/issues/200)). The project owner gave preferences before drafting ([#200](https://github.com/mgerhold/backseat/issues/200), comment "Owner preferences", 2026-12-14), some of them while planning Milestone 3a ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14). The column "Source" in the overview records where each answer came from; rules marked "proposed" were proposed by this record and accepted with it.
 
-This record amends [decision 0010](0010-interpreter-and-host-interface.md) (host interface §4, evaluation units and memoization §5, checked BIR per function §6, reentrancy §7) and [decision 0011](0011-execution-policy.md) (budgets and the nesting deferral §1, cancellation §3), and settles open points of [architecture §6, §7 and §9](../architecture/architecture.md#6-semantic-state-management). The amendments take effect when this record is accepted.
+This record amends [decision 0010](0010-interpreter-and-host-interface.md) (host interface §4, evaluation units and memoization §5, checked BIR per function §6, reentrancy §7) and [decision 0011](0011-execution-policy.md) (budgets and the nesting deferral §1, cancellation §3), and settles open points of [architecture §6, §7 and §9](../architecture/architecture.md#6-semantic-state-management).
 
 ## Context
 
@@ -31,7 +31,7 @@ Agreed architecture:
 Current state:
 - **`backseat-ast`** has one arena per node kind with typed IDs that are never reused, a provenance column with only `Provenance::Source(Span)`, the file root as a list of functions, allocation bottom-up, and one edit, `Ast::set_function_name`. At most one parent per node is not enforced; removal, replacement and transactions are not implemented.
 - **`backseat-sema`** owns one input (text, AST, syntax diagnostics, execution policy) with a `Revision`; `set_input` discards all derived results. Evaluations are memoized per site and revision ([decision 0010 §5](0010-interpreter-and-host-interface.md#5-evaluation-unit-and-results)). Every memoization is journaled so that abandoned work can be rolled back ([#159](https://github.com/mgerhold/backseat/issues/159)), and an evaluation that would start on a full active stack is deferred: the stack is abandoned and repeated later ([decision 0011 §1](0011-execution-policy.md#1-budgets), [#162](https://github.com/mgerhold/backseat/issues/162)). Decision 0011 §1 notes that effectful evaluation must not be repeated, so deferral has to be revisited here.
-- **Grammar** ([#198](https://github.com/mgerhold/backseat/issues/198), decision 0013, proposed): `comptime { … }` is an unnamed declaration of the file with its own node kind, ID and provenance, named `comptime@L:C`; its body is a block of expression statements; `Unit` and the literal `unit` exist. The file root lists functions and blocks in source order.
+- **Grammar** ([#198](https://github.com/mgerhold/backseat/issues/198), decision 0013, accepted): `comptime { … }` is an unnamed declaration of the file with its own node kind, ID and provenance, named `comptime@L:C`; its body is a block of expression statements; `Unit` and the literal `unit` exist. The file root lists functions and blocks in source order.
 
 **Out of scope:** the grammar (#198); token sequences, `inject` and its language rules, the visibility of names between blocks, and whether `inject` can generate a block (#199); capabilities and how the results of external reads are recorded ([#201](https://github.com/mgerhold/backseat/issues/201)); a source-level edit API (Milestone 3b); edit capabilities and module ownership (Milestone 3c); implementation.
 
@@ -367,4 +367,4 @@ The first block is checked before the second runs: `later` is unknown, so the fi
 - **[#211](https://github.com/mgerhold/backseat/issues/211)** implements internal revisions, the transactional view, the numbering by arena index and the attribution of semantic diagnostics by declaration, with tests for criteria 5 and 6.
 - **[#215](https://github.com/mgerhold/backseat/issues/215)** shows rolled-back declarations in the AST dump.
 - **Cost:** each edit and each block discards the derived results, so a file with many blocks is analyzed many times. This is acceptable for single files in Milestone 3a and is the first target of Milestone 3c's dependency tracking.
-- **Documentation:** decisions 0010 and 0011 carry notes on the amended sections; architecture §6, §7, §9 and §14 record the proposal; the crate documentation of `backseat-ast` and `backseat-sema` is updated by the implementing tasks.
+- **Documentation:** decisions 0010 and 0011 carry notes on the amended sections; architecture §6, §7, §9 and §14 record the decision; the crate documentation of `backseat-ast` and `backseat-sema` is updated by the implementing tasks.
