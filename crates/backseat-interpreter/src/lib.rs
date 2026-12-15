@@ -60,6 +60,17 @@
 //! The interpreter never reads the clock: the same BIR and policy give the
 //! same result on every machine, except for cancellation.
 //!
+//! # No path to host resources
+//!
+//! The interpreter performs no external operation itself; its only way to
+//! one is a method of the [`Host`] (decision 0011 §4). The integration test
+//! `tests/host_resources.rs` proves this (decision 0015 §7,
+//! `docs/decisions/0015-capability-gate.md`): it scans the sources of this
+//! crate and of every package linked into it for paths into the `std`
+//! modules `fs`, `net`, `process`, `env`, `time`, `io` and `os`, printing
+//! macros and foreign blocks, and checks that the linked packages are
+//! exactly a reviewed allowlist.
+//!
 //! # Errors
 //!
 //! An [`EvaluationError`] has a kind and the frame stack, innermost first.

@@ -12,5 +12,9 @@ backseat-base = { path = "../backseat-base" }
 backseat-ir = { path = "../backseat-ir" }
 thiserror.workspace = true
 
+[dev-dependencies]
+# Parses the output of `cargo metadata` in `tests/host_resources.rs` (decision 0015 §7).
+serde_json.workspace = true
+
 [lints]
 workspace = true
