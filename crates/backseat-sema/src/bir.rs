@@ -3,24 +3,31 @@
 //! program of an error-free file from it.
 //!
 //! [`function`] builds the BIR of one function, unless the function has
-//! errors of its own (see [`Database::function_bir`]). It maps the tail
-//! expression of the body to basic blocks:
+//! errors of its own (see [`Database::function_bir`]). It maps the
+//! statements and the tail expression of the body to basic blocks, in
+//! source order:
 //!
-//! - An integer literal becomes an assignment of an `I32` constant.
+//! - An integer literal becomes an assignment of an `I32` constant, and the
+//!   unit literal an assignment of the constant `const unit`.
 //! - A call becomes a call terminator whose callee is the called function's
 //!   constant; the code after the call continues in a fresh block.
 //! - A transfer (a `comptime` expression in a runtime context) becomes an
 //!   assignment of the constant of its memoized value; a `comptime let`
 //!   statement becomes nothing (decision record
 //!   0010-interpreter-and-host-interface, §5).
+//! - A name that denotes a function becomes the function's constant.
+//! - An expression statement is evaluated into a fresh temporary local of
+//!   its type, which is never read: its value is discarded (decision
+//!   0013-compile-time-blocks, §3).
 //! - The tail expression is evaluated into the return place `%0`, and the
-//!   block where its evaluation ends is terminated with `return`.
+//!   block where its evaluation ends is terminated with `return`. A body
+//!   without a tail expression, in a function returning `Unit`, assigns
+//!   `const unit` to the return place and returns.
 //!
 //! [`unit()`] builds the evaluation unit of a site with the same builder: the
 //! operand of the transfer or the initializer of the binding is evaluated
 //! into the return place of a standalone, zero-parameter function named
 //! `comptime@L:C`. In this compile-time context, a name that denotes a
-//! function becomes the function's constant, and a name that denotes a
 //! binding becomes the constant of the binding's memoized value.
 //!
 //! Statements and terminators carry the source span of the expression they
@@ -110,12 +117,9 @@ pub enum BirBuildError {
         /// The callee.
         expr: ExprId,
     },
-    /// A name other than a callee is used as a value in a runtime context,
-    /// or it denotes no value in a compile-time context, where a function or
-    /// a binding is a value. Type checking reports both: a function used as
-    /// a runtime value mismatches the return type `I32` or the (empty)
-    /// parameter list, a binding used at runtime is reported, and a name
-    /// that is unresolved or denotes a type has the error type.
+    /// A name other than a callee denotes no value: it is unresolved, denotes
+    /// a type, or denotes a binding but is used in a runtime context. Type
+    /// checking reports all three.
     #[error("the name {expr} is used as a runtime value or denotes no value")]
     NameAsValue {
         /// The name expression.
@@ -128,8 +132,8 @@ pub enum BirBuildError {
         /// The call expression.
         expr: ExprId,
     },
-    /// A function body has no tail expression. Type checking reports such
-    /// bodies.
+    /// The body of a function that does not return `Unit` has no tail
+    /// expression. Type checking reports such bodies.
     #[error("the body of {function} has no tail expression")]
     MissingTailExpression {
         /// The function.
@@ -158,14 +162,13 @@ pub enum BirBuildError {
         error: EvaluationInternalError,
     },
     /// The AST contains a construct of Milestone 3a that semantic analysis
-    /// does not support yet: an expression statement, the unit literal or a
-    /// token-sequence literal (decisions 0013 and 0016). Semantic analysis
-    /// treats these like error nodes and reports nothing for them, so that
-    /// no program that contains one is built until #207, #208 and #209
-    /// give them their meaning.
+    /// does not support yet: a token-sequence literal (decision 0016).
+    /// Semantic analysis treats it like an error node and reports nothing
+    /// for it, so that no program that contains one is built until #208
+    /// gives it its meaning.
     #[error("the {construct} {node} is not supported by semantic analysis yet")]
     Unsupported {
-        /// What the node is, e.g. `expression statement`.
+        /// What the node is, e.g. `token-sequence literal`.
         construct: &'static str,
         /// The node.
         node: NodeId,
@@ -224,9 +227,6 @@ fn unsupported(construct: &'static str, expr: ExprId) -> BirBuildError {
         node: expr.into(),
     }
 }
-
-/// What a unit literal is, for [`BirBuildError::Unsupported`].
-const UNIT_LITERAL: &str = "unit literal";
 
 /// What a token-sequence literal is, for [`BirBuildError::Unsupported`].
 const TOKEN_SEQUENCE_LITERAL: &str = "token-sequence literal";
@@ -351,6 +351,7 @@ impl Signatures {
     fn lower_type(&self, ty: &Type) -> Option<backseat_ir::Type> {
         match ty {
             Type::I32 => Some(backseat_ir::Type::I32),
+            Type::Unit => Some(backseat_ir::Type::Unit),
             Type::Function(callee) => self.func_id(*callee).ok().map(backseat_ir::Type::Function),
             Type::Error => None,
         }
@@ -508,38 +509,52 @@ impl Builder<'_> {
             .ast()
             .block(function.body())
             .ok_or_else(|| missing_node(function.body()))?;
-        // A `comptime let` statement leaves nothing in the runtime body: its
-        // value is memoized, and only later compile-time code uses it.
-        // Expression statements are not supported yet.
+        let mut built = Body::new(name.text(), return_type)?;
         for &statement in body.statements() {
-            if let Some(Stmt::Expr { .. }) = self.db.ast().stmt(statement) {
-                return Err(BirBuildError::Unsupported {
-                    construct: "expression statement",
-                    node: statement.into(),
-                }
-                .into());
+            match self
+                .db
+                .ast()
+                .stmt(statement)
+                .ok_or_else(|| missing_node(statement))?
+            {
+                // A `comptime let` statement leaves nothing in the runtime
+                // body: its value is memoized, and only later compile-time
+                // code uses it.
+                Stmt::ComptimeLet { .. } => {}
+                Stmt::Expr { expr } => self.statement(&mut built, *expr)?,
             }
         }
-        let tail = body
-            .tail()
-            .ok_or(BirBuildError::MissingTailExpression { function: id })?;
-        self.body(name.text(), return_type, tail)
+        match body.tail() {
+            Some(tail) => self.tail(built, tail),
+            // A body without a tail expression has type `Unit`.
+            None if return_type == backseat_ir::Type::Unit => {
+                let span = node_span(self.db, function.body().into());
+                built.assign(LocalId::RETURN_PLACE.into(), Constant::Unit, span);
+                built.finish(Terminator {
+                    kind: TerminatorKind::Return,
+                    span,
+                })?;
+                Ok(built.function)
+            }
+            None => Err(BirBuildError::MissingTailExpression { function: id }.into()),
+        }
     }
 
     /// Builds the zero-parameter BIR function `name` with the return type
     /// `return_type` that evaluates `expr` into its return place and
-    /// returns: the body of a function, whose tail expression is `expr`, or
-    /// an evaluation unit, whose operand or initializer is `expr`.
+    /// returns: an evaluation unit, whose operand or initializer is `expr`.
     fn body(
         &self,
         name: &str,
         return_type: backseat_ir::Type,
         expr: ExprId,
     ) -> Result<Function, BuildFailure> {
-        let mut body = Body {
-            function: Function::new(name, [], return_type)?,
-            statements: Vec::new(),
-        };
+        self.tail(Body::new(name, return_type)?, expr)
+    }
+
+    /// Finishes `body` with the evaluation of its tail expression `expr`
+    /// into the return place, followed by `return`.
+    fn tail(&self, mut body: Body, expr: ExprId) -> Result<Function, BuildFailure> {
         self.expr(&mut body, expr, LocalId::RETURN_PLACE.into())?;
         body.finish(Terminator {
             kind: TerminatorKind::Return,
@@ -548,15 +563,47 @@ impl Builder<'_> {
         Ok(body.function)
     }
 
+    /// Appends the expression statement whose expression is `expr` to
+    /// `body`: the evaluation of `expr` into a fresh local of its type,
+    /// which is never read (decision 0013-compile-time-blocks, §3).
+    fn statement(&self, body: &mut Body, expr: ExprId) -> Result<(), BuildFailure> {
+        let ty = self
+            .db
+            .type_of(expr)
+            .and_then(|ty| self.signatures.lower_type(&ty));
+        let Some(ty) = ty else {
+            return Err(self.untyped(expr));
+        };
+        let local = body.function.add_local(ty)?;
+        self.expr(body, expr, local.into())
+    }
+
+    /// Why the expression `expr`, which has the error type, cannot be built.
+    ///
+    /// An expression has the error type only if it contains something that
+    /// the builder rejects, so building it into a scratch function finds the
+    /// reason, such as a call of a function whose signature has errors. If
+    /// the builder finds none, `expr` is an error-recovery artifact.
+    fn untyped(&self, expr: ExprId) -> BuildFailure {
+        let mut scratch = match Body::new("", backseat_ir::Type::I32) {
+            Ok(scratch) => scratch,
+            Err(error) => return error.into(),
+        };
+        match self.expr(&mut scratch, expr, LocalId::RETURN_PLACE.into()) {
+            Ok(()) => artifact(expr).into(),
+            Err(failure) => failure,
+        }
+    }
+
     /// Appends the evaluation of `expr` into `destination` to `body`.
     ///
     /// A literal is assigned in the current block. A call finishes the
     /// current block and continues in the next one. Arguments are never
     /// evaluated: Milestone 1 functions have no parameters, so no call of an
     /// error-free file has arguments, and the callee is always a name. A
-    /// transfer assigns the constant of its memoized value. In a
-    /// compile-time context, a name assigns the constant of the function or
-    /// of the binding's memoized value.
+    /// transfer assigns the constant of its memoized value. A name assigns
+    /// the constant of the function or, in a compile-time context, of the
+    /// binding's memoized value.
     fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), BuildFailure> {
         let node = self.db.ast().expr(expr).ok_or_else(|| missing_node(expr))?;
         match node {
@@ -609,26 +656,30 @@ impl Builder<'_> {
                 body.assign(destination, value.into(), self.span(expr));
                 Ok(())
             }
-            Expr::Unit => Err(unsupported(UNIT_LITERAL, expr).into()),
+            Expr::Unit => {
+                body.assign(destination, Constant::Unit, self.span(expr));
+                Ok(())
+            }
             Expr::TokenSequence(_) => Err(unsupported(TOKEN_SEQUENCE_LITERAL, expr).into()),
             Expr::Error => Err(artifact(expr).into()),
         }
     }
 
-    /// The constant that the name `expr` denotes as a value in a
-    /// compile-time context: a function, or the memoized value of a binding.
+    /// The constant that the name `expr` denotes as a value: a function, or
+    /// in a compile-time context the memoized value of a binding.
     ///
-    /// A name is no value in a runtime context: type checking rejects
-    /// functions as runtime values and reports bindings used at runtime.
+    /// A function is a value in every context, for example the discarded
+    /// value of the expression statement `answer;`. A binding is no value in
+    /// a runtime context: type checking reports bindings used at runtime.
     fn name_value(&self, expr: ExprId) -> Result<Constant, BuildFailure> {
-        if self.context(expr) != Context::CompileTime {
-            return Err(BirBuildError::NameAsValue { expr }.into());
-        }
         match self.db.resolve_name(expr) {
             Some(Definition::Function(function)) => {
                 Ok(Constant::Function(self.signatures.func_id(function)?))
             }
             Some(Definition::Binding(binding)) => {
+                if self.context(expr) != Context::CompileTime {
+                    return Err(BirBuildError::NameAsValue { expr }.into());
+                }
                 let site = self
                     .db
                     .binding_site(binding)
@@ -664,9 +715,8 @@ impl Builder<'_> {
                 }
             },
             Some(Expr::Error) => Err(artifact(expr)),
-            Some(Expr::Unit) => Err(unsupported(UNIT_LITERAL, expr)),
             Some(Expr::TokenSequence(_)) => Err(unsupported(TOKEN_SEQUENCE_LITERAL, expr)),
-            Some(Expr::IntLiteral(_) | Expr::Call { .. } | Expr::Comptime { .. }) => {
+            Some(Expr::IntLiteral(_) | Expr::Unit | Expr::Call { .. } | Expr::Comptime { .. }) => {
                 Err(BirBuildError::IndirectCallee { expr })
             }
             None => Err(missing_node(expr)),
@@ -692,6 +742,15 @@ struct Body {
 }
 
 impl Body {
+    /// A function `name` with the return type `return_type` and no
+    /// parameters under construction, without blocks.
+    fn new(name: &str, return_type: backseat_ir::Type) -> Result<Self, CapacityError> {
+        Ok(Self {
+            function: Function::new(name, [], return_type)?,
+            statements: Vec::new(),
+        })
+    }
+
     /// Appends the assignment of `value` to `destination` with `span` to the
     /// current block.
     fn assign(&mut self, destination: Place, value: Constant, span: Option<Span>) {
@@ -804,15 +863,55 @@ mod tests {
 
     #[test]
     fn names_as_values_are_internal_errors() {
-        let (db, error) = build_error("function main() ~> I32 { main }");
-        let BirBuildError::NameAsValue { expr } = error else {
-            panic!("unexpected error: {error:?}");
-        };
-        assert_eq!(text(&db, expr), "main");
+        for (source, name) in [
+            ("function main() ~> I32 { missing }", "missing"),
+            ("function main() ~> I32 { I32 }", "I32"),
+            ("function main() ~> I32 { comptime let x = 1; x }", "x"),
+            ("function main() ~> I32 { comptime let x = 1; x; 0 }", "x"),
+        ] {
+            let (db, error) = build_error(source);
+            let BirBuildError::NameAsValue { expr } = error else {
+                panic!("unexpected error for {source}: {error:?}");
+            };
+            assert_eq!(text(&db, expr), name, "{source}");
+            assert_eq!(
+                error.to_string(),
+                format!("the name {expr} is used as a runtime value or denotes no value")
+            );
+        }
+    }
+
+    #[test]
+    fn functions_as_values_of_another_type_are_invalid_bir() {
+        // A function is a value, but not one of the return type `I32`.
+        let (_, error) = build_error("function main() ~> I32 { main }");
         assert_eq!(
             error.to_string(),
-            format!("the name {expr} is used as a runtime value or denotes no value")
+            "the built BIR is invalid: fn0, bb0, statement 0: \
+             cannot store a value of type function fn0 in %0 of type I32"
         );
+    }
+
+    #[test]
+    fn statements_of_the_error_type_report_why_they_cannot_be_built() {
+        let (db, error) = build_error("function main() ~> I32 { 0x8000_0000; 0 }");
+        let BirBuildError::LiteralOutOfRange { expr } = error else {
+            panic!("unexpected error: {error:?}");
+        };
+        assert_eq!(text(&db, expr), "0x8000_0000");
+        let (db, error) = build_error("function main() ~> I32 { 0x; 0 }");
+        let BirBuildError::ErrorRecoveryArtifact { node } = error else {
+            panic!("unexpected error: {error:?}");
+        };
+        assert_eq!(db.source_text_of(node_span(&db, node).unwrap()), Some("0x"));
+    }
+
+    #[test]
+    fn missing_tail_expressions_of_unit_functions_are_valid() {
+        // Only a function that does not return `Unit` needs a tail.
+        let db = database("function f() ~> Unit { }");
+        let f = db.declared_functions()[0];
+        assert!(build_function(&db, f).is_ok());
     }
 
     #[test]

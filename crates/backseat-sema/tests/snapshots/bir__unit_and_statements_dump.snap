@@ -1,0 +1,59 @@
+---
+source: crates/backseat-sema/tests/bir.rs
+expression: dump(UNIT_AND_STATEMENTS)
+---
+function fn0 nothing() ~> Unit {
+    local %0: Unit // return place
+    bb0:
+        %0 = const unit
+        return
+}
+
+function fn1 explicit() ~> Unit {
+    local %0: Unit // return place
+    bb0:
+        %0 = const unit
+        return
+}
+
+function fn2 effects() ~> Unit {
+    local %0: Unit // return place
+    local %1: I32
+    local %2: Unit
+    local %3: I32
+    local %4: function fn3
+    local %5: Unit
+    local %6: I32
+    bb0:
+        %1 = call const fn3() on_return bb1
+    bb1:
+        %2 = call const fn0() on_return bb2
+    bb2:
+        %3 = const 42: I32
+        %4 = const fn3
+        %5 = const unit
+        %6 = const 42: I32
+        %0 = const unit
+        return
+}
+
+function fn3 answer() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+
+function fn4 main() ~> I32 {
+    local %0: I32 // return place
+    local %1: Unit
+    local %2: Unit
+    bb0:
+        %1 = call const fn2() on_return bb1
+    bb1:
+        %2 = call const fn0() on_return bb2
+    bb2:
+        %0 = call const fn3() on_return bb3
+    bb3:
+        return
+}

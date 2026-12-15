@@ -398,7 +398,7 @@ impl Compilation {
         let result = self.database.interpret(main).map_err(InternalError::from)?;
         match result {
             Ok(Value::I32(value)) => Ok(InterpretOutcome::Returned(value)),
-            Ok(value @ Value::Function(_)) => {
+            Ok(value @ (Value::Unit | Value::Function(_))) => {
                 Err(InternalError::MainResult { ty: value.ty() }.into())
             }
             Err(InterpretError::NotPerformed) => Ok(InterpretOutcome::NotPerformed),

@@ -1,0 +1,8 @@
+function nothing() ~> Unit {
+    Unit
+}
+
+function main() ~> I32 {
+    unit();
+    0
+}

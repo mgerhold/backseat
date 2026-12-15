@@ -1,0 +1,12 @@
+# `comptime emit();` in a body is a transfer, even though its value is discarded, and only `I32`
+# values can be transferred to runtime (decision 0013 §3 and §4).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0039"
+message = "cannot transfer a value of type `Unit` to runtime"
+line = 5
+column = 5

@@ -1,12 +1,12 @@
 # Diagnostic positions in a file with CRLF line endings: `\r\n` is one line terminator, so the
-# second `;` is at line 2, column 8.
+# closing `}` of the body without a tail expression is at line 3, column 1.
 
 [compile]
 outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
-code = "E0021"
-message = "expected an expression or `}`, found `;`"
-line = 2
-column = 8
+code = "E0013"
+message = "missing tail expression: function `main` must return a value of type `I32`"
+line = 3
+column = 1

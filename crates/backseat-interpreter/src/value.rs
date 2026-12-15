@@ -11,6 +11,9 @@ use backseat_ir::{Constant, FuncId, Type};
 pub enum Value {
     /// The value of an `I32` constant or place.
     I32(i32),
+    /// The unit value, the value of the constant [`Constant::Unit`] of type
+    /// [`Type::Unit`].
+    Unit,
     /// A reference to a function of the program, the value of the constant
     /// [`Constant::Function`] of type [`Type::Function`]. It carries no
     /// data beyond the ID.
@@ -23,6 +26,7 @@ impl Value {
     pub const fn ty(self) -> Type {
         match self {
             Self::I32(_) => Type::I32,
+            Self::Unit => Type::Unit,
             Self::Function(function) => Type::Function(function),
         }
     }
@@ -32,6 +36,7 @@ impl From<Constant> for Value {
     fn from(constant: Constant) -> Self {
         match constant {
             Constant::I32(value) => Self::I32(value),
+            Constant::Unit => Self::Unit,
             Constant::Function(function) => Self::Function(function),
         }
     }
@@ -41,6 +46,7 @@ impl From<Value> for Constant {
     fn from(value: Value) -> Self {
         match value {
             Value::I32(value) => Self::I32(value),
+            Value::Unit => Self::Unit,
             Value::Function(function) => Self::Function(function),
         }
     }
@@ -55,6 +61,7 @@ mod tests {
         for constant in [
             Constant::I32(42),
             Constant::I32(i32::MIN),
+            Constant::Unit,
             Constant::Function(FuncId::new(3)),
         ] {
             let value = Value::from(constant);

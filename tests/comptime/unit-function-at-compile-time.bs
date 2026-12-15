@@ -1,0 +1,17 @@
+function emit() ~> Unit {
+    answer();
+}
+
+function answer() ~> I32 {
+    42
+}
+
+function after_emit() ~> I32 {
+    emit();
+    answer()
+}
+
+function main() ~> I32 {
+    comptime let done = emit();
+    comptime after_emit()
+}

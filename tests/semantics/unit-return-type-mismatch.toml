@@ -1,0 +1,18 @@
+# `Unit` and `I32` are different types, in both directions (decision 0013 §4).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0012"
+message = "mismatched types: expected `Unit`, found `I32`"
+line = 2
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0012"
+message = "mismatched types: expected `I32`, found `Unit`"
+line = 6
+column = 5
