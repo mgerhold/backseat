@@ -43,6 +43,7 @@ impl Journal {
         match node {
             NodeId::Root => true,
             NodeId::Function(id) => id.index() < w.functions,
+            NodeId::ComptimeBlock(id) => id.index() < w.comptime_blocks,
             NodeId::ParamList(id) => id.index() < w.param_lists,
             NodeId::TypeExpr(id) => id.index() < w.type_exprs,
             NodeId::Block(id) => id.index() < w.blocks,
@@ -61,6 +62,8 @@ impl Journal {
 struct Watermark {
     /// Number of functions.
     functions: u32,
+    /// Number of compile-time blocks.
+    comptime_blocks: u32,
     /// Number of parameter lists.
     param_lists: u32,
     /// Number of type expressions.
@@ -160,6 +163,7 @@ impl Ast {
         }
         let watermark = Watermark {
             functions: length(&self.functions.nodes),
+            comptime_blocks: length(&self.comptime_blocks.nodes),
             param_lists: length(&self.param_lists.nodes),
             type_exprs: length(&self.type_exprs.nodes),
             blocks: length(&self.blocks.nodes),

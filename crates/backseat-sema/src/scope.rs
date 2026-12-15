@@ -168,7 +168,14 @@ impl BodyScopes {
                 Some(Expr::Comptime { .. }) => {
                     outermost_comptime.get_or_insert(id);
                 }
-                Some(Expr::Call { .. } | Expr::IntLiteral(_) | Expr::Error) | None => {}
+                Some(
+                    Expr::Call { .. }
+                    | Expr::IntLiteral(_)
+                    | Expr::Unit
+                    | Expr::TokenSequence(_)
+                    | Expr::Error,
+                )
+                | None => {}
             }
         }
     }

@@ -1,5 +1,6 @@
 ---
 source: crates/backseat-ast/tests/lower.rs
+assertion_line: 537
 expression: "render_all(&[\"function main() ~> I32 {\\n    comptime let = answer();\\n    comptime value\\n}\",\n\"function main() ~> I32 {\\n    comptime let value = ;\\n    comptime value\\n}\",\n\"function main() ~> I32 {\\n    comptime let value = answer()\\n    comptime value\\n}\",\n\"function main() ~> I32 {\\n    comptime let value answer();\\n    comptime value\\n}\",\n\"function main() ~> I32 { comptime let }\",\n\"function main() ~> I32 { comptime let x = 1 + 2; comptime x }\",\n\"function main() ~> I32 { comptime let x = 1;; comptime x }\",\n\"function main() ~> I32 { comptime let x = 1; comptime x; }\",\n\"function main() ~> I32 { comptime let x = 1; comptime let y = x; }\",\n\"function main() ~> I32 { comptime let x = 1;\",\n\"function main() ~> I32 {\\n    let value = 42;\\n    value\\n}\",])"
 ---
 --- source ---
@@ -145,7 +146,9 @@ file @ file #0 0..58
       statement: stmt0 comptime let @ 25..44
         binding: binding0 "x" @ 38..39
         initializer: expr0 int 1 @ 42..43
-      tail: expr1 error @ 45..56
+      statement: stmt1 expression @ 45..56
+        expression: expr2 comptime @ 45..55
+          operand: expr1 name "x" @ 54..55
 --- syntax diagnostics ---
 
 --- source ---

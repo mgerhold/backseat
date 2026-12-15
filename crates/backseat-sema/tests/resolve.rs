@@ -98,7 +98,11 @@ impl Analyzed {
                     stack.extend(args.iter().rev());
                     stack.push(*callee);
                 }
-                Expr::IntLiteral(_) | Expr::Comptime { .. } | Expr::Error => {}
+                Expr::IntLiteral(_)
+                | Expr::Comptime { .. }
+                | Expr::Unit
+                | Expr::TokenSequence(_)
+                | Expr::Error => {}
             }
         }
         names

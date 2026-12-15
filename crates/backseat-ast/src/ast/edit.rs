@@ -12,7 +12,7 @@ use std::fmt;
 use super::transaction::Change;
 use super::{Ast, AstError};
 use crate::id::{BlockId, DeclId, ExprId, FunctionId, NodeId, StmtId};
-use crate::node::{Expr, Ident, Stmt};
+use crate::node::{Expr, Ident};
 
 /// A position in the file root, for inserting or moving a declaration.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -37,7 +37,8 @@ pub enum DeclPosition {
 pub enum ExprSlot {
     /// The tail expression of a block.
     Tail(BlockId),
-    /// The expression of a statement: the initializer of a `comptime let`.
+    /// The expression of a statement: the initializer of a `comptime let`
+    /// or the expression of an expression statement.
     Stmt(StmtId),
     /// The callee of a call.
     Callee(ExprId),
@@ -353,10 +354,15 @@ impl Ast {
                     })
                 }
                 Expr::Comptime { .. } => Some(ExprSlot::Operand(parent)),
-                Expr::IntLiteral(_) | Expr::Name(_) | Expr::Error => None,
+                Expr::IntLiteral(_)
+                | Expr::Name(_)
+                | Expr::Unit
+                | Expr::TokenSequence(_)
+                | Expr::Error => None,
             },
             NodeId::Root
             | NodeId::Function(_)
+            | NodeId::ComptimeBlock(_)
             | NodeId::ParamList(_)
             | NodeId::TypeExpr(_)
             | NodeId::Binding(_) => None,
@@ -384,15 +390,21 @@ impl Ast {
             }
             ExprSlot::Callee(call) => match self.expr(call).ok_or(unknown)? {
                 Expr::Call { .. } => Err(AstError::SlotOccupied { slot }),
-                Expr::IntLiteral(_) | Expr::Name(_) | Expr::Comptime { .. } | Expr::Error => {
-                    Err(AstError::NoSlot { slot })
-                }
+                Expr::IntLiteral(_)
+                | Expr::Name(_)
+                | Expr::Comptime { .. }
+                | Expr::Unit
+                | Expr::TokenSequence(_)
+                | Expr::Error => Err(AstError::NoSlot { slot }),
             },
             ExprSlot::Operand(operand) => match self.expr(operand).ok_or(unknown)? {
                 Expr::Comptime { .. } => Err(AstError::SlotOccupied { slot }),
-                Expr::IntLiteral(_) | Expr::Name(_) | Expr::Call { .. } | Expr::Error => {
-                    Err(AstError::NoSlot { slot })
-                }
+                Expr::IntLiteral(_)
+                | Expr::Name(_)
+                | Expr::Call { .. }
+                | Expr::Unit
+                | Expr::TokenSequence(_)
+                | Expr::Error => Err(AstError::NoSlot { slot }),
             },
             ExprSlot::Argument { call, index } => match self.expr(call).ok_or(unknown)? {
                 Expr::Call { args, .. } => {
@@ -402,9 +414,12 @@ impl Ast {
                         _ => Err(AstError::NoSlot { slot }),
                     }
                 }
-                Expr::IntLiteral(_) | Expr::Name(_) | Expr::Comptime { .. } | Expr::Error => {
-                    Err(AstError::NoSlot { slot })
-                }
+                Expr::IntLiteral(_)
+                | Expr::Name(_)
+                | Expr::Comptime { .. }
+                | Expr::Unit
+                | Expr::TokenSequence(_)
+                | Expr::Error => Err(AstError::NoSlot { slot }),
             },
         }
     }
@@ -424,9 +439,9 @@ impl Ast {
                     .ok_or(missing)?
                     .set_tail(Some(new));
             }
-            ExprSlot::Stmt(stmt) => match self.stmts.get_mut(stmt.index()).ok_or(missing)? {
-                Stmt::ComptimeLet { initializer, .. } => *initializer = new,
-            },
+            ExprSlot::Stmt(stmt) => {
+                *self.stmts.get_mut(stmt.index()).ok_or(missing)?.expr_mut() = new;
+            }
             ExprSlot::Callee(call) => {
                 let Some(Expr::Call { callee, .. }) = self.exprs.get_mut(call.index()) else {
                     return Err(missing);
@@ -518,7 +533,12 @@ impl Ast {
     fn argument_list_mut(&mut self, call: ExprId) -> Option<&mut Vec<ExprId>> {
         match self.exprs.get_mut(call.index())? {
             Expr::Call { args, .. } => Some(args.args_mut()),
-            Expr::IntLiteral(_) | Expr::Name(_) | Expr::Comptime { .. } | Expr::Error => None,
+            Expr::IntLiteral(_)
+            | Expr::Name(_)
+            | Expr::Comptime { .. }
+            | Expr::Unit
+            | Expr::TokenSequence(_)
+            | Expr::Error => None,
         }
     }
 }

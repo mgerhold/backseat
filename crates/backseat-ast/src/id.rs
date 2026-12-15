@@ -50,6 +50,12 @@ node_id!(
 );
 
 node_id!(
+    /// ID of a [`ComptimeBlock`](crate::ComptimeBlock) declaration.
+    ComptimeBlockId,
+    "comptime"
+);
+
+node_id!(
     /// ID of a [`ParamList`](crate::ParamList) of a function declaration.
     ParamListId,
     "params"
@@ -89,13 +95,14 @@ node_id!(
 ///
 /// Declarations are the nodes that the file root lists and that
 /// [`Ast::insert_decl`](crate::Ast::insert_decl) and the other declaration
-/// edits operate on. Milestone 3a adds compile-time blocks as a second kind
-/// once the parser produces them; until then, every declaration is a
-/// function.
+/// edits operate on: function declarations and compile-time blocks
+/// (decision 0013, §1).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum DeclId {
     /// A function declaration.
     Function(FunctionId),
+    /// A compile-time block.
+    ComptimeBlock(ComptimeBlockId),
 }
 
 impl From<FunctionId> for DeclId {
@@ -104,11 +111,18 @@ impl From<FunctionId> for DeclId {
     }
 }
 
-/// Formats the ID of the declaration, e.g. `fn0`.
+impl From<ComptimeBlockId> for DeclId {
+    fn from(id: ComptimeBlockId) -> Self {
+        Self::ComptimeBlock(id)
+    }
+}
+
+/// Formats the ID of the declaration, e.g. `fn0` or `comptime1`.
 impl fmt::Display for DeclId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Function(id) => id.fmt(f),
+            Self::ComptimeBlock(id) => id.fmt(f),
         }
     }
 }
@@ -123,6 +137,8 @@ pub enum NodeId {
     Root,
     /// A function declaration.
     Function(FunctionId),
+    /// A compile-time block.
+    ComptimeBlock(ComptimeBlockId),
     /// A parameter list.
     ParamList(ParamListId),
     /// A type expression.
@@ -143,6 +159,7 @@ impl fmt::Display for NodeId {
         match self {
             Self::Root => f.write_str("root"),
             Self::Function(id) => id.fmt(f),
+            Self::ComptimeBlock(id) => id.fmt(f),
             Self::ParamList(id) => id.fmt(f),
             Self::TypeExpr(id) => id.fmt(f),
             Self::Block(id) => id.fmt(f),
@@ -159,10 +176,17 @@ impl From<FunctionId> for NodeId {
     }
 }
 
+impl From<ComptimeBlockId> for NodeId {
+    fn from(id: ComptimeBlockId) -> Self {
+        Self::ComptimeBlock(id)
+    }
+}
+
 impl From<DeclId> for NodeId {
     fn from(id: DeclId) -> Self {
         match id {
             DeclId::Function(id) => Self::Function(id),
+            DeclId::ComptimeBlock(id) => Self::ComptimeBlock(id),
         }
     }
 }
@@ -209,6 +233,8 @@ impl From<BindingId> for NodeId {
 pub enum NodeKind {
     /// Function declarations ([`FunctionId`]).
     Function,
+    /// Compile-time blocks ([`ComptimeBlockId`]).
+    ComptimeBlock,
     /// Parameter lists ([`ParamListId`]).
     ParamList,
     /// Type expressions ([`TypeExprId`]).
@@ -228,6 +254,7 @@ impl fmt::Display for NodeKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Function => "function declarations",
+            Self::ComptimeBlock => "compile-time blocks",
             Self::ParamList => "parameter lists",
             Self::TypeExpr => "type expressions",
             Self::Block => "blocks",
@@ -251,13 +278,15 @@ mod tests {
         assert_eq!(ExprId::new(5).index(), 5);
         assert_eq!(StmtId::new(6).index(), 6);
         assert_eq!(BindingId::new(7).index(), 7);
+        assert_eq!(ComptimeBlockId::new(8).index(), 8);
     }
 
     #[test]
     fn node_ids_display_with_the_prefix_of_their_kind() {
-        let ids: [NodeId; 8] = [
+        let ids: [NodeId; 9] = [
             NodeId::Root,
             FunctionId::new(0).into(),
+            ComptimeBlockId::new(7).into(),
             ParamListId::new(1).into(),
             TypeExprId::new(2).into(),
             BlockId::new(3).into(),
@@ -269,7 +298,15 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "root", "fn0", "params1", "type2", "block3", "expr4", "stmt5", "binding6"
+                "root",
+                "fn0",
+                "comptime7",
+                "params1",
+                "type2",
+                "block3",
+                "expr4",
+                "stmt5",
+                "binding6"
             ]
         );
     }
@@ -280,12 +317,21 @@ mod tests {
         assert_eq!(decl, DeclId::Function(FunctionId::new(3)));
         assert_eq!(NodeId::from(decl), NodeId::Function(FunctionId::new(3)));
         assert_eq!(decl.to_string(), "fn3");
+
+        let decl = DeclId::from(ComptimeBlockId::new(2));
+        assert_eq!(decl, DeclId::ComptimeBlock(ComptimeBlockId::new(2)));
+        assert_eq!(
+            NodeId::from(decl),
+            NodeId::ComptimeBlock(ComptimeBlockId::new(2))
+        );
+        assert_eq!(decl.to_string(), "comptime2");
     }
 
     #[test]
     fn node_kinds_display_as_plural_nouns() {
         let kinds = [
             NodeKind::Function,
+            NodeKind::ComptimeBlock,
             NodeKind::ParamList,
             NodeKind::TypeExpr,
             NodeKind::Block,
@@ -298,6 +344,7 @@ mod tests {
             shown,
             [
                 "function declarations",
+                "compile-time blocks",
                 "parameter lists",
                 "type expressions",
                 "blocks",

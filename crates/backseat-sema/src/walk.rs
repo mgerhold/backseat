@@ -88,7 +88,14 @@ impl Iterator for ExprWalk<'_> {
                     self.pending.push(WalkEvent::Enter(*callee));
                 }
                 Some(Expr::Comptime { operand }) => self.pending.push(WalkEvent::Enter(*operand)),
-                Some(Expr::IntLiteral(_) | Expr::Name(_) | Expr::Error) | None => {}
+                Some(
+                    Expr::IntLiteral(_)
+                    | Expr::Name(_)
+                    | Expr::Unit
+                    | Expr::TokenSequence(_)
+                    | Expr::Error,
+                )
+                | None => {}
             }
         }
         let event = self.pending.pop()?;

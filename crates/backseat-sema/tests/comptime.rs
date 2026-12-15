@@ -133,7 +133,10 @@ impl Analyzed {
         let Stmt::ComptimeLet {
             binding,
             initializer,
-        } = self.db.ast().stmt(statement).unwrap();
+        } = self.db.ast().stmt(statement).unwrap()
+        else {
+            panic!("statement {index} of `main` is not a `comptime let`");
+        };
         (*binding, *initializer)
     }
 

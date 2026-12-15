@@ -38,7 +38,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use backseat_ast::{Expr, ExprId, FunctionId, NodeId, Stmt};
+use backseat_ast::{ComptimeBlockId, Expr, ExprId, FunctionId, NodeId, Stmt};
 use backseat_base::Span;
 use backseat_ir::{
     BasicBlock, BlockId, CapacityError, Constant, FuncId, Function, LocalId, Operand, Place,
@@ -157,6 +157,29 @@ pub enum BirBuildError {
         /// What went wrong.
         error: EvaluationInternalError,
     },
+    /// The AST contains a construct of Milestone 3a that semantic analysis
+    /// does not support yet: an expression statement, the unit literal or a
+    /// token-sequence literal (decisions 0013 and 0016). Semantic analysis
+    /// treats these like error nodes and reports nothing for them, so that
+    /// no program that contains one is built until #207, #208 and #209
+    /// give them their meaning.
+    #[error("the {construct} {node} is not supported by semantic analysis yet")]
+    Unsupported {
+        /// What the node is, e.g. `expression statement`.
+        construct: &'static str,
+        /// The node.
+        node: NodeId,
+    },
+    /// The file contains a compile-time block among its declarations, which
+    /// is not run yet (decision 0013; running blocks is #209). No program
+    /// that contains a block is built until then.
+    #[error("compile-time blocks are not run yet: {name}")]
+    ComptimeBlockNotRun {
+        /// The first block of the file.
+        block: ComptimeBlockId,
+        /// The name of the block, `comptime@L:C`.
+        name: String,
+    },
     /// The AST refers to a node that does not exist in it.
     #[error("the AST has no node {node}")]
     MissingNode {
@@ -192,6 +215,21 @@ fn missing_node(node: impl Into<NodeId>) -> BirBuildError {
 fn artifact(node: impl Into<NodeId>) -> BirBuildError {
     BirBuildError::ErrorRecoveryArtifact { node: node.into() }
 }
+
+/// The internal error for the expression `expr`, a `construct` that
+/// semantic analysis does not support yet.
+fn unsupported(construct: &'static str, expr: ExprId) -> BirBuildError {
+    BirBuildError::Unsupported {
+        construct,
+        node: expr.into(),
+    }
+}
+
+/// What a unit literal is, for [`BirBuildError::Unsupported`].
+const UNIT_LITERAL: &str = "unit literal";
+
+/// What a token-sequence literal is, for [`BirBuildError::Unsupported`].
+const TOKEN_SEQUENCE_LITERAL: &str = "token-sequence literal";
 
 /// Joins validation errors into one message, separated by `; `.
 fn join(errors: &[ValidationError]) -> String {
@@ -390,7 +428,7 @@ pub(crate) fn unit(
         },
         EvaluationSite::Binding(stmt) => match db.ast().stmt(stmt) {
             Some(Stmt::ComptimeLet { initializer, .. }) => *initializer,
-            None => return Err(missing_node(stmt).into()),
+            Some(Stmt::Expr { .. }) | None => return Err(missing_node(stmt).into()),
         },
     };
     let ty = db.type_of(expr).ok_or_else(|| missing_node(expr))?;
@@ -407,12 +445,22 @@ pub(crate) fn unit(
 ///
 /// # Errors
 ///
-/// Returns the internal error of the first function that has one,
-/// [`BirBuildError::UnexpectedFunctionErrors`] for a function with errors,
-/// and [`BirBuildError::InvalidBir`] if the program does not pass
+/// Returns [`BirBuildError::ComptimeBlockNotRun`] if the file contains a
+/// compile-time block, the internal error of the first function that has
+/// one, [`BirBuildError::UnexpectedFunctionErrors`] for a function with
+/// errors, and [`BirBuildError::InvalidBir`] if the program does not pass
 /// [`Program::validate`]. Returns [`Canceled`] if building the BIR of a
 /// function is canceled.
 pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, Canceled> {
+    // Blocks are not run yet, so the program they would construct is
+    // unknown; building the file without them would ignore their effects.
+    if let Some((block, _)) = db.ast().comptime_blocks().next() {
+        let name = db.line_index().map_or_else(
+            || "comptime@?:?".to_owned(),
+            |lines| db.ast().comptime_block_name(block, lines),
+        );
+        return Ok(Err(BirBuildError::ComptimeBlockNotRun { block, name }));
+    }
     let mut program = Program::new();
     for (id, _) in db.ast().functions() {
         match db.function_bir(id)? {
@@ -462,6 +510,16 @@ impl Builder<'_> {
             .ok_or_else(|| missing_node(function.body()))?;
         // A `comptime let` statement leaves nothing in the runtime body: its
         // value is memoized, and only later compile-time code uses it.
+        // Expression statements are not supported yet.
+        for &statement in body.statements() {
+            if let Some(Stmt::Expr { .. }) = self.db.ast().stmt(statement) {
+                return Err(BirBuildError::Unsupported {
+                    construct: "expression statement",
+                    node: statement.into(),
+                }
+                .into());
+            }
+        }
         let tail = body
             .tail()
             .ok_or(BirBuildError::MissingTailExpression { function: id })?;
@@ -551,6 +609,8 @@ impl Builder<'_> {
                 body.assign(destination, value.into(), self.span(expr));
                 Ok(())
             }
+            Expr::Unit => Err(unsupported(UNIT_LITERAL, expr).into()),
+            Expr::TokenSequence(_) => Err(unsupported(TOKEN_SEQUENCE_LITERAL, expr).into()),
             Expr::Error => Err(artifact(expr).into()),
         }
     }
@@ -604,6 +664,8 @@ impl Builder<'_> {
                 }
             },
             Some(Expr::Error) => Err(artifact(expr)),
+            Some(Expr::Unit) => Err(unsupported(UNIT_LITERAL, expr)),
+            Some(Expr::TokenSequence(_)) => Err(unsupported(TOKEN_SEQUENCE_LITERAL, expr)),
             Some(Expr::IntLiteral(_) | Expr::Call { .. } | Expr::Comptime { .. }) => {
                 Err(BirBuildError::IndirectCallee { expr })
             }

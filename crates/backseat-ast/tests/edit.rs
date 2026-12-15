@@ -10,11 +10,11 @@
 use std::collections::HashMap;
 
 use backseat_ast::{
-    ArgumentList, Ast, AstError, Block, BlockId, DeclId, DeclPosition, Expr, ExprId, ExprSlot,
-    Function, FunctionId, Ident, IntValue, NodeId, ParamList, Provenance, Stmt, StmtId, TypeExpr,
-    lower,
+    ArgumentList, Ast, AstError, Block, BlockId, ComptimeBlock, ComptimeBlockId, DeclId,
+    DeclPosition, Expr, ExprId, ExprSlot, Function, FunctionId, Ident, IntValue, NodeId, ParamList,
+    Provenance, Stmt, StmtId, TokenSequence, TypeExpr, lower,
 };
-use backseat_base::{SourceMap, Span, TextRange, TextSize};
+use backseat_base::{LineIndex, SourceMap, Span, TextRange, TextSize};
 
 /// A file with three functions: a call with two arguments, a
 /// `comptime let` with a compile-time tail, and a body without a tail.
@@ -229,8 +229,9 @@ fn a_replacement_has_its_own_id_and_the_detached_original_keeps_its_content() {
         Some(&Expr::IntLiteral(IntValue::from(1)))
     );
     // The dump shows the file root only.
-    assert!(!ast.dump().contains(&format!("function: {a} ")));
-    assert!(ast.dump().contains(&format!("function: {replacement} ")));
+    let dump = ast.dump(&LineIndex::new(PROGRAM).unwrap());
+    assert!(!dump.contains(&format!("function: {a} ")));
+    assert!(dump.contains(&format!("function: {replacement} ")));
 }
 
 #[test]
@@ -312,6 +313,204 @@ fn every_kind_of_slot_can_be_replaced() {
     let three = int(&mut ast, 3);
     ast.replace_expr(args[1], three).unwrap();
     assert_eq!(call_parts(&ast, f_call).1, [args[0], three]);
+}
+
+// Compile-time blocks and expression statements.
+
+/// [`PROGRAM`] with a compile-time block `comptime { h(); unit }` after
+/// `a`, and the block.
+fn program_with_block() -> (Ast, ComptimeBlockId) {
+    let mut ast = program();
+    let callee = ast
+        .alloc_expr(Expr::Name("h".into()), provenance())
+        .unwrap();
+    let h_call = ast
+        .alloc_expr(
+            Expr::Call {
+                callee,
+                args: ArgumentList::new(Vec::new(), provenance()),
+            },
+            provenance(),
+        )
+        .unwrap();
+    let statement = ast
+        .alloc_stmt(Stmt::Expr { expr: h_call }, provenance())
+        .unwrap();
+    let unit = ast.alloc_expr(Expr::Unit, provenance()).unwrap();
+    let body = ast
+        .alloc_block(
+            Block::with_statements(vec![statement], Some(unit)),
+            provenance(),
+        )
+        .unwrap();
+    let block = ast
+        .alloc_comptime_block(ComptimeBlock::new(body), provenance())
+        .unwrap();
+    assert_eq!(ast.parent(block), None);
+    assert_eq!(ast.parent(body), Some(block.into()));
+    let a = function(&ast, "a");
+    ast.insert_decl(block.into(), DeclPosition::After(a.into()))
+        .unwrap();
+    (ast, block)
+}
+
+#[test]
+fn compile_time_blocks_are_declarations_of_the_file_root() {
+    let (mut ast, block) = program_with_block();
+    let [a, b, c] = roots(&ast)[..] else { panic!() };
+    let decls = |ast: &Ast| ast.decls().collect::<Vec<_>>();
+    let expected: [DeclId; 4] = [a.into(), block.into(), b.into(), c.into()];
+    assert_eq!(decls(&ast), expected);
+    assert_eq!(ast.parent(block), Some(NodeId::Root));
+    // `functions` skips blocks and `comptime_blocks` skips functions.
+    assert_eq!(roots(&ast), [a, b, c]);
+    let blocks: Vec<_> = ast.comptime_blocks().map(|(id, _)| id).collect();
+    assert_eq!(blocks, [block]);
+    let content = ast.comptime_block(block).cloned().unwrap();
+
+    // Move keeps the ID and the subtree.
+    ast.move_decl(block.into(), DeclPosition::End).unwrap();
+    let expected: [DeclId; 4] = [a.into(), b.into(), c.into(), block.into()];
+    assert_eq!(decls(&ast), expected);
+    assert_eq!(ast.comptime_block(block), Some(&content));
+
+    // Remove detaches it with its subtree; insert attaches it again.
+    ast.remove_decl(block.into()).unwrap();
+    assert_eq!(ast.parent(block), None);
+    assert_eq!(ast.comptime_blocks().count(), 0);
+    assert_eq!(ast.parent(content.body()), Some(block.into()));
+    ast.insert_decl(block.into(), DeclPosition::Before(a.into()))
+        .unwrap();
+    assert_eq!(decls(&ast)[0], DeclId::from(block));
+
+    // A block and a function can replace each other.
+    ast.replace_decl(block.into(), b.into()).unwrap_err();
+    let new = alloc_function(&mut ast, "new", 1);
+    ast.replace_decl(block.into(), new.into()).unwrap();
+    assert_eq!(ast.parent(block), None);
+    assert_eq!(decls(&ast)[0], DeclId::from(new));
+    ast.replace_decl(c.into(), block.into()).unwrap();
+    assert_eq!(decls(&ast).last(), Some(&DeclId::from(block)));
+    assert_eq!(ast.parent(c), None);
+    assert_eq!(ast.comptime_block(block), Some(&content));
+}
+
+#[test]
+fn compile_time_block_edits_reject_violated_preconditions() {
+    let (mut ast, block) = program_with_block();
+    // An ID past the end of this store's block arena.
+    let unknown = {
+        let mut larger = ast.clone();
+        let body = larger.alloc_block(Block::new(None), provenance()).unwrap();
+        larger
+            .alloc_comptime_block(ComptimeBlock::new(body), provenance())
+            .unwrap()
+    };
+    let before = ast.clone();
+    assert_eq!(
+        ast.insert_decl(block.into(), DeclPosition::End),
+        Err(AstError::Attached { node: block.into() })
+    );
+    assert_eq!(
+        ast.remove_decl(unknown.into()),
+        Err(AstError::UnknownNode {
+            node: unknown.into()
+        })
+    );
+    assert_eq!(
+        ast.move_decl(unknown.into(), DeclPosition::End),
+        Err(AstError::UnknownNode {
+            node: unknown.into()
+        })
+    );
+    assert_eq!(ast.comptime_block(unknown), None);
+    assert_eq!(ast.provenance(unknown), None);
+    assert_eq!(ast.parent(unknown), None);
+    assert_eq!(ast, before);
+
+    // The body of a block cannot get a second parent.
+    let body = ast.comptime_block(block).unwrap().body();
+    assert_eq!(
+        ast.alloc_comptime_block(ComptimeBlock::new(body), provenance()),
+        Err(AstError::Attached { node: body.into() })
+    );
+    let mut committed = ast.clone();
+    committed.commit().unwrap();
+    assert_eq!(
+        committed.add_comptime_block(ComptimeBlock::new(body), provenance()),
+        Err(AstError::Attached { node: body.into() })
+    );
+}
+
+#[test]
+fn the_expression_of_an_expression_statement_is_a_mandatory_slot() {
+    let (mut ast, block) = program_with_block();
+    let body = ast.comptime_block(block).unwrap().body();
+    let statement = ast.block(body).unwrap().statements()[0];
+    let old = ast.stmt(statement).unwrap().expr();
+    assert_eq!(ast.parent(old), Some(statement.into()));
+
+    // A move would leave it empty, and it is never open.
+    let unit = ast.block(body).unwrap().tail().unwrap();
+    assert_eq!(
+        ast.move_expr(old, ExprSlot::Tail(body)),
+        Err(AstError::SlotRequired {
+            slot: ExprSlot::Stmt(statement)
+        })
+    );
+    assert_eq!(
+        ast.move_expr(unit, ExprSlot::Stmt(statement)),
+        Err(AstError::SlotOccupied {
+            slot: ExprSlot::Stmt(statement)
+        })
+    );
+
+    // A replacement takes its place.
+    let new = int(&mut ast, 7);
+    ast.replace_expr(old, new).unwrap();
+    assert_eq!(ast.stmt(statement), Some(&Stmt::Expr { expr: new }));
+    assert_eq!(ast.parent(new), Some(statement.into()));
+    assert_eq!(ast.parent(old), None);
+
+    // The unit literal of the tail can move like any expression.
+    ast.move_expr(unit, ExprSlot::Tail(body)).unwrap();
+    assert_eq!(ast.block(body).unwrap().tail(), Some(unit));
+}
+
+#[test]
+fn unit_and_token_sequence_literals_have_no_slots() {
+    let mut ast = program();
+    let unit = ast.alloc_expr(Expr::Unit, provenance()).unwrap();
+    let tokens = ast
+        .alloc_expr(
+            Expr::TokenSequence(TokenSequence::new(Vec::new())),
+            provenance(),
+        )
+        .unwrap();
+    let literal = int(&mut ast, 1);
+    for expr in [unit, tokens] {
+        assert_eq!(ast.parent(expr), None);
+        for slot in [
+            ExprSlot::Callee(expr),
+            ExprSlot::Operand(expr),
+            ExprSlot::Argument {
+                call: expr,
+                index: 0,
+            },
+        ] {
+            assert_eq!(ast.move_expr(literal, slot), Err(AstError::NoSlot { slot }));
+        }
+    }
+    // A detached literal in a statement or a call stays a leaf there.
+    let statement = ast
+        .alloc_stmt(Stmt::Expr { expr: tokens }, provenance())
+        .unwrap();
+    assert_eq!(ast.parent(tokens), Some(statement.into()));
+    let call = call(&mut ast, "f", vec![unit]);
+    assert_eq!(ast.parent(unit), Some(call.into()));
+    let replacement = int(&mut ast, 2);
+    ast.replace_expr(unit, replacement).unwrap();
+    assert_eq!(ast.parent(unit), None);
 }
 
 // Insert and remove of declarations.

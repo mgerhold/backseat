@@ -5,6 +5,9 @@
 //! allocated there, and is changed afterwards only through methods of the
 //! store.
 
+use backseat_base::Span;
+use backseat_syntax::SyntaxKind;
+
 use crate::id::{BindingId, BlockId, ExprId, ParamListId, StmtId, TypeExprId};
 use crate::int_value::IntValue;
 use crate::provenance::Provenance;
@@ -110,6 +113,36 @@ impl Function {
     }
 }
 
+/// A compile-time block among the declarations of a file:
+/// `comptime { statements tail }` (decision 0013, §1).
+///
+/// A block is an **unnamed** declaration: it declares no name and is not
+/// part of the file's namespace. Diagnostics and dumps name it
+/// `comptime@L:C`, the one-based line and column of its `comptime` keyword,
+/// which [`Ast::comptime_block_name`](crate::Ast::comptime_block_name)
+/// derives from its provenance; the name is not stored. Its body is a
+/// [`Block`] with expression statements and an optional tail expression,
+/// like a function body.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct ComptimeBlock {
+    /// The body.
+    body: BlockId,
+}
+
+impl ComptimeBlock {
+    /// Creates a compile-time block with the given body.
+    #[must_use]
+    pub const fn new(body: BlockId) -> Self {
+        Self { body }
+    }
+
+    /// The body.
+    #[must_use]
+    pub const fn body(&self) -> BlockId {
+        self.body
+    }
+}
+
 /// The parameter list of a function declaration.
 ///
 /// Milestone 1 functions have no parameters (decision
@@ -192,8 +225,9 @@ impl Block {
 
 /// A statement of a block.
 ///
-/// The only statement is the compile-time-only binding `comptime let`
-/// (decision 0009, §3, provisional).
+/// A statement is the compile-time-only binding `comptime let` (decision
+/// 0009, §3, provisional) or an expression statement (decision 0013, §2
+/// and §3).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Stmt {
     /// `comptime let name = initializer;`: introduces a compile-time-only
@@ -204,6 +238,32 @@ pub enum Stmt {
         /// The initializer.
         initializer: ExprId,
     },
+    /// `expression;`: an expression statement, whose value is discarded.
+    Expr {
+        /// The expression.
+        expr: ExprId,
+    },
+}
+
+impl Stmt {
+    /// The expression of the statement: the initializer of a
+    /// `comptime let` or the expression of an expression statement.
+    #[must_use]
+    pub const fn expr(&self) -> ExprId {
+        match self {
+            Self::ComptimeLet { initializer, .. } => *initializer,
+            Self::Expr { expr } => *expr,
+        }
+    }
+
+    /// Mutable access to the expression of the statement; used by the
+    /// expression edits of the [`Ast`](crate::Ast).
+    pub(crate) const fn expr_mut(&mut self) -> &mut ExprId {
+        match self {
+            Self::ComptimeLet { initializer, .. } => initializer,
+            Self::Expr { expr } => expr,
+        }
+    }
 }
 
 /// A binding that a statement introduces, such as the `value` of
@@ -259,10 +319,88 @@ pub enum Expr {
         /// The expression evaluated at compile time.
         operand: ExprId,
     },
+    /// The unit literal `unit`, the single value of the type `Unit`
+    /// (decision 0013, §4).
+    Unit,
+    /// A token-sequence literal `` `{ … }` ``, whose contents stay
+    /// unparsed (decision 0016, §1).
+    TokenSequence(TokenSequence),
     /// An expression that could not be lowered from erroneous source, for
     /// example a malformed integer literal. It has no value, and semantic
     /// analysis reports no further diagnostics for it.
     Error,
+}
+
+/// The contents of a token-sequence literal `` `{ … }` ``: the unparsed
+/// tokens between the delimiters, in source order (decision 0016, §1).
+///
+/// The tokens include trivia (whitespace and comments) and the delimiters
+/// of nested literals, so that the literal stays lossless; trivia has no
+/// meaning for any consumer. The delimiters of the literal itself are not
+/// part of its contents.
+#[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
+pub struct TokenSequence {
+    /// The tokens in source order.
+    tokens: Vec<Token>,
+}
+
+impl TokenSequence {
+    /// Creates a token sequence with the given tokens, in source order.
+    #[must_use]
+    pub const fn new(tokens: Vec<Token>) -> Self {
+        Self { tokens }
+    }
+
+    /// The tokens in source order.
+    #[must_use]
+    pub fn tokens(&self) -> &[Token] {
+        &self.tokens
+    }
+}
+
+/// One unparsed token of a [`TokenSequence`]: its kind, its text and its
+/// span in the source file (decision 0016, §1).
+///
+/// A token is data of its literal, not a node of its own: it has no ID and
+/// no provenance.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Token {
+    /// The kind of the token, as the lexer produced it.
+    kind: SyntaxKind,
+    /// The text of the token.
+    text: String,
+    /// Where the token is in the source file.
+    span: Span,
+}
+
+impl Token {
+    /// Creates a token with the given kind, text and span.
+    #[must_use]
+    pub fn new(kind: SyntaxKind, text: impl Into<String>, span: Span) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            span,
+        }
+    }
+
+    /// The kind of the token.
+    #[must_use]
+    pub const fn kind(&self) -> SyntaxKind {
+        self.kind
+    }
+
+    /// The text of the token.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Where the token is in the source file.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        self.span
+    }
 }
 
 /// The argument list of a call: `(arguments)`.

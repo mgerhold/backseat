@@ -7,11 +7,13 @@ mod transaction;
 pub use edit::{DeclPosition, ExprSlot};
 pub use transaction::RolledBack;
 
+use backseat_base::LineIndex;
+
 use crate::id::{
-    BindingId, BlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, StmtId,
-    TypeExprId,
+    BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId,
+    StmtId, TypeExprId,
 };
-use crate::node::{Binding, Block, Expr, Function, ParamList, Stmt, TypeExpr};
+use crate::node::{Binding, Block, ComptimeBlock, Expr, Function, ParamList, Stmt, TypeExpr};
 use crate::provenance::Provenance;
 
 /// Error returned when the AST rejects an allocation or edit.
@@ -80,8 +82,8 @@ pub enum AstError {
     #[error("no AST transaction is active")]
     NoTransaction,
     /// [`Ast::begin`] while a transaction is active (transactions do not
-    /// nest), or the building method [`Ast::add_function`] inside a
-    /// transaction.
+    /// nest), or a building method ([`Ast::add_function`],
+    /// [`Ast::add_comptime_block`]) inside a transaction.
     #[error("an AST transaction is already active")]
     TransactionActive,
     /// An allocation inside a transaction would adopt a node that existed
@@ -169,6 +171,8 @@ pub struct Ast {
     items: Vec<DeclId>,
     /// All function declarations.
     functions: Arena<Function>,
+    /// All compile-time blocks.
+    comptime_blocks: Arena<ComptimeBlock>,
     /// All parameter lists.
     param_lists: Arena<ParamList>,
     /// All type expressions.
@@ -195,6 +199,7 @@ impl Ast {
             root_provenance,
             items: Vec::new(),
             functions: Arena::new(),
+            comptime_blocks: Arena::new(),
             param_lists: Arena::new(),
             type_exprs: Arena::new(),
             blocks: Arena::new(),
@@ -267,6 +272,64 @@ impl Ast {
             NodeKind::Function,
         )
         .map(FunctionId::new)?;
+        self.adopt(&children, id.into())?;
+        Ok(id)
+    }
+
+    /// Allocates a compile-time block, appends it to the declarations of
+    /// the file root and returns its ID.
+    ///
+    /// This is the building method that lowering uses, like
+    /// [`Ast::add_function`]; to create a block without attaching it, use
+    /// [`Ast::alloc_comptime_block`]. It is refused inside a transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TransactionActive`] inside a transaction,
+    /// [`AstError::UnknownNode`] if the body does not exist,
+    /// [`AstError::Attached`] if it already has a parent, and
+    /// [`AstError::TooManyNodes`] if the compile-time block arena is full.
+    pub fn add_comptime_block(
+        &mut self,
+        block: ComptimeBlock,
+        provenance: Provenance,
+    ) -> Result<ComptimeBlockId, AstError> {
+        if self.in_transaction() {
+            return Err(AstError::TransactionActive);
+        }
+        let id = self.alloc_comptime_block(block, provenance)?;
+        self.items.push(id.into());
+        self.set_parent(id.into(), Some(NodeId::Root))?;
+        Ok(id)
+    }
+
+    /// Allocates a detached compile-time block and returns its ID.
+    ///
+    /// The block is not part of the file root until [`Ast::insert_decl`]
+    /// attaches it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if the body does not exist,
+    /// [`AstError::Attached`] if it already has a parent, and
+    /// [`AstError::TooManyNodes`] if the compile-time block arena is full.
+    ///
+    /// Inside a transaction, returns [`AstError::AdoptsOlderNode`] if the
+    /// body existed before the transaction began.
+    pub fn alloc_comptime_block(
+        &mut self,
+        block: ComptimeBlock,
+        provenance: Provenance,
+    ) -> Result<ComptimeBlockId, AstError> {
+        let children = [block.body().into()];
+        self.check_children(&children)?;
+        let id = alloc(
+            &mut self.comptime_blocks,
+            block,
+            provenance,
+            NodeKind::ComptimeBlock,
+        )
+        .map(ComptimeBlockId::new)?;
         self.adopt(&children, id.into())?;
         Ok(id)
     }
@@ -358,7 +421,11 @@ impl Ast {
                 .map(NodeId::from)
                 .collect(),
             Expr::Comptime { operand } => vec![(*operand).into()],
-            Expr::IntLiteral(_) | Expr::Name(_) | Expr::Error => Vec::new(),
+            Expr::IntLiteral(_)
+            | Expr::Name(_)
+            | Expr::Unit
+            | Expr::TokenSequence(_)
+            | Expr::Error => Vec::new(),
         };
         self.check_children(&children)?;
         let id = alloc(&mut self.exprs, expr, provenance, NodeKind::Expr).map(ExprId::new)?;
@@ -371,18 +438,20 @@ impl Ast {
     /// # Errors
     ///
     /// Returns [`AstError::UnknownNode`] if the binding or the initializer
-    /// of a `comptime let` does not exist, [`AstError::Attached`] if one of
-    /// them already has a parent, and [`AstError::TooManyNodes`] if the
-    /// statement arena is full.
+    /// of a `comptime let` or the expression of an expression statement
+    /// does not exist, [`AstError::Attached`] if one of them already has a
+    /// parent, and [`AstError::TooManyNodes`] if the statement arena is
+    /// full.
     ///
     /// Inside a transaction, returns [`AstError::AdoptsOlderNode`] if one
     /// of them existed before the transaction began.
     pub fn alloc_stmt(&mut self, stmt: Stmt, provenance: Provenance) -> Result<StmtId, AstError> {
-        let children: [NodeId; 2] = match &stmt {
+        let children: Vec<NodeId> = match &stmt {
             Stmt::ComptimeLet {
                 binding,
                 initializer,
-            } => [(*binding).into(), (*initializer).into()],
+            } => vec![(*binding).into(), (*initializer).into()],
+            Stmt::Expr { expr } => vec![(*expr).into()],
         };
         self.check_children(&children)?;
         let id = alloc(&mut self.stmts, stmt, provenance, NodeKind::Stmt).map(StmtId::new)?;
@@ -409,6 +478,16 @@ impl Ast {
         &self.root_provenance
     }
 
+    /// The declarations of the file root, functions and compile-time
+    /// blocks, in their order in the root (source order for a lowered
+    /// file).
+    ///
+    /// Detached declarations are not part of the file root and are not
+    /// included.
+    pub fn decls(&self) -> impl Iterator<Item = DeclId> {
+        self.items.iter().copied()
+    }
+
     /// The function declarations of the file root with their IDs, in their
     /// order in the root (source order for a lowered file).
     ///
@@ -418,6 +497,20 @@ impl Ast {
         // Every item is an allocated node, so the lookup succeeds.
         self.items.iter().filter_map(|&decl| match decl {
             DeclId::Function(id) => Some((id, self.functions.get(id.index())?)),
+            DeclId::ComptimeBlock(_) => None,
+        })
+    }
+
+    /// The compile-time blocks of the file root with their IDs, in their
+    /// order in the root (source order for a lowered file).
+    ///
+    /// Detached blocks are not part of the file root and are not included;
+    /// they are still available through [`Ast::comptime_block`].
+    pub fn comptime_blocks(&self) -> impl Iterator<Item = (ComptimeBlockId, &ComptimeBlock)> {
+        // Every item is an allocated node, so the lookup succeeds.
+        self.items.iter().filter_map(|&decl| match decl {
+            DeclId::ComptimeBlock(id) => Some((id, self.comptime_blocks.get(id.index())?)),
+            DeclId::Function(_) => None,
         })
     }
 
@@ -425,6 +518,31 @@ impl Ast {
     #[must_use]
     pub fn function(&self, id: FunctionId) -> Option<&Function> {
         self.functions.get(id.index())
+    }
+
+    /// The compile-time block with the ID, or `None` if it does not exist.
+    #[must_use]
+    pub fn comptime_block(&self, id: ComptimeBlockId) -> Option<&ComptimeBlock> {
+        self.comptime_blocks.get(id.index())
+    }
+
+    /// The name of a compile-time block in diagnostics, dumps and internal
+    /// errors: `comptime@L:C`, the one-based line and column of its
+    /// `comptime` keyword (decision 0013, §1).
+    ///
+    /// The name is derived from the start of the block's provenance with
+    /// `lines`, the line index of the text of the block's file; it is not
+    /// stored. If the block does not exist, has no source span or its start
+    /// is not a position of `lines`, the name is `comptime@?:?`.
+    #[must_use]
+    pub fn comptime_block_name(&self, id: ComptimeBlockId, lines: &LineIndex) -> String {
+        self.provenance(id)
+            .and_then(Provenance::span)
+            .and_then(|span| lines.line_col(span.range().start()).ok())
+            .map_or_else(
+                || "comptime@?:?".to_owned(),
+                |line_col| format!("comptime@{line_col}"),
+            )
     }
 
     /// The parameter list with the ID, or `None` if it does not exist.
@@ -469,6 +587,7 @@ impl Ast {
         match node.into() {
             NodeId::Root => Some(&self.root_provenance),
             NodeId::Function(id) => self.functions.provenance(id.index()),
+            NodeId::ComptimeBlock(id) => self.comptime_blocks.provenance(id.index()),
             NodeId::ParamList(id) => self.param_lists.provenance(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.provenance(id.index()),
             NodeId::Block(id) => self.blocks.provenance(id.index()),
@@ -499,6 +618,7 @@ impl Ast {
         let parent = match node {
             NodeId::Root => Some(&None),
             NodeId::Function(id) => self.functions.parent(id.index()),
+            NodeId::ComptimeBlock(id) => self.comptime_blocks.parent(id.index()),
             NodeId::ParamList(id) => self.param_lists.parent(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.parent(id.index()),
             NodeId::Block(id) => self.blocks.parent(id.index()),
@@ -519,6 +639,7 @@ impl Ast {
         let entry = match node {
             NodeId::Root => None,
             NodeId::Function(id) => self.functions.parent_mut(id.index()),
+            NodeId::ComptimeBlock(id) => self.comptime_blocks.parent_mut(id.index()),
             NodeId::ParamList(id) => self.param_lists.parent_mut(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.parent_mut(id.index()),
             NodeId::Block(id) => self.blocks.parent_mut(id.index()),

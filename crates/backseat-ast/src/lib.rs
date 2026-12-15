@@ -4,22 +4,30 @@
 //! The AST is a program representation of its own, separate from the
 //! immutable CST and transformable (architecture document §3.2). This crate
 //! defines the nodes of the Milestone 1 subset (decision
-//! 0005-milestone-1-grammar) and of the compile-time syntax of Milestone 2
-//! (decision 0009-compile-time-expressions):
+//! 0005-milestone-1-grammar), of the compile-time syntax of Milestone 2
+//! (decision 0009-compile-time-expressions) and of the syntax of Milestone
+//! 3a (decisions 0013-compile-time-blocks and
+//! 0016-token-sequences-and-inject):
 //!
-//! - the file root, a list of declarations ([`DeclId`]), currently function
-//!   declarations;
+//! - the file root, a list of declarations ([`DeclId`]): function
+//!   declarations and compile-time blocks, in source order;
 //! - [`Function`]: name ([`Ident`]), [`ParamList`] (always empty in
 //!   Milestone 1), return type and body;
+//! - [`ComptimeBlock`]: a compile-time block `comptime { … }` among the
+//!   declarations, an unnamed declaration with its body;
 //! - [`TypeExpr`]: a type name;
 //! - [`Block`]: statements in source order and an optional tail
-//!   expression;
+//!   expression, the body of a function or of a compile-time block;
 //! - [`Stmt`]: the statement `comptime let` ([`Stmt::ComptimeLet`]) with its
-//!   [`Binding`] and initializer;
+//!   [`Binding`] and initializer, and the expression statement
+//!   ([`Stmt::Expr`]);
 //! - [`Binding`]: the name ([`Ident`]) that a `comptime let` binds, a node of
 //!   its own so that semantic analysis can refer to it by ID;
 //! - [`Expr`]: integer literal, name reference, call, compile-time
-//!   expression ([`Expr::Comptime`]);
+//!   expression ([`Expr::Comptime`]), the unit literal ([`Expr::Unit`]) and
+//!   the token-sequence literal ([`Expr::TokenSequence`]), whose
+//!   [`TokenSequence`] keeps its tokens unparsed, each a [`Token`] with its
+//!   kind, text and span;
 //! - error nodes ([`TypeExpr::Error`], [`Expr::Error`]) for parts of
 //!   erroneous source that cannot be lowered, such as a malformed integer
 //!   literal.
@@ -44,11 +52,12 @@
 //! - Nodes refer to their children by typed ID, never by Rust reference.
 //! - Nodes are allocated bottom-up: [`Ast::alloc_expr`],
 //!   [`Ast::alloc_binding`], [`Ast::alloc_stmt`], [`Ast::alloc_block`],
-//!   [`Ast::alloc_type_expr`], [`Ast::alloc_param_list`] and
-//!   [`Ast::alloc_function`] allocate a node that is not yet attached to a
-//!   parent (**detached**), and [`Ast::add_function`], the building method
-//!   that lowering uses, allocates a function declaration and appends it
-//!   to the file root. Each allocation checks that the IDs the new node
+//!   [`Ast::alloc_type_expr`], [`Ast::alloc_param_list`],
+//!   [`Ast::alloc_function`] and [`Ast::alloc_comptime_block`] allocate a
+//!   node that is not yet attached to a parent (**detached**), and
+//!   [`Ast::add_function`] and [`Ast::add_comptime_block`], the building
+//!   methods that lowering uses, allocate a declaration and append it to
+//!   the file root. Each allocation checks that the IDs the new node
 //!   refers to exist, so the AST never contains dangling IDs.
 //! - **Every node has at most one parent**, recorded in the parent column
 //!   and returned by [`Ast::parent`]: the file root for an attached
@@ -67,8 +76,9 @@
 //! # Edits
 //!
 //! The store edits **declarations** of the file root (identified by
-//! [`DeclId`]; currently functions) and **expression subtrees** (decision
-//! 0014-transactions-and-compile-time-blocks, §1). Statements, bindings,
+//! [`DeclId`]: functions and compile-time blocks) and **expression
+//! subtrees** (decision 0014-transactions-and-compile-time-blocks, §1).
+//! Blocks have no name, so only functions are renamed. Statements, bindings,
 //! blocks, parameter lists and type expressions have no edits of their own.
 //!
 //! | Method | Effect |
@@ -87,8 +97,9 @@
 //! with its ID, its provenance and its whole subtree, without a parent, and
 //! can be inspected through the getters, inserted or moved again (a remove
 //! followed by an insert keeps the identity) or stay detached. A detached
-//! node is not reachable from the file root: [`Ast::functions`] and the
-//! [dump](Ast::dump) do not show it. Edits do not change provenance.
+//! node is not reachable from the file root: [`Ast::decls`],
+//! [`Ast::functions`], [`Ast::comptime_blocks`] and the [dump](Ast::dump)
+//! do not show it. Edits do not change provenance.
 //!
 //! **Preconditions.** Each violated precondition is an [`AstError`], and a
 //! rejected edit changes nothing: [`AstError::NoTransaction`] for an edit
@@ -98,7 +109,8 @@
 //! node that must be attached (the argument of a remove or of a
 //! declaration move, an anchor of a position, a replaced node),
 //! [`AstError::SlotRequired`] for a move that would leave a mandatory slot
-//! (callee, operand, a statement's expression) empty,
+//! (callee, operand, the expression of a `comptime let` or an expression
+//! statement) empty,
 //! [`AstError::SlotOccupied`] for a target slot that is not open,
 //! [`AstError::NoSlot`] for a slot that its node does not have, and
 //! [`AstError::ContainsItself`] for an edit that would place a node into
@@ -167,15 +179,16 @@
 //!   transaction had attached to the file root and that the rollback
 //!   detaches are returned in [`RolledBack::detached`], in their order in
 //!   the root; they keep their subtrees and provenance and can be inspected
-//!   through the getters, but [`Ast::functions`] and the dump no longer show
+//!   through the getters, but [`Ast::decls`] and the dump no longer show
 //!   them.
 //! - **No nesting:** [`Ast::begin`] while a transaction is active fails
 //!   with [`AstError::TransactionActive`]; an edit, [`Ast::commit`] or
 //!   [`Ast::roll_back`] without one fails with [`AstError::NoTransaction`].
-//!   [`Ast::add_function`], the building method of lowering, is not an
-//!   edit and fails with [`AstError::TransactionActive`] inside a
-//!   transaction. These errors are misuse of the store: semantic analysis
-//!   reports them as internal errors.
+//!   [`Ast::add_function`] and [`Ast::add_comptime_block`], the building
+//!   methods of lowering, are not edits and fail with
+//!   [`AstError::TransactionActive`] inside a transaction. These errors
+//!   are misuse of the store: semantic analysis reports them as internal
+//!   errors.
 //!
 //! [`lower`](lower()) builds a new AST without a transaction, and its
 //! result has none active.
@@ -190,13 +203,13 @@
 //! let mut ast = lower(&backseat_syntax::parse(file, text)?)?;
 //! let ids: Vec<_> = ast.functions().map(|(id, _)| id).collect();
 //! let (a, b) = (ids[0], ids[1]);
-//! let before = ast.dump();
+//! let before = ast.clone();
 //!
 //! ast.begin()?;
 //! ast.remove_decl(a.into())?;
 //! ast.insert_decl(a.into(), DeclPosition::After(b.into()))?;
 //! let rolled_back = ast.roll_back()?;
-//! assert_eq!(ast.dump(), before);
+//! assert_eq!(ast, before);
 //! assert!(rolled_back.detached.is_empty());
 //! assert!(!ast.in_transaction());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -204,8 +217,9 @@
 //!
 //! # ID scheme
 //!
-//! There is one ID type per node kind ([`FunctionId`], [`ParamListId`],
-//! [`TypeExprId`], [`BlockId`], [`ExprId`], [`StmtId`], [`BindingId`]),
+//! There is one ID type per node kind ([`FunctionId`], [`ComptimeBlockId`],
+//! [`ParamListId`], [`TypeExprId`], [`BlockId`], [`ExprId`], [`StmtId`],
+//! [`BindingId`]),
 //! plus [`NodeId`], which names a
 //! node of any kind or the file root, and [`DeclId`], which names a
 //! declaration of the file root. An ID is the position of its node in
@@ -236,7 +250,11 @@
 //! of a function declaration is not a node of its own but an [`Ident`] with
 //! its own provenance, because diagnostics point at it. The name of a
 //! [`Binding`] is an [`Ident`] as well, and the binding's provenance is the
-//! span of its name.
+//! span of its name. A compile-time block has no name; its provenance is
+//! the span from `comptime` to `}`, from which
+//! [`Ast::comptime_block_name`] derives the name `comptime@L:C` that
+//! diagnostics and the dump use (decision 0013, §1). The tokens of a
+//! token-sequence literal are not nodes; each keeps its own span.
 //!
 //! # Integer literals
 //!
@@ -271,8 +289,15 @@
 //! ## Rules
 //!
 //! - **File root:** its provenance is the whole file. Each function node of
-//!   the CST becomes a [`Function`], in source order; tokens the parser
-//!   skipped between functions are not lowered.
+//!   the CST becomes a [`Function`] and each compile-time block node a
+//!   [`ComptimeBlock`], in source order; tokens the parser skipped between
+//!   declarations (such as a `comptime` without `{`) are not lowered.
+//! - **Compile-time blocks:** a block's provenance is the span from
+//!   `comptime` to `}` (or to its last token), and its body is lowered like
+//!   a function body (see *Statements* and *Incomplete expressions*): an
+//!   unclosed block has an error tail. A block contains only expression
+//!   statements; a binding in it, which the parser reported, makes the rest
+//!   of the body its tail segment.
 //! - **Spans:** a node's provenance is the range of its CST node, which by
 //!   the trivia attachment rule of `backseat-syntax` starts and ends with a
 //!   non-trivia token: a function's span excludes the comments above it,
@@ -292,7 +317,9 @@
 //! - **Statements.** The statement nodes of a body become its
 //!   [`Stmt`]s, in source order; the parser places them before everything
 //!   else in the body, and the rest of the body is its tail segment (see
-//!   below). A `comptime let` becomes a [`Stmt::ComptimeLet`] with the span
+//!   below). An expression statement becomes a [`Stmt::Expr`] with the span
+//!   from its expression to `;`, and its expression. A `comptime let`
+//!   becomes a [`Stmt::ComptimeLet`] with the span
 //!   from `comptime` to `;` (or to its last token), its [`Binding`] and its
 //!   initializer. The binding's name is the identifier token, with its
 //!   span; a missing name is `None`, and the binding's span is then empty.
@@ -301,13 +328,6 @@
 //!   *Incomplete expressions*). A missing `=` leaves no trace in the AST. A
 //!   runtime `let`, which the parser does not parse as a statement, is part
 //!   of the tail segment, and so is a stray `;` after a statement.
-//! - **Not lowered yet** (#203): the syntax of decisions 0013 and 0016 that
-//!   the parser accepts. Compile-time blocks among the declarations are not
-//!   lowered, like skipped tokens. An expression statement is part of the
-//!   tail segment, which therefore becomes an [`Expr::Error`], and the unit
-//!   literal and token-sequence literals become [`Expr::Error`]s. Since the
-//!   parser reports none of them, such a body has no BIR (building it is an
-//!   internal error) until #203 lowers them.
 //! - **Compile-time expressions:** `comptime` and its operand become an
 //!   [`Expr::Comptime`] with the span of both. A missing operand becomes an
 //!   [`Expr::Error`] with an empty span after `comptime`. A nested
@@ -323,11 +343,11 @@
 //!   that is exactly one expression node is that expression, and **any
 //!   other segment is one [`Expr::Error`]** that spans its non-trivia
 //!   elements. In particular, a valid expression next to an error node is
-//!   not kept: `{ 1 + 2 }`, `{ 42; }` and `{ 1 2 }` have an error tail, and
+//!   not kept: `{ 1 + 2 }` and `{ 1 2 }` have an error tail, and
 //!   `f(1 + 2, 3)` has the arguments error and `3`. This keeps semantic
 //!   analysis from reporting problems of an expression whose source the
-//!   user is likely to change while fixing the syntax error (`{ answer; }`
-//!   is not also a type mismatch), while the rest of the body, such as the
+//!   user is likely to change while fixing the syntax error
+//!   (`{ answer + 1 }` is not also a type mismatch), while the rest of the body, such as the
 //!   call to `f`, is still analyzed. An argument list with an empty
 //!   argument (other than after a trailing comma) or an argument that is
 //!   not exactly one expression is marked as **malformed**
@@ -345,7 +365,15 @@
 //!   with the value of its digits in its base, without prefix and
 //!   separators (decision 0005-milestone-1-grammar, §6), computed by
 //!   [`IntValue::from_str_radix`] without any bound. A malformed literal,
-//!   which the lexer reported, becomes [`Expr::Error`].
+//!   which the lexer reported, becomes [`Expr::Error`]. The keyword `unit`
+//!   becomes [`Expr::Unit`].
+//! - **Token sequences:** a token-sequence literal becomes an
+//!   [`Expr::TokenSequence`] with the span from `` `{ `` to `` }` ``. Its
+//!   contents stay unparsed (decision 0016, §1): every token between the
+//!   delimiters, trivia and the delimiters of nested literals included,
+//!   becomes a [`Token`] with its kind, text and span, in source order. An
+//!   unclosed literal, which the parser reported, is incomplete and becomes
+//!   an [`Expr::Error`].
 //! - **Names and calls:** a name reference becomes [`Expr::Name`] and a
 //!   call [`Expr::Call`] with its callee and its [`ArgumentList`]: the
 //!   arguments in source order and the span from `(` to `)`.
@@ -360,7 +388,7 @@
 //!
 //! ```
 //! use backseat_ast::{Expr, lower};
-//! use backseat_base::SourceMap;
+//! use backseat_base::{LineIndex, SourceMap};
 //!
 //! let text = "function main() ~> I32 { answer(1 + 2) }\nfunction () ~> I32 { 0x2A }";
 //! let mut sources = SourceMap::new();
@@ -370,7 +398,7 @@
 //!
 //! let ast = lower(&parse)?;
 //! assert_eq!(
-//!     ast.dump(),
+//!     ast.dump(&LineIndex::new(text)?),
 //!     r#"file @ file #0 0..68
 //!   function: fn0 @ 0..40
 //!     name: "main" @ 9..13
@@ -395,21 +423,28 @@
 //! # Dump format
 //!
 //! [`Ast::dump`] produces a deterministic text for debugging and snapshot
-//! tests. The first line is the file root. Below it, each node of the
-//! function declarations is one line, indented by two spaces per level:
+//! tests. It takes the [`LineIndex`](backseat_base::LineIndex) of the
+//! source text, from which the names of compile-time blocks are derived.
+//! The first line is the file root. Below it, each node of the
+//! declarations is one line, indented by two spaces per level:
 //! `<role>: <id> <details> @ <start>..<end>`. The role is the node's place
-//! in its parent (`function`, `name`, `params`, `return type`, `body`,
-//! `statement`, `binding`, `initializer`, `tail`, `callee`, `arguments`,
-//! `argument`, `operand`), the details show the node's kind and data
-//! (`int 42`, `name "answer"`, `call`, `comptime`, `comptime let`, the
-//! quoted name of a binding, `list` or `malformed list` for an argument
-//! list, `error`), and the byte range is the node's source span. A call's
-//! argument list is a line of its own below the callee, with the arguments
-//! as its children. A block's statements come before its tail, each with
-//! its binding and initializer as children. The file ID is shown only on
-//! the root line and for spans in a different file. A block without a tail
-//! expression has no `tail` line; a missing name is shown as `<missing>`
-//! (for a binding, followed by its empty span). The body of `main` in the
+//! in its parent (`function`, `comptime block`, `name`, `params`,
+//! `return type`, `body`, `statement`, `binding`, `initializer`,
+//! `expression`, `tail`, `callee`, `arguments`, `argument`, `operand`,
+//! `token`), the details show the node's kind and data (`int 42`,
+//! `name "answer"`, `call`, `comptime`, `unit`, `tokens`, `comptime let`,
+//! `expression` for an expression statement, the quoted name of a binding,
+//! the name `comptime@L:C` of a compile-time block, `list` or
+//! `malformed list` for an argument list, `error`), and the byte range is
+//! the node's source span. A call's argument list is a line of its own
+//! below the callee, with the arguments as its children. A block's
+//! statements come before its tail, each with its binding and initializer
+//! or its expression as children. Each token of a token-sequence literal
+//! is a `token` line below the literal, with its kind, its quoted text and
+//! its span, and without an ID. The file ID is shown only on the root line
+//! and for spans in a different file. A block without a tail expression
+//! has no `tail` line; a missing name is shown as `<missing>` (for a
+//! binding, followed by its empty span). The body of `main` in the
 //! second compile-time reference program of Milestone 2,
 //! `comptime let value = answer(); comptime value`, is dumped as:
 //!
@@ -422,6 +457,28 @@
 //!       arguments: list @ 93..95
 //!   tail: expr4 comptime @ 101..115
 //!     operand: expr3 name "value" @ 110..115
+//! ```
+//!
+//! The compile-time block of the reference program
+//! `comptime {\n    emit();\n}` of Milestone 3a, at line 5 of its file, is
+//! dumped as:
+//!
+//! ```text
+//! comptime block: comptime0 comptime@5:1 @ 80..104
+//!   body: block1 @ 89..104
+//!     statement: stmt1 expression @ 95..102
+//!       expression: expr4 call @ 95..101
+//!         callee: expr3 name "emit" @ 95..99
+//!         arguments: list @ 99..101
+//! ```
+//!
+//! and the literal `` `{ answer }` `` as:
+//!
+//! ```text
+//! argument: expr1 tokens @ 37..49
+//!   token: Whitespace " " @ 39..40
+//!   token: Ident "answer" @ 40..46
+//!   token: Whitespace " " @ 46..47
 //! ```
 //!
 //! The reference program
@@ -442,7 +499,7 @@
 //! use backseat_ast::{
 //!     ArgumentList, Ast, Block, Expr, Function, Ident, IntValue, ParamList, Provenance, TypeExpr,
 //! };
-//! use backseat_base::{SourceMap, Span, TextRange, TextSize};
+//! use backseat_base::{LineIndex, SourceMap, Span, TextRange, TextSize};
 //!
 //! let text = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
 //! let mut sources = SourceMap::new();
@@ -470,7 +527,7 @@
 //! ast.add_function(Function::new(Some(name), params, return_type, body), source(37, 76))?;
 //!
 //! assert_eq!(
-//!     ast.dump(),
+//!     ast.dump(&LineIndex::new(text)?),
 //!     r#"file @ file #0 0..77
 //!   function: fn0 @ 0..35
 //!     name: "answer" @ 9..15
@@ -501,10 +558,13 @@ mod provenance;
 
 pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack};
 pub use id::{
-    BindingId, BlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId, StmtId,
-    TypeExprId,
+    BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId,
+    StmtId, TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::lower;
-pub use node::{ArgumentList, Binding, Block, Expr, Function, Ident, ParamList, Stmt, TypeExpr};
+pub use node::{
+    ArgumentList, Binding, Block, ComptimeBlock, Expr, Function, Ident, ParamList, Stmt, Token,
+    TokenSequence, TypeExpr,
+};
 pub use provenance::Provenance;

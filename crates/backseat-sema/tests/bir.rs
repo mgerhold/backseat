@@ -272,3 +272,109 @@ fn bir_is_memoized_per_revision() {
         .set_input(text, lower(&parse).unwrap(), parse.diagnostics().clone());
     assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
 }
+
+// The syntax of Milestone 3a fails loudly until it is supported (#203).
+
+/// The internal error of building the BIR of `text`, a file without
+/// diagnostics.
+fn quiet_internal_error(text: &str) -> BirBuildError {
+    let analyzed = Analyzed::new(text);
+    assert_eq!(analyzed.syntax_errors, 0, "{text}");
+    assert_eq!(analyzed.db.diagnostics().unwrap(), [], "{text}");
+    let bir = analyzed.db.bir().unwrap();
+    let CheckedBir::InternalError(error) = bir else {
+        panic!("{text} should be an internal error: {bir:?}");
+    };
+    error
+}
+
+#[test]
+fn a_file_with_a_compile_time_block_is_never_built() {
+    // The block's statement is not checked, and the valid `main` is not
+    // built without it.
+    let error = quiet_internal_error(
+        "function main() ~> I32 { 0 }\n\ncomptime { undefined(); }\ncomptime { }\n",
+    );
+    let BirBuildError::ComptimeBlockNotRun { block, name } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(block.index(), 0);
+    assert_eq!(name, "comptime@3:1");
+    assert_eq!(
+        error.to_string(),
+        "compile-time blocks are not run yet: comptime@3:1"
+    );
+}
+
+#[test]
+fn expression_statements_unit_and_token_sequences_are_never_built() {
+    let unsupported = |text: &str| {
+        let error = quiet_internal_error(text);
+        let BirBuildError::Unsupported { construct, node } = error else {
+            panic!("{text}: {error:?}");
+        };
+        (construct, node.to_string())
+    };
+    // An expression statement is not checked, even with an unresolved
+    // name.
+    assert_eq!(
+        unsupported("function main() ~> I32 { f(); 0 }\nfunction f() ~> I32 { 1 }"),
+        ("expression statement", "stmt0".to_owned())
+    );
+    assert_eq!(
+        unsupported("function main() ~> I32 { undefined(); 0 }"),
+        ("expression statement", "stmt0".to_owned())
+    );
+    assert_eq!(
+        unsupported("function main() ~> I32 { unit }"),
+        ("unit literal", "expr0".to_owned())
+    );
+    assert_eq!(
+        unsupported("function main() ~> I32 { `{ x }` }"),
+        ("token-sequence literal", "expr0".to_owned())
+    );
+    assert_eq!(
+        unsupported("function main() ~> I32 { unit() }"),
+        ("unit literal", "expr0".to_owned())
+    );
+    assert_eq!(
+        unsupported("function main() ~> I32 { `{}`() }"),
+        ("token-sequence literal", "expr0".to_owned())
+    );
+    let error = quiet_internal_error("function main() ~> I32 { unit }");
+    assert_eq!(
+        error.to_string(),
+        "the unit literal expr0 is not supported by semantic analysis yet"
+    );
+}
+
+#[test]
+fn a_body_of_only_expression_statements_is_a_missing_tail_expression() {
+    // The statement itself is not checked, but the body has no tail.
+    let analyzed = Analyzed::new("function main() ~> I32 { 42; }");
+    let codes: Vec<_> = analyzed
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
+        .collect();
+    assert_eq!(codes, [Some("E0013".to_owned())]);
+    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
+}
+
+#[test]
+fn compile_time_evaluation_of_an_unsupported_function_is_an_internal_error() {
+    // Evaluating `comptime f()` needs the BIR of `f`, which has an
+    // expression statement.
+    let error = quiet_internal_error(
+        "function f() ~> I32 { g(); 1 }\nfunction g() ~> I32 { 2 }\n\
+         function main() ~> I32 { comptime f() }",
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("the expression statement stmt0 is not supported"),
+        "{error}"
+    );
+}

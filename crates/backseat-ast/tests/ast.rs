@@ -7,11 +7,12 @@
 use std::collections::HashMap;
 
 use backseat_ast::{
-    ArgumentList, Ast, AstError, Binding, Block, BlockId, Expr, ExprId, Function, FunctionId,
-    Ident, IntValue, NodeId, NodeKind, ParamList, ParamListId, ParseIntValueError, Provenance,
-    Stmt, TypeExpr, TypeExprId,
+    ArgumentList, Ast, AstError, Binding, Block, BlockId, ComptimeBlock, ComptimeBlockId, DeclId,
+    Expr, ExprId, Function, FunctionId, Ident, IntValue, NodeId, NodeKind, ParamList, ParamListId,
+    ParseIntValueError, Provenance, Stmt, Token, TokenSequence, TypeExpr, TypeExprId, lower,
 };
-use backseat_base::{FileId, SourceMap, Span, TextRange, TextSize};
+use backseat_base::{FileId, LineIndex, SourceMap, Span, TextRange, TextSize};
+use backseat_syntax::SyntaxKind;
 
 /// The Milestone 1 reference program `examples/answer.bs`.
 const REFERENCE_SOURCE: &str = include_str!("../../../examples/answer.bs");
@@ -69,6 +70,16 @@ impl Source {
     /// Source provenance of the whole file.
     fn whole(&self) -> Provenance {
         self.range(0, self.text.len())
+    }
+
+    /// The dump of `ast`, whose nodes come from this file.
+    fn dump(&self, ast: &Ast) -> String {
+        ast.dump(&self.lines())
+    }
+
+    /// The line index of the file.
+    fn lines(&self) -> LineIndex {
+        LineIndex::new(self.text).unwrap()
     }
 
     /// The source text covered by `provenance`.
@@ -289,13 +300,13 @@ fn erroneous_ast(source: &Source) -> Ast {
 fn reference_program_dump() {
     let source = Source::new("answer.bs", REFERENCE_SOURCE);
     let (ast, _) = reference_ast(&source);
-    insta::assert_snapshot!(ast.dump());
+    insta::assert_snapshot!(source.dump(&ast));
 }
 
 #[test]
 fn erroneous_program_dump() {
     let source = Source::new("erroneous.bs", ERRONEOUS_SOURCE);
-    insta::assert_snapshot!(erroneous_ast(&source).dump());
+    insta::assert_snapshot!(source.dump(&erroneous_ast(&source)));
 }
 
 #[test]
@@ -303,7 +314,7 @@ fn empty_file_dumps_only_the_root() {
     let source = Source::new("empty.bs", "");
     let ast = Ast::new(source.whole());
     assert_eq!(ast.functions().count(), 0);
-    assert_eq!(ast.dump(), "file @ file #0 0..0\n");
+    assert_eq!(source.dump(&ast), "file @ file #0 0..0\n");
 }
 
 #[test]
@@ -335,11 +346,8 @@ fn dump_shows_the_file_of_spans_in_another_file() {
     )
     .unwrap();
 
-    assert!(
-        ast.dump().contains("    name: \"a\" @ file #1 0..1\n"),
-        "{}",
-        ast.dump()
-    );
+    let dump = ast.dump(&LineIndex::new("function a() ~> I32 { 1 }").unwrap());
+    assert!(dump.contains("    name: \"a\" @ file #1 0..1\n"), "{dump}");
 }
 
 #[test]
@@ -378,7 +386,7 @@ fn deeply_nested_calls_dump_without_overflowing_the_stack() {
     )
     .unwrap();
 
-    let dump = ast.dump();
+    let dump = source.dump(&ast);
     // Root, function, name, params, return type, body, the calls with
     // their argument lists and `f`.
     assert_eq!(dump.lines().count(), 6 + 2 * DEPTH + 1);
@@ -426,9 +434,9 @@ fn renaming_a_function_keeps_its_id_and_the_references_to_it() {
 
     // Nothing else changed: the dumps differ only in the name.
     assert_eq!(
-        ast.dump(),
-        before
-            .dump()
+        source.dump(&ast),
+        source
+            .dump(&before)
             .replacen("name: \"answer\"", "name: \"the_answer\"", 1)
     );
 
@@ -878,6 +886,128 @@ fn ast_errors_have_messages() {
         .to_string(),
         "an AST cannot have more than 4294967295 bindings"
     );
+    assert_eq!(
+        AstError::TooManyNodes {
+            kind: NodeKind::ComptimeBlock
+        }
+        .to_string(),
+        "an AST cannot have more than 4294967295 compile-time blocks"
+    );
+}
+
+/// A compile-time block with an expression statement, the unit literal and
+/// a token-sequence literal.
+const BLOCK_SOURCE: &str = "comptime {\n    emit(unit);\n    `{ x }`\n}\n";
+
+/// Builds the AST of [`BLOCK_SOURCE`] by hand, as lowering would.
+fn block_ast(source: &Source) -> (Ast, ComptimeBlockId) {
+    let mut ast = Ast::new(source.whole());
+    let callee = ast
+        .alloc_expr(Expr::Name("emit".into()), source.nth("emit", 0))
+        .unwrap();
+    let unit = ast.alloc_expr(Expr::Unit, source.nth("unit", 0)).unwrap();
+    let call = ast
+        .alloc_expr(
+            Expr::Call {
+                callee,
+                args: ArgumentList::new(vec![unit], source.nth("(unit)", 0)),
+            },
+            source.nth("emit(unit)", 0),
+        )
+        .unwrap();
+    let statement = ast
+        .alloc_stmt(Stmt::Expr { expr: call }, source.nth("emit(unit);", 0))
+        .unwrap();
+    let span = |provenance: Provenance| provenance.span().unwrap();
+    let tokens = TokenSequence::new(vec![
+        Token::new(SyntaxKind::Whitespace, " ", span(source.range(33, 34))),
+        Token::new(SyntaxKind::Ident, "x", span(source.range(34, 35))),
+        Token::new(SyntaxKind::Whitespace, " ", span(source.range(35, 36))),
+    ]);
+    let tail = ast
+        .alloc_expr(Expr::TokenSequence(tokens), source.nth("`{ x }`", 0))
+        .unwrap();
+    let body = ast
+        .alloc_block(
+            Block::with_statements(vec![statement], Some(tail)),
+            source.between("{", 0, "\n}"),
+        )
+        .unwrap();
+    let block = ast
+        .add_comptime_block(
+            ComptimeBlock::new(body),
+            source.between("comptime", 0, "\n}"),
+        )
+        .unwrap();
+    (ast, block)
+}
+
+#[test]
+fn compile_time_block_dump() {
+    let source = Source::new("block.bs", BLOCK_SOURCE);
+    let (ast, block) = block_ast(&source);
+    assert_eq!(ast.decls().collect::<Vec<_>>(), [DeclId::from(block)]);
+    assert_eq!(ast.functions().count(), 0);
+    assert_eq!(
+        source.dump(&ast),
+        r#"file @ file #0 0..41
+  comptime block: comptime0 comptime@1:1 @ 0..40
+    body: block0 @ 9..40
+      statement: stmt0 expression @ 15..26
+        expression: expr2 call @ 15..25
+          callee: expr0 name "emit" @ 15..19
+          arguments: list @ 19..25
+            argument: expr1 unit @ 20..24
+      tail: expr3 tokens @ 31..38
+        token: Whitespace " " @ 33..34
+        token: Ident "x" @ 34..35
+        token: Whitespace " " @ 35..36
+"#
+    );
+    // The tokens keep their kinds, texts and spans.
+    let tail = ast
+        .block(ast.comptime_block(block).unwrap().body())
+        .unwrap()
+        .tail()
+        .unwrap();
+    let Some(Expr::TokenSequence(tokens)) = ast.expr(tail) else {
+        panic!()
+    };
+    let x = &tokens.tokens()[1];
+    assert_eq!((x.kind(), x.text()), (SyntaxKind::Ident, "x"));
+    assert_eq!(source.sources.resolve(x.span()).ok(), Some("x"));
+}
+
+#[test]
+fn hand_built_compile_time_block_equals_the_lowered_one() {
+    let source = Source::new("block.bs", BLOCK_SOURCE);
+    let (ast, _) = block_ast(&source);
+    let parse = backseat_syntax::parse(source.file, BLOCK_SOURCE).unwrap();
+    assert!(parse.diagnostics().is_empty());
+    assert_eq!(lower(&parse).unwrap(), ast);
+}
+
+#[test]
+fn compile_time_blocks_are_named_by_the_position_of_comptime() {
+    let text = "function f() ~> I32 { 1 }\n\n  comptime { }\ncomptime {}";
+    let source = Source::new("names.bs", text);
+    let parse = backseat_syntax::parse(source.file, text).unwrap();
+    let ast = lower(&parse).unwrap();
+    let lines = source.lines();
+    let names: Vec<String> = ast
+        .comptime_blocks()
+        .map(|(id, _)| ast.comptime_block_name(id, &lines))
+        .collect();
+    assert_eq!(names, ["comptime@3:3", "comptime@4:1"]);
+
+    // Without a position in the line index, or without the block, the
+    // name has no line and column.
+    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let short = LineIndex::new("").unwrap();
+    assert_eq!(ast.comptime_block_name(block, &short), "comptime@?:?");
+    let empty = Ast::new(source.whole());
+    assert_eq!(empty.comptime_block_name(block, &lines), "comptime@?:?");
+    assert_eq!(empty.comptime_block(block), None);
 }
 
 /// The IDs of the reference program's AST.

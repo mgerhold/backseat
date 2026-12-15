@@ -168,6 +168,9 @@ pub enum InternalError {
     /// Parsing rejected a text that the source map accepted.
     #[error("internal compiler error: parsing: {0}")]
     Parse(#[from] TextTooLargeError),
+    /// Indexing the lines of a text that the source map accepted failed.
+    #[error("internal compiler error: indexing the lines of the source text: {0}")]
+    LineIndex(#[from] backseat_base::TextTooLargeError),
     /// Lowering the CST to the AST failed.
     #[error("internal compiler error: building the AST: {0}")]
     Ast(#[from] AstError),
