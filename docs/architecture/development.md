@@ -318,9 +318,9 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0018` | byte order mark | `backseat-syntax` lexer (#116) |
 | `E0019` | bidirectional formatting character in a comment | `backseat-syntax` lexer (#116) |
 | `E0020` | identifier not in Unicode Normalization Form C | `backseat-syntax` lexer (#116) |
-| `E0021` | unexpected token ("expected …, found …") | `backseat-syntax` structural parser and expression stage (#116) |
-| `E0022` | unclosed delimiter | `backseat-syntax` structural parser (#116) |
-| `E0023` | syntax not supported yet (parameters, parenthesized expressions, nested blocks, `;` outside a `comptime let`, integer literal suffixes; since decision 0009 also runtime `let` and compile-time blocks, #125) | `backseat-syntax` lexer, structural parser and expression stage (#116, #125) |
+| `E0021` | unexpected token ("expected …, found …"; since decisions 0013 and 0016 also a top-level `comptime` without `{`, an empty statement, `unit` in type position and a `` }` `` without an open token sequence, #202) | `backseat-syntax` structural parser and expression stage (#116, #202) |
+| `E0022` | unclosed delimiter (`{`; since decision 0016 also a token sequence, and a `{` that a `` }` `` leaves unclosed, #202) | `backseat-syntax` structural parser (#116, #202) |
+| `E0023` | syntax not supported yet (parameters, parenthesized expressions, nested blocks, integer literal suffixes; since decision 0009 also runtime `let` and compile-time blocks in function bodies, #125; since decision 0013 also bindings in compile-time blocks, and no longer a `;`, #202) | `backseat-syntax` lexer, structural parser and expression stage (#116, #125, #202) |
 | `E0024` | operator not in the operator environment ("unsupported operator …") | `backseat-syntax` expression stage (#116) |
 | `E0025` | expression nested too deeply | `backseat-syntax` expression stage (#116) |
 | `E0026` | input is not a Backseat source file (extension not `.bs`) | `backseat-driver` (`DriverError::code`), reported by `backseat-cli` (`check`, `build`, `dump`, `fmt`) (#116) |
@@ -334,7 +334,7 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0034` | internal compiler error (since #134 also an internal error of a compile-time evaluation, `BirBuildError::Evaluation`; since #159 also a canceled analysis, `InternalError::Canceled`) | `backseat-driver`, reported by `backseat-cli` (#116) |
 | `E0035` | file would be reformatted (`fmt --check`) | `backseat-cli` (#116) |
 | `E0036` | the language server's connection to the client failed | `backseat-cli` (`lsp`) (#116) |
-| `E0037` | `comptime` inside a compile-time context (nested `comptime`) | decision 0009 §5; `backseat-syntax` expression stage (#125) |
+| `E0037` | `comptime` inside a compile-time context (nested `comptime`; since decision 0013 also anywhere in a compile-time block) | decision 0009 §5, decision 0013 §5; `backseat-syntax` expression stage (#125, #202) |
 | `E0038` | a compile-time-only binding is used at runtime | decision 0009 §7; `backseat-sema` name resolution (#133) |
 | `E0039` | a value that is not `I32` is transferred to runtime | decision 0009 §8; `backseat-sema` type checking (#133) |
 | `E0040` | a function is called through a compile-time binding (not supported yet) | decision 0009 §8; `backseat-sema` type checking (#133) |
@@ -405,7 +405,7 @@ Doctests and branch coverage are not measured, since both need a nightly compile
 
 | Area | Tests |
 | --- | --- |
-| Syntax | `backseat-syntax/tests/`: `insta` snapshots of tokens, CSTs and diagnostics, and `lossless.rs`, which checks over a corpus, every prefix of the reference program and generated inputs that the tokens and the CST reproduce the input byte for byte, including whitespace and comments, and that parsing does not panic |
+| Syntax | `backseat-syntax/tests/`: `insta` snapshots of tokens, CSTs and diagnostics, and `lossless.rs`, which checks over a corpus (including compile-time blocks, expression statements, `unit` and token sequences of decisions 0013 and 0016), every prefix of the reference programs of Milestones 1, 2 and 3a and generated inputs that the tokens and the CST reproduce the input byte for byte, including whitespace and comments, and that parsing does not panic |
 | AST | `backseat-ast/tests/`: storage, provenance, edits and identity (`edit.rs`) and lowering snapshots |
 | Semantics and BIR | `backseat-sema/tests/` (name resolution, type checking, entry point, BIR construction, compile-time code and its evaluation: values, constants in the BIR, cycles, budgets and their rendered diagnostics, the evaluation units, cancellation of the queries; unit tests in `evaluation.rs` cancel deterministically at a chosen evaluation or host request and check that nothing canceled is memoized; unit tests in `walk.rs` check the order of the events of the shared walk of expression trees, the skipping of children and a walk of a tree far deeper than the parser accepts), `backseat-ir/tests/` (BIR dump, also of a single function) |
 | Native code | `backseat-codegen-llvm/tests/` (LLVM smoke test, lowering snapshots, object emission), `backseat-driver/tests/` (`check`, `dump` and `build` through the driver API, including checking the compile-time examples, building and running `examples/answer.bs`, `examples/comptime-answer.bs` and `examples/comptime-let.bs` with the constant instead of the call of `answer` in the BIR of `main`, and a canceled analysis as an internal error), `execution_policy.rs` in `backseat-driver/tests/` (a policy set with `Compilation::set_execution_policy` applies to checking, building and dumping: a small step budget, call-depth limit and nesting limit report `E0042`, `E0043` and `E0044`, and setting a policy after a query recomputes), unit tests of `Compilation::interpret_main` in `backseat-driver` (a returned value, not performed for errors or a missing `main`, an exhausted step budget and an exceeded call-depth limit with their messages, cancellation as an internal error) |

@@ -228,6 +228,13 @@
 //!   *Incomplete expressions*). A missing `=` leaves no trace in the AST. A
 //!   runtime `let`, which the parser does not parse as a statement, is part
 //!   of the tail segment, and so is a stray `;` after a statement.
+//! - **Not lowered yet** (#203): the syntax of decisions 0013 and 0016 that
+//!   the parser accepts. Compile-time blocks among the declarations are not
+//!   lowered, like skipped tokens. An expression statement is part of the
+//!   tail segment, which therefore becomes an [`Expr::Error`], and the unit
+//!   literal and token-sequence literals become [`Expr::Error`]s. Since the
+//!   parser reports none of them, such a body has no BIR (building it is an
+//!   internal error) until #203 lowers them.
 //! - **Compile-time expressions:** `comptime` and its operand become an
 //!   [`Expr::Comptime`] with the span of both. A missing operand becomes an
 //!   [`Expr::Error`] with an empty span after `comptime`. A nested

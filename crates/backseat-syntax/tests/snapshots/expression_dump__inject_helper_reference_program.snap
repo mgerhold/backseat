@@ -1,0 +1,100 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: render(INJECT_HELPER_PROGRAM)
+---
+SourceFile@0..142
+  Function@0..78
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "emit"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..23
+      Arrow@16..18 "~>"
+      Whitespace@18..19 " "
+      TypeName@19..23
+        Ident@19..23 "Unit"
+    Whitespace@23..24 " "
+    Block@24..78
+      LBrace@24..25 "{"
+      TokenGroup@25..77
+        Whitespace@25..30 "\n    "
+        ExprStmt@30..76
+          Call@30..75
+            NameRef@30..36
+              Ident@30..36 "inject"
+            ArgumentList@36..75
+              LParen@36..37 "("
+              TokenSequence@37..74
+                TokensOpen@37..39 "`{"
+                Whitespace@39..40 " "
+                FunctionKw@40..48 "function"
+                Whitespace@48..49 " "
+                Ident@49..55 "answer"
+                LParen@55..56 "("
+                RParen@56..57 ")"
+                Whitespace@57..58 " "
+                Arrow@58..60 "~>"
+                Whitespace@60..61 " "
+                Ident@61..64 "I32"
+                Whitespace@64..65 " "
+                LBrace@65..66 "{"
+                Whitespace@66..67 " "
+                IntLiteral@67..69 "42"
+                Whitespace@69..70 " "
+                RBrace@70..71 "}"
+                Whitespace@71..72 " "
+                TokensClose@72..74 "}`"
+              RParen@74..75 ")"
+          Semicolon@75..76 ";"
+        Whitespace@76..77 "\n"
+      RBrace@77..78 "}"
+  Whitespace@78..80 "\n\n"
+  ComptimeBlock@80..104
+    ComptimeKw@80..88 "comptime"
+    Whitespace@88..89 " "
+    Block@89..104
+      LBrace@89..90 "{"
+      TokenGroup@90..103
+        Whitespace@90..95 "\n    "
+        ExprStmt@95..102
+          Call@95..101
+            NameRef@95..99
+              Ident@95..99 "emit"
+            ArgumentList@99..101
+              LParen@99..100 "("
+              RParen@100..101 ")"
+          Semicolon@101..102 ";"
+        Whitespace@102..103 "\n"
+      RBrace@103..104 "}"
+  Whitespace@104..106 "\n\n"
+  Function@106..141
+    FunctionKw@106..114 "function"
+    Whitespace@114..115 " "
+    Ident@115..119 "main"
+    ParameterList@119..121
+      LParen@119..120 "("
+      RParen@120..121 ")"
+    Whitespace@121..122 " "
+    ReturnType@122..128
+      Arrow@122..124 "~>"
+      Whitespace@124..125 " "
+      TypeName@125..128
+        Ident@125..128 "I32"
+    Whitespace@128..129 " "
+    Block@129..141
+      LBrace@129..130 "{"
+      TokenGroup@130..140
+        Whitespace@130..131 " "
+        Call@131..139
+          NameRef@131..137
+            Ident@131..137 "answer"
+          ArgumentList@137..139
+            LParen@137..138 "("
+            RParen@138..139 ")"
+        Whitespace@139..140 " "
+      RBrace@140..141 "}"
+  Whitespace@141..142 "\n"
+--- diagnostics ---

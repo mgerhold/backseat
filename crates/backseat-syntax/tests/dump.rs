@@ -106,6 +106,15 @@ fn compile_time_keywords_and_semicolon() {
 }
 
 #[test]
+fn unit_keyword_and_token_sequence_delimiters() {
+    // Decision 0013, §6: `unit` is a keyword only as a whole token.
+    // Decision 0016, §1: longest match, left to right, without trivia
+    // between the two characters of a delimiter.
+    let text = "unit units unit_ Unit `{ }` ` { } ` }`{ ``{ }}` /* `{ */ // }`\n`";
+    insta::assert_snapshot!(render(text));
+}
+
+#[test]
 fn errors_and_recovery() {
     let text = "\u{FEFF}function main() ~> I32 {\r 42\u{0} /* \u{202E} */ }\n/* /* unterminated */";
     insta::assert_snapshot!(render(text));

@@ -131,5 +131,5 @@ file @ file #0 0..34
     body: block0 @ 26..32
       tail: expr0 int 42 @ 28..30
 --- syntax diagnostics ---
-expected `function`, found `42` @ 0..2
-expected `function`, found `+` @ 33..34
+expected `function` or `comptime`, found `42` @ 0..2
+expected `function` or `comptime`, found `+` @ 33..34

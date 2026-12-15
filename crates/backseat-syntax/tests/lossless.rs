@@ -1,6 +1,8 @@
 //! Losslessness and robustness of the lexer, the structural parser and the
 //! expression stage over a corpus of valid, invalid and generated inputs,
-//! including the compile-time syntax of decision 0009:
+//! including the compile-time syntax of decision 0009 and the compile-time
+//! blocks, statements, unit literal and token sequences of decisions 0013
+//! and 0016:
 //! the concatenated token texts and the CST text (of the structural and of
 //! the full CST) equal the input, the tokens and the CSTs are well-formed and
 //! follow the trivia attachment rule, every diagnostic span lies within the
@@ -26,6 +28,28 @@ const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 /// The second reference program of Milestone 2, `examples/comptime-let.bs`
 /// (decision 0009).
 const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
+
+/// The first reference program of Milestone 3a (decision 0016, Examples).
+const INJECT_ANSWER_PROGRAM: &str = "function main() ~> I32 {
+    answer()
+}
+
+comptime {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+";
+
+/// The second reference program of Milestone 3a (decision 0016, Examples).
+const INJECT_HELPER_PROGRAM: &str = "function emit() ~> Unit {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+
+comptime {
+    emit();
+}
+
+function main() ~> I32 { answer() }
+";
 
 /// Hand-written valid and invalid inputs.
 const CORPUS: &[&str] = &[
@@ -131,6 +155,43 @@ const CORPUS: &[&str] = &[
     "function main() ~> I32 { comptime let x = f(1;, comptime) + = ;",
     "function let() ~> I32 { 1 }\nfunction comptime() ~> I32 { 2 }",
     "comptime let x = 1;\nfunction main() ~> I32 { 42 }",
+    // Compile-time blocks, statements and the unit literal (decision 0013).
+    "comptime { }",
+    "comptime {}\ncomptime { // c\n}\n",
+    "comptime /* a */ { answer(); answer() }",
+    "function main() ~> I32 { nothing(); comptime let value = 42; nothing(); comptime value }",
+    "function nothing() ~> Unit { unit }\nfunction f() ~> unit { }",
+    "function unit() ~> I32 { unit() }",
+    "comptime { f();; ; }",
+    "comptime { comptime let x = answer(); }",
+    "comptime { let x = 1; }",
+    "comptime { comptime answer(); comptime { } }",
+    "function main() ~> I32 { comptime { 42 } }",
+    "function main() ~> I32 { 1 2 }",
+    "comptime answer();\ncomptime\ncomptime let x = 1;\nfunction main() ~> I32 { 0 }",
+    "function main( comptime { } ~> I32",
+    "function main() ~> comptime { }",
+    "comptime { 42",
+    "comptime",
+    "42 comptime { } 43 function",
+    // Token sequences (decision 0016).
+    "comptime { inject(`{ function answer() ~> I32 { 42 } }`); }",
+    "comptime { inject(`{ /* }` */ // }`\n }`); }",
+    "comptime { inject(`{ function f() ~> I32 { 1 } ); }",
+    "comptime { inject(`{ function f() ~> I32 { 42 }`); }",
+    "function main() ~> I32 { 42 }`",
+    "function main() ~> I32 { f() `{ x }` }",
+    "function main() ~> I32 { { 1 }` }",
+    "function make() ~> TokenSequence { `{ function make() ~> TokenSequence { `{ x }` } }` }",
+    "function main() ~> I32 { f(`{ , ) }`, `{ ( }`, + `{ x }`) }",
+    "`{ function f() ~> I32 { 1 } }`\nfunction main() ~> I32 { 0 }",
+    "`{ function f() ~> I32 { 1 }\nfunction main() ~> I32 { 0 }",
+    "function main(`{ ) }`) ~> I32 { 0 }",
+    "function main() `{ ~> }` I32 { 0 }",
+    "` { }`{ ``{ }}` `",
+    "comptime { `{ `{ }",
+    "comptime { `{ { } }`; `{",
+    "function main() ~> I32 { comptime let x = `{ y }`; comptime `{ comptime }` }",
 ];
 
 /// Lexes `text` in `file` and checks every invariant of the result.
@@ -232,7 +293,7 @@ fn check_expressions(text: &str, parse: &Parse) {
         let kinds: Vec<_> = group.children().map(|node| node.kind()).collect();
         let statements = kinds
             .iter()
-            .take_while(|&&kind| kind == SyntaxKind::ComptimeLet)
+            .take_while(|&&kind| matches!(kind, SyntaxKind::ComptimeLet | SyntaxKind::ExprStmt))
             .count();
         let valid = match &kinds[statements..] {
             [] | [SyntaxKind::ErrorNode] => true,
@@ -244,8 +305,24 @@ fn check_expressions(text: &str, parse: &Parse) {
     for node in parse.syntax().descendants() {
         let children: Vec<_> = node.children().map(|child| child.kind()).collect();
         let kind = node.kind();
-        if matches!(kind, SyntaxKind::Literal | SyntaxKind::NameRef) {
+        if matches!(
+            kind,
+            SyntaxKind::Literal
+                | SyntaxKind::NameRef
+                | SyntaxKind::UnitLiteral
+                | SyntaxKind::TokenSequence
+        ) {
             assert_eq!(children, [], "{text:?}");
+        } else if kind == SyntaxKind::ExprStmt {
+            assert_eq!(children.len(), 1, "{text:?}");
+            assert!(Expr::can_cast(children[0]), "{text:?}");
+            assert_eq!(
+                node.last_token().map(|token| token.kind()),
+                Some(SyntaxKind::Semicolon),
+                "{text:?}"
+            );
+        } else if kind == SyntaxKind::ComptimeBlock {
+            assert_eq!(children, [SyntaxKind::Block], "{text:?}");
         } else if kind == SyntaxKind::Call {
             assert_eq!(children.len(), 2, "{text:?}");
             assert!(Expr::can_cast(children[0]), "{text:?}");
@@ -483,6 +560,18 @@ fn every_prefix_of_the_comptime_let_reference_program() {
 }
 
 #[test]
+fn every_prefix_of_the_milestone_3a_reference_programs() {
+    let file = file_id();
+    for program in [INJECT_ANSWER_PROGRAM, INJECT_HELPER_PROGRAM] {
+        check_prefixes(file, program);
+        check_prefixes(file, &program.replace('\n', "\r\n"));
+        for (end, _) in program.char_indices().chain([(program.len(), ' ')]) {
+            check_trivia_independence(file, program.get(..end).unwrap());
+        }
+    }
+}
+
+#[test]
 fn corpus_and_all_its_prefixes() {
     let file = file_id();
     for text in CORPUS {
@@ -573,6 +662,10 @@ const FRAGMENTS: &[&str] = &[
     "comptimes",
     "=",
     "==",
+    "unit",
+    "`",
+    "`{",
+    "}`",
 ];
 
 #[test]
@@ -617,6 +710,12 @@ const STRUCTURAL_FRAGMENTS: &[&str] = &[
     ";",
     "=",
     "comptime let x = 1;",
+    "comptime {",
+    "comptime { f(); }",
+    "`{",
+    "}`",
+    "`{ function f() ~> I32 { 1 } }`",
+    "unit",
 ];
 
 #[test]
@@ -689,7 +788,30 @@ const EXPRESSION_FRAGMENTS: &[&str] = &[
     ";",
     "comptime let x = ",
     "comptime let ",
+    "unit",
+    "`{ ",
+    "`{ ",
+    " }`",
+    " }`",
+    "`",
+    "f();",
 ];
+
+#[test]
+fn generated_block_sequences() {
+    let file = file_id();
+    let mut rng = Rng(0x4F1B_BCDC_BFA5_3E0B);
+    for _ in 0..5_000 {
+        let len = rng.below(16);
+        let body: String = (0..len)
+            .map(|_| EXPRESSION_FRAGMENTS[rng.below(EXPRESSION_FRAGMENTS.len())])
+            .collect();
+        let text = format!("comptime {{ {body} }}");
+        check(file, &text);
+        check_trivia_independence(file, &text);
+        check(file, &format!("comptime {{ {body}"));
+    }
+}
 
 #[test]
 fn generated_expression_sequences() {
@@ -781,4 +903,16 @@ fn large_inputs_do_not_overflow_the_stack() {
     check(file, &"function ".repeat(100_000));
     check(file, &format!("function main({}", "(".repeat(100_000)));
     check(file, &"function main() ~> I32 {}\n".repeat(10_000));
+    check(file, &"comptime {}\n".repeat(10_000));
+    check(file, &"`{".repeat(100_000));
+    check(file, &"}`".repeat(100_000));
+    check(file, &format!("comptime {{ {} }}", "`{ {".repeat(100_000)));
+    check(
+        file,
+        &format!(
+            "comptime {{ {}{} }}",
+            "`{ {".repeat(100_000),
+            "} }`".repeat(100_000)
+        ),
+    );
 }

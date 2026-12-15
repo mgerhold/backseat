@@ -27,7 +27,6 @@ file @ file #0 0..30
     body: block0 @ 23..30
       tail: expr0 error @ 25..28
 --- syntax diagnostics ---
-`;` is not supported yet; the last expression of a body is its value @ 27..28
 
 --- source ---
 function main() ~> I32 { 1 2 }
@@ -40,7 +39,7 @@ file @ file #0 0..30
     body: block0 @ 23..30
       tail: expr0 error @ 25..28
 --- syntax diagnostics ---
-expected `}`, found `2` @ 27..28
+expected `;` or `}`, found `2` @ 27..28
 
 --- source ---
 function main() ~> I32 { + }

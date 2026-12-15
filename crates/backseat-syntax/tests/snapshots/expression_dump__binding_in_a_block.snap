@@ -1,0 +1,32 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render(\"comptime {\\n    comptime let x = answer();\\n}\\n\")"
+---
+SourceFile@0..44
+  ComptimeBlock@0..43
+    ComptimeKw@0..8 "comptime"
+    Whitespace@8..9 " "
+    Block@9..43
+      LBrace@9..10 "{"
+      TokenGroup@10..42
+        Whitespace@10..15 "\n    "
+        ErrorNode@15..41
+          ComptimeKw@15..23 "comptime"
+          Whitespace@23..24 " "
+          LetKw@24..27 "let"
+          Whitespace@27..28 " "
+          Ident@28..29 "x"
+          Whitespace@29..30 " "
+          Punct@30..31 "="
+          Whitespace@31..32 " "
+          Ident@32..38 "answer"
+          LParen@38..39 "("
+          RParen@39..40 ")"
+          Semicolon@40..41 ";"
+        Whitespace@41..42 "\n"
+      RBrace@42..43 "}"
+  Whitespace@43..44 "\n"
+--- diagnostics ---
+error: bindings are not supported in compile-time blocks yet @ 15..27 "comptime let"
+  label: not supported yet
+  help: compute the value in a function and call it from the block

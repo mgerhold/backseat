@@ -224,6 +224,18 @@ impl Lexer<'_> {
                 self.bump();
                 SyntaxKind::Arrow
             }
+            // Longest match (decision 0016, §1): no trivia may come between
+            // the two characters of a token-sequence delimiter.
+            ('`', Some('{')) => {
+                self.bump();
+                self.bump();
+                SyntaxKind::TokensOpen
+            }
+            ('}', Some('`')) => {
+                self.bump();
+                self.bump();
+                SyntaxKind::TokensClose
+            }
             ('\r', _) => {
                 self.bump();
                 self.lone_carriage_return(self.position - 1);
@@ -365,6 +377,7 @@ impl Lexer<'_> {
             "function" => SyntaxKind::FunctionKw,
             "comptime" => SyntaxKind::ComptimeKw,
             "let" => SyntaxKind::LetKw,
+            "unit" => SyntaxKind::UnitKw,
             "_" => SyntaxKind::Underscore,
             _ => {
                 if !unicode_normalization::is_nfc(text) {

@@ -28,6 +28,9 @@ pub enum SyntaxKind {
     ComptimeKw,
     /// The keyword `let`.
     LetKw,
+    /// The keyword `unit`, the literal of the unit value (decision 0013,
+    /// §6).
+    UnitKw,
     /// A lone `_`, which is not an identifier.
     Underscore,
     /// An integer literal, valid or malformed.
@@ -46,6 +49,12 @@ pub enum SyntaxKind {
     Semicolon,
     /// `~>`
     Arrow,
+    /// `` `{ ``, a backtick directly followed by `{`, which opens a
+    /// token-sequence literal (decision 0016, §1).
+    TokensOpen,
+    /// `` }` ``, a `}` directly followed by a backtick, which closes a
+    /// token-sequence literal (decision 0016, §1).
+    TokensClose,
     /// A single ASCII symbol character without a meaning of its own, e.g.
     /// `+` or `=`.
     Punct,
@@ -59,24 +68,32 @@ pub enum SyntaxKind {
     /// A function declaration, from its `function` keyword to the end of
     /// its body.
     Function,
+    /// A compile-time block among the declarations (decision 0013, §1):
+    /// the `comptime` keyword followed by a [`Block`](Self::Block).
+    ComptimeBlock,
     /// The parameter list `(` `)` of a function declaration.
     ParameterList,
     /// The return type of a function declaration: `~>` and the type.
     ReturnType,
     /// A type expression, which is a single identifier in Milestone 1.
     TypeName,
-    /// The body of a function: `{`, the unresolved token group and `}`.
+    /// The body of a function or of a compile-time block: `{`, the
+    /// unresolved token group and `}`.
     Block,
     /// The contents of a body: every token (including trivia) between the
     /// `{` and the matching `}` (or the end of the file). After structural
     /// parsing, these are unresolved tokens; the expression stage parses them
-    /// into statements, at most one expression and error nodes.
+    /// into statements, at most one tail expression and error nodes.
     TokenGroup,
     /// A compile-time-only binding, a statement:
     /// `comptime let name = initializer;`.
     ComptimeLet,
+    /// An expression statement: an expression followed by `;`.
+    ExprStmt,
     /// An integer literal expression.
     Literal,
+    /// The unit literal `unit`.
+    UnitLiteral,
     /// A name used as an expression.
     NameRef,
     /// A call: the callee expression followed by an argument list.
@@ -86,6 +103,9 @@ pub enum SyntaxKind {
     ArgumentList,
     /// A compile-time expression: `comptime` followed by its operand.
     ComptimeExpr,
+    /// A token-sequence literal: `` `{ ``, the unparsed tokens (including
+    /// trivia) and the matching `` }` `` (decision 0016, §1).
+    TokenSequence,
     /// Tokens that a parsing stage skipped during error recovery.
     ErrorNode,
 }
@@ -126,6 +146,7 @@ impl SyntaxKind {
             Self::FunctionKw => "FunctionKw",
             Self::ComptimeKw => "ComptimeKw",
             Self::LetKw => "LetKw",
+            Self::UnitKw => "UnitKw",
             Self::Underscore => "Underscore",
             Self::IntLiteral => "IntLiteral",
             Self::LParen => "LParen",
@@ -135,28 +156,34 @@ impl SyntaxKind {
             Self::Comma => "Comma",
             Self::Semicolon => "Semicolon",
             Self::Arrow => "Arrow",
+            Self::TokensOpen => "TokensOpen",
+            Self::TokensClose => "TokensClose",
             Self::Punct => "Punct",
             Self::Error => "Error",
             Self::SourceFile => "SourceFile",
             Self::Function => "Function",
+            Self::ComptimeBlock => "ComptimeBlock",
             Self::ParameterList => "ParameterList",
             Self::ReturnType => "ReturnType",
             Self::TypeName => "TypeName",
             Self::Block => "Block",
             Self::TokenGroup => "TokenGroup",
             Self::ComptimeLet => "ComptimeLet",
+            Self::ExprStmt => "ExprStmt",
             Self::Literal => "Literal",
+            Self::UnitLiteral => "UnitLiteral",
             Self::NameRef => "NameRef",
             Self::Call => "Call",
             Self::ArgumentList => "ArgumentList",
             Self::ComptimeExpr => "ComptimeExpr",
+            Self::TokenSequence => "TokenSequence",
             Self::ErrorNode => "ErrorNode",
         }
     }
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 32] = [
+const ALL: [SyntaxKind; 39] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -164,6 +191,7 @@ const ALL: [SyntaxKind; 32] = [
     SyntaxKind::FunctionKw,
     SyntaxKind::ComptimeKw,
     SyntaxKind::LetKw,
+    SyntaxKind::UnitKw,
     SyntaxKind::Underscore,
     SyntaxKind::IntLiteral,
     SyntaxKind::LParen,
@@ -173,21 +201,27 @@ const ALL: [SyntaxKind; 32] = [
     SyntaxKind::Comma,
     SyntaxKind::Semicolon,
     SyntaxKind::Arrow,
+    SyntaxKind::TokensOpen,
+    SyntaxKind::TokensClose,
     SyntaxKind::Punct,
     SyntaxKind::Error,
     SyntaxKind::SourceFile,
     SyntaxKind::Function,
+    SyntaxKind::ComptimeBlock,
     SyntaxKind::ParameterList,
     SyntaxKind::ReturnType,
     SyntaxKind::TypeName,
     SyntaxKind::Block,
     SyntaxKind::TokenGroup,
     SyntaxKind::ComptimeLet,
+    SyntaxKind::ExprStmt,
     SyntaxKind::Literal,
+    SyntaxKind::UnitLiteral,
     SyntaxKind::NameRef,
     SyntaxKind::Call,
     SyntaxKind::ArgumentList,
     SyntaxKind::ComptimeExpr,
+    SyntaxKind::TokenSequence,
     SyntaxKind::ErrorNode,
 ];
 
@@ -220,7 +254,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(32), None);
+        assert_eq!(SyntaxKind::from_raw(39), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -232,17 +266,21 @@ mod tests {
             [
                 SyntaxKind::SourceFile,
                 SyntaxKind::Function,
+                SyntaxKind::ComptimeBlock,
                 SyntaxKind::ParameterList,
                 SyntaxKind::ReturnType,
                 SyntaxKind::TypeName,
                 SyntaxKind::Block,
                 SyntaxKind::TokenGroup,
                 SyntaxKind::ComptimeLet,
+                SyntaxKind::ExprStmt,
                 SyntaxKind::Literal,
+                SyntaxKind::UnitLiteral,
                 SyntaxKind::NameRef,
                 SyntaxKind::Call,
                 SyntaxKind::ArgumentList,
                 SyntaxKind::ComptimeExpr,
+                SyntaxKind::TokenSequence,
                 SyntaxKind::ErrorNode,
             ]
         );

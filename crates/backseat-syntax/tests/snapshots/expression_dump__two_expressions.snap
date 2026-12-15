@@ -29,6 +29,6 @@ SourceFile@0..30
         Whitespace@28..29 " "
       RBrace@29..30 "}"
 --- diagnostics ---
-error: expected `}`, found `2` @ 27..28 "2"
-  label: expected `}`
-  help: a body contains at most one expression
+error: expected `;` or `}`, found `2` @ 27..28 "2"
+  label: expected `;` or `}`
+  help: end the statement before it with `;`

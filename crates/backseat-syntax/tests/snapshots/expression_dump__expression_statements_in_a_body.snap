@@ -1,0 +1,86 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render(\"function nothing() ~> Unit {\\n    unit\\n}\\n\\nfunction main() ~> I32 {\\n    nothing();\\n    comptime let value = 42;\\n    nothing();\\n    comptime value\\n}\\n\")"
+---
+SourceFile@0..146
+  Function@0..39
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..16 "nothing"
+    ParameterList@16..18
+      LParen@16..17 "("
+      RParen@17..18 ")"
+    Whitespace@18..19 " "
+    ReturnType@19..26
+      Arrow@19..21 "~>"
+      Whitespace@21..22 " "
+      TypeName@22..26
+        Ident@22..26 "Unit"
+    Whitespace@26..27 " "
+    Block@27..39
+      LBrace@27..28 "{"
+      TokenGroup@28..38
+        Whitespace@28..33 "\n    "
+        UnitLiteral@33..37
+          UnitKw@33..37 "unit"
+        Whitespace@37..38 "\n"
+      RBrace@38..39 "}"
+  Whitespace@39..41 "\n\n"
+  Function@41..145
+    FunctionKw@41..49 "function"
+    Whitespace@49..50 " "
+    Ident@50..54 "main"
+    ParameterList@54..56
+      LParen@54..55 "("
+      RParen@55..56 ")"
+    Whitespace@56..57 " "
+    ReturnType@57..63
+      Arrow@57..59 "~>"
+      Whitespace@59..60 " "
+      TypeName@60..63
+        Ident@60..63 "I32"
+    Whitespace@63..64 " "
+    Block@64..145
+      LBrace@64..65 "{"
+      TokenGroup@65..144
+        Whitespace@65..70 "\n    "
+        ExprStmt@70..80
+          Call@70..79
+            NameRef@70..77
+              Ident@70..77 "nothing"
+            ArgumentList@77..79
+              LParen@77..78 "("
+              RParen@78..79 ")"
+          Semicolon@79..80 ";"
+        Whitespace@80..85 "\n    "
+        ComptimeLet@85..109
+          ComptimeKw@85..93 "comptime"
+          Whitespace@93..94 " "
+          LetKw@94..97 "let"
+          Whitespace@97..98 " "
+          Ident@98..103 "value"
+          Whitespace@103..104 " "
+          Punct@104..105 "="
+          Whitespace@105..106 " "
+          Literal@106..108
+            IntLiteral@106..108 "42"
+          Semicolon@108..109 ";"
+        Whitespace@109..114 "\n    "
+        ExprStmt@114..124
+          Call@114..123
+            NameRef@114..121
+              Ident@114..121 "nothing"
+            ArgumentList@121..123
+              LParen@121..122 "("
+              RParen@122..123 ")"
+          Semicolon@123..124 ";"
+        Whitespace@124..129 "\n    "
+        ComptimeExpr@129..143
+          ComptimeKw@129..137 "comptime"
+          Whitespace@137..138 " "
+          NameRef@138..143
+            Ident@138..143 "value"
+        Whitespace@143..144 "\n"
+      RBrace@144..145 "}"
+  Whitespace@145..146 "\n"
+--- diagnostics ---

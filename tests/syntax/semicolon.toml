@@ -1,9 +1,12 @@
+# A `;` ends an expression statement; a second `;` is an empty statement, which is an unexpected
+# token (decision 0013 §2 and §7).
+
 [compile]
 outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
-code = "E0023"
-message = "`;` is not supported yet; the last expression of a body is its value"
+code = "E0021"
+message = "expected an expression or `}`, found `;`"
 line = 2
-column = 7
+column = 8

@@ -125,13 +125,47 @@ fn unsupported_infix_operator() {
 
 #[test]
 fn semicolon() {
-    // A dedicated message wherever a `;` appears in a body.
-    let message = "`;` is not supported yet; the last expression of a body is its value";
-    assert_single("42;", message, 2, ";");
+    // Decision 0013, §7: a `;` after an expression ends an expression
+    // statement; every other `;` is an unexpected token.
+    assert_eq!(diagnostics(&body("42;")), []);
+    assert_single(";", "expected an expression or `}`, found `;`", 0, ";");
+    assert_single("f(1;)", "expected `,` or `)`, found `;`", 3, ";");
+    assert_single("f(;)", "expected an expression or `)`, found `;`", 2, ";");
+    assert_single(
+        "f(1, ;)",
+        "expected an expression or `)`, found `;`",
+        5,
+        ";",
+    );
+    for code in [";", "f(1;)", "f(;)"] {
+        assert_eq!(
+            diagnostics(&body(code))[0]
+                .code()
+                .map(DiagnosticCode::as_str),
+            Some("E0021"),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn empty_statement() {
+    // Decision 0013, §2: a `;` where a statement or the tail expression
+    // would start.
+    let message = "expected an expression or `}`, found `;`";
     assert_single(";", message, 0, ";");
-    assert_single("f(1;)", message, 3, ";");
-    assert_single("f(;)", message, 2, ";");
-    assert_single("f(1, ;)", message, 5, ";");
+    assert_single("f();;", message, 4, ";");
+    assert_single("comptime let x = 1;;", message, 19, ";");
+    let text = "comptime { f();; }";
+    assert_single_in(text, &diagnostics(text), message, 15, ";");
+    let diagnostic = &diagnostics(text)[0];
+    assert_eq!(diagnostic.help(), ["remove this `;`"]);
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("expected an expression or `}`")
+    );
+    let text = "comptime { ; }";
+    assert_single_in(text, &diagnostics(text), message, 11, ";");
 }
 
 #[test]
@@ -241,17 +275,33 @@ fn end_of_body_after_an_argument() {
 }
 
 #[test]
-fn token_after_the_tail_expression() {
-    // Decision 0005, §8: two expressions in a row.
-    assert_single("1 2", "expected `}`, found `2`", 2, "2");
-    assert_single("f() g()", "expected `}`, found `g`", 4, "g");
-    assert_single("f())", "expected `}`, found `)`", 3, ")");
-    assert_single("f { 42 }", "expected `}`, found `{`", 2, "{");
-    assert_single("1, 2", "expected `}`, found `,`", 1, ",");
-    let text = body("1 2");
-    let help = diagnostics(&text)[0].help().to_vec();
-    assert_eq!(help, ["a body contains at most one expression"]);
+fn token_after_an_expression() {
+    // Decision 0013, §7: an expression is followed by `;` or the end of the
+    // body; the help is given where a second expression starts.
+    assert_single("1 2", "expected `;` or `}`, found `2`", 2, "2");
+    assert_single("f() g()", "expected `;` or `}`, found `g`", 4, "g");
+    assert_single("f(); 1 2", "expected `;` or `}`, found `2`", 7, "2");
+    assert_single("f())", "expected `;` or `}`, found `)`", 3, ")");
+    assert_single("f { 42 }", "expected `;` or `}`, found `{`", 2, "{");
+    assert_single("1, 2", "expected `;` or `}`, found `,`", 1, ",");
+    for contents in ["1 2", "1 unit", "f() `{ x }`", "1 comptime 2"] {
+        let help = diagnostics(&body(contents))[0].help().to_vec();
+        assert_eq!(help, ["end the statement before it with `;`"], "{contents}");
+    }
     assert_eq!(diagnostics(&body("f())"))[0].help(), Vec::<String>::new());
+    // The example of decision 0013, §7: the label at 1:28.
+    let text = "function main() ~> I32 { 1 2 }";
+    assert_single_in(
+        text,
+        &diagnostics(text),
+        "expected `;` or `}`, found `2`",
+        27,
+        "2",
+    );
+    assert_eq!(
+        diagnostics(text)[0].primary_label().unwrap().message(),
+        Some("expected `;` or `}`")
+    );
 }
 
 #[test]
@@ -366,7 +416,7 @@ fn diagnostics_of_all_stages_are_ordered_by_position() {
                 "+".to_owned()
             ),
             (
-                "expected `}`, found `2`".to_owned(),
+                "expected `;` or `}`, found `2`".to_owned(),
                 (offset("2 }"), offset("2 }") + 1),
                 "2".to_owned()
             ),
@@ -388,12 +438,22 @@ fn diagnostics_have_the_code_of_their_cause() {
         (diagnostics(&body("comptime let x 1;")), "E0021"),
         (diagnostics(&body("comptime let x = ;")), "E0021"),
         (diagnostics(&body("comptime let x = 1")), "E0021"),
+        (diagnostics(&body(";")), "E0021"),
+        (diagnostics(&body("f(1;)")), "E0021"),
+        (diagnostics("function main() ~> I32 { 42 }`"), "E0021"),
+        (diagnostics("comptime answer();"), "E0021"),
+        (diagnostics("42"), "E0021"),
+        (diagnostics("function f() ~> unit { }"), "E0021"),
+        // Unclosed delimiter.
+        (diagnostics(&body("`{ x")), "E0022"),
+        (diagnostics(&body("`{ { x }`")), "E0022"),
         // Syntax not supported yet.
         (diagnostics(&body("(1)")), "E0023"),
         (diagnostics(&body("{ 1 }")), "E0023"),
-        (diagnostics(&body("1;")), "E0023"),
         (diagnostics(&body("let x = 1;")), "E0023"),
         (diagnostics(&body("comptime { 1 }")), "E0023"),
+        (diagnostics("comptime { let x = 1; }"), "E0023"),
+        (diagnostics("comptime { comptime let x = 1; }"), "E0023"),
         // Unsupported operator.
         (diagnostics(&body("1 + 2")), "E0024"),
         (diagnostics(&body("-1")), "E0024"),
@@ -405,6 +465,7 @@ fn diagnostics_have_the_code_of_their_cause() {
         ),
         // Nested `comptime`.
         (diagnostics(&body("comptime comptime 1")), "E0037"),
+        (diagnostics("comptime { comptime 1; }"), "E0037"),
     ];
     for (diagnostics, code) in cases {
         let [diagnostic] = diagnostics.as_slice() else {
@@ -551,15 +612,22 @@ fn runtime_let() {
 }
 
 #[test]
-fn compile_time_block() {
-    // Decision 0009, §3: labeled on the `{` after `comptime`.
-    let message = "compile-time blocks are not supported yet";
+fn compile_time_block_in_a_function_body() {
+    // Decision 0013, §5 and §7: labeled on the `{` after `comptime`.
+    let message = "compile-time blocks in function bodies are not supported yet";
     assert_single("comptime { answer() }", message, 9, "{");
     assert_single("f(comptime {})", message, 11, "{");
     assert_single("comptime let x = 1; comptime {}", message, 29, "{");
+    assert_single("f(); comptime { 42 };", message, 14, "{");
+    // The example of decision 0013, §7: the label at 1:35.
+    let text = "function main() ~> I32 { comptime { 42 } }";
+    assert_single_in(text, &diagnostics(text), message, 34, "{");
     let text = body("comptime {}");
     let diagnostic = &diagnostics(&text)[0];
-    assert_eq!(diagnostic.help(), ["use `comptime <expression>`"]);
+    assert_eq!(
+        diagnostic.help(),
+        ["use `comptime <expression>`, or move the block among the declarations"]
+    );
     assert_eq!(
         diagnostic.primary_label().unwrap().message(),
         Some("not supported yet")
@@ -637,7 +705,7 @@ fn malformed_comptime_let() {
     );
     assert_single(
         "comptime let x = f(1;);",
-        "`;` is not supported yet; the last expression of a body is its value",
+        "expected `,` or `)`, found `;`",
         20,
         ";",
     );
@@ -672,49 +740,45 @@ fn missing_operand_of_comptime() {
         9,
         "(",
     );
-    // A `;` outside a `comptime let` keeps its message (decision 0009, §3).
-    assert_single(
-        "comptime ;",
-        "`;` is not supported yet; the last expression of a body is its value",
-        9,
-        ";",
-    );
+    // A `;` where the operand is expected (decision 0013, §7).
+    assert_single("comptime ;", "expected an expression, found `;`", 9, ";");
 }
 
 #[test]
-fn semicolons_outside_comptime_let() {
-    // Decision 0009, §3: every `;` that does not terminate a `comptime let`
-    // keeps the message of Milestone 1.
-    let message = "`;` is not supported yet; the last expression of a body is its value";
-    assert_single("comptime let x = 1; x;", message, 21, ";");
-    assert_single("comptime let x = 1;;", message, 19, ";");
-    assert_single("comptime x;", message, 10, ";");
-    assert_single("f(comptime x;)", message, 12, ";");
+fn expression_statements() {
+    // Decision 0013, §3: statements in any order, then an optional tail
+    // expression of any type.
+    for contents in [
+        "comptime let x = 1; x;",
+        "comptime x;",
+        "f(); comptime let x = 1; g(); comptime x",
+        "42; answer; answer();",
+        "unit",
+        "comptime f();",
+        "`{ x }`; `{ }`",
+    ] {
+        assert_eq!(diagnostics(&body(contents)), [], "{contents:?}");
+    }
+    assert_single("f(comptime x;)", "expected `,` or `)`, found `;`", 12, ";");
 }
 
 #[test]
-fn statements_after_the_tail_expression() {
-    // A `comptime` after the tail expression starts a second expression or
-    // a statement, neither of which may follow the tail expression.
-    assert_single(
-        "1 comptime 2",
-        "expected `}`, found `comptime`",
-        2,
-        "comptime",
-    );
-    let text = body("1 comptime 2");
-    assert_eq!(
-        diagnostics(&text)[0].help(),
-        ["a body contains at most one expression"]
-    );
-    assert_single(
-        "1 comptime let x = 1;",
-        "expected `}`, found `comptime`",
-        2,
-        "comptime",
-    );
-    let text = body("1 comptime let x = 1;");
-    assert_eq!(diagnostics(&text)[0].help(), Vec::<String>::new());
+fn statements_after_an_expression_without_semicolon() {
+    // A `comptime` after an expression starts a second expression or a
+    // statement; the expression before it needs a `;`.
+    for contents in ["1 comptime 2", "1 comptime let x = 1;"] {
+        assert_single(
+            contents,
+            "expected `;` or `}`, found `comptime`",
+            2,
+            "comptime",
+        );
+        let text = body(contents);
+        assert_eq!(
+            diagnostics(&text)[0].help(),
+            ["end the statement before it with `;`"]
+        );
+    }
 }
 
 #[test]
@@ -739,4 +803,147 @@ fn comptime_counts_as_a_level_of_the_depth_limit() {
         help[0].contains("each call and each `comptime` adds a level"),
         "{help:?}"
     );
+}
+
+#[test]
+fn valid_milestone_3a_syntax_has_no_diagnostics() {
+    // Decisions 0013 and 0016: blocks, statements, `unit` and literals.
+    for text in [
+        "comptime { }",
+        "comptime { // only a comment\n}",
+        "comptime { answer(); answer() }",
+        "comptime { inject(`{ function answer() ~> I32 { 42 } }`); }",
+        "function emit() ~> Unit { inject(`{ function answer() ~> I32 { 42 } }`); }",
+        "function nothing() ~> Unit { unit }",
+        "function make() ~> TokenSequence { `{ function make() ~> I32 { `{ x }` } }` }",
+        "function main() ~> I32 { comptime let tokens = make(); comptime read(tokens, `{ PORT }`) }",
+        "function main() ~> I32 { f(`{ , ) }`, `{ }`,) }",
+    ] {
+        assert_eq!(diagnostics(text), [], "{text:?}");
+    }
+}
+
+#[test]
+fn nested_comptime_in_a_compile_time_block() {
+    // Decision 0013, §5 and §7: the whole block is a compile-time context;
+    // the secondary label is on the block's `comptime`.
+    let message = "nested `comptime` is not allowed";
+    for (text, inner) in [
+        ("comptime { comptime answer(); }", 11),
+        ("comptime { f(); comptime { } }", 16),
+        ("comptime { f(comptime g()) }", 13),
+        ("function f() ~> I32 { 1 }\ncomptime { comptime f() }", 37),
+    ] {
+        let diagnostics = diagnostics(text);
+        assert_single_in(text, &diagnostics, message, inner, "comptime");
+        let outer = text.find("comptime {").unwrap();
+        assert_eq!(
+            secondary_labels(text, &diagnostics[0]),
+            [(
+                "compile-time context starts here".to_owned(),
+                (outer, outer + "comptime".len()),
+                "comptime".to_owned()
+            )],
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn bindings_in_a_compile_time_block() {
+    // Decision 0013, §5 and §7: labeled on `let` or on `comptime let`.
+    let message = "bindings are not supported in compile-time blocks yet";
+    let text = "comptime { comptime let x = answer(); }";
+    assert_single_in(text, &diagnostics(text), message, 11, "comptime let");
+    let text = "comptime { f(); comptime /* c */ let x = 1; }";
+    assert_single_in(
+        text,
+        &diagnostics(text),
+        message,
+        16,
+        "comptime /* c */ let",
+    );
+    let text = "comptime { let x = 1; }";
+    assert_single_in(text, &diagnostics(text), message, 11, "let");
+    let text = "comptime { f(let) }";
+    assert_single_in(text, &diagnostics(text), message, 13, "let");
+    let diagnostic = &diagnostics("comptime { let x = 1; }")[0];
+    assert_eq!(
+        diagnostic.help(),
+        ["compute the value in a function and call it from the block"]
+    );
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("not supported yet")
+    );
+    // The example of decision 0013: the label at 2:5.
+    let text = "comptime {\n    comptime let x = answer();\n}\n";
+    assert_single_in(text, &diagnostics(text), message, 15, "comptime let");
+}
+
+#[test]
+fn token_sequence_literals_are_atoms() {
+    // Decision 0016, §1: a literal is an expression wherever one may appear,
+    // and where none may appear, its `` `{ `` is an unexpected token.
+    assert_single(
+        "f() `{ x }`",
+        "expected `;` or `}`, found `` `{ ``",
+        4,
+        "`{",
+    );
+    assert_single(
+        "f(1 `{ x }`)",
+        "expected `,` or `)`, found `` `{ ``",
+        4,
+        "`{",
+    );
+    // A `comptime` inside a literal is not nested `comptime`, and nothing
+    // inside it is parsed.
+    for text in [
+        "comptime { inject(`{ comptime { comptime let x = 1; } }`); }",
+        "function main() ~> I32 { comptime f(`{ comptime ; let + ( }`) }",
+    ] {
+        assert_eq!(diagnostics(text), [], "{text:?}");
+    }
+}
+
+#[test]
+fn delimiter_problems_are_not_reported_again() {
+    // Decision 0016, §1: the structural parser reports unclosed literals and
+    // stray closers; the expression stage adds nothing for them (a stray
+    // closer closes the body or an inner `{`, which is reported first).
+    for (text, message) in [
+        (
+            "comptime { inject(`{ function f() ~> I32 { 1 } ); }",
+            "unclosed token sequence",
+        ),
+        ("function main() ~> I32 { `{ x", "unclosed `{`"),
+        ("function main() ~> I32 { 42 }`", "unexpected `` }` ``"),
+    ] {
+        let messages: Vec<_> = diagnostics(text)
+            .iter()
+            .map(|diagnostic| diagnostic.message().to_owned())
+            .collect();
+        assert_eq!(
+            messages.first().map(String::as_str),
+            Some(message),
+            "{text:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .skip(1)
+                .all(|other| other.starts_with("unclosed")),
+            "{text:?}: {messages:?}"
+        );
+    }
+}
+
+#[test]
+fn unit_literal() {
+    // Decision 0013, §4: `unit` is an atom; `unit()` is a call that sema
+    // rejects.
+    for contents in ["unit", "unit;", "f(unit)", "unit()", "comptime unit"] {
+        assert_eq!(diagnostics(&body(contents)), [], "{contents:?}");
+    }
 }

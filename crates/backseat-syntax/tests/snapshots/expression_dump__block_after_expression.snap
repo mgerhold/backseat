@@ -33,5 +33,5 @@ SourceFile@0..35
         Whitespace@33..34 " "
       RBrace@34..35 "}"
 --- diagnostics ---
-error: expected `}`, found `{` @ 27..28 "{"
-  label: expected `}`
+error: expected `;` or `}`, found `{` @ 27..28 "{"
+  label: expected `;` or `}`

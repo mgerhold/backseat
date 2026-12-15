@@ -131,7 +131,7 @@ file @ file #0 0..58
         initializer: expr0 int 1 @ 42..43
       tail: expr1 error @ 44..56
 --- syntax diagnostics ---
-`;` is not supported yet; the last expression of a body is its value @ 44..45
+expected an expression or `}`, found `;` @ 44..45
 
 --- source ---
 function main() ~> I32 { comptime let x = 1; comptime x; }
@@ -147,7 +147,6 @@ file @ file #0 0..58
         initializer: expr0 int 1 @ 42..43
       tail: expr1 error @ 45..56
 --- syntax diagnostics ---
-`;` is not supported yet; the last expression of a body is its value @ 55..56
 
 --- source ---
 function main() ~> I32 { comptime let x = 1; comptime let y = x; }

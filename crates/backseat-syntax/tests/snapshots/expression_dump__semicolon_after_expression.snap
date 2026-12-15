@@ -21,12 +21,10 @@ SourceFile@0..30
       LBrace@23..24 "{"
       TokenGroup@24..29
         Whitespace@24..25 " "
-        Literal@25..27
-          IntLiteral@25..27 "42"
-        ErrorNode@27..28
+        ExprStmt@25..28
+          Literal@25..27
+            IntLiteral@25..27 "42"
           Semicolon@27..28 ";"
         Whitespace@28..29 " "
       RBrace@29..30 "}"
 --- diagnostics ---
-error: `;` is not supported yet; the last expression of a body is its value @ 27..28 ";"
-  label: not supported yet

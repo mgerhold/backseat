@@ -38,5 +38,6 @@ SourceFile@0..48
         Whitespace@46..47 " "
       RBrace@47..48 "}"
 --- diagnostics ---
-error: expected `}`, found `comptime` @ 27..35 "comptime"
-  label: expected `}`
+error: expected `;` or `}`, found `comptime` @ 27..35 "comptime"
+  label: expected `;` or `}`
+  help: end the statement before it with `;`

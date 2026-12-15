@@ -26,5 +26,6 @@ SourceFile@0..28
         Whitespace@26..27 " "
       RBrace@27..28 "}"
 --- diagnostics ---
-error: `;` is not supported yet; the last expression of a body is its value @ 25..26 ";"
-  label: not supported yet
+error: expected an expression or `}`, found `;` @ 25..26 ";"
+  label: expected an expression or `}`
+  help: remove this `;`

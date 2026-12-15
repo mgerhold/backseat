@@ -57,7 +57,7 @@ file @ file #0 0..48
     body: block0 @ 23..48
       tail: expr0 error @ 25..46
 --- syntax diagnostics ---
-compile-time blocks are not supported yet @ 34..35
+compile-time blocks in function bodies are not supported yet @ 34..35
 
 --- source ---
 function main() ~> I32 { comptime comptime f(comptime g()) }

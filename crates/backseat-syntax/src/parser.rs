@@ -7,6 +7,7 @@ use rowan::{GreenNode, GreenNodeBuilder, Language as _};
 
 use crate::codes;
 use crate::cst::{self, BackseatLanguage, SourceFile, SyntaxNode};
+use crate::delimiter::{Delimiter, match_group};
 use crate::expression::parse_expressions;
 use crate::lexer::{Lexed, TextTooLargeError, Token, lex};
 use crate::{OperatorEnvironment, SyntaxKind};
@@ -241,7 +242,8 @@ enum Expected {
     /// The item is missing: the next token is a later item of the header.
     Missing,
     /// The function ends before the item: the next token is the `function`
-    /// keyword of the next declaration, a `}` or the end of the file.
+    /// or `comptime` keyword of the next declaration, a `}` or the end of the
+    /// file.
     Stop,
 }
 
@@ -251,7 +253,8 @@ enum Expected {
 /// lazily, right before the next non-trivia token or node, into the node
 /// that is open at that time; this implements the trivia attachment rule
 /// (see the crate documentation). There is no recursion: the grammar has a
-/// fixed nesting depth, and nested braces in bodies are counted.
+/// fixed nesting depth, and nested braces and literals in bodies are
+/// matched with an explicit stack.
 struct Parser<'lexed, 'src> {
     /// The file of the text, used for diagnostic spans.
     file: FileId,
@@ -272,12 +275,15 @@ struct Parser<'lexed, 'src> {
 }
 
 impl Parser<'_, '_> {
-    /// Parses the whole text: `source_file = { function_decl } ;`.
+    /// Parses the whole text: `source_file = { declaration } ;` with
+    /// `declaration = function_decl | comptime_block ;`.
     fn source_file(&mut self) {
         self.builder.start_node(raw(SyntaxKind::SourceFile));
         while let Some(token) = self.peek() {
             if token.kind() == SyntaxKind::FunctionKw {
                 self.function();
+            } else if token.kind() == SyntaxKind::ComptimeKw {
+                self.comptime_block();
             } else {
                 self.stray_tokens(token);
             }
@@ -286,21 +292,84 @@ impl Parser<'_, '_> {
         self.builder.finish_node();
     }
 
-    /// Wraps the tokens from `first` up to the next `function` keyword or the
-    /// end of the file in an error node and reports one diagnostic for them.
+    /// Wraps the tokens from `first` up to the next `function` or `comptime`
+    /// keyword or the end of the file in an error node and reports one
+    /// diagnostic for them. A token-sequence literal is skipped as one unit.
     fn stray_tokens(&mut self, first: Token) {
         self.start_node(SyntaxKind::ErrorNode);
-        while self
-            .peek()
-            .is_some_and(|token| token.kind() != SyntaxKind::FunctionKw)
-        {
-            self.bump();
-        }
+        self.skip_to_declaration();
         self.finish_node();
         if first.kind() != SyntaxKind::Error {
-            let message = format!("expected `function`, found {}", self.describe(Some(first)));
-            self.error(message, first.range(), "expected `function`".to_owned());
+            let message = format!(
+                "expected `function` or `comptime`, found {}",
+                self.describe(Some(first))
+            );
+            self.error(
+                message,
+                first.range(),
+                "expected `function` or `comptime`".to_owned(),
+            );
         }
+    }
+
+    /// Adds the tokens up to the next `function` or `comptime` keyword or
+    /// the end of the file to the open node, each literal as one unit.
+    fn skip_to_declaration(&mut self) {
+        while self
+            .peek_kind()
+            .is_some_and(|kind| !starts_declaration(kind))
+        {
+            self.bump_unit();
+        }
+    }
+
+    /// Parses a compile-time block among the declarations,
+    /// `comptime_block = "comptime" , block ;`; the next token is its
+    /// `comptime` keyword (decision 0013, §1).
+    ///
+    /// If no `{` follows, the `comptime` and the tokens up to the next
+    /// `function` or `comptime` keyword form one error node, and the token
+    /// after `comptime` is reported.
+    fn comptime_block(&mut self) {
+        let next = self
+            .lexed
+            .tokens()
+            .get(self.position..)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|token| !token.kind().is_trivia())
+            .nth(1);
+        if next.is_some_and(|token| token.kind() == SyntaxKind::LBrace) {
+            self.start_node(SyntaxKind::ComptimeBlock);
+            self.bump();
+            self.block();
+            self.finish_node();
+            return;
+        }
+        let keyword_end = self
+            .peek()
+            .map_or(self.previous_end, |keyword| keyword.range().end());
+        self.start_node(SyntaxKind::ErrorNode);
+        self.bump();
+        self.skip_to_declaration();
+        self.finish_node();
+        if next.is_some_and(|token| token.kind() == SyntaxKind::Error) {
+            // The lexer reported these characters.
+            return;
+        }
+        let range = match next {
+            Some(token) if !starts_declaration(token.kind()) => token.range(),
+            // The label lies within the error node, right after `comptime`.
+            Some(_) | None => TextRange::empty(keyword_end),
+        };
+        let message = format!("expected `{{`, found {}", self.describe(next));
+        self.diagnostics.push(
+            Diagnostic::error(message)
+                .with_code(codes::UNEXPECTED_TOKEN)
+                .with_primary_label_message(self.span(range), "expected `{`")
+                .with_help("compile-time code among the declarations is a block: `comptime { … }`"),
+        );
     }
 
     /// Parses a function declaration; the next token is its `function`
@@ -392,21 +461,17 @@ impl Parser<'_, '_> {
 
     /// Skips the tokens between `(` and `)`, which must be empty in
     /// Milestone 1, into an error node and reports them if a `)` follows.
-    /// Stops at `)`, at `{` or `}`, at the `function` keyword and at the end
-    /// of the file.
+    /// Stops at `)`, at `{` or `}`, at the `function` and `comptime` keywords
+    /// and at the end of the file. A token-sequence literal is skipped as
+    /// one unit.
     fn parameters(&mut self) {
         let Some(first) = self.peek() else { return };
         if ends_parameters(first.kind()) {
             return;
         }
         self.start_node(SyntaxKind::ErrorNode);
-        let mut last = first;
-        while let Some(token) = self.peek() {
-            if ends_parameters(token.kind()) {
-                break;
-            }
-            last = token;
-            self.bump();
+        while self.peek_kind().is_some_and(|kind| !ends_parameters(kind)) {
+            self.bump_unit();
         }
         self.finish_node();
         // Without a `)`, the skipped tokens need not be parameters; the
@@ -416,7 +481,7 @@ impl Parser<'_, '_> {
                 Diagnostic::error("parameters are not supported yet")
                     .with_code(codes::NOT_SUPPORTED_YET)
                     .with_primary_label_message(
-                        self.span(first.range().cover(last.range())),
+                        self.span(TextRange::new(first.range().start(), self.previous_end)),
                         "not supported yet",
                     )
                     .with_help("Milestone 1 supports only functions without parameters: `()`"),
@@ -431,29 +496,42 @@ impl Parser<'_, '_> {
         self.finish_node();
     }
 
-    /// Parses a body; the next token is its `{`. The token group extends to
-    /// the matching `}` (counting only braces) or the end of the file.
+    /// Parses a body of a function or a compile-time block; the next token
+    /// is its `{`. The token group extends to the `}` that closes the body
+    /// or to the end of the file. Braces and token-sequence literals are
+    /// matched by kind (decision 0016, §1), and the delimiters that this
+    /// leaves unclosed and the `` }` `` tokens without an open literal are
+    /// reported.
     fn block(&mut self) {
         self.start_node(SyntaxKind::Block);
         let open = self.peek();
         self.bump();
+        let rest = self.lexed.tokens().get(self.position..).unwrap_or_default();
+        let matched = match_group(rest.iter().map(|token| token.kind()));
+        let group = rest
+            .get(..matched.end.unwrap_or(rest.len()))
+            .unwrap_or_default();
+        for (delimiter, index) in &matched.unclosed {
+            if let Some(token) = rest.get(*index) {
+                self.diagnostics
+                    .push(unclosed(*delimiter, self.span(token.range())));
+            }
+        }
+        for index in &matched.stray_closers {
+            if let Some(token) = rest.get(*index) {
+                self.diagnostics
+                    .push(stray_closer(self.span(token.range())));
+            }
+        }
         // The group starts right after `{` and owns all trivia inside the
         // braces, so do not add pending trivia before starting it.
         self.builder.start_node(raw(SyntaxKind::TokenGroup));
-        let mut depth = 0_usize;
-        while let Some(&token) = self.lexed.tokens().get(self.position) {
-            if token.kind() == SyntaxKind::LBrace {
-                depth += 1;
-            } else if token.kind() == SyntaxKind::RBrace {
-                match depth.checked_sub(1) {
-                    Some(outer) => depth = outer,
-                    None => break,
-                }
-            }
+        for &token in group {
             self.add_token(token);
         }
         self.builder.finish_node();
-        if self.peek_kind() == Some(SyntaxKind::RBrace) {
+        if matched.end.is_some() {
+            // The `}`, or a `` }` `` without an open literal, closes the body.
             self.bump();
         } else if let Some(open) = open {
             self.diagnostics.push(
@@ -470,11 +548,12 @@ impl Parser<'_, '_> {
     /// header and recovers if it is not.
     ///
     /// If the next token is a later item of the header, `item` is missing.
-    /// If it is the `function` keyword, a `}` or the end of the file, the
-    /// function ends. `Error` tokens, which the lexer reported, are skipped
-    /// into an error node. Any other token is unexpected: it and the
+    /// If it is the `function` or `comptime` keyword, a `}` or the end of the
+    /// file, the function ends. `Error` tokens, which the lexer reported, are
+    /// skipped into an error node. Any other token is unexpected: it and the
     /// following tokens up to `item`, a later item or one of the tokens that
-    /// end the function are skipped into an error node. After skipping, the
+    /// end the function are skipped into an error node, a token-sequence
+    /// literal as one unit. After skipping, the
     /// check is repeated. Only the first problem in a header is reported,
     /// and none after an `Error` token.
     fn expect(&mut self, item: Item) -> Expected {
@@ -499,7 +578,7 @@ impl Parser<'_, '_> {
                 self.finish_node();
                 continue;
             }
-            if kind == SyntaxKind::FunctionKw {
+            if starts_declaration(kind) {
                 self.header_error(item, Some(token));
                 return Expected::Stop;
             }
@@ -513,13 +592,14 @@ impl Parser<'_, '_> {
             }
             self.start_node(SyntaxKind::ErrorNode);
             while let Some(next) = self.peek_kind() {
-                if matches!(next, SyntaxKind::FunctionKw | SyntaxKind::RBrace)
+                if starts_declaration(next)
+                    || next == SyntaxKind::RBrace
                     || item.accepts(next)
                     || item.later_accepts(next)
                 {
                     break;
                 }
-                self.bump();
+                self.bump_unit();
             }
             self.finish_node();
         }
@@ -531,7 +611,7 @@ impl Parser<'_, '_> {
     ///
     /// The primary label is on `found` if it belongs to the current
     /// function. If the function ends before `found` (the next `function`
-    /// keyword or the end of the file), the label is empty and placed right
+    /// or `comptime` keyword or the end of the file), the label is empty and placed right
     /// after the last token of the function, so that it lies within the
     /// function's range.
     fn header_error(&mut self, item: Item, found: Option<Token>) {
@@ -539,7 +619,7 @@ impl Parser<'_, '_> {
             return;
         }
         let range = match found {
-            Some(token) if token.kind() != SyntaxKind::FunctionKw => token.range(),
+            Some(token) if !starts_declaration(token.kind()) => token.range(),
             Some(_) | None => TextRange::empty(self.previous_end),
         };
         let message = format!(
@@ -547,7 +627,17 @@ impl Parser<'_, '_> {
             item.description(),
             self.describe(found)
         );
-        self.error(message, range, format!("expected {}", item.description()));
+        let mut diagnostic = Diagnostic::error(message)
+            .with_code(codes::UNEXPECTED_TOKEN)
+            .with_primary_label_message(
+                self.span(range),
+                format!("expected {}", item.description()),
+            );
+        if item == Item::TypeName && found.is_some_and(|token| token.kind() == SyntaxKind::UnitKw) {
+            // Decision 0013, §7: the type of `unit` is `Unit`.
+            diagnostic = diagnostic.with_help("the unit type is written `Unit`");
+        }
+        self.diagnostics.push(diagnostic);
     }
 
     /// Describes `token` (`None` for the end of the file) in a message.
@@ -598,6 +688,24 @@ impl Parser<'_, '_> {
         }
     }
 
+    /// Like [`bump`](Self::bump), but adds a whole token-sequence literal
+    /// if the next token opens one: the tokens up to the `` }` `` that
+    /// closes it, or to the end of the file (decision 0016, §1).
+    fn bump_unit(&mut self) {
+        let mut depth = 0_usize;
+        while let Some(kind) = self.peek_kind() {
+            if kind == SyntaxKind::TokensOpen {
+                depth += 1;
+            } else if kind == SyntaxKind::TokensClose {
+                depth = depth.saturating_sub(1);
+            }
+            self.bump();
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+
     /// Adds the pending trivia to the open node.
     fn add_trivia(&mut self) {
         while let Some(&token) = self.lexed.tokens().get(self.position) {
@@ -636,14 +744,52 @@ impl Parser<'_, '_> {
 const fn ends_parameters(kind: SyntaxKind) -> bool {
     matches!(
         kind,
-        SyntaxKind::RParen | SyntaxKind::LBrace | SyntaxKind::RBrace | SyntaxKind::FunctionKw
+        SyntaxKind::RParen
+            | SyntaxKind::LBrace
+            | SyntaxKind::RBrace
+            | SyntaxKind::FunctionKw
+            | SyntaxKind::ComptimeKw
     )
 }
 
-/// The token text `text` quoted in backticks for a message, e.g. `` `+` ``.
+/// The diagnostic for the `delimiter` at `span` that a closing delimiter of
+/// the other kind left unclosed (decision 0016, §10).
+fn unclosed(delimiter: Delimiter, span: Span) -> Diagnostic {
+    let diagnostic = match delimiter {
+        Delimiter::Brace => Diagnostic::error("unclosed `{`")
+            .with_primary_label_message(span, "this `{` is never closed")
+            .with_help(
+                "a `}` directly followed by a backtick closes the token sequence; add another \
+                 `}` before it to close the block first",
+            ),
+        Delimiter::Tokens => Diagnostic::error("unclosed token sequence")
+            .with_primary_label_message(span, "this `` `{ `` is never closed")
+            .with_help("add `` }` `` to close the token sequence"),
+    };
+    diagnostic.with_code(codes::UNCLOSED_DELIMITER)
+}
+
+/// The diagnostic for a `` }` `` at `span` without an open token-sequence
+/// literal (decision 0016, §10).
+fn stray_closer(span: Span) -> Diagnostic {
+    Diagnostic::error("unexpected `` }` ``")
+        .with_code(codes::UNEXPECTED_TOKEN)
+        .with_primary_label_message(span, "no token sequence is open here")
+        .with_help("to close a block, write `}` without a backtick")
+}
+
+/// Whether a token of `kind` starts a declaration at the top level, where
+/// the structural parser synchronizes: the `function` or `comptime` keyword.
+const fn starts_declaration(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::FunctionKw | SyntaxKind::ComptimeKw)
+}
+
+/// The token text `text` quoted in backticks for a message, e.g. `` `+` ``,
+/// or in double backticks with spaces if it contains a backtick, e.g.
+/// ``` `` `{ `` ```.
 pub(crate) fn quote(text: &str) -> String {
-    if text == "`" {
-        "`` ` ``".to_owned()
+    if text.contains('`') {
+        format!("`` {text} ``")
     } else {
         format!("`{text}`")
     }

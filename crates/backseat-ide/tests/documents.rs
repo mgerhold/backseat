@@ -175,10 +175,43 @@ fn diagnostics_of_all_parsing_stages() {
         messages,
         [
             ("unexpected character `€` (U+20AC)", "€"),
-            ("expected `function`, found `}`", "}"),
+            ("expected `function` or `comptime`, found `}`", "}"),
             ("unsupported operator `+`", "+"),
         ]
     );
+}
+
+#[test]
+fn diagnostics_of_compile_time_blocks_and_token_sequences() {
+    // The syntax diagnostics of decisions 0013 and 0016 are reported like
+    // all others; a compile-time block is not a symbol.
+    let mut store = DocumentStore::new();
+    let text = "comptime answer();\ncomptime { comptime let x = 1; }\n\
+                comptime { inject(`{ function f() ~> I32 { 1 } ); }\n";
+    let document = store.open(id(), text, version(0)).unwrap();
+    let messages: Vec<_> = document
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| {
+            let span = diagnostic.primary_label().unwrap().span();
+            (
+                diagnostic.message(),
+                document.source_map().resolve(span).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            ("expected `{`, found `answer`", "answer"),
+            (
+                "bindings are not supported in compile-time blocks yet",
+                "comptime let"
+            ),
+            ("unclosed token sequence", "`{"),
+        ]
+    );
+    assert_eq!(document.symbols(), []);
 }
 
 #[test]
