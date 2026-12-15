@@ -166,24 +166,29 @@
 //!   nothing and records nothing.
 //! - **Not journaled:** allocations, which only append to the arenas, and
 //!   provenance, which never changes. The `alloc_*` methods work with or
-//!   without a transaction.
-//! - **Rollback** restores the file root, the parents, the names and the
-//!   expression slots of every node that existed before [`Ast::begin`].
-//!   Nodes allocated in the transaction **stay in the store** with their
+//!   without a transaction. Inside a transaction, an allocation may only
+//!   adopt children allocated in the same transaction: adopting a node
+//!   that existed before [`Ast::begin`], such as an older detached
+//!   expression, fails with [`AstError::AdoptsOlderNode`] and changes
+//!   nothing. Such a node can still be attached by an edit, which is
+//!   journaled.
+//! - **Rollback** restores the file root and every node that existed
+//!   before [`Ast::begin`] exactly: its data, its parent and its
+//!   provenance. Nodes allocated in the transaction **stay in the store** with their
 //!   IDs, because IDs are never reused. The declarations that the
 //!   transaction had attached to the file root and that the rollback
 //!   detaches are returned in [`RolledBack::detached`], in their order in
 //!   the root; they keep their subtrees and provenance and can be inspected
 //!   through the getters, but [`Ast::decls`] and the dump no longer show
-//!   them. An allocation that adopted an older detached node keeps it as
-//!   its child: allocation is not undone.
+//!   them.
 //! - **No nesting:** [`Ast::begin`] while a transaction is active fails
 //!   with [`AstError::TransactionActive`]; an edit, [`Ast::commit`] or
 //!   [`Ast::roll_back`] without one fails with [`AstError::NoTransaction`].
 //!   [`Ast::add_function`] and [`Ast::add_comptime_block`], the building
 //!   methods of lowering, are not edits and fail with
-//!   [`AstError::TransactionActive`] inside a transaction. These errors are misuse of the store: semantic analysis
-//!   reports them as internal errors.
+//!   [`AstError::TransactionActive`] inside a transaction. These errors
+//!   are misuse of the store: semantic analysis reports them as internal
+//!   errors.
 //!
 //! [`lower`](lower()) builds a new AST without a transaction, and its
 //! result has none active.

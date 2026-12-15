@@ -4,7 +4,10 @@
 //! The journal records each successful edit as the information needed to
 //! invert it. Allocations are not journaled: they only append to the
 //! arenas, and a node allocated in a rolled-back transaction stays in its
-//! arena with its ID, detached or inside a detached subtree.
+//! arena with its ID, detached or inside a detached subtree. So that a
+//! rollback restores every older node exactly, an allocation inside a
+//! transaction may only adopt nodes allocated in the same transaction; the
+//! journal keeps the arena lengths at [`Ast::begin`] to tell them apart.
 
 use super::{Ast, AstError, ExprSlot};
 use crate::id::{DeclId, ExprId, FunctionId, NodeId};
@@ -20,6 +23,64 @@ pub struct RolledBack {
     /// They stay in the store with their IDs, subtrees and provenance and
     /// can be inspected through the getters of the [`Ast`].
     pub detached: Vec<DeclId>,
+}
+
+/// The journal of an active transaction.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct Journal {
+    /// The successful edits of the transaction, in order.
+    changes: Vec<Change>,
+    /// The length of each arena at [`Ast::begin`]: the nodes below it
+    /// existed before the transaction.
+    watermark: Watermark,
+}
+
+impl Journal {
+    /// Whether `node` existed before the transaction began. The file root
+    /// always did.
+    pub(super) const fn existed_before(&self, node: NodeId) -> bool {
+        let w = &self.watermark;
+        match node {
+            NodeId::Root => true,
+            NodeId::Function(id) => id.index() < w.functions,
+            NodeId::ComptimeBlock(id) => id.index() < w.comptime_blocks,
+            NodeId::ParamList(id) => id.index() < w.param_lists,
+            NodeId::TypeExpr(id) => id.index() < w.type_exprs,
+            NodeId::Block(id) => id.index() < w.blocks,
+            NodeId::Expr(id) => id.index() < w.exprs,
+            NodeId::Stmt(id) => id.index() < w.stmts,
+            NodeId::Binding(id) => id.index() < w.bindings,
+        }
+    }
+}
+
+/// The number of nodes of each kind, as the index of the next node.
+///
+/// An arena never holds more than `u32::MAX` nodes, so a length that does
+/// not fit `u32` is clamped, which only arises for a full arena.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Watermark {
+    /// Number of functions.
+    functions: u32,
+    /// Number of compile-time blocks.
+    comptime_blocks: u32,
+    /// Number of parameter lists.
+    param_lists: u32,
+    /// Number of type expressions.
+    type_exprs: u32,
+    /// Number of blocks.
+    blocks: u32,
+    /// Number of expressions.
+    exprs: u32,
+    /// Number of statements.
+    stmts: u32,
+    /// Number of bindings.
+    bindings: u32,
+}
+
+/// The length of a column as a `u32`, clamped to `u32::MAX`.
+fn length<T>(column: &[T]) -> u32 {
+    u32::try_from(column.len()).unwrap_or(u32::MAX)
 }
 
 /// One journaled edit, with what is needed to undo it.
@@ -100,7 +161,20 @@ impl Ast {
         if self.journal.is_some() {
             return Err(AstError::TransactionActive);
         }
-        self.journal = Some(Vec::new());
+        let watermark = Watermark {
+            functions: length(&self.functions.nodes),
+            comptime_blocks: length(&self.comptime_blocks.nodes),
+            param_lists: length(&self.param_lists.nodes),
+            type_exprs: length(&self.type_exprs.nodes),
+            blocks: length(&self.blocks.nodes),
+            exprs: length(&self.exprs.nodes),
+            stmts: length(&self.stmts.nodes),
+            bindings: length(&self.bindings.nodes),
+        };
+        self.journal = Some(Journal {
+            changes: Vec::new(),
+            watermark,
+        });
         Ok(())
     }
 
@@ -118,9 +192,10 @@ impl Ast {
 
     /// Ends the active transaction and undoes its edits, latest first.
     ///
-    /// Afterward the file root, the parents, the names and the expression
-    /// slots of every node that existed before [`Ast::begin`] are as they
-    /// were then. Nodes allocated in the transaction stay in the store with
+    /// Afterward every node that existed before [`Ast::begin`] and the file
+    /// root are exactly as they were then: an allocation inside the
+    /// transaction could not adopt an older node
+    /// ([`AstError::AdoptsOlderNode`]). Nodes allocated in the transaction stay in the store with
     /// their IDs; the declarations among them, and every other declaration
     /// that the transaction had attached to the file root, are detached and
     /// returned in [`RolledBack::detached`].
@@ -134,7 +209,7 @@ impl Ast {
     pub fn roll_back(&mut self) -> Result<RolledBack, AstError> {
         let journal = self.journal.take().ok_or(AstError::NoTransaction)?;
         let attached = self.items.clone();
-        for change in journal.into_iter().rev() {
+        for change in journal.changes.into_iter().rev() {
             self.undo(change)?;
         }
         let detached = attached
@@ -166,7 +241,7 @@ impl Ast {
     /// Appends a successful edit to the journal of the active transaction.
     pub(super) fn record(&mut self, change: Change) {
         if let Some(journal) = &mut self.journal {
-            journal.push(change);
+            journal.changes.push(change);
         }
     }
 
