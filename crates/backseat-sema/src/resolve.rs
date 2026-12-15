@@ -9,6 +9,7 @@ use backseat_diagnostics::Diagnostic;
 use crate::builtins;
 use crate::database::{Database, Definition};
 use crate::scope::Context;
+use crate::ty::Type;
 
 /// Code of the diagnostic for a duplicate function declaration.
 const DUPLICATE_FUNCTION: &str = "E0004";
@@ -119,11 +120,21 @@ pub(crate) fn check_name_use(db: &Database, id: ExprId, name: &str) -> Option<Di
             span,
             "not declared",
         )),
-        Some(definition) if definition.is_type() => Some(with_primary(
-            Diagnostic::error(format!("`{name}` is a type, not a value")).with_code(TYPE_AS_VALUE),
-            span,
-            "expected a value, found a type",
-        )),
+        Some(definition) if definition.is_type() => {
+            let diagnostic = with_primary(
+                Diagnostic::error(format!("`{name}` is a type, not a value"))
+                    .with_code(TYPE_AS_VALUE),
+                span,
+                "expected a value, found a type",
+            );
+            // The unit type and its value are spelled differently (decision
+            // 0013-compile-time-blocks, §4).
+            Some(if *definition == Definition::BuiltinType(Type::Unit) {
+                diagnostic.with_help("the unit value is written `unit`")
+            } else {
+                diagnostic
+            })
+        }
         Some(Definition::Binding(binding)) if context == Context::Runtime => {
             let mut diagnostic = with_primary(
                 Diagnostic::error(format!(

@@ -1,0 +1,11 @@
+# `main` must return `I32`, also now that `Unit` exists (decision 0006 §2, decision 0013 §4).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0003"
+message = "`main` must return `I32`"
+line = 1
+column = 20

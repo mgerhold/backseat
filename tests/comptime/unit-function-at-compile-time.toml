@@ -1,0 +1,9 @@
+# A function returning `Unit` can be called at compile time: a `comptime let` may bind its value,
+# and a function evaluated at compile time may call it in an expression statement (decision 0013
+# §4).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

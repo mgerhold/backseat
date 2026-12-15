@@ -4,7 +4,8 @@
 //! BIR is typed and control-flow based: functions consist of typed locals
 //! and basic blocks of statements ended by a terminator; it does not require
 //! SSA (architecture document §3.3). This crate defines the Milestone 1
-//! subset: constants, direct calls and returns.
+//! subset (constants, direct calls and returns), extended by the unit type
+//! of Milestone 3a.
 //!
 //! # Structure
 //!
@@ -19,8 +20,14 @@
 //!   The terminators are `return`, which returns the value of the return
 //!   place, and a call, which stores the callee's return value in a place
 //!   and continues at a target block.
-//! - Types ([`Type`]) are `I32` and the per-function type of a function
-//!   reference, the type of a function [`Constant`] such as a callee.
+//! - Types ([`Type`]) are `I32`, the unit type `Unit` (decision record
+//!   0013-compile-time-blocks, §4), whose only value is the constant
+//!   `const unit`, and the per-function type of a function reference, the
+//!   type of a function [`Constant`] such as a callee. `Unit` is an
+//!   ordinary type in BIR: a function without a useful result returns it,
+//!   and the value of an expression statement is stored in a local that is
+//!   never read, also if it is a unit value. Only native code generation
+//!   erases it.
 //!
 //! Construction does not enforce the structural rules, so a BIR program can
 //! be built step by step and inspected while incomplete.

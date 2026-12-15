@@ -95,6 +95,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - **Pointers and references** become a value of the form (allocation ID, offset), never a host pointer. Dereferencing checks bounds and liveness and reports a violation as an evaluation error.
   - **Compile-time-only values** such as types, reflection handles and token sequences become further variants that refer to host-owned objects by ID. Whether a value may be transferred to runtime remains a language rule (decision 0009 §8).
   - A local whose address is never taken keeps holding a `Value` directly. The interpreter's frames don't change shape when memory arrives.
+- *Milestone 3a:* [decision 0013](0013-compile-time-blocks.md) §4 leaves the representation of the unit type to [#207](https://github.com/mgerhold/backseat/issues/207), where the owner chose `Value::Unit`, the value of the BIR constant `Constant::Unit` of type `Type::Unit`; the conversion stays total.
 - *Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §2 adds `Value::TokenSequence(TokenSequenceHandle)` and `Constant::TokenSequence(TokenSequenceHandle)`: an opaque handle per token-sequence literal that sema resolves; the conversion stays total.
 
 ### 3. Execution state and steps

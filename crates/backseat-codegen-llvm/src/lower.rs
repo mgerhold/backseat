@@ -13,7 +13,7 @@ use inkwell::basic_block::BasicBlock as LlvmBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::{Linkage, Module};
-use inkwell::types::{BasicMetadataTypeEnum, IntType};
+use inkwell::types::{BasicMetadataTypeEnum, FunctionType, IntType};
 use inkwell::values::{BasicMetadataValueEnum, FunctionValue, IntValue, PointerValue};
 
 use crate::target_machine::{TargetMachine, TargetMachineError};
@@ -169,14 +169,19 @@ fn internal(message: impl Display) -> LoweringError {
 /// - `I32` maps to `i32`. Values of a function reference type ([`Type::Function`]) carry no data,
 ///   so locals of such a type get no storage and assignments to them are dropped. Parameters and
 ///   return values of such a type are not supported yet.
+/// - `Unit` is erased: a function that returns [`Type::Unit`] returns `void`, parameters of type
+///   `Unit` are left out of the LLVM signature, and unit arguments are left out of calls. Unit
+///   locals (the return place of such a function included) get no storage, assignments to them
+///   are dropped, and the result of a call of a unit function is not stored (it has none).
 /// - Every local `%k` of type `I32` (the return place `%0`, the parameters and all other locals)
 ///   gets an `alloca` named `_k` in an extra entry block `start`, which also stores each incoming
 ///   parameter `argk` in its local and then branches to `bb0`. The extra block is needed because
 ///   LLVM's entry block must not have predecessors, while a BIR terminator may jump back to
 ///   `bb0`. LLVM can promote the allocas to SSA values later.
 /// - Each BIR block `bbk` becomes an LLVM block `bbk`. An assignment becomes a `store`, `return`
-///   loads the return place and returns it, and a call terminator becomes an LLVM `call` whose
-///   result is stored in the destination, followed by a branch to the call's target block.
+///   loads the return place and returns it (`ret void` in a unit function), and a call
+///   terminator becomes an LLVM `call` whose result is stored in the destination, followed by a
+///   branch to the call's target block.
 ///
 /// # Validation
 ///
@@ -289,31 +294,42 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
     /// Adds an LLVM function declaration for every BIR function.
     fn declare_functions(&mut self, main: FuncId) -> Result<(), LoweringError> {
         for (id, function) in self.program.functions() {
-            let return_type = self.signature_type(id, function.return_type())?;
-            let param_types = function
-                .param_types()
-                .map(|ty| self.signature_type(id, ty).map(Into::into))
-                .collect::<Result<Vec<BasicMetadataTypeEnum<'ctx>>, _>>()?;
+            let mut param_types: Vec<BasicMetadataTypeEnum<'ctx>> = Vec::new();
+            for ty in function.param_types() {
+                // Unit parameters are erased.
+                if let Some(ty) = self.signature_type(id, ty)? {
+                    param_types.push(ty.into());
+                }
+            }
+            let fn_type: FunctionType<'ctx> =
+                match self.signature_type(id, function.return_type())? {
+                    Some(return_type) => return_type.fn_type(&param_types, false),
+                    None => self.context.void_type().fn_type(&param_types, false),
+                };
             let name = if id == main {
                 BACKSEAT_MAIN_SYMBOL
             } else {
                 function.name()
             };
-            let value = self.module.add_function(
-                name,
-                return_type.fn_type(&param_types, false),
-                Some(Linkage::Internal),
-            );
+            let value = self
+                .module
+                .add_function(name, fn_type, Some(Linkage::Internal));
             check_name(value, name)?;
             self.functions.push(value);
         }
         Ok(())
     }
 
-    /// The LLVM type of a parameter or the return value of `function`.
-    fn signature_type(&self, function: FuncId, ty: Type) -> Result<IntType<'ctx>, LoweringError> {
+    /// The LLVM type of a parameter or the return value of `function`, or `None` for `Unit`,
+    /// which is erased.
+    fn signature_type(
+        &self,
+        function: FuncId,
+        ty: Type,
+    ) -> Result<Option<IntType<'ctx>>, LoweringError> {
         match ty {
-            Type::I32 => Ok(self.i32_type()),
+            Type::I32 => Ok(Some(self.i32_type())),
+            Type::Unit => Ok(None),
             Type::Function(_) => Err(LoweringError::UnsupportedSignature { function, ty }),
         }
     }
@@ -333,6 +349,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
             lowerer: self,
             slots: self.allocate_locals(function, start)?,
             blocks,
+            return_type: function.return_type(),
         };
         body.store_params(function, value)?;
         body.branch(BlockId::ENTRY)?;
@@ -368,7 +385,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
                     .build_alloca(self.i32_type(), &local_name(local))
                     .map(Some)
                     .map_err(internal),
-                Type::Function(_) => Ok(None),
+                Type::Unit | Type::Function(_) => Ok(None),
             })
             .collect()
     }
@@ -414,6 +431,8 @@ struct FunctionBody<'l, 'a, 'ctx> {
     slots: Vec<Option<PointerValue<'ctx>>>,
     /// The LLVM block of each BIR block, indexed by [`BlockId`].
     blocks: Vec<LlvmBlock<'ctx>>,
+    /// The return type of the function.
+    return_type: Type,
 }
 
 impl<'ctx> FunctionBody<'_, '_, 'ctx> {
@@ -437,13 +456,19 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
             .ok_or_else(|| internal(format!("local {local} has no storage")))
     }
 
-    /// Stores the incoming parameters of `value` in the storage of the parameter locals.
+    /// Stores the incoming parameters of `value` in the storage of the parameter locals. Unit
+    /// parameters have neither an LLVM parameter nor storage.
     fn store_params(
         &self,
         function: &Function,
         value: FunctionValue<'ctx>,
     ) -> Result<(), LoweringError> {
-        for (local, param) in function.params().zip(value.get_param_iter()) {
+        let params = function
+            .params()
+            .zip(function.param_types())
+            .filter(|&(_, ty)| ty != Type::Unit)
+            .map(|(local, _)| local);
+        for (local, param) in params.zip(value.get_param_iter()) {
             param.set_name(&format!("arg{}", local.index()));
             self.builder()
                 .build_store(self.data_slot(local)?, param)
@@ -461,8 +486,8 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
                     .map_err(internal)?;
                 Ok(())
             }
-            // Function references carry no data.
-            (None, Operand::Constant(Constant::Function(_))) => Ok(()),
+            // Function references and the unit value carry no data.
+            (None, Operand::Constant(Constant::Function(_) | Constant::Unit)) => Ok(()),
             _ => Err(internal(format!(
                 "cannot store {value} in {place}: types differ"
             ))),
@@ -476,7 +501,7 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
                 .lowerer
                 .i32_type()
                 .const_int(u64::from(value.cast_unsigned()), false)),
-            Operand::Constant(Constant::Function(_)) => {
+            Operand::Constant(Constant::Unit | Constant::Function(_)) => {
                 Err(internal(format!("{operand} is not an I32 value")))
             }
         }
@@ -485,6 +510,9 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
     /// Lowers `terminator`.
     fn terminator(&self, terminator: &Terminator) -> Result<(), LoweringError> {
         match &terminator.kind {
+            TerminatorKind::Return if self.return_type == Type::Unit => {
+                self.builder().build_return(None).map_err(internal)?;
+            }
             TerminatorKind::Return => {
                 let value = self
                     .builder()
@@ -507,20 +535,28 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
                 let Operand::Constant(Constant::Function(callee)) = *callee else {
                     return Err(internal(format!("cannot call {callee}")));
                 };
+                // Unit arguments are erased.
                 let args = args
                     .iter()
+                    .filter(|arg| arg.ty() != Type::Unit)
                     .map(|&arg| self.i32_operand(arg).map(Into::into))
                     .collect::<Result<Vec<BasicMetadataValueEnum<'ctx>>, _>>()?;
-                let result = self
+                let function = self.lowerer.function(callee)?;
+                // A `void` call cannot be named.
+                let returns_void = function.get_type().get_return_type().is_none();
+                let name = if returns_void { "" } else { "call" };
+                let call = self
                     .builder()
-                    .build_call(self.lowerer.function(callee)?, &args, "call")
-                    .map_err(internal)?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or_else(|| internal(format!("{callee} returns no value")))?;
-                self.builder()
-                    .build_store(self.data_slot(destination.local())?, result)
+                    .build_call(function, &args, name)
                     .map_err(internal)?;
+                // The result of a unit function is erased, and so is its destination.
+                if let Some(slot) = self.slot(destination.local())? {
+                    let result = call
+                        .try_as_basic_value()
+                        .basic()
+                        .ok_or_else(|| internal(format!("{callee} returns no value")))?;
+                    self.builder().build_store(slot, result).map_err(internal)?;
+                }
                 self.branch(*target)?;
             }
         }

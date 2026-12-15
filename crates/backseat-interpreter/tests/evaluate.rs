@@ -213,6 +213,78 @@ fn entry_may_return_a_function_value() {
 }
 
 #[test]
+fn unit_functions_return_the_unit_value_into_unit_locals() {
+    // fn0(%1: Unit) ~> Unit returns `const unit`. The entry passes the unit value to it,
+    // discards its result in a unit local, and then returns `const unit` itself.
+    let mut callee = Function::new("nothing", [Type::Unit], Type::Unit).unwrap();
+    callee
+        .add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::Unit.into(),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+    let mut host = TestHost::default();
+    host.add(0, callee);
+    let mut unit = Function::new("unit", [], Type::Unit).unwrap();
+    let discarded = unit.add_local(Type::Unit).unwrap();
+    unit.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(
+            FuncId::new(0),
+            vec![Constant::Unit.into()],
+            discarded.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    unit.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::Unit.into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    assert_eq!(
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+        Ok(Value::Unit)
+    );
+    assert_eq!(host.requests(), [FuncId::new(0)]);
+}
+
+#[test]
+fn unit_values_in_places_of_other_types_are_internal_errors() {
+    // `%0: I32 = const unit`.
+    let mut unit = Function::new("unit", [], Type::I32).unwrap();
+    unit.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::Unit.into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    assert_eq!(
+        evaluate(
+            &TestHost::default(),
+            Rc::new(unit),
+            &ExecutionPolicy::default()
+        ),
+        Err(internal(
+            InternalError::TypeMismatch {
+                local: LocalId::RETURN_PLACE,
+                expected: Type::I32,
+                found: Type::Unit,
+            },
+            vec![ENTRY]
+        ))
+    );
+}
+
+#[test]
 fn nested_calls_return_into_their_callers() {
     // The entry calls fn0 into a local and then fn1 into the return place; fn0 calls
     // fn2, so the frames go two deep and the callers continue after each return.
@@ -477,6 +549,28 @@ fn calling_a_non_function_value_is_an_internal_error() {
         ))
     );
     assert_eq!(host.requests(), Vec::<FuncId>::new());
+
+    // Calling the unit value fails the same way.
+    let mut unit = Function::new("unit", [], Type::Unit).unwrap();
+    unit.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::new(TerminatorKind::Call {
+            callee: Constant::Unit.into(),
+            args: Vec::new(),
+            destination: LocalId::RETURN_PLACE.into(),
+            target: BlockId::new(1),
+        }),
+    ))
+    .unwrap();
+    assert_eq!(
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+        Err(internal(
+            InternalError::NotAFunction {
+                callee: Value::Unit
+            },
+            vec![ENTRY]
+        ))
+    );
 }
 
 #[test]

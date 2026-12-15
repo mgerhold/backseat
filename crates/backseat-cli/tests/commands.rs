@@ -220,16 +220,17 @@ fn build_of_invalid_file_reports_diagnostics_and_writes_nothing() {
 
 #[test]
 fn build_of_milestone_3a_syntax_fails_loudly_until_it_is_supported() {
-    // `check` accepts the new constructs without checking them, but no
-    // program that contains one is built (#203).
+    // `check` accepts compile-time blocks and token sequences without
+    // checking them, but no program that contains one is built (#203,
+    // until #208 and #209).
     for (text, message) in [
         (
             "comptime { undefined(); }\nfunction main() ~> I32 { 0 }\n",
             "internal compiler error: compile-time blocks are not run yet: comptime@1:1",
         ),
         (
-            "function f() ~> I32 { 1 }\nfunction main() ~> I32 { f(); 0 }\n",
-            "internal compiler error: the expression statement stmt0 is not supported",
+            "function main() ~> I32 { `{}`; 0 }\n",
+            "internal compiler error: the token-sequence literal expr0 is not supported",
         ),
     ] {
         let workspace = Workspace::with_file("new.bs", text);

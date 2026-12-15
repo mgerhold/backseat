@@ -1,0 +1,19 @@
+# The unit type `Unit` is not a value (its value is written `unit`), and the unit value is not
+# callable (decision 0013 §4).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "`Unit` is a type, not a value"
+line = 2
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0011"
+message = "`unit` of type `Unit` is not callable"
+line = 6
+column = 5

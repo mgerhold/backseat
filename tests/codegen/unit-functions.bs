@@ -1,0 +1,30 @@
+function nothing() ~> Unit {
+}
+
+function explicit() ~> Unit {
+    unit
+}
+
+function forward() ~> Unit {
+    explicit()
+}
+
+function effects() ~> Unit {
+    nothing();
+    forward();
+    answer();
+    42;
+    answer;
+    unit;
+    comptime answer();
+}
+
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    effects();
+    nothing();
+    answer()
+}

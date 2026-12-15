@@ -55,8 +55,9 @@ impl FileScope {
 /// time (decision 0009-compile-time-expressions, §5).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Context {
-    /// A runtime context: the tail expression and its subexpressions outside
-    /// every `comptime` expression.
+    /// A runtime context: the expressions of expression statements and the
+    /// tail expression, with their subexpressions outside every `comptime`
+    /// expression.
     Runtime,
     /// A compile-time context: the operand of a `comptime` expression or the
     /// initializer of a `comptime let`, with all their subexpressions.
@@ -70,7 +71,8 @@ pub(crate) enum Context {
 /// Built in one walk per body, in source order (decision
 /// 0009-compile-time-expressions, §6): a `comptime let` introduces its
 /// binding after its own initializer, for the following statements and the
-/// tail expression. A name is looked up first among the bindings in scope,
+/// tail expression. The expressions of expression statements and the tail
+/// expression are runtime contexts. A name is looked up first among the bindings in scope,
 /// the most recent first, then in the file's namespace
 /// ([`Database::lookup`]). A binding without a name (from erroneous source)
 /// introduces nothing, but its initializer is still resolved.
@@ -99,17 +101,24 @@ impl BodyScopes {
             // name is exactly "the most recent first".
             let mut bindings: HashMap<&str, BindingId> = HashMap::new();
             for &statement in block.statements() {
-                let Some(Stmt::ComptimeLet {
-                    binding,
-                    initializer,
-                }) = ast.stmt(statement)
-                else {
-                    continue;
-                };
-                scopes.walk(db, *initializer, Context::CompileTime, &bindings);
-                scopes.initializers.insert(*binding, *initializer);
-                if let Some(name) = ast.binding(*binding).and_then(Binding::name) {
-                    bindings.insert(name.text(), *binding);
+                match ast.stmt(statement) {
+                    Some(Stmt::ComptimeLet {
+                        binding,
+                        initializer,
+                    }) => {
+                        scopes.walk(db, *initializer, Context::CompileTime, &bindings);
+                        scopes.initializers.insert(*binding, *initializer);
+                        if let Some(name) = ast.binding(*binding).and_then(Binding::name) {
+                            bindings.insert(name.text(), *binding);
+                        }
+                    }
+                    // An expression statement is in a runtime context, like
+                    // the tail expression (decision 0013-compile-time-blocks,
+                    // §3).
+                    Some(Stmt::Expr { expr }) => {
+                        scopes.walk(db, *expr, Context::Runtime, &bindings);
+                    }
+                    None => {}
                 }
             }
             if let Some(tail) = block.tail() {

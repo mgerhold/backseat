@@ -307,7 +307,7 @@ fn a_file_with_a_compile_time_block_is_never_built() {
 }
 
 #[test]
-fn expression_statements_unit_and_token_sequences_are_never_built() {
+fn token_sequences_are_never_built() {
     let unsupported = |text: &str| {
         let error = quiet_internal_error(text);
         let BirBuildError::Unsupported { construct, node } = error else {
@@ -315,66 +315,111 @@ fn expression_statements_unit_and_token_sequences_are_never_built() {
         };
         (construct, node.to_string())
     };
-    // An expression statement is not checked, even with an unresolved
-    // name.
-    assert_eq!(
-        unsupported("function main() ~> I32 { f(); 0 }\nfunction f() ~> I32 { 1 }"),
-        ("expression statement", "stmt0".to_owned())
-    );
-    assert_eq!(
-        unsupported("function main() ~> I32 { undefined(); 0 }"),
-        ("expression statement", "stmt0".to_owned())
-    );
-    assert_eq!(
-        unsupported("function main() ~> I32 { unit }"),
-        ("unit literal", "expr0".to_owned())
-    );
-    assert_eq!(
-        unsupported("function main() ~> I32 { `{ x }` }"),
-        ("token-sequence literal", "expr0".to_owned())
-    );
-    assert_eq!(
-        unsupported("function main() ~> I32 { unit() }"),
-        ("unit literal", "expr0".to_owned())
-    );
-    assert_eq!(
-        unsupported("function main() ~> I32 { `{}`() }"),
-        ("token-sequence literal", "expr0".to_owned())
-    );
-    let error = quiet_internal_error("function main() ~> I32 { unit }");
+    for text in [
+        "function main() ~> I32 { `{ x }` }",
+        "function main() ~> I32 { `{}`() }",
+        "function main() ~> I32 { `{}`; 0 }",
+    ] {
+        assert_eq!(
+            unsupported(text),
+            ("token-sequence literal", "expr0".to_owned()),
+            "{text}"
+        );
+    }
+    let error = quiet_internal_error("function main() ~> I32 { `{}` }");
     assert_eq!(
         error.to_string(),
-        "the unit literal expr0 is not supported by semantic analysis yet"
+        "the token-sequence literal expr0 is not supported by semantic analysis yet"
     );
-}
-
-#[test]
-fn a_body_of_only_expression_statements_is_a_missing_tail_expression() {
-    // The statement itself is not checked, but the body has no tail.
-    let analyzed = Analyzed::new("function main() ~> I32 { 42; }");
-    let codes: Vec<_> = analyzed
-        .db
-        .diagnostics()
-        .unwrap()
-        .iter()
-        .map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
-        .collect();
-    assert_eq!(codes, [Some("E0013".to_owned())]);
-    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
 }
 
 #[test]
 fn compile_time_evaluation_of_an_unsupported_function_is_an_internal_error() {
-    // Evaluating `comptime f()` needs the BIR of `f`, which has an
-    // expression statement.
+    // Evaluating `comptime f()` needs the BIR of `f`, which has a
+    // token-sequence literal.
     let error = quiet_internal_error(
-        "function f() ~> I32 { g(); 1 }\nfunction g() ~> I32 { 2 }\n\
-         function main() ~> I32 { comptime f() }",
+        "function f() ~> I32 { `{}`; 1 }\nfunction main() ~> I32 { comptime f() }",
     );
     assert!(
         error
             .to_string()
-            .contains("the expression statement stmt0 is not supported"),
+            .contains("the token-sequence literal expr0 is not supported"),
         "{error}"
+    );
+}
+
+/// Unit functions and expression statements of every kind (decision
+/// 0013-compile-time-blocks, §3, §4).
+const UNIT_AND_STATEMENTS: &str = "\
+function nothing() ~> Unit {
+}
+
+function explicit() ~> Unit {
+    unit
+}
+
+function effects() ~> Unit {
+    answer();
+    nothing();
+    42;
+    answer;
+    unit;
+    comptime answer();
+}
+
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    effects();
+    comptime let value = explicit();
+    nothing();
+    answer()
+}
+";
+
+#[test]
+fn unit_and_statements_dump() {
+    insta::assert_snapshot!(dump(UNIT_AND_STATEMENTS));
+}
+
+#[test]
+fn statements_carry_source_spans() {
+    let (analyzed, program) = Analyzed::error_free(UNIT_AND_STATEMENTS);
+    let spans = |name: &str| {
+        let (_, function) = program
+            .functions()
+            .find(|(_, function)| function.name() == name)
+            .unwrap();
+        function
+            .blocks()
+            .flat_map(|(_, block)| {
+                block
+                    .statements
+                    .iter()
+                    .map(|statement| statement.span)
+                    .chain([block.terminator.as_ref().unwrap().span])
+            })
+            .map(|span| analyzed.text(span).to_owned())
+            .collect::<Vec<_>>()
+    };
+    // A body without a tail expression assigns and returns the unit value
+    // with the span of the body.
+    assert_eq!(spans("nothing"), ["{\n}", "{\n}"]);
+    assert_eq!(spans("explicit"), ["unit", "unit"]);
+    // Each statement is built from its expression, without the `;`.
+    assert_eq!(
+        spans("effects"),
+        [
+            "answer()",
+            "nothing()",
+            "42",
+            "answer",
+            "unit",
+            "comptime answer()",
+            "{\n    answer();\n    nothing();\n    42;\n    answer;\n    unit;\n    comptime answer();\n}",
+            "{\n    answer();\n    nothing();\n    42;\n    answer;\n    unit;\n    comptime answer();\n}",
+        ]
     );
 }

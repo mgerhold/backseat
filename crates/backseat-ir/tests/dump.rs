@@ -125,6 +125,49 @@ fn parameters_locals_and_arguments() {
 }
 
 #[test]
+fn unit_type_and_value() {
+    // `function nothing(%1: Unit) ~> Unit { unit }` and a caller that
+    // discards the result of a call of it in a temporary local.
+    let mut program = Program::new();
+    let mut nothing = Function::new("nothing", [Type::Unit], Type::Unit).unwrap();
+    nothing
+        .add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::Unit.into(),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+    let nothing = program.add_function(nothing).unwrap();
+
+    let mut main = Function::new("main", [], Type::I32).unwrap();
+    let discarded = main.add_local(Type::Unit).unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(
+            nothing,
+            vec![Constant::Unit.into()],
+            discarded.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::I32(0).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(main).unwrap();
+
+    assert_eq!(program.validate(), Ok(()));
+    insta::assert_snapshot!(program.dump());
+}
+
+#[test]
 fn invalid_program() {
     let mut program = Program::new();
     program

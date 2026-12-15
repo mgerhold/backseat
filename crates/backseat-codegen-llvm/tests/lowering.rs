@@ -189,6 +189,86 @@ fn parameters_locals_and_arguments() {
 }
 
 #[test]
+fn unit_is_erased() {
+    // `nothing(%1: Unit, %2: I32) ~> Unit` returns `void` and takes only the `I32`.
+    let mut program = Program::new();
+    let mut nothing = Function::new("nothing", [Type::Unit, Type::I32], Type::Unit).unwrap();
+    nothing
+        .add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::Unit.into(),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+    let nothing = program.add_function(nothing).unwrap();
+
+    // `forward() ~> Unit` calls `nothing` into its own return place, which has no storage.
+    let mut forward = Function::new("forward", [], Type::Unit).unwrap();
+    forward
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::call(
+                nothing,
+                vec![Constant::Unit.into(), Constant::I32(1).into()],
+                LocalId::RETURN_PLACE.into(),
+                BlockId::new(1),
+            ),
+        ))
+        .unwrap();
+    forward
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::return_(),
+        ))
+        .unwrap();
+    let forward = program.add_function(forward).unwrap();
+
+    // `main` discards the result of `forward()` in a unit local, like an expression
+    // statement, and assigns the unit value to another one.
+    let mut main = Function::new("main", [], Type::I32).unwrap();
+    let discarded = main.add_local(Type::Unit).unwrap();
+    let assigned = main.add_local(Type::Unit).unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(assigned.into(), Constant::Unit.into())],
+        Terminator::call(forward, Vec::new(), discarded.into(), BlockId::new(1)),
+    ))
+    .unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::I32(42).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(main).unwrap();
+
+    insta::assert_snapshot!(lower(&program).unwrap());
+}
+
+#[test]
+fn main_returning_unit_is_rejected() {
+    let mut program = Program::new();
+    let mut main = Function::new("main", [], Type::Unit).unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::Unit.into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let main = program.add_function(main).unwrap();
+
+    assert_eq!(
+        lowering_error(&program),
+        LoweringError::InvalidMainSignature { function: main }
+    );
+}
+
+#[test]
 fn call_may_return_to_the_entry_block() {
     // `bb0: %0 = call main() on_return bb0`: LLVM's entry block must not have predecessors, so
     // lowering adds a separate `start` block.

@@ -4,7 +4,8 @@
 //!
 //! This crate implements the Milestone 1 skeleton of Decision 4
 //! (architecture document §6) for a single source file, extended by the
-//! compile-time evaluation of Milestone 2.
+//! compile-time evaluation of Milestone 2 and the unit type and expression
+//! statements of Milestone 3a (decision 0013-compile-time-blocks).
 //!
 //! # Database
 //!
@@ -119,22 +120,25 @@
 //! **Compile-time contexts** (decision 0009, §5): the initializer of a
 //! `comptime let` and the operand of a `comptime` expression, with all their
 //! subexpressions, are compile-time contexts; every other position of a
-//! body is a runtime context. A binding can be used in a compile-time
-//! context only; using it at runtime is an error.
+//! body, the expressions of expression statements included, is a runtime
+//! context. A binding can be used in a compile-time context only; using it
+//! at runtime is an error.
 //!
 //! # Built-in scope
 //!
-//! The type `I32` comes from a **provisional built-in scope**, a bootstrap
-//! mechanism (architecture document §13) isolated in a private module: it
-//! contains only `I32` and will be replaced by the `core` library and the
-//! prelude. Since the file's functions are looked up first, a function
-//! named `I32` shadows the built-in type, and `~> I32` then reports that
-//! `I32` is not a type.
+//! The types `I32` and `Unit` come from a **provisional built-in scope**, a
+//! bootstrap mechanism (architecture document §13) isolated in a private
+//! module: it contains only these two types (decision 0013-compile-time-blocks,
+//! §4) and will be replaced by the `core` library and the prelude. Since the
+//! file's functions are looked up first, a function named `I32` or `Unit`
+//! shadows the built-in type, and `~> I32` or `~> Unit` then reports that the
+//! name is not a type.
 //!
 //! # Types
 //!
-//! [`Type`] is the semantic type representation: [`Type::I32`], the
-//! function types [`Type::Function`] of bare function names (one per
+//! [`Type`] is the semantic type representation: [`Type::I32`], the unit
+//! type [`Type::Unit`] (its only value is written `unit`), the function
+//! types [`Type::Function`] of bare function names (one per
 //! declared function, displayed as "function `answer`" because there is no
 //! syntax for function types yet), and the error type [`Type::Error`],
 //! which stands for anything whose type could not be determined because of
@@ -162,42 +166,47 @@
 //!   so a call with arguments has the wrong argument count, unless its
 //!   argument list is [malformed](backseat_ast::ArgumentList::is_malformed),
 //!   in which case the number of arguments may be wrong and is not checked.
+//! - The unit literal `unit` has type `Unit`.
 //! - An error node of the AST has the error type.
 //! - A **compile-time expression in a runtime context is a transfer**
 //!   (decision 0009-compile-time-expressions, §8): it has the type of its
 //!   operand if that is `I32`. Only `I32` values can be transferred; the
-//!   transfer of a function is reported and has the error type, as has the
-//!   transfer of an operand with the error type.
+//!   transfer of a `Unit` value or of a function is reported and has the
+//!   error type, as has the transfer of an operand with the error type. A
+//!   `comptime` expression in an expression statement (`comptime f();`) is
+//!   a transfer as well, although its value is discarded (decision
+//!   0013-compile-time-blocks, §3).
 //! - A compile-time expression **in a compile-time context** is nested,
 //!   which the parser reports (decision 0009, §5). It is transparent: it has
 //!   its operand's type, is no transfer and adds no diagnostic.
 //! - A **call through a binding** of a function type (`comptime let f =
 //!   answer; comptime f()`) is not supported yet and is reported; the call
 //!   has the function's return type, like a call with the wrong argument
-//!   count. A call of a binding of type `I32` is not callable.
+//!   count. A call of a binding of type `I32` is not callable, and neither
+//!   is the unit value (`unit()`).
 //!
 //! The statements of a body are checked in source order before its tail
-//! expression. The type of a body's tail expression must equal the declared
-//! return type, and a body without a tail expression is an error, since every
-//! function returns `I32`; a body of only statements has no tail expression
-//! (decision 0009, §3).
+//! expression (decision 0013-compile-time-blocks, §3). The expression of an
+//! expression statement may have any type, and its value is discarded:
+//! `answer();`, `emit();`, `42;` and `answer;` are all valid. The type of a
+//! body is the type of its tail expression, or `Unit` if it has none; it
+//! must equal the declared return type. A body without a tail expression is
+//! therefore valid in a function returning `Unit` and an error in any other
+//! function; if its last statement is an expression statement of the return
+//! type, the error points to its `;`.
 //!
-//! **Syntax of Milestone 3a** (decisions 0013-compile-time-blocks and
-//! 0016-token-sequences-and-inject) is not analyzed yet, and fails loudly
-//! instead (#203, until #207, #208 and #209):
+//! **Syntax of Milestone 3a that is not analyzed yet** (decisions
+//! 0013-compile-time-blocks and 0016-token-sequences-and-inject) fails
+//! loudly instead (#203, until #208 and #209):
 //!
 //! - Compile-time blocks among the declarations are not checked: nothing
 //!   in them is resolved, typed or reported.
-//! - An expression statement is treated like an error node: its expression
-//!   is not resolved, typed or reported. The unit literal and
-//!   token-sequence literals have the error type and are not reported.
-//!   A body whose last statement is an expression statement has no tail
-//!   expression, as before.
+//! - Token-sequence literals have the error type and are not reported.
 //! - [`Database::bir`] of a file without errors that contains a block is
 //!   the internal error [`BirBuildError::ComptimeBlockNotRun`], and the BIR
-//!   of a function with one of the new expressions or statements is the
-//!   internal error [`BirBuildError::Unsupported`]. `check` therefore stays
-//!   quiet, but no program that contains the new syntax is ever built.
+//!   of a function with a token-sequence literal is the internal error
+//!   [`BirBuildError::Unsupported`]. `check` therefore stays quiet, but no
+//!   program that contains blocks or token sequences is ever built.
 //!
 //! **No cascades:** nothing is reported for the error type. A callee with
 //! the error type produces neither "not callable" nor an argument count
@@ -214,7 +223,9 @@
 //! program is an executable, so `check` and `build` both run it, and
 //! [`Database::diagnostics`] includes its diagnostics. A file must declare a
 //! function `main` that returns `I32`; a duplicate `main` is reported by the
-//! duplicate check, and an erroneous return type is not reported again. A
+//! duplicate check, and an erroneous return type is not reported again;
+//! `function main() ~> Unit` is reported (decision 0013-compile-time-blocks,
+//! §4). A
 //! missing `main` is not reported if a function of the file has no name (a
 //! syntax error), because that function may be the intended `main`.
 //!
@@ -240,9 +251,7 @@
 //!
 //! `E0002` (`main` has parameters) is not reported yet: the parser rejects
 //! parameters (decision 0005-milestone-1-grammar, §8), so a Milestone 1 AST
-//! has none. `E0003` cannot occur yet either, because `I32` is the only
-//! type that a type expression can denote; the check is in place for when
-//! further types exist.
+//! has none.
 //!
 //! Name resolution reports:
 //!
@@ -252,7 +261,7 @@
 //! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` | the name | |
 //! | `E0006` | Unknown type name | ``unknown type `i32` `` | the type name | |
 //! | `E0007` | Type name that denotes a function | `` `f` is not a type`` | the type name | the function's name |
-//! | `E0008` | Name in an expression that denotes a type | `` `I32` is a type, not a value`` | the name | |
+//! | `E0008` | Name in an expression that denotes a type | `` `I32` is a type, not a value`` (help for `Unit`: ``the unit value is written `unit` ``) | the name | |
 //! | `E0038` | Compile-time-only binding used in a runtime context | `` `value` is a compile-time-only binding and cannot be used at runtime`` (help: ``transfer its value to runtime with `comptime value` ``) | the name: "used at runtime here" | the binding's name: "bound at compile time here" |
 //!
 //! Type checking reports:
@@ -261,10 +270,10 @@
 //! | --- | --- | --- | --- | --- |
 //! | `E0009` | Integer literal above 2 147 483 647 | ``integer literal `0x8000_0000` is out of range for `I32` `` (note: ``the maximum value is 2147483647``) | the literal | |
 //! | `E0010` | Call with the wrong number of arguments | ``function `answer` takes 0 arguments but 1 argument was supplied`` | the argument list, from `(` to `)` | the called function's name |
-//! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable`` | the callee | |
-//! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` `` (help: ``call the function: `answer()` `` if calling the function returns the expected type) | the tail expression | the return type |
-//! | `E0013` | Body without a tail expression | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type |
-//! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
+//! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable``, `` `unit` of type `Unit` is not callable`` | the callee | |
+//! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` `` or ``expected `Unit`, found `I32` `` (help: ``call the function: `answer()` `` if calling the function returns the expected type) | the tail expression | the return type |
+//! | `E0013` | Body without a tail expression in a function that does not return `Unit` | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type; the `;` of the last statement if it is an expression statement of the return type: "remove this `;` to return the value" |
+//! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime``, ``cannot transfer a value of type `Unit` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
 //! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
 //!
 //! Compile-time evaluation reports (see
@@ -367,9 +376,12 @@
 //!   which have no BIR, so the ID of a function does not depend on errors
 //!   elsewhere in the file. Since an error-free file has no duplicate names,
 //!   the names are unique. Milestone 1 functions have no parameters, so each
-//!   BIR function has only its return place `%0`.
+//!   BIR function has its return place `%0` and one temporary local per
+//!   expression statement. `Unit` is the BIR type `Unit` (decision
+//!   0013-compile-time-blocks, §4; representation chosen by #207).
 //! - **Integer literals** become `I32` constants. Type checking has
 //!   checked their range; a literal out of range is an internal error.
+//! - **The unit literal** becomes the constant `const unit`.
 //! - **Calls** become call terminators (`%0 = call const fn1() on_return
 //!   bb1`) whose callee is the constant of the called function; the code
 //!   after the call continues in a fresh block. In an error-free file the
@@ -379,22 +391,33 @@
 //!   assignment of the constant of their memoized value (`%0 = const 42:
 //!   I32`), with the span of the `comptime` expression; the computation is
 //!   not part of the runtime body.
+//! - **Names** of functions become the function's constant (`%1 = const
+//!   fn0` for the statement `answer;`).
 //! - **`comptime let` statements** become nothing.
+//! - **Expression statements** are evaluated, in source order, into a fresh
+//!   temporary local of the type of their expression, which is never read
+//!   (`%1 = call const fn0() on_return bb1` for `emit();`, with `local %1:
+//!   Unit`).
 //! - **Tail expressions** are evaluated into the return place, and the
-//!   block where their evaluation ends is terminated with `return`.
+//!   block where their evaluation ends is terminated with `return`. A body
+//!   without a tail expression (in a function returning `Unit`) assigns
+//!   `const unit` to the return place and returns.
 //!
 //! Besides a transfer, the only expression that can contain another
 //! expression is a call, whose callee is a name and whose argument list is
-//! empty in an error-free file. Every tail expression is therefore a
-//! literal or a transfer, assigned to `%0`, or a call that stores its result
-//! in `%0` directly, and no temporary locals are needed. Bare function names
-//! as runtime values are rejected by type checking and are an internal
-//! error here.
+//! empty in an error-free file. Every expression is therefore a literal, a
+//! name or a transfer, assigned to its destination, or a call that stores
+//! its result in its destination directly, and no further temporary locals
+//! are needed. A function name as the tail expression of a function is
+//! rejected by type checking, since no type expression denotes a function
+//! type.
 //!
 //! **Spans:** every statement and terminator carries the source span of the
 //! expression it is built from (the AST provenance): an assignment and a
-//! call the span of the literal or call, the `return` the span of the tail
-//! expression.
+//! call the span of the literal, name, transfer or call, the `return` the
+//! span of the tail expression. The assignment of the unit value to the
+//! return place of a body without a tail expression and its `return` carry
+//! the span of the body.
 //!
 //! **Validation:** each built function is checked on its own with
 //! [`Function::validate`](backseat_ir::Function::validate) against the
@@ -448,7 +471,8 @@
 //!   its own, which are evaluated when its BIR is built (reentrancy); the
 //!   host implementation is private to this crate.
 //! - **Order:** building a function's BIR evaluates the sites of its body in
-//!   source order: its statements, then the transfers of its tail
+//!   source order: the bindings of its `comptime let` statements and the
+//!   transfers of its expression statements, then the transfers of its tail
 //!   expression. [`Database::semantic_diagnostics`] and therefore
 //!   [`Database::diagnostics`] build the BIR of every function in declaration
 //!   order, so every site of the file is evaluated, also in functions that

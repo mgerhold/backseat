@@ -1,0 +1,7 @@
+function emit() ~> Unit {
+}
+
+function main() ~> I32 {
+    comptime emit();
+    0
+}
