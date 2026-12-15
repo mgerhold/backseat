@@ -1,8 +1,8 @@
 //! The guarantees of decision 0008, §9 (idempotence, preserved tokens and comments, verbatim
 //! regions, output form) over every `.bs` file in the repository, every prefix of the
-//! reference program of Milestone 1 and of the second reference program of Milestone 2, and
-//! generated inputs. The before/after cases of `rules.rs` check them for
-//! their inputs as well.
+//! reference program of Milestone 1, of the second reference program of Milestone 2 and of the
+//! two reference programs of Milestone 3a, and generated inputs. The before/after cases of
+//! `rules.rs` check them for their inputs as well.
 #![cfg(test)]
 
 #[path = "support/guarantees.rs"]
@@ -18,6 +18,60 @@ const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 /// The second reference program of Milestone 2 (#118), `examples/comptime-let.bs`, with a
 /// compile-time-only binding.
 const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
+
+/// The first reference program of Milestone 3a (#189), as decision 0016 spells it.
+const INJECT_ANSWER_PROGRAM: &str = "function main() ~> I32 {
+    answer()
+}
+
+comptime {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+";
+
+/// The second reference program of Milestone 3a (#189), as decision 0016 spells it.
+const INJECT_HELPER_PROGRAM: &str = "function emit() ~> Unit {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+
+comptime {
+    emit();
+}
+
+function main() ~> I32 { answer() }
+";
+
+/// The formatted first reference program of Milestone 3a.
+const INJECT_ANSWER_FORMATTED: &str = "function main() ~> I32 {
+    answer()
+}
+
+comptime {
+    inject(`{
+        function answer() ~> I32 {
+            42
+        }
+    }`);
+}
+";
+
+/// The formatted second reference program of Milestone 3a.
+const INJECT_HELPER_FORMATTED: &str = "function emit() ~> Unit {
+    inject(`{
+        function answer() ~> I32 {
+            42
+        }
+    }`);
+}
+
+comptime {
+    emit();
+}
+
+function main() ~> I32 {
+    answer()
+}
+";
 
 /// Collects the `.bs` files below `dir` into `files`, skipping hidden directories (`.git`,
 /// editor and tool state) and `target`.
@@ -76,6 +130,32 @@ fn every_prefix_of_the_comptime_let_program_satisfies_the_guarantees() {
     }
 }
 
+#[test]
+fn milestone_3a_reference_programs_are_formatted_idempotently() {
+    for (program, formatted) in [
+        (INJECT_ANSWER_PROGRAM, INJECT_ANSWER_FORMATTED),
+        (INJECT_HELPER_PROGRAM, INJECT_HELPER_FORMATTED),
+    ] {
+        assert!(format(program).diagnostics().is_empty());
+        assert_eq!(assert_guarantees(program), formatted);
+        assert_eq!(assert_guarantees(formatted), formatted);
+    }
+}
+
+#[test]
+fn every_prefix_of_the_milestone_3a_reference_programs_satisfies_the_guarantees() {
+    for program in [
+        INJECT_ANSWER_PROGRAM,
+        INJECT_HELPER_PROGRAM,
+        INJECT_ANSWER_FORMATTED,
+        INJECT_HELPER_FORMATTED,
+    ] {
+        for end in 0..=program.len() {
+            assert_guarantees(program.get(..end).unwrap());
+        }
+    }
+}
+
 /// The pieces that generated inputs are made of: tokens of the subset, erroneous tokens,
 /// comments and whitespace.
 const PIECES: &[&str] = &[
@@ -101,6 +181,10 @@ const PIECES: &[&str] = &[
     "=",
     " comptime ",
     " let ",
+    " unit ",
+    "`{",
+    "}`",
+    "`",
     " ",
     " ",
     " ",
@@ -171,6 +255,17 @@ const TEMPLATES: &[&[&str]] = &[
         "comptime", " ", "y", ",", "2", ")", "}",
     ],
     &[
+        "comptime", "{", "f", "(", ")", ";", "g", "(", "unit", ")", "}",
+    ],
+    &[
+        "comptime", "{", "inject", "(", "`{", "function", " ", "a", "(", ")", "~>", "I32", "{",
+        "f", "(", "1", ",", "`{", "x", "}`", ")", "}", "comptime", "{", "}", "}`", ")", ";", "}",
+    ],
+    &[
+        "function", " ", "p", "(", ")", "~>", "I32", "{", "comptime", " ", "read_env", "(", "`{",
+        "PORT", "}`", ")", "}",
+    ],
+    &[
         "function",
         " ",
         "s",
@@ -215,6 +310,7 @@ fn generated_inputs_satisfy_the_guarantees() {
     let mut random = Random(83);
     let mut valid_with_comments = 0;
     let mut valid_comptime_with_comments = 0;
+    let mut valid_literals_with_comments = 0;
     for _ in 0..3000 {
         let mut input = String::new();
         // Mostly valid functions with random whitespace and comments, and random pieces.
@@ -242,6 +338,9 @@ fn generated_inputs_satisfy_the_guarantees() {
             if output.contains("comptime let") {
                 valid_comptime_with_comments += 1;
             }
+            if output.contains("`{\n") {
+                valid_literals_with_comments += 1;
+            }
         }
     }
     // The generated inputs include many valid ones with comments that are reformatted, also
@@ -250,5 +349,9 @@ fn generated_inputs_satisfy_the_guarantees() {
     assert!(
         valid_comptime_with_comments > 100,
         "{valid_comptime_with_comments}"
+    );
+    assert!(
+        valid_literals_with_comments > 100,
+        "{valid_literals_with_comments}"
     );
 }

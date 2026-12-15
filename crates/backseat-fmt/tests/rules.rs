@@ -468,6 +468,162 @@ cases! {
     no_line_break_after_comptime_or_equals:
         "function main() ~> I32 {\n    comptime let a_binding_with_a_very_long_name = a_function_with_an_even_longer_name_than_that_one();\n    comptime a_binding_with_a_very_long_name\n}\n"
         => "function main() ~> I32 {\n    comptime let a_binding_with_a_very_long_name = a_function_with_an_even_longer_name_than_that_one();\n    comptime a_binding_with_a_very_long_name\n}\n";
+
+    // Compile-time blocks, expression statements and the unit literal (decision 0013 §8,
+    // amendment of 2026-12-15 for #204).
+
+    /// A block is `comptime {`; its contents follow the rules of a body, `}` is at column 1.
+    compile_time_block_layout:
+        "  comptime{f( ) ;g()}"
+        => "comptime {\n    f();\n    g()\n}\n";
+    /// A truly empty block is `comptime { }`.
+    empty_compile_time_block:
+        "comptime {}\ncomptime {\n\n}\n"
+        => "comptime { }\n\ncomptime { }\n";
+    /// A comment-only block is multi-line, one comment per line, also after the `{` line.
+    comment_only_compile_time_block:
+        "comptime { /* a */ /* b */ }\ncomptime { // TODO\n}\n"
+        => "comptime {\n    /* a */\n    /* b */\n}\n\ncomptime {\n    // TODO\n}\n";
+    /// Comments between `comptime` and `{` are in continuation positions, as in a header.
+    comments_between_comptime_and_brace:
+        "comptime/* a */{ f(); }\ncomptime // b\n{ f(); }\n"
+        => "comptime /* a */ {\n    f();\n}\n\ncomptime // b\n    {\n    f();\n}\n";
+    /// Comments inside a block follow the rules for body contents.
+    comments_inside_compile_time_block:
+        "comptime {\n  // first\n    f();   // one\n\n\n        /* second */ g( /* none */ );\n\n    h() /* last */\n\n}\n"
+        => "comptime {\n    // first\n    f(); // one\n\n    /* second */ g( /* none */ );\n\n    h() /* last */\n}\n";
+    /// Exactly one blank line between two declarations, whether functions or blocks.
+    blank_lines_between_blocks_and_functions:
+        "function a() ~> I32 { 1 }\ncomptime { a(); }\n\n\n\ncomptime { a(); }\nfunction b() ~> I32 { 2 }\n"
+        => "function a() ~> I32 {\n    1\n}\n\ncomptime {\n    a();\n}\n\ncomptime {\n    a();\n}\n\nfunction b() ~> I32 {\n    2\n}\n";
+    /// Comments between declarations stay with the declaration that follows them.
+    comments_between_blocks_and_functions:
+        "function a() ~> I32 { 1 } // end of a\n// About the block.\ncomptime { a(); }\n// About b.\nfunction b() ~> I32 { 2 }\n"
+        => "function a() ~> I32 {\n    1\n} // end of a\n\n// About the block.\ncomptime {\n    a();\n}\n\n// About b.\nfunction b() ~> I32 {\n    2\n}\n";
+    /// An expression statement is its expression followed directly by `;`; whatever follows
+    /// starts a new line, and blank lines after statements become one.
+    expression_statements_in_body:
+        "function main() ~> I32 { f( ) ; comptime let a = 1; g(a) ;\n\n\n  0 }"
+        => "function main() ~> I32 {\n    f();\n    comptime let a = 1;\n    g(a);\n\n    0\n}\n";
+    /// A body with expression statements only is multi-line.
+    body_with_expression_statements_only:
+        "function emit() ~> Unit { f(); }"
+        => "function emit() ~> Unit {\n    f();\n}\n";
+    /// `unit` and `Unit` need no rule of their own.
+    unit_literal_and_type:
+        "function nothing()~>Unit{unit}\nfunction main() ~> I32 { f(unit, unit); 0 }"
+        => "function nothing() ~> Unit {\n    unit\n}\n\nfunction main() ~> I32 {\n    f(unit, unit);\n    0\n}\n";
+    /// The `;` of an expression statement must follow the call on its line in the width check
+    /// (101 columns with the `;`).
+    call_in_expression_statement_is_split:
+        "comptime {\n    combine_all_values(first_contribution_value, second_contribution_value, third_contribution_valu);\n}\n"
+        => "comptime {\n    combine_all_values(\n        first_contribution_value,\n        second_contribution_value,\n        third_contribution_valu,\n    );\n}\n";
+
+    // Token-sequence literals (decision 0016, amendment of 2026-12-15 for #204).
+
+    /// The first reference program of #189: the contents of the literal are declarations, so
+    /// they are formatted one level deeper than the line with `` `{ ``, and `` }` `` is on its
+    /// own line at that line's indentation.
+    first_inject_reference_program:
+        "function main() ~> I32 {\n    answer()\n}\n\ncomptime {\n    inject(`{ function answer() ~> I32 { 42 } }`);\n}\n"
+        => "function main() ~> I32 {\n    answer()\n}\n\ncomptime {\n    inject(`{\n        function answer() ~> I32 {\n            42\n        }\n    }`);\n}\n";
+    /// The second reference program of #189.
+    second_inject_reference_program:
+        "function emit() ~> Unit {\n    inject(`{ function answer() ~> I32 { 42 } }`);\n}\n\ncomptime {\n    emit();\n}\n\nfunction main() ~> I32 { answer() }\n"
+        => "function emit() ~> Unit {\n    inject(`{\n        function answer() ~> I32 {\n            42\n        }\n    }`);\n}\n\ncomptime {\n    emit();\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+    /// The contents follow the rules of a file: one blank line between declarations, none at
+    /// the start and end, comments keep their positions.
+    literal_with_several_declarations:
+        "function make() ~> TokenSequence {\n    `{\n\n\n  // The answer.\n  function answer()~>I32{42} function main() ~> I32 { answer() } // done\n\n\n}`\n}\n"
+        => "function make() ~> TokenSequence {\n    `{\n        // The answer.\n        function answer() ~> I32 {\n            42\n        }\n\n        function main() ~> I32 {\n            answer()\n        } // done\n    }`\n}\n";
+    /// A comment on the `` `{ `` line moves into the contents, as after `{`.
+    comment_after_literal_opener_moves_into_contents:
+        "comptime { inject(`{ // generated\n function f() ~> I32 { 1 } }`); }"
+        => "comptime {\n    inject(`{\n        // generated\n        function f() ~> I32 {\n            1\n        }\n    }`);\n}\n";
+    /// A multi-line block comment in the contents moves together with its first line.
+    multi_line_block_comment_in_literal:
+        "comptime { inject(`{ /* first\n                        second */\n function f() ~> I32 { 1 } }`); }"
+        => "comptime {\n    inject(`{\n        /* first\n           second */\n        function f() ~> I32 {\n            1\n        }\n    }`);\n}\n";
+    /// Compile-time blocks in the contents are formatted as well.
+    compile_time_block_in_literal:
+        "comptime { inject(`{ comptime { f(); } }`); }"
+        => "comptime {\n    inject(`{\n        comptime {\n            f();\n        }\n    }`);\n}\n";
+    /// Contents without any element give `` `{ }` ``.
+    empty_literal:
+        "comptime { f(`{}`); f(`{\n\n  }`) }"
+        => "comptime {\n    f(`{ }`);\n    f(`{ }`)\n}\n";
+    /// Contents with comments only are formatted by the rules of a file.
+    comment_only_literal:
+        "comptime { f(`{ /* nothing */ }`) }"
+        => "comptime {\n    f(`{\n        /* nothing */\n    }`)\n}\n";
+    /// Contents that are not declarations are kept as written.
+    fragment_literal_is_kept:
+        "function port() ~> I32 { comptime read_env(`{   PORT  }`) }\ncomptime { f(`{ 42 }`); f(`{ (  }`) }"
+        => "function port() ~> I32 {\n    comptime read_env(`{   PORT  }`)\n}\n\ncomptime {\n    f(`{ 42 }`);\n    f(`{ (  }`)\n}\n";
+    /// Contents with syntax errors are kept as written, also when they span lines; only line
+    /// endings and trailing whitespace are normalized.
+    erroneous_literal_contents_are_kept:
+        "comptime {\n        inject(`{ function answer() I32 {   \r\n            42 /* c */\n   } }`);\n}\n"
+        => "comptime {\n    inject(`{ function answer() I32 {\n            42 /* c */\n   } }`);\n}\n";
+    /// Comments in contents that are kept are kept as well.
+    comments_in_kept_literal:
+        "comptime { f(`{ PORT // the port\n  /* more */ }`) }"
+        => "comptime {\n    f(`{ PORT // the port\n  /* more */ }`)\n}\n";
+    /// Nested literals are formatted by the same rule, relative to their own opening line.
+    nested_literals:
+        "function make() ~> TokenSequence { `{ function inner() ~> TokenSequence { `{ function answer() ~> I32 { 42 } }` } }` }"
+        => "function make() ~> TokenSequence {\n    `{\n        function inner() ~> TokenSequence {\n            `{\n                function answer() ~> I32 {\n                    42\n                }\n            }`\n        }\n    }`\n}\n";
+    /// A literal opens on a continuation line: its contents are one level deeper than that line.
+    literal_on_continuation_line:
+        "function make() ~> TokenSequence {\n    comptime let tokens = // generated\n    `{ function f() ~> I32 { 1 } }`;\n    tokens\n}\n"
+        => "function make() ~> TokenSequence {\n    comptime let tokens = // generated\n        `{\n            function f() ~> I32 {\n                1\n            }\n        }`;\n    tokens\n}\n";
+    /// A literal in a split argument list gets the trailing comma after `` }` ``.
+    literal_in_split_argument_list:
+        "comptime { combine(`{ function f() ~> I32 { 1 } }`, `{ x }`,) }"
+        => "comptime {\n    combine(\n        `{\n            function f() ~> I32 {\n                1\n            }\n        }`,\n        `{ x }`,\n    )\n}\n";
+
+    /// A literal whose contents are formatted does not force the enclosing call to split.
+    /// Only the text up to `` `{ `` is measured, here 100 columns.
+    call_with_formatted_literal_is_measured_up_to_the_opener:
+        "comptime {\n    combine_all_values(first_contribution_value, second_contribution_value, third_contribution_v, `{ function f() ~> I32 { 1 } }`);\n}\n"
+        => "comptime {\n    combine_all_values(first_contribution_value, second_contribution_value, third_contribution_v, `{\n        function f() ~> I32 {\n            1\n        }\n    }`);\n}\n";
+    /// ... at 101 columns, the call is split.
+    call_with_formatted_literal_is_split_when_the_opener_does_not_fit:
+        "comptime {\n    combine_all_values(first_contribution_value, second_contribution_value, third_contribution_va, `{ function f() ~> I32 { 1 } }`);\n}\n"
+        => "comptime {\n    combine_all_values(\n        first_contribution_value,\n        second_contribution_value,\n        third_contribution_va,\n        `{\n            function f() ~> I32 {\n                1\n            }\n        }`,\n    );\n}\n";
+    /// A literal kept as written on one line is measured as a whole (101 columns with the `;`).
+    call_with_kept_literal_is_measured_as_a_whole:
+        "comptime {\n    combine_all_values(first_contribution_value, second_contribution_value, `{ PORT_NUMBER_VALUE }`);\n}\n"
+        => "comptime {\n    combine_all_values(\n        first_contribution_value,\n        second_contribution_value,\n        `{ PORT_NUMBER_VALUE }`,\n    );\n}\n";
+
+    // §7 Syntax errors in the new syntax.
+
+    /// A compile-time block with a syntax error is kept byte-for-byte, the function next to it
+    /// is formatted.
+    erroneous_compile_time_block_is_kept:
+        "function a()~>I32{1}\n  comptime { comptime f(); }\nfunction b()~>I32{2}\n"
+        => "function a() ~> I32 {\n    1\n}\n  comptime { comptime f(); }\nfunction b() ~> I32 {\n    2\n}\n";
+    /// ... also with a leading comment, which belongs to it.
+    erroneous_compile_time_block_with_leading_comment:
+        "// About the block.\ncomptime  {  f()  g()  }\n\nfunction b()~>I32{2}\n"
+        => "// About the block.\ncomptime  {  f()  g()  }\n\nfunction b() ~> I32 {\n    2\n}\n";
+    /// An unclosed literal makes its declaration erroneous.
+    unclosed_literal_is_kept:
+        "function a()~>I32{1}\ncomptime { inject(`{ function f() ~> I32 { 1 } ); }\n"
+        => "function a() ~> I32 {\n    1\n}\ncomptime { inject(`{ function f() ~> I32 { 1 } ); }\n";
+    /// The example of compile-time blocks and token sequences of the decision.
+    compile_time_blocks_and_token_sequences_example:
+        "// Emits the answer.\nfunction emit()~>Unit{ inject(`{\n    // generated\n    function answer() ~> I32 { 42 } }`) ; }\ncomptime/* runs emit */{emit();\n     read_env(`{   PORT }`)   // a fragment\n}\ncomptime {}\n"
+        => "// Emits the answer.\nfunction emit() ~> Unit {\n    inject(`{\n        // generated\n        function answer() ~> I32 {\n            42\n        }\n    }`);\n}\n\ncomptime /* runs emit */ {\n    emit();\n    read_env(`{   PORT }`) // a fragment\n}\n\ncomptime { }\n";
+    /// Contents with a syntax error are kept as written, with their line breaks (decision
+    /// example).
+    literal_with_syntax_error_example:
+        "comptime {\n    inject(`{ function answer() I32 {\n        42 } }`);\n}\n"
+        => "comptime {\n    inject(`{ function answer() I32 {\n        42 } }`);\n}\n";
+    /// A literal at the top level is erroneous text.
+    literal_at_top_level_is_kept:
+        "`{ function f() ~> I32 { 1 } }`\nfunction b()~>I32{2}\n"
+        => "`{ function f() ~> I32 { 1 } }`\nfunction b() ~> I32 {\n    2\n}\n";
 }
 
 #[test]
@@ -579,6 +735,79 @@ fn following_semicolon_is_counted_in_the_width() {
     );
     assert_formats(&input, &expected);
     assert_guarantees(&input);
+}
+
+#[test]
+fn syntax_errors_in_the_new_syntax_are_reported() {
+    for (input, message) in [
+        (
+            "comptime { comptime f(); }\n",
+            "nested `comptime` is not allowed",
+        ),
+        (
+            "comptime { inject(`{ function f() ~> I32 { 1 } ); }\n",
+            "unclosed token sequence",
+        ),
+    ] {
+        let formatted = format(input);
+        let messages: Vec<_> = formatted
+            .diagnostics()
+            .iter()
+            .map(backseat_diagnostics::Diagnostic::message)
+            .collect();
+        assert_eq!(messages, [message], "{input}");
+        assert_eq!(formatted.text(), input);
+        assert_eq!(formatted.verbatim_regions().len(), 1);
+    }
+}
+
+#[test]
+fn literal_contents_with_syntax_errors_have_no_diagnostics() {
+    // The contents of a literal are not parsed by the file's parser, so their syntax errors are
+    // not diagnostics of the file; the formatter keeps them as written.
+    let input = "comptime {\n    inject(`{ function answer() I32 { 42 } }`);\n}\n";
+    let formatted = format(input);
+    assert!(formatted.diagnostics().is_empty());
+    assert_eq!(formatted.verbatim_regions(), []);
+    assert_eq!(formatted.text(), input);
+}
+
+/// `depth` nested literals, each the tail expression of a function in the contents of the one
+/// around it, with the innermost one holding `function f() ~> I32 { 1 }`, all on one line.
+fn literal_nest(depth: usize) -> String {
+    let mut text = "function f() ~> I32 { 1 }".to_owned();
+    for _ in 0..depth {
+        text = format!("function g() ~> TokenSequence {{ `{{ {text} }}` }}");
+    }
+    text
+}
+
+#[test]
+fn literals_nested_too_deeply_are_kept() {
+    // The contents of 16 nested literals are formatted; the 17th literal is kept as written.
+    let output = assert_guarantees(&literal_nest(17));
+    let innermost = format!("`{{ {} }}`", literal_nest(0));
+    let lines: Vec<&str> = output.lines().collect();
+    let kept = lines
+        .iter()
+        .find(|line| line.trim_start().starts_with("`{ function"))
+        .unwrap();
+    assert_eq!(kept.trim_start(), innermost);
+    assert_eq!(kept.len() - kept.trim_start().len(), 4 * 16 * 2 + 4);
+    // With 16 nested literals, every literal is formatted.
+    let output = assert_guarantees(&literal_nest(16));
+    assert!(output.lines().all(|line| !line.contains("`{ ")), "{output}");
+    assert!(output.contains("function f() ~> I32 {\n"), "{output}");
+}
+
+#[test]
+fn tabs_in_kept_literals_are_kept() {
+    // Contents that are kept as written keep their tabs; the output form of decision 0008,
+    // §9.5 exempts them.
+    let input = "comptime {\n\tf(`{\tPORT\t}`);\n}\n";
+    let expected = "comptime {\n    f(`{\tPORT\t}`);\n}\n";
+    assert_formats(input, expected);
+    assert_eq!(assert_guarantees(input), expected);
 }
 
 #[test]

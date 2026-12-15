@@ -3,14 +3,18 @@
 //!
 //! Whitespace itself is not an element. Decision 0008 regenerates all whitespace except for the
 //! facts kept here: whether a line break and whether a blank line separate two elements.
+//!
+//! A token-sequence literal (decision 0016, §1) is **one** element of kind
+//! [`SyntaxKind::TokenSequence`], from its `` `{ `` to its `` }` ``: its contents are not
+//! elements of the enclosing code, and the formatter lays them out separately (`literal.rs`).
 
-use backseat_base::{TextRange, TextSize};
-use backseat_syntax::{SyntaxKind, SyntaxNode};
+use backseat_base::{FileId, TextRange, TextSize};
+use backseat_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
 
-/// A non-trivia token or a comment of the input.
+/// A non-trivia token, a comment or a token-sequence literal of the input.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Element<'a> {
-    /// The kind of the token.
+    /// The kind of the token, or [`SyntaxKind::TokenSequence`] for a literal.
     pub(crate) kind: SyntaxKind,
     /// The byte range of the token.
     pub(crate) range: TextRange,
@@ -45,8 +49,13 @@ impl Element<'_> {
 /// The source text and its elements.
 #[derive(Debug)]
 pub(crate) struct Input<'a> {
+    /// The file of the source text, for the diagnostics of the contents of literals.
+    file: FileId,
     /// The source text.
     text: &'a str,
+    /// The column at which the text starts: `0` for a file, the column after the `` `{ `` for
+    /// the contents of a literal. It is added to the columns of the first line.
+    first_column: usize,
     /// The elements in source order.
     elements: Vec<Element<'a>>,
     /// The offset of the end of the file.
@@ -54,23 +63,34 @@ pub(crate) struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    /// Collects the elements of `text`, whose lossless CST is rooted at `root`.
-    pub(crate) fn new(text: &'a str, root: &SyntaxNode) -> Self {
+    /// Collects the elements of `text`, the source text of `file` whose lossless CST is rooted
+    /// at `root`; the text starts at column `first_column` of its first line.
+    pub(crate) fn new(file: FileId, text: &'a str, root: &SyntaxNode, first_column: usize) -> Self {
         let mut elements = Vec::new();
         let mut newlines = 0;
-        for token in root
-            .descendants_with_tokens()
-            .filter_map(backseat_syntax::SyntaxElement::into_token)
-        {
-            let range = token.text_range();
+        for element in root.descendants_with_tokens() {
+            let (kind, range) = match &element {
+                SyntaxElement::Node(node) if node.kind() == SyntaxKind::TokenSequence => {
+                    (node.kind(), node.text_range())
+                }
+                SyntaxElement::Token(token)
+                    if token
+                        .parent()
+                        .is_none_or(|parent| parent.kind() != SyntaxKind::TokenSequence) =>
+                {
+                    (token.kind(), token.text_range())
+                }
+                // Other nodes, and the tokens of literals.
+                SyntaxElement::Node(_) | SyntaxElement::Token(_) => continue,
+            };
             let token_text = text
                 .get(usize::from(range.start())..usize::from(range.end()))
                 .unwrap_or_default();
-            if token.kind() == SyntaxKind::Whitespace {
+            if kind == SyntaxKind::Whitespace {
                 newlines += token_text.matches('\n').count();
             } else {
                 elements.push(Element {
-                    kind: token.kind(),
+                    kind,
                     range,
                     text: token_text,
                     newlines_before: newlines,
@@ -79,10 +99,17 @@ impl<'a> Input<'a> {
             }
         }
         Self {
+            file,
             text,
+            first_column,
             elements,
             end: root.text_range().end(),
         }
+    }
+
+    /// The file of the source text.
+    pub(crate) const fn file(&self) -> FileId {
+        self.file
     }
 
     /// The offset of the end of the file.
@@ -117,8 +144,16 @@ impl<'a> Input<'a> {
     /// input.
     pub(crate) fn column(&self, offset: usize) -> usize {
         let before = self.text.get(..offset).unwrap_or_default();
-        let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
-        before.get(line_start..).unwrap_or_default().chars().count()
+        before.rfind('\n').map_or_else(
+            || self.first_column + before.chars().count(),
+            |newline| {
+                before
+                    .get(newline + 1..)
+                    .unwrap_or_default()
+                    .chars()
+                    .count()
+            },
+        )
     }
 
     /// Whether the comment with element index `index` forces a line break in the input

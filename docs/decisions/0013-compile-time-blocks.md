@@ -64,7 +64,7 @@ Guiding principle, as in decisions 0005 and 0009: **accept the smallest set of p
 | 5 | Rejected forms | compile-time blocks in function bodies (`E0023`), nested `comptime` in a block (`E0037`), bindings in a block (`E0023`), parameters and runtime `let` (unchanged) | owner (planning, before drafting), proposed (codes and messages) |
 | 6 | Keywords | `unit` becomes a keyword (provisional); no program or fixture of the repository uses it as a name | owner (before drafting: spelling), proposed (consequences) |
 | 7 | Diagnostics | no new code; new and changed messages of `E0003`, `E0008`, `E0012`, `E0013`, `E0021`, `E0023`, `E0037` and `E0039`; the `;` message of `E0023` is removed | proposed |
-| 8 | Formatting | proposed rules; decided by [#204](https://github.com/mgerhold/backseat/issues/204) as an amendment of decision 0008 | owner (before drafting: delegation), proposed (rules) |
+| 8 | Formatting | proposed rules; decided by [#204](https://github.com/mgerhold/backseat/issues/204) as an amendment of decision 0008, which adopts them as written | owner (before drafting: delegation; #204: adoption), proposed (rules) |
 
 ### 1. Module-level compile-time blocks
 
@@ -190,6 +190,8 @@ The project owner delegated the formatting rules to [#204](https://github.com/mg
 - **Top level:** exactly one blank line between two declarations, whether functions or blocks, and comments between them follow the rules for comments between two functions ([decision 0008 §3](0008-formatting-rules.md#3-blank-lines)).
 - **Expression statements** are written as their expression followed directly by `;`, in function bodies and blocks. Whatever follows the `;` starts a new line; blank lines after statements follow decision 0008 §3; `;` must follow a call on its line in the width check, as for `comptime let` ([decision 0008 §6](0008-formatting-rules.md#6-line-width-calls-and-trailing-commas)).
 - **`Unit` and `unit`** need no rule: `Unit` is a type name and `unit` an atom like a name.
+
+*Milestone 3a:* the owner adopted these rules as written ([#204](https://github.com/mgerhold/backseat/issues/204)); they are recorded in the amendment of 2026-12-15 of [decision 0008](0008-formatting-rules.md) ([§4](0008-formatting-rules.md#4-function-declarations-and-bodies)), which is authoritative and also decides the formatting of token-sequence literals.
 
 ### Examples
 

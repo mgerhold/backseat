@@ -19,7 +19,7 @@ pub(crate) enum Layout {
     /// One space, e.g. after `function`.
     Space,
     /// A line break; the second token starts a line at indentation level `level`. With `blank`,
-    /// at least one blank line separates the two tokens (between two functions).
+    /// at least one blank line separates the two tokens (between two declarations).
     Break {
         /// The indentation level of the second token's line.
         level: usize,
@@ -116,9 +116,9 @@ impl Gap {
         }
     }
 
-    /// The gap between two top-level functions: a line break with at least one blank line
+    /// The gap between two top-level declarations: a line break with at least one blank line
     /// (decision 0008, §3).
-    pub(crate) const fn between_functions() -> Self {
+    pub(crate) const fn between_declarations() -> Self {
         Self {
             layout: Layout::Break {
                 level: 0,
@@ -199,8 +199,13 @@ pub(crate) struct Writer<'i, 'a> {
     out: String,
     /// The number of Unicode scalar values on the current line.
     column: usize,
-    /// The indentation level of the current line.
+    /// The indentation level of the current line, relative to `base`.
     line_level: usize,
+    /// The indentation level added to every line: `0` for a file, the level of the contents for
+    /// the contents of a token-sequence literal.
+    base: usize,
+    /// The number of token-sequence literals whose contents this writer writes: `0` for a file.
+    depth: usize,
 }
 
 impl<'i, 'a> Writer<'i, 'a> {
@@ -211,7 +216,33 @@ impl<'i, 'a> Writer<'i, 'a> {
             out: String::new(),
             column: 0,
             line_level: 0,
+            base: 0,
+            depth: 0,
         }
+    }
+
+    /// Creates a writer for `input`, the contents of a token-sequence literal, that continues
+    /// the current line of `outer`: its level `0` is the level of `outer`'s current line.
+    pub(crate) const fn nested<'j, 'b>(input: &'j Input<'b>, outer: &Self) -> Writer<'j, 'b> {
+        Writer {
+            input,
+            out: String::new(),
+            column: outer.column,
+            line_level: 0,
+            base: outer.base + outer.line_level,
+            depth: outer.depth + 1,
+        }
+    }
+
+    /// Appends the output of `nested`, a writer created by [`Writer::nested`] for this one.
+    pub(crate) fn append(&mut self, nested: &Writer<'_, '_>) {
+        self.out.push_str(&nested.out);
+        self.column = nested.column;
+    }
+
+    /// The number of token-sequence literals whose contents this writer writes.
+    pub(crate) const fn depth(&self) -> usize {
+        self.depth
     }
 
     /// The input.
@@ -245,6 +276,18 @@ impl<'i, 'a> Writer<'i, 'a> {
         self.column += text.chars().count();
     }
 
+    /// Writes `text`, which may contain line breaks; the indentation level of the current line
+    /// is unchanged.
+    pub(crate) fn lines(&mut self, text: &str) {
+        self.out.push_str(text);
+        match text.rfind('\n') {
+            Some(newline) => {
+                self.column = text.get(newline + 1..).unwrap_or_default().chars().count();
+            }
+            None => self.column += text.chars().count(),
+        }
+    }
+
     /// Writes a single `\n` (the final newline of the file).
     pub(crate) fn final_newline(&mut self) {
         self.out.push('\n');
@@ -252,12 +295,12 @@ impl<'i, 'a> Writer<'i, 'a> {
     }
 
     /// Writes a line break, a blank line if `blank`, and the indentation of `level`.
-    fn line_break(&mut self, level: usize, blank: bool) {
+    pub(crate) fn line_break(&mut self, level: usize, blank: bool) {
         self.out.push('\n');
         if blank {
             self.out.push('\n');
         }
-        let indent = level * INDENT_WIDTH;
+        let indent = (self.base + level) * INDENT_WIDTH;
         self.out.extend(std::iter::repeat_n(' ', indent));
         self.column = indent;
         self.line_level = level;
@@ -276,13 +319,9 @@ impl<'i, 'a> Writer<'i, 'a> {
     /// Writes the text of `range` of the input unchanged.
     fn verbatim(&mut self, range: TextRange) {
         let text = self.input.slice(range);
-        self.out.push_str(text);
-        match text.rfind('\n') {
-            Some(newline) => {
-                self.column = text.get(newline + 1..).unwrap_or_default().chars().count();
-                self.line_level = 0;
-            }
-            None => self.column += text.chars().count(),
+        self.lines(text);
+        if text.contains('\n') {
+            self.line_level = 0;
         }
     }
 
@@ -415,7 +454,7 @@ impl<'i, 'a> Writer<'i, 'a> {
 /// opening delimiter, before a closing delimiter, and otherwise before the first comment if
 /// the comments have no line break of their own (an inline comment moves with the following
 /// element). With `blank`, the first line break becomes a blank line if there is none yet
-/// (decision 0008, §3: directly after the first function and its trailing comments).
+/// (decision 0008, §3: directly after the first declaration and its trailing comments).
 fn enforce_line_break(separators: &mut [Separator], gap: &Gap, blank: bool) {
     if gap.x_opening
         && let Some(first) = separators.first_mut()
@@ -443,7 +482,7 @@ fn enforce_line_break(separators: &mut [Separator], gap: &Gap, blank: bool) {
 }
 
 /// `line` without a final `\r` (of a `\r\n`) and without trailing spaces and tabs.
-fn trim_line_end(line: &str) -> &str {
+pub(crate) fn trim_line_end(line: &str) -> &str {
     line.strip_suffix('\r')
         .unwrap_or(line)
         .trim_end_matches([' ', '\t'])

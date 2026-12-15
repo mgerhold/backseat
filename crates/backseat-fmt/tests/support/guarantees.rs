@@ -133,8 +133,17 @@ fn assert_output_form(output: &str) {
             "trailing whitespace:\n{output:?}"
         );
     }
+    // Tabs are allowed in comments and in the contents of token-sequence literals, which are
+    // kept as written unless they are formatted (amendment of 2026-12-15 for #204).
+    let mut literal_depth = 0_usize;
     for (kind, text) in tokens(output) {
-        if !matches!(kind, SyntaxKind::LineComment | SyntaxKind::BlockComment) {
+        if kind == SyntaxKind::TokensOpen {
+            literal_depth += 1;
+        } else if kind == SyntaxKind::TokensClose {
+            literal_depth = literal_depth.saturating_sub(1);
+        } else if literal_depth == 0
+            && !matches!(kind, SyntaxKind::LineComment | SyntaxKind::BlockComment)
+        {
             assert!(!text.contains('\t'), "tab outside comments:\n{output:?}");
         }
     }
