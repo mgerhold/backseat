@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -12,7 +12,7 @@ use std::thread;
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_interpreter::{
     CancellationFlag, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Host,
-    HostError, InternalError, Refusal, Stopped, Value, evaluate,
+    HostError, InternalError, Refusal, Stopped, TokenSequenceHandle, Value, evaluate,
 };
 use backseat_ir::{
     BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Operand, Statement, Terminator,
@@ -52,6 +52,9 @@ impl Host for TestHost {
         self.functions.get(&function).cloned().unwrap_or_else(|| {
             Err(Refusal::Internal(format!("unknown function {function}")).into())
         })
+    }
+    fn read_env(&self, _name: TokenSequenceHandle) -> Result<i32, HostError> {
+        Err(Refusal::Internal("read_env is not supported by this host".to_owned()).into())
     }
 }
 
@@ -152,6 +155,9 @@ impl Host for EntryCountingHost {
     fn function(&self, function: FuncId) -> Result<Rc<Function>, HostError> {
         self.counts.borrow_mut().push(Rc::strong_count(&self.entry));
         self.inner.function(function)
+    }
+    fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError> {
+        self.inner.read_env(name)
     }
 }
 
@@ -719,6 +725,7 @@ fn policy(max_steps: u64, max_call_depth: u32) -> ExecutionPolicy {
         max_call_depth,
         max_evaluation_nesting: 0,
         cancellation: CancellationFlag::default(),
+        capabilities: BTreeSet::new(),
     }
 }
 
@@ -886,6 +893,9 @@ impl Host for BlockingHost {
         self.requested.send(()).unwrap();
         self.resume.recv().unwrap();
         self.inner.function(function)
+    }
+    fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError> {
+        self.inner.read_env(name)
     }
 }
 

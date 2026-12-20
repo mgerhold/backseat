@@ -1,0 +1,71 @@
+//! Compiler intrinsics: built-in operations that BIR calls with an
+//! intrinsic terminator (decision 0015-capability-gate, §2).
+
+use std::fmt;
+
+use crate::ty::Type;
+
+/// A compiler intrinsic: a built-in, compile-time-only operation that the
+/// host serves (decision 0015-capability-gate, §2, §5).
+///
+/// An intrinsic is not a function: it has no [`FuncId`](crate::FuncId) and
+/// is no value. BIR calls it with the terminator
+/// [`TerminatorKind::Intrinsic`](crate::TerminatorKind::Intrinsic), which the
+/// interpreter executes by calling the host method of the intrinsic, and
+/// which native code generation lowers as a trap. The set of intrinsics is
+/// fixed; each has a fixed signature ([`params`](Self::params),
+/// [`return_type`](Self::return_type)).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Intrinsic {
+    /// `read_env(name: TokenSequence) ~> I32`: the value of the environment
+    /// variable named by the token sequence, if the execution policy grants
+    /// reading it (decision 0015-capability-gate, §2; provisional).
+    ReadEnv,
+}
+
+impl Intrinsic {
+    /// The name of the intrinsic in source code and in the BIR dump, e.g.
+    /// `read_env`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ReadEnv => "read_env",
+        }
+    }
+
+    /// The types of the parameters, in order.
+    #[must_use]
+    pub const fn params(self) -> &'static [Type] {
+        match self {
+            Self::ReadEnv => &[Type::TokenSequence],
+        }
+    }
+
+    /// The return type.
+    #[must_use]
+    pub const fn return_type(self) -> Type {
+        match self {
+            Self::ReadEnv => Type::I32,
+        }
+    }
+}
+
+/// Formats the intrinsic as its [name](Intrinsic::name), e.g. `read_env`.
+impl fmt::Display for Intrinsic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_env_takes_a_token_sequence_and_returns_an_i32() {
+        assert_eq!(Intrinsic::ReadEnv.name(), "read_env");
+        assert_eq!(Intrinsic::ReadEnv.to_string(), "read_env");
+        assert_eq!(Intrinsic::ReadEnv.params(), [Type::TokenSequence]);
+        assert_eq!(Intrinsic::ReadEnv.return_type(), Type::I32);
+    }
+}

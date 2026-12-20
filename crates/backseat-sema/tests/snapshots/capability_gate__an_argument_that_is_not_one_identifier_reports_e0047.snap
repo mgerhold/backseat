@@ -1,0 +1,15 @@
+---
+source: crates/backseat-sema/tests/capability_gate.rs
+expression: analyzed.rendered()
+---
+[E0047] Error: the argument of `read_env` is not a single identifier
+   ╭─[ port.bs:2:14 ]
+   │
+ 2 │     comptime read_env(`{ 42 }`)
+   │     ─────────────┬────┬────────  
+   │                  ╰─────────────── evaluated at compile time here
+   │                       │          
+   │                       ╰────────── expected one identifier, the variable's name
+   │ 
+   │ Help: write the name as the only token: `read_env(`{ PORT }`)`
+───╯

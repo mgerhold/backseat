@@ -13,12 +13,11 @@
 //!
 //! The **compile-time-only operations** are, in Milestone 3a:
 //!
+//! - a call of a compile-time-only intrinsic (`read_env`; decision 0015,
+//!   §5);
 //! - a call of a compile-time-only function, whose signature involves
 //!   `TokenSequence` (its return type; functions have no parameters yet);
 //! - a token-sequence literal.
-//!
-//! The calls of the compile-time-only intrinsics `inject` and `read_env`
-//! join them when the intrinsics exist (#210, #213).
 //!
 //! Each compile-time-only operation in a runtime context of a reachable
 //! function is reported once as `E0048`, unless it lies in the argument
@@ -36,11 +35,13 @@ use std::collections::{HashMap, HashSet};
 use backseat_ast::{Expr, ExprId, FunctionId, Stmt};
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
+use backseat_ir::Intrinsic;
 
 use crate::database::{Database, Definition};
 use crate::evaluation::chain_note;
 use crate::resolve::{node_span, with_primary};
 use crate::ty::Type;
+use crate::typeck::intrinsic_callee;
 use crate::walk::{ExprWalk, WalkEvent};
 
 /// Code of the diagnostic for a compile-time-only operation reachable at
@@ -55,6 +56,13 @@ const MAX_CHAIN_LABELS: usize = 8;
 /// A compile-time-only operation in a runtime context.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Operation {
+    /// The call `call` of the compile-time-only intrinsic `intrinsic`.
+    Intrinsic {
+        /// The call expression.
+        call: ExprId,
+        /// The called intrinsic.
+        intrinsic: Intrinsic,
+    },
     /// The call `call` of the compile-time-only function `callee`.
     Call {
         /// The call expression.
@@ -121,7 +129,7 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
             }
             let chain = chain(&parents, function);
             for &operation in &body.operations {
-                diagnostics.push(diagnostic(db, main, operation, &chain));
+                diagnostics.push(diagnostic(db, main, function, operation, &chain));
             }
         }
         level = next;
@@ -169,6 +177,15 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                 Some(Expr::Comptime { .. }) => walk.skip_children(),
                 Some(Expr::TokenSequence(_)) => body.operations.push(Operation::Literal(id)),
                 Some(Expr::Call { callee, .. }) => {
+                    if let Some(intrinsic) = intrinsic_callee(db, *callee) {
+                        // Its arguments belong to the reported operation.
+                        body.operations.push(Operation::Intrinsic {
+                            call: id,
+                            intrinsic,
+                        });
+                        walk.skip_children();
+                        continue;
+                    }
                     let Some(Definition::Function(called)) = db.resolve_name_now(*callee) else {
                         continue;
                     };
@@ -216,9 +233,9 @@ fn function_name(db: &Database, function: FunctionId) -> String {
         .map_or_else(|| "?".to_owned(), |name| name.text().to_owned())
 }
 
-/// The diagnostic `E0048` for `operation`, in the body of the function at
-/// the end of `chain`, which starts at `main` (the function is `main` if
-/// the chain is empty).
+/// The diagnostic `E0048` for `operation`, in the body of `function`, the
+/// function at the end of `chain`, which starts at `main` (the function is
+/// `main` if the chain is empty).
 ///
 /// The calls of the chain are secondary labels, innermost first, at most
 /// [`MAX_CHAIN_LABELS`]; a note names the whole chain, shortened like the
@@ -226,10 +243,16 @@ fn function_name(db: &Database, function: FunctionId) -> String {
 fn diagnostic(
     db: &Database,
     main: FunctionId,
+    function: FunctionId,
     operation: Operation,
     chain: &[(Edge, FunctionId)],
 ) -> Diagnostic {
     let mut diagnostic = match operation {
+        Operation::Intrinsic { call, intrinsic } => with_primary(
+            Diagnostic::error(format!("`{intrinsic}` can only be called at compile time")),
+            node_span(db, call.into()),
+            "called at runtime here",
+        ),
         Operation::Call { call, callee } => {
             let name = function_name(db, callee);
             with_primary(
@@ -259,6 +282,10 @@ fn diagnostic(
         .collect();
     diagnostic = diagnostic.with_note(format!("runtime call chain: {}", chain_note(&names, false)));
     match operation {
+        Operation::Intrinsic { call, .. } => diagnostic.with_help(format!(
+            "call it from a compile-time block or a `comptime` expression, e.g. `comptime {}`",
+            compile_time_call(db, main, function, call)
+        )),
         Operation::Call { callee, .. } => {
             let name = function_name(db, callee);
             diagnostic
@@ -274,6 +301,29 @@ fn diagnostic(
             diagnostic.with_help("create it in a function that only compile-time code calls")
         }
     }
+}
+
+/// The call to put in a `comptime` expression instead of the intrinsic call
+/// `call` in the body of `function`, for the help of `E0048`: a call of
+/// `function` if it returns `I32` and is not `main`, so that its value can
+/// be transferred to runtime (`port()`), and otherwise the intrinsic call
+/// itself as written.
+fn compile_time_call(
+    db: &Database,
+    main: FunctionId,
+    function: FunctionId,
+    call: ExprId,
+) -> String {
+    let returns_i32 = db
+        .function_signature_now(function)
+        .is_some_and(|signature| *signature.return_type() == Type::I32);
+    if function != main && returns_i32 {
+        return format!("{}()", function_name(db, function));
+    }
+    call_span(db, call)
+        .and_then(|span| db.source_text_of(span))
+        .unwrap_or("…")
+        .to_owned()
 }
 
 /// The source span of the call `call`, if it has one.

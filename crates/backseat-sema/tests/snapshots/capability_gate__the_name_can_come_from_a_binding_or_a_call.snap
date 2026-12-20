@@ -1,0 +1,30 @@
+---
+source: crates/backseat-sema/tests/capability_gate.rs
+expression: "units.join(\"\\n\")"
+---
+function comptime@6:5() ~> TokenSequence {
+    local %0: TokenSequence // return place
+    bb0:
+        %0 = call const fn0() on_return bb1
+    bb1:
+        return
+}
+
+function comptime@7:5() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = intrinsic read_env(const tokens0) on_return bb1
+    bb1:
+        return
+}
+
+function comptime@8:5() ~> I32 {
+    local %0: I32 // return place
+    local %1: TokenSequence
+    bb0:
+        %1 = call const fn0() on_return bb1
+    bb1:
+        %0 = intrinsic read_env(copy %1) on_return bb2
+    bb2:
+        return
+}

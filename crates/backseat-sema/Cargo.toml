@@ -13,11 +13,12 @@ backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
 backseat-interpreter = { path = "../backseat-interpreter" }
 backseat-ir = { path = "../backseat-ir" }
+# The kinds of the tokens of a token sequence, which `read_env` checks (decision 0015 §2); tests
+# also build their ASTs from source text by parsing and lowering it.
+backseat-syntax = { path = "../backseat-syntax" }
 thiserror.workspace = true
 
 [dev-dependencies]
-# Tests build their ASTs from source text by parsing and lowering it.
-backseat-syntax = { path = "../backseat-syntax" }
 insta.workspace = true
 
 [lints]

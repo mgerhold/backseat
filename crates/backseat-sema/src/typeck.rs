@@ -12,11 +12,12 @@
 //! type of its tail expression, or `Unit` if it has none (decision
 //! 0013-compile-time-blocks, §3).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{ArgumentList, Block, ComptimeBlockId, Expr, ExprId, Function, IntValue, Stmt};
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
+use backseat_ir::Intrinsic;
 
 use crate::database::{Database, Definition};
 use crate::resolve::{check_name_use, function_name_span, node_span, with_primary};
@@ -92,7 +93,10 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             continue;
         };
         let ty = match db.ast().expr(id) {
-            Some(Expr::Call { callee, .. }) => call_type(db, types.get(callee)),
+            Some(Expr::Call { callee, .. }) => intrinsic_callee(db, *callee).map_or_else(
+                || call_type(db, types.get(callee)),
+                |intrinsic| intrinsic_type(intrinsic.return_type()),
+            ),
             Some(Expr::Comptime { operand }) => {
                 comptime_type(db, id, types.get(operand).cloned().unwrap_or(Type::Error))
             }
@@ -113,13 +117,43 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                     .initializer(binding)
                     .and_then(|initializer| types.get(&initializer).cloned())
                     .unwrap_or(Type::Error),
-                Some(Definition::Binding(_) | Definition::BuiltinType(_)) | None => Type::Error,
+                // An intrinsic is no value; a call of it has the intrinsic's
+                // return type.
+                Some(
+                    Definition::Binding(_) | Definition::BuiltinType(_) | Definition::Intrinsic(_),
+                )
+                | None => Type::Error,
             },
             Some(Expr::Unit) => Type::Unit,
             Some(Expr::TokenSequence(_)) => Type::TokenSequence,
             Some(Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
+    }
+}
+
+/// The intrinsic that the callee `callee` of a call names, if it is a name
+/// that denotes an intrinsic (decision 0015-capability-gate, §5).
+pub(crate) fn intrinsic_callee(db: &Database, callee: ExprId) -> Option<Intrinsic> {
+    let Some(Expr::Name(_)) = db.ast().expr(callee) else {
+        return None;
+    };
+    match db.resolve_name_now(callee) {
+        Some(Definition::Intrinsic(intrinsic)) => Some(intrinsic),
+        Some(Definition::Function(_) | Definition::BuiltinType(_) | Definition::Binding(_))
+        | None => None,
+    }
+}
+
+/// The semantic type of the BIR type `ty` of a parameter or the result of
+/// an intrinsic.
+const fn intrinsic_type(ty: backseat_ir::Type) -> Type {
+    match ty {
+        backseat_ir::Type::I32 => Type::I32,
+        backseat_ir::Type::Unit => Type::Unit,
+        backseat_ir::Type::TokenSequence => Type::TokenSequence,
+        // No intrinsic takes or returns a function.
+        backseat_ir::Type::Function(_) => Type::Error,
     }
 }
 
@@ -342,19 +376,25 @@ fn closing_brace_span(db: &Database, function: &Function) -> Option<Span> {
 }
 
 /// Reports the problems of the expression `root` and its subexpressions:
-/// unresolved names, types used as values, out-of-range literals, calls of
-/// values that are not functions and wrong argument counts.
+/// unresolved names, types and intrinsics used as values, out-of-range
+/// literals, calls of values that are not functions, wrong argument counts
+/// and arguments of intrinsics of the wrong type.
 ///
 /// The problems are reported in a pre-order walk, at the `Enter` event of
 /// each expression. The [`ExprWalk`] does not recurse, so deeply nested
 /// calls cannot overflow the call stack.
 fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
+    // The callees of the calls entered so far; a call is entered before its
+    // callee.
+    let mut callees = HashSet::new();
     for event in ExprWalk::new(db.ast(), root) {
         let WalkEvent::Enter(id) = event else {
             continue;
         };
         match db.ast().expr(id) {
-            Some(Expr::Name(name)) => diagnostics.extend(check_name_use(db, id, name)),
+            Some(Expr::Name(name)) => {
+                diagnostics.extend(check_name_use(db, id, name, callees.contains(&id)));
+            }
             Some(Expr::IntLiteral(value)) => {
                 if !in_range(value) {
                     diagnostics.push(
@@ -372,6 +412,11 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                 }
             }
             Some(Expr::Call { callee, args }) => {
+                callees.insert(*callee);
+                if let Some(intrinsic) = intrinsic_callee(db, *callee) {
+                    check_intrinsic_arguments(db, intrinsic, args, diagnostics);
+                    continue;
+                }
                 diagnostics.extend(check_callable(db, *callee));
                 diagnostics.extend(check_call_through_binding(db, *callee));
                 diagnostics.extend(check_argument_count(db, *callee, args));
@@ -490,6 +535,70 @@ fn check_argument_count(db: &Database, callee: ExprId, args: &ArgumentList) -> O
         diagnostic = diagnostic.with_secondary_label(span, "function defined here");
     }
     Some(diagnostic)
+}
+
+/// Reports the problems of the argument list `args` of a call of
+/// `intrinsic` (decision 0015-capability-gate, §2, decision
+/// 0016-token-sequences-and-inject, §3): a wrong number of arguments
+/// (`E0010`), or else each argument whose type is not the type of its
+/// parameter (`E0012`).
+///
+/// Nothing is reported for a [malformed](ArgumentList::is_malformed)
+/// argument list, whose number of arguments may be wrong, or for an
+/// argument with the error type.
+fn check_intrinsic_arguments(
+    db: &Database,
+    intrinsic: Intrinsic,
+    args: &ArgumentList,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if args.is_malformed() {
+        return;
+    }
+    let params = intrinsic.params();
+    if args.len() != params.len() {
+        let supplied = match args.len() {
+            1 => "1 argument was supplied".to_owned(),
+            count => format!("{count} arguments were supplied"),
+        };
+        let expected = match params.len() {
+            1 => "1 argument".to_owned(),
+            count => format!("{count} arguments"),
+        };
+        diagnostics.push(with_primary(
+            Diagnostic::error(format!(
+                "intrinsic `{intrinsic}` takes {expected} but {supplied}"
+            ))
+            .with_code(WRONG_ARGUMENT_COUNT),
+            args.provenance().span(),
+            &format!("expected {expected}"),
+        ));
+        return;
+    }
+    for (&arg, &param) in args.iter().zip(params) {
+        let expected = intrinsic_type(param);
+        let Some(found) = db.type_of_now(arg) else {
+            continue;
+        };
+        if found.is_error() || found == expected {
+            continue;
+        }
+        let expected_text = describe(db, &expected);
+        diagnostics.push(
+            with_primary(
+                Diagnostic::error(format!(
+                    "mismatched types: expected {expected_text}, found {}",
+                    describe(db, &found)
+                ))
+                .with_code(MISMATCHED_TYPES),
+                node_span(db, arg.into()),
+                &format!("expected {expected_text}"),
+            )
+            .with_note(format!(
+                "the parameter of `{intrinsic}` has type {expected_text}"
+            )),
+        );
+    }
 }
 
 /// Describes a type for a diagnostic message: `` `I32` ``, `` `Unit` ``,

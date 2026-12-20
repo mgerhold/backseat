@@ -4,22 +4,35 @@
 //! 0005-milestone-1-grammar §5): Milestone 1 has no `core` library and no
 //! prelude, so the types `I32`, `Unit` (decision 0013-compile-time-blocks,
 //! §4) and `TokenSequence` (decision 0016-token-sequences-and-inject, §2)
-//! are provided by this scope, which contains exactly these three entries.
-//! It is consulted only after the functions of the file, so a function named
-//! `I32`, `Unit` or `TokenSequence` shadows the type. The scope is not a language
-//! rule: it is replaced by the `core` library and the prelude (language
-//! design record §19.1) when these exist, and nothing outside this module
-//! may know which names it contains.
+//! and the compiler intrinsic `read_env` (decision 0015-capability-gate,
+//! §5) are provided by this scope, which contains exactly these four
+//! entries. It is consulted only after the functions of the file, so a
+//! function named `I32`, `Unit`, `TokenSequence` or `read_env` shadows the
+//! built-in entry. The scope is not a language rule: it is replaced by the
+//! `core` library and the prelude (language design record §19.1) when these
+//! exist, and nothing outside this module may know which names it contains.
+
+use backseat_ir::Intrinsic;
 
 use crate::ty::Type;
 
-/// Looks up `name` in the built-in scope and returns the type it names, or
-/// `None` if the scope has no entry with that name.
-pub(crate) fn lookup(name: &str) -> Option<Type> {
+/// An entry of the built-in scope.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Builtin {
+    /// A built-in type.
+    Type(Type),
+    /// A compiler intrinsic, which can only be called.
+    Intrinsic(Intrinsic),
+}
+
+/// Looks up `name` in the built-in scope and returns its entry, or `None`
+/// if the scope has no entry with that name.
+pub(crate) fn lookup(name: &str) -> Option<Builtin> {
     match name {
-        "I32" => Some(Type::I32),
-        "Unit" => Some(Type::Unit),
-        "TokenSequence" => Some(Type::TokenSequence),
+        "I32" => Some(Builtin::Type(Type::I32)),
+        "Unit" => Some(Builtin::Type(Type::Unit)),
+        "TokenSequence" => Some(Builtin::Type(Type::TokenSequence)),
+        "read_env" => Some(Builtin::Intrinsic(Intrinsic::ReadEnv)),
         _ => None,
     }
 }
@@ -29,16 +42,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_scope_contains_exactly_i32_unit_and_token_sequence() {
-        assert_eq!(lookup("I32"), Some(Type::I32));
-        assert_eq!(lookup("Unit"), Some(Type::Unit));
-        assert_eq!(lookup("TokenSequence"), Some(Type::TokenSequence));
+    fn the_scope_contains_exactly_three_types_and_one_intrinsic() {
+        assert_eq!(lookup("I32"), Some(Builtin::Type(Type::I32)));
+        assert_eq!(lookup("Unit"), Some(Builtin::Type(Type::Unit)));
+        assert_eq!(
+            lookup("TokenSequence"),
+            Some(Builtin::Type(Type::TokenSequence))
+        );
+        assert_eq!(
+            lookup("read_env"),
+            Some(Builtin::Intrinsic(Intrinsic::ReadEnv))
+        );
         assert_eq!(lookup("Tokens"), None);
         assert_eq!(lookup("tokenSequence"), None);
         assert_eq!(lookup("unit"), None);
         assert_eq!(lookup("()"), None);
         assert_eq!(lookup("i32"), None);
         assert_eq!(lookup("I64"), None);
+        assert_eq!(lookup("read_environment"), None);
+        assert_eq!(lookup("readEnv"), None);
+        assert_eq!(lookup("inject"), None);
         assert_eq!(lookup(""), None);
     }
 }

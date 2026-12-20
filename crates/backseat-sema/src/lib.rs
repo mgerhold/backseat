@@ -26,11 +26,17 @@
 //! input and keeps it separately, keyed by node IDs. The fourth part of the
 //! input is the [`ExecutionPolicy`] of compile-time evaluations (decision
 //! record 0011-execution-policy, §2): [`Database::new`] uses the default
-//! policy, and [`Database::set_execution_policy`] replaces it.
+//! policy, and [`Database::set_execution_policy`] replaces it. The fifth
+//! part is the **environment** that the intrinsic `read_env` reads, an
+//! [`Environment`] provider (decision 0015-capability-gate, §6):
+//! [`Database::new`] uses an empty environment, and
+//! [`Database::set_environment`] replaces it (see
+//! [Capability gate](#capability-gate)).
 //!
-//! - **Input changes:** [`Database::set_input`] and
-//!   [`Database::set_execution_policy`] replace the input, increment the
-//!   revision and discard *all* derived results. This is the
+//! - **Input changes:** [`Database::set_input`],
+//!   [`Database::set_execution_policy`] and [`Database::set_environment`]
+//!   replace the input, increment the revision and discard *all* derived
+//!   results, the read log of the environment included. This is the
 //!   conservative invalidation that the first implementation may use
 //!   (architecture document §6, §9): there is no dependency tracking yet,
 //!   and no result survives an input change.
@@ -133,15 +139,19 @@
 //!
 //! # Built-in scope
 //!
-//! The types `I32`, `Unit` and `TokenSequence` come from a **provisional
-//! built-in scope**, a bootstrap mechanism (architecture document §13)
-//! isolated in a private module: it contains only these three types
-//! (decision 0013-compile-time-blocks, §4, and decision
-//! 0016-token-sequences-and-inject, §2) and will be replaced by the `core`
-//! library and the prelude. Since the file's functions are looked up first, a
-//! function named `I32`, `Unit` or `TokenSequence` shadows the built-in type,
-//! and `~> I32`, `~> Unit` or `~> TokenSequence` then reports that the name
-//! is not a type.
+//! The types `I32`, `Unit` and `TokenSequence` and the intrinsic `read_env`
+//! come from a **provisional built-in scope**, a bootstrap mechanism
+//! (architecture document §13) isolated in a private module: it contains
+//! only these three types (decision 0013-compile-time-blocks, §4, and
+//! decision 0016-token-sequences-and-inject, §2) and this intrinsic
+//! ([`Definition::Intrinsic`], decision 0015-capability-gate, §5) and will
+//! be replaced by the `core` library and the prelude. Since the file's
+//! functions are looked up first, a function named `I32`, `Unit` or
+//! `TokenSequence` shadows the built-in type, and `~> I32`, `~> Unit` or
+//! `~> TokenSequence` then reports that the name is not a type; a function
+//! named `read_env` shadows the intrinsic. Any other name is unresolved
+//! (`E0005`): there is no fallback that asks the host for an intrinsic it
+//! does not know (decision 0015, §5).
 //!
 //! # Types
 //!
@@ -177,6 +187,13 @@
 //!   so a call with arguments has the wrong argument count, unless its
 //!   argument list is [malformed](backseat_ast::ArgumentList::is_malformed),
 //!   in which case the number of arguments may be wrong and is not checked.
+//! - A **call of an intrinsic** has the intrinsic's return type (`read_env`:
+//!   `I32`), also when its arguments are wrong. The arguments are checked
+//!   against the intrinsic's parameters (`read_env(TokenSequence)`): a wrong
+//!   count is reported at the argument list (`E0010`), an argument of
+//!   another type at the argument (`E0012`). The name of an intrinsic itself
+//!   is no value; anywhere but as a callee it is reported (`E0008`) and has
+//!   the error type.
 //! - The unit literal `unit` has type `Unit`, and a token-sequence literal
 //!   has type `TokenSequence` wherever it appears.
 //! - An error node of the AST has the error type.
@@ -289,8 +306,9 @@
 //!   contexts, outside `comptime` expressions and `comptime let`
 //!   initializers, breadth-first, with the functions of each level in
 //!   declaration order and the calls of each body in source order. A call
-//!   of a compile-time-only function and a literal in a runtime context of a
-//!   function that the graph reaches are reported once each, with the
+//!   of a compile-time-only function, a call of an intrinsic (see
+//!   [Capability gate](#capability-gate)) and a literal in a runtime
+//!   context of a function that the graph reaches are reported once each, with the
 //!   shortest chain of runtime calls from `main`; nothing in the arguments of
 //!   a reported call is reported, and the graph does not continue through
 //!   it. The check is static, on the complete program, and its diagnostics
@@ -308,6 +326,40 @@
 //! type does not suppress the argument count error of its call, because
 //! the count is still known (`answer(missing)` reports the unresolved name
 //! and the argument count); only a malformed argument list does.
+//!
+//! # Capability gate
+//!
+//! The intrinsic `read_env(TokenSequence) ~> I32` reads an environment
+//! variable at compile time, through the capability gate of the
+//! [`ExecutionPolicy`] (decision 0015-capability-gate, §1–§6). Its argument
+//! names the variable: `` read_env(`{ PORT }`) `` reads `PORT`.
+//!
+//! - **Compile-time only:** a call of an intrinsic is a compile-time-only
+//!   operation, like a call of a compile-time-only function: a call that the
+//!   runtime call graph reaches is reported (`E0048`, see
+//!   [Token sequences](#token-sequences)), and a function containing one
+//!   gets a body that traps in native code. In BIR, the call is an intrinsic
+//!   terminator (`%0 = intrinsic read_env(const tokens0) on_return bb1`).
+//! - **Order of the checks:** the interpreter asks the host, which checks,
+//!   in this order: the form of the argument, exactly one non-trivia token
+//!   that is an identifier, the variable's name (otherwise `E0047`); the
+//!   gate, the capability `Capability::ReadEnv(name)` in the policy's
+//!   `capabilities` (otherwise `E0045`, and the environment is not read);
+//!   the read; and the value, a decimal `I32` with an optional `-` and
+//!   without whitespace (otherwise `E0046`, also for an unset variable or a
+//!   value that is not valid Unicode). A refused read fails the evaluation,
+//!   or rolls back the block, that executes it. Values never appear in a
+//!   diagnostic.
+//! - **Read log:** within a revision, each variable is read from the
+//!   [`Environment`] at most once; the answer, also "not set", is recorded,
+//!   and every later read of the variable uses it. The log is not rolled
+//!   back with a block, survives cancellation and the repetition of an
+//!   abandoned run, and is cleared with every input change, so a new
+//!   revision reads again (decision 0015, §6). A run that is repeated
+//!   therefore sees the same answers and never reads twice.
+//! - **Provider:** the database never reads the process environment itself.
+//!   [`Environment`] is implemented for a fixed
+//!   [`BTreeMap<String, String>`](std::collections::BTreeMap), for tests.
 //!
 //! # Entry point
 //!
@@ -353,8 +405,8 @@
 //! | `E0004` | Duplicate function | ``function `f` is defined more than once`` | the duplicate's name | the first definition's name |
 //! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` | the name | |
 //! | `E0006` | Unknown type name | ``unknown type `i32` `` | the type name | |
-//! | `E0007` | Type name that denotes a function | `` `f` is not a type`` | the type name | the function's name |
-//! | `E0008` | Name in an expression that denotes a type | `` `I32` is a type, not a value`` (help for `Unit`: ``the unit value is written `unit` ``) | the name | |
+//! | `E0007` | Type name that denotes a function or an intrinsic | `` `f` is not a type``, `` `read_env` is not a type`` | the type name (for an intrinsic: "expected a type, found an intrinsic") | the function's name |
+//! | `E0008` | Name in an expression that denotes a type, or an intrinsic that is not called | `` `I32` is a type, not a value`` (help for `Unit`: ``the unit value is written `unit` ``), ``intrinsic `read_env` is not a value`` (help: ``call it: `read_env(…)` ``) | the name (for an intrinsic: "intrinsics can only be called") | |
 //! | `E0038` | Compile-time-only binding used in a runtime context | `` `value` is a compile-time-only binding and cannot be used at runtime`` (help: ``transfer its value to runtime with `comptime value` ``) | the name: "used at runtime here" | the binding's name: "bound at compile time here" |
 //!
 //! Type checking reports:
@@ -362,9 +414,10 @@
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
 //! | `E0009` | Integer literal above 2 147 483 647 | ``integer literal `0x8000_0000` is out of range for `I32` `` (note: ``the maximum value is 2147483647``) | the literal | |
-//! | `E0010` | Call with the wrong number of arguments | ``function `answer` takes 0 arguments but 1 argument was supplied`` | the argument list, from `(` to `)` | the called function's name |
+//! | `E0010` | Call with the wrong number of arguments | ``function `answer` takes 0 arguments but 1 argument was supplied``, ``intrinsic `read_env` takes 1 argument but 0 arguments were supplied`` | the argument list, from `(` to `)` (for an intrinsic: "expected 1 argument") | the called function's name; none for an intrinsic |
 //! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable``, `` `unit` of type `Unit` is not callable``, `` `t` of type `TokenSequence` is not callable`` | the callee | |
 //! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` ``, ``expected `Unit`, found `I32` `` or ``expected `I32`, found `TokenSequence` `` (help: ``call the function: `answer()` `` if calling the function returns the expected type) | the tail expression | the return type |
+//! | `E0012` | Argument of an intrinsic of the wrong type | ``mismatched types: expected `TokenSequence`, found `I32` `` (note: ``the parameter of `read_env` has type `TokenSequence` ``) | the argument: ``expected `TokenSequence` `` | |
 //! | `E0013` | Body without a tail expression in a function that does not return `Unit` | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type; the `;` of the last statement if it is an expression statement of the return type: "remove this `;` to return the value" |
 //! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime``, ``cannot transfer a value of type `Unit` to runtime``, ``cannot transfer a value of type `TokenSequence` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
 //! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
@@ -375,6 +428,7 @@
 //! | --- | --- | --- | --- | --- |
 //! | `E0048` | A call of a compile-time-only function reachable at runtime | `` `make` can only be called at compile time`` (notes: ``runtime call chain: main → emit``, `` `make` returns a `TokenSequence`, which exists only at compile time``; help: ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = make();` ``) | the call: "called at runtime here" | each call of the runtime chain, innermost first, at most 8: "`emit` is called at runtime here" |
 //! | `E0048` | A token-sequence literal reachable at runtime | `a token sequence can only be created at compile time` (note: the runtime call chain; help: `create it in a function that only compile-time code calls`) | the literal: "created at runtime here" | as above |
+//! | `E0048` | A call of an intrinsic reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is not `main` and returns `I32`, otherwise the call itself) | the call: "called at runtime here" | as above |
 //!
 //! The note names the whole chain from `main`, also `main` alone; a chain of
 //! more than eight functions is shortened like the note of `E0044`.
@@ -388,6 +442,17 @@
 //! | `E0042` | An evaluation or a block's run exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be an endless loop or a very long computation`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0043` | An evaluation or a block's run exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0044` | An evaluation or a block's run is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, from a block `nesting: comptime@7:1 → f0 → f1 (3 levels)`; help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | |
+//!
+//! The capability gate reports (see [Capability gate](#capability-gate)); the
+//! primary label is the intrinsic call, the evaluation or the block's
+//! `comptime` is labeled "evaluated at compile time here", and the frames of
+//! the call stack are labeled like those of `E0042`:
+//!
+//! | Code | Problem | Message | Primary label |
+//! | --- | --- | --- | --- |
+//! | `E0045` | A read without the capability | ``reading the environment variable `PORT` at compile time is not permitted`` (note: ``capabilities are granted through the execution policy of the driver API; the command line grants none``; help: ``grant `Capability::ReadEnv("PORT")` to read `PORT` ``) | ``needs the capability `ReadEnv(PORT)` `` |
+//! | `E0046` | A variable that is not set, or whose value is not valid Unicode or not an `I32` | ``environment variable `PORT` is not set``, ``the value of the environment variable `PORT` is not valid Unicode``, ``the value of the environment variable `PORT` is not an `I32` `` (help: ``set `PORT` to a decimal integer from -2147483648 to 2147483647``) | "read at compile time here" |
+//! | `E0047` | An argument that is not a single identifier | ``the argument of `read_env` is not a single identifier`` (help: ``write the name as the only token: `read_env(`{ PORT }`)` ``) | "expected one identifier, the variable's name" |
 //!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was
@@ -492,8 +557,13 @@
 //! - **Calls** become call terminators (`%0 = call const fn1() on_return
 //!   bb1`) whose callee is the constant of the called function; the code
 //!   after the call continues in a fresh block. In an error-free file the
-//!   callee is always a name that denotes a function and there are no
-//!   arguments; anything else is an internal error.
+//!   callee is always a name that denotes a function or an intrinsic, and a
+//!   call of a function has no arguments; anything else is an internal
+//!   error.
+//! - **Intrinsic calls** become intrinsic terminators (`%0 = intrinsic
+//!   read_env(const tokens0) on_return bb1`). An argument that is a call is
+//!   evaluated first into a fresh local, which the intrinsic call then
+//!   copies (`copy %1`); any other argument is a constant.
 //! - **Transfers** (`comptime` expressions in a runtime context) become an
 //!   assignment of the constant of their memoized value (`%0 = const 42:
 //!   I32`), with the span of the `comptime` expression; the computation is
@@ -512,10 +582,11 @@
 //!
 //! Besides a transfer, the only expression that can contain another
 //! expression is a call, whose callee is a name and whose argument list is
-//! empty in an error-free file. Every expression is therefore a literal, a
-//! name or a transfer, assigned to its destination, or a call that stores
-//! its result in its destination directly, and no further temporary locals
-//! are needed. A function name as the tail expression of a function is
+//! empty in an error-free file, except for the arguments of an intrinsic
+//! call. Every expression is therefore a literal, a name or a transfer,
+//! assigned to its destination, or a call that stores its result in its
+//! destination directly, and only an intrinsic argument that is a call
+//! needs a further temporary local. A function name as the tail expression of a function is
 //! rejected by type checking, since no type expression denotes a function
 //! type.
 //!
@@ -661,8 +732,11 @@
 //! - [`InterpretError::NotPerformed`]: the function or a function it calls
 //!   has no BIR because of reported errors, a failed evaluation or a
 //!   compile-time cycle included.
-//! - [`InterpretError::Failed`]: the run exhausted its step budget or
-//!   exceeded the call-depth limit, with the interpreter's
+//! - [`InterpretError::Failed`]: the run exhausted its step budget,
+//!   exceeded the call-depth limit or executed a read that the capability
+//!   gate refused ([`Refusal::Denied`], [`Refusal::Rejected`]; the innermost
+//!   stack entry is then the intrinsic call, without a function), with the
+//!   interpreter's
 //!   [`EvaluationError`] and its frame stack, innermost first; the entry
 //!   frame is last. Sema re-exports the types of its fields
 //!   ([`EvaluationErrorKind`], [`Refusal`], [`FrameInfo`]), so that a caller
@@ -750,7 +824,9 @@ mod builtins;
 mod construct;
 mod database;
 mod entry_point;
+mod environment;
 mod evaluation;
+mod intrinsics;
 mod resolve;
 mod runtime;
 mod scope;
@@ -760,12 +836,13 @@ mod typeck;
 mod walk;
 
 pub use backseat_interpreter::{
-    CancellationFlag, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Refusal,
-    TokenSequenceHandle, Value,
+    CancellationFlag, Capability, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo,
+    Refusal, TokenSequenceHandle, Value,
 };
 pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
 pub use construct::{BlockFailure, BlockOutcome, BlockResult};
 pub use database::{Database, Definition, FunctionSignature, Revision};
+pub use environment::Environment;
 pub use evaluation::{
     Canceled, EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError,
 };

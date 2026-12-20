@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use backseat_base::Span;
 use backseat_ir::{
-    BlockId, FuncId, Function, LocalId, Operand, Place, StatementKind, TerminatorKind,
+    BlockId, FuncId, Function, Intrinsic, LocalId, Operand, Place, StatementKind, TerminatorKind,
 };
 
 use crate::error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError, Stopped};
@@ -212,7 +212,8 @@ impl Evaluator<'_> {
         if let Some(statement) = block.statements.get(self.current.statement) {
             match &statement.kind {
                 StatementKind::Assign { place, value } => {
-                    self.current.store(place.local(), operand_value(*value))?;
+                    let value = self.current.operand(*value)?;
+                    self.current.store(place.local(), value)?;
                 }
             }
             self.current.statement += 1;
@@ -238,6 +239,60 @@ impl Evaluator<'_> {
                     target: *target,
                 });
                 Ok(None)
+            }
+            TerminatorKind::Intrinsic {
+                intrinsic,
+                args,
+                destination,
+                target,
+            } => {
+                let value = self.intrinsic(*intrinsic, args, terminator.span)?;
+                self.current.store(destination.local(), value)?;
+                self.current.block = *target;
+                self.current.statement = 0;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Executes the call of the intrinsic `intrinsic` with `args` by the
+    /// intrinsic terminator with `span` (decision 0015 §2): requests the
+    /// intrinsic's operation from the host and returns its result. It pushes
+    /// no frame.
+    ///
+    /// If the call fails, its innermost stack entry has no function and the
+    /// span of the terminator.
+    fn intrinsic(
+        &self,
+        intrinsic: Intrinsic,
+        args: &[Operand],
+        span: Option<Span>,
+    ) -> Result<Value, Failure> {
+        let at_call = |halt| Failure {
+            halt,
+            call: Some(FrameInfo {
+                function: None,
+                call_span: span,
+            }),
+        };
+        let args = args
+            .iter()
+            .map(|&arg| self.current.operand(arg))
+            .collect::<Result<Vec<Value>, InternalError>>()?;
+        let mismatch = || {
+            at_call(Halt::Failed(EvaluationErrorKind::Internal(
+                InternalError::IntrinsicArguments { intrinsic },
+            )))
+        };
+        match intrinsic {
+            Intrinsic::ReadEnv => {
+                let [Value::TokenSequence(name)] = args[..] else {
+                    return Err(mismatch());
+                };
+                self.host
+                    .read_env(name)
+                    .map(Value::I32)
+                    .map_err(|error| at_call(halt(error)))
             }
         }
     }
@@ -266,7 +321,7 @@ impl Evaluator<'_> {
         args: &[Operand],
         span: Option<Span>,
     ) -> Result<Frame, Failure> {
-        let callee = match operand_value(callee) {
+        let callee = match self.current.operand(callee)? {
             Value::Function(callee) => callee,
             value @ (Value::I32(_) | Value::Unit | Value::TokenSequence(_)) => {
                 return Err(InternalError::NotAFunction { callee: value }.into());
@@ -286,18 +341,17 @@ impl Evaluator<'_> {
                 EvaluationErrorKind::CallDepthExceeded { limit },
             )));
         }
-        let function = self.host.function(callee).map_err(|error| {
-            // A canceled request stops the evaluation like the flag would before the
-            // callee's first step: the failing call is the innermost stack entry, which
-            // is the callee's frame in that case. An abandoned request stops it the same
-            // way, with its own kind.
-            at_call(match error {
-                HostError::Refused(refusal) => Halt::Failed(EvaluationErrorKind::Host(refusal)),
-                HostError::Canceled => Halt::Canceled,
-                HostError::Abandoned => Halt::Abandoned,
-            })
-        })?;
-        let args = args.iter().copied().map(operand_value).collect();
+        // A canceled request stops the evaluation like the flag would before the callee's
+        // first step: the failing call is the innermost stack entry, which is the callee's
+        // frame in that case. An abandoned request stops it the same way, with its own kind.
+        let function = self
+            .host
+            .function(callee)
+            .map_err(|error| at_call(halt(error)))?;
+        let args = args
+            .iter()
+            .map(|&arg| self.current.operand(arg))
+            .collect::<Result<_, _>>()?;
         Frame::new(function, Some(callee), span, args)
             .map_err(|error| at_call(Halt::Failed(EvaluationErrorKind::Internal(error))))
     }
@@ -361,6 +415,15 @@ impl Frame {
         Ok(())
     }
 
+    /// The value of `operand`: a constant, or the value of the copied
+    /// place's local, which must be assigned.
+    fn operand(&self, operand: Operand) -> Result<Value, InternalError> {
+        match operand {
+            Operand::Constant(constant) => Ok(constant.into()),
+            Operand::Copy(place) => self.read(place.local()),
+        }
+    }
+
     /// The value of `local`, which must be assigned.
     fn read(&self, local: LocalId) -> Result<Value, InternalError> {
         usize::try_from(local.index())
@@ -379,9 +442,12 @@ impl Frame {
     }
 }
 
-/// The value of `operand`.
-fn operand_value(operand: Operand) -> Value {
-    match operand {
-        Operand::Constant(constant) => constant.into(),
+/// How the evaluation stops when the host does not serve a request with
+/// `error`: a refusal fails it, a canceled or abandoned request stops it.
+fn halt(error: HostError) -> Halt {
+    match error {
+        HostError::Refused(refusal) => Halt::Failed(EvaluationErrorKind::Host(refusal)),
+        HostError::Canceled => Halt::Canceled,
+        HostError::Abandoned => Halt::Abandoned,
     }
 }

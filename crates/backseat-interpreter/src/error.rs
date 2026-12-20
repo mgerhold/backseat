@@ -1,7 +1,7 @@
 //! The structured error of an evaluation.
 
 use backseat_base::Span;
-use backseat_ir::{BlockId, FuncId, LocalId, Type};
+use backseat_ir::{BlockId, FuncId, Intrinsic, LocalId, Type};
 
 use crate::host::Refusal;
 use crate::value::Value;
@@ -45,7 +45,10 @@ pub struct EvaluationError {
     /// If a call fails (for example because the host refuses the callee or
     /// the call would exceed the call-depth limit), the failing call is the
     /// innermost entry: the callee and the span of the failing call
-    /// terminator, although no frame was pushed for it.
+    /// terminator, although no frame was pushed for it. If a call of an
+    /// intrinsic fails, its innermost entry has no function and the span of
+    /// the intrinsic terminator (decision 0015 §4); the entry frame is the
+    /// only other entry without a function, and it has no call span.
     pub stack: Vec<FrameInfo>,
 }
 
@@ -85,10 +88,12 @@ pub enum EvaluationErrorKind {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FrameInfo {
     /// The function of the frame; `None` for the entry frame (the
-    /// evaluation unit).
+    /// evaluation unit) and for a failing call of an intrinsic, which has no
+    /// function.
     pub function: Option<FuncId>,
-    /// The span of the call terminator that created the frame; `None` for
-    /// the entry frame and for calls without a span.
+    /// The span of the call terminator that created the frame, or of the
+    /// failing intrinsic terminator; `None` for the entry frame and for
+    /// calls without a span.
     pub call_span: Option<Span>,
 }
 
@@ -99,7 +104,9 @@ pub struct FrameInfo {
 fn host_message(refusal: &Refusal) -> String {
     match refusal {
         Refusal::Internal(description) => format!("internal compiler error: {description}"),
-        Refusal::HasErrors | Refusal::Cycle { .. } => refusal.to_string(),
+        Refusal::HasErrors | Refusal::Cycle { .. } | Refusal::Denied(_) | Refusal::Rejected => {
+            refusal.to_string()
+        }
     }
 }
 
@@ -160,6 +167,13 @@ pub enum InternalError {
         expected: usize,
         /// Number of passed arguments.
         found: usize,
+    },
+    /// The arguments of a call of an intrinsic do not match the
+    /// intrinsic's parameters in number or type.
+    #[error("the arguments do not match the parameters of intrinsic {intrinsic}")]
+    IntrinsicArguments {
+        /// The called intrinsic.
+        intrinsic: Intrinsic,
     },
 }
 
@@ -268,6 +282,12 @@ mod tests {
                     found: 0,
                 },
                 "expected 1 arguments, found 0",
+            ),
+            (
+                InternalError::IntrinsicArguments {
+                    intrinsic: Intrinsic::ReadEnv,
+                },
+                "the arguments do not match the parameters of intrinsic read_env",
             ),
         ];
         for (error, text) in cases {
