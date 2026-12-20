@@ -10,7 +10,7 @@ Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#19
 
 Rules marked **provisional** apply to Milestone 2 only. They are expected to be replaced or extended by the decisions of the features that need them, and must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
-Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241); proposed, takes effect when decision 0017 is accepted): parameters of Milestone 3a.1 are looked up after the bindings and before the functions, and a parameter used in a compile-time context is `E0054` ([§6](#6-scoping-and-name-resolution)). The other rules of this record stay valid.
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): parameters of Milestone 3a.1 are looked up after the bindings and before the functions, and a parameter used in a compile-time context is `E0054` ([§6](#6-scoping-and-name-resolution)). The other rules of this record stay valid.
 
 ## Context
 

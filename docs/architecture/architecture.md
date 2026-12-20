@@ -329,7 +329,7 @@ The compiler emits object code and links an executable in the initial vertical s
 
 For the initial slice, [decision 0006](../decisions/0006-entry-point-and-linking.md) fixes the entry-point ABI (a generated C-ABI `main` wrapper around the Backseat `main`; exit status = low 8 bits of the `I32` result), internal linkage with plain symbol names, the object settings (generic `x86-64` CPU, PIC, default code model, no optimization) and native linking (`clang --target=… -fuse-ld=lld` as linker driver, dynamically against glibc, overridable with `BACKSEAT_LINKER`).
 
-*Milestone 3a.1* (proposed in [decision 0017](../decisions/0017-first-output-slice.md#6-symbol-names-namespace-and-linkage)): extern C functions (`unsafe extern function putchar(c: I32) ~> I32;`) are the first external symbols: LLVM declarations with external linkage, the C calling convention and their verbatim names, resolved against libc by the linker. The compile-time interpreter never calls them; the host refuses such a call (`E0050`).
+*Milestone 3a.1* ([decision 0017](../decisions/0017-first-output-slice.md#6-symbol-names-namespace-and-linkage)): extern C functions (`unsafe extern function putchar(c: I32) ~> I32;`) are the first external symbols: LLVM declarations with external linkage, the C calling convention and their verbatim names, resolved against libc by the linker. The compile-time interpreter never calls them; the host refuses such a call (`E0050`).
 
 ## 12. Shared tooling, diagnostics and execution policy
 

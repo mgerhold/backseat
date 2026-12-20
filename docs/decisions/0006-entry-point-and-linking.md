@@ -6,7 +6,7 @@
 
 Amended 2026-12-02 (approved by the project owner): inputs must have the extension `.bs`; an explicit `-o` naming the input is rejected as well; an empty `BACKSEAT_LINKER` counts as unset (#79); see [§7](#7-linker-discovery-and-environment) and [§8](#8-output-and-temporary-files).
 
-Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241); proposed, takes effect when decision 0017 is accepted): extern C functions of Milestone 3a.1. `E0002` becomes reachable with parameters ([§2](#2-accepted-signatures-and-diagnostics)); an extern function is an LLVM declaration with external linkage under its verbatim C name, and an extern function named `main` is rejected (`E0053`) ([§3](#3-symbol-naming-and-linkage)); extern functions use the C calling convention ([§4](#4-calling-convention)). The other rules of this record stay valid.
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): extern C functions of Milestone 3a.1. `E0002` becomes reachable with parameters ([§2](#2-accepted-signatures-and-diagnostics)); an extern function is an LLVM declaration with external linkage under its verbatim C name, and an extern function named `main` is rejected (`E0053`) ([§3](#3-symbol-naming-and-linkage)); extern functions use the C calling convention ([§4](#4-calling-convention)). The other rules of this record stay valid.
 
 ## Context
 

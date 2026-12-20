@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (owner approval pending, [#241](https://github.com/mgerhold/backseat/issues/241)). The project owner decided to add the slice on 2026-12-20 and answered the questions of this record before drafting ([#241](https://github.com/mgerhold/backseat/issues/241), comments "Owner preferences (planning, rounds 1–2, 2026-12-20)" and "Owner preferences (planning, round 3, 2026-12-20)"; the answers are numbered 1–11 there). The column "Source" in the overview records where each answer came from: "owner (n)" is answer n on #241, "proposed" is a detail that this record fills in and that the owner approves with it.
+*Accepted* (approved by the project owner, 2026-12-20, [#241](https://github.com/mgerhold/backseat/issues/241)). The project owner decided to add the slice on 2026-12-20 and answered the questions of this record before drafting ([#241](https://github.com/mgerhold/backseat/issues/241), comments "Owner preferences (planning, rounds 1–2, 2026-12-20)" and "Owner preferences (planning, round 3, 2026-12-20)"; the answers are numbered 1–11 there). In the review of PR [#242](https://github.com/mgerhold/backseat/pull/242) (#241, comment "Owner preferences (review of PR #242, 2026-12-20)"), the owner kept the roadmap section §5.1.1 (A), allowed injected extern declarations (B), required a `;` after an unsafe block used as a statement, provisionally (C), and accepted all other proposed details. The column "Source" in the overview records where each answer came from: "owner (n)" is answer n on #241, "owner (review)" a decision of the review; rules marked "proposed" were proposed by this record and accepted by the owner with it.
 
 This record amends the roadmap (§1 and §5, a new section [§5.1.1](../architecture/roadmap.md#511-milestone-3a1--first-output)), [decision 0002](0002-test-fixture-conventions.md) (the differential check §4), [decision 0005](0005-milestone-1-grammar.md) (keywords §4, punctuation §7, the grammar §8, the structural stage §10), [decision 0006](0006-entry-point-and-linking.md) (signatures §2, symbols and linkage §3, calling convention §4), [decision 0008](0008-formatting-rules.md) (blank lines §3, declarations §4, calls and width §6), [decision 0009](0009-compile-time-expressions.md) (lookup §6), [decision 0010](0010-interpreter-and-host-interface.md) (execution §3, host refusals §4, program errors §8, differential execution §9) and [decision 0013](0013-compile-time-blocks.md) (rejected forms §5); see [§12](#12-amendments).
 
@@ -29,11 +29,11 @@ Guiding principle, as in decisions 0005, 0009 and 0013: **accept the smallest se
 
 | # | Question | Rule | Source |
 | --- | --- | --- | --- |
-| 1 | Roadmap | a new slice "Milestone 3a.1 — First output" after 3a, as roadmap §5.1.1; 3b and 3c keep their names and section numbers | owner (1), proposed (section number, deliverables, criteria) |
+| 1 | Roadmap | a new slice "Milestone 3a.1 — First output" after 3a, as roadmap §5.1.1; 3b and 3c keep their names and section numbers | owner (1; review: section number), proposed (deliverables, criteria) |
 | 2 | Parameters | `name: Type`, comma-separated, trailing comma allowed; every built-in type; a `TokenSequence` parameter makes the function compile-time-only; parameters are immutable runtime values, and using one in a compile-time context is an error | owner (2), proposed (lookup, duplicates, codes) |
-| 3 | Extern declarations | `unsafe extern function name(params) ~> Type;` without a body, only among the declarations; the C ABI is implied; `extern` without `unsafe` is an error | owner (3, 5, 7), proposed (signature types, recovery) |
+| 3 | Extern declarations | `unsafe extern function name(params) ~> Type;` without a body, only among the declarations; the C ABI is implied; `extern` without `unsafe` is an error | owner (3, 5, 7; review: injection), proposed (signature types, recovery) |
 | 4 | Unsafe calls | extern functions are unsafe; a call of one needs an unsafe context; user-defined unsafe functions are not part of the slice | owner (4, 5), proposed (what counts as the context) |
-| 5 | `unsafe` blocks | `unsafe { … }` is an expression with statements and an optional tail, like a body; its value is the tail, or `unit`; allowed wherever an expression is | owner (6), proposed (no bindings, `;` after it as a statement) |
+| 5 | `unsafe` blocks | `unsafe { … }` is an expression with statements and an optional tail, like a body; its value is the tail, or `unit`; allowed wherever an expression is | owner (6; review: `;` after it as a statement), proposed (no bindings) |
 | 6 | Symbols and linkage | the extern name is the C symbol verbatim; one namespace with the other functions; `extern function main` is rejected; Backseat functions keep internal linkage | owner (7), proposed (code of the `main` error) |
 | 7 | Compile time | an extern call at compile time is detected during evaluation: the host refuses it, and `E0050` carries the call chain | owner (8), proposed (refusal type, labels) |
 | 8 | Testing | fixtures check `stdout` with the existing key; a differential run that stops at an extern call is not applicable, and only the native result is checked | owner (9), proposed (harness types) |
@@ -45,7 +45,7 @@ Guiding principle, as in decisions 0005, 0009 and 0013: **accept the smallest se
 ### 1. Roadmap placement
 
 - **Name and position** (owner 1): "Milestone 3a.1 — First output", inserted after Milestone 3a. Milestones 3b and 3c keep their names.
-- **Section** (proposed): the slice becomes roadmap **§5.1.1**, directly after the content of §5.1 (3a) and before §5.2 (3b). The number mirrors the name (3a → §5.1, 3a.1 → §5.1.1), and §5.2 and §5.3 keep their numbers, so every existing link and reference to 3b and 3c stays valid (owner 1: "References to 3b/3c stay unchanged"). The slice is not metaprogramming; the note at the start of §5 says so and names this record.
+- **Section** (owner, review A): the slice becomes roadmap **§5.1.1**, directly after the content of §5.1 (3a) and before §5.2 (3b). The number mirrors the name (3a → §5.1, 3a.1 → §5.1.1), and §5.2 and §5.3 keep their numbers, so every existing link and reference to 3b and 3c stays valid (owner 1: "References to 3b/3c stay unchanged"). The slice is not metaprogramming; the note at the start of §5 says so and names this record.
 - **§1** gets a row "3a.1 | First output | Calls into C and the runtime/compile-time boundary for external code" between 3a and 3b.
 - **Deliverables, reference program, acceptance criteria and exclusions** are in the new roadmap section. The criteria (proposed):
   1. The reference program builds, prints `Hi` and a line feed, and exits with status 0 on x86-64 Linux; a fixture checks its standard output.
@@ -81,7 +81,7 @@ Guiding principle, as in decisions 0005, 0009 and 0013: **accept the smallest se
 - **Types in an extern signature** (proposed, provisional): `I32` is C `int` (32-bit two's complement on the target) and is allowed for parameters and the return type; `Unit` is allowed only as the return type, where it is C `void`. A `Unit` parameter and `TokenSequence` anywhere in the signature have no C counterpart and are the new error **`E0053`** (proposed code), at the type. C's `void f(void)` is written `unsafe extern function f() ~> Unit;`.
 - **Parameter names** of an extern declaration are required by the grammar and have no meaning beyond documentation and diagnostics; duplicates are still `E0004`.
 - **Not supported:** variadic functions (`printf`), pointers and other C types, `noreturn` (C's `exit` is declared `~> Unit`), and attributes. Each is a syntax or type error today.
-- **Injection** (proposed): an extern declaration is a declaration like a function, so `inject` may generate one; it is then checked like a declaration of the file. Nothing in this slice needs it, and rejecting it would need a reason of its own (an injected compile-time block is rejected because a block has no source position for its name, decision 0016 §4; an extern declaration has no such problem).
+- **Injection** (owner, review B): an extern declaration is a declaration like a function, so `inject` may generate one; it is then checked like a declaration of the file. Nothing in this slice needs it, and rejecting it would need a reason of its own (an injected compile-time block is rejected because a block has no source position for its name, decision 0016 §4; an extern declaration has no such problem).
 
 ### 4. Unsafe functions and unsafe contexts
 
@@ -96,7 +96,7 @@ Guiding principle, as in decisions 0005, 0009 and 0013: **accept the smallest se
 
 - **Form** (owner 6): `unsafe { … }` is an **expression**. Its contents are statements followed by an optional tail expression, like a body; its value is the value of the tail, or `unit` without one, and its type is the tail's type, or `Unit`. It is allowed wherever an expression is: as a tail, in an expression statement, as an argument, as the operand of `comptime`, inside a compile-time block.
 - **Statements** (proposed, provisional): expression statements only, as in a compile-time block ([decision 0013 §2](0013-compile-time-blocks.md#2-statements-in-a-block)). A `comptime let` in an unsafe block is "bindings are not supported in unsafe blocks yet" (`E0023`): a binding inside a nested block needs a decision on block scopes, which this slice does not need. Allowing it later is not breaking.
-- **As a statement** (proposed): an unsafe block followed by more of the body needs a `;` like every expression statement: `unsafe { putchar(72); };`. There is no exception for block-like expressions as in Rust, because the grammar has none yet; a later rule that drops the `;` only makes rejected programs valid. The reference program avoids it by making the block the tail ([Examples](#examples)).
+- **As a statement** (owner, review C; provisional): an unsafe block followed by more of the body needs a `;` like every expression statement: `unsafe { putchar(72); };`. There is no exception for block-like expressions as in Rust, because the grammar has none yet; a later rule that drops the `;` only makes rejected programs valid. The rule is the starting point for later block-like expressions such as `if` and `while`, which decide the question again. The reference program avoids it by making the block the tail ([Examples](#examples)).
 - **Not a primary** (proposed): an unsafe block is an expression of its own (like a `comptime` expression), not a primary, so it takes no call suffix: in `unsafe { f }()`, the `(` is an unexpected token.
 - **Parsing** (proposed): the expression stage parses the contents of an unsafe block recursively, with the rules of decision 0005 §10 (only the first problem of a body is reported). `unsafe` followed by anything but `{` is `E0021` ("expected `{`, found …", help: "an unsafe block is written `unsafe { … }`"). A `{` without `unsafe` stays "nested blocks are not supported yet" (`E0023`).
 - **BIR** (proposed): an unsafe block has no representation in BIR; its statements and tail are lowered in place like those of a body. Unsafety is checked before BIR is built.
@@ -192,7 +192,7 @@ error[E0050]: `putchar` can't be called at compile time
 
 ### 12. Amendments
 
-Each amended record gets a dated note in its Status and short notes in the amended sections, in the style of the earlier amendments; they take effect when this record is accepted.
+Each amended record gets a dated note in its Status and short notes in the amended sections, in the style of the earlier amendments.
 
 - **[Roadmap](../architecture/roadmap.md):** §1 gets the row of Milestone 3a.1; §5 gets a note naming this record and the new section §5.1.1; §5.2 and §5.3 keep their numbers.
 - **[Decision 0002](0002-test-fixture-conventions.md) §4:** a differential run that stops at an extern call is not applicable ([§8](#8-testing-and-differential-execution)).
@@ -385,21 +385,21 @@ The owner chose among options with their consequences on #241; the alternatives 
 - **Blank lines** (owner 10): **consecutive extern declarations without blank lines**, as a group like C prototypes. Compact, but a second rule for declarations, and the formatter would have to decide when a group ends. The owner chose one blank line between every two declarations.
 - **Character literals** (owner 11): `'H'` as an `I32` literal would make the reference program readable, but needs a decision on the character type and escapes; the reference program uses character codes.
 - **Proposed details:**
-  - **Roadmap section numbers:** a new §5.2 with 3b and 3c moved to §5.3 and §5.4 reads more naturally but breaks the anchors of §5.2 and §5.3; a top-level section would move Milestones 4–6, which decision 0012 §5 avoided for the same reason.
+  - **Roadmap section numbers** (owner, review A): a new §5.2 with 3b and 3c moved to §5.3 and §5.4 reads more naturally but breaks the anchors of §5.2 and §5.3; a top-level section would move Milestones 4–6, which decision 0012 §5 avoided for the same reason.
   - **`:` as a token of its own** (`Colon`). Clearer in the token dump, but `=` set the precedent of staying a `Punct`, and a later `::` needs its own decision either way.
   - **Bindings in unsafe blocks.** They would need block scopes; rejecting them now is not breaking.
-  - **No `;` after an unsafe block in statement position** (Rust's rule for block-like expressions). Friendlier, but an exception that the grammar does not have yet; adding it later only makes rejected programs valid.
+  - **No `;` after an unsafe block in statement position** (Rust's rule for block-like expressions). Friendlier, but an exception that the grammar does not have yet, and it would decide the rule for every later block-like expression (`if`, `while`) before those are designed; adding it later only makes rejected programs valid. Rejected by the owner in the review (C) in favor of a provisional `;`.
   - **One code for every missing `unsafe`** (`E0051` and `E0052` together). Both say "add `unsafe`", but at different places (around a call, before a declaration) and in different stages (type checking, syntax).
   - **`E0001` for an extern `main`** instead of `E0053`. It would point at the end of the file, not at the declaration that causes the problem.
   - **`E0038` for a parameter at compile time.** The opposite direction; its message and help ("transfer its value to runtime") would be wrong.
   - **`Refusal::Rejected` with a recorded reason** for an extern call, as for failed intrinsics. The driver's `interpret_main` could then not tell why the run stopped, which the differential check needs; a variant of its own names the function.
   - **Allowing `Unit` parameters in extern signatures** and erasing them, as for Backseat functions. A C function has no such parameter; rejecting it is clearer and can be relaxed.
-  - **Rejecting injected extern declarations.** A rule without a reason; an injected extern declaration has a provenance and a name like an injected function.
+  - **Rejecting injected extern declarations** (`E0023`, like injected compile-time blocks). A rule without a reason; an injected extern declaration has a provenance and a name like an injected function. Rejected by the owner in the review (B).
 
 ## Consequences
 
 - **Documents changed with this record** ([§12](#12-amendments)): the roadmap (§1, §5, new §5.1.1), decisions 0002, 0005, 0006, 0008, 0009, 0010 and 0013 (Status notes and short notes in the amended sections), the language design record (§9, §21.2, §25.2), the architecture document (§11), the README and the book's summary. Development §6.1 and §7 are updated by the implementing tasks, as for earlier codes.
-- **Proposed split into tasks** (the epic, stories and tasks are created after this record is accepted, #241). Every task adds its diagnostics, tests and documentation; the order follows the pipeline:
+- **Proposed split into tasks** (the epic, stories and tasks are created after this record is merged, #241). Every task adds its diagnostics, tests and documentation; the order follows the pipeline:
   1. **Syntax:** the keywords `unsafe` and `extern`; parameter lists, extern declarations, their recovery and the new synchronization points in the structural parser; unsafe blocks in the expression stage; `E0021`, `E0023` and `E0052`; the lossless corpus and prefix tests over the reference program.
   2. **AST:** parameters, the extern declaration node and the unsafe block node, with IDs and provenance; lowering from the CST; the AST dump. Depends on 1.
   3. **Parameters in sema, BIR and the interpreter:** scopes and lookup, parameter types, duplicates (`E0004`), `E0054`, `E0002`, arity and argument types (`E0010`, `E0012`), `E0048` for `TokenSequence` parameters; parameter locals and call arguments in BIR and its dump; arguments filling the interpreter's frames; LLVM lowering of parameters. Depends on 2.

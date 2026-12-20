@@ -8,7 +8,7 @@ This record amends [decision 0009](0009-compile-time-expressions.md) (forms and 
 
 Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#199](https://github.com/mgerhold/backseat/issues/199), approved by the project owner 2026-12-15): the grammar of [§1](#grammar) gains the token-sequence literal as a `primary`, and `inject` cannot generate a compile-time block (`E0023`). The other rules of this record stay valid.
 
-Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241); proposed, takes effect when decision 0017 is accepted): parameters are no longer a rejected form ([§5](#5-rejected-forms)). The other rules of this record stay valid.
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): parameters are no longer a rejected form ([§5](#5-rejected-forms)). The other rules of this record stay valid.
 
 Rules marked **provisional** apply to Milestone 3a only. They are expected to be replaced or extended by the decisions of the features that need them, and must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 

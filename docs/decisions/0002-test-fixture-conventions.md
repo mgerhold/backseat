@@ -10,7 +10,7 @@ Amended 2026-12-02 (approved by the project owner): fixtures without `[run]` are
 
 Amended 2026-12-12 (approved by the project owner, [#135](https://github.com/mgerhold/backseat/issues/135), comment "Owner preferences"): every fixture with a `[run]` table is also interpreted, without a change to the expectation format. The low 8 bits of the interpreted `main`'s result must equal the expected exit status (differential check, [decision 0010 §9](0010-interpreter-and-host-interface.md#9-differential-execution)); see §3, §4 and §5.
 
-Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241); proposed, takes effect when decision 0017 is accepted): a differential run that stops at a call of an extern C function is not applicable, and only the native result is checked; see §4.
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): a differential run that stops at a call of an extern C function is not applicable, and only the native result is checked; see §4.
 
 ## Context
 
