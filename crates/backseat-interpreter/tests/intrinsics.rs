@@ -18,7 +18,7 @@ use backseat_ir::{
     Terminator, Type,
 };
 
-/// A host that serves `read_env` with a fixed answer and records the handles it is asked for.
+/// A host that serves `read_env` and `inject` with fixed answers and records the requests.
 struct EnvHost {
     /// The checked BIR of each function.
     functions: HashMap<FuncId, Rc<Function>>,
@@ -26,15 +26,29 @@ struct EnvHost {
     answer: Result<i32, HostError>,
     /// The handles of the `read_env` requests, in request order.
     requests: RefCell<Vec<TokenSequenceHandle>>,
+    /// The answer to every `inject` request.
+    injected: Result<(), HostError>,
+    /// The handles and call spans of the `inject` requests, in request order.
+    injections: RefCell<Vec<(TokenSequenceHandle, Option<Span>)>>,
 }
 
 impl EnvHost {
-    /// A host without functions that answers `read_env` with `answer`.
+    /// A host without functions that answers `read_env` with `answer` and serves every `inject`.
     fn new(answer: Result<i32, HostError>) -> Self {
         Self {
             functions: HashMap::new(),
             answer,
             requests: RefCell::new(Vec::new()),
+            injected: Ok(()),
+            injections: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// A host without functions that answers `inject` with `injected`.
+    fn injecting(injected: Result<(), HostError>) -> Self {
+        Self {
+            injected,
+            ..Self::new(Ok(0))
         }
     }
 }
@@ -50,6 +64,11 @@ impl Host for EnvHost {
     fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError> {
         self.requests.borrow_mut().push(name);
         self.answer.clone()
+    }
+
+    fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
+        self.injections.borrow_mut().push((tokens, call));
+        self.injected.clone()
     }
 }
 
@@ -83,6 +102,34 @@ fn reads(name: &str, args: Vec<Operand>) -> Function {
     function
         .add_block(BasicBlock::with_terminator(
             Vec::new(),
+            Terminator::return_(),
+        ))
+        .unwrap();
+    function
+}
+
+/// The handle of the literal `` `{ function answer() ~> I32 { 42 } }` `` in these tests.
+const ANSWER: TokenSequenceHandle = TokenSequenceHandle::new(5);
+
+/// The unit `comptime@1:1() ~> Unit` of a block `comptime { inject(args); }`, with the call at
+/// `span(10)`: the intrinsic terminator stores `unit` in a local and continues at `bb1`, which
+/// returns `unit`.
+fn injects(args: Vec<Operand>) -> Function {
+    let mut function = Function::new("comptime@1:1", [], Type::Unit).unwrap();
+    let result = function.add_local(Type::Unit).unwrap();
+    function
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::intrinsic(Intrinsic::Inject, args, result.into(), BlockId::new(1))
+                .with_span(span(10)),
+        ))
+        .unwrap();
+    function
+        .add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Operand::Copy(result.into()),
+            )],
             Terminator::return_(),
         ))
         .unwrap();
@@ -361,4 +408,51 @@ fn a_result_of_the_wrong_type_for_the_destination_is_an_internal_error() {
             stack: vec![ENTRY],
         }))
     );
+}
+
+#[test]
+fn an_inject_call_passes_the_handle_and_the_call_span_and_returns_unit() {
+    let host = EnvHost::injecting(Ok(()));
+    let unit = injects(vec![Constant::TokenSequence(ANSWER).into()]);
+    assert_eq!(
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+        Ok(Value::Unit)
+    );
+    assert_eq!(*host.injections.borrow(), [(ANSWER, Some(span(10)))]);
+    assert!(host.requests.borrow().is_empty());
+}
+
+#[test]
+fn a_refused_inject_call_fails_with_the_call_as_innermost_entry() {
+    for refusal in [
+        Refusal::Rejected,
+        Refusal::Internal("inject is not supported by this host".to_owned()),
+    ] {
+        let host = EnvHost::injecting(Err(refusal.clone().into()));
+        let unit = injects(vec![Constant::TokenSequence(ANSWER).into()]);
+        assert_eq!(
+            evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+            Err(Stopped::Failed(EvaluationError {
+                kind: EvaluationErrorKind::Host(refusal),
+                stack: vec![intrinsic_call(), ENTRY],
+            }))
+        );
+    }
+}
+
+#[test]
+fn arguments_that_do_not_match_inject_are_internal_errors() {
+    let host = EnvHost::injecting(Ok(()));
+    for args in [Vec::new(), vec![Constant::I32(1).into()]] {
+        assert_eq!(
+            evaluate(&host, Rc::new(injects(args)), &ExecutionPolicy::default()),
+            Err(Stopped::Failed(EvaluationError {
+                kind: EvaluationErrorKind::Internal(InternalError::IntrinsicArguments {
+                    intrinsic: Intrinsic::Inject,
+                }),
+                stack: vec![intrinsic_call(), ENTRY],
+            }))
+        );
+    }
+    assert!(host.injections.borrow().is_empty());
 }

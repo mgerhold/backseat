@@ -9,7 +9,7 @@ use backseat_syntax::cst::{self, AstNode};
 use backseat_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::ast::{Ast, AstError};
-use crate::id::{BlockId, ExprId, ParamListId, StmtId, TypeExprId};
+use crate::id::{BlockId, ComptimeBlockId, ExprId, FunctionId, ParamListId, StmtId, TypeExprId};
 use crate::int_value::IntValue;
 use crate::node::{
     ArgumentList, Binding, Block, ComptimeBlock, Expr, Function, Ident, ParamList, Stmt, Token,
@@ -39,12 +39,16 @@ use crate::provenance::Provenance;
 /// expected in practice.
 pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
     let source_file = parse.source_file();
+    let mut ast = Ast::new(Provenance::Source(Span::new(
+        parse.file(),
+        source_file.syntax().text_range(),
+    )));
     let mut lowerer = Lowerer {
         file: parse.file(),
-        ast: Ast::new(Provenance::Source(Span::new(
-            parse.file(),
-            source_file.syntax().text_range(),
-        ))),
+        offset: parse.offset(),
+        origin: Origin::Source,
+        ast: &mut ast,
+        functions: Vec::new(),
     };
     // Functions and compile-time blocks, in source order.
     for node in source_file.syntax().children() {
@@ -54,16 +58,80 @@ pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
             lowerer.comptime_block(&block)?;
         }
     }
-    Ok(lowerer.ast)
+    Ok(ast)
 }
 
-/// The state of a lowering: the AST built so far and the file whose spans
-/// the provenance refers to.
-struct Lowerer {
+/// Lowers the function declarations of `parse`, the CST of injected tokens,
+/// into `ast` and returns their IDs in source order (decision
+/// 0016-token-sequences-and-inject, §4, §5).
+///
+/// `parse` is the result of [`backseat_syntax::parse_tokens`]: the
+/// tokens of a token-sequence literal parsed as a source file, whose ranges
+/// are relative to its [offset](Parse::offset). Every node gets
+/// [`Provenance::Injected`] with the originating block `block`, the span
+/// `call` of the `inject` call and the span of its tokens in the file. The
+/// functions are allocated **detached**: the caller attaches them with
+/// [`Ast::insert_decl`], inside its transaction. Lowering is as error
+/// tolerant as [`lower`], but the caller is expected to inject only tokens
+/// without syntax errors. Compile-time blocks among the declarations are
+/// not lowered: an injected block is an error that the caller reports
+/// before it lowers anything.
+///
+/// # Errors
+///
+/// Returns [`AstError::TooManyNodes`] if an arena of `ast` is full, as for
+/// [`lower`].
+pub fn lower_injected(
+    parse: &Parse,
+    ast: &mut Ast,
+    block: ComptimeBlockId,
+    call: Span,
+) -> Result<Vec<FunctionId>, AstError> {
+    let mut lowerer = Lowerer {
+        file: parse.file(),
+        offset: parse.offset(),
+        origin: Origin::Injected { block, call },
+        ast,
+        functions: Vec::new(),
+    };
+    for node in parse.source_file().syntax().children() {
+        if let Some(function) = cst::Function::cast(node) {
+            lowerer.function(&function)?;
+        }
+    }
+    Ok(lowerer.functions)
+}
+
+/// Where the lowered nodes come from, which determines their provenance.
+#[derive(Clone, Copy)]
+enum Origin {
+    /// A source file: [`Provenance::Source`], declarations appended to the
+    /// file root.
+    Source,
+    /// Tokens that a compile-time block injects: [`Provenance::Injected`],
+    /// declarations allocated detached.
+    Injected {
+        /// The originating block.
+        block: ComptimeBlockId,
+        /// The span of the `inject` call.
+        call: Span,
+    },
+}
+
+/// The state of a lowering: the AST that receives the nodes, and where the
+/// CST comes from.
+struct Lowerer<'ast> {
     /// The parsed file.
     file: FileId,
+    /// The offset of the parsed text in the file, added to the CST's
+    /// ranges.
+    offset: TextSize,
+    /// Where the nodes come from.
+    origin: Origin,
     /// The AST under construction.
-    ast: Ast,
+    ast: &'ast mut Ast,
+    /// The functions allocated detached, for [`Origin::Injected`].
+    functions: Vec<FunctionId>,
 }
 
 /// An expression that remains to be lowered.
@@ -102,10 +170,23 @@ struct PendingCall {
     remaining: vec::IntoIter<Operand>,
 }
 
-impl Lowerer {
-    /// Source provenance of `range` in the lowered file.
-    const fn source(&self, range: TextRange) -> Provenance {
-        Provenance::Source(Span::new(self.file, range))
+impl Lowerer<'_> {
+    /// The span of `range`, a range of the CST, in the lowered file.
+    fn span(&self, range: TextRange) -> Span {
+        Span::new(self.file, range.checked_add(self.offset).unwrap_or(range))
+    }
+
+    /// The provenance of a node whose CST range is `range`.
+    fn source(&self, range: TextRange) -> Provenance {
+        let span = self.span(range);
+        match self.origin {
+            Origin::Source => Provenance::Source(span),
+            Origin::Injected { block, call } => Provenance::Injected {
+                block,
+                call,
+                span: Some(span),
+            },
+        }
     }
 
     /// Lowers a function declaration and adds it to the file root.
@@ -148,10 +229,17 @@ impl Lowerer {
             self.alloc_block(Vec::new(), Some(tail), range)?
         };
 
-        self.ast.add_function(
-            Function::new(name, params, return_type, body),
-            self.source(syntax.text_range()),
-        )?;
+        let function = Function::new(name, params, return_type, body);
+        let provenance = self.source(syntax.text_range());
+        match self.origin {
+            Origin::Source => {
+                self.ast.add_function(function, provenance)?;
+            }
+            Origin::Injected { .. } => {
+                let id = self.ast.alloc_function(function, provenance)?;
+                self.functions.push(id);
+            }
+        }
         Ok(())
     }
 
@@ -424,7 +512,7 @@ impl Lowerer {
     }
 }
 
-impl Lowerer {
+impl Lowerer<'_> {
     /// The expression of a token-sequence literal: its unparsed contents
     /// with the kind, text and span of each token, or an error if the
     /// literal is unclosed (incomplete, reported by the parser).
@@ -434,13 +522,7 @@ impl Lowerer {
         }
         let tokens = literal
             .contents()
-            .map(|token| {
-                Token::new(
-                    token.kind(),
-                    token.text(),
-                    Span::new(self.file, token.text_range()),
-                )
-            })
+            .map(|token| Token::new(token.kind(), token.text(), self.span(token.text_range())))
             .collect();
         Expr::TokenSequence(TokenSequence::new(tokens))
     }

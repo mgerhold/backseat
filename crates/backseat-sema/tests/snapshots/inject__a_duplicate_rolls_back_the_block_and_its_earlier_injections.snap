@@ -1,0 +1,29 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: analyzed.rendered()
+---
+[E0004] Error: function `answer` is defined more than once
+   ╭─[ inject.bs:5:24 ]
+   │
+ 1 │ function answer() ~> I32 { 42 }
+   │          ───┬──  
+   │             ╰──── first defined here
+   │ 
+ 3 │ comptime {
+   │ ────┬───  
+   │     ╰───── evaluated at compile time here
+   │ 
+ 5 │     inject(`{ function answer() ~> I32 { 7 } }`);
+   │     ──────────────────────┬─────────────────────  
+   │                           ╰─────────────────────── injected again here
+   │                           │                       
+   │                           ╰─────────────────────── injected here
+───╯
+
+[E0005] Error: cannot find `helper` in this file
+   ╭─[ inject.bs:8:26 ]
+   │
+ 8 │ function main() ~> I32 { helper() }
+   │                          ───┬──  
+   │                             ╰──── not declared
+───╯

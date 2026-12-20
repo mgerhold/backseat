@@ -96,7 +96,7 @@ impl BodyScopes {
     /// Resolves the names of all function bodies and compile-time blocks of
     /// the database's input.
     pub(crate) fn build(db: &Database) -> Self {
-        let ast = db.ast();
+        let ast = db.program_now();
         let mut scopes = Self::default();
         for (_, function) in ast.functions() {
             if let Some(block) = ast.block(function.body()) {
@@ -116,7 +116,7 @@ impl BodyScopes {
     /// in a function body (decision 0013-compile-time-blocks, §3), a
     /// compile-time context in a compile-time block (§1).
     fn body(&mut self, db: &Database, block: &Block, context: Context) {
-        let ast = db.ast();
+        let ast = db.program_now();
         // The bindings in scope, by name. Bindings only accumulate in a
         // body, so a later binding replacing an earlier one of the same name
         // is exactly "the most recent first".
@@ -159,7 +159,7 @@ impl BodyScopes {
         context: Context,
         bindings: &HashMap<&str, BindingId>,
     ) {
-        let ast = db.ast();
+        let ast = db.program_now();
         // The outermost `comptime` expression that the walk is inside of.
         let mut outermost_comptime = None;
         for event in ExprWalk::new(ast, root) {

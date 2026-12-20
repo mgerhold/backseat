@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use backseat_base::Span;
 use backseat_interpreter::{
     EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Host, HostError,
     InternalError, Refusal, Stopped, TokenSequenceHandle, Value, evaluate,
@@ -55,6 +56,9 @@ impl Host for TokenHost {
     }
     fn read_env(&self, _name: TokenSequenceHandle) -> Result<i32, HostError> {
         Err(Refusal::Internal("read_env is not supported by this host".to_owned()).into())
+    }
+    fn inject(&self, _tokens: TokenSequenceHandle, _call: Option<Span>) -> Result<(), HostError> {
+        Err(Refusal::Internal("inject is not supported by this host".to_owned()).into())
     }
 }
 

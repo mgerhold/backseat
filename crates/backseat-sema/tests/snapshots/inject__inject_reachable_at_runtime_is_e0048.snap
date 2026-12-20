@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: analyzed.rendered()
+---
+[E0048] Error: `inject` can only be called at compile time
+   ╭─[ inject.bs:2:5 ]
+   │
+ 2 │     inject(`{ function f() ~> Unit { } }`);
+   │     ───────────────────┬──────────────────  
+   │                        ╰──────────────────── called at runtime here
+   │ 
+ 5 │     emit();
+   │     ───┬──  
+   │        ╰──── `emit` is called at runtime here
+   │ 
+   │ Help: call it from a `comptime { … }` block
+   │ 
+   │ Note: runtime call chain: main → emit
+───╯

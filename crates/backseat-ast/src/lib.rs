@@ -245,8 +245,11 @@
 //!
 //! Every node has a [`Provenance`], given at allocation and available
 //! through [`Ast::provenance`] for every node kind and
-//! [`Ast::root_provenance`] for the file root. Milestone 1 only has
-//! [`Provenance::Source`] with the span of the node's source text. The name
+//! [`Ast::root_provenance`] for the file root. A lowered file has
+//! [`Provenance::Source`] with the span of the node's source text; the nodes
+//! of an injected declaration have [`Provenance::Injected`] (see
+//! [Injected declarations](#injected-declarations)), whose span is that of
+//! their tokens inside the literal. The name
 //! of a function declaration is not a node of its own but an [`Ident`] with
 //! its own provenance, because diagnostics point at it. The name of a
 //! [`Binding`] is an [`Ident`] as well, and the binding's provenance is the
@@ -276,6 +279,20 @@
 //! the span of the CST node it was lowered from, in the file of the
 //! [`Parse`](backseat_syntax::Parse). The only error is a full node arena
 //! ([`AstError::TooManyNodes`]).
+//!
+//! ## Injected declarations
+//!
+//! [`lower_injected`] lowers the function declarations of injected tokens,
+//! as parsed by [`backseat_syntax::parse_tokens`], into an existing
+//! [`Ast`], inside the transaction of the compile-time block that injects
+//! them (decision 0016-token-sequences-and-inject, §4, §5). It follows the
+//! same rules, with two differences: every node has
+//! [`Provenance::Injected`], which names the originating block, the span of
+//! the `inject` call and the span of the node's tokens inside the literal;
+//! and the functions are allocated **detached** and returned, so that the
+//! caller attaches them with [`Ast::insert_decl`] at the injection site.
+//! Compile-time blocks among the tokens are not lowered; injecting one is
+//! an error that the caller reports.
 //!
 //! ## Diagnostics
 //!
@@ -562,7 +579,7 @@ pub use id::{
     StmtId, TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
-pub use lower::lower;
+pub use lower::{lower, lower_injected};
 pub use node::{
     ArgumentList, Binding, Block, ComptimeBlock, Expr, Function, Ident, ParamList, Stmt, Token,
     TokenSequence, TypeExpr,

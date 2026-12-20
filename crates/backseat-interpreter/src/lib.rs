@@ -33,9 +33,12 @@
 //! §2) is a terminator of its own. Executing it costs one step and pushes no
 //! frame, so it does not count against the call depth: the evaluator
 //! evaluates the arguments, calls the [`Host`] method of the intrinsic
-//! (`read_env` calls [`Host::read_env`] with the token-sequence handle,
-//! which it never looks into), stores the returned value in the
-//! terminator's destination and continues at its target block. Every
+//! (`read_env` calls [`Host::read_env`] and `inject` calls [`Host::inject`]
+//! with the token-sequence handle, which it never looks into), stores the
+//! returned value in the terminator's destination (`unit` for `inject`) and
+//! continues at its target block. [`Host::inject`] also receives the span
+//! of the intrinsic terminator, the `inject` call, which the host records as
+//! the provenance of the injected declarations (decision 0016 §4). Every
 //! external operation goes through such a host method, which checks the
 //! capability gate; the interpreter ignores the policy's
 //! [`capabilities`](ExecutionPolicy::capabilities), which are data.

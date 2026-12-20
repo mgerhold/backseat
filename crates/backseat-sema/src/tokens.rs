@@ -14,13 +14,17 @@
 //! declaration order, then the blocks in source order, each body in source
 //! order (its statements, then its tail expression, each expression in a
 //! pre-order walk). Numbering the blocks after the functions keeps the
-//! handles of the functions independent of the blocks. The numbering is deterministic, so the BIR dump is too.
-//! The table only grows within a revision of the input: AST IDs are never
-//! reused, so a handle never changes its literal.
+//! handles of the functions independent of the blocks. The literals of the
+//! functions that the blocks inject follow, in the order of the constructed
+//! program, so the handles of the input stay the same once the program is
+//! constructed (decision 0016-token-sequences-and-inject, §2). The
+//! numbering is deterministic, so the BIR dump is too. The table only grows
+//! within a revision of the input: AST IDs are never reused, so a handle
+//! never changes its literal.
 
 use std::collections::HashMap;
 
-use backseat_ast::{Expr, ExprId, Stmt};
+use backseat_ast::{Ast, Expr, ExprId, Stmt};
 use backseat_interpreter::TokenSequenceHandle;
 
 use crate::database::Database;
@@ -37,13 +41,23 @@ pub(crate) struct TokenSequences {
 
 impl TokenSequences {
     /// Assigns a handle to every token-sequence literal of the function
-    /// bodies and the compile-time blocks of the database's input.
+    /// bodies and the compile-time blocks of the database's input, then to
+    /// the literals of the functions that the blocks injected, once the
+    /// program is constructed.
     ///
     /// A literal beyond the `u32` range of handles gets none; the BIR
     /// builder reports it as an internal error.
     pub(crate) fn collect(db: &Database) -> Self {
-        let ast = db.ast();
         let mut table = Self::default();
+        table.add_bodies(db.ast());
+        table.add_bodies(db.program_now());
+        table
+    }
+
+    /// Assigns a handle to every literal of the function bodies and the
+    /// compile-time blocks of `ast` that has none yet, in the order of the
+    /// [module documentation](self).
+    fn add_bodies(&mut self, ast: &Ast) {
         let bodies = ast
             .functions()
             .map(|(_, function)| function.body())
@@ -61,13 +75,13 @@ impl TokenSequences {
                 for event in ExprWalk::new(ast, root) {
                     if let WalkEvent::Enter(id) = event
                         && let Some(Expr::TokenSequence(_)) = ast.expr(id)
+                        && !self.handles.contains_key(&id)
                     {
-                        table.add(id);
+                        self.add(id);
                     }
                 }
             }
         }
-        table
     }
 
     /// Assigns the next handle to the literal `literal`, unless all handles

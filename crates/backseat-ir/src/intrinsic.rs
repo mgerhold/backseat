@@ -21,6 +21,11 @@ pub enum Intrinsic {
     /// variable named by the token sequence, if the execution policy grants
     /// reading it (decision 0015-capability-gate, §2; provisional).
     ReadEnv,
+    /// `inject(tokens: TokenSequence) ~> Unit`: inserts the function
+    /// declarations that the token sequence spells after the compile-time
+    /// block whose run calls it (decision 0016-token-sequences-and-inject,
+    /// §3). Only a compile-time block's run may call it.
+    Inject,
 }
 
 impl Intrinsic {
@@ -30,6 +35,7 @@ impl Intrinsic {
     pub const fn name(self) -> &'static str {
         match self {
             Self::ReadEnv => "read_env",
+            Self::Inject => "inject",
         }
     }
 
@@ -37,7 +43,7 @@ impl Intrinsic {
     #[must_use]
     pub const fn params(self) -> &'static [Type] {
         match self {
-            Self::ReadEnv => &[Type::TokenSequence],
+            Self::ReadEnv | Self::Inject => &[Type::TokenSequence],
         }
     }
 
@@ -46,6 +52,7 @@ impl Intrinsic {
     pub const fn return_type(self) -> Type {
         match self {
             Self::ReadEnv => Type::I32,
+            Self::Inject => Type::Unit,
         }
     }
 }
@@ -67,5 +74,13 @@ mod tests {
         assert_eq!(Intrinsic::ReadEnv.to_string(), "read_env");
         assert_eq!(Intrinsic::ReadEnv.params(), [Type::TokenSequence]);
         assert_eq!(Intrinsic::ReadEnv.return_type(), Type::I32);
+    }
+
+    #[test]
+    fn inject_takes_a_token_sequence_and_returns_unit() {
+        assert_eq!(Intrinsic::Inject.name(), "inject");
+        assert_eq!(Intrinsic::Inject.to_string(), "inject");
+        assert_eq!(Intrinsic::Inject.params(), [Type::TokenSequence]);
+        assert_eq!(Intrinsic::Inject.return_type(), Type::Unit);
     }
 }

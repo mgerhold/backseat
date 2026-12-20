@@ -11,7 +11,11 @@
 //! parsing stages with the core operator environment and returns the full
 //! CST. [`parse_structure`] runs only the structural parser, and
 //! [`parse_with_environment`] runs both stages with another
-//! [`OperatorEnvironment`].
+//! [`OperatorEnvironment`]. [`parse_tokens`] parses the tokens of a
+//! token-sequence literal, as lexed with their file, as a source file; it is
+//! the entry point for injected tokens (decision 0016,
+//! `docs/decisions/0016-token-sequences-and-inject.md`, §5), see
+//! [Injected tokens](#injected-tokens).
 //!
 //! # Lexer
 //!
@@ -507,6 +511,46 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! # Injected tokens
+//!
+//! [`parse_tokens`] parses a run of tokens from inside a file, such as the
+//! contents of a token-sequence literal that compile-time code passes to
+//! `inject`, as a source file: the structural parser, the core operator
+//! environment and the expression stage, with the same grammar, recovery
+//! and diagnostics as for a file. The tokens are not lexed again; each
+//! keeps its kind and text, and their position in the file is the
+//! [offset](Parse::offset) of the result. The CST's ranges start at `0` like
+//! every Rowan tree, so a consumer adds the offset to get a node's range in
+//! the file; the diagnostics' spans are ranges in the file, so they point at
+//! the offending tokens inside the literal.
+//!
+//! ```
+//! use backseat_base::{SourceMap, TextSize};
+//! use backseat_syntax::{SyntaxKind, parse_tokens};
+//!
+//! let mut sources = SourceMap::new();
+//! let text = "x `{ function f() I32 { 1 } }`";
+//! let file = sources.add("main.bs", text)?;
+//! // The tokens between `` `{ `` and `` }` ``, as lexed with the file.
+//! let lexed = backseat_syntax::lex(file, text)?;
+//! let tokens: Vec<_> = lexed
+//!     .tokens()
+//!     .iter()
+//!     .skip_while(|token| token.kind() != SyntaxKind::TokensOpen)
+//!     .skip(1)
+//!     .take_while(|token| token.kind() != SyntaxKind::TokensClose)
+//!     .map(|&token| (token.kind(), lexed.token_text(token)))
+//!     .collect();
+//! let parse = parse_tokens(file, TextSize::new(4), tokens)?;
+//! assert_eq!(parse.offset(), TextSize::new(4));
+//! let diagnostic = &parse.diagnostics().as_slice()[0];
+//! assert_eq!(diagnostic.message(), "expected `~>`, found `I32`");
+//! // The label is on `I32` in the file.
+//! let label = diagnostic.primary_label().ok_or("no label")?.span();
+//! assert_eq!(sources.resolve(label)?, "I32");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
 //! # Diagnostic codes
 //!
 //! Every lexical and syntax diagnostic has a code (development guide §6.1).
@@ -545,5 +589,5 @@ pub use literal::IntLiteralDigits;
 pub use operator::{
     Associativity, Fixity, Operator, OperatorEnvironment, OperatorForm, Precedence,
 };
-pub use parser::{Parse, parse, parse_structure, parse_with_environment};
+pub use parser::{Parse, parse, parse_structure, parse_tokens, parse_with_environment};
 pub use syntax_kind::SyntaxKind;

@@ -1,0 +1,16 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `missing` in this file
+   ╭─[ inject.bs:3:42 ]
+   │
+ 2 │ comptime {
+   │ ────┬───  
+   │     ╰───── injected by this compile-time block
+ 3 │     inject(`{ function answer() ~> I32 { missing() } }`);
+   │     ──────────────────────────┬─────────────┬───────────  
+   │                               ╰─────────────────────────── injected here
+   │                                             │             
+   │                                             ╰───────────── not declared
+───╯

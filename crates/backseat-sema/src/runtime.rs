@@ -13,8 +13,8 @@
 //!
 //! The **compile-time-only operations** are, in Milestone 3a:
 //!
-//! - a call of a compile-time-only intrinsic (`read_env`; decision 0015,
-//!   §5);
+//! - a call of a compile-time-only intrinsic (`read_env`, `inject`;
+//!   decision 0015, §5);
 //! - a call of a compile-time-only function, whose signature involves
 //!   `TokenSequence` (its return type; functions have no parameters yet);
 //! - a token-sequence literal.
@@ -101,7 +101,7 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
         return Vec::new();
     };
     let order: HashMap<FunctionId, usize> = db
-        .ast()
+        .program_now()
         .functions()
         .enumerate()
         .map(|(index, (id, _))| (id, index))
@@ -147,7 +147,7 @@ fn is_compile_time_only(db: &Database, function: FunctionId) -> bool {
 /// The runtime calls and compile-time-only operations of the runtime
 /// contexts of the body of `function`.
 fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
-    let ast = db.ast();
+    let ast = db.program_now();
     let mut body = RuntimeBody::default();
     let Some(block) = ast
         .function(function)
@@ -227,7 +227,7 @@ fn chain(parents: &HashMap<FunctionId, Edge>, function: FunctionId) -> Vec<(Edge
 
 /// The name of `function` for a diagnostic, or `?` if it has none.
 fn function_name(db: &Database, function: FunctionId) -> String {
-    db.ast()
+    db.program_now()
         .function(function)
         .and_then(|function| function.name())
         .map_or_else(|| "?".to_owned(), |name| name.text().to_owned())
@@ -282,6 +282,12 @@ fn diagnostic(
         .collect();
     diagnostic = diagnostic.with_note(format!("runtime call chain: {}", chain_note(&names, false)));
     match operation {
+        // Only a compile-time block's run can inject (decision
+        // 0016-token-sequences-and-inject, §3).
+        Operation::Intrinsic {
+            intrinsic: Intrinsic::Inject,
+            ..
+        } => diagnostic.with_help("call it from a `comptime { … }` block"),
         Operation::Intrinsic { call, .. } => diagnostic.with_help(format!(
             "call it from a compile-time block or a `comptime` expression, e.g. `comptime {}`",
             compile_time_call(db, main, function, call)

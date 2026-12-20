@@ -17,9 +17,12 @@ use crate::builtins::{self, Builtin};
 use crate::construct::{self, BlockOutcome, Construction};
 use crate::entry_point;
 use crate::environment::{Environment, EnvironmentInput};
+#[cfg(test)]
+use crate::evaluation::CancelPoint;
 use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
+use crate::inject;
 use crate::resolve::{self, node_span};
 use crate::runtime;
 use crate::scope::{BodyScopes, FileScope};
@@ -109,6 +112,23 @@ struct Derived {
     /// the outcomes of the blocks run so far and the state of the action.
     /// It is not a derived result: no query recomputes it.
     construction: Construction,
+    /// The line index of the source text, or `None` if the text is too
+    /// large to index.
+    line_index: OnceLock<Option<LineIndex>>,
+    /// The analysis that the runs of the compile-time blocks request, which
+    /// reads the input (see [`Database::program_now`]).
+    during_construction: Analysis,
+    /// The analysis of the constructed program.
+    constructed: Analysis,
+    /// Where a test cancels the analysis (see [`CancelPoint`]).
+    #[cfg(test)]
+    cancel_at: std::cell::Cell<Option<CancelPoint>>,
+}
+
+/// The results derived from one AST: the input while the blocks run, or the
+/// constructed program afterwards (see [`Database::program_now`]).
+#[derive(Default, Debug)]
+struct Analysis {
     /// The functions the file declares.
     scope: OnceLock<FileScope>,
     /// The name resolution of the function bodies.
@@ -140,9 +160,6 @@ struct Derived {
     /// The memoized evaluations, their diagnostics and the operations in
     /// progress.
     evaluation: EvaluationState,
-    /// The line index of the source text, or `None` if the text is too
-    /// large to index.
-    line_index: OnceLock<Option<LineIndex>>,
     /// The BIR signatures of the functions.
     bir_signatures: OnceLock<Result<Signatures, BirBuildError>>,
     /// The BIR program of the file, or `None` if the file has errors.
@@ -301,8 +318,9 @@ impl Database {
     /// The query runs the action "construct the program" if it has not run
     /// to its end in this revision (see the
     /// [crate documentation](crate#compile-time-blocks)). The IDs of the
-    /// input's nodes are valid in the program. Until `inject` exists (#210),
-    /// no block edits the program, so it equals the input.
+    /// input's nodes are valid in the program, which adds the functions
+    /// that the committed blocks injected (see the
+    /// [crate documentation](crate#injection)).
     ///
     /// # Errors
     ///
@@ -530,22 +548,23 @@ impl Database {
     /// [crate documentation](crate#cancellation)); nothing that depends on
     /// it is memoized.
     pub fn semantic_diagnostics(&self) -> Result<&[Diagnostic], Canceled> {
-        if let Some(diagnostics) = self.derived.semantic_diagnostics.get() {
+        if let Some(diagnostics) = self.analysis().semantic_diagnostics.get() {
             return Ok(diagnostics);
         }
         let outcomes = self.block_outcomes()?;
         let mut diagnostics = self.check_diagnostics().to_vec();
         diagnostics.extend_from_slice(self.runtime_diagnostics());
-        for (id, _) in self.ast.functions() {
+        for (id, _) in self.program_now().functions() {
             self.function_bir(id)?;
         }
-        diagnostics.extend(self.derived.evaluation.diagnostics());
+        diagnostics.extend(self.analysis().evaluation.diagnostics());
+        let mut diagnostics = inject::with_injection_labels(self, diagnostics);
         for outcome in outcomes {
             diagnostics.extend_from_slice(outcome.diagnostics());
         }
         sort_by_position(&mut diagnostics);
         Ok(self
-            .derived
+            .analysis()
             .semantic_diagnostics
             .get_or_init(|| diagnostics))
     }
@@ -567,14 +586,14 @@ impl Database {
     /// Returns [`Canceled`] if an evaluation is canceled (see
     /// [`semantic_diagnostics`](Self::semantic_diagnostics)).
     pub fn diagnostics(&self) -> Result<&[Diagnostic], Canceled> {
-        if let Some(diagnostics) = self.derived.diagnostics.get() {
+        if let Some(diagnostics) = self.analysis().diagnostics.get() {
             return Ok(diagnostics);
         }
         self.construct()?;
         let mut diagnostics = self.syntax_diagnostics.as_slice().to_vec();
         diagnostics.extend_from_slice(self.semantic_diagnostics()?);
         sort_by_position(&mut diagnostics);
-        Ok(self.derived.diagnostics.get_or_init(|| diagnostics))
+        Ok(self.analysis().diagnostics.get_or_init(|| diagnostics))
     }
 
     /// Whether the file has errors: a [diagnostic](Self::diagnostics) of
@@ -699,7 +718,7 @@ impl Database {
         let outcomes = self.block_outcomes()?;
         let state = self.evaluation_state();
         let mut units = Vec::new();
-        for decl in self.ast.decls() {
+        for decl in self.program_now().decls() {
             match decl {
                 DeclId::Function(function) => units.extend(
                     self.sites()
@@ -792,7 +811,7 @@ impl Database {
     /// checked (see [`has_errors`](Self::has_errors)); nothing that depends
     /// on it is memoized.
     pub fn bir(&self) -> Result<CheckedBir<'_>, Canceled> {
-        let result = if let Some(result) = self.derived.bir.get() {
+        let result = if let Some(result) = self.analysis().bir.get() {
             result
         } else {
             let result = if self.has_errors()? {
@@ -800,7 +819,7 @@ impl Database {
             } else {
                 Some(bir::program(self)?)
             };
-            self.derived.bir.get_or_init(|| result)
+            self.analysis().bir.get_or_init(|| result)
         };
         Ok(match result {
             Some(Ok(program)) => CheckedBir::Built(program),
@@ -822,6 +841,48 @@ impl Database {
     /// The construction record of the current revision.
     pub(crate) const fn construction(&self) -> &Construction {
         &self.derived.construction
+    }
+
+    /// The AST that analysis reads now: the constructed
+    /// [program](Self::program) once the action "construct the program" has
+    /// run to its end, and the [input](Self::ast) before, while the blocks
+    /// run.
+    ///
+    /// *Boundary until #211:* the analysis that a block's run requests reads
+    /// the input, not the program store with the injections of earlier
+    /// blocks and of the run itself (the transactional view of decision
+    /// 0014-transactions-and-compile-time-blocks, §5). The two states have
+    /// separate derived results, so nothing derived from the input is
+    /// served for the constructed program.
+    pub(crate) fn program_now(&self) -> &Ast {
+        self.derived.construction.program().unwrap_or(&self.ast)
+    }
+
+    /// Makes a test cancel the analysis at `point`, in the analysis during
+    /// construction or of the constructed program.
+    #[cfg(test)]
+    pub(crate) fn cancel_at(&self, point: CancelPoint) {
+        self.derived.cancel_at.set(Some(point));
+    }
+
+    /// Sets the cancellation flag if a test asked to cancel at `point`,
+    /// once.
+    #[cfg(test)]
+    pub(crate) fn reach_cancel_point(&self, point: CancelPoint) {
+        if self.derived.cancel_at.get() == Some(point) {
+            self.derived.cancel_at.set(None);
+            self.policy.cancellation.cancel();
+        }
+    }
+
+    /// The derived results of the AST that analysis reads now (see
+    /// [`program_now`](Self::program_now)).
+    fn analysis(&self) -> &Analysis {
+        if self.derived.construction.program().is_some() {
+            &self.derived.constructed
+        } else {
+            &self.derived.during_construction
+        }
     }
 
     /// The functions that the program declares, in source order, as it
@@ -876,7 +937,7 @@ impl Database {
     /// The signature of `function`, as the program stands now (see
     /// [`function_signature`](Self::function_signature)).
     pub(crate) fn function_signature_now(&self, function: FunctionId) -> Option<FunctionSignature> {
-        let function = self.ast.function(function)?;
+        let function = self.program_now().function(function)?;
         Some(FunctionSignature {
             return_type: self.resolve_type_now(function.return_type()),
         })
@@ -898,7 +959,7 @@ impl Database {
     /// (see [`entry_point_diagnostics`](Self::entry_point_diagnostics);
     /// memoized).
     pub(crate) fn entry_point_diagnostics_now(&self) -> &[Diagnostic] {
-        self.derived
+        self.analysis()
             .entry_point_diagnostics
             .get_or_init(|| entry_point::diagnostics(self))
     }
@@ -914,7 +975,7 @@ impl Database {
     /// the functions (decision record 0010-interpreter-and-host-interface,
     /// §6).
     pub(crate) fn has_own_errors(&self, function: FunctionId) -> bool {
-        self.derived
+        self.analysis()
             .functions_with_errors
             .get_or_init(|| {
                 self.collect_functions_with_errors(
@@ -929,7 +990,7 @@ impl Database {
     /// Whether the function `function` has syntax errors of its own (see
     /// [`has_own_errors`](Self::has_own_errors)).
     pub(crate) fn has_own_syntax_errors(&self, function: FunctionId) -> bool {
-        self.derived
+        self.analysis()
             .functions_with_syntax_errors
             .get_or_init(|| self.collect_functions_with_errors(self.syntax_diagnostics.iter()))
             .contains(&function)
@@ -940,9 +1001,9 @@ impl Database {
     /// [`semantic_diagnostics`](Self::semantic_diagnostics), which adds
     /// those of compile-time evaluation (memoized).
     pub(crate) fn check_diagnostics(&self) -> &[Diagnostic] {
-        self.derived.check_diagnostics.get_or_init(|| {
+        self.analysis().check_diagnostics.get_or_init(|| {
             let mut diagnostics = Vec::new();
-            for (id, function) in self.ast.functions() {
+            for (id, function) in self.program_now().functions() {
                 resolve::check_declaration(self, id, function, &mut diagnostics);
                 typeck::check_body(self, function, &mut diagnostics);
             }
@@ -957,7 +1018,7 @@ impl Database {
     /// function containing the operation, so they are not part of
     /// [`check_diagnostics`](Self::check_diagnostics).
     fn runtime_diagnostics(&self) -> &[Diagnostic] {
-        self.derived.runtime_diagnostics.get_or_init(|| {
+        self.analysis().runtime_diagnostics.get_or_init(|| {
             let mut diagnostics = runtime::diagnostics(self);
             sort_by_position(&mut diagnostics);
             diagnostics
@@ -978,25 +1039,25 @@ impl Database {
 
     /// The handles of the token-sequence literals (memoized).
     fn token_sequences(&self) -> &TokenSequences {
-        self.derived
+        self.analysis()
             .token_sequences
             .get_or_init(|| TokenSequences::collect(self))
     }
 
     /// The evaluation sites of the function bodies (memoized).
     pub(crate) fn sites(&self) -> &Sites {
-        self.derived.sites.get_or_init(|| Sites::collect(self))
+        self.analysis().sites.get_or_init(|| Sites::collect(self))
     }
 
     /// The evaluation state of the current revision.
-    pub(crate) const fn evaluation_state(&self) -> &EvaluationState {
-        &self.derived.evaluation
+    pub(crate) fn evaluation_state(&self) -> &EvaluationState {
+        &self.analysis().evaluation
     }
 
     /// The memoized value of `site`, if it was evaluated successfully;
     /// never evaluates.
     pub(crate) fn memoized_value(&self, site: EvaluationSite) -> Option<Value> {
-        self.derived.evaluation.value(site)
+        self.analysis().evaluation.value(site)
     }
 
     /// The evaluation site of the `comptime let` that introduces `binding`.
@@ -1015,7 +1076,7 @@ impl Database {
 
     /// The BIR signatures of the functions of the file (memoized).
     pub(crate) fn bir_signatures(&self) -> &Result<Signatures, BirBuildError> {
-        self.derived
+        self.analysis()
             .bir_signatures
             .get_or_init(|| Signatures::collect(self))
     }
@@ -1037,7 +1098,7 @@ impl Database {
         &self,
         type_expr: TypeExprId,
     ) -> Option<(&str, Option<Definition>)> {
-        match self.ast.type_expr(type_expr)? {
+        match self.program_now().type_expr(type_expr)? {
             TypeExpr::Name(name) => Some((name, self.lookup_now(name))),
             TypeExpr::Error => None,
         }
@@ -1066,21 +1127,23 @@ impl Database {
 
     /// The types of the expressions in function bodies (memoized).
     fn expr_types(&self) -> &ExprTypes {
-        self.derived.expr_types.get_or_init(|| typeck::infer(self))
+        self.analysis()
+            .expr_types
+            .get_or_init(|| typeck::infer(self))
     }
 
     /// The name resolution of the function bodies (memoized).
     pub(crate) fn body_scopes(&self) -> &BodyScopes {
-        self.derived
+        self.analysis()
             .body_scopes
             .get_or_init(|| BodyScopes::build(self))
     }
 
     /// The functions that the file declares (memoized).
     fn scope(&self) -> &FileScope {
-        self.derived
+        self.analysis()
             .scope
-            .get_or_init(|| FileScope::build(&self.ast))
+            .get_or_init(|| FileScope::build(self.program_now()))
     }
 }
 
@@ -1128,8 +1191,7 @@ mod tests {
         };
         // Only a compiler bug can make the memoized result inconsistent with
         // the diagnostics; simulate it.
-        db.derived
-            .evaluation
+        db.evaluation_state()
             .memoize_bir(main, CheckedFunctionBir::HasErrors);
         let error = BirBuildError::UnexpectedFunctionErrors { function: main };
         assert_eq!(

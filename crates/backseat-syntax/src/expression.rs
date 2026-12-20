@@ -2,7 +2,7 @@
 //! the unresolved token groups of the structural CST into expression nodes,
 //! with the operators of an [`OperatorEnvironment`].
 
-use backseat_base::{FileId, Span, TextRange};
+use backseat_base::{FileId, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use rowan::{Checkpoint, GreenNodeBuilder, NodeOrToken, WalkEvent};
 
@@ -11,7 +11,7 @@ use crate::codes;
 use crate::cst::SyntaxToken;
 use crate::delimiter::{GroupMatch, match_group};
 use crate::operator::{OperatorEnvironment, OperatorForm};
-use crate::parser::{Parse, quote, raw};
+use crate::parser::{Parse, file_span, quote, raw};
 
 /// The maximum height of the CST of an expression, in nodes: an expression
 /// whose tree would be deeper is rejected with a diagnostic. Each call adds
@@ -55,6 +55,7 @@ pub(crate) fn parse_expressions(structure: &Parse, environment: &OperatorEnviron
                         .collect();
                     GroupParser {
                         file: structure.file(),
+                        offset: structure.offset(),
                         environment,
                         literals: match_group(tokens.iter().map(SyntaxToken::kind)),
                         tokens,
@@ -77,7 +78,12 @@ pub(crate) fn parse_expressions(structure: &Parse, environment: &OperatorEnviron
             WalkEvent::Leave(NodeOrToken::Token(_)) => {}
         }
     }
-    Parse::new(structure.file(), builder.finish(), diagnostics)
+    Parse::new(
+        structure.file(),
+        structure.offset(),
+        builder.finish(),
+        diagnostics,
+    )
 }
 
 /// What the expression parser does next.
@@ -199,6 +205,9 @@ impl Part {
 struct GroupParser<'parse> {
     /// The file of the text, used for diagnostic spans.
     file: FileId,
+    /// The offset of the text in the file, added to the ranges of
+    /// diagnostic spans.
+    offset: TextSize,
     /// The operators that the parser accepts.
     environment: &'parse OperatorEnvironment,
     /// The tokens of the group, including trivia.
@@ -477,7 +486,7 @@ impl GroupParser<'_> {
                 Diagnostic::error("nested `comptime` is not allowed")
                     .with_code(codes::NESTED_COMPTIME)
                     .with_secondary_label(
-                        Span::new(self.file, outer.text_range()),
+                        file_span(self.file, self.offset, outer.text_range()),
                         "compile-time context starts here",
                     ),
                 keyword.text_range(),
@@ -835,8 +844,10 @@ impl GroupParser<'_> {
     /// text `label`, unless a problem in the group has already been reported.
     fn error(&mut self, diagnostic: Diagnostic, range: TextRange, label: String) {
         if !std::mem::replace(&mut self.reported, true) {
-            self.diagnostics
-                .push(diagnostic.with_primary_label_message(Span::new(self.file, range), label));
+            self.diagnostics.push(
+                diagnostic
+                    .with_primary_label_message(file_span(self.file, self.offset, range), label),
+            );
         }
     }
 

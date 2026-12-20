@@ -21,11 +21,12 @@
 //!
 //! # Boundary of this implementation
 //!
-//! `inject` (#210) is the only edit of compile-time code, so no block edits
-//! the program store yet: every transaction is empty, the store equals the
-//! input, and the analysis that a block's run requests reads the input. The
-//! internal revisions and the transactional view of decision 0014 §5
-//! (#211) are reduced to what a transaction without edits can change: the
+//! `inject` is the only edit of compile-time code: it inserts the injected
+//! functions into the program store inside the block's transaction
+//! ([`Construction::with_program_store`]). The analysis that a block's run
+//! requests reads the input, not the store, and is kept apart from the
+//! analysis of the constructed program. The internal revisions and the
+//! transactional view of decision 0014 §5 (#211) are reduced to the
 //! evaluation state (memoized values and BIR, the diagnostics of
 //! evaluations, the journal and the pending cycles), which is discarded at
 //! the end of every block, so that nothing memoized during a block's run,
@@ -36,10 +37,11 @@
 //! [`EvaluationState::discard`]: crate::evaluation::EvaluationState::discard
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId};
+use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId, Provenance};
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use backseat_ir::Function;
@@ -99,8 +101,9 @@ impl BlockOutcome {
     /// run of a failed block requested (decision
     /// 0016-token-sequences-and-inject, §8). They are kept, not reported:
     /// the analysis of the constructed program reports them at the same
-    /// place. A later block that injects the missing name (#210) turns them
-    /// into a reported diagnostic with a note.
+    /// place. If a later block injects the missing name, the construction
+    /// reports them with a note instead (see the
+    /// [crate documentation](crate#injection)).
     #[must_use]
     pub fn kept_diagnostics(&self) -> &[Diagnostic] {
         &self.kept
@@ -127,7 +130,7 @@ pub enum BlockResult {
     RolledBack {
         /// The declarations that the transaction had attached to the file
         /// root and that the rollback detached; they stay in the program
-        /// store with their IDs (empty until `inject` exists, #210).
+        /// store with their IDs: the functions that the block injected.
         detached: Vec<DeclId>,
         /// Why the run failed.
         failure: BlockFailure,
@@ -162,6 +165,10 @@ pub(crate) struct Construction {
     /// Whether the action is running, so that a query during a block's run
     /// does not start it again.
     running: Cell<bool>,
+    /// The last declaration that the running block injected, after which
+    /// its next injection is inserted (decision
+    /// 0014-transactions-and-compile-time-blocks, §8, step 3).
+    last_injected: Cell<Option<DeclId>>,
     /// The constructed program and the outcomes of all blocks, once the
     /// action has run to its end.
     finished: OnceLock<(Ast, Vec<BlockOutcome>)>,
@@ -195,6 +202,24 @@ impl Construction {
     pub(crate) fn recorded(&self) -> Vec<BlockOutcome> {
         self.outcomes()
             .map_or_else(|| self.outcomes.borrow().clone(), <[_]>::to_vec)
+    }
+
+    /// The last declaration that the running block injected, if it injected
+    /// one.
+    pub(crate) const fn last_injected(&self) -> Option<DeclId> {
+        self.last_injected.get()
+    }
+
+    /// Records `decl` as the last declaration that the running block
+    /// injected.
+    pub(crate) fn set_last_injected(&self, decl: DeclId) {
+        self.last_injected.set(Some(decl));
+    }
+
+    /// Applies `edit` to the program store while the action runs, or
+    /// returns `None` if there is no store.
+    pub(crate) fn with_program_store<T>(&self, edit: impl FnOnce(&mut Ast) -> T) -> Option<T> {
+        self.store.borrow_mut().as_mut().map(edit)
     }
 
     /// Applies `edit` to the program store, which is made from the input
@@ -244,7 +269,7 @@ fn run_blocks(db: &Database) -> Result<(), Canceled> {
         .borrow_mut()
         .take()
         .unwrap_or_else(|| db.ast().clone());
-    let outcomes = construction.outcomes.take();
+    let outcomes = report_kept(db, &program, construction.outcomes.take());
     // The action runs to its end once per revision; `finished` is empty.
     let _ = construction.finished.set((program, outcomes));
     Ok(())
@@ -296,6 +321,7 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
     }
     #[cfg(test)]
     construction.runs.borrow_mut().push(block);
+    construction.last_injected.set(None);
     let run = evaluation::run_block(db, block, &name);
     outcome.unit = run.unit;
     let commit = matches!(run.result, BlockRunResult::Succeeded);
@@ -322,8 +348,8 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
             };
             return Ok(outcome);
         }
-        BlockRunResult::Failed(diagnostic) => {
-            outcome.diagnostics.extend(diagnostic);
+        BlockRunResult::Failed(diagnostics) => {
+            outcome.diagnostics.extend(diagnostics);
             outcome.kept = kept_diagnostics(db);
             Some(BlockFailure::Failed)
         }
@@ -355,6 +381,109 @@ fn kept_diagnostics(db: &Database) -> Vec<Diagnostic> {
         .filter(|diagnostic| spans.iter().any(|&span| span_owns_error(span, diagnostic)))
         .cloned()
         .collect()
+}
+
+/// The outcomes `outcomes` of all blocks, with their `E0005` diagnostics
+/// resolved again in the constructed program `program` (decision
+/// 0016-token-sequences-and-inject, §8).
+///
+/// A diagnostic whose name the program declares by a function that a later
+/// block injected gets the note, a label on that block and the help; one
+/// kept from the check of a function also gets a label on the failing
+/// block, and is reported (added to the outcome's diagnostics). Otherwise a
+/// diagnostic of the block's body is reported unchanged, and a kept one is
+/// dropped if the program does not declare the name, because the final
+/// analysis reports it at the same place.
+///
+/// *Boundary until #211:* a kept diagnostic whose name the program declares
+/// otherwise (injected by the same or an earlier block) is reported
+/// unchanged: the analysis during a block's run reads the input, so it does
+/// not see these injections, and dropping the diagnostic would leave the
+/// failed block without one. A diagnostic kept by several blocks is
+/// reported once, by the first.
+fn report_kept(db: &Database, program: &Ast, mut outcomes: Vec<BlockOutcome>) -> Vec<BlockOutcome> {
+    let blocks: Vec<ComptimeBlockId> = outcomes.iter().map(BlockOutcome::block).collect();
+    let mut injectors: HashMap<&str, Option<ComptimeBlockId>> = HashMap::new();
+    for (id, function) in program.functions() {
+        if let Some(name) = function.name() {
+            injectors.entry(name.text()).or_insert_with(|| {
+                program
+                    .provenance(id)
+                    .and_then(Provenance::injection)
+                    .map(|(block, _)| block)
+            });
+        }
+    }
+    let later = |index: usize, diagnostic: &Diagnostic| {
+        let name = diagnostic
+            .primary_label()
+            .and_then(|label| db.source_text_of(label.span()))?;
+        let injector = (*injectors.get(name)?)?;
+        let position = blocks.iter().position(|&block| block == injector)?;
+        (position > index).then_some(injector)
+    };
+    let declared = |diagnostic: &Diagnostic| {
+        diagnostic
+            .primary_label()
+            .and_then(|label| db.source_text_of(label.span()))
+            .is_some_and(|name| injectors.contains_key(name))
+    };
+    let mut reported: HashSet<(Option<Span>, String)> = HashSet::new();
+    for (index, outcome) in outcomes.iter_mut().enumerate() {
+        let failing = outcome.block;
+        for diagnostic in &mut outcome.diagnostics {
+            if is_unresolved(diagnostic)
+                && let Some(injector) = later(index, diagnostic)
+            {
+                *diagnostic = injected_later(db, diagnostic.clone(), injector, None);
+            }
+        }
+        for kept in &outcome.kept {
+            let diagnostic = match later(index, kept) {
+                Some(injector) => injected_later(db, kept.clone(), injector, Some(failing)),
+                None if declared(kept) => kept.clone(),
+                None => continue,
+            };
+            let key = (
+                kept.primary_label()
+                    .map(backseat_diagnostics::PrimaryLabel::span),
+                kept.message().to_owned(),
+            );
+            if reported.insert(key) {
+                outcome.diagnostics.push(diagnostic);
+            }
+        }
+    }
+    outcomes
+}
+
+/// Whether `diagnostic` is an `E0005` for a name that is not declared.
+fn is_unresolved(diagnostic: &Diagnostic) -> bool {
+    diagnostic.code().map(DiagnosticCode::as_str) == Some(UNRESOLVED_NAME)
+}
+
+/// The `E0005` diagnostic `diagnostic` for a name that the later block
+/// `injector` injects, with the note, the label on that block and the help
+/// of decision 0016-token-sequences-and-inject, §8, and, for a use in a
+/// function needed by the run of the block `failing`, a label on that
+/// block.
+fn injected_later(
+    db: &Database,
+    mut diagnostic: Diagnostic,
+    injector: ComptimeBlockId,
+    failing: Option<ComptimeBlockId>,
+) -> Diagnostic {
+    if let Some(span) = block_keyword_span(db, injector) {
+        diagnostic =
+            diagnostic.with_secondary_label(span, "injected by this later compile-time block");
+    }
+    if let Some(span) = failing.and_then(|block| block_keyword_span(db, block)) {
+        diagnostic =
+            diagnostic.with_secondary_label(span, "needed when this compile-time block runs");
+    }
+    diagnostic
+        .with_note("injected only by a later compile-time block; blocks run in source order")
+        .with_help("move that block before this one")
 }
 
 /// Whether the block `block` has syntax errors of its own: a syntax
@@ -471,8 +600,7 @@ mod tests {
         };
         // The flag is set while the second block runs, when the host has
         // served `second`.
-        db.evaluation_state()
-            .cancel_at(CancelPoint::Host(function(&db, "second")));
+        db.cancel_at(CancelPoint::Host(function(&db, "second")));
         assert_eq!(db.diagnostics(), Err(Canceled));
         assert_eq!(db.construction().runs(), [b1, b2]);
         let recorded = db.construction().recorded();
@@ -500,7 +628,7 @@ mod tests {
         let [b1, b2, b3] = blocks(&db)[..] else {
             panic!("three blocks expected");
         };
-        db.evaluation_state().cancel_at(CancelPoint::Block(b3));
+        db.cancel_at(CancelPoint::Block(b3));
         assert_eq!(db.program().map(|_| ()), Err(Canceled));
         assert_eq!(db.construction().runs(), [b1, b2]);
         db.execution_policy().cancellation.reset();
