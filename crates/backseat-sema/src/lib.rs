@@ -45,7 +45,9 @@
 //!   the semantic and all diagnostics, the result of each compile-time
 //!   evaluation, the BIR of each function and the BIR program are computed on
 //!   first use and memoized; the other queries are cheap lookups on top of
-//!   the scope and are recomputed on each call. Queries take `&self`; only
+//!   the scope and are recomputed on each call. While the compile-time
+//!   blocks run, results are memoized per internal revision instead (see
+//!   [Compile-time blocks](#compile-time-blocks)). Queries take `&self`; only
 //!   input changes need `&mut self`, so the database is not `Send`: the BIR
 //!   of each function is shared through an [`Rc`](std::rc::Rc) (decision
 //!   record 0010-interpreter-and-host-interface, §4). How results are stored
@@ -255,9 +257,9 @@
 //!    stops it.
 //! 3. **Finish:** a successful run commits ([`BlockResult::Committed`]), a
 //!    failed one rolls back ([`BlockResult::RolledBack`]). Everything
-//!    memoized by the compile-time evaluations during the run is discarded,
-//!    so the analysis of the constructed program evaluates its own sites as
-//!    if no block had run.
+//!    derived during the run is discarded (see the transactional view
+//!    below), so the analysis of the constructed program evaluates its own
+//!    sites as if no block had run.
 //!
 //! A failed run with an exhausted budget (`E0042`, `E0043`) or nesting limit
 //! (`E0044`) is reported at the block's `comptime` keyword, "evaluated at
@@ -276,12 +278,37 @@
 //! position. A file whose block was rolled back or not performed has errors,
 //! so its program is not built.
 //!
-//! **Boundary until #211:** the analysis that a block's run requests reads
-//! the input, not the program store: a block's run sees neither the
-//! declarations that earlier blocks injected nor its own. The analysis of
-//! the constructed program, after the last block, sees all of them. The
-//! internal revisions and the transactional view of decision 0014 §5 come
-//! with #211.
+//! **Transactional view** (decision 0014-transactions-and-compile-time-blocks,
+//! §5): the check of a block's body and the analysis that its run requests
+//! (names, types, the BIR of the functions it calls and their compile-time
+//! evaluations) read the program store as it stands: with the declarations
+//! that earlier blocks committed and the uncommitted ones that the running
+//! block injected so far. A function that the run calls after an injection
+//! sees the injected declarations; the block's body, checked before the
+//! run, does not.
+//!
+//! - **Internal revisions:** the derived results of the construction belong
+//!   to an internal revision of the database, which every injection,
+//!   commit and rollback advances, and the end of the construction once
+//!   more. Each advance discards every derived result, so no query returns
+//!   a result computed in another transaction state: after a rollback,
+//!   nothing derived from the rolled-back declarations, and after a commit
+//!   nothing computed before it. The active stack, its pending cycles and
+//!   the construction record survive. Internal revisions are private;
+//!   [`Database::revision`] stays the revision of the input. Invalidation
+//!   is conservative: there is no dependency tracking, so a file is
+//!   analyzed again after each of these events, at most once per
+//!   injection and per block.
+//! - **Inconsistent states:** between two injections the program may be
+//!   invalid, for example a function that calls a name injected only
+//!   later. Queries answer such a state with their ordinary results (no
+//!   definition, the error type, [`CheckedFunctionBir::HasErrors`]); only an
+//!   uncaught execution failure of the run, such as calling such a
+//!   function, rolls the block back.
+//! - **Rolled-back injections:** when a run fails, the diagnostics about
+//!   the functions that the block injected, which the rollback detaches,
+//!   are reported by the block's outcome with the injection labels (see
+//!   [Injection](#injection)).
 //!
 //! # Injection
 //!
@@ -319,10 +346,11 @@
 //! compile-time block; blocks run in source order", the later block labeled
 //! "injected by this later compile-time block", the failed block labeled
 //! "needed when this compile-time block runs" and the help "move that block
-//! before this one". So is an `E0005` in a block's own body. A kept
-//! diagnostic whose name is still undeclared is reported by the analysis of
-//! the constructed program; one whose name an earlier block or the block
-//! itself injected is reported unchanged (boundary until #211).
+//! before this one". So is an `E0005` in a block's own body. Any other kept
+//! diagnostic is dropped: a block's run sees the injections of the earlier
+//! blocks and its own, and a failed block's injections are rolled back, so
+//! its name is still undeclared in the constructed program, whose analysis
+//! reports it.
 //!
 //! # Token sequences
 //!
@@ -543,16 +571,19 @@
 //! - [`CheckedFunctionBir::InternalError`]: BIR construction found a
 //!   violated invariant ([`BirBuildError`]), a compiler bug.
 //!
-//! **Own errors:** a diagnostic of severity error, syntax or semantic, is
-//! a function's own if the range of its primary label lies within the
-//! function's span, both ends inclusive: a label without width at the end
-//! of the function, such as "expected `{`, found end of file", belongs to
-//! it. The exception is the diagnostic for a missing `main` function
-//! (`E0001`), which belongs to no function, even if its label at the end of
-//! the text coincides with the end of the last function. A diagnostic
+//! **Own errors:** a syntax diagnostic of severity error is a function's
+//! own if the range of its primary label lies within the function's span,
+//! both ends inclusive: a label without width at the end of the function,
+//! such as "expected `{`, found end of file", belongs to it. A diagnostic
 //! outside every function, such as a stray token between functions,
-//! blocks no function. A duplicate declaration blocks the duplicate, and an
-//! entry-point diagnostic on `main` blocks `main`. Errors in the bodies of
+//! blocks no function. A semantic diagnostic of severity error is the own
+//! error of the declaration whose check produced it (decision
+//! 0014-transactions-and-compile-time-blocks, §7), not of the function
+//! whose span contains it: an injected function's nodes have spans inside
+//! the literal of the function that injected it. A duplicate declaration
+//! blocks the duplicate, and an entry-point diagnostic on `main` blocks
+//! `main`; the diagnostic for a missing `main` function (`E0001`) belongs
+//! to no function. Errors in the bodies of
 //! called functions don't count, nor do errors anywhere else in the file:
 //! a call is checked against the callee's signature, and the interpreter
 //! discovers a callee without BIR when it executes the call. A function
@@ -599,7 +630,13 @@
 //!   order and with the same name, so `FuncId` `fnN` is the `N`-th function
 //!   of the file. The count includes functions without a name and duplicates,
 //!   which have no BIR, so the ID of a function does not depend on errors
-//!   elsewhere in the file. Since an error-free file has no duplicate names,
+//!   elsewhere in the file. While the program is constructed, the BIR that
+//!   the runs of the compile-time blocks request numbers each function by
+//!   its arena index instead, `fnN` for [`FunctionId::index`](backseat_ast::FunctionId::index)
+//!   `N` (decision 0014-transactions-and-compile-time-blocks, §5): an
+//!   injection inserts declarations before others without changing what a
+//!   running frame's `const fnN` names. The units of the blocks, listed by
+//!   [`Database::evaluation_units`], keep this numbering. Since an error-free file has no duplicate names,
 //!   the names are unique. Milestone 1 functions have no parameters, so each
 //!   BIR function has its return place `%0` and one temporary local per
 //!   expression statement. `Unit` is the BIR type `Unit` (decision

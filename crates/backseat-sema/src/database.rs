@@ -1,7 +1,8 @@
 //! The semantic database: input, revision, memoized derived results and the
 //! query interface.
 
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -115,20 +116,68 @@ struct Derived {
     /// The line index of the source text, or `None` if the text is too
     /// large to index.
     line_index: OnceLock<Option<LineIndex>>,
-    /// The analysis that the runs of the compile-time blocks request, which
-    /// reads the input (see [`Database::program_now`]).
-    during_construction: Analysis,
+    /// The analyses of the internal revisions while the program is
+    /// constructed, in the transactional view (see
+    /// [`Database::program_now`]).
+    during_construction: Analyses,
     /// The analysis of the constructed program.
     constructed: Analysis,
     /// Where a test cancels the analysis (see [`CancelPoint`]).
     #[cfg(test)]
-    cancel_at: std::cell::Cell<Option<CancelPoint>>,
+    cancel_at: Cell<Option<CancelPoint>>,
 }
 
-/// The results derived from one AST: the input while the blocks run, or the
-/// constructed program afterwards (see [`Database::program_now`]).
+/// The analyses of the internal revisions of one input revision while the
+/// program is constructed (decision 0014-transactions-and-compile-time-blocks,
+/// §5): a chain whose last element is the analysis of the current internal
+/// revision.
+///
+/// Every edit of the program store, every commit and every rollback
+/// advances the internal revision ([`advance`](Self::advance)): the next
+/// analysis starts empty, so no result derived before the event is read
+/// after it. The analyses of earlier internal revisions are never read
+/// again, but they stay allocated until the input changes, because queries
+/// take `&self` and may still hold references into them.
+#[derive(Default, Debug)]
+struct Analyses {
+    /// The analysis of the first internal revision.
+    first: Analysis,
+    /// The number of advances so far: the position of the current analysis
+    /// in the chain.
+    current: Cell<usize>,
+}
+
+impl Analyses {
+    /// The analysis of the current internal revision.
+    fn current(&self) -> &Analysis {
+        let mut analysis = &self.first;
+        for _ in 0..self.current.get() {
+            match analysis.next.get() {
+                Some(next) => analysis = next,
+                None => break,
+            }
+        }
+        analysis
+    }
+
+    /// Advances the internal revision: the analysis after the current one
+    /// becomes current, empty except for the operations in progress, which
+    /// it shares.
+    fn advance(&self) {
+        let current = self.current();
+        current.next.get_or_init(|| Box::new(current.following()));
+        self.current.set(self.current.get().saturating_add(1));
+    }
+}
+
+/// The results derived from one AST: the program store as it stands in an
+/// internal revision while the blocks run, or the constructed program
+/// afterwards (see [`Database::program_now`]).
 #[derive(Default, Debug)]
 struct Analysis {
+    /// The program store as it stands in this internal revision, taken on
+    /// first use while the program is constructed; unused afterwards.
+    program: OnceLock<Rc<Ast>>,
     /// The functions the file declares.
     scope: OnceLock<FileScope>,
     /// The name resolution of the function bodies.
@@ -138,8 +187,9 @@ struct Analysis {
     /// The diagnostics of entry-point validation.
     entry_point_diagnostics: OnceLock<Vec<Diagnostic>>,
     /// The diagnostics of name resolution, type checking and entry-point
-    /// validation, which don't depend on compile-time evaluation.
-    check_diagnostics: OnceLock<Vec<Diagnostic>>,
+    /// validation, which don't depend on compile-time evaluation, with the
+    /// declarations they are attributed to.
+    checks: OnceLock<Checks>,
     /// The diagnostics of compile-time-only operations reachable at runtime
     /// (`E0048`), which are not errors of the function containing them.
     runtime_diagnostics: OnceLock<Vec<Diagnostic>>,
@@ -150,9 +200,6 @@ struct Analysis {
     semantic_diagnostics: OnceLock<Vec<Diagnostic>>,
     /// The syntax and semantic diagnostics of the file.
     diagnostics: OnceLock<Vec<Diagnostic>>,
-    /// The functions with errors of their own (see
-    /// [`Database::function_bir`]).
-    functions_with_errors: OnceLock<HashSet<FunctionId>>,
     /// The functions with syntax errors of their own.
     functions_with_syntax_errors: OnceLock<HashSet<FunctionId>>,
     /// The evaluation sites of the function bodies.
@@ -164,6 +211,32 @@ struct Analysis {
     bir_signatures: OnceLock<Result<Signatures, BirBuildError>>,
     /// The BIR program of the file, or `None` if the file has errors.
     bir: OnceLock<Option<Result<Program, BirBuildError>>>,
+    /// The analysis of the next internal revision, once it has advanced.
+    next: OnceLock<Box<Self>>,
+}
+
+impl Analysis {
+    /// An empty analysis for the next internal revision, which shares the
+    /// operations in progress of this one.
+    fn following(&self) -> Self {
+        Self {
+            evaluation: self.evaluation.following(),
+            ..Self::default()
+        }
+    }
+}
+
+/// The diagnostics of the checks of the declarations and of entry-point
+/// validation, with the declaration each is attributed to.
+#[derive(Default, Debug)]
+struct Checks {
+    /// The diagnostics, sorted like [`Database::semantic_diagnostics`].
+    diagnostics: Vec<Diagnostic>,
+    /// The diagnostics of each function's check, the entry-point
+    /// diagnostics about `main` included, in the order they were found
+    /// (decision 0014-transactions-and-compile-time-blocks, §7: semantic
+    /// diagnostics belong to the declaration whose check produced them).
+    by_function: HashMap<FunctionId, Vec<Diagnostic>>,
 }
 
 /// The semantic database of one source file.
@@ -620,12 +693,13 @@ impl Database {
     /// errors of its own, calls a function whose signature has errors, or
     /// has an evaluation in its body that failed or was not performed.
     /// Errors in the bodies of called functions don't count, and neither do
-    /// errors elsewhere in the file. A diagnostic of severity
-    /// [`Severity::Error`], syntax or semantic, is the function's own if the
-    /// range of its primary label lies within the function's span (both
-    /// ends inclusive, so a label at the end of the function belongs to
-    /// it), except the diagnostic for a missing `main` function (`E0001`),
-    /// which belongs to no function. See the
+    /// errors elsewhere in the file. A syntax diagnostic of severity
+    /// [`Severity::Error`] is the function's own if the range of its primary
+    /// label lies within the function's span (both ends inclusive, so a
+    /// label at the end of the function belongs to it); a semantic one if
+    /// the function's check produced it, an entry-point diagnostic about
+    /// `main` included, but not the diagnostic for a missing `main` function
+    /// (`E0001`), which belongs to no function. See the
     /// [crate documentation](crate#bir-construction).
     ///
     /// Otherwise the result is [`CheckedFunctionBir::Built`] with the
@@ -845,17 +919,38 @@ impl Database {
 
     /// The AST that analysis reads now: the constructed
     /// [program](Self::program) once the action "construct the program" has
-    /// run to its end, and the [input](Self::ast) before, while the blocks
-    /// run.
+    /// run to its end, and before, while the blocks run, the program store
+    /// as it stands, with the committed injections of earlier blocks and the
+    /// uncommitted ones of the running block (the transactional view of
+    /// decision 0014-transactions-and-compile-time-blocks, §5).
     ///
-    /// *Boundary until #211:* the analysis that a block's run requests reads
-    /// the input, not the program store with the injections of earlier
-    /// blocks and of the run itself (the transactional view of decision
-    /// 0014-transactions-and-compile-time-blocks, §5). The two states have
-    /// separate derived results, so nothing derived from the input is
-    /// served for the constructed program.
+    /// While the blocks run, each internal revision reads the store through
+    /// a shared snapshot taken on first use. Every edit advances the
+    /// internal revision, so the snapshot of the current one is the store as
+    /// it stands; the store copies itself on its next edit only if a
+    /// snapshot still shares it.
     pub(crate) fn program_now(&self) -> &Ast {
-        self.derived.construction.program().unwrap_or(&self.ast)
+        if let Some(program) = self.derived.construction.program() {
+            return program;
+        }
+        self.analysis()
+            .program
+            .get_or_init(|| self.derived.construction.snapshot(self))
+    }
+
+    /// Advances the internal revision of the construction (decision
+    /// 0014-transactions-and-compile-time-blocks, §5): after an edit of the
+    /// program store, a commit, a rollback, and when the construction has
+    /// run to its end. Every result derived so far is discarded; the active
+    /// stack, the pending cycles and the construction record survive.
+    pub(crate) fn advance_internal_revision(&self) {
+        self.derived.during_construction.advance();
+    }
+
+    /// Whether the action "construct the program" has run to its end in the
+    /// current revision, so that analysis reads the constructed program.
+    pub(crate) fn is_constructed(&self) -> bool {
+        self.derived.construction.program().is_some()
     }
 
     /// Makes a test cancel the analysis at `point`, in the analysis during
@@ -878,10 +973,10 @@ impl Database {
     /// The derived results of the AST that analysis reads now (see
     /// [`program_now`](Self::program_now)).
     fn analysis(&self) -> &Analysis {
-        if self.derived.construction.program().is_some() {
+        if self.is_constructed() {
             &self.derived.constructed
         } else {
-            &self.derived.during_construction
+            self.derived.during_construction.current()
         }
     }
 
@@ -964,10 +1059,11 @@ impl Database {
             .get_or_init(|| entry_point::diagnostics(self))
     }
 
-    /// Whether the function `function` has errors of its own: a syntax or
-    /// semantic diagnostic of severity [`Severity::Error`] whose primary
-    /// label lies within the function's span, except the diagnostic for a
-    /// missing `main` function (see [`function_bir`](Self::function_bir)).
+    /// Whether the function `function` has errors of its own (see
+    /// [`function_bir`](Self::function_bir)): a syntax diagnostic of
+    /// severity [`Severity::Error`] whose primary label lies within the
+    /// function's span, or a semantic one of the function's own check
+    /// ([`own_check_diagnostics`](Self::own_check_diagnostics)).
     ///
     /// Only the syntax diagnostics of the input and the
     /// [diagnostics of the checks](Self::check_diagnostics) are considered,
@@ -975,20 +1071,34 @@ impl Database {
     /// the functions (decision record 0010-interpreter-and-host-interface,
     /// §6).
     pub(crate) fn has_own_errors(&self, function: FunctionId) -> bool {
-        self.analysis()
-            .functions_with_errors
-            .get_or_init(|| {
-                self.collect_functions_with_errors(
-                    self.syntax_diagnostics
-                        .iter()
-                        .chain(self.check_diagnostics()),
-                )
-            })
-            .contains(&function)
+        self.has_own_syntax_errors(function)
+            || self
+                .own_check_diagnostics(function)
+                .iter()
+                .any(|diagnostic| diagnostic.severity() == Severity::Error)
     }
 
-    /// Whether the function `function` has syntax errors of its own (see
-    /// [`has_own_errors`](Self::has_own_errors)).
+    /// The diagnostics that the check of the function `function` produced,
+    /// the entry-point diagnostics about `main` included, in the order they
+    /// were found.
+    ///
+    /// Semantic diagnostics are attributed to the declaration whose check
+    /// produced them, not by their span (decision
+    /// 0014-transactions-and-compile-time-blocks, §7): the nodes of an
+    /// injected function have spans inside the token-sequence literal of
+    /// the function that injected it.
+    pub(crate) fn own_check_diagnostics(&self, function: FunctionId) -> &[Diagnostic] {
+        self.checks()
+            .by_function
+            .get(&function)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the function `function` has syntax errors of its own: a
+    /// syntax diagnostic of severity [`Severity::Error`] whose primary label
+    /// lies within the span of a function of the input (see
+    /// [`span_owns_error`]). Syntax diagnostics exist only for source text,
+    /// so they keep this span rule.
     pub(crate) fn has_own_syntax_errors(&self, function: FunctionId) -> bool {
         self.analysis()
             .functions_with_syntax_errors
@@ -1001,15 +1111,39 @@ impl Database {
     /// [`semantic_diagnostics`](Self::semantic_diagnostics), which adds
     /// those of compile-time evaluation (memoized).
     pub(crate) fn check_diagnostics(&self) -> &[Diagnostic] {
-        self.analysis().check_diagnostics.get_or_init(|| {
+        &self.checks().diagnostics
+    }
+
+    /// The diagnostics of the checks with the declarations they are
+    /// attributed to (memoized).
+    fn checks(&self) -> &Checks {
+        self.analysis().checks.get_or_init(|| {
             let mut diagnostics = Vec::new();
+            let mut by_function: HashMap<FunctionId, Vec<Diagnostic>> = HashMap::new();
             for (id, function) in self.program_now().functions() {
-                resolve::check_declaration(self, id, function, &mut diagnostics);
-                typeck::check_body(self, function, &mut diagnostics);
+                let mut own = Vec::new();
+                resolve::check_declaration(self, id, function, &mut own);
+                typeck::check_body(self, function, &mut own);
+                if !own.is_empty() {
+                    diagnostics.extend_from_slice(&own);
+                    by_function.entry(id).or_default().extend(own);
+                }
             }
-            diagnostics.extend_from_slice(self.entry_point_diagnostics_now());
+            let entry_point = self.entry_point_diagnostics_now();
+            diagnostics.extend_from_slice(entry_point);
+            if let Some(Definition::Function(main)) = self.lookup_now("main")
+                && !entry_point.is_empty()
+            {
+                by_function
+                    .entry(main)
+                    .or_default()
+                    .extend_from_slice(entry_point);
+            }
             sort_by_position(&mut diagnostics);
-            diagnostics
+            Checks {
+                diagnostics,
+                by_function,
+            }
         })
     }
 
@@ -1232,6 +1366,101 @@ mod tests {
             owner,
             &error(span(file, 6, 6)).with_code(entry_point::NO_MAIN)
         ));
+    }
+
+    /// A database whose input is `text`.
+    fn database(text: &str) -> Database {
+        use backseat_ast::lower;
+        use backseat_base::SourceMap;
+
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone())
+    }
+
+    /// The analyses of the internal revisions of the construction, in order.
+    fn analyses(db: &Database) -> Vec<&Analysis> {
+        let mut analyses = vec![&db.derived.during_construction.first];
+        while let Some(next) = analyses.last().and_then(|analysis| analysis.next.get()) {
+            analyses.push(next);
+        }
+        analyses
+    }
+
+    /// The function of the program named `name`.
+    fn function(db: &Database, name: &str) -> FunctionId {
+        match db.lookup(name).unwrap() {
+            Some(Definition::Function(id)) => id,
+            other => panic!("`{name}` is not a function: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_edit_commit_rollback_and_the_end_of_the_construction_advance_the_revision() {
+        // The first block injects and commits, the second injects and rolls back.
+        let db = database(
+            "comptime { inject(`{ function a() ~> I32 { 1 } }`); }\n\
+             comptime { inject(`{ function b() ~> I32 { 1 } }`); inject(`{ }`); }\n\
+             function main() ~> I32 { 0 }\n",
+        );
+        db.program().unwrap();
+        // Two injections, a commit, a rollback and the end of the construction.
+        assert_eq!(db.derived.during_construction.current.get(), 5);
+        assert_eq!(analyses(&db).len(), 6);
+        // The input revision is unchanged.
+        assert_eq!(db.revision(), Revision::INITIAL);
+    }
+
+    #[test]
+    fn a_query_in_an_inconsistent_state_returns_a_recoverable_result() {
+        // After the first injection, `b` calls the undeclared `a`; building `probe` checks every
+        // function in this state.
+        let db = database(
+            "function probe() ~> I32 { 0 }\n\
+             comptime {\n\
+             \x20   inject(`{ function b() ~> I32 { a() } }`);\n\
+             \x20   probe();\n\
+             \x20   inject(`{ function a() ~> I32 { 7 } }`);\n\
+             }\n\
+             function main() ~> I32 { 0 }\n",
+        );
+        assert_eq!(db.diagnostics().unwrap(), []);
+        let b = function(&db, "b");
+        // In the internal revision after the first injection, `b` has its own `E0005`; the
+        // block continued and committed.
+        let inconsistent = analyses(&db)[1];
+        let own = inconsistent
+            .checks
+            .get()
+            .and_then(|checks| checks.by_function.get(&b))
+            .unwrap();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].code().unwrap().as_str(), "E0005");
+        assert_eq!(
+            db.block_outcomes().unwrap()[0].result(),
+            &crate::BlockResult::Committed
+        );
+        assert_eq!(db.own_check_diagnostics(b), []);
+    }
+
+    #[test]
+    fn a_commit_discards_what_the_transaction_derived() {
+        // Both blocks need `probe`: the second builds it again after the first committed.
+        let db = database(
+            "function probe() ~> I32 { 0 }\n\
+             comptime { probe(); }\ncomptime { probe(); }\n\
+             function main() ~> I32 { 0 }\n",
+        );
+        assert_eq!(db.diagnostics().unwrap(), []);
+        let probe = function(&db, "probe");
+        let built: Vec<bool> = analyses(&db)
+            .iter()
+            .map(|analysis| analysis.evaluation.built_functions().contains(&probe))
+            .collect();
+        // The two transactions, then the empty analyses after the second commit and after the
+        // end of the construction.
+        assert_eq!(built, [true, true, false, false]);
     }
 
     #[test]

@@ -13,28 +13,28 @@
 //!    unit `comptime@L:C` and run it with the interpreter as a root of the
 //!    active stack with fresh budgets ([`evaluation::run_block`]).
 //! 3. **Finish:** `commit` if the run succeeded, `roll_back` otherwise. The
-//!    outcome is recorded, and the evaluation state of the transaction is
-//!    discarded ([`EvaluationState::discard`]).
+//!    outcome is recorded, and the internal revision advances, which
+//!    discards everything derived in the transaction.
 //!
 //! A canceled run rolls back, records no outcome and leaves the blocks
 //! before it committed; the next query runs it again from the start.
 //!
-//! # Boundary of this implementation
+//! # Transactional view
 //!
-//! `inject` is the only edit of compile-time code: it inserts the injected
-//! functions into the program store inside the block's transaction
-//! ([`Construction::with_program_store`]). The analysis that a block's run
-//! requests reads the input, not the store, and is kept apart from the
-//! analysis of the constructed program. The internal revisions and the
-//! transactional view of decision 0014 §5 (#211) are reduced to the
-//! evaluation state (memoized values and BIR, the diagnostics of
-//! evaluations, the journal and the pending cycles), which is discarded at
-//! the end of every block, so that nothing memoized during a block's run,
-//! such as a nesting error at the site where the run stopped, survives into
-//! the analysis of the constructed program. The other derived results
-//! depend only on the AST and stay valid.
+//! The analysis that a block's check and run request reads the program
+//! store as it stands (decision 0014-transactions-and-compile-time-blocks,
+//! §5): the committed injections of the earlier blocks and the uncommitted
+//! ones of the running block. Its results belong to an internal revision,
+//! which every injection ([`Construction::with_program_store`]), commit and
+//! rollback advances, and the end of the construction once more; each
+//! advance discards all derived results. The active stack, its pending
+//! cycles and this construction record survive. While the program is
+//! constructed, a function's BIR function ID is its arena index, which an
+//! injection does not change (see [`Signatures`](crate::bir::Signatures)).
 //!
-//! [`EvaluationState::discard`]: crate::evaluation::EvaluationState::discard
+//! When a run fails, the diagnostics of the functions that the block itself
+//! injected are taken into its outcome before the rollback detaches them,
+//! and its other `E0005` diagnostics are kept for [`report_kept`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -48,6 +48,7 @@ use backseat_ir::Function;
 
 use crate::database::{Database, span_owns_error};
 use crate::evaluation::{self, BlockRunResult, Canceled, EvaluationInternalError};
+use crate::inject::{injected_at, injected_functions, label_injected};
 use crate::resolve::{UNRESOLVED_NAME, node_span};
 use crate::typeck;
 
@@ -91,7 +92,10 @@ impl BlockOutcome {
     /// run at the block (`E0042`, `E0043` or `E0044`). A run that fails
     /// because a function it needs has errors or is on a compile-time cycle
     /// reports nothing here: the cause is reported where it is (decision
-    /// 0014-transactions-and-compile-time-blocks, §7).
+    /// 0014-transactions-and-compile-time-blocks, §7). A failed run also
+    /// reports here the diagnostics about the functions that the block
+    /// injected and its rollback detached, with the injection labels,
+    /// since the analysis of the program never sees these functions.
     #[must_use]
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
@@ -99,11 +103,11 @@ impl BlockOutcome {
 
     /// The `E0005` diagnostics of the checks of the functions whose BIR the
     /// run of a failed block requested (decision
-    /// 0016-token-sequences-and-inject, §8). They are kept, not reported:
-    /// the analysis of the constructed program reports them at the same
-    /// place. If a later block injects the missing name, the construction
-    /// reports them with a note instead (see the
-    /// [crate documentation](crate#injection)).
+    /// 0016-token-sequences-and-inject, §8), except those of the functions
+    /// that the block injected. They are kept, not reported: the analysis
+    /// of the constructed program reports them at the same place. If a
+    /// later block injects the missing name, the construction reports them
+    /// with a note instead (see the [crate documentation](crate#injection)).
     #[must_use]
     pub fn kept_diagnostics(&self) -> &[Diagnostic] {
         &self.kept
@@ -158,8 +162,10 @@ pub enum BlockFailure {
 #[derive(Default, Debug)]
 pub(crate) struct Construction {
     /// The program store while the action runs: a copy of the input, made
-    /// when the first block runs.
-    store: RefCell<Option<Ast>>,
+    /// when the action starts. The analysis of each internal revision
+    /// reads it through a shared snapshot ([`snapshot`](Self::snapshot)),
+    /// so an edit copies it if a snapshot still shares it.
+    store: RefCell<Option<Rc<Ast>>>,
     /// The outcomes of the blocks that have run so far, in source order.
     outcomes: RefCell<Vec<BlockOutcome>>,
     /// Whether the action is running, so that a query during a block's run
@@ -218,15 +224,30 @@ impl Construction {
 
     /// Applies `edit` to the program store while the action runs, or
     /// returns `None` if there is no store.
+    ///
+    /// The caller advances the internal revision after an edit (decision
+    /// 0014-transactions-and-compile-time-blocks, §5).
     pub(crate) fn with_program_store<T>(&self, edit: impl FnOnce(&mut Ast) -> T) -> Option<T> {
-        self.store.borrow_mut().as_mut().map(edit)
+        self.store.borrow_mut().as_mut().map(Rc::make_mut).map(edit)
     }
 
     /// Applies `edit` to the program store, which is made from the input
     /// first if it does not exist yet.
     fn with_store<T>(&self, db: &Database, edit: impl FnOnce(&mut Ast) -> T) -> T {
         let mut store = self.store.borrow_mut();
-        edit(store.get_or_insert_with(|| db.ast().clone()))
+        edit(Rc::make_mut(
+            store.get_or_insert_with(|| Rc::new(db.ast().clone())),
+        ))
+    }
+
+    /// The program store as it stands, shared, for the analysis of the
+    /// current internal revision; a copy of the input if the action has not
+    /// started.
+    pub(crate) fn snapshot(&self, db: &Database) -> Rc<Ast> {
+        self.store
+            .borrow()
+            .as_ref()
+            .map_or_else(|| Rc::new(db.ast().clone()), Rc::clone)
     }
 }
 
@@ -258,20 +279,23 @@ pub(crate) fn construct(db: &Database) -> Result<(), Canceled> {
 /// Returns [`Canceled`] if a block is canceled.
 fn run_blocks(db: &Database) -> Result<(), Canceled> {
     let construction = db.construction();
+    construction.with_store(db, |_| ());
     let done = construction.outcomes.borrow().len();
     let blocks: Vec<ComptimeBlockId> = db.ast().comptime_blocks().map(|(id, _)| id).collect();
     for &block in blocks.get(done..).unwrap_or_default() {
         let outcome = run_block(db, block)?;
         construction.outcomes.borrow_mut().push(outcome);
     }
-    let program = construction
-        .store
-        .borrow_mut()
-        .take()
-        .unwrap_or_else(|| db.ast().clone());
+    let program = construction.store.borrow_mut().take().map_or_else(
+        || db.ast().clone(),
+        |store| Rc::try_unwrap(store).unwrap_or_else(|shared| (*shared).clone()),
+    );
     let outcomes = report_kept(db, &program, construction.outcomes.take());
     // The action runs to its end once per revision; `finished` is empty.
     let _ = construction.finished.set((program, outcomes));
+    // The analysis of the constructed program starts empty (see
+    // `Database::program_now`); advancing keeps the chain consistent.
+    db.advance_internal_revision();
     Ok(())
 }
 
@@ -284,9 +308,8 @@ fn run_blocks(db: &Database) -> Result<(), Canceled> {
 /// while it runs; its transaction is then rolled back.
 fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canceled> {
     let construction = db.construction();
-    let state = db.evaluation_state();
     #[cfg(test)]
-    state.reach_block(db, block);
+    db.evaluation_state().reach_block(db, block);
     if db.execution_policy().cancellation.is_canceled() {
         return Err(Canceled);
     }
@@ -325,6 +348,12 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
     let run = evaluation::run_block(db, block, &name);
     outcome.unit = run.unit;
     let commit = matches!(run.result, BlockRunResult::Succeeded);
+    let mut detached = Vec::new();
+    if matches!(run.result, BlockRunResult::Failed(_)) {
+        // Taken in the transaction's state, before the rollback discards it.
+        detached = detached_diagnostics(db, block);
+        outcome.kept = kept_diagnostics(db, block);
+    }
     let finished = if commit {
         construction
             .with_store(db, Ast::commit)
@@ -334,14 +363,13 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
             .with_store(db, Ast::roll_back)
             .map(|rolled_back| rolled_back.detached)
     };
+    // Commit and rollback discard everything derived in the transaction
+    // (decision 0014-transactions-and-compile-time-blocks, §5).
+    db.advance_internal_revision();
     let failure = match run.result {
-        BlockRunResult::Canceled => {
-            state.discard();
-            return Err(Canceled);
-        }
+        BlockRunResult::Canceled => return Err(Canceled),
         BlockRunResult::Succeeded => None,
         BlockRunResult::NotPerformed => {
-            state.discard();
             outcome.result = match finished {
                 Ok(_) => BlockResult::NotPerformed,
                 Err(error) => internal(error),
@@ -350,12 +378,11 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
         }
         BlockRunResult::Failed(diagnostics) => {
             outcome.diagnostics.extend(diagnostics);
-            outcome.kept = kept_diagnostics(db);
+            outcome.diagnostics.extend(detached);
             Some(BlockFailure::Failed)
         }
         BlockRunResult::Internal(error) => Some(BlockFailure::Internal(error)),
     };
-    state.discard();
     outcome.result = match (finished, failure) {
         (Err(error), _) => internal(error),
         (Ok(_), None) => BlockResult::Committed,
@@ -365,22 +392,69 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
 }
 
 /// The `E0005` diagnostics of the checks of the functions whose BIR the
-/// current block's run requested: the functions whose BIR the evaluation
-/// state holds, since it was empty when the run started (decision
-/// 0016-token-sequences-and-inject, §8).
-fn kept_diagnostics(db: &Database) -> Vec<Diagnostic> {
-    let spans: Vec<Span> = db
-        .evaluation_state()
-        .built_functions()
+/// run of the block `block` requested in the current internal revision
+/// (decision 0016-token-sequences-and-inject, §8), except those of the
+/// functions that the block injected, which [`detached_diagnostics`]
+/// reports.
+///
+/// A request for a function with errors fails the run, so the functions
+/// with `E0005` diagnostics that a failed run requested are those built
+/// since its last injection, whose BIR the evaluation state of the current
+/// internal revision holds.
+fn kept_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic> {
+    let program = db.program_now();
+    let mut functions = db.evaluation_state().built_functions();
+    functions.retain(|&function| {
+        program
+            .provenance(function)
+            .and_then(Provenance::injection)
+            .is_none_or(|(injector, _)| injector != block)
+    });
+    functions.sort_unstable();
+    functions
         .into_iter()
-        .filter_map(|function| node_span(db, function.into()))
-        .collect();
-    db.check_diagnostics()
-        .iter()
-        .filter(|diagnostic| diagnostic.code().map(DiagnosticCode::as_str) == Some(UNRESOLVED_NAME))
-        .filter(|diagnostic| spans.iter().any(|&span| span_owns_error(span, diagnostic)))
+        .flat_map(|function| db.own_check_diagnostics(function))
+        .filter(|diagnostic| is_unresolved(diagnostic))
         .cloned()
         .collect()
+}
+
+/// The diagnostics about the functions that the failed block `block`
+/// injected, which its rollback is about to detach (decision
+/// 0014-transactions-and-compile-time-blocks, §7): the diagnostics of their
+/// checks and of the evaluations in them, with the injection labels.
+///
+/// Analysis of the program never sees these functions again, so without
+/// them a run that failed because of an error in code that the block itself
+/// injected would have no diagnostic.
+fn detached_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic> {
+    let program = db.program_now();
+    let injected = injected_functions(program, Some(block));
+    if injected.is_empty() {
+        return Vec::new();
+    }
+    let mut diagnostics: Vec<Diagnostic> = program
+        .functions()
+        .filter(|&(function, _)| {
+            program
+                .provenance(function)
+                .and_then(Provenance::injection)
+                .is_some_and(|(injector, _)| injector == block)
+        })
+        .flat_map(|(function, _)| db.own_check_diagnostics(function))
+        .cloned()
+        .collect();
+    diagnostics.extend(
+        db.evaluation_state()
+            .diagnostics()
+            .into_iter()
+            .filter(|diagnostic| {
+                diagnostic
+                    .primary_label()
+                    .is_some_and(|label| injected_at(&injected, label.span()).is_some())
+            }),
+    );
+    label_injected(db, &injected, diagnostics)
 }
 
 /// The outcomes `outcomes` of all blocks, with their `E0005` diagnostics
@@ -391,16 +465,14 @@ fn kept_diagnostics(db: &Database) -> Vec<Diagnostic> {
 /// block injected gets the note, a label on that block and the help; one
 /// kept from the check of a function also gets a label on the failing
 /// block, and is reported (added to the outcome's diagnostics). Otherwise a
-/// diagnostic of the block's body is reported unchanged, and a kept one is
-/// dropped if the program does not declare the name, because the final
-/// analysis reports it at the same place.
-///
-/// *Boundary until #211:* a kept diagnostic whose name the program declares
-/// otherwise (injected by the same or an earlier block) is reported
-/// unchanged: the analysis during a block's run reads the input, so it does
-/// not see these injections, and dropping the diagnostic would leave the
-/// failed block without one. A diagnostic kept by several blocks is
-/// reported once, by the first.
+/// diagnostic of the block's body or about a function that the block
+/// injected is reported unchanged, and a kept one is dropped, because the
+/// final analysis reports it at the same place: a block's run sees the
+/// injections of the earlier blocks and its own (decision
+/// 0014-transactions-and-compile-time-blocks, §5), and those of a failed
+/// block are rolled back, so a name that is undeclared during the run and
+/// declared in the program was injected by a later block. A diagnostic
+/// kept by several blocks is reported once, by the first.
 fn report_kept(db: &Database, program: &Ast, mut outcomes: Vec<BlockOutcome>) -> Vec<BlockOutcome> {
     let blocks: Vec<ComptimeBlockId> = outcomes.iter().map(BlockOutcome::block).collect();
     let mut injectors: HashMap<&str, Option<ComptimeBlockId>> = HashMap::new();
@@ -422,12 +494,6 @@ fn report_kept(db: &Database, program: &Ast, mut outcomes: Vec<BlockOutcome>) ->
         let position = blocks.iter().position(|&block| block == injector)?;
         (position > index).then_some(injector)
     };
-    let declared = |diagnostic: &Diagnostic| {
-        diagnostic
-            .primary_label()
-            .and_then(|label| db.source_text_of(label.span()))
-            .is_some_and(|name| injectors.contains_key(name))
-    };
     let mut reported: HashSet<(Option<Span>, String)> = HashSet::new();
     for (index, outcome) in outcomes.iter_mut().enumerate() {
         let failing = outcome.block;
@@ -439,10 +505,8 @@ fn report_kept(db: &Database, program: &Ast, mut outcomes: Vec<BlockOutcome>) ->
             }
         }
         for kept in &outcome.kept {
-            let diagnostic = match later(index, kept) {
-                Some(injector) => injected_later(db, kept.clone(), injector, Some(failing)),
-                None if declared(kept) => kept.clone(),
-                None => continue,
+            let Some(injector) = later(index, kept) else {
+                continue;
             };
             let key = (
                 kept.primary_label()
@@ -450,7 +514,9 @@ fn report_kept(db: &Database, program: &Ast, mut outcomes: Vec<BlockOutcome>) ->
                 kept.message().to_owned(),
             );
             if reported.insert(key) {
-                outcome.diagnostics.push(diagnostic);
+                outcome
+                    .diagnostics
+                    .push(injected_later(db, kept.clone(), injector, Some(failing)));
             }
         }
     }

@@ -479,9 +479,12 @@ struct Segment {
     calls: Vec<FrameInfo>,
 }
 
-/// The evaluation state of one revision: the memoized values and BIR, the
-/// diagnostics of failed evaluations, the journal of these memoizations, the
-/// active stack and the pending cycles.
+/// The evaluation state of one internal revision (decision
+/// 0014-transactions-and-compile-time-blocks, §5): the memoized values and
+/// BIR, the diagnostics of failed evaluations and the journal of these
+/// memoizations, together with the operations in progress, which it shares
+/// with the states of the other internal revisions of the input revision
+/// ([`following`](Self::following)).
 ///
 /// No borrow of these cells is held across an operation that may evaluate,
 /// so evaluations can nest.
@@ -500,6 +503,22 @@ pub(crate) struct EvaluationState {
     journal: RefCell<Vec<Memo>>,
     /// The diagnostics of failed evaluations, in the order they were found.
     diagnostics: RefCell<Vec<Diagnostic>>,
+    /// The operations in progress and the pending cycles, shared by the
+    /// states of all internal revisions of the input revision.
+    stack: Rc<ActiveStack>,
+}
+
+/// The operations in progress and the cycles detected among them, which are
+/// not derived results: they survive an advance of the internal revision
+/// (decision 0014-transactions-and-compile-time-blocks, §5).
+///
+/// The internal revision advances only while the run of a compile-time
+/// block is the only entry of the stack (an injection) or the stack is
+/// empty (a commit, a rollback, the end of the construction). Neither a run
+/// nor an empty stack can start a cycle, so no cycle is pending then, and
+/// no journal mark of an earlier revision is used in a later one.
+#[derive(Default, Debug)]
+struct ActiveStack {
     /// The operations in progress, innermost last.
     active: RefCell<Vec<Active>>,
     /// The cycles detected but not yet reported.
@@ -618,21 +637,28 @@ impl EvaluationState {
 
     /// Pushes `activity` on the active stack and returns its identity.
     fn push(&self, activity: Activity) -> ActivityId {
-        let id = self.next_id.get();
-        self.next_id.set(id.saturating_add(1));
+        let id = self.stack.next_id.get();
+        self.stack.next_id.set(id.saturating_add(1));
         let mark = self.journal.borrow().len();
-        self.active.borrow_mut().push(Active { id, activity, mark });
+        self.stack
+            .active
+            .borrow_mut()
+            .push(Active { id, activity, mark });
         id
     }
 
     /// Removes the entry `id` from the active stack.
     fn pop(&self, id: ActivityId) {
-        self.active.borrow_mut().retain(|active| active.id != id);
+        self.stack
+            .active
+            .borrow_mut()
+            .retain(|active| active.id != id);
     }
 
     /// The sites of the evaluations on the active stack, outermost first.
     fn evaluations(&self) -> Vec<EvaluationSite> {
-        self.active
+        self.stack
+            .active
             .borrow()
             .iter()
             .filter_map(|active| match active.activity {
@@ -646,7 +672,8 @@ impl EvaluationState {
     /// and the run of a compile-time block, which counts as one level
     /// (decision 0014-transactions-and-compile-time-blocks, §3).
     fn depth(&self) -> usize {
-        self.active
+        self.stack
+            .active
             .borrow()
             .iter()
             .filter(|active| matches!(active.activity, Activity::Evaluate(_) | Activity::Run(_)))
@@ -658,14 +685,15 @@ impl EvaluationState {
     /// it (decision 0014-transactions-and-compile-time-blocks, §8, step 1).
     pub(crate) fn only_runs(&self, block: ComptimeBlockId) -> bool {
         matches!(
-            self.active.borrow().as_slice(),
+            self.stack.active.borrow().as_slice(),
             [Active { activity: Activity::Run(running), .. }] if *running == block
         )
     }
 
     /// The position of `activity` on the active stack, if it is in progress.
     fn position(&self, activity: Activity) -> Option<usize> {
-        self.active
+        self.stack
+            .active
             .borrow()
             .iter()
             .position(|active| active.activity == activity)
@@ -676,6 +704,7 @@ impl EvaluationState {
     /// returns its chain of functions.
     fn close_cycle(&self, db: &Database, index: usize, closing: Option<FuncId>) -> Vec<FuncId> {
         let entries: Vec<Active> = self
+            .stack
             .active
             .borrow()
             .get(index..)
@@ -690,7 +719,7 @@ impl EvaluationState {
             .collect();
         chain.extend(closing);
         if let Some(start) = entries.first() {
-            self.cycles.borrow_mut().push(PendingCycle {
+            self.stack.cycles.borrow_mut().push(PendingCycle {
                 start: start.id,
                 mark: start.mark,
                 members: entries.iter().map(|active| active.id).collect(),
@@ -705,7 +734,8 @@ impl EvaluationState {
     /// without being its start: the host then answers the request for the
     /// function with the cycle error.
     fn cycle_through(&self, id: ActivityId) -> Option<Vec<FuncId>> {
-        self.cycles
+        self.stack
+            .cycles
             .borrow()
             .iter()
             .find(|cycle| cycle.start != id && cycle.members.contains(&id))
@@ -716,7 +746,7 @@ impl EvaluationState {
     /// evaluation is a member of; returns whether there is one.
     fn add_segment(&self, id: ActivityId, segment: &Segment) -> bool {
         let mut found = false;
-        for cycle in self.cycles.borrow_mut().iter_mut() {
+        for cycle in self.stack.cycles.borrow_mut().iter_mut() {
             if cycle.members.contains(&id) {
                 cycle.segments.push(segment.clone());
                 found = true;
@@ -727,7 +757,7 @@ impl EvaluationState {
 
     /// Removes and returns the pending cycles that start at the entry `id`.
     fn take_started_by(&self, id: ActivityId) -> Vec<PendingCycle> {
-        let mut cycles = self.cycles.borrow_mut();
+        let mut cycles = self.stack.cycles.borrow_mut();
         let (finished, pending) = cycles.drain(..).partition(|cycle| cycle.start == id);
         *cycles = pending;
         finished
@@ -768,17 +798,14 @@ impl EvaluationState {
         }
     }
 
-    /// Discards every memoized value and BIR, the diagnostics of
-    /// evaluations, the journal and the pending cycles: the derived results
-    /// of a compile-time block's transaction, at its end (decision
-    /// 0014-transactions-and-compile-time-blocks, §5). The active stack is
-    /// empty then.
-    pub(crate) fn discard(&self) {
-        self.values.borrow_mut().clear();
-        self.bir.borrow_mut().clear();
-        self.journal.borrow_mut().clear();
-        self.diagnostics.borrow_mut().clear();
-        self.cycles.borrow_mut().clear();
+    /// An empty evaluation state for the next internal revision, which
+    /// shares the operations in progress and the pending cycles of this one
+    /// (see [`ActiveStack`]).
+    pub(crate) fn following(&self) -> Self {
+        Self {
+            stack: Rc::clone(&self.stack),
+            ..Self::default()
+        }
     }
 
     /// The functions whose BIR is memoized, in no particular order.
@@ -1286,8 +1313,10 @@ pub(crate) enum BlockRunResult {
 /// call stack. A run that the host stops because a function it needs has
 /// errors or is on a cycle fails without a diagnostic of its own.
 ///
-/// Nothing about the run is memoized; the caller discards the evaluation
-/// state afterwards.
+/// The run itself is not memoized. What it memoizes in the transactional
+/// view (the BIR of the functions it calls, their evaluations) belongs to
+/// the internal revision, which the caller advances when it commits or
+/// rolls back the block's transaction.
 pub(crate) fn run_block(db: &Database, block: ComptimeBlockId, unit: &str) -> BlockRun {
     let built = match bir::block_unit(db, block, unit) {
         Ok(built) => Rc::new(built),
@@ -2298,8 +2327,8 @@ mod tests {
                 .and_then(|memo| memo.deepest),
             Some(function(&db, "f3"))
         );
-        assert!(state.active.borrow().is_empty());
-        assert!(state.cycles.borrow().is_empty());
+        assert!(state.stack.active.borrow().is_empty());
+        assert!(state.stack.cycles.borrow().is_empty());
     }
 
     #[test]
@@ -2348,7 +2377,7 @@ mod tests {
         assert!(!is_memoized(&db, a));
         assert!(!is_built(&db, "g"));
         assert!(!is_built(&db, "f"));
-        assert!(db.evaluation_state().cycles.borrow().is_empty());
+        assert!(db.evaluation_state().stack.cycles.borrow().is_empty());
         assert_eq!(db.evaluation_state().diagnostics(), []);
 
         // After the reset, the cycle is reported once, as without
