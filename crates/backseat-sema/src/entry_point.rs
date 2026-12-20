@@ -15,13 +15,13 @@ const MAIN_RETURN_TYPE: &str = "E0003";
 /// Validates the entry point of the database's input: the file must
 /// declare a function `main` with the signature `function main() ~> I32`.
 pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
-    match db.lookup("main") {
+    match db.lookup_now("main") {
         Some(Definition::Function(main)) => db
             .ast()
             .function(main)
             .and_then(|function| {
                 return_type_diagnostic(
-                    &db.resolve_type(function.return_type()),
+                    &db.resolve_type_now(function.return_type()),
                     node_span(db, function.return_type().into()),
                 )
             })
@@ -87,7 +87,7 @@ mod tests {
         let file = sources.add("test.bs", text).unwrap();
         let parse = backseat_syntax::parse(file, text).unwrap();
         let db = Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone());
-        let [main] = db.declared_functions() else {
+        let [main] = db.declared_functions().unwrap() else {
             panic!("expected one function");
         };
         let span = Span::new(file, TextRange::new(19.into(), 22.into()));

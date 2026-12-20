@@ -37,7 +37,7 @@ impl Analyzed {
 
     /// The declared function with the given name.
     fn function(&self, name: &str) -> FunctionId {
-        match self.db.lookup(name) {
+        match self.db.lookup(name).unwrap() {
             Some(Definition::Function(id)) => id,
             other => panic!("`{name}` is not a function: {other:?}"),
         }

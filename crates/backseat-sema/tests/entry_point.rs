@@ -36,7 +36,7 @@ fn codes(diagnostics: &[Diagnostic]) -> Vec<&str> {
 #[test]
 fn the_reference_program_has_a_valid_entry_point() {
     let (_, db, _) = analyze(REFERENCE_PROGRAM);
-    assert_eq!(db.entry_point_diagnostics(), []);
+    assert_eq!(db.entry_point_diagnostics().unwrap(), []);
 }
 
 #[test]
@@ -44,14 +44,14 @@ fn a_file_without_main_is_reported_at_the_end_of_the_file() {
     let text = "function answer() ~> I32 {\n    42\n}\n";
     let (sources, db, syntax_errors) = analyze(text);
     assert_eq!(syntax_errors, 0);
-    let [diagnostic] = db.entry_point_diagnostics() else {
+    let [diagnostic] = db.entry_point_diagnostics().unwrap() else {
         panic!(
             "expected one diagnostic: {:#?}",
-            db.entry_point_diagnostics()
+            db.entry_point_diagnostics().unwrap()
         );
     };
     assert_eq!(diagnostic.message(), "no `main` function found");
-    assert_eq!(codes(db.entry_point_diagnostics()), ["E0001"]);
+    assert_eq!(codes(db.entry_point_diagnostics().unwrap()), ["E0001"]);
     assert_eq!(diagnostic.help(), ["add `function main() ~> I32 { … }`"]);
     let span = diagnostic.primary_label().unwrap().span();
     assert!(span.range().is_empty());
@@ -59,7 +59,10 @@ fn a_file_without_main_is_reported_at_the_end_of_the_file() {
     let line_col = sources.line_col(span.file(), span.range().start()).unwrap();
     assert_eq!((line_col.line() + 1, line_col.column() + 1), (4, 1));
     // `diagnostics` includes the entry-point diagnostics.
-    assert_eq!(db.diagnostics().unwrap(), db.entry_point_diagnostics());
+    assert_eq!(
+        db.diagnostics().unwrap(),
+        db.entry_point_diagnostics().unwrap()
+    );
 }
 
 #[test]
@@ -78,14 +81,14 @@ fn an_erroneous_return_type_of_main_is_not_reported_again() {
         "function main() { 42 }",
     ] {
         let (_, db, _) = analyze(text);
-        assert_eq!(db.entry_point_diagnostics(), [], "{text}");
+        assert_eq!(db.entry_point_diagnostics().unwrap(), [], "{text}");
     }
 }
 
 #[test]
 fn a_duplicate_main_is_reported_by_the_duplicate_check() {
     let (_, db, _) = analyze("function main() ~> I32 { 1 }\nfunction main() ~> I32 { 2 }");
-    assert_eq!(db.entry_point_diagnostics(), []);
+    assert_eq!(db.entry_point_diagnostics().unwrap(), []);
     assert_eq!(codes(db.diagnostics().unwrap()), ["E0004"]);
 }
 

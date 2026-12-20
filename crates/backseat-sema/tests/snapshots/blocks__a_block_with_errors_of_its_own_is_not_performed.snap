@@ -1,0 +1,50 @@
+---
+source: crates/backseat-sema/tests/blocks.rs
+assertion_line: 207
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `missing` in this file
+   ╭─[ blocks.bs:3:5 ]
+   │
+ 3 │     missing();
+   │     ───┬───  
+   │        ╰───── not declared
+───╯
+
+[E0008] Error: `I32` is a type, not a value
+   ╭─[ blocks.bs:4:5 ]
+   │
+ 4 │     I32;
+   │     ─┬─  
+   │      ╰─── expected a value, found a type
+───╯
+
+[E0009] Error: integer literal `0x8000_0000` is out of range for `I32`
+   ╭─[ blocks.bs:5:5 ]
+   │
+ 5 │     0x8000_0000;
+   │     ─────┬─────  
+   │          ╰─────── does not fit into `I32`
+   │ 
+   │ Note: the maximum value is 2147483647
+───╯
+
+[E0010] Error: function `answer` takes 0 arguments but 1 argument was supplied
+   ╭─[ blocks.bs:6:11 ]
+   │
+ 1 │ function answer() ~> I32 { 42 }
+   │          ───┬──  
+   │             ╰──── function defined here
+   │ 
+ 6 │     answer(1);
+   │           ─┬─  
+   │            ╰─── expected no arguments
+───╯
+
+[E0011] Error: `42` of type `I32` is not callable
+   ╭─[ blocks.bs:7:5 ]
+   │
+ 7 │     42();
+   │     ─┬  
+   │      ╰── not a function
+───╯

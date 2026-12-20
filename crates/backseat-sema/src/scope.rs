@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use backseat_ast::{Ast, Binding, BindingId, Expr, ExprId, FunctionId, Stmt};
+use backseat_ast::{Ast, Binding, BindingId, Block, Expr, ExprId, FunctionId, Stmt};
 
 use crate::database::{Database, Definition};
 use crate::walk::{ExprWalk, WalkEvent};
@@ -56,17 +56,19 @@ impl FileScope {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Context {
     /// A runtime context: the expressions of expression statements and the
-    /// tail expression, with their subexpressions outside every `comptime`
-    /// expression.
+    /// tail expression of a function body, with their subexpressions outside
+    /// every `comptime` expression.
     Runtime,
-    /// A compile-time context: the operand of a `comptime` expression or the
-    /// initializer of a `comptime let`, with all their subexpressions.
+    /// A compile-time context: the operand of a `comptime` expression, the
+    /// initializer of a `comptime let` or the body of a compile-time block
+    /// (decision 0013-compile-time-blocks, §1), with all their
+    /// subexpressions.
     CompileTime,
 }
 
-/// The name resolution of all function bodies of a file: what each name
-/// expression denotes, the context of each expression and the initializer
-/// of each binding.
+/// The name resolution of all function bodies and compile-time blocks of a
+/// file: what each name expression denotes, the context of each expression
+/// and the initializer of each binding.
 ///
 /// Built in one walk per body, in source order (decision
 /// 0009-compile-time-expressions, §6): a `comptime let` introduces its
@@ -75,7 +77,10 @@ pub(crate) enum Context {
 /// expression are runtime contexts. A name is looked up first among the bindings in scope,
 /// the most recent first, then in the file's namespace
 /// ([`Database::lookup`]). A binding without a name (from erroneous source)
-/// introduces nothing, but its initializer is still resolved.
+/// introduces nothing, but its initializer is still resolved. The body of a
+/// compile-time block is resolved the same way, but every expression of it
+/// is in a compile-time context; it has no bindings, since the parser
+/// rejects them there.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct BodyScopes {
     /// What each name expression with a declared name denotes, also a
@@ -88,44 +93,53 @@ pub(crate) struct BodyScopes {
 }
 
 impl BodyScopes {
-    /// Resolves the names of all function bodies of the database's input.
+    /// Resolves the names of all function bodies and compile-time blocks of
+    /// the database's input.
     pub(crate) fn build(db: &Database) -> Self {
         let ast = db.ast();
         let mut scopes = Self::default();
         for (_, function) in ast.functions() {
-            let Some(block) = ast.block(function.body()) else {
-                continue;
-            };
-            // The bindings in scope, by name. Bindings only accumulate in a
-            // body, so a later binding replacing an earlier one of the same
-            // name is exactly "the most recent first".
-            let mut bindings: HashMap<&str, BindingId> = HashMap::new();
-            for &statement in block.statements() {
-                match ast.stmt(statement) {
-                    Some(Stmt::ComptimeLet {
-                        binding,
-                        initializer,
-                    }) => {
-                        scopes.walk(db, *initializer, Context::CompileTime, &bindings);
-                        scopes.initializers.insert(*binding, *initializer);
-                        if let Some(name) = ast.binding(*binding).and_then(Binding::name) {
-                            bindings.insert(name.text(), *binding);
-                        }
-                    }
-                    // An expression statement is in a runtime context, like
-                    // the tail expression (decision 0013-compile-time-blocks,
-                    // §3).
-                    Some(Stmt::Expr { expr }) => {
-                        scopes.walk(db, *expr, Context::Runtime, &bindings);
-                    }
-                    None => {}
-                }
+            if let Some(block) = ast.block(function.body()) {
+                scopes.body(db, block, Context::Runtime);
             }
-            if let Some(tail) = block.tail() {
-                scopes.walk(db, tail, Context::Runtime, &bindings);
+        }
+        for (_, comptime) in ast.comptime_blocks() {
+            if let Some(block) = ast.block(comptime.body()) {
+                scopes.body(db, block, Context::CompileTime);
             }
         }
         scopes
+    }
+
+    /// Resolves the names of the body `block`, whose expression statements
+    /// and tail expression are in the context `context`: a runtime context
+    /// in a function body (decision 0013-compile-time-blocks, §3), a
+    /// compile-time context in a compile-time block (§1).
+    fn body(&mut self, db: &Database, block: &Block, context: Context) {
+        let ast = db.ast();
+        // The bindings in scope, by name. Bindings only accumulate in a
+        // body, so a later binding replacing an earlier one of the same name
+        // is exactly "the most recent first".
+        let mut bindings: HashMap<&str, BindingId> = HashMap::new();
+        for &statement in block.statements() {
+            match ast.stmt(statement) {
+                Some(Stmt::ComptimeLet {
+                    binding,
+                    initializer,
+                }) => {
+                    self.walk(db, *initializer, Context::CompileTime, &bindings);
+                    self.initializers.insert(*binding, *initializer);
+                    if let Some(name) = ast.binding(*binding).and_then(Binding::name) {
+                        bindings.insert(name.text(), *binding);
+                    }
+                }
+                Some(Stmt::Expr { expr }) => self.walk(db, *expr, context, &bindings),
+                None => {}
+            }
+        }
+        if let Some(tail) = block.tail() {
+            self.walk(db, tail, context, &bindings);
+        }
     }
 
     /// Resolves the names of the expression `root` in the context `context`
@@ -167,7 +181,7 @@ impl BodyScopes {
             match ast.expr(id) {
                 Some(Expr::Name(name)) => {
                     let definition = bindings.get(name.as_str()).map_or_else(
-                        || db.lookup(name),
+                        || db.lookup_now(name),
                         |&binding| Some(Definition::Binding(binding)),
                     );
                     if let Some(definition) = definition {
@@ -196,7 +210,7 @@ impl BodyScopes {
     }
 
     /// The context of the expression `expr`, or `None` if it is not part of
-    /// a function body.
+    /// a function body or a compile-time block.
     pub(crate) fn context(&self, expr: ExprId) -> Option<Context> {
         self.contexts.get(&expr).copied()
     }

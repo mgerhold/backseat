@@ -262,14 +262,17 @@ function g() ~> I32 { 3 }
     let db = database(text);
     for (index, function) in functions(&db).into_iter().enumerate() {
         let id = FuncId::new(u32::try_from(index).unwrap());
-        assert_eq!(db.function_of(id), Some(function), "{id}");
+        assert_eq!(db.function_of(id).unwrap(), Some(function), "{id}");
     }
-    assert_eq!(db.function_of(FuncId::new(4)), None);
-    assert_eq!(db.function_of(FuncId::new(u32::MAX)), None);
+    assert_eq!(db.function_of(FuncId::new(4)).unwrap(), None);
+    assert_eq!(db.function_of(FuncId::new(u32::MAX)).unwrap(), None);
     // Answering never evaluates, so it also answers while the analysis is
     // canceled.
     db.execution_policy().cancellation.cancel();
-    assert_eq!(db.function_of(FuncId::new(1)), Some(functions(&db)[1]));
+    assert_eq!(
+        db.function_of(FuncId::new(1)).unwrap(),
+        Some(functions(&db)[1])
+    );
 }
 
 #[test]

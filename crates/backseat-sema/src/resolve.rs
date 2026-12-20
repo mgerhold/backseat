@@ -14,7 +14,7 @@ use crate::ty::Type;
 /// Code of the diagnostic for a duplicate function declaration.
 const DUPLICATE_FUNCTION: &str = "E0004";
 /// Code of the diagnostic for a name that is not declared.
-const UNRESOLVED_NAME: &str = "E0005";
+pub(crate) const UNRESOLVED_NAME: &str = "E0005";
 /// Code of the diagnostic for a type name that is not declared.
 const UNKNOWN_TYPE: &str = "E0006";
 /// Code of the diagnostic for a type name that does not denote a type.
@@ -49,7 +49,7 @@ fn check_name(
     let Some(name) = function.name() else {
         return;
     };
-    let Some(Definition::Function(first)) = db.lookup(name.text()) else {
+    let Some(Definition::Function(first)) = db.lookup_now(name.text()) else {
         return;
     };
     if first == id {

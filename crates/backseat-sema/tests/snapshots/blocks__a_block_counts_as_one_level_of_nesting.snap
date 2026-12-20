@@ -1,0 +1,16 @@
+---
+source: crates/backseat-sema/tests/blocks.rs
+assertion_line: 330
+expression: analyzed.rendered()
+---
+[E0044] Error: compile-time evaluation is nested more than 2 levels deep
+   ╭─[ blocks.bs:7:1 ]
+   │
+ 7 │ comptime { f0(); }
+   │ ────┬───  
+   │     ╰───── evaluated at compile time here
+   │ 
+   │ Help: a function evaluated at compile time evaluates further compile-time code
+   │ 
+   │ Note: nesting: comptime@7:1 → f0 → f1 (3 levels)
+───╯

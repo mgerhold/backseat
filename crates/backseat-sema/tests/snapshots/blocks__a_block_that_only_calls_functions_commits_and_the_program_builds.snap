@@ -1,0 +1,16 @@
+---
+source: crates/backseat-sema/tests/blocks.rs
+assertion_line: 115
+expression: outcome.unit().unwrap().dump()
+---
+function comptime@9:1() ~> Unit {
+    local %0: Unit // return place
+    local %1: Unit
+    local %2: function fn1
+    bb0:
+        %1 = call const fn0() on_return bb1
+    bb1:
+        %2 = const fn1
+        %0 = const unit
+        return
+}

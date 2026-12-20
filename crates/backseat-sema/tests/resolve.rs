@@ -78,7 +78,7 @@ impl Analyzed {
 
     /// The declared function with the given name.
     fn function(&self, name: &str) -> FunctionId {
-        match self.db.lookup(name) {
+        match self.db.lookup(name).unwrap() {
             Some(Definition::Function(id)) => id,
             other => panic!("`{name}` is not a function: {other:?}"),
         }
@@ -122,15 +122,18 @@ fn reference_program_resolves_without_diagnostics() {
 
     let answer = analyzed.function("answer");
     let main = analyzed.function("main");
-    assert_eq!(db.declared_functions(), [answer, main]);
+    assert_eq!(db.declared_functions().unwrap(), [answer, main]);
     for function in [answer, main] {
-        let signature = db.function_signature(function).unwrap();
+        let signature = db.function_signature(function).unwrap().unwrap();
         assert_eq!(signature.return_type(), &Type::I32);
     }
     let [callee] = analyzed.names_in(main)[..] else {
         panic!("expected one name in `main`");
     };
-    assert_eq!(db.resolve_name(callee), Some(Definition::Function(answer)));
+    assert_eq!(
+        db.resolve_name(callee).unwrap(),
+        Some(Definition::Function(answer))
+    );
 }
 
 #[test]
@@ -145,11 +148,14 @@ fn a_call_before_the_definition_resolves() {
     );
     let main = analyzed.function("main");
     let answer = analyzed.function("answer");
-    assert_eq!(db.declared_functions(), [main, answer]);
+    assert_eq!(db.declared_functions().unwrap(), [main, answer]);
     let [callee] = analyzed.names_in(main)[..] else {
         panic!("expected one name in `main`");
     };
-    assert_eq!(db.resolve_name(callee), Some(Definition::Function(answer)));
+    assert_eq!(
+        db.resolve_name(callee).unwrap(),
+        Some(Definition::Function(answer))
+    );
 }
 
 #[test]
@@ -167,7 +173,7 @@ fn bare_function_names_and_arguments_resolve() {
     let resolved: Vec<_> = analyzed
         .names_in(f)
         .into_iter()
-        .map(|name| db.resolve_name(name))
+        .map(|name| db.resolve_name(name).unwrap())
         .collect();
     let expected = [g, f, g, h].map(|id| Some(Definition::Function(id)));
     assert_eq!(resolved, expected);
@@ -189,7 +195,7 @@ fn unresolved_name_is_reported_once_at_the_name() {
     let [callee] = analyzed.names_in(main)[..] else {
         panic!("expected one name in `main`");
     };
-    assert_eq!(analyzed.db.resolve_name(callee), None);
+    assert_eq!(analyzed.db.resolve_name(callee).unwrap(), None);
 }
 
 #[test]
@@ -220,7 +226,7 @@ fn unknown_type_name_is_reported_at_the_type_name() {
     assert_eq!(Analyzed::primary_start(diagnostic), 19);
 
     let main = analyzed.function("main");
-    let signature = analyzed.db.function_signature(main).unwrap();
+    let signature = analyzed.db.function_signature(main).unwrap().unwrap();
     assert_eq!(signature.return_type(), &Type::Error);
 }
 
@@ -244,7 +250,7 @@ fn function_name_in_type_position_is_not_a_type() {
     assert_eq!(diagnostic.notes(), Vec::<String>::new());
 
     let main = analyzed.function("main");
-    let signature = analyzed.db.function_signature(main).unwrap();
+    let signature = analyzed.db.function_signature(main).unwrap().unwrap();
     assert_eq!(signature.return_type(), &Type::Error);
 }
 
@@ -276,16 +282,19 @@ fn a_function_named_i32_shadows_the_built_in_type() {
     }
 
     // In expression position, `I32` resolves to the function as well.
-    assert_eq!(db.lookup("I32"), Some(Definition::Function(shadowing)));
+    assert_eq!(
+        db.lookup("I32").unwrap(),
+        Some(Definition::Function(shadowing))
+    );
     let [callee] = analyzed.names_in(main)[..] else {
         panic!("expected one name in `main`");
     };
     assert_eq!(
-        db.resolve_name(callee),
+        db.resolve_name(callee).unwrap(),
         Some(Definition::Function(shadowing))
     );
     assert_eq!(
-        db.function_signature(main).unwrap().return_type(),
+        db.function_signature(main).unwrap().unwrap().return_type(),
         &Type::Error
     );
 }
@@ -318,12 +327,15 @@ fn a_type_used_as_a_value_is_reported_at_each_use() {
     }
 
     // The name still denotes the type, but the uses have no value.
-    assert_eq!(db.lookup("I32"), Some(Definition::BuiltinType(Type::I32)));
+    assert_eq!(
+        db.lookup("I32").unwrap(),
+        Some(Definition::BuiltinType(Type::I32))
+    );
     let main = analyzed.function("main");
     let resolved: Vec<_> = analyzed
         .names_in(main)
         .into_iter()
-        .map(|name| db.resolve_name(name))
+        .map(|name| db.resolve_name(name).unwrap())
         .collect();
     let f = analyzed.function("f");
     assert_eq!(resolved, [Some(Definition::Function(f)), None, None]);
@@ -358,10 +370,13 @@ fn duplicate_function_is_reported_at_the_duplicate() {
     let [first, main, duplicate] = functions[..] else {
         panic!("expected three functions");
     };
-    assert_eq!(db.declared_functions(), [first, main]);
-    assert_eq!(db.lookup("f"), Some(Definition::Function(first)));
+    assert_eq!(db.declared_functions().unwrap(), [first, main]);
+    assert_eq!(db.lookup("f").unwrap(), Some(Definition::Function(first)));
     assert_eq!(
-        db.function_signature(duplicate).unwrap().return_type(),
+        db.function_signature(duplicate)
+            .unwrap()
+            .unwrap()
+            .return_type(),
         &Type::I32
     );
 }
@@ -400,7 +415,7 @@ fn error_nodes_and_missing_names_yield_no_semantic_diagnostics() {
     );
 
     let b = analyzed.function("b");
-    let signature = analyzed.db.function_signature(b).unwrap();
+    let signature = analyzed.db.function_signature(b).unwrap().unwrap();
     assert_eq!(signature.return_type(), &Type::Error);
 }
 
@@ -411,7 +426,7 @@ fn a_function_without_a_name_is_still_resolved() {
     let text = "function () ~> Missing { missing() }";
     let analyzed = Analyzed::new(text);
     assert_eq!(analyzed.syntax_errors, 1);
-    assert_eq!(analyzed.db.declared_functions(), []);
+    assert_eq!(analyzed.db.declared_functions().unwrap(), []);
     let messages: Vec<_> = analyzed
         .db
         .semantic_diagnostics()
@@ -465,12 +480,12 @@ fn queries_on_ids_of_other_nodes_return_nothing() {
     };
     let literal = args.as_slice()[1];
 
-    assert_eq!(large.db.resolve_name(call), None);
-    assert_eq!(large.db.resolve_name(literal), None);
-    assert_eq!(small.db.resolve_name(call), None);
-    assert_eq!(small.db.function_signature(b), None);
-    assert_eq!(small.db.resolve_type(types[1]), Type::Error);
-    assert_eq!(large.db.resolve_type(types[1]), Type::I32);
+    assert_eq!(large.db.resolve_name(call).unwrap(), None);
+    assert_eq!(large.db.resolve_name(literal).unwrap(), None);
+    assert_eq!(small.db.resolve_name(call).unwrap(), None);
+    assert_eq!(small.db.function_signature(b).unwrap(), None);
+    assert_eq!(small.db.resolve_type(types[1]).unwrap(), Type::Error);
+    assert_eq!(large.db.resolve_type(types[1]).unwrap(), Type::I32);
 }
 
 #[test]
@@ -478,10 +493,13 @@ fn lookup_uses_the_file_then_the_built_in_scope() {
     let analyzed = Analyzed::new(REFERENCE_PROGRAM);
     let db = &analyzed.db;
     assert_eq!(
-        db.lookup("answer"),
+        db.lookup("answer").unwrap(),
         Some(Definition::Function(analyzed.function("answer")))
     );
-    assert_eq!(db.lookup("I32"), Some(Definition::BuiltinType(Type::I32)));
-    assert_eq!(db.lookup("i32"), None);
-    assert_eq!(db.lookup("missing"), None);
+    assert_eq!(
+        db.lookup("I32").unwrap(),
+        Some(Definition::BuiltinType(Type::I32))
+    );
+    assert_eq!(db.lookup("i32").unwrap(), None);
+    assert_eq!(db.lookup("missing").unwrap(), None);
 }

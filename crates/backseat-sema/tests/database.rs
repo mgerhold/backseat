@@ -41,8 +41,8 @@ fn replacing_the_input_invalidates_derived_results() {
         panic!("expected one diagnostic: {:#?}", db.diagnostics().unwrap());
     };
     assert!(diagnostic.message().contains("`answer`"));
-    assert_eq!(db.lookup("answer"), None);
-    let [main] = db.declared_functions() else {
+    assert_eq!(db.lookup("answer").unwrap(), None);
+    let [main] = db.declared_functions().unwrap() else {
         panic!("expected one function");
     };
     let main = *main;
@@ -58,11 +58,17 @@ fn replacing_the_input_invalidates_derived_results() {
         "{:#?}",
         db.diagnostics().unwrap()
     );
-    let [answer, new_main] = db.declared_functions() else {
+    let [answer, new_main] = db.declared_functions().unwrap() else {
         panic!("expected two functions");
     };
-    assert_eq!(db.lookup("answer"), Some(Definition::Function(*answer)));
-    assert_eq!(db.lookup("main"), Some(Definition::Function(*new_main)));
+    assert_eq!(
+        db.lookup("answer").unwrap(),
+        Some(Definition::Function(*answer))
+    );
+    assert_eq!(
+        db.lookup("main").unwrap(),
+        Some(Definition::Function(*new_main))
+    );
     assert_ne!(main, *new_main);
 
     // A third input brings the error back, in a new revision.
@@ -73,7 +79,7 @@ fn replacing_the_input_invalidates_derived_results() {
         panic!("expected one diagnostic: {:#?}", db.diagnostics().unwrap());
     };
     assert!(diagnostic.message().contains("unknown type `i32`"));
-    assert_eq!(db.lookup("answer"), None);
+    assert_eq!(db.lookup("answer").unwrap(), None);
 }
 
 #[test]
@@ -89,13 +95,19 @@ fn queries_within_a_revision_are_stable() {
 #[test]
 fn an_empty_file_has_no_functions_and_lacks_only_main() {
     let db = database("");
-    assert_eq!(db.declared_functions(), []);
-    assert_eq!(db.lookup("I32"), Some(Definition::BuiltinType(Type::I32)));
+    assert_eq!(db.declared_functions().unwrap(), []);
+    assert_eq!(
+        db.lookup("I32").unwrap(),
+        Some(Definition::BuiltinType(Type::I32))
+    );
     let [diagnostic] = db.diagnostics().unwrap() else {
         panic!("expected one diagnostic: {:#?}", db.diagnostics().unwrap());
     };
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0001");
-    assert_eq!(db.entry_point_diagnostics(), db.diagnostics().unwrap());
+    assert_eq!(
+        db.entry_point_diagnostics().unwrap(),
+        db.diagnostics().unwrap()
+    );
 }
 
 #[test]
@@ -149,8 +161,8 @@ fn deeply_nested_calls_do_not_overflow_the_stack() {
         .unwrap();
 
     let db = Database::new("", ast, Diagnostics::new());
-    assert_eq!(db.type_of(nested), Some(Type::I32));
-    assert_eq!(db.type_of(tail), Some(Type::Error));
+    assert_eq!(db.type_of(nested).unwrap(), Some(Type::I32));
+    assert_eq!(db.type_of(tail).unwrap(), Some(Type::Error));
 
     // The outer call is not callable, every call has too many arguments,
     // and the innermost argument is not declared. All labels start at 0, so

@@ -89,7 +89,7 @@ struct Edge {
 
 /// The `E0048` diagnostics of the database's input.
 pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
-    let Some(Definition::Function(main)) = db.lookup("main") else {
+    let Some(Definition::Function(main)) = db.lookup_now("main") else {
         return Vec::new();
     };
     let order: HashMap<FunctionId, usize> = db
@@ -132,7 +132,7 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
 /// Whether `function` is compile-time-only: its signature involves
 /// `TokenSequence` (decision 0016, §2).
 fn is_compile_time_only(db: &Database, function: FunctionId) -> bool {
-    db.function_signature(function)
+    db.function_signature_now(function)
         .is_some_and(|signature| *signature.return_type() == Type::TokenSequence)
 }
 
@@ -169,7 +169,7 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                 Some(Expr::Comptime { .. }) => walk.skip_children(),
                 Some(Expr::TokenSequence(_)) => body.operations.push(Operation::Literal(id)),
                 Some(Expr::Call { callee, .. }) => {
-                    let Some(Definition::Function(called)) = db.resolve_name(*callee) else {
+                    let Some(Definition::Function(called)) = db.resolve_name_now(*callee) else {
                         continue;
                     };
                     if is_compile_time_only(db, called) {

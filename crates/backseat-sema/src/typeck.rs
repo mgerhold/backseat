@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use backseat_ast::{ArgumentList, Block, Expr, ExprId, Function, IntValue, Stmt};
+use backseat_ast::{ArgumentList, Block, ComptimeBlockId, Expr, ExprId, Function, IntValue, Stmt};
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 
@@ -49,12 +49,17 @@ const MAX_LITERAL: u64 = 2_147_483_647;
 /// The types of all expressions in function bodies, keyed by expression.
 pub(crate) type ExprTypes = HashMap<ExprId, Type>;
 
-/// Infers the type of every expression in the bodies of the database's
-/// input.
+/// Infers the type of every expression in the function bodies and the
+/// compile-time blocks of the database's input.
 pub(crate) fn infer(db: &Database) -> ExprTypes {
     let mut types = ExprTypes::new();
-    for (_, function) in db.ast().functions() {
-        let Some(block) = db.ast().block(function.body()) else {
+    let bodies = db
+        .ast()
+        .functions()
+        .map(|(_, function)| function.body())
+        .chain(db.ast().comptime_blocks().map(|(_, block)| block.body()));
+    for body in bodies {
+        let Some(block) = db.ast().block(body) else {
             continue;
         };
         for root in body_roots(db, block) {
@@ -98,7 +103,7 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                     Type::Error
                 }
             }
-            Some(Expr::Name(_)) => match db.resolve_name(id) {
+            Some(Expr::Name(_)) => match db.resolve_name_now(id) {
                 Some(Definition::Function(function)) => Type::Function(function),
                 // A binding used at runtime is reported by `check_body`. The
                 // initializer of a binding precedes every use of it, so its
@@ -124,7 +129,7 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
 fn call_type(db: &Database, callee: Option<&Type>) -> Type {
     match callee {
         Some(Type::Function(function)) => db
-            .function_signature(*function)
+            .function_signature_now(*function)
             .map_or(Type::Error, |signature| signature.return_type().clone()),
         Some(Type::I32 | Type::Unit | Type::TokenSequence | Type::Error) | None => Type::Error,
     }
@@ -176,7 +181,7 @@ pub(crate) fn check_body(db: &Database, function: &Function, diagnostics: &mut V
     for root in body_roots(db, block) {
         check_expr(db, root, diagnostics);
     }
-    let return_type = db.resolve_type(function.return_type());
+    let return_type = db.resolve_type_now(function.return_type());
     let return_type_span = node_span(db, function.return_type().into());
     let Some(tail) = block.tail() else {
         // A body without a tail expression has type `Unit`.
@@ -191,7 +196,7 @@ pub(crate) fn check_body(db: &Database, function: &Function, diagnostics: &mut V
         }
         return;
     };
-    let tail_type = db.type_of(tail).unwrap_or(Type::Error);
+    let tail_type = db.type_of_now(tail).unwrap_or(Type::Error);
     if !tail_type.is_error() && !return_type.is_error() && tail_type != return_type {
         diagnostics.push(mismatched_types(
             db,
@@ -200,6 +205,32 @@ pub(crate) fn check_body(db: &Database, function: &Function, diagnostics: &mut V
             &return_type,
             return_type_span,
         ));
+    }
+}
+
+/// Reports the problems of the body of the compile-time block `block`
+/// (decision 0013-compile-time-blocks, §2): those of the expressions of its
+/// statements and of its tail expression with their subexpressions, all in a
+/// compile-time context. The expressions may have any type, the tail
+/// expression included, since its value is discarded.
+///
+/// The diagnostics are not part of the checks of the program: they belong
+/// to the block's outcome (decision
+/// 0014-transactions-and-compile-time-blocks, §3).
+pub(crate) fn check_block(
+    db: &Database,
+    block: ComptimeBlockId,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(body) = db
+        .ast()
+        .comptime_block(block)
+        .and_then(|block| db.ast().block(block.body()))
+    else {
+        return;
+    };
+    for root in body_roots(db, body) {
+        check_expr(db, root, diagnostics);
     }
 }
 
@@ -229,7 +260,7 @@ fn mismatched_types(
     // type; Milestone 1 functions take no arguments.
     if let Type::Function(function) = found
         && db
-            .function_signature(*function)
+            .function_signature_now(*function)
             .is_some_and(|signature| signature.return_type() == expected)
     {
         diagnostic = diagnostic.with_help(format!("call the function: `{}()`", quote(db, tail)));
@@ -284,7 +315,7 @@ fn removable_semicolon(db: &Database, block: &Block, return_type: &Type) -> Opti
     let Some(Stmt::Expr { expr }) = db.ast().stmt(last) else {
         return None;
     };
-    if db.type_of(*expr).as_ref() != Some(return_type) {
+    if db.type_of_now(*expr).as_ref() != Some(return_type) {
         return None;
     }
     last_byte(node_span(db, last.into())?)
@@ -363,7 +394,7 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
     if is_compile_time(db, id) {
         return None;
     }
-    let ty = db.type_of(operand)?;
+    let ty = db.type_of_now(operand)?;
     match ty {
         Type::Unit | Type::TokenSequence | Type::Function(_) => Some(
             with_primary(
@@ -391,10 +422,10 @@ fn check_call_through_binding(db: &Database, callee: ExprId) -> Option<Diagnosti
     let Some(Expr::Name(name)) = db.ast().expr(callee) else {
         return None;
     };
-    let Some(Definition::Binding(_)) = db.resolve_name(callee) else {
+    let Some(Definition::Binding(_)) = db.resolve_name_now(callee) else {
         return None;
     };
-    let ty = db.type_of(callee)?;
+    let ty = db.type_of_now(callee)?;
     let Type::Function(_) = ty else {
         return None;
     };
@@ -410,7 +441,7 @@ fn check_call_through_binding(db: &Database, callee: ExprId) -> Option<Diagnosti
 
 /// The diagnostic for a call of `callee` if its value is not a function.
 fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
-    let ty = db.type_of(callee)?;
+    let ty = db.type_of_now(callee)?;
     match ty {
         Type::I32 | Type::Unit | Type::TokenSequence => Some(with_primary(
             Diagnostic::error(format!(
@@ -433,7 +464,7 @@ fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
 /// Nothing is reported for a [malformed](ArgumentList::is_malformed)
 /// argument list, whose number of arguments may be wrong.
 fn check_argument_count(db: &Database, callee: ExprId, args: &ArgumentList) -> Option<Diagnostic> {
-    let callee_type = db.type_of(callee)?;
+    let callee_type = db.type_of_now(callee)?;
     let Type::Function(function) = callee_type else {
         return None;
     };
