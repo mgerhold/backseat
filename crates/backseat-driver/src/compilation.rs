@@ -392,7 +392,8 @@ impl Compilation {
     /// invariant while building the BIR or interpreting it ([`InternalError::Interpretation`]),
     /// and if `main` returned a value that is not an `I32` ([`InternalError::MainResult`]).
     pub fn interpret_main(&self) -> Result<InterpretOutcome, DriverError> {
-        let Some(Definition::Function(main)) = self.database.lookup("main") else {
+        let main = self.database.lookup("main").map_err(InternalError::from)?;
+        let Some(Definition::Function(main)) = main else {
             return Ok(InterpretOutcome::NotPerformed);
         };
         let result = self.database.interpret(main).map_err(InternalError::from)?;

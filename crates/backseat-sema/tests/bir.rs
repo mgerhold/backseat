@@ -116,7 +116,7 @@ fn functions_follow_declaration_order_and_names() {
         .map(|(_, function)| function.name())
         .collect();
     assert_eq!(names, ["main", "three", "two", "one"]);
-    assert_eq!(analyzed.db.declared_functions().len(), names.len());
+    assert_eq!(analyzed.db.declared_functions().unwrap().len(), names.len());
 }
 
 #[test]
@@ -273,37 +273,25 @@ fn bir_is_memoized_per_revision() {
     assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
 }
 
-// The syntax of Milestone 3a fails loudly until it is supported (#203).
-
-/// The internal error of building the BIR of `text`, a file without
-/// diagnostics.
-fn quiet_internal_error(text: &str) -> BirBuildError {
-    let analyzed = Analyzed::new(text);
-    assert_eq!(analyzed.syntax_errors, 0, "{text}");
-    assert_eq!(analyzed.db.diagnostics().unwrap(), [], "{text}");
-    let bir = analyzed.db.bir().unwrap();
-    let CheckedBir::InternalError(error) = bir else {
-        panic!("{text} should be an internal error: {bir:?}");
-    };
-    error
-}
-
 #[test]
-fn a_file_with_a_compile_time_block_is_never_built() {
-    // The block's statement is not checked, and the valid `main` is not
-    // built without it.
-    let error = quiet_internal_error(
-        "function main() ~> I32 { 0 }\n\ncomptime { undefined(); }\ncomptime { }\n",
-    );
-    let BirBuildError::ComptimeBlockNotRun { block, name } = &error else {
-        panic!("{error:?}");
+fn compile_time_blocks_are_not_part_of_the_program() {
+    // The blocks run while the program is constructed; the program has only
+    // the functions, and the blocks' units are listed as evaluation units.
+    let analyzed =
+        Analyzed::new("function main() ~> I32 { 0 }\n\ncomptime { main(); }\ncomptime { }\n");
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
+    let CheckedBir::Built(program) = analyzed.db.bir().unwrap() else {
+        panic!("the file should be built");
     };
-    assert_eq!(block.index(), 0);
-    assert_eq!(name, "comptime@3:1");
-    assert_eq!(
-        error.to_string(),
-        "compile-time blocks are not run yet: comptime@3:1"
-    );
+    assert_eq!(program.functions().count(), 1);
+    let units: Vec<String> = analyzed
+        .db
+        .evaluation_units()
+        .unwrap()
+        .iter()
+        .map(|unit| unit.name().to_owned())
+        .collect();
+    assert_eq!(units, ["comptime@3:1", "comptime@4:1"]);
 }
 
 /// Token-sequence literals in functions that only compile-time code calls
@@ -350,7 +338,7 @@ fn token_sequence_constants_resolve_to_their_literals() {
                     handle,
                 )) = value
                 {
-                    let literal = analyzed.db.token_sequence(*handle).unwrap();
+                    let literal = analyzed.db.token_sequence(*handle).unwrap().unwrap();
                     let ast = analyzed.db.ast();
                     assert!(matches!(ast.expr(literal), Some(Expr::TokenSequence(_))));
                     let span = ast.provenance(literal).unwrap().span();
@@ -371,7 +359,7 @@ fn token_sequence_constants_resolve_to_their_literals() {
     );
     // No literal has a further handle.
     let unused = backseat_sema::TokenSequenceHandle::new(3);
-    assert_eq!(analyzed.db.token_sequence(unused), None);
+    assert_eq!(analyzed.db.token_sequence(unused).unwrap(), None);
 }
 
 /// Unit functions and expression statements of every kind (decision

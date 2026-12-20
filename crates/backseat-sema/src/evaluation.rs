@@ -94,7 +94,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use backseat_ast::{BindingId, Expr, ExprId, FunctionId, Stmt, StmtId};
+use backseat_ast::{AstError, BindingId, ComptimeBlockId, Expr, ExprId, FunctionId, Stmt, StmtId};
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{
@@ -103,6 +103,7 @@ use backseat_interpreter::{
 use backseat_ir::{FuncId, Function};
 
 use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
+use crate::construct::{block_keyword_span, block_name};
 use crate::database::{Database, span_owns_error};
 use crate::resolve::{node_span, with_primary};
 use crate::scope::Context;
@@ -211,6 +212,15 @@ pub enum EvaluationInternalError {
         function: FunctionId,
         /// The error of building its BIR.
         error: Box<BirBuildError>,
+    },
+    /// A compile-time block could not begin, commit or roll back its AST
+    /// transaction (decision 0014-transactions-and-compile-time-blocks, §2).
+    #[error("the compile-time block {unit} cannot use its AST transaction: {error}")]
+    Transaction {
+        /// The name of the block, `comptime@L:C`.
+        unit: String,
+        /// The error of the AST store.
+        error: AstError,
     },
     /// Interpreting a function ([`Database::interpret`]) stopped with an
     /// internal error of the interpreter or the host, or a cycle that the
@@ -335,6 +345,10 @@ enum Activity {
     Build(FunctionId),
     /// Evaluating a site.
     Evaluate(EvaluationSite),
+    /// Running a compile-time block (decision
+    /// 0014-transactions-and-compile-time-blocks, §3): a root of the stack
+    /// that counts as one level of nesting and is never deferred.
+    Run(ComptimeBlockId),
 }
 
 /// The identity of one entry of the active stack, unique within a
@@ -503,6 +517,9 @@ pub(crate) enum CancelPoint {
     /// When the host has served the function to the interpreter, which
     /// then stops before its next step.
     Host(FunctionId),
+    /// When the construction is about to start the compile-time block,
+    /// before it checks the flag.
+    Block(ComptimeBlockId),
 }
 
 impl EvaluationState {
@@ -618,9 +635,20 @@ impl EvaluationState {
             .iter()
             .filter_map(|active| match active.activity {
                 Activity::Evaluate(site) => Some(site),
-                Activity::Build(_) => None,
+                Activity::Build(_) | Activity::Run(_) => None,
             })
             .collect()
+    }
+
+    /// The number of levels of nesting on the active stack: the evaluations
+    /// and the run of a compile-time block, which counts as one level
+    /// (decision 0014-transactions-and-compile-time-blocks, §3).
+    fn depth(&self) -> usize {
+        self.active
+            .borrow()
+            .iter()
+            .filter(|active| matches!(active.activity, Activity::Evaluate(_) | Activity::Run(_)))
+            .count()
     }
 
     /// The position of `activity` on the active stack, if it is in progress.
@@ -645,7 +673,7 @@ impl EvaluationState {
             .iter()
             .filter_map(|active| match active.activity {
                 Activity::Build(function) => func_id(db, function),
-                Activity::Evaluate(_) => None,
+                Activity::Evaluate(_) | Activity::Run(_) => None,
             })
             .collect();
         chain.extend(closing);
@@ -728,10 +756,35 @@ impl EvaluationState {
         }
     }
 
+    /// Discards every memoized value and BIR, the diagnostics of
+    /// evaluations, the journal and the pending cycles: the derived results
+    /// of a compile-time block's transaction, at its end (decision
+    /// 0014-transactions-and-compile-time-blocks, §5). The active stack is
+    /// empty then.
+    pub(crate) fn discard(&self) {
+        self.values.borrow_mut().clear();
+        self.bir.borrow_mut().clear();
+        self.journal.borrow_mut().clear();
+        self.diagnostics.borrow_mut().clear();
+        self.cycles.borrow_mut().clear();
+    }
+
+    /// The functions whose BIR is memoized, in no particular order.
+    pub(crate) fn built_functions(&self) -> Vec<FunctionId> {
+        self.bir.borrow().keys().copied().collect()
+    }
+
     /// Makes a test cancel the analysis at `point`.
     #[cfg(test)]
     pub(crate) fn cancel_at(&self, point: CancelPoint) {
         self.cancel_at.set(Some(point));
+    }
+
+    /// Sets the cancellation flag of `db` if a test asked to cancel before
+    /// the compile-time block `block`, once.
+    #[cfg(test)]
+    pub(crate) fn reach_block(&self, db: &Database, block: ComptimeBlockId) {
+        self.reach(db, CancelPoint::Block(block));
     }
 
     /// Sets the cancellation flag of `db` if a test asked to cancel at
@@ -1044,8 +1097,10 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
         report(db, too_deep_diagnostic(db, site, None));
         return Ok(SiteMemo::failed(EvaluationFailure::Failed));
     }
-    let window = state.evaluations();
-    if u32::try_from(window.len()).map_or(true, |depth| depth >= limit) {
+    // Inside a block's run, the deferral reaches the block, which fails
+    // instead of deferring (see `run_block`).
+    if u32::try_from(state.depth()).map_or(true, |depth| depth >= limit) {
+        let window = state.evaluations();
         return Err(Stop::Deferred(Deferral { site, window }));
     }
     let unit = unit_name(db, site);
@@ -1175,6 +1230,155 @@ fn abandoned_without_reason(stack: Vec<FrameInfo>) -> EvaluationError {
             "the host abandoned the evaluation without recording why".to_owned(),
         )),
         stack,
+    }
+}
+
+/// The result of the run of a compile-time block ([`run_block`]).
+pub(crate) struct BlockRun {
+    /// How the run ended.
+    pub(crate) result: BlockRunResult,
+    /// The block's evaluation unit, if it was built.
+    pub(crate) unit: Option<Rc<Function>>,
+}
+
+/// How the run of a compile-time block ended.
+pub(crate) enum BlockRunResult {
+    /// The unit returned.
+    Succeeded,
+    /// The unit calls a function whose signature has errors, so it was not
+    /// run.
+    NotPerformed,
+    /// The run failed, with its diagnostic at the block, or without one if
+    /// a function it needs has errors or is on a cycle (decision
+    /// 0014-transactions-and-compile-time-blocks, §7).
+    Failed(Option<Diagnostic>),
+    /// A violated compiler invariant.
+    Internal(EvaluationInternalError),
+    /// The run was canceled.
+    Canceled,
+}
+
+/// Builds the unit of the compile-time block `block`, named `unit`, and runs
+/// it with the interpreter (decision
+/// 0014-transactions-and-compile-time-blocks, §3, §4).
+///
+/// The run is a root of the active stack and one level of nesting. It
+/// starts with the full step budget and call-depth limit of the execution
+/// policy, which the functions it calls share; the evaluations nested in it
+/// have their own. It is never deferred: an evaluation that would start on a
+/// full active stack stops the run, which then fails with `E0044` at the
+/// block, as does a function served to it whose height reaches the nesting
+/// limit. An exhausted budget is `E0042` or `E0043` at the block, with the
+/// call stack. A run that the host stops because a function it needs has
+/// errors or is on a cycle fails without a diagnostic of its own.
+///
+/// Nothing about the run is memoized; the caller discards the evaluation
+/// state afterwards.
+pub(crate) fn run_block(db: &Database, block: ComptimeBlockId, unit: &str) -> BlockRun {
+    let built = match bir::block_unit(db, block, unit) {
+        Ok(built) => Rc::new(built),
+        Err(BuildFailure::CalleeSignatureErrors | BuildFailure::MissingValue) => {
+            return BlockRun {
+                result: BlockRunResult::NotPerformed,
+                unit: None,
+            };
+        }
+        Err(BuildFailure::Internal(error)) => {
+            return BlockRun {
+                result: BlockRunResult::Internal(EvaluationInternalError::UnitBuild {
+                    unit: unit.to_owned(),
+                    error: Box::new(error),
+                }),
+                unit: None,
+            };
+        }
+    };
+    let result = run_block_unit(db, block, unit, Rc::clone(&built));
+    BlockRun {
+        result,
+        unit: Some(built),
+    }
+}
+
+/// Runs the built unit `built` of the block `block`, named `unit` (see
+/// [`run_block`]).
+fn run_block_unit(
+    db: &Database,
+    block: ComptimeBlockId,
+    unit: &str,
+    built: Rc<Function>,
+) -> BlockRunResult {
+    let policy = db.execution_policy();
+    let limit = policy.max_evaluation_nesting;
+    let span = block_keyword_span(db, block);
+    let name = block_name(db, block);
+    if limit == 0 {
+        let note = format!("nesting: {name} ({})", levels(1));
+        return BlockRunResult::Failed(Some(nesting_diagnostic_at(db, span, note)));
+    }
+    let state = db.evaluation_state();
+    let id = state.push(Activity::Run(block));
+    let host = SemaHost::new(db, Some(limit));
+    let result = backseat_interpreter::evaluate(&host, built, policy);
+    state.pop(id);
+    if let Some(stop) = host.stop.take() {
+        state.abandon(id);
+        return match stop {
+            Stop::Canceled => BlockRunResult::Canceled,
+            Stop::Deferred(Deferral { site, window }) => {
+                let mut names = vec![name];
+                names.extend(window.iter().map(|&site| site_function_name(db, site)));
+                names.push(site_function_name(db, site));
+                let depth = u32::try_from(names.len()).unwrap_or(u32::MAX);
+                let note = format!("nesting: {} ({})", chain_note(&names, false), levels(depth));
+                BlockRunResult::Failed(Some(nesting_diagnostic_at(db, span, note)))
+            }
+        };
+    }
+    if let Some(function) = host.too_deep.get() {
+        let note = too_deep_note(db, name, Some(function));
+        finish(db, id);
+        return BlockRunResult::Failed(Some(nesting_diagnostic_at(db, span, note)));
+    }
+    finish(db, id);
+    let internal = |error| {
+        BlockRunResult::Internal(EvaluationInternalError::UnitEvaluation {
+            unit: unit.to_owned(),
+            error,
+        })
+    };
+    match result {
+        Ok(_) => BlockRunResult::Succeeded,
+        Err(Stopped::Failed(error)) => match &error.kind {
+            EvaluationErrorKind::StepBudgetExhausted { .. } => {
+                BlockRunResult::Failed(Some(budget_diagnostic_at(
+                    db,
+                    span,
+                    &error,
+                    STEP_BUDGET_EXHAUSTED,
+                    "this may be an endless loop or a very long computation",
+                )))
+            }
+            EvaluationErrorKind::CallDepthExceeded { .. } => {
+                BlockRunResult::Failed(Some(budget_diagnostic_at(
+                    db,
+                    span,
+                    &error,
+                    CALL_DEPTH_EXCEEDED,
+                    "this may be endless recursion",
+                )))
+            }
+            // The block is not callable, so it is never a member of a
+            // cycle; the cycle is reported where it is.
+            EvaluationErrorKind::Host(Refusal::HasErrors | Refusal::Cycle { .. }) => {
+                BlockRunResult::Failed(None)
+            }
+            EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
+                internal(error)
+            }
+        },
+        Err(Stopped::Canceled { .. }) => BlockRunResult::Canceled,
+        Err(Stopped::Abandoned { stack }) => internal(abandoned_without_reason(stack)),
     }
 }
 
@@ -1356,7 +1560,7 @@ fn site_has_own_errors(db: &Database, site: EvaluationSite) -> bool {
         EvaluationSite::Binding(stmt) => db.ast().stmt(stmt).map(Stmt::expr),
     };
     if expr
-        .and_then(|expr| db.type_of(expr))
+        .and_then(|expr| db.type_of_now(expr))
         .is_none_or(|ty| ty.is_error())
     {
         return true;
@@ -1401,7 +1605,7 @@ fn func_id(db: &Database, function: FunctionId) -> Option<FuncId> {
 /// The name of the BIR function `id` for a diagnostic: the name of the
 /// function, or the ID if it has none.
 fn function_name(db: &Database, id: FuncId) -> String {
-    db.function_of(id)
+    db.function_of_now(id)
         .and_then(|function| ast_function_name(db, function))
         .unwrap_or_else(|| id.to_string())
 }
@@ -1428,9 +1632,22 @@ fn budget_diagnostic(
     code: &str,
     help: &str,
 ) -> Diagnostic {
+    budget_diagnostic_at(db, site_span(db, site), error, code, help)
+}
+
+/// The diagnostic `E0042` or `E0043` (with `code` and `help`) for an
+/// evaluation or a block's run at `span` that failed with `error` (see
+/// [`budget_diagnostic`]).
+fn budget_diagnostic_at(
+    db: &Database,
+    span: Option<Span>,
+    error: &EvaluationError,
+    code: &str,
+    help: &str,
+) -> Diagnostic {
     let mut diagnostic = with_primary(
         Diagnostic::error(error.kind.to_string()).with_code(code),
-        site_span(db, site),
+        span,
         "evaluated at compile time here",
     );
     let frames = collapse(&error.stack);
@@ -1544,11 +1761,20 @@ fn too_deep_diagnostic(
     site: EvaluationSite,
     served: Option<FunctionId>,
 ) -> Diagnostic {
+    let note = too_deep_note(db, site_function_name(db, site), served);
+    nesting_diagnostic(db, site, note)
+}
+
+/// The note of `E0044` for an evaluation or a block's run named `first` that
+/// the host served the function `served` whose height is at least the
+/// nesting limit (see [`too_deep_diagnostic`]): the chain from `first`
+/// along the deepest evaluations, and its levels.
+fn too_deep_note(db: &Database, first: String, served: Option<FunctionId>) -> String {
     let state = db.evaluation_state();
     let depth = served
         .and_then(|function| state.bir_memo(function))
         .map_or(1, |memo| memo.height.saturating_add(1));
-    let mut names = vec![site_function_name(db, site)];
+    let mut names = vec![first];
     let mut next = served;
     // The heights decrease along the chain, so it has `depth` evaluations;
     // the bound only guards against an inconsistent memo.
@@ -1562,7 +1788,7 @@ fn too_deep_diagnostic(
         next = state.site_memo(deepest).and_then(|memo| memo.deepest);
     }
     let chain = chain_note(&names, false);
-    nesting_diagnostic(db, site, format!("nesting: {chain} ({})", levels(depth)))
+    format!("nesting: {chain} ({})", levels(depth))
 }
 
 /// The chain of function names `names` in the note of `E0044` (and of the
@@ -1600,6 +1826,12 @@ fn levels(count: u32) -> String {
 
 /// The diagnostic `E0044` on `site` with the note `note`.
 fn nesting_diagnostic(db: &Database, site: EvaluationSite, note: String) -> Diagnostic {
+    nesting_diagnostic_at(db, site_span(db, site), note)
+}
+
+/// The diagnostic `E0044` with the primary label at `span` and the note
+/// `note`.
+fn nesting_diagnostic_at(db: &Database, span: Option<Span>, note: String) -> Diagnostic {
     let limit = db.execution_policy().max_evaluation_nesting;
     with_primary(
         Diagnostic::error(format!(
@@ -1607,7 +1839,7 @@ fn nesting_diagnostic(db: &Database, site: EvaluationSite, note: String) -> Diag
             levels(limit)
         ))
         .with_code(NESTING_EXCEEDED),
-        site_span(db, site),
+        span,
         "evaluated at compile time here",
     )
     .with_note(note)
@@ -1736,7 +1968,7 @@ mod tests {
 
     /// The function named `name`.
     fn function(db: &Database, name: &str) -> FunctionId {
-        match db.lookup(name) {
+        match db.lookup_now(name) {
             Some(crate::Definition::Function(id)) => id,
             other => panic!("`{name}` is not a function: {other:?}"),
         }

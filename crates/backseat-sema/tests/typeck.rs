@@ -92,7 +92,7 @@ impl Analyzed {
 
     /// The declared function with the given name.
     fn function(&self, name: &str) -> FunctionId {
-        match self.db.lookup(name) {
+        match self.db.lookup(name).unwrap() {
             Some(Definition::Function(id)) => id,
             other => panic!("`{name}` is not a function: {other:?}"),
         }
@@ -116,15 +116,18 @@ fn reference_program_type_checks_without_diagnostics() {
         "{:#?}",
         db.semantic_diagnostics().unwrap()
     );
-    assert_eq!(db.type_of(analyzed.tail("answer")), Some(Type::I32));
+    assert_eq!(
+        db.type_of(analyzed.tail("answer")).unwrap(),
+        Some(Type::I32)
+    );
     let call = analyzed.tail("main");
-    assert_eq!(db.type_of(call), Some(Type::I32));
+    assert_eq!(db.type_of(call).unwrap(), Some(Type::I32));
     let backseat_ast::Expr::Call { callee, args } = db.ast().expr(call).unwrap() else {
         panic!("expected a call");
     };
     assert!(args.is_empty());
     assert_eq!(
-        db.type_of(*callee),
+        db.type_of(*callee).unwrap(),
         Some(Type::Function(analyzed.function("answer")))
     );
 }
@@ -140,7 +143,7 @@ fn the_largest_i32_literal_is_accepted_in_every_base() {
             analyzed.db.semantic_diagnostics().unwrap()
         );
         assert_eq!(
-            analyzed.db.type_of(analyzed.tail("main")),
+            analyzed.db.type_of(analyzed.tail("main")).unwrap(),
             Some(Type::I32),
             "{literal}"
         );
@@ -164,7 +167,7 @@ fn a_literal_above_the_i32_maximum_is_rejected_at_the_literal() {
     assert_eq!(diagnostic.secondary_labels(), []);
     // The literal has the error type, so the tail causes no mismatch.
     assert_eq!(
-        analyzed.db.type_of(analyzed.tail("main")),
+        analyzed.db.type_of(analyzed.tail("main")).unwrap(),
         Some(Type::Error)
     );
 }
@@ -243,7 +246,7 @@ fn a_bare_function_name_as_tail_is_a_return_type_mismatch() {
 
     let answer = analyzed.function("answer");
     assert_eq!(
-        analyzed.db.type_of(analyzed.tail("main")),
+        analyzed.db.type_of(analyzed.tail("main")).unwrap(),
         Some(Type::Function(answer))
     );
 }
@@ -350,7 +353,10 @@ fn a_call_with_arguments_has_the_wrong_argument_count() {
         assert_eq!(analyzed.position(secondary.span()), (1, 10));
         assert_eq!(secondary.message(), "function defined here");
         // The call still has the return type of `answer`.
-        assert_eq!(analyzed.db.type_of(analyzed.tail("main")), Some(Type::I32));
+        assert_eq!(
+            analyzed.db.type_of(analyzed.tail("main")).unwrap(),
+            Some(Type::I32)
+        );
     }
 }
 
@@ -365,7 +371,7 @@ fn a_call_of_a_call_result_is_not_callable() {
     assert_eq!(Analyzed::code(diagnostic), Some("E0011"));
     assert_eq!(analyzed.primary_text(diagnostic), "answer()");
     assert_eq!(
-        analyzed.db.type_of(analyzed.tail("main")),
+        analyzed.db.type_of(analyzed.tail("main")).unwrap(),
         Some(Type::Error)
     );
 }
@@ -492,8 +498,8 @@ fn type_of_is_none_for_expressions_outside_the_input() {
     let large = Analyzed::main_body("answer(answer, 1)");
     let small = Analyzed::new("function main() ~> I32 { 1 }");
     let call = large.tail("main");
-    assert_eq!(large.db.type_of(call), Some(Type::I32));
-    assert_eq!(small.db.type_of(call), None);
+    assert_eq!(large.db.type_of(call).unwrap(), Some(Type::I32));
+    assert_eq!(small.db.type_of(call).unwrap(), None);
 }
 
 #[test]

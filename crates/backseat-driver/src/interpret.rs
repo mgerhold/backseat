@@ -95,7 +95,10 @@ fn function_name(db: &Database, function: Option<FuncId>) -> String {
     let Some(id) = function else {
         return String::from("main");
     };
+    // The run has constructed the program, so the query is not canceled.
     db.function_of(id)
+        .ok()
+        .flatten()
         .and_then(|function| db.ast().function(function))
         .and_then(|function| function.name())
         .map_or_else(|| id.to_string(), |name| name.text().to_owned())

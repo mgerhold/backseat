@@ -40,7 +40,7 @@ impl Analyzed {
 
     /// The function named `name`.
     fn function(&self, name: &str) -> FunctionId {
-        let Some(Definition::Function(function)) = self.db.lookup(name) else {
+        let Some(Definition::Function(function)) = self.db.lookup(name).unwrap() else {
             panic!("no function `{name}`");
         };
         function
@@ -66,7 +66,7 @@ impl Analyzed {
     fn statement_types(&self, name: &str) -> Vec<Type> {
         self.statements(name)
             .into_iter()
-            .map(|statement| self.db.type_of(self.expr(statement)).unwrap())
+            .map(|statement| self.db.type_of(self.expr(statement)).unwrap().unwrap())
             .collect()
     }
 
@@ -446,10 +446,11 @@ fn a_unit_type_resolves_to_the_built_in_type() {
     let signature = analyzed
         .db
         .function_signature(analyzed.function("f"))
+        .unwrap()
         .unwrap();
     assert_eq!(signature.return_type(), &Type::Unit);
     assert_eq!(
-        analyzed.db.lookup("Unit"),
+        analyzed.db.lookup("Unit").unwrap(),
         Some(Definition::BuiltinType(Type::Unit))
     );
 }

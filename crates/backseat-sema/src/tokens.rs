@@ -10,9 +10,11 @@
 //! resolves a sequence.
 //!
 //! Handles are numbered in the order of the literals in the function
-//! bodies: the functions in declaration order, each body in source order
-//! (its statements, then its tail expression, each expression in a
-//! pre-order walk). The numbering is deterministic, so the BIR dump is too.
+//! bodies, then in the bodies of the compile-time blocks: the functions in
+//! declaration order, then the blocks in source order, each body in source
+//! order (its statements, then its tail expression, each expression in a
+//! pre-order walk). Numbering the blocks after the functions keeps the
+//! handles of the functions independent of the blocks. The numbering is deterministic, so the BIR dump is too.
 //! The table only grows within a revision of the input: AST IDs are never
 //! reused, so a handle never changes its literal.
 
@@ -35,15 +37,19 @@ pub(crate) struct TokenSequences {
 
 impl TokenSequences {
     /// Assigns a handle to every token-sequence literal of the function
-    /// bodies of the database's input.
+    /// bodies and the compile-time blocks of the database's input.
     ///
     /// A literal beyond the `u32` range of handles gets none; the BIR
     /// builder reports it as an internal error.
     pub(crate) fn collect(db: &Database) -> Self {
         let ast = db.ast();
         let mut table = Self::default();
-        for (_, function) in ast.functions() {
-            let Some(block) = ast.block(function.body()) else {
+        let bodies = ast
+            .functions()
+            .map(|(_, function)| function.body())
+            .chain(ast.comptime_blocks().map(|(_, block)| block.body()));
+        for body in bodies {
+            let Some(block) = ast.block(body) else {
                 continue;
             };
             let roots = block
@@ -76,7 +82,7 @@ impl TokenSequences {
     }
 
     /// The handle of the literal `literal`, or `None` if it is not a
-    /// token-sequence literal of a function body.
+    /// token-sequence literal of a function body or a compile-time block.
     pub(crate) fn handle(&self, literal: ExprId) -> Option<TokenSequenceHandle> {
         self.handles.get(&literal).copied()
     }

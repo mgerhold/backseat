@@ -110,7 +110,7 @@ impl Analyzed {
 
     /// The declared function with the given name.
     fn function(&self, name: &str) -> FunctionId {
-        match self.db.lookup(name) {
+        match self.db.lookup(name).unwrap() {
             Some(Definition::Function(id)) => id,
             other => panic!("`{name}` is not a function: {other:?}"),
         }
@@ -180,10 +180,10 @@ fn a_transfer_has_the_type_of_its_operand() {
     let db = &analyzed.db;
     let tail = analyzed.tail();
     let call = analyzed.operand(tail);
-    assert_eq!(db.type_of(tail), Some(Type::I32));
-    assert_eq!(db.type_of(call), Some(Type::I32));
+    assert_eq!(db.type_of(tail).unwrap(), Some(Type::I32));
+    assert_eq!(db.type_of(call).unwrap(), Some(Type::I32));
     assert_eq!(
-        db.resolve_name(analyzed.callee(call)),
+        db.resolve_name(analyzed.callee(call)).unwrap(),
         Some(Definition::Function(analyzed.function("answer")))
     );
 }
@@ -194,14 +194,17 @@ fn a_binding_has_the_type_of_its_initializer_and_names_resolve_to_it() {
     let db = &analyzed.db;
     let (binding, initializer) = analyzed.statement(0);
     assert_eq!(analyzed.node_text(binding.into()), "value");
-    assert_eq!(db.type_of(initializer), Some(Type::I32));
+    assert_eq!(db.type_of(initializer).unwrap(), Some(Type::I32));
     let tail = analyzed.tail();
     let name = analyzed.operand(tail);
-    assert_eq!(db.resolve_name(name), Some(Definition::Binding(binding)));
-    assert_eq!(db.type_of(name), Some(Type::I32));
-    assert_eq!(db.type_of(tail), Some(Type::I32));
+    assert_eq!(
+        db.resolve_name(name).unwrap(),
+        Some(Definition::Binding(binding))
+    );
+    assert_eq!(db.type_of(name).unwrap(), Some(Type::I32));
+    assert_eq!(db.type_of(tail).unwrap(), Some(Type::I32));
     // The file's namespace has no bindings.
-    assert_eq!(db.lookup("value"), None);
+    assert_eq!(db.lookup("value").unwrap(), None);
     assert!(!Definition::Binding(binding).is_type());
 }
 
@@ -211,7 +214,7 @@ fn a_binding_may_hold_a_function() {
     analyzed.assert_no_diagnostics_except("E0040");
     let (_, initializer) = analyzed.statement(0);
     assert_eq!(
-        analyzed.db.type_of(initializer),
+        analyzed.db.type_of(initializer).unwrap(),
         Some(Type::Function(analyzed.function("answer")))
     );
     // Unused bindings of any type are valid.
@@ -250,10 +253,10 @@ fn runtime_use_of_a_binding_is_reported() {
     let (binding, _) = analyzed.statement(0);
     let tail = analyzed.tail();
     assert_eq!(
-        analyzed.db.resolve_name(tail),
+        analyzed.db.resolve_name(tail).unwrap(),
         Some(Definition::Binding(binding))
     );
-    assert_eq!(analyzed.db.type_of(tail), Some(Type::Error));
+    assert_eq!(analyzed.db.type_of(tail).unwrap(), Some(Type::Error));
 }
 
 #[test]
@@ -304,7 +307,10 @@ fn transfers_of_functions_are_reported() {
         ["only values of type `I32` can be transferred to runtime"]
     );
     // The transfer has the error type: no return type mismatch.
-    assert_eq!(analyzed.db.type_of(analyzed.tail()), Some(Type::Error));
+    assert_eq!(
+        analyzed.db.type_of(analyzed.tail()).unwrap(),
+        Some(Type::Error)
+    );
 
     // A binding of a function cannot be transferred either.
     let analyzed = Analyzed::main_body("comptime let f = answer;\n    comptime f");
@@ -376,10 +382,10 @@ fn bindings_shadow_earlier_bindings_of_the_same_body() {
     let (second, _) = analyzed.statement(1);
     let name = analyzed.operand(analyzed.tail());
     assert_eq!(
-        analyzed.db.resolve_name(name),
+        analyzed.db.resolve_name(name).unwrap(),
         Some(Definition::Binding(second))
     );
-    assert_eq!(analyzed.db.type_of(name), Some(Type::I32));
+    assert_eq!(analyzed.db.type_of(name).unwrap(), Some(Type::I32));
 
     // An initializer sees the earlier binding of the same name.
     let analyzed =
@@ -388,7 +394,7 @@ fn bindings_shadow_earlier_bindings_of_the_same_body() {
     let (first, _) = analyzed.statement(0);
     let (_, initializer) = analyzed.statement(1);
     assert_eq!(
-        analyzed.db.resolve_name(initializer),
+        analyzed.db.resolve_name(initializer).unwrap(),
         Some(Definition::Binding(first))
     );
 }
@@ -401,17 +407,20 @@ fn bindings_shadow_functions() {
     analyzed.assert_no_diagnostics();
     let (binding, initializer) = analyzed.statement(0);
     assert_eq!(
-        analyzed.db.resolve_name(analyzed.callee(initializer)),
+        analyzed
+            .db
+            .resolve_name(analyzed.callee(initializer))
+            .unwrap(),
         Some(Definition::Function(analyzed.function("answer")))
     );
     let name = analyzed.operand(analyzed.tail());
     assert_eq!(
-        analyzed.db.resolve_name(name),
+        analyzed.db.resolve_name(name).unwrap(),
         Some(Definition::Binding(binding))
     );
     // The function is still declared in the file.
     assert_eq!(
-        analyzed.db.lookup("answer"),
+        analyzed.db.lookup("answer").unwrap(),
         Some(Definition::Function(analyzed.function("answer")))
     );
 }
@@ -423,14 +432,17 @@ fn bindings_shadow_built_in_names_inside_the_body_only() {
     let (binding, _) = analyzed.statement(0);
     let name = analyzed.operand(analyzed.tail());
     assert_eq!(
-        analyzed.db.resolve_name(name),
+        analyzed.db.resolve_name(name).unwrap(),
         Some(Definition::Binding(binding))
     );
     // Return types are outside the body.
-    let main = analyzed.db.function_signature(analyzed.function("main"));
+    let main = analyzed
+        .db
+        .function_signature(analyzed.function("main"))
+        .unwrap();
     assert_eq!(main.unwrap().return_type(), &Type::I32);
     assert_eq!(
-        analyzed.db.lookup("I32"),
+        analyzed.db.lookup("I32").unwrap(),
         Some(Definition::BuiltinType(Type::I32))
     );
 
@@ -491,7 +503,7 @@ fn nested_comptime_is_transparent() {
     assert_eq!(analyzed.syntax_codes(), ["E0037"]);
     assert_eq!(analyzed.codes(), Vec::<&str>::new());
     let (_, initializer) = analyzed.statement(0);
-    assert_eq!(analyzed.db.type_of(initializer), Some(Type::I32));
+    assert_eq!(analyzed.db.type_of(initializer).unwrap(), Some(Type::I32));
 
     // A nested `comptime` of a function is not a transfer.
     let analyzed = Analyzed::main_body("comptime let f = comptime answer;\n    42");
@@ -499,7 +511,7 @@ fn nested_comptime_is_transparent() {
     assert_eq!(analyzed.codes(), Vec::<&str>::new());
     let (_, initializer) = analyzed.statement(0);
     assert_eq!(
-        analyzed.db.type_of(initializer),
+        analyzed.db.type_of(initializer).unwrap(),
         Some(Type::Function(analyzed.function("answer")))
     );
 
@@ -517,5 +529,8 @@ fn nested_comptime_is_transparent() {
     let analyzed = Analyzed::main_body("comptime let x = 1;\n    comptime comptime x");
     assert_eq!(analyzed.syntax_codes(), ["E0037"]);
     assert_eq!(analyzed.codes(), Vec::<&str>::new());
-    assert_eq!(analyzed.db.type_of(analyzed.tail()), Some(Type::I32));
+    assert_eq!(
+        analyzed.db.type_of(analyzed.tail()).unwrap(),
+        Some(Type::I32)
+    );
 }

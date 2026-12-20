@@ -1,0 +1,590 @@
+//! The action "construct the program" (decision
+//! 0014-transactions-and-compile-time-blocks, §3, §4, §7): runs every
+//! compile-time block of the input once per revision, in source order, each
+//! in its own AST transaction, and records the outcome of each.
+//!
+//! # Steps of a block
+//!
+//! 1. **Check:** the block's body is resolved and type-checked as a
+//!    compile-time context ([`typeck::check_block`]). If the block has
+//!    syntax errors of its own or its check reports an error, the block is
+//!    **not performed**; its outcome holds the check's diagnostics.
+//! 2. **Run:** `begin` on the program store, build the block's evaluation
+//!    unit `comptime@L:C` and run it with the interpreter as a root of the
+//!    active stack with fresh budgets ([`evaluation::run_block`]).
+//! 3. **Finish:** `commit` if the run succeeded, `roll_back` otherwise. The
+//!    outcome is recorded, and the evaluation state of the transaction is
+//!    discarded ([`EvaluationState::discard`]).
+//!
+//! A canceled run rolls back, records no outcome and leaves the blocks
+//! before it committed; the next query runs it again from the start.
+//!
+//! # Boundary of this implementation
+//!
+//! `inject` (#210) is the only edit of compile-time code, so no block edits
+//! the program store yet: every transaction is empty, the store equals the
+//! input, and the analysis that a block's run requests reads the input. The
+//! internal revisions and the transactional view of decision 0014 §5
+//! (#211) are reduced to what a transaction without edits can change: the
+//! evaluation state (memoized values and BIR, the diagnostics of
+//! evaluations, the journal and the pending cycles), which is discarded at
+//! the end of every block, so that nothing memoized during a block's run,
+//! such as a nesting error at the site where the run stopped, survives into
+//! the analysis of the constructed program. The other derived results
+//! depend only on the AST and stay valid.
+//!
+//! [`EvaluationState::discard`]: crate::evaluation::EvaluationState::discard
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId};
+use backseat_base::{Span, TextRange, TextSize};
+use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
+use backseat_ir::Function;
+
+use crate::database::{Database, span_owns_error};
+use crate::evaluation::{self, BlockRunResult, Canceled, EvaluationInternalError};
+use crate::resolve::{UNRESOLVED_NAME, node_span};
+use crate::typeck;
+
+/// The keyword that starts a compile-time block.
+const COMPTIME_KEYWORD: &str = "comptime";
+
+/// The outcome of one compile-time block in the construction of the program
+/// (decision 0014-transactions-and-compile-time-blocks, §3, §7; see
+/// [`Database::block_outcomes`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BlockOutcome {
+    /// The block.
+    block: ComptimeBlockId,
+    /// Whether the block was committed, rolled back or not performed.
+    result: BlockResult,
+    /// The diagnostics that the outcome reports.
+    diagnostics: Vec<Diagnostic>,
+    /// The `E0005` diagnostics of the checks of the functions whose BIR the
+    /// failed run requested.
+    kept: Vec<Diagnostic>,
+    /// The evaluation unit of the block, if it was built.
+    unit: Option<Rc<Function>>,
+}
+
+impl BlockOutcome {
+    /// The block.
+    #[must_use]
+    pub const fn block(&self) -> ComptimeBlockId {
+        self.block
+    }
+
+    /// Whether the block was committed, rolled back or not performed.
+    #[must_use]
+    pub const fn result(&self) -> &BlockResult {
+        &self.result
+    }
+
+    /// The diagnostics that the outcome reports, part of
+    /// [`Database::diagnostics`]: the diagnostics of the check of the
+    /// block's body (a block that is not performed), or the failure of its
+    /// run at the block (`E0042`, `E0043` or `E0044`). A run that fails
+    /// because a function it needs has errors or is on a compile-time cycle
+    /// reports nothing here: the cause is reported where it is (decision
+    /// 0014-transactions-and-compile-time-blocks, §7).
+    #[must_use]
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    /// The `E0005` diagnostics of the checks of the functions whose BIR the
+    /// run of a failed block requested (decision
+    /// 0016-token-sequences-and-inject, §8). They are kept, not reported:
+    /// the analysis of the constructed program reports them at the same
+    /// place. A later block that injects the missing name (#210) turns them
+    /// into a reported diagnostic with a note.
+    #[must_use]
+    pub fn kept_diagnostics(&self) -> &[Diagnostic] {
+        &self.kept
+    }
+
+    /// The evaluation unit `comptime@L:C` of the block, a zero-parameter
+    /// function returning `Unit`, if it was built: a block that is not
+    /// performed because of its check, or whose unit calls a function whose
+    /// signature has errors, has none.
+    #[must_use]
+    pub const fn unit(&self) -> Option<&Rc<Function>> {
+        self.unit.as_ref()
+    }
+}
+
+/// Whether a compile-time block was committed, rolled back or not
+/// performed (decision 0014-transactions-and-compile-time-blocks, §3).
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum BlockResult {
+    /// The run succeeded, and its transaction was committed.
+    Committed,
+    /// The run failed, and its transaction was rolled back.
+    RolledBack {
+        /// The declarations that the transaction had attached to the file
+        /// root and that the rollback detached; they stay in the program
+        /// store with their IDs (empty until `inject` exists, #210).
+        detached: Vec<DeclId>,
+        /// Why the run failed.
+        failure: BlockFailure,
+    },
+    /// The block was not run: its body has errors of its own (see
+    /// [`BlockOutcome::diagnostics`]), or it calls a function whose
+    /// signature has errors.
+    NotPerformed,
+}
+
+/// Why the run of a compile-time block failed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum BlockFailure {
+    /// An uncaught execution failure of the program: an exhausted budget or
+    /// nesting limit, reported at the block, or a function the run needs
+    /// that has errors or is on a compile-time cycle, reported where it is.
+    Failed,
+    /// A violated compiler invariant; [`Database::bir`] reports it as an
+    /// internal error.
+    Internal(EvaluationInternalError),
+}
+
+/// The record of the action "construct the program" in one revision.
+#[derive(Default, Debug)]
+pub(crate) struct Construction {
+    /// The program store while the action runs: a copy of the input, made
+    /// when the first block runs.
+    store: RefCell<Option<Ast>>,
+    /// The outcomes of the blocks that have run so far, in source order.
+    outcomes: RefCell<Vec<BlockOutcome>>,
+    /// Whether the action is running, so that a query during a block's run
+    /// does not start it again.
+    running: Cell<bool>,
+    /// The constructed program and the outcomes of all blocks, once the
+    /// action has run to its end.
+    finished: OnceLock<(Ast, Vec<BlockOutcome>)>,
+    /// The blocks in the order their runs started, for tests.
+    #[cfg(test)]
+    runs: RefCell<Vec<ComptimeBlockId>>,
+}
+
+impl Construction {
+    /// The constructed program, or `None` if the action has not run to its
+    /// end.
+    pub(crate) fn program(&self) -> Option<&Ast> {
+        self.finished.get().map(|(program, _)| program)
+    }
+
+    /// The outcomes of all blocks, or `None` if the action has not run to
+    /// its end.
+    pub(crate) fn outcomes(&self) -> Option<&[BlockOutcome]> {
+        self.finished.get().map(|(_, outcomes)| outcomes.as_slice())
+    }
+
+    /// The blocks in the order their runs started in this revision.
+    #[cfg(test)]
+    pub(crate) fn runs(&self) -> Vec<ComptimeBlockId> {
+        self.runs.borrow().clone()
+    }
+
+    /// The outcomes recorded so far, also before the action has run to its
+    /// end.
+    #[cfg(test)]
+    pub(crate) fn recorded(&self) -> Vec<BlockOutcome> {
+        self.outcomes()
+            .map_or_else(|| self.outcomes.borrow().clone(), <[_]>::to_vec)
+    }
+
+    /// Applies `edit` to the program store, which is made from the input
+    /// first if it does not exist yet.
+    fn with_store<T>(&self, db: &Database, edit: impl FnOnce(&mut Ast) -> T) -> T {
+        let mut store = self.store.borrow_mut();
+        edit(store.get_or_insert_with(|| db.ast().clone()))
+    }
+}
+
+/// Runs the action "construct the program" to its end, unless it has done
+/// so in this revision or is running: every block of the input that has no
+/// outcome yet, in source order.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the cancellation flag is set before a block
+/// starts or while it runs. The canceled block is rolled back and has no
+/// outcome; the blocks before it keep theirs.
+pub(crate) fn construct(db: &Database) -> Result<(), Canceled> {
+    let construction = db.construction();
+    if construction.finished.get().is_some() || construction.running.get() {
+        return Ok(());
+    }
+    construction.running.set(true);
+    let result = run_blocks(db);
+    construction.running.set(false);
+    result
+}
+
+/// Runs the blocks of the input that have no outcome yet, in source order,
+/// and finishes the construction.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if a block is canceled.
+fn run_blocks(db: &Database) -> Result<(), Canceled> {
+    let construction = db.construction();
+    let done = construction.outcomes.borrow().len();
+    let blocks: Vec<ComptimeBlockId> = db.ast().comptime_blocks().map(|(id, _)| id).collect();
+    for &block in blocks.get(done..).unwrap_or_default() {
+        let outcome = run_block(db, block)?;
+        construction.outcomes.borrow_mut().push(outcome);
+    }
+    let program = construction
+        .store
+        .borrow_mut()
+        .take()
+        .unwrap_or_else(|| db.ast().clone());
+    let outcomes = construction.outcomes.take();
+    // The action runs to its end once per revision; `finished` is empty.
+    let _ = construction.finished.set((program, outcomes));
+    Ok(())
+}
+
+/// Checks, runs and finishes the block `block` (see the
+/// [module documentation](self)).
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the flag is set before the block starts or
+/// while it runs; its transaction is then rolled back.
+fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canceled> {
+    let construction = db.construction();
+    let state = db.evaluation_state();
+    #[cfg(test)]
+    state.reach_block(db, block);
+    if db.execution_policy().cancellation.is_canceled() {
+        return Err(Canceled);
+    }
+    let mut outcome = BlockOutcome {
+        block,
+        result: BlockResult::NotPerformed,
+        diagnostics: Vec::new(),
+        kept: Vec::new(),
+        unit: None,
+    };
+    typeck::check_block(db, block, &mut outcome.diagnostics);
+    let has_errors = outcome
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity() == Severity::Error)
+        || block_has_own_syntax_errors(db, block);
+    if has_errors {
+        return Ok(outcome);
+    }
+
+    let name = block_name(db, block);
+    let internal = |error: AstError| BlockResult::RolledBack {
+        detached: Vec::new(),
+        failure: BlockFailure::Internal(EvaluationInternalError::Transaction {
+            unit: name.clone(),
+            error,
+        }),
+    };
+    if let Err(error) = construction.with_store(db, Ast::begin) {
+        outcome.result = internal(error);
+        return Ok(outcome);
+    }
+    #[cfg(test)]
+    construction.runs.borrow_mut().push(block);
+    let run = evaluation::run_block(db, block, &name);
+    outcome.unit = run.unit;
+    let commit = matches!(run.result, BlockRunResult::Succeeded);
+    let finished = if commit {
+        construction
+            .with_store(db, Ast::commit)
+            .map(|()| Vec::new())
+    } else {
+        construction
+            .with_store(db, Ast::roll_back)
+            .map(|rolled_back| rolled_back.detached)
+    };
+    let failure = match run.result {
+        BlockRunResult::Canceled => {
+            state.discard();
+            return Err(Canceled);
+        }
+        BlockRunResult::Succeeded => None,
+        BlockRunResult::NotPerformed => {
+            state.discard();
+            outcome.result = match finished {
+                Ok(_) => BlockResult::NotPerformed,
+                Err(error) => internal(error),
+            };
+            return Ok(outcome);
+        }
+        BlockRunResult::Failed(diagnostic) => {
+            outcome.diagnostics.extend(diagnostic);
+            outcome.kept = kept_diagnostics(db);
+            Some(BlockFailure::Failed)
+        }
+        BlockRunResult::Internal(error) => Some(BlockFailure::Internal(error)),
+    };
+    state.discard();
+    outcome.result = match (finished, failure) {
+        (Err(error), _) => internal(error),
+        (Ok(_), None) => BlockResult::Committed,
+        (Ok(detached), Some(failure)) => BlockResult::RolledBack { detached, failure },
+    };
+    Ok(outcome)
+}
+
+/// The `E0005` diagnostics of the checks of the functions whose BIR the
+/// current block's run requested: the functions whose BIR the evaluation
+/// state holds, since it was empty when the run started (decision
+/// 0016-token-sequences-and-inject, §8).
+fn kept_diagnostics(db: &Database) -> Vec<Diagnostic> {
+    let spans: Vec<Span> = db
+        .evaluation_state()
+        .built_functions()
+        .into_iter()
+        .filter_map(|function| node_span(db, function.into()))
+        .collect();
+    db.check_diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.code().map(DiagnosticCode::as_str) == Some(UNRESOLVED_NAME))
+        .filter(|diagnostic| spans.iter().any(|&span| span_owns_error(span, diagnostic)))
+        .cloned()
+        .collect()
+}
+
+/// Whether the block `block` has syntax errors of its own: a syntax
+/// diagnostic whose primary label lies within the block's span.
+fn block_has_own_syntax_errors(db: &Database, block: ComptimeBlockId) -> bool {
+    node_span(db, block.into()).is_some_and(|span| {
+        db.syntax_diagnostics()
+            .iter()
+            .any(|diagnostic| span_owns_error(span, diagnostic))
+    })
+}
+
+/// The name `comptime@L:C` of the block `block` (decision
+/// 0013-compile-time-blocks, §1).
+pub(crate) fn block_name(db: &Database, block: ComptimeBlockId) -> String {
+    db.line_index().map_or_else(
+        || "comptime@?:?".to_owned(),
+        |lines| db.ast().comptime_block_name(block, lines),
+    )
+}
+
+/// The span of the `comptime` keyword of the block `block`, the primary
+/// label of the diagnostics of its run (decision
+/// 0014-transactions-and-compile-time-blocks, §4), or the span of the whole
+/// block if its text does not start with the keyword.
+pub(crate) fn block_keyword_span(db: &Database, block: ComptimeBlockId) -> Option<Span> {
+    let span = node_span(db, block.into())?;
+    let start = span.range().start();
+    let end = TextSize::try_from(COMPTIME_KEYWORD.len())
+        .ok()
+        .and_then(|length| start.checked_add(length))?;
+    let keyword = Span::new(span.file(), TextRange::new(start, end));
+    let is_keyword =
+        end <= span.range().end() && db.source_text_of(keyword) == Some(COMPTIME_KEYWORD);
+    Some(if is_keyword { keyword } else { span })
+}
+
+#[cfg(test)]
+mod tests {
+    use backseat_ast::lower;
+    use backseat_base::SourceMap;
+    use backseat_interpreter::ExecutionPolicy;
+
+    use super::*;
+    use crate::evaluation::CancelPoint;
+    use crate::{BirBuildError, CheckedBir};
+
+    /// A database whose input is `text`.
+    fn database(text: &str) -> Database {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone())
+    }
+
+    /// The blocks of the input of `db`, in source order.
+    fn blocks(db: &Database) -> Vec<ComptimeBlockId> {
+        db.ast().comptime_blocks().map(|(id, _)| id).collect()
+    }
+
+    /// The function named `name`.
+    fn function(db: &Database, name: &str) -> backseat_ast::FunctionId {
+        match db.lookup_now(name) {
+            Some(crate::Definition::Function(id)) => id,
+            other => panic!("`{name}` is not a function: {other:?}"),
+        }
+    }
+
+    /// Three blocks that call `first`, `second` and `third`.
+    const THREE: &str = "function first() ~> I32 { 1 }\nfunction second() ~> I32 { 2 }\n\
+                         function third() ~> I32 { 3 }\n\
+                         comptime { first(); }\ncomptime { second(); }\ncomptime { third(); }\n\
+                         function main() ~> I32 { 0 }\n";
+
+    #[test]
+    fn blocks_run_once_in_source_order() {
+        let db = database(THREE);
+        assert_eq!(db.diagnostics().unwrap(), []);
+        assert_eq!(db.construction().runs(), blocks(&db));
+        // Further queries of the revision don't run any block again.
+        assert!(matches!(db.bir().unwrap(), CheckedBir::Built(_)));
+        db.block_outcomes().unwrap();
+        db.evaluation_units().unwrap();
+        assert_eq!(db.construction().runs(), blocks(&db));
+    }
+
+    #[test]
+    fn a_block_runs_once_although_its_evaluation_would_be_deferred() {
+        // With the limit 2, the evaluation of `f1` would start on a full
+        // stack. Outside a block it would be deferred and the stack repeated;
+        // the block's run is never repeated.
+        let mut db = database(
+            "function f0() ~> I32 {\n    comptime f1()\n}\n\
+             function f1() ~> I32 {\n    comptime 1\n}\n\
+             comptime { f0(); }\nfunction main() ~> I32 { 0 }\n",
+        );
+        db.set_execution_policy(ExecutionPolicy {
+            max_evaluation_nesting: 2,
+            ..ExecutionPolicy::default()
+        });
+        assert_eq!(db.diagnostics().unwrap().len(), 1);
+        assert_eq!(db.construction().runs(), blocks(&db));
+        // A new revision runs it again, once.
+        db.set_execution_policy(ExecutionPolicy::default());
+        assert_eq!(db.diagnostics().unwrap(), []);
+        assert_eq!(db.construction().runs(), blocks(&db));
+    }
+
+    #[test]
+    fn a_canceled_block_runs_again_from_the_start_and_earlier_blocks_stay_committed() {
+        let db = database(THREE);
+        let [b1, b2, b3] = blocks(&db)[..] else {
+            panic!("three blocks expected");
+        };
+        // The flag is set while the second block runs, when the host has
+        // served `second`.
+        db.evaluation_state()
+            .cancel_at(CancelPoint::Host(function(&db, "second")));
+        assert_eq!(db.diagnostics(), Err(Canceled));
+        assert_eq!(db.construction().runs(), [b1, b2]);
+        let recorded = db.construction().recorded();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].block(), b1);
+        assert_eq!(recorded[0].result(), &BlockResult::Committed);
+        // Nothing of the canceled run is memoized.
+        assert_eq!(db.evaluation_state().built_functions(), []);
+
+        db.execution_policy().cancellation.reset();
+        assert_eq!(db.diagnostics().unwrap(), []);
+        assert_eq!(db.construction().runs(), [b1, b2, b2, b3]);
+        let results: Vec<_> = db
+            .block_outcomes()
+            .unwrap()
+            .iter()
+            .map(|outcome| outcome.result().clone())
+            .collect();
+        assert_eq!(results, vec![BlockResult::Committed; 3]);
+    }
+
+    #[test]
+    fn a_block_canceled_before_it_starts_does_not_run() {
+        let db = database(THREE);
+        let [b1, b2, b3] = blocks(&db)[..] else {
+            panic!("three blocks expected");
+        };
+        db.evaluation_state().cancel_at(CancelPoint::Block(b3));
+        assert_eq!(db.program().map(|_| ()), Err(Canceled));
+        assert_eq!(db.construction().runs(), [b1, b2]);
+        db.execution_policy().cancellation.reset();
+        assert_eq!(db.program().unwrap().decls().count(), 7);
+        assert_eq!(db.construction().runs(), [b1, b2, b3]);
+    }
+
+    #[test]
+    fn a_failed_transaction_is_an_internal_error() {
+        // Only a compiler bug can leave a transaction active when a block
+        // begins its own; simulate it.
+        let db = database("comptime { }\nfunction main() ~> I32 { 0 }\n");
+        db.construction().with_store(&db, Ast::begin).unwrap();
+        let [outcome] = db.block_outcomes().unwrap() else {
+            panic!("one outcome expected");
+        };
+        let error = EvaluationInternalError::Transaction {
+            unit: "comptime@1:1".to_owned(),
+            error: AstError::TransactionActive,
+        };
+        assert_eq!(
+            outcome.result(),
+            &BlockResult::RolledBack {
+                detached: Vec::new(),
+                failure: BlockFailure::Internal(error.clone()),
+            }
+        );
+        assert_eq!(db.diagnostics().unwrap(), []);
+        assert_eq!(
+            db.bir().unwrap(),
+            CheckedBir::InternalError(BirBuildError::Block {
+                block: outcome.block(),
+                error: error.clone(),
+            })
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("the compile-time block comptime@1:1 cannot use its AST transaction")
+        );
+    }
+
+    #[test]
+    fn a_failed_block_in_a_file_without_errors_is_an_internal_error() {
+        let db = database("comptime { }\nfunction main() ~> I32 { 0 }\n");
+        let block = blocks(&db)[0];
+        // Only a compiler bug can record a failure without reporting it;
+        // simulate it.
+        db.construction().outcomes.borrow_mut().push(BlockOutcome {
+            block,
+            result: BlockResult::NotPerformed,
+            diagnostics: Vec::new(),
+            kept: Vec::new(),
+            unit: None,
+        });
+        let error = BirBuildError::UnexpectedBlockFailure {
+            block,
+            name: "comptime@1:1".to_owned(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "the compile-time block comptime@1:1 failed, but the file has no errors"
+        );
+        assert_eq!(db.bir().unwrap(), CheckedBir::InternalError(error));
+    }
+
+    #[test]
+    fn the_keyword_span_falls_back_to_the_block() {
+        // An AST that was not lowered from the text has no keyword there.
+        let db = database("comptime { }\nfunction main() ~> I32 { 0 }\n");
+        let mut other = database("function main() ~> I32 { 0 }\ncomptime { }\n");
+        let ast = other.ast().clone();
+        other.set_input(
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            ast,
+            db.syntax_diagnostics().clone(),
+        );
+        let block = blocks(&other)[0];
+        assert_eq!(
+            block_keyword_span(&other, block),
+            node_span(&other, block.into())
+        );
+        let block = blocks(&db)[0];
+        let span = block_keyword_span(&db, block).unwrap();
+        assert_eq!(db.source_text_of(span), Some("comptime"));
+    }
+}

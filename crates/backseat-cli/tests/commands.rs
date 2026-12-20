@@ -219,21 +219,44 @@ fn build_of_invalid_file_reports_diagnostics_and_writes_nothing() {
 }
 
 #[test]
-fn build_of_compile_time_blocks_fails_loudly_until_they_run() {
-    // `check` accepts compile-time blocks without checking them, but no
-    // program that contains one is built (#203, until #209).
+fn build_runs_compile_time_blocks() {
+    // A block that only calls functions runs while the program is
+    // constructed; the program is built without it (#209).
+    let workspace = Workspace::with_file(
+        "blocks.bs",
+        "function helper() ~> Unit { }\ncomptime { helper(); }\nfunction main() ~> I32 { 42 }\n",
+    );
+    assert_silent_success(&workspace.backseat(&["check", "blocks.bs"]));
+    assert_silent_success(&workspace.backseat(&["build", "blocks.bs"]));
+    assert_eq!(run(&workspace.path("blocks")).code(), Some(42));
+}
+
+#[test]
+fn failing_compile_time_blocks_block_the_build() {
+    // `check` now checks the body of a block, and `build` reports the same.
     let workspace = Workspace::with_file(
         "new.bs",
         "comptime { undefined(); }\nfunction main() ~> I32 { 0 }\n",
     );
-    assert_silent_success(&workspace.backseat(&["check", "new.bs"]));
+    let check = workspace.backseat(&["check", "new.bs"]);
+    assert_failure(&check, "E0005", "cannot find `undefined` in this file");
     let build = workspace.backseat(&["build", "new.bs"]);
-    assert_failure(
-        &build,
-        "E0034",
-        "internal compiler error: compile-time blocks are not run yet: comptime@1:1",
-    );
+    assert_failure(&build, "E0005", "cannot find `undefined` in this file");
     assert_eq!(workspace.files(), ["new.bs"]);
+
+    // A block whose run fails is reported at the block.
+    let workspace = Workspace::with_file(
+        "recursion.bs",
+        "function recurse() ~> I32 { recurse() }\ncomptime { recurse(); }\nfunction main() ~> I32 { 0 }\n",
+    );
+    let build = workspace.backseat(&["build", "recursion.bs"]);
+    let error = assert_failure(
+        &build,
+        "E0043",
+        "compile-time evaluation exceeded the call depth limit of 1024",
+    );
+    assert!(error.contains("recursion.bs:2:1"), "{error}");
+    assert_eq!(workspace.files(), ["recursion.bs"]);
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use backseat_ast::{Ast, BindingId, ExprId, FunctionId, TypeExpr, TypeExprId};
+use backseat_ast::{Ast, BindingId, DeclId, ExprId, FunctionId, TypeExpr, TypeExprId};
 use backseat_base::{LineIndex, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{ExecutionPolicy, TokenSequenceHandle, Value};
@@ -14,6 +14,7 @@ use backseat_ir::{FuncId, Function, Program};
 
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
 use crate::builtins;
+use crate::construct::{self, BlockOutcome, Construction};
 use crate::entry_point;
 use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
@@ -91,12 +92,18 @@ impl FunctionSignature {
     }
 }
 
-/// Derived results memoized for the current revision.
+/// Derived results memoized for the current revision, and the record of the
+/// action "construct the program" in it.
 ///
 /// Each result is computed on first use; replacing the input replaces this
-/// whole value, which discards all of them.
+/// whole value, which discards all of them, the construction record
+/// included (decision 0014-transactions-and-compile-time-blocks, §6).
 #[derive(Default, Debug)]
 struct Derived {
+    /// The record of the action "construct the program": the program store,
+    /// the outcomes of the blocks run so far and the state of the action.
+    /// It is not a derived result: no query recomputes it.
+    construction: Construction,
     /// The functions the file declares.
     scope: OnceLock<FileScope>,
     /// The name resolution of the function bodies.
@@ -252,38 +259,82 @@ impl Database {
         &self.text
     }
 
-    /// The functions that the file declares, in source order.
+    /// The program constructed from the input (decision
+    /// 0014-transactions-and-compile-time-blocks, §3, §6): the store that
+    /// starts as a copy of the [input](Self::ast) and that every compile-time
+    /// block of the input edits in its own transaction, in source order.
+    ///
+    /// The query runs the action "construct the program" if it has not run
+    /// to its end in this revision (see the
+    /// [crate documentation](crate#compile-time-blocks)). The IDs of the
+    /// input's nodes are valid in the program. Until `inject` exists (#210),
+    /// no block edits the program, so it equals the input.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if a block's run is canceled (see the
+    /// [crate documentation](crate#cancellation)).
+    pub fn program(&self) -> Result<&Ast, Canceled> {
+        self.construct()?;
+        self.derived.construction.program().ok_or(Canceled)
+    }
+
+    /// The outcome of every compile-time block of the input, in source
+    /// order (decision 0014-transactions-and-compile-time-blocks, §3, §6):
+    /// whether the block was committed, rolled back or not performed, the
+    /// diagnostics it reports, and its evaluation unit.
+    ///
+    /// The outcomes are the record of an action, not a derived result: each
+    /// block runs at most once per revision, and no query runs it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if a block's run is canceled (see the
+    /// [crate documentation](crate#cancellation)).
+    pub fn block_outcomes(&self) -> Result<&[BlockOutcome], Canceled> {
+        self.construct()?;
+        self.derived.construction.outcomes().ok_or(Canceled)
+    }
+
+    /// The functions that the program declares, in source order.
     ///
     /// Only the first declaration of each name is included: later
     /// declarations with the same name are duplicates (reported by
     /// [`diagnostics`](Self::diagnostics)) and are not found by name. A
     /// function without a name declares nothing.
-    #[must_use]
-    pub fn declared_functions(&self) -> &[FunctionId] {
-        self.scope().declared()
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn declared_functions(&self) -> Result<&[FunctionId], Canceled> {
+        self.construct()?;
+        Ok(self.declared_functions_now())
     }
 
-    /// Looks up `name` in the single namespace of the file: first among the
-    /// declared functions, then in the provisional built-in scope (decision
-    /// 0005-milestone-1-grammar, §5).
+    /// Looks up `name` in the single namespace of the program: first among
+    /// the declared functions, then in the provisional built-in scope
+    /// (decision 0005-milestone-1-grammar, §5).
     ///
-    /// Returns `None` if the name is not declared. The compile-time-only
-    /// bindings of a body are not part of the file's namespace; a name in a
-    /// body is resolved with [`resolve_name`](Self::resolve_name), which
-    /// considers them first.
-    #[must_use]
-    pub fn lookup(&self, name: &str) -> Option<Definition> {
-        self.scope()
-            .function(name)
-            .map(Definition::Function)
-            .or_else(|| builtins::lookup(name).map(Definition::BuiltinType))
+    /// The inner result is `None` if the name is not declared. The
+    /// compile-time-only bindings of a body are not part of the namespace; a
+    /// name in a body is resolved with [`resolve_name`](Self::resolve_name),
+    /// which considers them first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn lookup(&self, name: &str) -> Result<Option<Definition>, Canceled> {
+        self.construct()?;
+        Ok(self.lookup_now(name))
     }
 
     /// Resolves a name expression ([`Expr::Name`](backseat_ast::Expr::Name))
-    /// of a function body to the value it denotes.
+    /// of a function body or a compile-time block to the value it denotes.
     ///
     /// The name is looked up first among the compile-time-only bindings in
-    /// scope at the expression, the most recent first, then in the file's
+    /// scope at the expression, the most recent first, then in the program's
     /// namespace ([`lookup`](Self::lookup)); see the
     /// [crate documentation](crate#name-resolution). A name that denotes a
     /// binding resolves to [`Definition::Binding`], also in a runtime
@@ -291,74 +342,93 @@ impl Database {
     /// [`diagnostics`](Self::diagnostics)) and type checking gives it the
     /// error type.
     ///
-    /// Returns `None` if the name is not declared or denotes a type, which is
-    /// not a value (both reported by [`diagnostics`](Self::diagnostics)), and
-    /// also if `expr` is not a name expression of a function body of the
-    /// input. Type checking gives a name without a value the error type, so
-    /// it causes no follow-up diagnostics.
-    #[must_use]
-    pub fn resolve_name(&self, expr: ExprId) -> Option<Definition> {
-        self.body_scopes()
-            .name(expr)
-            .filter(|definition| !definition.is_type())
-            .cloned()
+    /// The inner result is `None` if the name is not declared or denotes a
+    /// type, which is not a value (both reported by
+    /// [`diagnostics`](Self::diagnostics)), and also if `expr` is not a name
+    /// expression of a body or a block. Type checking gives a name without a
+    /// value the error type, so it causes no follow-up diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn resolve_name(&self, expr: ExprId) -> Result<Option<Definition>, Canceled> {
+        self.construct()?;
+        Ok(self.resolve_name_now(expr))
     }
 
     /// The type that a type expression denotes.
     ///
-    /// Returns [`Type::Error`] if the type expression is an error node, if
-    /// its name is not declared or names a function (both reported by
-    /// [`diagnostics`](Self::diagnostics)), or if it does not exist in the
-    /// input.
-    #[must_use]
-    pub fn resolve_type(&self, type_expr: TypeExprId) -> Type {
-        match self.resolve_type_name(type_expr) {
-            Some((_, Some(Definition::BuiltinType(ty)))) => ty,
-            Some((_, Some(Definition::Function(_) | Definition::Binding(_)) | None)) | None => {
-                Type::Error
-            }
-        }
+    /// The inner result is [`Type::Error`] if the type expression is an
+    /// error node, if its name is not declared or names a function (both
+    /// reported by [`diagnostics`](Self::diagnostics)), or if it does not
+    /// exist in the program.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn resolve_type(&self, type_expr: TypeExprId) -> Result<Type, Canceled> {
+        self.construct()?;
+        Ok(self.resolve_type_now(type_expr))
     }
 
-    /// The signature of a function declaration, or `None` if the function
-    /// does not exist in the input.
+    /// The signature of a function declaration; the inner result is `None`
+    /// if the function does not exist in the program.
     ///
     /// Functions without a name and duplicate declarations have a signature
     /// as well, so that their bodies can be checked.
-    #[must_use]
-    pub fn function_signature(&self, function: FunctionId) -> Option<FunctionSignature> {
-        let function = self.ast.function(function)?;
-        Some(FunctionSignature {
-            return_type: self.resolve_type(function.return_type()),
-        })
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn function_signature(
+        &self,
+        function: FunctionId,
+    ) -> Result<Option<FunctionSignature>, Canceled> {
+        self.construct()?;
+        Ok(self.function_signature_now(function))
     }
 
-    /// The function of the file with the BIR function ID `id` (decision
+    /// The function of the program with the BIR function ID `id` (decision
     /// record 0010-interpreter-and-host-interface, §4): `fnN` is the `N`-th
-    /// function of the file, counting functions without a name and
+    /// function of the program, counting functions without a name and
     /// duplicates (see [`function_bir`](Self::function_bir)).
     ///
     /// The interpreter knows functions only by their BIR function ID, so
     /// this query names the functions of the frames of an
     /// [`EvaluationError`](crate::EvaluationError). It never evaluates.
     ///
-    /// Returns `None` if the file has no function with this ID.
-    #[must_use]
-    pub fn function_of(&self, id: FuncId) -> Option<FunctionId> {
-        self.bir_signatures().as_ref().ok()?.function(id)
+    /// The inner result is `None` if the program has no function with this
+    /// ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn function_of(&self, id: FuncId) -> Result<Option<FunctionId>, Canceled> {
+        self.construct()?;
+        Ok(self.function_of_now(id))
     }
 
-    /// The type of an expression in a function body.
+    /// The type of an expression in a function body or a compile-time
+    /// block.
     ///
-    /// Returns [`Type::Error`] for an expression whose type cannot be
-    /// determined because of a reported error (see the
+    /// The inner result is [`Type::Error`] for an expression whose type
+    /// cannot be determined because of a reported error (see the
     /// [crate documentation](crate#type-checking)), and `None` if `expr` is
-    /// not part of a function body of the input. Every expression of a body
-    /// has a type, including the initializers of its statements and the
+    /// not part of a body or a block of the program. Every expression of a
+    /// body has a type, including the initializers of its statements and the
     /// operands of its compile-time expressions.
-    #[must_use]
-    pub fn type_of(&self, expr: ExprId) -> Option<Type> {
-        self.expr_types().get(&expr).cloned()
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn type_of(&self, expr: ExprId) -> Result<Option<Type>, Canceled> {
+        self.construct()?;
+        Ok(self.type_of_now(expr))
     }
 
     /// The token-sequence literal that `handle` refers to (decision
@@ -371,10 +441,16 @@ impl Database {
     /// [`Value::TokenSequence`] that an evaluation returns resolves here to
     /// the literal it came from. Handles are numbered in source order (the
     /// functions in declaration order) and stay the same within a
-    /// revision. This query never evaluates.
-    #[must_use]
-    pub fn token_sequence(&self, handle: TokenSequenceHandle) -> Option<ExprId> {
-        self.token_sequences().literal(handle)
+    /// revision. This query never evaluates compile-time expressions, but
+    /// it constructs the [program](Self::program) first; the inner result is
+    /// `None` if no literal of the program has the handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the program is canceled.
+    pub fn token_sequence(&self, handle: TokenSequenceHandle) -> Result<Option<ExprId>, Canceled> {
+        self.construct()?;
+        Ok(self.token_sequences().literal(handle))
     }
 
     /// The diagnostics of entry-point validation (decision
@@ -383,11 +459,14 @@ impl Database {
     ///
     /// Every Milestone 1 program is an executable, so
     /// [`diagnostics`](Self::diagnostics) includes these diagnostics.
-    #[must_use]
-    pub fn entry_point_diagnostics(&self) -> &[Diagnostic] {
-        self.derived
-            .entry_point_diagnostics
-            .get_or_init(|| entry_point::diagnostics(self))
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn entry_point_diagnostics(&self) -> Result<&[Diagnostic], Canceled> {
+        self.construct()?;
+        Ok(self.entry_point_diagnostics_now())
     }
 
     /// The semantic diagnostics of the file, in a deterministic order.
@@ -420,12 +499,16 @@ impl Database {
         if let Some(diagnostics) = self.derived.semantic_diagnostics.get() {
             return Ok(diagnostics);
         }
+        let outcomes = self.block_outcomes()?;
         let mut diagnostics = self.check_diagnostics().to_vec();
         diagnostics.extend_from_slice(self.runtime_diagnostics());
         for (id, _) in self.ast.functions() {
             self.function_bir(id)?;
         }
         diagnostics.extend(self.derived.evaluation.diagnostics());
+        for outcome in outcomes {
+            diagnostics.extend_from_slice(outcome.diagnostics());
+        }
         sort_by_position(&mut diagnostics);
         Ok(self
             .derived
@@ -453,6 +536,7 @@ impl Database {
         if let Some(diagnostics) = self.derived.diagnostics.get() {
             return Ok(diagnostics);
         }
+        self.construct()?;
         let mut diagnostics = self.syntax_diagnostics.as_slice().to_vec();
         diagnostics.extend_from_slice(self.semantic_diagnostics()?);
         sort_by_position(&mut diagnostics);
@@ -513,6 +597,7 @@ impl Database {
     /// BIR nor anything that depends on the canceled evaluation is
     /// memoized.
     pub fn function_bir(&self, function: FunctionId) -> Result<CheckedFunctionBir, Canceled> {
+        self.construct()?;
         evaluation::function_bir(self, function)
     }
 
@@ -541,6 +626,7 @@ impl Database {
         &self,
         site: EvaluationSite,
     ) -> Result<Option<Result<Value, EvaluationFailure>>, Canceled> {
+        self.construct()?;
         if self.sites().function(site).is_none() {
             return Ok(None);
         }
@@ -576,13 +662,26 @@ impl Database {
     /// [`semantic_diagnostics`](Self::semantic_diagnostics).
     pub fn evaluation_units(&self) -> Result<Vec<Rc<Function>>, Canceled> {
         self.semantic_diagnostics()?;
+        let outcomes = self.block_outcomes()?;
         let state = self.evaluation_state();
-        Ok(self
-            .ast
-            .functions()
-            .flat_map(|(function, _)| self.sites().of(function))
-            .filter_map(|&site| state.unit(site))
-            .collect())
+        let mut units = Vec::new();
+        for decl in self.ast.decls() {
+            match decl {
+                DeclId::Function(function) => units.extend(
+                    self.sites()
+                        .of(function)
+                        .iter()
+                        .filter_map(|&site| state.unit(site)),
+                ),
+                DeclId::ComptimeBlock(block) => units.extend(
+                    outcomes
+                        .iter()
+                        .filter(|outcome| outcome.block() == block)
+                        .filter_map(|outcome| outcome.unit().cloned()),
+                ),
+            }
+        }
+        Ok(units)
     }
 
     /// Runs the function `function` with the interpreter and returns its
@@ -629,6 +728,7 @@ impl Database {
         &self,
         function: FunctionId,
     ) -> Result<Result<Value, InterpretError>, Canceled> {
+        self.construct()?;
         evaluation::interpret(self, function)
     }
 
@@ -675,6 +775,92 @@ impl Database {
         })
     }
 
+    /// Runs the action "construct the program" to its end, unless it has
+    /// already done so in this revision (see [`construct`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if a block's run is canceled.
+    fn construct(&self) -> Result<(), Canceled> {
+        construct::construct(self)
+    }
+
+    /// The construction record of the current revision.
+    pub(crate) const fn construction(&self) -> &Construction {
+        &self.derived.construction
+    }
+
+    /// The functions that the program declares, in source order, as it
+    /// stands now (see [`declared_functions`](Self::declared_functions)).
+    ///
+    /// The `_now` queries answer for the program as it stands, without
+    /// constructing it first: the analysis that a block's run requests uses
+    /// them (decision 0014-transactions-and-compile-time-blocks, §5), and so
+    /// does the analysis of the constructed program.
+    pub(crate) fn declared_functions_now(&self) -> &[FunctionId] {
+        self.scope().declared()
+    }
+
+    /// What `name` denotes in the program's namespace as it stands now (see
+    /// [`lookup`](Self::lookup) and
+    /// [`declared_functions_now`](Self::declared_functions_now)).
+    pub(crate) fn lookup_now(&self, name: &str) -> Option<Definition> {
+        self.scope()
+            .function(name)
+            .map(Definition::Function)
+            .or_else(|| builtins::lookup(name).map(Definition::BuiltinType))
+    }
+
+    /// The value that the name expression `expr` denotes, as the program
+    /// stands now (see [`resolve_name`](Self::resolve_name)).
+    pub(crate) fn resolve_name_now(&self, expr: ExprId) -> Option<Definition> {
+        self.body_scopes()
+            .name(expr)
+            .filter(|definition| !definition.is_type())
+            .cloned()
+    }
+
+    /// The type that `type_expr` denotes, as the program stands now (see
+    /// [`resolve_type`](Self::resolve_type)).
+    pub(crate) fn resolve_type_now(&self, type_expr: TypeExprId) -> Type {
+        match self.resolve_type_name(type_expr) {
+            Some((_, Some(Definition::BuiltinType(ty)))) => ty,
+            Some((_, Some(Definition::Function(_) | Definition::Binding(_)) | None)) | None => {
+                Type::Error
+            }
+        }
+    }
+
+    /// The signature of `function`, as the program stands now (see
+    /// [`function_signature`](Self::function_signature)).
+    pub(crate) fn function_signature_now(&self, function: FunctionId) -> Option<FunctionSignature> {
+        let function = self.ast.function(function)?;
+        Some(FunctionSignature {
+            return_type: self.resolve_type_now(function.return_type()),
+        })
+    }
+
+    /// The function with the BIR function ID `id`, as the program stands
+    /// now (see [`function_of`](Self::function_of)).
+    pub(crate) fn function_of_now(&self, id: FuncId) -> Option<FunctionId> {
+        self.bir_signatures().as_ref().ok()?.function(id)
+    }
+
+    /// The type of the expression `expr`, as the program stands now (see
+    /// [`type_of`](Self::type_of)).
+    pub(crate) fn type_of_now(&self, expr: ExprId) -> Option<Type> {
+        self.expr_types().get(&expr).cloned()
+    }
+
+    /// The diagnostics of entry-point validation, as the program stands now
+    /// (see [`entry_point_diagnostics`](Self::entry_point_diagnostics);
+    /// memoized).
+    pub(crate) fn entry_point_diagnostics_now(&self) -> &[Diagnostic] {
+        self.derived
+            .entry_point_diagnostics
+            .get_or_init(|| entry_point::diagnostics(self))
+    }
+
     /// Whether the function `function` has errors of its own: a syntax or
     /// semantic diagnostic of severity [`Severity::Error`] whose primary
     /// label lies within the function's span, except the diagnostic for a
@@ -718,7 +904,7 @@ impl Database {
                 resolve::check_declaration(self, id, function, &mut diagnostics);
                 typeck::check_body(self, function, &mut diagnostics);
             }
-            diagnostics.extend_from_slice(self.entry_point_diagnostics());
+            diagnostics.extend_from_slice(self.entry_point_diagnostics_now());
             sort_by_position(&mut diagnostics);
             diagnostics
         })
@@ -804,7 +990,7 @@ impl Database {
         type_expr: TypeExprId,
     ) -> Option<(&str, Option<Definition>)> {
         match self.ast.type_expr(type_expr)? {
-            TypeExpr::Name(name) => Some((name, self.lookup(name))),
+            TypeExpr::Name(name) => Some((name, self.lookup_now(name))),
             TypeExpr::Error => None,
         }
     }
@@ -889,7 +1075,7 @@ mod tests {
         let file = sources.add("test.bs", text).unwrap();
         let parse = backseat_syntax::parse(file, text).unwrap();
         let db = Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone());
-        let [main] = *db.declared_functions() else {
+        let [main] = *db.declared_functions().unwrap() else {
             panic!("expected one function");
         };
         // Only a compiler bug can make the memoized result inconsistent with

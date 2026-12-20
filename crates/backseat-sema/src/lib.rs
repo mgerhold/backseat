@@ -45,14 +45,20 @@
 //!   record 0010-interpreter-and-host-interface, §4). How results are stored
 //!   is private to the database, so it can change (finer invalidation, Salsa,
 //!   architecture document §9) without changing the query interface.
-//! - **Queries vs. actions:** all queries are pure functions of the input.
-//!   Replacing the input is the only state-changing operation. Compile-time
-//!   evaluations are memoized queries too: Milestone 2 compile-time code has
-//!   no effects, so there are no compile-time actions yet (decision record
-//!   0010-interpreter-and-host-interface, §5).
+//! - **Queries vs. actions:** queries are pure functions of the input, and
+//!   compile-time evaluations are memoized queries too (decision record
+//!   0010-interpreter-and-host-interface, §5). Running the compile-time
+//!   blocks is the one **action**, "construct the program" (decision
+//!   0014-transactions-and-compile-time-blocks, §3): it runs once per
+//!   revision, before ordinary analysis, and is never memoized as a query
+//!   or replayed (see [Compile-time blocks](#compile-time-blocks)).
 //!
 //! # Queries
 //!
+//! - [`Database::program`]: the program constructed by the compile-time
+//!   blocks.
+//! - [`Database::block_outcomes`]: the [`BlockOutcome`] of every
+//!   compile-time block.
 //! - [`Database::declared_functions`]: the functions the file declares.
 //! - [`Database::lookup`]: what a name denotes in the file's single
 //!   namespace.
@@ -83,15 +89,12 @@
 //! - [`Database::execution_policy`]: the execution policy of compile-time
 //!   evaluations, part of the input.
 //!
-//! The queries that can evaluate compile-time code
-//! ([`semantic_diagnostics`](Database::semantic_diagnostics),
-//! [`diagnostics`](Database::diagnostics),
-//! [`has_errors`](Database::has_errors),
-//! [`function_bir`](Database::function_bir), [`bir`](Database::bir),
-//! [`comptime_value`](Database::comptime_value),
-//! [`interpret`](Database::interpret) and
-//! [`evaluation_units`](Database::evaluation_units)) return
-//! `Result<_, Canceled>`; see [Cancellation](#cancellation).
+//! Every query that reads the program can run the compile-time blocks first,
+//! so all of them except [`Database::execution_policy`] and the accessors of
+//! the input ([`Database::ast`], [`Database::source_text`],
+//! [`Database::syntax_diagnostics`], [`Database::revision`]) return
+//! `Result<_, Canceled>` (decision 0014-transactions-and-compile-time-blocks,
+//! §6); see [Cancellation](#cancellation).
 //!
 //! # Name resolution
 //!
@@ -121,7 +124,8 @@
 //! valid.
 //!
 //! **Compile-time contexts** (decision 0009, §5): the initializer of a
-//! `comptime let` and the operand of a `comptime` expression, with all their
+//! `comptime let`, the operand of a `comptime` expression and the body of a
+//! compile-time block (decision 0013-compile-time-blocks, §1), with all their
 //! subexpressions, are compile-time contexts; every other position of a
 //! body, the expressions of expression statements included, is a runtime
 //! context. A binding can be used in a compile-time context only; using it
@@ -205,12 +209,61 @@
 //! function; if its last statement is an expression statement of the return
 //! type, the error points to its `;`.
 //!
-//! **Compile-time blocks are not analyzed yet** (decision
-//! 0013-compile-time-blocks) and fail loudly instead (#203, until #209):
-//! nothing in them is resolved, typed or reported, and [`Database::bir`] of
-//! a file without errors that contains a block is the internal error
-//! [`BirBuildError::ComptimeBlockNotRun`]. `check` therefore stays quiet,
-//! but no program that contains blocks is ever built.
+//! The body of a **compile-time block** is resolved and type-checked like a
+//! body whose expressions are all in a compile-time context (decision
+//! 0013-compile-time-blocks, §2): its statements and its tail expression may
+//! have any type. Its diagnostics belong to the block's outcome (see
+//! [Compile-time blocks](#compile-time-blocks)).
+//!
+//! # Compile-time blocks
+//!
+//! The database runs the action **construct the program** (decision
+//! 0014-transactions-and-compile-time-blocks, §3, §4, §7) when the first
+//! query of a revision needs the program, and every query that reads the
+//! program runs it to its end first. The **program store** starts as a copy
+//! of the input ([`Database::program`]); then every compile-time block of the
+//! input runs in source order, each in its own AST transaction:
+//!
+//! 1. **Check:** the block's body is resolved and type-checked. If the block
+//!    has syntax errors of its own or its check reports an error, it is not
+//!    performed ([`BlockResult::NotPerformed`]), and the outcome reports the
+//!    check's diagnostics. A block that calls a function whose signature has
+//!    errors is not performed either.
+//! 2. **Run:** the block's evaluation unit `comptime@L:C`, a zero-parameter
+//!    function returning `Unit` that evaluates the statements and the tail
+//!    expression and discards their values, runs in the interpreter with the
+//!    full step budget and call-depth limit of the execution policy. The
+//!    run is a root of the active stack and counts as one level of nesting;
+//!    it is never deferred: an evaluation that would start on a full stack
+//!    stops it.
+//! 3. **Finish:** a successful run commits ([`BlockResult::Committed`]), a
+//!    failed one rolls back ([`BlockResult::RolledBack`]). Everything
+//!    memoized by the compile-time evaluations during the run is discarded,
+//!    so the analysis of the constructed program evaluates its own sites as
+//!    if no block had run.
+//!
+//! A failed run with an exhausted budget (`E0042`, `E0043`) or nesting limit
+//! (`E0044`) is reported at the block's `comptime` keyword, "evaluated at
+//! compile time here", with the call stack as for an evaluation. A run that
+//! fails because a function it needs has errors or is on a compile-time
+//! cycle reports nothing of its own: the cause is reported where it is, and
+//! the outcome keeps the `E0005` diagnostics of the checks of the functions
+//! whose BIR the run requested ([`BlockOutcome::kept_diagnostics`], decision
+//! 0016-token-sequences-and-inject, §8). An internal error of a run is the
+//! internal error [`BirBuildError::Block`] of the program.
+//!
+//! The outcomes are a record, not derived results: within a revision each
+//! block runs at most once to completion, and the analysis of the
+//! constructed program does not check the bodies of the blocks again. Its
+//! units are listed by [`Database::evaluation_units`] at the block's
+//! position. A file whose block was rolled back or not performed has errors,
+//! so its program is not built.
+//!
+//! **Not yet:** no compile-time code edits the program until `inject`
+//! (#210), so every transaction is empty, the constructed program equals
+//! the input, and the analysis during a block's run reads the input; the
+//! internal revisions and the transactional view of decision 0014 §5 come
+//! with #211.
 //!
 //! # Token sequences
 //!
@@ -332,9 +385,9 @@
 //! | Code | Problem | Message | Primary label | Secondary labels |
 //! | --- | --- | --- | --- | --- |
 //! | `E0041` | An evaluation depends on its own result (cycle) | `compile-time evaluation depends on its own result` (note: ``cycle: f → g → f``) | the cycle's first evaluation in source order: the text of the first step, ``needs the checked body of `g` `` | each further step on the call that requested the body, the last one ``needs the checked body of `f`, which is still being checked`` |
-//! | `E0042` | An evaluation exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be an endless loop or a very long computation`) | the evaluation: "evaluated at compile time here" | the call stack |
-//! | `E0043` | An evaluation exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation: "evaluated at compile time here" | the call stack |
-//! | `E0044` | An evaluation is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation: "evaluated at compile time here" | |
+//! | `E0042` | An evaluation or a block's run exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be an endless loop or a very long computation`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
+//! | `E0043` | An evaluation or a block's run exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
+//! | `E0044` | An evaluation or a block's run is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, from a block `nesting: comptime@7:1 → f0 → f1 (3 levels)`; help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | |
 //!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was
@@ -633,7 +686,8 @@
 //! (decision record 0011-execution-policy, §3). Clones share the flag, so its
 //! owner, typically the IDE when a newer document version arrives, keeps a
 //! clone and calls [`cancel`](CancellationFlag::cancel). Sema checks the flag
-//! before it starts each evaluation, nested ones included, and the
+//! before it starts each compile-time block and each evaluation, nested ones
+//! included, and the
 //! interpreter checks it before every step. A query that needs an evaluation
 //! that is not memoized yet then returns [`Canceled`] ("the analysis was
 //! canceled"); cancellation is not a diagnostic.
@@ -647,6 +701,12 @@
 //! reused: after [`reset`](CancellationFlag::reset), the same query computes
 //! only what is missing. A query that needs no further evaluation answers
 //! also while the flag is set.
+//!
+//! **Canceled blocks:** a block whose run is canceled is rolled back and has
+//! no outcome, and nothing of its run is memoized; the blocks before it stay
+//! committed. The next query after the reset runs the canceled block and
+//! every later block again from the start (decision
+//! 0014-transactions-and-compile-time-blocks, §4).
 //!
 //! # Example
 //!
@@ -663,10 +723,10 @@
 //! let parse = backseat_syntax::parse(file, text)?;
 //! let db = Database::new(text, lower(&parse)?, parse.diagnostics().clone());
 //!
-//! let [main, answer] = db.declared_functions() else { unreachable!() };
-//! assert_eq!(db.lookup("answer"), Some(Definition::Function(*answer)));
-//! assert_eq!(db.lookup("I32"), Some(Definition::BuiltinType(Type::I32)));
-//! assert_eq!(db.function_signature(*main).unwrap().return_type(), &Type::I32);
+//! let [main, answer] = db.declared_functions()? else { unreachable!() };
+//! assert_eq!(db.lookup("answer")?, Some(Definition::Function(*answer)));
+//! assert_eq!(db.lookup("I32")?, Some(Definition::BuiltinType(Type::I32)));
+//! assert_eq!(db.function_signature(*main)?.unwrap().return_type(), &Type::I32);
 //!
 //! let [diagnostic] = db.diagnostics()? else { unreachable!() };
 //! assert_eq!(diagnostic.message(), "cannot find `missing` in this file");
@@ -687,6 +747,7 @@
 
 mod bir;
 mod builtins;
+mod construct;
 mod database;
 mod entry_point;
 mod evaluation;
@@ -703,6 +764,7 @@ pub use backseat_interpreter::{
     TokenSequenceHandle, Value,
 };
 pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
+pub use construct::{BlockFailure, BlockOutcome, BlockResult};
 pub use database::{Database, Definition, FunctionSignature, Revision};
 pub use evaluation::{
     Canceled, EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError,

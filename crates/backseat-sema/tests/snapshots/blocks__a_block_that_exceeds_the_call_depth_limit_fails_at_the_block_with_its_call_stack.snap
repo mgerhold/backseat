@@ -1,0 +1,25 @@
+---
+source: crates/backseat-sema/tests/blocks.rs
+assertion_line: 250
+expression: analyzed.rendered()
+---
+[E0043] Error: compile-time evaluation exceeded the call depth limit of 1024
+    ╭─[ blocks.bs:9:1 ]
+    │
+  2 │     recurse()
+    │     ────┬────  
+    │         ╰────── in `recurse`, called here (1022 times)
+    │ 
+  6 │     recurse();
+    │     ────┬────  
+    │         ╰────── in `recurse`, called here
+    │ 
+  9 │ comptime {
+    │ ────┬───  
+    │     ╰───── evaluated at compile time here
+ 10 │     start();
+    │     ───┬───  
+    │        ╰───── in `start`, called here
+    │ 
+    │ Help: this may be endless recursion
+────╯

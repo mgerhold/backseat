@@ -54,6 +54,7 @@ use backseat_ir::{
     Program, Signature, Statement, StatementKind, Terminator, TerminatorKind, ValidationError,
 };
 
+use crate::construct::{BlockFailure, BlockResult, block_name};
 use crate::database::{Database, Definition};
 use crate::evaluation::{Canceled, EvaluationInternalError, EvaluationSite};
 use crate::resolve::node_span;
@@ -172,12 +173,22 @@ pub enum BirBuildError {
         /// The literal.
         expr: ExprId,
     },
-    /// The file contains a compile-time block among its declarations, which
-    /// is not run yet (decision 0013; running blocks is #209). No program
-    /// that contains a block is built until then.
-    #[error("compile-time blocks are not run yet: {name}")]
-    ComptimeBlockNotRun {
-        /// The first block of the file.
+    /// The run of a compile-time block found a violated invariant
+    /// (decision 0014-transactions-and-compile-time-blocks, §7): its unit
+    /// could not be built, the interpreter or the host reported an internal
+    /// error, or its AST transaction failed.
+    #[error("{error}")]
+    Block {
+        /// The block.
+        block: ComptimeBlockId,
+        /// What went wrong.
+        error: EvaluationInternalError,
+    },
+    /// A compile-time block was not performed or rolled back, although the
+    /// file has no errors.
+    #[error("the compile-time block {name} failed, but the file has no errors")]
+    UnexpectedBlockFailure {
+        /// The block.
         block: ComptimeBlockId,
         /// The name of the block, `comptime@L:C`.
         name: String,
@@ -296,7 +307,7 @@ impl Signatures {
         };
         for (id, _) in db.ast().functions() {
             let return_type = db
-                .function_signature(id)
+                .function_signature_now(id)
                 .and_then(|signature| signatures.lower_type(signature.return_type()));
             signatures.erroneous.push(return_type.is_none());
             // Milestone 1 functions have no parameters.
@@ -420,9 +431,66 @@ pub(crate) fn unit(
             Some(Stmt::Expr { .. }) | None => return Err(missing_node(stmt).into()),
         },
     };
-    let ty = db.type_of(expr).ok_or_else(|| missing_node(expr))?;
+    let ty = db.type_of_now(expr).ok_or_else(|| missing_node(expr))?;
     let return_type = signatures.lower_type(&ty).ok_or_else(|| artifact(expr))?;
     let unit = builder.body(name, return_type, expr)?;
+    unit.validate(signatures.unit_id()?, &signatures.table)
+        .map_err(|errors| BirBuildError::InvalidBir { errors })?;
+    Ok(unit)
+}
+
+/// Builds and validates the evaluation unit of the compile-time block
+/// `block`, named `name` (decision
+/// 0014-transactions-and-compile-time-blocks, §3).
+///
+/// The unit is a zero-parameter function returning `Unit`. It evaluates the
+/// expression statements of the block's body in source order, each into a
+/// fresh temporary local that is never read, then the tail expression, if
+/// there is one, the same way: its value is discarded too (decision
+/// 0013-compile-time-blocks, §2). It then assigns `const unit` to the
+/// return place and returns, with the span of the body.
+///
+/// # Errors
+///
+/// Returns [`BuildFailure::CalleeSignatureErrors`] if the block calls a
+/// function whose signature has errors. Returns a [`BuildFailure::Internal`]
+/// if the block has a problem that the parser or semantic analysis reports,
+/// a `comptime let` statement included, if the AST is inconsistent, or if
+/// the unit does not pass [`Function::validate`].
+pub(crate) fn block_unit(
+    db: &Database,
+    block: ComptimeBlockId,
+    name: &str,
+) -> Result<Function, BuildFailure> {
+    let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
+    let builder = Builder { db, signatures };
+    let node = db
+        .ast()
+        .comptime_block(block)
+        .ok_or_else(|| missing_node(block))?;
+    let body = db
+        .ast()
+        .block(node.body())
+        .ok_or_else(|| missing_node(node.body()))?;
+    let mut unit = Body::new(name, backseat_ir::Type::Unit)?;
+    for &statement in body.statements() {
+        match db.ast().stmt(statement) {
+            Some(Stmt::Expr { expr }) => builder.statement(&mut unit, *expr)?,
+            // The parser rejects bindings in blocks.
+            Some(Stmt::ComptimeLet { .. }) => return Err(artifact(statement).into()),
+            None => return Err(missing_node(statement).into()),
+        }
+    }
+    if let Some(tail) = body.tail() {
+        builder.statement(&mut unit, tail)?;
+    }
+    let span = node_span(db, node.body().into());
+    unit.assign(LocalId::RETURN_PLACE.into(), Constant::Unit, span);
+    unit.finish(Terminator {
+        kind: TerminatorKind::Return,
+        span,
+    })?;
+    let unit = unit.function;
     unit.validate(signatures.unit_id()?, &signatures.table)
         .map_err(|errors| BirBuildError::InvalidBir { errors })?;
     Ok(unit)
@@ -434,21 +502,32 @@ pub(crate) fn unit(
 ///
 /// # Errors
 ///
-/// Returns [`BirBuildError::ComptimeBlockNotRun`] if the file contains a
-/// compile-time block, the internal error of the first function that has
-/// one, [`BirBuildError::UnexpectedFunctionErrors`] for a function with
-/// errors, and [`BirBuildError::InvalidBir`] if the program does not pass
-/// [`Program::validate`]. Returns [`Canceled`] if building the BIR of a
-/// function is canceled.
+/// Returns [`BirBuildError::Block`] for the first compile-time block whose
+/// run found an internal error, [`BirBuildError::UnexpectedBlockFailure`]
+/// for a block that failed or was not performed, the internal error of the
+/// first function that has one, [`BirBuildError::UnexpectedFunctionErrors`]
+/// for a function with errors, and [`BirBuildError::InvalidBir`] if the
+/// program does not pass [`Program::validate`]. Returns [`Canceled`] if
+/// constructing the program or building the BIR of a function is canceled.
 pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, Canceled> {
-    // Blocks are not run yet, so the program they would construct is
-    // unknown; building the file without them would ignore their effects.
-    if let Some((block, _)) = db.ast().comptime_blocks().next() {
-        let name = db.line_index().map_or_else(
-            || "comptime@?:?".to_owned(),
-            |lines| db.ast().comptime_block_name(block, lines),
-        );
-        return Ok(Err(BirBuildError::ComptimeBlockNotRun { block, name }));
+    for outcome in db.block_outcomes()? {
+        let block = outcome.block();
+        match outcome.result() {
+            BlockResult::Committed => {}
+            BlockResult::RolledBack {
+                failure: BlockFailure::Internal(error),
+                ..
+            } => {
+                return Ok(Err(BirBuildError::Block {
+                    block,
+                    error: error.clone(),
+                }));
+            }
+            BlockResult::RolledBack { .. } | BlockResult::NotPerformed => {
+                let name = block_name(db, block);
+                return Ok(Err(BirBuildError::UnexpectedBlockFailure { block, name }));
+            }
+        }
     }
     let mut program = Program::new();
     for (id, _) in db.ast().functions() {
@@ -487,7 +566,7 @@ impl Builder<'_> {
         let missing = || missing_node(id);
         let function = self.db.ast().function(id).ok_or_else(missing)?;
         let name = function.name().ok_or_else(|| artifact(id))?;
-        let signature = self.db.function_signature(id).ok_or_else(missing)?;
+        let signature = self.db.function_signature_now(id).ok_or_else(missing)?;
         let return_type = self
             .signatures
             .lower_type(signature.return_type())
@@ -557,7 +636,7 @@ impl Builder<'_> {
     fn statement(&self, body: &mut Body, expr: ExprId) -> Result<(), BuildFailure> {
         let ty = self
             .db
-            .type_of(expr)
+            .type_of_now(expr)
             .and_then(|ty| self.signatures.lower_type(&ty));
         let Some(ty) = ty else {
             return Err(self.untyped(expr));
@@ -672,7 +751,7 @@ impl Builder<'_> {
     /// value of the expression statement `answer;`. A binding is no value in
     /// a runtime context: type checking reports bindings used at runtime.
     fn name_value(&self, expr: ExprId) -> Result<Constant, BuildFailure> {
-        match self.db.resolve_name(expr) {
+        match self.db.resolve_name_now(expr) {
             Some(Definition::Function(function)) => {
                 Ok(Constant::Function(self.signatures.func_id(function)?))
             }
@@ -708,7 +787,7 @@ impl Builder<'_> {
     /// The BIR function that the callee `expr` refers to directly.
     fn callee(&self, expr: ExprId) -> Result<FuncId, BirBuildError> {
         match self.db.ast().expr(expr) {
-            Some(Expr::Name(_)) => match self.db.resolve_name(expr) {
+            Some(Expr::Name(_)) => match self.db.resolve_name_now(expr) {
                 Some(Definition::Function(function)) => self.signatures.func_id(function),
                 Some(Definition::BuiltinType(_) | Definition::Binding(_)) | None => {
                     Err(BirBuildError::IndirectCallee { expr })
@@ -913,7 +992,7 @@ mod tests {
     fn missing_tail_expressions_of_unit_functions_are_valid() {
         // Only a function that does not return `Unit` needs a tail.
         let db = database("function f() ~> Unit { }");
-        let f = db.declared_functions()[0];
+        let f = db.declared_functions().unwrap()[0];
         assert!(build_function(&db, f).is_ok());
     }
 
@@ -932,7 +1011,7 @@ mod tests {
         assert_eq!(
             error,
             BirBuildError::MissingTailExpression {
-                function: db.declared_functions()[0]
+                function: db.declared_functions().unwrap()[0]
             }
         );
     }
@@ -983,7 +1062,7 @@ mod tests {
     #[test]
     fn calls_of_functions_with_erroneous_signatures_are_reported() {
         let db = database("function f() ~> Bogus { 1 }\nfunction main() ~> I32 { f() }");
-        let main = db.declared_functions()[1];
+        let main = db.declared_functions().unwrap()[1];
         assert_eq!(
             build_function(&db, main),
             Err(BuildFailure::CalleeSignatureErrors)
@@ -995,7 +1074,7 @@ mod tests {
         // Every literal of a function body has a handle; one that does not
         // is reported with the literal.
         let db = database("function main() ~> I32 { `{ x }`; 0 }");
-        let main = db.declared_functions()[0];
+        let main = db.declared_functions().unwrap()[0];
         let body = db.ast().function(main).unwrap().body();
         let statement = db.ast().block(body).unwrap().statements()[0];
         let literal = db.ast().stmt(statement).unwrap().expr();

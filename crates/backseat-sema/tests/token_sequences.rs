@@ -43,7 +43,7 @@ impl Analyzed {
 
     /// The function named `name`.
     fn function(&self, name: &str) -> FunctionId {
-        let Some(Definition::Function(function)) = self.db.lookup(name) else {
+        let Some(Definition::Function(function)) = self.db.lookup(name).unwrap() else {
             panic!("no function `{name}`");
         };
         function
@@ -143,15 +143,18 @@ fn token_sequence_is_a_built_in_type() {
     );
     let db = &analyzed.db;
     assert_eq!(
-        db.lookup("TokenSequence"),
+        db.lookup("TokenSequence").unwrap(),
         Some(Definition::BuiltinType(Type::TokenSequence))
     );
     let make = analyzed.function("make");
     assert_eq!(
-        db.function_signature(make).unwrap().return_type(),
+        db.function_signature(make).unwrap().unwrap().return_type(),
         &Type::TokenSequence
     );
-    assert_eq!(db.type_of(analyzed.tail("make")), Some(Type::TokenSequence));
+    assert_eq!(
+        db.type_of(analyzed.tail("make")).unwrap(),
+        Some(Type::TokenSequence)
+    );
 }
 
 #[test]
@@ -179,15 +182,15 @@ fn literals_have_the_type_token_sequence_in_every_position() {
     );
     let statements = analyzed.statements("f");
     assert_eq!(
-        analyzed.db.type_of(analyzed.expr(statements[0])),
+        analyzed.db.type_of(analyzed.expr(statements[0])).unwrap(),
         Some(Type::TokenSequence)
     );
     assert_eq!(
-        analyzed.db.type_of(analyzed.expr(statements[1])),
+        analyzed.db.type_of(analyzed.expr(statements[1])).unwrap(),
         Some(Type::TokenSequence)
     );
     assert_eq!(
-        analyzed.db.type_of(analyzed.tail("f")),
+        analyzed.db.type_of(analyzed.tail("f")).unwrap(),
         Some(Type::TokenSequence)
     );
 }
@@ -222,7 +225,7 @@ fn a_literal_evaluates_to_a_handle_that_sema_resolves_to_the_literal() {
     let Value::TokenSequence(handle) = value else {
         panic!("expected a token sequence, found {value:?}");
     };
-    let literal = db.token_sequence(handle).unwrap();
+    let literal = db.token_sequence(handle).unwrap().unwrap();
     assert!(matches!(
         db.ast().expr(literal),
         Some(Expr::TokenSequence(_))
@@ -272,8 +275,14 @@ fn each_literal_has_its_own_handle_in_source_order() {
     };
     // Equal texts, different literals.
     assert_eq!((first.index(), second.index()), (0, 1));
-    assert_eq!(analyzed.db.token_sequence(first), Some(analyzed.tail("a")));
-    assert_eq!(analyzed.db.token_sequence(second), Some(analyzed.tail("b")));
+    assert_eq!(
+        analyzed.db.token_sequence(first).unwrap(),
+        Some(analyzed.tail("a"))
+    );
+    assert_eq!(
+        analyzed.db.token_sequence(second).unwrap(),
+        Some(analyzed.tail("b"))
+    );
 }
 
 // --- Rejected uses -------------------------------------------------------------------------
