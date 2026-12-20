@@ -1,7 +1,9 @@
 //! The interpreter depends on shared representations and the host interface only
 //! (development guide §2.2, decision 0010 §1): the dependency tree of
 //! `backseat-interpreter`, as printed by `cargo tree`, contains neither the semantic
-//! database, the AST, the syntax crate nor LLVM bindings.
+//! database, the AST, the syntax crate nor LLVM bindings. Token sequences don't change this
+//! (decision 0016 §2): the interpreter sees them only as handles of `backseat-ir`, never as
+//! tokens of `backseat-syntax` or literals of `backseat-ast`.
 #![cfg(test)]
 
 use std::path::Path;

@@ -1,0 +1,8 @@
+function make() ~> TokenSequence {
+    `{ x }`
+}
+
+function main() ~> I32 {
+    comptime make();
+    0
+}

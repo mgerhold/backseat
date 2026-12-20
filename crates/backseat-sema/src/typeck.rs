@@ -8,7 +8,9 @@
 //!
 //! The statements of a body are inferred and checked in source order before
 //! its tail expression, so the type of a binding (the type of its
-//! initializer) is known before any use of it.
+//! initializer) is known before any use of it. The type of a body is the
+//! type of its tail expression, or `Unit` if it has none (decision
+//! 0013-compile-time-blocks, §3).
 
 use std::collections::HashMap;
 
@@ -62,20 +64,14 @@ pub(crate) fn infer(db: &Database) -> ExprTypes {
     types
 }
 
-/// The root expressions of a body in source order: the initializers of its
-/// `comptime let` statements, then its tail expression.
-///
-/// Expression statements are not checked yet (#207): like error nodes, they
-/// are skipped, and building the BIR of a body that contains one is an
-/// internal error ([`BirBuildError::Unsupported`](crate::BirBuildError::Unsupported)).
+/// The root expressions of a body in source order: the initializer of each
+/// `comptime let` statement and the expression of each expression
+/// statement, then its tail expression.
 fn body_roots(db: &Database, block: &Block) -> Vec<ExprId> {
     block
         .statements()
         .iter()
-        .filter_map(|&statement| match db.ast().stmt(statement)? {
-            Stmt::ComptimeLet { initializer, .. } => Some(*initializer),
-            Stmt::Expr { .. } => None,
-        })
+        .filter_map(|&statement| db.ast().stmt(statement).map(Stmt::expr))
         .chain(block.tail())
         .collect()
 }
@@ -114,9 +110,9 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                     .unwrap_or(Type::Error),
                 Some(Definition::Binding(_) | Definition::BuiltinType(_)) | None => Type::Error,
             },
-            // The unit and token-sequence literals are not checked yet
-            // (#207, #208) and are treated like error nodes.
-            Some(Expr::Unit | Expr::TokenSequence(_) | Expr::Error) | None => Type::Error,
+            Some(Expr::Unit) => Type::Unit,
+            Some(Expr::TokenSequence(_)) => Type::TokenSequence,
+            Some(Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -130,7 +126,7 @@ fn call_type(db: &Database, callee: Option<&Type>) -> Type {
         Some(Type::Function(function)) => db
             .function_signature(*function)
             .map_or(Type::Error, |signature| signature.return_type().clone()),
-        Some(Type::I32 | Type::Error) | None => Type::Error,
+        Some(Type::I32 | Type::Unit | Type::TokenSequence | Type::Error) | None => Type::Error,
     }
 }
 
@@ -140,14 +136,15 @@ fn call_type(db: &Database, callee: Option<&Type>) -> Type {
 /// A compile-time expression in a compile-time context is nested (reported
 /// by the parser) and transparent: it has its operand's type. Otherwise it
 /// is a transfer to runtime, which only `I32` values can cross; the transfer
-/// of any other value (reported by [`check_body`]) has the error type.
+/// of any other value, a `Unit` value or a token sequence included (reported
+/// by [`check_body`]), has the error type.
 fn comptime_type(db: &Database, id: ExprId, operand: Type) -> Type {
     if is_compile_time(db, id) {
         return operand;
     }
     match operand {
         Type::I32 => Type::I32,
-        Type::Function(_) | Type::Error => Type::Error,
+        Type::Unit | Type::TokenSequence | Type::Function(_) | Type::Error => Type::Error,
     }
 }
 
@@ -162,9 +159,13 @@ fn in_range(value: &IntValue) -> bool {
 }
 
 /// Reports the problems of the body of `function`: those of the
-/// initializers of its statements and of its tail expression with their
+/// expressions of its statements and of its tail expression with their
 /// subexpressions, a tail expression whose type is not the declared return
-/// type, and a missing tail expression.
+/// type, and a missing tail expression in a function that does not return
+/// `Unit`.
+///
+/// The expression of an expression statement may have any type; its value
+/// is discarded (decision 0013-compile-time-blocks, §3).
 ///
 /// Nothing is reported for an expression or a return type with the error
 /// type, which stands for an error that has already been reported.
@@ -178,10 +179,12 @@ pub(crate) fn check_body(db: &Database, function: &Function, diagnostics: &mut V
     let return_type = db.resolve_type(function.return_type());
     let return_type_span = node_span(db, function.return_type().into());
     let Some(tail) = block.tail() else {
-        if !return_type.is_error() {
+        // A body without a tail expression has type `Unit`.
+        if !return_type.is_error() && return_type != Type::Unit {
             diagnostics.push(missing_tail_expression(
                 db,
                 function,
+                block,
                 &return_type,
                 return_type_span,
             ));
@@ -234,15 +237,22 @@ fn mismatched_types(
     diagnostic
 }
 
-/// The diagnostic for the body of `function` without a tail expression,
-/// which must return a value of `return_type` (decision
-/// 0005-milestone-1-grammar, §9).
+/// The diagnostic for the body `block` of `function` without a tail
+/// expression, which must return a value of `return_type` (decision
+/// 0005-milestone-1-grammar, §9, and decision 0013-compile-time-blocks,
+/// §7).
+///
+/// If the last statement is an expression statement whose expression has
+/// the return type, removing its `;` makes it the tail expression, and a
+/// secondary label on the `;` says so.
 fn missing_tail_expression(
     db: &Database,
     function: &Function,
+    block: &Block,
     return_type: &Type,
     return_type_span: Option<Span>,
 ) -> Diagnostic {
+    let semicolon = removable_semicolon(db, block, return_type);
     let return_type = describe(db, return_type);
     let function_name = function.name().map_or_else(
         || "the function".to_owned(),
@@ -259,7 +269,32 @@ fn missing_tail_expression(
     if let Some(span) = return_type_span {
         diagnostic = diagnostic.with_secondary_label(span, "return type declared here");
     }
+    if let Some(span) = semicolon {
+        diagnostic = diagnostic.with_secondary_label(span, "remove this `;` to return the value");
+    }
     diagnostic
+}
+
+/// The span of the `;` of the last statement of `block` if it is an
+/// expression statement whose expression has the type `return_type`.
+///
+/// The span of an expression statement ends with its `;`.
+fn removable_semicolon(db: &Database, block: &Block, return_type: &Type) -> Option<Span> {
+    let &last = block.statements().last()?;
+    let Some(Stmt::Expr { expr }) = db.ast().stmt(last) else {
+        return None;
+    };
+    if db.type_of(*expr).as_ref() != Some(return_type) {
+        return None;
+    }
+    last_byte(node_span(db, last.into())?)
+}
+
+/// The span of the last byte of `span`, or `None` if `span` is empty.
+fn last_byte(span: Span) -> Option<Span> {
+    let range = span.range();
+    let start = range.end().checked_sub(TextSize::new(1))?;
+    (start >= range.start()).then(|| Span::new(span.file(), TextRange::new(start, range.end())))
 }
 
 /// The span of the closing `}` of the body of `function`: the last byte of
@@ -330,7 +365,7 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
     }
     let ty = db.type_of(operand)?;
     match ty {
-        Type::Function(_) => Some(
+        Type::Unit | Type::TokenSequence | Type::Function(_) => Some(
             with_primary(
                 Diagnostic::error(format!(
                     "cannot transfer a value of type {} to runtime",
@@ -377,7 +412,7 @@ fn check_call_through_binding(db: &Database, callee: ExprId) -> Option<Diagnosti
 fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
     let ty = db.type_of(callee)?;
     match ty {
-        Type::I32 => Some(with_primary(
+        Type::I32 | Type::Unit | Type::TokenSequence => Some(with_primary(
             Diagnostic::error(format!(
                 "`{}` of type {} is not callable",
                 quote(db, callee),
@@ -426,11 +461,13 @@ fn check_argument_count(db: &Database, callee: ExprId, args: &ArgumentList) -> O
     Some(diagnostic)
 }
 
-/// Describes a type for a diagnostic message: `` `I32` `` or
-/// ``function `answer` ``.
+/// Describes a type for a diagnostic message: `` `I32` ``, `` `Unit` ``,
+/// `` `TokenSequence` `` or ``function `answer` ``.
 fn describe(db: &Database, ty: &Type) -> String {
     match ty {
         Type::I32 => "`I32`".to_owned(),
+        Type::Unit => "`Unit`".to_owned(),
+        Type::TokenSequence => "`TokenSequence`".to_owned(),
         Type::Function(function) => db
             .ast()
             .function(*function)

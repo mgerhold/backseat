@@ -219,25 +219,21 @@ fn build_of_invalid_file_reports_diagnostics_and_writes_nothing() {
 }
 
 #[test]
-fn build_of_milestone_3a_syntax_fails_loudly_until_it_is_supported() {
-    // `check` accepts the new constructs without checking them, but no
-    // program that contains one is built (#203).
-    for (text, message) in [
-        (
-            "comptime { undefined(); }\nfunction main() ~> I32 { 0 }\n",
-            "internal compiler error: compile-time blocks are not run yet: comptime@1:1",
-        ),
-        (
-            "function f() ~> I32 { 1 }\nfunction main() ~> I32 { f(); 0 }\n",
-            "internal compiler error: the expression statement stmt0 is not supported",
-        ),
-    ] {
-        let workspace = Workspace::with_file("new.bs", text);
-        assert_silent_success(&workspace.backseat(&["check", "new.bs"]));
-        let build = workspace.backseat(&["build", "new.bs"]);
-        assert_failure(&build, "E0034", message);
-        assert_eq!(workspace.files(), ["new.bs"]);
-    }
+fn build_of_compile_time_blocks_fails_loudly_until_they_run() {
+    // `check` accepts compile-time blocks without checking them, but no
+    // program that contains one is built (#203, until #209).
+    let workspace = Workspace::with_file(
+        "new.bs",
+        "comptime { undefined(); }\nfunction main() ~> I32 { 0 }\n",
+    );
+    assert_silent_success(&workspace.backseat(&["check", "new.bs"]));
+    let build = workspace.backseat(&["build", "new.bs"]);
+    assert_failure(
+        &build,
+        "E0034",
+        "internal compiler error: compile-time blocks are not run yet: comptime@1:1",
+    );
+    assert_eq!(workspace.files(), ["new.bs"]);
 }
 
 #[test]

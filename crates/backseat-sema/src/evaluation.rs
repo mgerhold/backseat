@@ -267,8 +267,9 @@ pub enum InterpretError {
 /// The evaluation sites of all function bodies of a file.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Sites {
-    /// The sites of each function's body in source order: its statements,
-    /// then the transfers in its tail expression.
+    /// The sites of each function's body in source order: the binding of
+    /// each `comptime let` statement and the transfers in each expression
+    /// statement, then the transfers in its tail expression.
     by_function: HashMap<FunctionId, Vec<EvaluationSite>>,
     /// The function whose body contains each site.
     functions: HashMap<EvaluationSite, FunctionId>,
@@ -287,38 +288,17 @@ impl Sites {
             };
             let mut list = Vec::new();
             for &statement in block.statements() {
-                if let Some(Stmt::ComptimeLet { binding, .. }) = ast.stmt(statement) {
-                    sites.bindings.insert(*binding, statement);
-                    list.push(EvaluationSite::Binding(statement));
+                match ast.stmt(statement) {
+                    Some(Stmt::ComptimeLet { binding, .. }) => {
+                        sites.bindings.insert(*binding, statement);
+                        list.push(EvaluationSite::Binding(statement));
+                    }
+                    Some(Stmt::Expr { expr }) => transfers(db, *expr, &mut list),
+                    None => {}
                 }
             }
-            // A pre-order walk visits the transfers in source order. The
-            // operand of a transfer is a compile-time context, so it contains
-            // no further transfers and is skipped.
             if let Some(tail) = block.tail() {
-                let mut walk = ExprWalk::new(ast, tail);
-                while let Some(event) = walk.next() {
-                    let WalkEvent::Enter(expr) = event else {
-                        continue;
-                    };
-                    match ast.expr(expr) {
-                        Some(Expr::Comptime { .. }) => {
-                            if db.body_scopes().context(expr) == Some(Context::Runtime) {
-                                list.push(EvaluationSite::Transfer(expr));
-                            }
-                            walk.skip_children();
-                        }
-                        Some(
-                            Expr::Call { .. }
-                            | Expr::IntLiteral(_)
-                            | Expr::Name(_)
-                            | Expr::Unit
-                            | Expr::TokenSequence(_)
-                            | Expr::Error,
-                        )
-                        | None => {}
-                    }
-                }
+                transfers(db, tail, &mut list);
             }
             for &site in &list {
                 sites.functions.insert(site, function);
@@ -1333,6 +1313,39 @@ fn report(db: &Database, diagnostic: Diagnostic) {
     db.evaluation_state().report(diagnostic);
 }
 
+/// Appends the transfers in the runtime expression `root` to `sites`, in
+/// source order.
+///
+/// A pre-order walk visits the transfers in source order. The operand of a
+/// transfer is a compile-time context, so it contains no further transfers
+/// and is skipped.
+fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
+    let ast = db.ast();
+    let mut walk = ExprWalk::new(ast, root);
+    while let Some(event) = walk.next() {
+        let WalkEvent::Enter(expr) = event else {
+            continue;
+        };
+        match ast.expr(expr) {
+            Some(Expr::Comptime { .. }) => {
+                if db.body_scopes().context(expr) == Some(Context::Runtime) {
+                    sites.push(EvaluationSite::Transfer(expr));
+                }
+                walk.skip_children();
+            }
+            Some(
+                Expr::Call { .. }
+                | Expr::IntLiteral(_)
+                | Expr::Name(_)
+                | Expr::Unit
+                | Expr::TokenSequence(_)
+                | Expr::Error,
+            )
+            | None => {}
+        }
+    }
+}
+
 /// Whether `site` has errors of its own that are already reported: it has
 /// the error type (for example a transfer of a function, or a call of a
 /// function whose signature has errors), or the site owns a semantic error
@@ -1552,13 +1565,13 @@ fn too_deep_diagnostic(
     nesting_diagnostic(db, site, format!("nesting: {chain} ({})", levels(depth)))
 }
 
-/// The chain of function names `names` in the note of `E0044`, joined with
-/// arrows; an `open` chain, the walk along a cycle, continues with an
+/// The chain of function names `names` in the note of `E0044` (and of the
+/// runtime chain of `E0048`), joined with arrows; an `open` chain, the walk along a cycle, continues with an
 /// ellipsis. A chain of more than [`MAX_CHAIN_NAMES`] names is shortened to
 /// its first [`SHORTENED_CHAIN_HEAD`] names and an ellipsis, followed by
 /// its last name unless it is open: `f6 → f7 → f8 → … → f70`, and
 /// `a → b → c → …` for a cycle.
-fn chain_note(names: &[String], open: bool) -> String {
+pub(crate) fn chain_note(names: &[String], open: bool) -> String {
     let shortened = names.len() > MAX_CHAIN_NAMES;
     let shown = if shortened {
         names.get(..SHORTENED_CHAIN_HEAD).unwrap_or(names)

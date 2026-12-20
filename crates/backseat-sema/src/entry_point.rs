@@ -63,7 +63,7 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
 fn return_type_diagnostic(return_type: &Type, span: Option<Span>) -> Option<Diagnostic> {
     match return_type {
         Type::I32 | Type::Error => None,
-        Type::Function(_) => Some(with_primary(
+        Type::Unit | Type::TokenSequence | Type::Function(_) => Some(with_primary(
             Diagnostic::error("`main` must return `I32`").with_code(MAIN_RETURN_TYPE),
             span,
             "expected `I32`",
@@ -80,8 +80,8 @@ mod tests {
 
     #[test]
     fn only_a_return_type_other_than_i32_is_reported() {
-        // No type expression can denote a type other than `I32` yet, so the
-        // rule is tested on the function directly.
+        // No type expression can denote a function type, so the rule is
+        // tested on the function directly.
         let text = "function main() ~> I32 { 0 }";
         let mut sources = SourceMap::new();
         let file = sources.add("test.bs", text).unwrap();
@@ -94,6 +94,7 @@ mod tests {
 
         assert_eq!(return_type_diagnostic(&Type::I32, Some(span)), None);
         assert_eq!(return_type_diagnostic(&Type::Error, Some(span)), None);
+        assert!(return_type_diagnostic(&Type::Unit, Some(span)).is_some());
         let diagnostic = return_type_diagnostic(&Type::Function(*main), Some(span)).unwrap();
         assert_eq!(diagnostic.message(), "`main` must return `I32`");
         assert_eq!(diagnostic.code().unwrap().as_str(), "E0003");

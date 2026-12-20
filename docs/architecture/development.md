@@ -300,17 +300,17 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | --- | --- | --- |
 | `E0001` | no `main` function found | decision 0006; entry-point validation in `backseat-sema` (#73) |
 | `E0002` | `main` has parameters | decision 0006; reserved until parameters exist (the parser rejects them, so a Milestone 1 AST has none) |
-| `E0003` | `main` does not return `I32` | decision 0006; entry-point validation in `backseat-sema` (#73); cannot occur yet, since `I32` is the only type a type expression can denote |
+| `E0003` | `main` does not return `I32` (since decision 0013 reachable: `main ~> Unit`, #207; since decision 0016 also `main ~> TokenSequence`, #208) | decision 0006, decision 0013 §4, decision 0016 §2; entry-point validation in `backseat-sema` (#73, #207, #208) |
 | `E0004` | a function is defined more than once | `backseat-sema` name resolution (#72) |
 | `E0005` | a name in an expression is not declared | `backseat-sema` name resolution (#72) |
 | `E0006` | a type name is not declared | `backseat-sema` name resolution (#72) |
 | `E0007` | a name in type position does not denote a type | `backseat-sema` name resolution (#72) |
-| `E0008` | a name in an expression denotes a type, not a value | `backseat-sema` name resolution (#72) |
+| `E0008` | a name in an expression denotes a type, not a value (since decision 0013 with a help for `Unit`, #207) | `backseat-sema` name resolution (#72, #207) |
 | `E0009` | an integer literal is out of range for `I32` | `backseat-sema` type checking (#73) |
 | `E0010` | a call has the wrong number of arguments | `backseat-sema` type checking (#73) |
-| `E0011` | a called value is not a function | `backseat-sema` type checking (#73) |
-| `E0012` | a tail expression's type differs from the declared return type | `backseat-sema` type checking (#73) |
-| `E0013` | a body has no tail expression | `backseat-sema` type checking (#73) |
+| `E0011` | a called value is not a function (since decision 0013 also the unit value, #207; since decision 0016 also a token sequence, #208) | `backseat-sema` type checking (#73, #207, #208) |
+| `E0012` | a tail expression's type differs from the declared return type (since decision 0013 also between `Unit` and another type, #207; since decision 0016 also between `TokenSequence` and another type, #208; the argument of an intrinsic is added by #210 and #213) | `backseat-sema` type checking (#73, #207, #208) |
+| `E0013` | a body has no tail expression (since decision 0013 only in a function that does not return `Unit`, with a label on a removable `;`, #207) | `backseat-sema` type checking (#73, #207) |
 | `E0014` | unexpected character(s) | `backseat-syntax` lexer (#116) |
 | `E0015` | malformed integer literal (uppercase prefix, missing digits, misplaced `_`, leading zeros, invalid digit) | `backseat-syntax` lexer (#116) |
 | `E0016` | unterminated block comment | `backseat-syntax` lexer (#116) |
@@ -336,12 +336,13 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 | `E0036` | the language server's connection to the client failed | `backseat-cli` (`lsp`) (#116) |
 | `E0037` | `comptime` inside a compile-time context (nested `comptime`; since decision 0013 also anywhere in a compile-time block) | decision 0009 §5, decision 0013 §5; `backseat-syntax` expression stage (#125, #202) |
 | `E0038` | a compile-time-only binding is used at runtime | decision 0009 §7; `backseat-sema` name resolution (#133) |
-| `E0039` | a value that is not `I32` is transferred to runtime | decision 0009 §8; `backseat-sema` type checking (#133) |
+| `E0039` | a value that is not `I32` is transferred to runtime (since decision 0013 also a `Unit` value, #207; since decision 0016 also a token sequence, #208) | decision 0009 §8, decision 0013 §4, decision 0016 §2; `backseat-sema` type checking (#133, #207, #208) |
 | `E0040` | a function is called through a compile-time binding (not supported yet) | decision 0009 §8; `backseat-sema` type checking (#133) |
 | `E0041` | a compile-time evaluation depends on its own result (evaluation cycle) | decision 0010 §7; `backseat-sema` compile-time evaluation (#134) |
 | `E0042` | a compile-time evaluation exceeded its step budget | decision 0011 §6; `backseat-sema` compile-time evaluation (#134) |
 | `E0043` | a compile-time evaluation exceeded the call depth limit | decision 0011 §6; `backseat-sema` compile-time evaluation (#134) |
 | `E0044` | a compile-time evaluation is nested more deeply than the nesting limit (also a cycle with more evaluations than the limit) | decision 0011 §1 and §6 (amendment); `backseat-sema` compile-time evaluation (#162) |
+| `E0048` | a compile-time-only operation is reachable at runtime from `main`: a call of a function whose signature involves `TokenSequence` or a token-sequence literal (#208); the calls of the compile-time-only intrinsics are added by #210 and #213. `E0045`–`E0047` are assigned by decision 0015 and listed here when #213 implements them | decision 0015 §5 and §10, decision 0016 §2 and §10; `backseat-sema` runtime call graph, after all compile-time blocks (#208) |
 
 ## 7. Testing strategy
 

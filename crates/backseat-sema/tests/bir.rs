@@ -306,75 +306,146 @@ fn a_file_with_a_compile_time_block_is_never_built() {
     );
 }
 
+/// Token-sequence literals in functions that only compile-time code calls
+/// (decision 0016-token-sequences-and-inject, §2).
+const TOKEN_SEQUENCES: &str = "\
+function make() ~> TokenSequence {
+    `{ function answer() ~> I32 { 42 } }`
+}
+
+function emit() ~> Unit {
+    `{ x }`;
+    make();
+}
+
+function one() ~> I32 {
+    `{ y }`;
+    1
+}
+
+function main() ~> I32 {
+    comptime let tokens = make();
+    comptime let same = tokens;
+    comptime let done = emit();
+    comptime one()
+}
+";
+
 #[test]
-fn expression_statements_unit_and_token_sequences_are_never_built() {
-    let unsupported = |text: &str| {
-        let error = quiet_internal_error(text);
-        let BirBuildError::Unsupported { construct, node } = error else {
-            panic!("{text}: {error:?}");
-        };
-        (construct, node.to_string())
+fn token_sequences_dump() {
+    // Each literal is the constant of its handle, numbered in source order;
+    // the bindings and the transfers leave nothing in `main`.
+    insta::assert_snapshot!(dump(TOKEN_SEQUENCES));
+}
+
+#[test]
+fn token_sequence_constants_resolve_to_their_literals() {
+    let (analyzed, program) = Analyzed::error_free(TOKEN_SEQUENCES);
+    let mut literals = Vec::new();
+    for (_, function) in program.functions() {
+        for (_, block) in function.blocks() {
+            for statement in &block.statements {
+                let StatementKind::Assign { value, .. } = &statement.kind;
+                if let backseat_ir::Operand::Constant(backseat_ir::Constant::TokenSequence(
+                    handle,
+                )) = value
+                {
+                    let literal = analyzed.db.token_sequence(*handle).unwrap();
+                    let ast = analyzed.db.ast();
+                    assert!(matches!(ast.expr(literal), Some(Expr::TokenSequence(_))));
+                    let span = ast.provenance(literal).unwrap().span();
+                    // The statement carries the span of its literal.
+                    assert_eq!(statement.span, span);
+                    literals.push((handle.index(), analyzed.text(span)));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        literals,
+        [
+            (0, "`{ function answer() ~> I32 { 42 } }`"),
+            (1, "`{ x }`"),
+            (2, "`{ y }`"),
+        ]
+    );
+    // No literal has a further handle.
+    let unused = backseat_sema::TokenSequenceHandle::new(3);
+    assert_eq!(analyzed.db.token_sequence(unused), None);
+}
+
+/// Unit functions and expression statements of every kind (decision
+/// 0013-compile-time-blocks, §3, §4).
+const UNIT_AND_STATEMENTS: &str = "\
+function nothing() ~> Unit {
+}
+
+function explicit() ~> Unit {
+    unit
+}
+
+function effects() ~> Unit {
+    answer();
+    nothing();
+    42;
+    answer;
+    unit;
+    comptime answer();
+}
+
+function answer() ~> I32 {
+    42
+}
+
+function main() ~> I32 {
+    effects();
+    comptime let value = explicit();
+    nothing();
+    answer()
+}
+";
+
+#[test]
+fn unit_and_statements_dump() {
+    insta::assert_snapshot!(dump(UNIT_AND_STATEMENTS));
+}
+
+#[test]
+fn statements_carry_source_spans() {
+    let (analyzed, program) = Analyzed::error_free(UNIT_AND_STATEMENTS);
+    let spans = |name: &str| {
+        let (_, function) = program
+            .functions()
+            .find(|(_, function)| function.name() == name)
+            .unwrap();
+        function
+            .blocks()
+            .flat_map(|(_, block)| {
+                block
+                    .statements
+                    .iter()
+                    .map(|statement| statement.span)
+                    .chain([block.terminator.as_ref().unwrap().span])
+            })
+            .map(|span| analyzed.text(span).to_owned())
+            .collect::<Vec<_>>()
     };
-    // An expression statement is not checked, even with an unresolved
-    // name.
+    // A body without a tail expression assigns and returns the unit value
+    // with the span of the body.
+    assert_eq!(spans("nothing"), ["{\n}", "{\n}"]);
+    assert_eq!(spans("explicit"), ["unit", "unit"]);
+    // Each statement is built from its expression, without the `;`.
     assert_eq!(
-        unsupported("function main() ~> I32 { f(); 0 }\nfunction f() ~> I32 { 1 }"),
-        ("expression statement", "stmt0".to_owned())
-    );
-    assert_eq!(
-        unsupported("function main() ~> I32 { undefined(); 0 }"),
-        ("expression statement", "stmt0".to_owned())
-    );
-    assert_eq!(
-        unsupported("function main() ~> I32 { unit }"),
-        ("unit literal", "expr0".to_owned())
-    );
-    assert_eq!(
-        unsupported("function main() ~> I32 { `{ x }` }"),
-        ("token-sequence literal", "expr0".to_owned())
-    );
-    assert_eq!(
-        unsupported("function main() ~> I32 { unit() }"),
-        ("unit literal", "expr0".to_owned())
-    );
-    assert_eq!(
-        unsupported("function main() ~> I32 { `{}`() }"),
-        ("token-sequence literal", "expr0".to_owned())
-    );
-    let error = quiet_internal_error("function main() ~> I32 { unit }");
-    assert_eq!(
-        error.to_string(),
-        "the unit literal expr0 is not supported by semantic analysis yet"
-    );
-}
-
-#[test]
-fn a_body_of_only_expression_statements_is_a_missing_tail_expression() {
-    // The statement itself is not checked, but the body has no tail.
-    let analyzed = Analyzed::new("function main() ~> I32 { 42; }");
-    let codes: Vec<_> = analyzed
-        .db
-        .diagnostics()
-        .unwrap()
-        .iter()
-        .map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
-        .collect();
-    assert_eq!(codes, [Some("E0013".to_owned())]);
-    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
-}
-
-#[test]
-fn compile_time_evaluation_of_an_unsupported_function_is_an_internal_error() {
-    // Evaluating `comptime f()` needs the BIR of `f`, which has an
-    // expression statement.
-    let error = quiet_internal_error(
-        "function f() ~> I32 { g(); 1 }\nfunction g() ~> I32 { 2 }\n\
-         function main() ~> I32 { comptime f() }",
-    );
-    assert!(
-        error
-            .to_string()
-            .contains("the expression statement stmt0 is not supported"),
-        "{error}"
+        spans("effects"),
+        [
+            "answer()",
+            "nothing()",
+            "42",
+            "answer",
+            "unit",
+            "comptime answer()",
+            "{\n    answer();\n    nothing();\n    42;\n    answer;\n    unit;\n    comptime answer();\n}",
+            "{\n    answer();\n    nothing();\n    42;\n    answer;\n    unit;\n    comptime answer();\n}",
+        ]
     );
 }

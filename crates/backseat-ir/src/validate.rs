@@ -317,7 +317,7 @@ impl<'a> Validator<'a> {
             .collect();
         let callee = match callee_type {
             Type::Function(callee) => callee,
-            Type::I32 => {
+            Type::I32 | Type::Unit | Type::TokenSequence => {
                 self.errors.push(ValidationError::NotCallable {
                     location,
                     callee_type,
@@ -363,7 +363,12 @@ impl<'a> Validator<'a> {
                 self.errors
                     .push(ValidationError::UnknownFunction { location, function });
             }
-            Operand::Constant(Constant::I32(_) | Constant::Function(_)) => {}
+            Operand::Constant(
+                Constant::I32(_)
+                | Constant::Unit
+                | Constant::TokenSequence(_)
+                | Constant::Function(_),
+            ) => {}
         }
         operand.ty()
     }
@@ -405,6 +410,7 @@ impl<'a> Validator<'a> {
 mod tests {
     use super::*;
     use crate::instruction::{BasicBlock, Statement, Terminator};
+    use crate::ty::TokenSequenceHandle;
 
     /// `place = const 1: I32` as a statement.
     fn assign_one(place: LocalId) -> Statement {
@@ -907,5 +913,266 @@ mod tests {
             .unwrap();
         let signatures = [function.signature()];
         assert_eq!(function.validate(FuncId::new(0), &signatures), Ok(()));
+    }
+
+    /// A program of a unit function `fn0` with a parameter of each type in
+    /// `params` that returns `const unit`, and a caller `fn1` returning
+    /// `I32` with a local `%1: Unit` whose entry block ends with `call`,
+    /// followed by `bb1`, which assigns `const 1: I32` to `%0` and returns.
+    fn unit_program_with_call(params: &[Type], call: Terminator) -> Program {
+        let mut program = Program::new();
+        let mut unit = Function::new("unit", params.iter().copied(), Type::Unit).unwrap();
+        unit.add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::Unit.into(),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+        program.add_function(unit).unwrap();
+        let mut caller = Function::new("caller", [], Type::I32).unwrap();
+        caller.add_local(Type::Unit).unwrap();
+        caller
+            .add_block(BasicBlock::with_terminator(Vec::new(), call))
+            .unwrap();
+        caller
+            .add_block(BasicBlock::with_terminator(
+                vec![assign_one(LocalId::RETURN_PLACE)],
+                Terminator::return_(),
+            ))
+            .unwrap();
+        program.add_function(caller).unwrap();
+        program
+    }
+
+    #[test]
+    fn well_formed_unit_bir_passes() {
+        // A unit function, its call into a unit local and a unit argument.
+        let call = call_fn0(vec![Constant::Unit.into()], LocalId::new(1));
+        assert_eq!(
+            unit_program_with_call(&[Type::Unit], call).validate(),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn unit_values_in_places_of_other_types_are_rejected() {
+        // `const unit` in the `I32` return place.
+        let found = errors(&program_with(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::Unit.into(),
+            )],
+            Terminator::return_(),
+        ));
+        assert_eq!(
+            found,
+            [ValidationError::AssignmentTypeMismatch {
+                location: statement(0),
+                place: LocalId::RETURN_PLACE.into(),
+                place_type: Type::I32,
+                value_type: Type::Unit,
+            }]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            "fn0, bb0, statement 0: cannot store a value of type Unit in %0 of type I32"
+        );
+        // The result of a unit function in the `I32` return place.
+        let call = call_fn0(Vec::new(), LocalId::RETURN_PLACE);
+        assert_eq!(
+            errors(&unit_program_with_call(&[], call)),
+            [ValidationError::AssignmentTypeMismatch {
+                location: CALL,
+                place: LocalId::RETURN_PLACE.into(),
+                place_type: Type::I32,
+                value_type: Type::Unit,
+            }]
+        );
+    }
+
+    #[test]
+    fn other_values_in_unit_places_are_rejected() {
+        let mut program = unit_program_with_call(&[], call_fn0(Vec::new(), LocalId::new(1)));
+        let callee = program.function_mut(FuncId::new(0)).unwrap();
+        callee.block_mut(BlockId::ENTRY).unwrap().statements =
+            vec![assign_one(LocalId::RETURN_PLACE)];
+        let errors = errors(&program);
+        assert_eq!(
+            errors,
+            [ValidationError::AssignmentTypeMismatch {
+                location: statement(0),
+                place: LocalId::RETURN_PLACE.into(),
+                place_type: Type::Unit,
+                value_type: Type::I32,
+            }]
+        );
+        assert_eq!(
+            errors[0].to_string(),
+            "fn0, bb0, statement 0: cannot store a value of type I32 in %0 of type Unit"
+        );
+    }
+
+    #[test]
+    fn unit_arguments_must_match_their_parameters() {
+        let call = call_fn0(vec![Constant::I32(1).into()], LocalId::new(1));
+        assert_eq!(
+            errors(&unit_program_with_call(&[Type::Unit], call)),
+            [ValidationError::ArgumentTypeMismatch {
+                location: CALL,
+                callee: FuncId::new(0),
+                index: 0,
+                expected: Type::Unit,
+                found: Type::I32,
+            }]
+        );
+        let call = call_fn0(vec![Constant::Unit.into()], LocalId::new(1));
+        assert_eq!(
+            errors(&unit_program_with_call(&[Type::I32], call)),
+            [ValidationError::ArgumentTypeMismatch {
+                location: CALL,
+                callee: FuncId::new(0),
+                index: 0,
+                expected: Type::I32,
+                found: Type::Unit,
+            }]
+        );
+    }
+
+    #[test]
+    fn calling_the_unit_value_is_rejected() {
+        let call = Terminator::new(TerminatorKind::Call {
+            callee: Constant::Unit.into(),
+            args: Vec::new(),
+            destination: LocalId::new(1).into(),
+            target: BlockId::new(1),
+        });
+        let errors = errors(&unit_program_with_call(&[], call));
+        assert_eq!(
+            errors,
+            [ValidationError::NotCallable {
+                location: CALL,
+                callee_type: Type::Unit,
+            }]
+        );
+        assert_eq!(
+            errors[0].to_string(),
+            "fn1, bb0, terminator: cannot call a value of type Unit"
+        );
+    }
+
+    /// A program of a function `fn0` returning `TokenSequence` with a
+    /// parameter of each type in `params`, which returns `const tokens0`,
+    /// and a caller `fn1` returning `I32` with a local `%1: TokenSequence`
+    /// whose entry block ends with `call`, followed by `bb1`, which assigns
+    /// `const 1: I32` to `%0` and returns.
+    fn token_program_with_call(params: &[Type], call: Terminator) -> Program {
+        let mut program = Program::new();
+        let mut make = Function::new("make", params.iter().copied(), Type::TokenSequence).unwrap();
+        make.add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::TokenSequence(TokenSequenceHandle::new(0)).into(),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+        program.add_function(make).unwrap();
+        let mut caller = Function::new("caller", [], Type::I32).unwrap();
+        caller.add_local(Type::TokenSequence).unwrap();
+        caller
+            .add_block(BasicBlock::with_terminator(Vec::new(), call))
+            .unwrap();
+        caller
+            .add_block(BasicBlock::with_terminator(
+                vec![assign_one(LocalId::RETURN_PLACE)],
+                Terminator::return_(),
+            ))
+            .unwrap();
+        program.add_function(caller).unwrap();
+        program
+    }
+
+    #[test]
+    fn well_formed_token_sequence_bir_passes() {
+        // A function returning a handle, its call into a token-sequence
+        // local and a handle as an argument.
+        let tokens = Constant::TokenSequence(TokenSequenceHandle::new(1));
+        let call = call_fn0(vec![tokens.into()], LocalId::new(1));
+        assert_eq!(
+            token_program_with_call(&[Type::TokenSequence], call).validate(),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn token_sequences_in_places_of_other_types_are_rejected() {
+        let tokens = Constant::TokenSequence(TokenSequenceHandle::new(0));
+        let found = errors(&program_with(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                tokens.into(),
+            )],
+            Terminator::return_(),
+        ));
+        assert_eq!(
+            found,
+            [ValidationError::AssignmentTypeMismatch {
+                location: statement(0),
+                place: LocalId::RETURN_PLACE.into(),
+                place_type: Type::I32,
+                value_type: Type::TokenSequence,
+            }]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            "fn0, bb0, statement 0: cannot store a value of type TokenSequence in %0 of type I32"
+        );
+        // The result of the function in the `I32` return place.
+        let call = call_fn0(Vec::new(), LocalId::RETURN_PLACE);
+        assert_eq!(
+            errors(&token_program_with_call(&[], call)),
+            [ValidationError::AssignmentTypeMismatch {
+                location: CALL,
+                place: LocalId::RETURN_PLACE.into(),
+                place_type: Type::I32,
+                value_type: Type::TokenSequence,
+            }]
+        );
+        // An `I32` argument for a token-sequence parameter.
+        let call = call_fn0(vec![Constant::I32(1).into()], LocalId::new(1));
+        assert_eq!(
+            errors(&token_program_with_call(&[Type::TokenSequence], call)),
+            [ValidationError::ArgumentTypeMismatch {
+                location: CALL,
+                callee: FuncId::new(0),
+                index: 0,
+                expected: Type::TokenSequence,
+                found: Type::I32,
+            }]
+        );
+    }
+
+    #[test]
+    fn calling_a_token_sequence_is_rejected() {
+        let call = Terminator::new(TerminatorKind::Call {
+            callee: Constant::TokenSequence(TokenSequenceHandle::new(0)).into(),
+            args: Vec::new(),
+            destination: LocalId::new(1).into(),
+            target: BlockId::new(1),
+        });
+        let errors = errors(&token_program_with_call(&[], call));
+        assert_eq!(
+            errors,
+            [ValidationError::NotCallable {
+                location: CALL,
+                callee_type: Type::TokenSequence,
+            }]
+        );
+        assert_eq!(
+            errors[0].to_string(),
+            "fn1, bb0, terminator: cannot call a value of type TokenSequence"
+        );
     }
 }

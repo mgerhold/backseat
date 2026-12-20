@@ -1,12 +1,13 @@
-# A `;` ends an expression statement; a second `;` is an empty statement, which is an unexpected
-# token (decision 0013 §2 and §7).
+# A `;` after an expression ends an expression statement, so this body has no tail expression and
+# `main` returns no value (decision 0013 §3 and §7). The secondary label on the `;`, "remove this
+# `;` to return the value", is not compared.
 
 [compile]
 outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
-code = "E0021"
-message = "expected an expression or `}`, found `;`"
-line = 2
-column = 8
+code = "E0013"
+message = "missing tail expression: function `main` must return a value of type `I32`"
+line = 3
+column = 1
