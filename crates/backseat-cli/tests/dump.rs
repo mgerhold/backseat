@@ -29,6 +29,41 @@ const COMPTIME_LET_EXAMPLE: &str = concat!(
     "/../../examples/comptime-let.bs"
 );
 
+/// An equivalent of the Milestone 3a reference program `examples/inject-answer.bs` of #189
+/// (decision 0016-token-sequences-and-inject, Examples): a compile-time block injects `answer`,
+/// which `main` calls.
+const INJECT_ANSWER_PROGRAM: &str = "\
+function main() ~> I32 {
+    answer()
+}
+
+comptime {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+";
+
+/// A program with a committed block, a block that injects `helper` and is rolled back because
+/// its read of `PORT` is denied (the CLI grants nothing), and a block that is not performed
+/// because its body has an error.
+const BLOCK_OUTCOMES_PROGRAM: &str = "\
+comptime {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+}
+
+comptime {
+    inject(`{ function helper() ~> I32 { 1 } }`);
+    read_env(`{ PORT }`);
+}
+
+comptime {
+    missing();
+}
+
+function main() ~> I32 {
+    answer()
+}
+";
+
 /// A program with compile-time code, a failed evaluation (endless recursion) and a semantic
 /// error.
 const COMPTIME_ERRORS_PROGRAM: &str = "function f() ~> I32 {\n    f()\n}\n\n\
@@ -210,6 +245,41 @@ fn dumps_bir_of_comptime_let_program() {
 #[test]
 fn dumps_bir_with_comptime_units_of_comptime_let_program() {
     insta::assert_snapshot!(dump_example(COMPTIME_LET_EXAMPLE, &["bir", "--comptime"]));
+}
+
+#[test]
+fn dumps_ast_of_inject_answer_program() {
+    let dump = dump_program("inject-answer.bs", INJECT_ANSWER_PROGRAM, &["ast"]);
+    insta::assert_snapshot!(dump);
+    // The constructed program: `answer` follows the block that injected it.
+    assert!(
+        dump.contains(
+            "comptime block: comptime0 comptime@5:1 @ 41..104 committed\n\
+             \x20   body: block1 @ 50..104\n"
+        ),
+        "{dump}"
+    );
+}
+
+#[test]
+fn dumps_bir_of_inject_answer_program() {
+    let dump = dump_program("inject-answer.bs", INJECT_ANSWER_PROGRAM, &["bir"]);
+    insta::assert_snapshot!(dump);
+    assert!(
+        dump.contains("function fn1 answer() ~> I32 {   // injected by comptime@5:1 at 6:5\n"),
+        "{dump}"
+    );
+}
+
+#[test]
+fn dumps_ast_with_the_outcome_of_every_block() {
+    // The AST stage reports only lexical and syntax diagnostics, so the denied read and the
+    // unresolved name do not fail the dump.
+    insta::assert_snapshot!(dump_program(
+        "outcomes.bs",
+        BLOCK_OUTCOMES_PROGRAM,
+        &["ast"]
+    ));
 }
 
 #[test]

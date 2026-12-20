@@ -292,7 +292,9 @@
 //! and the functions are allocated **detached** and returned, so that the
 //! caller attaches them with [`Ast::insert_decl`] at the injection site.
 //! Compile-time blocks among the tokens are not lowered; injecting one is
-//! an error that the caller reports.
+//! an error that the caller reports. [`Ast::injection_origin`] names the
+//! origin of an injected function for dumps: the block and the position of
+//! the `inject` call (`comptime@5:1 at 6:5`).
 //!
 //! ## Diagnostics
 //!
@@ -461,7 +463,14 @@
 //! its span, and without an ID. The file ID is shown only on the root line
 //! and for spans in a different file. A block without a tail expression
 //! has no `tail` line; a missing name is shown as `<missing>` (for a
-//! binding, followed by its empty span). The body of `main` in the
+//! binding, followed by its empty span). The line of an injected function
+//! ends with its origin ([`Ast::injection_origin`]), e.g.
+//! `function: fn1 @ 66..97 injected by comptime@5:1 at 6:5`; its other
+//! lines are as usual, with the spans of their tokens inside the literal.
+//! [`Ast::dump_with_block_notes`] also ends the line of chosen compile-time
+//! blocks with a note, which the driver uses for the outcome of each block
+//! (`comptime block: comptime0 comptime@5:1 @ 41..104 committed`). The body
+//! of `main` in the
 //! second compile-time reference program of Milestone 2,
 //! `comptime let value = answer(); comptime value`, is dumped as:
 //!

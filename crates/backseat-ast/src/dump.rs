@@ -24,19 +24,44 @@ impl Ast {
     /// `lines` is the line index of the source text, from which the name
     /// `comptime@L:C` of a compile-time block is derived
     /// ([`Ast::comptime_block_name`]).
+    ///
+    /// The line of a function that a compile-time block injected ends with
+    /// its origin, `injected by comptime@1:1 at 1:12`
+    /// ([`Ast::injection_origin`]).
     #[must_use]
     pub fn dump(&self, lines: &LineIndex) -> String {
-        Dump { ast: self, lines }.to_string()
+        self.dump_with_block_notes(lines, |_| None)
+    }
+
+    /// Returns the [dump](Ast::dump) of the AST in which the line of each
+    /// compile-time block for which `notes` returns a text ends with that
+    /// text, after its span: `comptime block: comptime0 comptime@5:1 @
+    /// 80..104 committed`. The driver uses it to show the outcome of each
+    /// block in the dump of the constructed program.
+    #[must_use]
+    pub fn dump_with_block_notes(
+        &self,
+        lines: &LineIndex,
+        notes: impl Fn(ComptimeBlockId) -> Option<String>,
+    ) -> String {
+        Dump {
+            ast: self,
+            lines,
+            notes: &notes,
+        }
+        .to_string()
     }
 }
 
 /// The [dump](Ast::dump) of an AST, with the line index for the names of
-/// compile-time blocks.
+/// compile-time blocks and the notes of the blocks.
 struct Dump<'ast> {
     /// The dumped AST.
     ast: &'ast Ast,
     /// The line index of the source text.
     lines: &'ast LineIndex,
+    /// The text that ends the line of a compile-time block, if any.
+    notes: &'ast dyn Fn(ComptimeBlockId) -> Option<String>,
 }
 
 /// A node that remains to be written, with its depth and the role it has in
@@ -117,6 +142,24 @@ impl fmt::Display for Dump<'_> {
             let span = self.write_node(f, node, &mut children)?;
             if let Some(span) = span {
                 write_span(f, span, root_file)?;
+            }
+            let note = match node {
+                Node::Function(id) => ast
+                    .injection_origin(id, self.lines)
+                    .map(|origin| format!("injected by {origin}")),
+                Node::ComptimeBlock(id) => (self.notes)(id),
+                Node::Name(_)
+                | Node::ParamList(_)
+                | Node::TypeExpr(_)
+                | Node::Block(_)
+                | Node::Expr(_)
+                | Node::Arguments(_)
+                | Node::Stmt(_)
+                | Node::Binding(_)
+                | Node::Token(_) => None,
+            };
+            if let Some(note) = note {
+                write!(f, " {note}")?;
             }
             writeln!(f)?;
             // The children are in order; push them so that they pop in order.

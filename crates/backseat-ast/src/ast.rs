@@ -545,6 +545,30 @@ impl Ast {
             )
     }
 
+    /// The origin of an injected function in dumps (decision
+    /// 0014-transactions-and-compile-time-blocks, §1): the name of the
+    /// originating compile-time block ([`comptime_block_name`]) and the
+    /// one-based line and column of the start of the `inject` call, as
+    /// `comptime@1:1 at 1:12`. The dumps show it as
+    /// `injected by comptime@1:1 at 1:12`.
+    ///
+    /// `None` if the function does not exist or was not injected
+    /// ([`Provenance::injection`]). If the start of the call is not a
+    /// position of `lines`, the position is `?:?`.
+    ///
+    /// [`comptime_block_name`]: Self::comptime_block_name
+    #[must_use]
+    pub fn injection_origin(&self, id: FunctionId, lines: &LineIndex) -> Option<String> {
+        let (block, call) = self.provenance(id)?.injection()?;
+        let position = lines
+            .line_col(call.range().start())
+            .map_or_else(|_| "?:?".to_owned(), |line_col| line_col.to_string());
+        Some(format!(
+            "{} at {position}",
+            self.comptime_block_name(block, lines)
+        ))
+    }
+
     /// The parameter list with the ID, or `None` if it does not exist.
     #[must_use]
     pub fn param_list(&self, id: ParamListId) -> Option<&ParamList> {
