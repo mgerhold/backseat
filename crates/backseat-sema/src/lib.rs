@@ -139,17 +139,17 @@
 //!
 //! # Built-in scope
 //!
-//! The types `I32`, `Unit` and `TokenSequence` and the intrinsic `read_env`
-//! come from a **provisional built-in scope**, a bootstrap mechanism
+//! The types `I32`, `Unit` and `TokenSequence` and the intrinsics
+//! `read_env` and `inject` come from a **provisional built-in scope**, a bootstrap mechanism
 //! (architecture document §13) isolated in a private module: it contains
 //! only these three types (decision 0013-compile-time-blocks, §4, and
-//! decision 0016-token-sequences-and-inject, §2) and this intrinsic
+//! decision 0016-token-sequences-and-inject, §2) and these intrinsics
 //! ([`Definition::Intrinsic`], decision 0015-capability-gate, §5) and will
 //! be replaced by the `core` library and the prelude. Since the file's
 //! functions are looked up first, a function named `I32`, `Unit` or
 //! `TokenSequence` shadows the built-in type, and `~> I32`, `~> Unit` or
 //! `~> TokenSequence` then reports that the name is not a type; a function
-//! named `read_env` shadows the intrinsic. Any other name is unresolved
+//! named `read_env` or `inject` shadows the intrinsic. Any other name is unresolved
 //! (`E0005`): there is no fallback that asks the host for an intrinsic it
 //! does not know (decision 0015, §5).
 //!
@@ -276,11 +276,53 @@
 //! position. A file whose block was rolled back or not performed has errors,
 //! so its program is not built.
 //!
-//! **Not yet:** no compile-time code edits the program until `inject`
-//! (#210), so every transaction is empty, the constructed program equals
-//! the input, and the analysis during a block's run reads the input; the
+//! **Boundary until #211:** the analysis that a block's run requests reads
+//! the input, not the program store: a block's run sees neither the
+//! declarations that earlier blocks injected nor its own. The analysis of
+//! the constructed program, after the last block, sees all of them. The
 //! internal revisions and the transactional view of decision 0014 §5 come
 //! with #211.
+//!
+//! # Injection
+//!
+//! The intrinsic `inject(TokenSequence) ~> Unit` adds function declarations
+//! to the program (decision 0016-token-sequences-and-inject, §5–§8). It is
+//! compile-time-only like `read_env` (`E0048` when reachable at runtime)
+//! and can only be executed while a compile-time block runs, also from a
+//! function that the block calls; elsewhere, in a `comptime` expression or
+//! a `comptime let` initializer, it is refused (`E0049`). The host
+//! ([`Host::inject`](backseat_interpreter::Host::inject)) then:
+//!
+//! 1. parses the sequence's tokens as a source file
+//!    ([`backseat_syntax::parse_tokens`]), with the spans of the literal in
+//!    the file, so that a syntax error keeps the code of its stage and is
+//!    labeled inside the literal;
+//! 2. refuses an empty sequence (`E0021` at its closing `` }` ``) and a
+//!    compile-time block among the tokens (`E0023`);
+//! 3. refuses a function whose name an attached function of the program or
+//!    an earlier function of the same call already has (`E0004`); built-in
+//!    names are not duplicates, the injected function shadows them;
+//! 4. lowers the functions ([`backseat_ast::lower_injected`]) with
+//!    [`Provenance::Injected`](backseat_ast::Provenance::Injected) and
+//!    inserts them after the block, or after the block's latest injection.
+//!
+//! A refused call inserts nothing and fails the block's run, which rolls
+//! back every injection of the block (all or nothing). An injected literal
+//! gets a handle after those of the input. The diagnostics of the
+//! constructed program that lie in injected code are labeled with the
+//! injecting call ("injected here") and block ("injected by this
+//! compile-time block").
+//!
+//! **Kept `E0005`s:** after the last block, the kept diagnostics of every
+//! failed block ([`BlockOutcome::kept_diagnostics`]) whose name a later
+//! block injects are reported, with the note "injected only by a later
+//! compile-time block; blocks run in source order", the later block labeled
+//! "injected by this later compile-time block", the failed block labeled
+//! "needed when this compile-time block runs" and the help "move that block
+//! before this one". So is an `E0005` in a block's own body. A kept
+//! diagnostic whose name is still undeclared is reported by the analysis of
+//! the constructed program; one whose name an earlier block or the block
+//! itself injected is reported unchanged (boundary until #211).
 //!
 //! # Token sequences
 //!
@@ -429,6 +471,7 @@
 //! | `E0048` | A call of a compile-time-only function reachable at runtime | `` `make` can only be called at compile time`` (notes: ``runtime call chain: main → emit``, `` `make` returns a `TokenSequence`, which exists only at compile time``; help: ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = make();` ``) | the call: "called at runtime here" | each call of the runtime chain, innermost first, at most 8: "`emit` is called at runtime here" |
 //! | `E0048` | A token-sequence literal reachable at runtime | `a token sequence can only be created at compile time` (note: the runtime call chain; help: `create it in a function that only compile-time code calls`) | the literal: "created at runtime here" | as above |
 //! | `E0048` | A call of an intrinsic reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is not `main` and returns `I32`, otherwise the call itself) | the call: "called at runtime here" | as above |
+//! | `E0048` | A call of `inject` reachable at runtime | `` `inject` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a `comptime { … }` block``) | the call: "called at runtime here" | as above |
 //!
 //! The note names the whole chain from `main`, also `main` alone; a chain of
 //! more than eight functions is shortened like the note of `E0044`.
@@ -453,6 +496,20 @@
 //! | `E0045` | A read without the capability | ``reading the environment variable `PORT` at compile time is not permitted`` (note: ``capabilities are granted through the execution policy of the driver API; the command line grants none``; help: ``grant `Capability::ReadEnv("PORT")` to read `PORT` ``) | ``needs the capability `ReadEnv(PORT)` `` |
 //! | `E0046` | A variable that is not set, or whose value is not valid Unicode or not an `I32` | ``environment variable `PORT` is not set``, ``the value of the environment variable `PORT` is not valid Unicode``, ``the value of the environment variable `PORT` is not an `I32` `` (help: ``set `PORT` to a decimal integer from -2147483648 to 2147483647``) | "read at compile time here" |
 //! | `E0047` | An argument that is not a single identifier | ``the argument of `read_env` is not a single identifier`` (help: ``write the name as the only token: `read_env(`{ PORT }`)` ``) | "expected one identifier, the variable's name" |
+//!
+//! Injection reports (see [Injection](#injection)); every diagnostic of a
+//! refused `inject` call has the injection labels: "these tokens are
+//! injected here" on the call ("injected here" for `E0004`), the frames of
+//! the call stack like those of `E0042`, and "evaluated at compile time
+//! here" on the block's `comptime`:
+//!
+//! | Code | Problem | Message | Primary label |
+//! | --- | --- | --- | --- |
+//! | `E0021`–`E0025`, `E0037` | A syntax error in the injected tokens | the stage's message, e.g. ``expected `~>`, found `I32` `` | the offending token inside the literal, the stage's label |
+//! | `E0021` | An empty token sequence | ``expected `function`, found the end of the token sequence`` (help: `inject one or more function declarations`) | the closing `` }` ``: ``expected `function` `` |
+//! | `E0023` | An injected compile-time block | `injecting compile-time blocks is not supported yet` (help: `call the block's code from the injecting block instead`) | the injected `comptime`: "not supported yet" |
+//! | `E0004` | An injected function whose name is already declared | ``function `answer` is defined more than once`` (secondary label on the existing name: "first defined here") | the injected name: "injected again here" |
+//! | `E0049` | `inject` outside a block's run | `` `inject` can only be called while a compile-time block runs `` (note: ``only compile-time blocks among the declarations can inject declarations; `comptime` expressions and `comptime let` cannot``; help: ``call it from a `comptime { … }` block``) | the call: "called outside a compile-time block" |
 //!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was
@@ -826,6 +883,7 @@ mod database;
 mod entry_point;
 mod environment;
 mod evaluation;
+mod inject;
 mod intrinsics;
 mod resolve;
 mod runtime;

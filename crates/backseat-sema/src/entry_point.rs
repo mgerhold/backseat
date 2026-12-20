@@ -17,7 +17,7 @@ const MAIN_RETURN_TYPE: &str = "E0003";
 pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
     match db.lookup_now("main") {
         Some(Definition::Function(main)) => db
-            .ast()
+            .program_now()
             .function(main)
             .and_then(|function| {
                 return_type_diagnostic(
@@ -33,14 +33,14 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
             // A function whose name is missing because of a syntax error
             // may be the intended `main`.
             if db
-                .ast()
+                .program_now()
                 .functions()
                 .any(|(_, function)| function.name().is_none())
             {
                 return Vec::new();
             }
             let end_of_file = db
-                .ast()
+                .program_now()
                 .root_provenance()
                 .span()
                 .map(|span| Span::new(span.file(), TextRange::empty(span.range().end())));

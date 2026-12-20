@@ -1,0 +1,20 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: analyzed.rendered()
+---
+[E0021] Error: expected `~>`, found `I32`
+   ╭─[ inject.bs:2:33 ]
+   │
+ 2 │     inject(`{ function answer() I32 { 42 } }`);
+   │     ─────────────────────┬───────┬────────────  
+   │                          ╰────────────────────── these tokens are injected here
+   │                                  │              
+   │                                  ╰────────────── expected `~>`
+   │ 
+ 5 │ comptime {
+   │ ────┬───  
+   │     ╰───── evaluated at compile time here
+ 6 │     emit();
+   │     ───┬──  
+   │        ╰──── in `emit`, called here
+───╯

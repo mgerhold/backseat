@@ -59,6 +59,17 @@ pub struct Lexed<'src> {
 }
 
 impl<'src> Lexed<'src> {
+    /// The tokens `tokens` of `text`, lexed before, without lexical
+    /// diagnostics: they were reported when the tokens were lexed. The
+    /// tokens must cover `text` as [`tokens`](Self::tokens) describes.
+    pub(crate) fn from_tokens(text: &'src str, tokens: Vec<Token>) -> Self {
+        Self {
+            text,
+            tokens,
+            diagnostics: Diagnostics::new(),
+        }
+    }
+
     /// The lexed source text.
     #[must_use]
     pub const fn text(&self) -> &'src str {
@@ -129,6 +140,11 @@ pub struct TextTooLargeError {
 }
 
 impl TextTooLargeError {
+    /// The error for a text of `len` bytes.
+    pub(crate) const fn new(len: usize) -> Self {
+        Self { len }
+    }
+
     /// The length of the rejected text in bytes.
     #[must_use]
     pub const fn text_len(self) -> usize {

@@ -294,6 +294,15 @@ impl Evaluator<'_> {
                     .map(Value::I32)
                     .map_err(|error| at_call(halt(error)))
             }
+            Intrinsic::Inject => {
+                let [Value::TokenSequence(tokens)] = args[..] else {
+                    return Err(mismatch());
+                };
+                self.host
+                    .inject(tokens, span)
+                    .map(|()| Value::Unit)
+                    .map_err(|error| at_call(halt(error)))
+            }
         }
     }
 

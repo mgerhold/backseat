@@ -1,0 +1,28 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: program.dump()
+---
+function fn0 emit() ~> Unit {
+    local %0: Unit // return place
+    local %1: Unit
+    bb0:
+        %1 = intrinsic inject(const tokens0) on_return bb1
+    bb1:
+        %0 = const unit
+        return
+}
+
+function fn1 answer() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}
+
+function fn2 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn1() on_return bb1
+    bb1:
+        return
+}

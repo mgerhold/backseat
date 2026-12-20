@@ -917,3 +917,113 @@ fn every_prefix_of_the_milestone_3a_reference_programs_lowers() {
         }
     }
 }
+
+/// The tokens of the literal in `comptime { inject(`{ … }`); }`, the first block of `ast`.
+fn injected_tokens(ast: &Ast) -> TokenSequence {
+    let (_, block) = ast.comptime_blocks().next().unwrap();
+    let body = ast.block(block.body()).unwrap();
+    let Some(Expr::Call { args, .. }) = ast.expr(ast.stmt(body.statements()[0]).unwrap().expr())
+    else {
+        panic!("a call expected");
+    };
+    let Some(Expr::TokenSequence(tokens)) = ast.expr(args.as_slice()[0]) else {
+        panic!("a literal expected");
+    };
+    tokens.clone()
+}
+
+#[test]
+fn injected_declarations_are_lowered_detached_with_injected_provenance() {
+    let text = "function main() ~> I32 { answer() }
+                comptime {
+    inject(`{ function answer() ~> I32 { comptime 42 }
+                function two() ~> Unit { unit } }`);
+}
+";
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let mut ast = lower(&parse(file, text).unwrap()).unwrap();
+    let tokens = injected_tokens(&ast);
+    let start = tokens.tokens()[0].span().range().start();
+    let injected = backseat_syntax::parse_tokens(
+        file,
+        start,
+        tokens
+            .tokens()
+            .iter()
+            .map(|token| (token.kind(), token.text())),
+    )
+    .unwrap();
+    assert!(injected.diagnostics().is_empty());
+    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let call = sources.add("other.bs", "x").unwrap();
+    let call = backseat_base::Span::new(call, backseat_base::TextRange::default());
+    let before = ast.decls().count();
+    let functions = backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap();
+    assert_eq!(functions.len(), 2);
+    // Detached: the file root is unchanged.
+    assert_eq!(ast.decls().count(), before);
+    let names: Vec<&str> = functions
+        .iter()
+        .map(|&id| ast.function(id).unwrap().name().unwrap().text())
+        .collect();
+    assert_eq!(names, ["answer", "two"]);
+    for &id in &functions {
+        assert_eq!(ast.parent(id), None);
+        let function = ast.function(id).unwrap();
+        // Every node has injected provenance with the span of its tokens in the file.
+        let nodes: [NodeId; 4] = [
+            id.into(),
+            function.params().into(),
+            function.return_type().into(),
+            function.body().into(),
+        ];
+        for node in nodes {
+            let provenance = ast.provenance(node).unwrap();
+            assert_eq!(provenance.injection(), Some((block, call)));
+            assert!(provenance.span().is_some());
+        }
+        assert_eq!(
+            function.name().unwrap().provenance().injection(),
+            Some((block, call))
+        );
+    }
+    let answer = ast.function(functions[0]).unwrap();
+    let span = ast.provenance(functions[0]).unwrap().span().unwrap();
+    assert_eq!(
+        sources.resolve(span).unwrap(),
+        "function answer() ~> I32 { comptime 42 }"
+    );
+    let name_span = answer.name().unwrap().provenance().span().unwrap();
+    assert_eq!(sources.resolve(name_span).unwrap(), "answer");
+    let tail = ast.block(answer.body()).unwrap().tail().unwrap();
+    let Some(Expr::Comptime { operand }) = ast.expr(tail) else {
+        panic!("a compile-time expression expected");
+    };
+    let operand_span = ast.provenance(*operand).unwrap().span().unwrap();
+    assert_eq!(sources.resolve(operand_span).unwrap(), "42");
+}
+
+#[test]
+fn injected_compile_time_blocks_are_not_lowered() {
+    let text = "comptime { inject(`{ comptime { } function f() ~> Unit { } }`); }";
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let mut ast = lower(&parse(file, text).unwrap()).unwrap();
+    let tokens = injected_tokens(&ast);
+    let injected = backseat_syntax::parse_tokens(
+        file,
+        tokens.tokens()[0].span().range().start(),
+        tokens
+            .tokens()
+            .iter()
+            .map(|token| (token.kind(), token.text())),
+    )
+    .unwrap();
+    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let call = ast.provenance(block).unwrap().span().unwrap();
+    let blocks = ast.comptime_blocks().count();
+    let functions = backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap();
+    assert_eq!(functions.len(), 1);
+    assert_eq!(ast.comptime_blocks().count(), blocks);
+}

@@ -56,6 +56,9 @@ impl Host for TestHost {
     fn read_env(&self, _name: TokenSequenceHandle) -> Result<i32, HostError> {
         Err(Refusal::Internal("read_env is not supported by this host".to_owned()).into())
     }
+    fn inject(&self, _tokens: TokenSequenceHandle, _call: Option<Span>) -> Result<(), HostError> {
+        Err(Refusal::Internal("inject is not supported by this host".to_owned()).into())
+    }
 }
 
 /// Distinct spans in one file: `span(n)` covers the bytes `n..n + 1`.
@@ -158,6 +161,9 @@ impl Host for EntryCountingHost {
     }
     fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError> {
         self.inner.read_env(name)
+    }
+    fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
+        self.inner.inject(tokens, call)
     }
 }
 
@@ -896,6 +902,9 @@ impl Host for BlockingHost {
     }
     fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError> {
         self.inner.read_env(name)
+    }
+    fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
+        self.inner.inject(tokens, call)
     }
 }
 

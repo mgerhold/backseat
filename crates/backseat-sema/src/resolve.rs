@@ -13,7 +13,7 @@ use crate::scope::Context;
 use crate::ty::Type;
 
 /// Code of the diagnostic for a duplicate function declaration.
-const DUPLICATE_FUNCTION: &str = "E0004";
+pub(crate) const DUPLICATE_FUNCTION: &str = "E0004";
 /// Code of the diagnostic for a name that is not declared.
 pub(crate) const UNRESOLVED_NAME: &str = "E0005";
 /// Code of the diagnostic for a type name that is not declared.
@@ -192,7 +192,7 @@ pub(crate) fn with_primary(
 
 /// The source span of a node, if it has one.
 pub(crate) fn node_span(db: &Database, node: NodeId) -> Option<Span> {
-    db.ast().provenance(node)?.span()
+    db.program_now().provenance(node)?.span()
 }
 
 /// The source span of a declared name, if it has one.
@@ -202,5 +202,5 @@ const fn ident_span(ident: &Ident) -> Option<Span> {
 
 /// The source span of the name of a function, if it has one.
 pub(crate) fn function_name_span(db: &Database, function: FunctionId) -> Option<Span> {
-    ident_span(db.ast().function(function)?.name()?)
+    ident_span(db.program_now().function(function)?.name()?)
 }

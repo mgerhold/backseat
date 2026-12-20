@@ -1,0 +1,18 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: program.dump()
+---
+function fn0 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn1() on_return bb1
+    bb1:
+        return
+}
+
+function fn1 answer() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}

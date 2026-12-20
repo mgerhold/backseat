@@ -18,10 +18,15 @@ use crate::{OperatorEnvironment, SyntaxKind};
 /// [`parse`] and [`parse_with_environment`] return the full CST, in which the
 /// expression stage has parsed the bodies; [`parse_structure`] returns the
 /// structural CST, in which they are unresolved token groups.
+/// [`parse_tokens`] returns the full CST of a run of tokens from inside a
+/// file, whose text starts at an [offset](Parse::offset) in the file.
 #[derive(Clone, Debug)]
 pub struct Parse {
     /// The parsed file, which the diagnostic spans refer to.
     file: FileId,
+    /// The offset in the file at which the parsed text starts: `0` for a
+    /// whole file, the start of the first token for [`parse_tokens`].
+    offset: TextSize,
     /// The root of the CST, a [`SyntaxKind::SourceFile`] node.
     green: GreenNode,
     /// The lexical and syntax diagnostics, ordered by the start of their
@@ -36,9 +41,28 @@ impl Parse {
         self.file
     }
 
-    /// Combines `green`, a CST of `file`, with `diagnostics`, which are
-    /// sorted as described in [`Parse::diagnostics`].
-    pub(crate) fn new(file: FileId, green: GreenNode, mut diagnostics: Vec<Diagnostic>) -> Self {
+    /// The offset in the [file](Self::file) at which the parsed text
+    /// starts: `0` for a parsed file, the start of the first token for
+    /// [`parse_tokens`].
+    ///
+    /// The ranges of the CST's nodes and tokens are relative to this
+    /// offset, as Rowan's ranges always start at `0`; adding it gives their
+    /// range in the file. The spans of the [diagnostics](Self::diagnostics)
+    /// are ranges in the file already.
+    #[must_use]
+    pub const fn offset(&self) -> TextSize {
+        self.offset
+    }
+
+    /// Combines `green`, a CST of `file` whose text starts at `offset` in
+    /// the file, with `diagnostics`, which are sorted as described in
+    /// [`Parse::diagnostics`].
+    pub(crate) fn new(
+        file: FileId,
+        offset: TextSize,
+        green: GreenNode,
+        mut diagnostics: Vec<Diagnostic>,
+    ) -> Self {
         // A stable sort keeps the order of diagnostics at equal offsets.
         diagnostics.sort_by_key(|diagnostic| {
             diagnostic
@@ -47,6 +71,7 @@ impl Parse {
         });
         Self {
             file,
+            offset,
             green,
             diagnostics: diagnostics.into_iter().collect(),
         }
@@ -156,9 +181,79 @@ pub fn parse_with_environment(
 /// bytes, the maximum size of a source file.
 pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeError> {
     let lexed = lex(file, text)?;
+    Ok(structure(file, TextSize::new(0), &lexed))
+}
+
+/// Parses a run of tokens from inside the file `file` as a source file.
+///
+/// The tokens pass through the stages of decision 0016
+/// (`docs/decisions/0016-token-sequences-and-inject.md`, §5): the [structural parser](parse_structure), then the
+/// [expression stage](crate#expression-parser) with the
+/// [core operator environment](OperatorEnvironment::core).
+///
+/// This is the entry point for the tokens of a token-sequence literal that
+/// compile-time code injects. The tokens are given as they were lexed with
+/// the file, each with its kind and text, trivia included, and are not
+/// lexed again: their lexical errors were reported with the file, so the
+/// result has only the syntax diagnostics of the two stages. The tokens must
+/// be contiguous in the file, the first one starting at `start`, as the
+/// contents of a literal are; each token's range in the file is derived from
+/// `start` and the lengths of the texts before it.
+///
+/// The CST's ranges are relative to `start`, which is the result's
+/// [offset](Parse::offset); the spans of its diagnostics are ranges in
+/// `file`, so they point at the tokens where they were written. The rules
+/// of the stages apply as for a file: what ends the text is "the end of
+/// file" in their messages, a declaration is a function or a compile-time
+/// block, and every other token at the top level is a stray token.
+///
+/// # Errors
+///
+/// Returns a [`TextTooLargeError`] if the tokens would end after
+/// `u32::MAX`, the maximum size of a source file.
+pub fn parse_tokens<'text>(
+    file: FileId,
+    start: TextSize,
+    tokens: impl IntoIterator<Item = (SyntaxKind, &'text str)>,
+) -> Result<Parse, TextTooLargeError> {
+    let mut text = String::new();
+    let mut relative = Vec::new();
+    for (kind, token) in tokens {
+        let token_start = text.len();
+        text.push_str(token);
+        let range = TextSize::try_from(token_start)
+            .ok()
+            .zip(TextSize::try_from(text.len()).ok())
+            .map(|(token_start, end)| TextRange::new(token_start, end));
+        let Some(range) = range else {
+            return Err(TextTooLargeError::new(text.len()));
+        };
+        relative.push(Token::new(kind, range));
+    }
+    let length = TextSize::try_from(text.len()).ok();
+    if length
+        .and_then(|length| start.checked_add(length))
+        .is_none()
+    {
+        return Err(TextTooLargeError::new(
+            text.len().saturating_add(usize::from(start)),
+        ));
+    }
+    let lexed = Lexed::from_tokens(&text, relative);
+    Ok(parse_expressions(
+        &structure(file, start, &lexed),
+        &OperatorEnvironment::core(),
+    ))
+}
+
+/// Runs the structural parser on `lexed`, the tokens of a text of the file
+/// `file` that starts at `offset` in it, and returns the structural CST
+/// with the lexical and structural diagnostics.
+fn structure(file: FileId, offset: TextSize, lexed: &Lexed<'_>) -> Parse {
     let mut parser = Parser {
         file,
-        lexed: &lexed,
+        offset,
+        lexed,
         position: 0,
         builder: GreenNodeBuilder::new(),
         diagnostics: Vec::new(),
@@ -170,7 +265,7 @@ pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeEr
 
     let mut diagnostics: Vec<Diagnostic> = lexed.diagnostics().iter().cloned().collect();
     diagnostics.extend(parser.diagnostics);
-    Ok(Parse::new(file, green, diagnostics))
+    Parse::new(file, offset, green, diagnostics)
 }
 
 /// An element of a function header, in the order of the grammar
@@ -258,6 +353,9 @@ enum Expected {
 struct Parser<'lexed, 'src> {
     /// The file of the text, used for diagnostic spans.
     file: FileId,
+    /// The offset of the text in the file, added to the ranges of
+    /// diagnostic spans.
+    offset: TextSize,
     /// The tokens and the text.
     lexed: &'lexed Lexed<'src>,
     /// The index of the next token that has not been added to the tree.
@@ -659,9 +757,9 @@ impl Parser<'_, '_> {
         );
     }
 
-    /// The span of `range` in the parsed file.
-    const fn span(&self, range: TextRange) -> Span {
-        Span::new(self.file, range)
+    /// The span of `range`, a range of the parsed text, in the parsed file.
+    fn span(&self, range: TextRange) -> Span {
+        file_span(self.file, self.offset, range)
     }
 
     /// The next non-trivia token, or `None` at the end of the file.
@@ -793,6 +891,15 @@ pub(crate) fn quote(text: &str) -> String {
     } else {
         format!("`{text}`")
     }
+}
+
+/// The span in `file` of `range`, a range of a text that starts at `offset`
+/// in the file.
+///
+/// The entry points check that the text ends within the `u32` range, so the
+/// sum cannot overflow; if it did, the range would be kept as it is.
+pub(crate) fn file_span(file: FileId, offset: TextSize, range: TextRange) -> Span {
+    Span::new(file, range.checked_add(offset).unwrap_or(range))
 }
 
 /// The raw Rowan kind of `kind`.

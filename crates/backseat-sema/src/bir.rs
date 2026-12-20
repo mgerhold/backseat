@@ -300,7 +300,7 @@ impl Signatures {
         // function is known before any signature or body refers to it.
         let mut ids = HashMap::new();
         let mut functions = Vec::new();
-        for (index, (id, _)) in db.ast().functions().enumerate() {
+        for (index, (id, _)) in db.program_now().functions().enumerate() {
             let index = u32::try_from(index).map_err(|_| CapacityError::TooManyFunctions)?;
             ids.insert(id, FuncId::new(index));
             functions.push(id);
@@ -311,7 +311,7 @@ impl Signatures {
             table: Vec::new(),
             erroneous: Vec::new(),
         };
-        for (id, _) in db.ast().functions() {
+        for (id, _) in db.program_now().functions() {
             let return_type = db
                 .function_signature_now(id)
                 .and_then(|signature| signatures.lower_type(signature.return_type()));
@@ -428,11 +428,11 @@ pub(crate) fn unit(
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
     let builder = Builder { db, signatures };
     let expr = match site {
-        EvaluationSite::Transfer(expr) => match db.ast().expr(expr) {
+        EvaluationSite::Transfer(expr) => match db.program_now().expr(expr) {
             Some(Expr::Comptime { operand }) => *operand,
             Some(_) | None => return Err(missing_node(expr).into()),
         },
-        EvaluationSite::Binding(stmt) => match db.ast().stmt(stmt) {
+        EvaluationSite::Binding(stmt) => match db.program_now().stmt(stmt) {
             Some(Stmt::ComptimeLet { initializer, .. }) => *initializer,
             Some(Stmt::Expr { .. }) | None => return Err(missing_node(stmt).into()),
         },
@@ -471,16 +471,16 @@ pub(crate) fn block_unit(
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
     let builder = Builder { db, signatures };
     let node = db
-        .ast()
+        .program_now()
         .comptime_block(block)
         .ok_or_else(|| missing_node(block))?;
     let body = db
-        .ast()
+        .program_now()
         .block(node.body())
         .ok_or_else(|| missing_node(node.body()))?;
     let mut unit = Body::new(name, backseat_ir::Type::Unit)?;
     for &statement in body.statements() {
-        match db.ast().stmt(statement) {
+        match db.program_now().stmt(statement) {
             Some(Stmt::Expr { expr }) => builder.statement(&mut unit, *expr)?,
             // The parser rejects bindings in blocks.
             Some(Stmt::ComptimeLet { .. }) => return Err(artifact(statement).into()),
@@ -536,7 +536,7 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
         }
     }
     let mut program = Program::new();
-    for (id, _) in db.ast().functions() {
+    for (id, _) in db.program_now().functions() {
         match db.function_bir(id)? {
             CheckedFunctionBir::Built(function) => {
                 if let Err(error) = program.add_function(Function::clone(&function)) {
@@ -570,7 +570,7 @@ impl Builder<'_> {
     /// Builds the BIR function of the function `id`.
     fn function(&self, id: FunctionId) -> Result<Function, BuildFailure> {
         let missing = || missing_node(id);
-        let function = self.db.ast().function(id).ok_or_else(missing)?;
+        let function = self.db.program_now().function(id).ok_or_else(missing)?;
         let name = function.name().ok_or_else(|| artifact(id))?;
         let signature = self.db.function_signature_now(id).ok_or_else(missing)?;
         let return_type = self
@@ -579,14 +579,14 @@ impl Builder<'_> {
             .ok_or_else(|| artifact(function.return_type()))?;
         let body = self
             .db
-            .ast()
+            .program_now()
             .block(function.body())
             .ok_or_else(|| missing_node(function.body()))?;
         let mut built = Body::new(name.text(), return_type)?;
         for &statement in body.statements() {
             match self
                 .db
-                .ast()
+                .program_now()
                 .stmt(statement)
                 .ok_or_else(|| missing_node(statement))?
             {
@@ -680,7 +680,11 @@ impl Builder<'_> {
     /// memoized value. A name assigns the constant of the function or, in a
     /// compile-time context, of the binding's memoized value.
     fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), BuildFailure> {
-        let node = self.db.ast().expr(expr).ok_or_else(|| missing_node(expr))?;
+        let node = self
+            .db
+            .program_now()
+            .expr(expr)
+            .ok_or_else(|| missing_node(expr))?;
         match node {
             Expr::Call { callee, args } => {
                 if args.is_malformed() {
@@ -739,7 +743,11 @@ impl Builder<'_> {
     /// fresh local of its type that a call is evaluated into, appended to
     /// `body`.
     fn operand(&self, body: &mut Body, expr: ExprId) -> Result<Operand, BuildFailure> {
-        let node = self.db.ast().expr(expr).ok_or_else(|| missing_node(expr))?;
+        let node = self
+            .db
+            .program_now()
+            .expr(expr)
+            .ok_or_else(|| missing_node(expr))?;
         if let Expr::Call { .. } = node {
             let ty = self
                 .db
@@ -836,7 +844,7 @@ impl Builder<'_> {
 
     /// The BIR function that the callee `expr` refers to directly.
     fn callee(&self, expr: ExprId) -> Result<FuncId, BirBuildError> {
-        match self.db.ast().expr(expr) {
+        match self.db.program_now().expr(expr) {
             Some(Expr::Name(_)) => match self.db.resolve_name_now(expr) {
                 Some(Definition::Function(function)) => self.signatures.func_id(function),
                 Some(
@@ -946,7 +954,7 @@ mod tests {
             !db.diagnostics().unwrap().is_empty(),
             "{text} should have diagnostics"
         );
-        let (first, _) = db.ast().functions().next().unwrap();
+        let (first, _) = db.program_now().functions().next().unwrap();
         let Err(BuildFailure::Internal(error)) = build_function(&db, first) else {
             panic!("{text} should be an internal error");
         };
@@ -1126,9 +1134,9 @@ mod tests {
         // is reported with the literal.
         let db = database("function main() ~> I32 { `{ x }`; 0 }");
         let main = db.declared_functions().unwrap()[0];
-        let body = db.ast().function(main).unwrap().body();
-        let statement = db.ast().block(body).unwrap().statements()[0];
-        let literal = db.ast().stmt(statement).unwrap().expr();
+        let body = db.program_now().function(main).unwrap().body();
+        let statement = db.program_now().block(body).unwrap().statements()[0];
+        let literal = db.program_now().stmt(statement).unwrap().expr();
         assert!(db.token_sequence_handle(literal).is_some());
         let error = BirBuildError::MissingTokenSequenceHandle { expr: literal };
         assert_eq!(

@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use backseat_base::Span;
 use backseat_ir::{FuncId, Function, TokenSequenceHandle};
 
 use crate::policy::Capability;
@@ -41,6 +42,27 @@ pub trait Host {
     /// [`Refusal::Rejected`], and a host that does not support the
     /// intrinsic refuses with [`Refusal::Internal`].
     fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError>;
+
+    /// Serves the intrinsic `inject` (decision 0016 §3, decision 0014 §8):
+    /// inserts the function declarations that the token sequence `tokens`
+    /// spells at the originating site of the run that this host serves, the
+    /// compile-time block whose run it is.
+    ///
+    /// `call` is the span of the intrinsic terminator, the `inject` call,
+    /// which the host records in the provenance of the injected
+    /// declarations; the originating site is not an argument, since a host
+    /// serves one run. The interpreter passes the handle through without
+    /// looking into it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`HostError`] if the host does not serve the request: a run
+    /// that is not a compile-time block's, tokens that are not one or more
+    /// valid function declarations, and a duplicate declaration are refused
+    /// with [`Refusal::Rejected`], for which the host records why; a host
+    /// that does not support the intrinsic refuses with
+    /// [`Refusal::Internal`].
+    fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError>;
 }
 
 /// Why the host did not serve a request (decision 0010 §4, amended by
@@ -104,8 +126,9 @@ pub enum Refusal {
     /// nothing.
     #[error("the capability `{}` is not granted", format_capability(.0))]
     Denied(Capability),
-    /// The host rejected the request, for example a failed intrinsic; it
-    /// recorded why and reports it (decision 0014 §8, decision 0015 §4).
+    /// The host rejected the request, for example a failed intrinsic such
+    /// as an injection it could not perform; it recorded why and reports it
+    /// (decision 0014 §8, decision 0015 §4, decision 0016 §5, §6).
     #[error("the host rejected the request")]
     Rejected,
 }

@@ -106,7 +106,8 @@ use backseat_ir::{FuncId, Function};
 use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
 use crate::construct::{block_keyword_span, block_name};
 use crate::database::{Database, span_owns_error};
-use crate::intrinsics::{self, Rejection};
+use crate::inject;
+use crate::intrinsics::{self, IntrinsicFailure, Rejection};
 use crate::resolve::{node_span, with_primary};
 use crate::scope::Context;
 use crate::walk::{ExprWalk, WalkEvent};
@@ -294,7 +295,7 @@ pub(crate) struct Sites {
 impl Sites {
     /// Collects the evaluation sites of the database's input.
     pub(crate) fn collect(db: &Database) -> Self {
-        let ast = db.ast();
+        let ast = db.program_now();
         let mut sites = Self::default();
         for (function, node) in ast.functions() {
             let Some(block) = ast.block(node.body()) else {
@@ -505,9 +506,6 @@ pub(crate) struct EvaluationState {
     cycles: RefCell<Vec<PendingCycle>>,
     /// The identity of the next entry of the active stack.
     next_id: Cell<ActivityId>,
-    /// Where a test cancels the analysis (see [`CancelPoint`]).
-    #[cfg(test)]
-    cancel_at: Cell<Option<CancelPoint>>,
 }
 
 /// A point at which a test sets the cancellation flag, to cancel during an
@@ -655,6 +653,16 @@ impl EvaluationState {
             .count()
     }
 
+    /// Whether the run of the compile-time block `block` is the only entry
+    /// of the active stack: no BIR build or evaluation is in progress inside
+    /// it (decision 0014-transactions-and-compile-time-blocks, §8, step 1).
+    pub(crate) fn only_runs(&self, block: ComptimeBlockId) -> bool {
+        matches!(
+            self.active.borrow().as_slice(),
+            [Active { activity: Activity::Run(running), .. }] if *running == block
+        )
+    }
+
     /// The position of `activity` on the active stack, if it is in progress.
     fn position(&self, activity: Activity) -> Option<usize> {
         self.active
@@ -778,12 +786,6 @@ impl EvaluationState {
         self.bir.borrow().keys().copied().collect()
     }
 
-    /// Makes a test cancel the analysis at `point`.
-    #[cfg(test)]
-    pub(crate) fn cancel_at(&self, point: CancelPoint) {
-        self.cancel_at.set(Some(point));
-    }
-
     /// Sets the cancellation flag of `db` if a test asked to cancel before
     /// the compile-time block `block`, once.
     #[cfg(test)]
@@ -792,13 +794,14 @@ impl EvaluationState {
     }
 
     /// Sets the cancellation flag of `db` if a test asked to cancel at
-    /// `point`, once.
+    /// `point`, once (see [`Database::cancel_at`]).
     #[cfg(test)]
+    #[expect(
+        clippy::unused_self,
+        reason = "kept as a method of the state, which reaches the points"
+    )]
     fn reach(&self, db: &Database, point: CancelPoint) {
-        if self.cancel_at.get() == Some(point) {
-            self.cancel_at.set(None);
-            db.execution_policy().cancellation.cancel();
-        }
+        db.reach_cancel_point(point);
     }
 }
 
@@ -1257,10 +1260,12 @@ pub(crate) enum BlockRunResult {
     /// The unit calls a function whose signature has errors, so it was not
     /// run.
     NotPerformed,
-    /// The run failed, with its diagnostic at the block, or without one if
+    /// The run failed, with its diagnostics at the block, or without one if
     /// a function it needs has errors or is on a cycle (decision
-    /// 0014-transactions-and-compile-time-blocks, §7).
-    Failed(Option<Diagnostic>),
+    /// 0014-transactions-and-compile-time-blocks, §7). A rejected injection
+    /// can report several problems of its tokens (decision
+    /// 0016-token-sequences-and-inject, §5).
+    Failed(Vec<Diagnostic>),
     /// A violated compiler invariant.
     Internal(EvaluationInternalError),
     /// The run was canceled.
@@ -1323,11 +1328,12 @@ fn run_block_unit(
     let name = block_name(db, block);
     if limit == 0 {
         let note = format!("nesting: {name} ({})", levels(1));
-        return BlockRunResult::Failed(Some(nesting_diagnostic_at(db, span, note)));
+        return BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)]);
     }
     let state = db.evaluation_state();
     let id = state.push(Activity::Run(block));
-    let host = SemaHost::new(db, Some(limit));
+    let mut host = SemaHost::new(db, Some(limit));
+    host.block = Some(block);
     let result = backseat_interpreter::evaluate(&host, built, policy);
     state.pop(id);
     if let Some(stop) = host.stop.take() {
@@ -1340,14 +1346,14 @@ fn run_block_unit(
                 names.push(site_function_name(db, site));
                 let depth = u32::try_from(names.len()).unwrap_or(u32::MAX);
                 let note = format!("nesting: {} ({})", chain_note(&names, false), levels(depth));
-                BlockRunResult::Failed(Some(nesting_diagnostic_at(db, span, note)))
+                BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)])
             }
         };
     }
     if let Some(function) = host.too_deep.get() {
         let note = too_deep_note(db, name, Some(function));
         finish(db, id);
-        return BlockRunResult::Failed(Some(nesting_diagnostic_at(db, span, note)));
+        return BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)]);
     }
     finish(db, id);
     let internal = |error| {
@@ -1358,43 +1364,44 @@ fn run_block_unit(
     };
     match result {
         Ok(_) => BlockRunResult::Succeeded,
-        Err(Stopped::Failed(error)) => match &error.kind {
-            EvaluationErrorKind::StepBudgetExhausted { .. } => {
-                BlockRunResult::Failed(Some(budget_diagnostic_at(
-                    db,
-                    span,
-                    &error,
-                    STEP_BUDGET_EXHAUSTED,
-                    "this may be an endless loop or a very long computation",
-                )))
+        Err(Stopped::Failed(error)) => {
+            match &error.kind {
+                EvaluationErrorKind::StepBudgetExhausted { .. } => {
+                    BlockRunResult::Failed(vec![budget_diagnostic_at(
+                        db,
+                        span,
+                        &error,
+                        STEP_BUDGET_EXHAUSTED,
+                        "this may be an endless loop or a very long computation",
+                    )])
+                }
+                EvaluationErrorKind::CallDepthExceeded { .. } => {
+                    BlockRunResult::Failed(vec![budget_diagnostic_at(
+                        db,
+                        span,
+                        &error,
+                        CALL_DEPTH_EXCEEDED,
+                        "this may be endless recursion",
+                    )])
+                }
+                // The block is not callable, so it is never a member of a
+                // cycle; the cycle is reported where it is.
+                EvaluationErrorKind::Host(Refusal::HasErrors | Refusal::Cycle { .. }) => {
+                    BlockRunResult::Failed(Vec::new())
+                }
+                EvaluationErrorKind::Host(Refusal::Denied(capability)) => BlockRunResult::Failed(
+                    vec![intrinsics::denied_diagnostic(db, span, &error, capability)],
+                ),
+                EvaluationErrorKind::Host(Refusal::Rejected) => match host.rejection.take() {
+                    Some(rejection) => BlockRunResult::Failed(intrinsics::rejected_diagnostics(
+                        db, span, &error, rejection,
+                    )),
+                    None => internal(rejected_without_reason(error)),
+                },
+                EvaluationErrorKind::Host(Refusal::Internal(_))
+                | EvaluationErrorKind::Internal(_) => internal(error),
             }
-            EvaluationErrorKind::CallDepthExceeded { .. } => {
-                BlockRunResult::Failed(Some(budget_diagnostic_at(
-                    db,
-                    span,
-                    &error,
-                    CALL_DEPTH_EXCEEDED,
-                    "this may be endless recursion",
-                )))
-            }
-            // The block is not callable, so it is never a member of a
-            // cycle; the cycle is reported where it is.
-            EvaluationErrorKind::Host(Refusal::HasErrors | Refusal::Cycle { .. }) => {
-                BlockRunResult::Failed(None)
-            }
-            EvaluationErrorKind::Host(Refusal::Denied(capability)) => BlockRunResult::Failed(Some(
-                intrinsics::denied_diagnostic(db, span, &error, capability),
-            )),
-            EvaluationErrorKind::Host(Refusal::Rejected) => match host.rejection.take() {
-                Some(rejection) => BlockRunResult::Failed(Some(intrinsics::rejected_diagnostic(
-                    db, span, &error, &rejection,
-                ))),
-                None => internal(rejected_without_reason(error)),
-            },
-            EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
-                internal(error)
-            }
-        },
+        }
         Err(Stopped::Canceled { .. }) => BlockRunResult::Canceled,
         Err(Stopped::Abandoned { stack }) => internal(abandoned_without_reason(stack)),
     }
@@ -1529,9 +1536,11 @@ fn failure(
             let Some(rejection) = rejection else {
                 return internal(rejected_without_reason(error));
             };
-            let diagnostic =
-                intrinsics::rejected_diagnostic(db, site_span(db, site), &error, &rejection);
-            report(db, diagnostic);
+            for diagnostic in
+                intrinsics::rejected_diagnostics(db, site_span(db, site), &error, rejection)
+            {
+                report(db, diagnostic);
+            }
             EvaluationFailure::Failed
         }
         EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
@@ -1577,7 +1586,7 @@ fn report(db: &Database, diagnostic: Diagnostic) {
 /// transfer is a compile-time context, so it contains no further transfers
 /// and is skipped.
 fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
-    let ast = db.ast();
+    let ast = db.program_now();
     let mut walk = ExprWalk::new(ast, root);
     while let Some(event) = walk.next() {
         let WalkEvent::Enter(expr) = event else {
@@ -1610,7 +1619,7 @@ fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
 fn site_has_own_errors(db: &Database, site: EvaluationSite) -> bool {
     let expr = match site {
         EvaluationSite::Transfer(expr) => Some(expr),
-        EvaluationSite::Binding(stmt) => db.ast().stmt(stmt).map(Stmt::expr),
+        EvaluationSite::Binding(stmt) => db.program_now().stmt(stmt).map(Stmt::expr),
     };
     if expr
         .and_then(|expr| db.type_of_now(expr))
@@ -1665,7 +1674,7 @@ fn function_name(db: &Database, id: FuncId) -> String {
 
 /// The name of the function `function` of the input, if it has one.
 fn ast_function_name(db: &Database, function: FunctionId) -> Option<String> {
-    let name = db.ast().function(function)?.name()?;
+    let name = db.program_now().function(function)?.name()?;
     Some(name.text().to_owned())
 }
 
@@ -1947,6 +1956,10 @@ struct SemaHost<'db> {
     /// Why the host rejected an intrinsic request with
     /// [`Refusal::Rejected`], for the diagnostic of the failed run.
     rejection: RefCell<Option<Rejection>>,
+    /// The compile-time block whose run the host serves, or `None` for an
+    /// evaluation or a run of [`interpret`]; only a block's run can inject
+    /// (decision 0014-transactions-and-compile-time-blocks, §8).
+    block: Option<ComptimeBlockId>,
 }
 
 impl<'db> SemaHost<'db> {
@@ -1960,7 +1973,17 @@ impl<'db> SemaHost<'db> {
             stop: RefCell::default(),
             too_deep: Cell::default(),
             rejection: RefCell::default(),
+            block: None,
         }
+    }
+
+    /// The host error of the refused intrinsic request `failure`; the reason
+    /// of a [`Refusal::Rejected`] is recorded for the diagnostic.
+    fn refuse(&self, (refusal, rejection): IntrinsicFailure) -> HostError {
+        if let Some(rejection) = rejection {
+            self.rejection.replace(Some(rejection));
+        }
+        refusal.into()
     }
 
     /// Serves the checked BIR `memo` of `function`, unless its height
@@ -2024,12 +2047,13 @@ impl Host for SemaHost<'_> {
     /// Serves `read_env` through the capability gate (see
     /// [`intrinsics::read_env`]) and records why it rejects a request.
     fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError> {
-        intrinsics::read_env(self.db, name).map_err(|(refusal, rejection)| {
-            if let Some(rejection) = rejection {
-                self.rejection.replace(Some(rejection));
-            }
-            refusal.into()
-        })
+        intrinsics::read_env(self.db, name).map_err(|failure| self.refuse(failure))
+    }
+
+    /// Serves `inject` for the block whose run the host serves (see
+    /// [`inject::inject`]) and records why it rejects a request.
+    fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
+        inject::inject(self.db, self.block, tokens, call).map_err(|failure| self.refuse(failure))
     }
 }
 
@@ -2098,8 +2122,7 @@ mod tests {
         };
         // The flag is set while the evaluation of `comptime outer()` runs,
         // when the nested evaluation is about to start.
-        db.evaluation_state()
-            .cancel_at(CancelPoint::Evaluation(nested));
+        db.cancel_at(CancelPoint::Evaluation(nested));
         assert_eq!(db.diagnostics(), Err(Canceled));
 
         // The nested evaluation, the BIR of `outer`, the evaluation that
@@ -2129,8 +2152,7 @@ mod tests {
         };
         // The flag is set when the host has served `one`, so the
         // interpreter stops before its next step.
-        db.evaluation_state()
-            .cancel_at(CancelPoint::Host(function(&db, "one")));
+        db.cancel_at(CancelPoint::Host(function(&db, "one")));
         let main = function(&db, "main");
         assert_eq!(db.function_bir(main), Err(Canceled));
         assert!(!is_memoized(&db, early));
@@ -2162,8 +2184,7 @@ mod tests {
             db.function_bir(main),
             Ok(CheckedFunctionBir::Built(_))
         ));
-        db.evaluation_state()
-            .cancel_at(CancelPoint::Evaluation(nested));
+        db.cancel_at(CancelPoint::Evaluation(nested));
         assert_eq!(db.interpret(main), Err(Canceled));
         assert!(!is_memoized(&db, nested));
         assert!(!is_built(&db, "outer"));
@@ -2181,7 +2202,7 @@ mod tests {
         let mut unique = names.clone();
         unique.dedup();
         assert_eq!(unique, names);
-        for (function, _) in db.ast().functions() {
+        for (function, _) in db.program_now().functions() {
             for &site in db.sites().of(function) {
                 if db.evaluation_state().unit(site).is_some() {
                     assert!(is_memoized(db, site), "{site:?}");
@@ -2202,8 +2223,7 @@ mod tests {
         };
         // `early` completes; `transfer` and `nested` are abandoned after
         // their units were built.
-        db.evaluation_state()
-            .cancel_at(CancelPoint::Evaluation(nested));
+        db.cancel_at(CancelPoint::Evaluation(nested));
         assert_eq!(db.evaluation_units(), Err(Canceled));
         assert!(db.evaluation_state().unit(early).is_some());
         assert!(db.evaluation_state().unit(transfer).is_none());
@@ -2287,8 +2307,7 @@ mod tests {
         let db = nested_chain();
         // The evaluation of `f2` is deferred, and the flag is set when it
         // performs the nested evaluation of `f3` from an empty stack.
-        db.evaluation_state()
-            .cancel_at(CancelPoint::Evaluation(sites(&db, "f3")[0]));
+        db.cancel_at(CancelPoint::Evaluation(sites(&db, "f3")[0]));
         assert_eq!(db.diagnostics(), Err(Canceled));
         for name in ["f0", "f1", "f2", "f3"] {
             assert!(!is_memoized(&db, sites(&db, name)[0]), "{name}");
@@ -2322,8 +2341,7 @@ mod tests {
         let [a, later] = sites(&db, "f")[..] else {
             panic!("`f` should have two sites");
         };
-        db.evaluation_state()
-            .cancel_at(CancelPoint::Evaluation(later));
+        db.cancel_at(CancelPoint::Evaluation(later));
         assert_eq!(db.diagnostics(), Err(Canceled));
         // The failure of `a` depends on the pending cycle: it is rolled back,
         // together with everything memoized since the build of `f` began.
@@ -2352,6 +2370,8 @@ mod tests {
         // Only a compiler bug can give a called function an internal error;
         // simulate it.
         let db = database(include_str!("../../../examples/comptime-answer.bs"));
+        // The memo belongs to the analysis of the constructed program.
+        db.program().unwrap();
         let bug = BirBuildError::MissingTailExpression {
             function: function(&db, "answer"),
         };
@@ -2392,6 +2412,7 @@ mod tests {
 
         // Interpreting a function that calls it is an internal error too.
         let db = database(include_str!("../../../examples/answer.bs"));
+        db.program().unwrap();
         let main = function(&db, "main");
         db.evaluation_state().memoize_bir(
             function(&db, "answer"),

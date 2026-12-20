@@ -1,6 +1,8 @@
 //! The host's side of the compiler intrinsics (decision 0015-capability-gate,
 //! §2, §4, §10): the capability gate and the reads of `read_env`, and the
-//! diagnostics of a refused intrinsic request (`E0045`–`E0047`).
+//! diagnostics of a refused intrinsic request (`E0045`–`E0047`, and those of
+//! a rejected `inject` of decision 0016-token-sequences-and-inject, §10,
+//! whose host side is the module `inject`).
 //!
 //! # `read_env`
 //!
@@ -45,6 +47,9 @@ const CAPABILITY_DENIED: &str = "E0045";
 const INVALID_VARIABLE: &str = "E0046";
 /// Code of the diagnostic for an argument of an intrinsic of the wrong form.
 const MALFORMED_ARGUMENT: &str = "E0047";
+/// Code of the diagnostic for `inject` executed by a run that is not a
+/// compile-time block's.
+const INJECT_OUTSIDE_BLOCK: &str = "E0049";
 
 /// Why the host rejected a request of an intrinsic with
 /// [`Refusal::Rejected`]: the record from which the failed evaluation's
@@ -75,11 +80,30 @@ pub(crate) enum Rejection {
         /// The name of the variable.
         name: String,
     },
+    /// `inject` was executed by a run that is not a compile-time block's
+    /// (`E0049`; decision 0016-token-sequences-and-inject, §3).
+    OutsideBlock,
+    /// The tokens of an `inject` call cannot be injected: syntax errors, an
+    /// injected compile-time block, no declaration, or a duplicate
+    /// (decision 0016-token-sequences-and-inject, §5, §6). Every problem of
+    /// the first failing check, in source order.
+    Injection(Vec<InjectionProblem>),
 }
 
-/// Why the host did not serve a request of `read_env`: the refusal, and for
-/// [`Refusal::Rejected`] the reason.
-pub(crate) type ReadEnvFailure = (Refusal, Option<Rejection>);
+/// A problem of the tokens of an `inject` call: its diagnostic with the
+/// primary label inside the literal (and, for a duplicate, the label on the
+/// existing declaration), to which the injection labels are added.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct InjectionProblem {
+    /// The diagnostic without the injection labels.
+    pub(crate) diagnostic: Diagnostic,
+    /// The text of the label on the `inject` call.
+    pub(crate) call_label: &'static str,
+}
+
+/// Why the host did not serve a request of an intrinsic: the refusal, and
+/// for [`Refusal::Rejected`] the reason.
+pub(crate) type IntrinsicFailure = (Refusal, Option<Rejection>);
 
 /// Serves a request of `read_env` with the token sequence `name` (see the
 /// [module documentation](self)).
@@ -89,7 +113,7 @@ pub(crate) type ReadEnvFailure = (Refusal, Option<Rejection>);
 /// Returns the refusal of a malformed, denied or failed request; a
 /// [`Refusal::Rejected`] comes with its reason. A handle that refers to no
 /// literal is an internal error.
-pub(crate) fn read_env(db: &Database, name: TokenSequenceHandle) -> Result<i32, ReadEnvFailure> {
+pub(crate) fn read_env(db: &Database, name: TokenSequenceHandle) -> Result<i32, IntrinsicFailure> {
     let rejected = |rejection| (Refusal::Rejected, Some(rejection));
     let name = variable_name(db, name)?.ok_or_else(|| {
         rejected(Rejection::ArgumentForm {
@@ -119,7 +143,7 @@ pub(crate) fn read_env(db: &Database, name: TokenSequenceHandle) -> Result<i32, 
 fn variable_name(
     db: &Database,
     handle: TokenSequenceHandle,
-) -> Result<Option<String>, ReadEnvFailure> {
+) -> Result<Option<String>, IntrinsicFailure> {
     let internal = || {
         (
             Refusal::Internal(format!("the token sequence {handle} has no literal")),
@@ -127,7 +151,7 @@ fn variable_name(
         )
     };
     let literal = db.token_sequence_literal(handle).ok_or_else(internal)?;
-    let Some(Expr::TokenSequence(tokens)) = db.ast().expr(literal) else {
+    let Some(Expr::TokenSequence(tokens)) = db.program_now().expr(literal) else {
         return Err(internal());
     };
     let mut tokens = tokens
@@ -180,18 +204,20 @@ pub(crate) fn denied_diagnostic(
     ))
 }
 
-/// The diagnostic `E0046` or `E0047` for the request that the host rejected
-/// for `rejection`, which failed the evaluation or block run at `site` with
-/// `error` (decision 0015-capability-gate, §10).
+/// The diagnostics for the request that the host rejected for `rejection`,
+/// which failed the evaluation or block run at `site` with `error`:
+/// `E0046` or `E0047` for `read_env` (decision 0015-capability-gate, §10),
+/// `E0049` or the problems of the injected tokens for `inject` (decision
+/// 0016-token-sequences-and-inject, §10).
 ///
 /// The value of a variable is never shown: environment variables often hold
 /// secrets, and diagnostics end up in logs.
-pub(crate) fn rejected_diagnostic(
+pub(crate) fn rejected_diagnostics(
     db: &Database,
     site: Option<Span>,
     error: &EvaluationError,
-    rejection: &Rejection,
-) -> Diagnostic {
+    rejection: Rejection,
+) -> Vec<Diagnostic> {
     let invalid = |name: &str, message: String| {
         refused_diagnostic(
             db,
@@ -206,7 +232,7 @@ pub(crate) fn rejected_diagnostic(
             i32::MAX
         ))
     };
-    match rejection {
+    let diagnostic = match rejection {
         Rejection::ArgumentForm { intrinsic } => refused_diagnostic(
             db,
             site,
@@ -221,17 +247,69 @@ pub(crate) fn rejected_diagnostic(
             "write the name as the only token: `{intrinsic}(`{{ PORT }}`)`"
         )),
         Rejection::Unset { name } => {
-            invalid(name, format!("environment variable `{name}` is not set"))
+            invalid(&name, format!("environment variable `{name}` is not set"))
         }
         Rejection::NotUnicode { name } => invalid(
-            name,
+            &name,
             format!("the value of the environment variable `{name}` is not valid Unicode"),
         ),
         Rejection::NotAnI32 { name } => invalid(
-            name,
+            &name,
             format!("the value of the environment variable `{name}` is not an `I32`"),
         ),
+        Rejection::OutsideBlock => refused_diagnostic(
+            db,
+            site,
+            error,
+            Diagnostic::error("`inject` can only be called while a compile-time block runs")
+                .with_code(INJECT_OUTSIDE_BLOCK),
+            "called outside a compile-time block",
+        )
+        .with_note(
+            "only compile-time blocks among the declarations can inject declarations; \
+             `comptime` expressions and `comptime let` cannot",
+        )
+        .with_help("call it from a `comptime { … }` block"),
+        Rejection::Injection(problems) => {
+            return problems
+                .into_iter()
+                .map(|problem| injection_diagnostic(db, site, error, problem))
+                .collect();
+        }
+    };
+    vec![diagnostic]
+}
+
+/// The diagnostic of the problem `problem` of injected tokens with the
+/// injection labels (decision 0016-token-sequences-and-inject, §10): a
+/// label on the `inject` call, the innermost entry of the error's stack;
+/// the call-stack labels "in `f`, called here"; and the site, "evaluated at
+/// compile time here".
+fn injection_diagnostic(
+    db: &Database,
+    site: Option<Span>,
+    error: &EvaluationError,
+    problem: InjectionProblem,
+) -> Diagnostic {
+    let mut diagnostic = problem.diagnostic;
+    if let Some(call) = intrinsic_call(error) {
+        diagnostic = diagnostic.with_secondary_label(call, problem.call_label);
     }
+    diagnostic = with_frame_labels(db, diagnostic, &error.stack);
+    if let Some(site) = site {
+        diagnostic = diagnostic.with_secondary_label(site, "evaluated at compile time here");
+    }
+    diagnostic
+}
+
+/// The span of the intrinsic call that failed with `error`: the innermost
+/// entry of its stack, which has no function.
+fn intrinsic_call(error: &EvaluationError) -> Option<Span> {
+    error
+        .stack
+        .first()
+        .filter(|frame| frame.function.is_none())
+        .and_then(|frame| frame.call_span)
 }
 
 /// `diagnostic` for a refused intrinsic request that failed the evaluation
@@ -248,12 +326,7 @@ fn refused_diagnostic(
     diagnostic: Diagnostic,
     primary: &str,
 ) -> Diagnostic {
-    let call = error
-        .stack
-        .first()
-        .filter(|frame| frame.function.is_none())
-        .and_then(|frame| frame.call_span);
-    let Some(call) = call else {
+    let Some(call) = intrinsic_call(error) else {
         let diagnostic = with_primary(diagnostic, site, "evaluated at compile time here");
         return with_frame_labels(db, diagnostic, &error.stack);
     };

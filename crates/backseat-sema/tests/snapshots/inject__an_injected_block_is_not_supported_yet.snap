@@ -1,0 +1,18 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: analyzed.rendered()
+---
+[E0023] Error: injecting compile-time blocks is not supported yet
+   ╭─[ inject.bs:2:40 ]
+   │
+ 1 │ comptime {
+   │ ────┬───  
+   │     ╰───── evaluated at compile time here
+ 2 │     inject(`{ function f() ~> Unit { } comptime { } }`);
+   │     ─────────────────────────┬─────────────┬───────────  
+   │                              ╰─────────────────────────── these tokens are injected here
+   │                                            │             
+   │                                            ╰───────────── not supported yet
+   │ 
+   │ Help: call the block's code from the injecting block instead
+───╯

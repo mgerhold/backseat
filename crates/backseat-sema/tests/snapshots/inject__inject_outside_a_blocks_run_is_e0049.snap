@@ -1,0 +1,21 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: analyzed.rendered()
+---
+[E0049] Error: `inject` can only be called while a compile-time block runs
+   ╭─[ inject.bs:2:5 ]
+   │
+ 2 │     inject(`{ function answer() ~> I32 { 42 } }`);
+   │     ──────────────────────┬──────────────────────  
+   │                           ╰──────────────────────── called outside a compile-time block
+   │ 
+ 6 │     comptime let done = emit();
+   │     ─────────────┬─────────┬───  
+   │                  ╰─────────────── evaluated at compile time here
+   │                            │     
+   │                            ╰───── in `emit`, called here
+   │ 
+   │ Help: call it from a `comptime { … }` block
+   │ 
+   │ Note: only compile-time blocks among the declarations can inject declarations; `comptime` expressions and `comptime let` cannot
+───╯

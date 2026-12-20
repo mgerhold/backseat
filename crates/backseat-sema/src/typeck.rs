@@ -55,12 +55,16 @@ pub(crate) type ExprTypes = HashMap<ExprId, Type>;
 pub(crate) fn infer(db: &Database) -> ExprTypes {
     let mut types = ExprTypes::new();
     let bodies = db
-        .ast()
+        .program_now()
         .functions()
         .map(|(_, function)| function.body())
-        .chain(db.ast().comptime_blocks().map(|(_, block)| block.body()));
+        .chain(
+            db.program_now()
+                .comptime_blocks()
+                .map(|(_, block)| block.body()),
+        );
     for body in bodies {
-        let Some(block) = db.ast().block(body) else {
+        let Some(block) = db.program_now().block(body) else {
             continue;
         };
         for root in body_roots(db, block) {
@@ -77,7 +81,7 @@ fn body_roots(db: &Database, block: &Block) -> Vec<ExprId> {
     block
         .statements()
         .iter()
-        .filter_map(|&statement| db.ast().stmt(statement).map(Stmt::expr))
+        .filter_map(|&statement| db.program_now().stmt(statement).map(Stmt::expr))
         .chain(block.tail())
         .collect()
 }
@@ -88,11 +92,11 @@ fn body_roots(db: &Database, block: &Block) -> Vec<ExprId> {
 /// inferred before their parents. The [`ExprWalk`] does not recurse, so
 /// deeply nested calls cannot overflow the call stack.
 fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
-    for event in ExprWalk::new(db.ast(), root) {
+    for event in ExprWalk::new(db.program_now(), root) {
         let WalkEvent::Exit(id) = event else {
             continue;
         };
-        let ty = match db.ast().expr(id) {
+        let ty = match db.program_now().expr(id) {
             Some(Expr::Call { callee, .. }) => intrinsic_callee(db, *callee).map_or_else(
                 || call_type(db, types.get(callee)),
                 |intrinsic| intrinsic_type(intrinsic.return_type()),
@@ -135,7 +139,7 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
 /// The intrinsic that the callee `callee` of a call names, if it is a name
 /// that denotes an intrinsic (decision 0015-capability-gate, §5).
 pub(crate) fn intrinsic_callee(db: &Database, callee: ExprId) -> Option<Intrinsic> {
-    let Some(Expr::Name(_)) = db.ast().expr(callee) else {
+    let Some(Expr::Name(_)) = db.program_now().expr(callee) else {
         return None;
     };
     match db.resolve_name_now(callee) {
@@ -209,7 +213,7 @@ fn in_range(value: &IntValue) -> bool {
 /// Nothing is reported for an expression or a return type with the error
 /// type, which stands for an error that has already been reported.
 pub(crate) fn check_body(db: &Database, function: &Function, diagnostics: &mut Vec<Diagnostic>) {
-    let Some(block) = db.ast().block(function.body()) else {
+    let Some(block) = db.program_now().block(function.body()) else {
         return;
     };
     for root in body_roots(db, block) {
@@ -257,9 +261,9 @@ pub(crate) fn check_block(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let Some(body) = db
-        .ast()
+        .program_now()
         .comptime_block(block)
-        .and_then(|block| db.ast().block(block.body()))
+        .and_then(|block| db.program_now().block(block.body()))
     else {
         return;
     };
@@ -346,7 +350,7 @@ fn missing_tail_expression(
 /// The span of an expression statement ends with its `;`.
 fn removable_semicolon(db: &Database, block: &Block, return_type: &Type) -> Option<Span> {
     let &last = block.statements().last()?;
-    let Some(Stmt::Expr { expr }) = db.ast().stmt(last) else {
+    let Some(Stmt::Expr { expr }) = db.program_now().stmt(last) else {
         return None;
     };
     if db.type_of_now(*expr).as_ref() != Some(return_type) {
@@ -387,11 +391,11 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
     // The callees of the calls entered so far; a call is entered before its
     // callee.
     let mut callees = HashSet::new();
-    for event in ExprWalk::new(db.ast(), root) {
+    for event in ExprWalk::new(db.program_now(), root) {
         let WalkEvent::Enter(id) = event else {
             continue;
         };
-        match db.ast().expr(id) {
+        match db.program_now().expr(id) {
             Some(Expr::Name(name)) => {
                 diagnostics.extend(check_name_use(db, id, name, callees.contains(&id)));
             }
@@ -464,7 +468,7 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
 /// A binding used at runtime has the error type and is reported as such; a
 /// binding of type `I32` is not callable (see [`check_callable`]).
 fn check_call_through_binding(db: &Database, callee: ExprId) -> Option<Diagnostic> {
-    let Some(Expr::Name(name)) = db.ast().expr(callee) else {
+    let Some(Expr::Name(name)) = db.program_now().expr(callee) else {
         return None;
     };
     let Some(Definition::Binding(_)) = db.resolve_name_now(callee) else {
@@ -609,7 +613,7 @@ fn describe(db: &Database, ty: &Type) -> String {
         Type::Unit => "`Unit`".to_owned(),
         Type::TokenSequence => "`TokenSequence`".to_owned(),
         Type::Function(function) => db
-            .ast()
+            .program_now()
             .function(*function)
             .and_then(Function::name)
             .map_or_else(

@@ -1,0 +1,23 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `answer` in this file
+    ╭─[ inject.bs:8:5 ]
+    │
+  3 │ comptime {
+    │ ────┬───  
+    │     ╰───── needed when this compile-time block runs
+    │ 
+  8 │     answer();
+    │     ───┬──  
+    │        ╰──── not declared
+    │ 
+ 11 │ comptime {
+    │ ────┬───  
+    │     ╰───── injected by this later compile-time block
+    │ 
+    │ Help: move that block before this one
+    │ 
+    │ Note: injected only by a later compile-time block; blocks run in source order
+────╯
