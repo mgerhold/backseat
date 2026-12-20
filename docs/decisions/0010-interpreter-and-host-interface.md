@@ -31,6 +31,8 @@ Amended 2026-12-14 (by [decision 0015](0015-capability-gate.md), [#201](https://
 
 Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#199](https://github.com/mgerhold/backseat/issues/199), approved by the project owner 2026-12-15): token sequences. `Value` and `Constant` gain a variant holding a `TokenSequenceHandle`, one per token-sequence literal ([§2](#2-values)); the diagnostics of a rejected injection belong to the block's outcome and are not errors of the function that contains the literal ([§6](#6-checked-bir-per-function)); a rejected injection and `inject` outside a block's run (`E0049`) are program errors ([§8](#8-errors)). The other rules of this record stay valid.
 
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): parameters and extern C functions of Milestone 3a.1. A call fills the callee's parameter slots from its arguments ([§3](#3-execution-state-and-steps)); the host refuses a request for an extern function with `Refusal::Extern(FuncId)` ([§4](#4-host-interface)), which is the program error `E0050` ([§8](#8-errors)); `Compilation::interpret_main` reports such a stop as `InterpretOutcome::ExternCall`, for which the differential comparison is not applicable ([§9](#9-differential-execution)). The other rules of this record stay valid.
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.
@@ -129,6 +131,8 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - `&dyn Host` keeps one compiled evaluator regardless of the host type; the cost of the indirect call per Backseat call is irrelevant next to the host's work.
   - `evaluate` has no other inputs: no global state, no thread-local state, no host I/O.
   - *Milestone 3a:* [decision 0015](0015-capability-gate.md) §8 changes the signature to `evaluate(host: &dyn Host, entry: Rc<Function>, policy: &ExecutionPolicy) -> Result<Value, Stopped>`, where `Stopped` is `Failed(EvaluationError)`, `Canceled { stack }` or `Abandoned { stack }` ([#181](https://github.com/mgerhold/backseat/issues/181)); §2 adds an intrinsic terminator, which costs one step and calls the intrinsic's host method without pushing a frame.
+
+- *Milestone 3a.1:* [decision 0017 §2](0017-first-output-slice.md#2-function-parameters): functions have parameters; the call terminator's arguments fill the slots `%1`–`%n` of the callee's frame.
 
 ### 4. Host interface
 
@@ -292,6 +296,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
   - `HostError::HasErrors` ends the evaluation without a diagnostic.
   - *Milestone 3a:* a denied capability, an unset or non-`I32` environment variable and an intrinsic argument of the wrong form ([decision 0015](0015-capability-gate.md) §10, `E0045`–`E0047`).
   - *Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §5 and §6: a rejected injection (syntax errors in the injected tokens, an injected compile-time block, an empty sequence, a duplicate), and `inject` executed outside a compile-time block's run (`E0049`, §3).
+  - *Milestone 3a.1:* [decision 0017 §7](0017-first-output-slice.md#7-extern-calls-at-compile-time): a call of an extern C function, which the host refuses with `Refusal::Extern(FuncId)` (`E0050`).
 - **Program error diagnostics** have the primary label on the evaluation's site, followed by **one secondary label per frame's call site, innermost first**, reading "in `g`, called here" (owner). At most **8** frames are shown, followed by the note "… and N more compile-time frames". Consecutive entries with the same function and call site collapse into one label, "in `f`, called here (1023 times)", and the cap counts labels after collapsing (amended by decision 0011 §6). The cycle diagnostic uses its step labels instead (§7).
 - **Internal errors** (owner): the interpreter doesn't re-validate BIR, but it checks every assumption it relies on and returns `InternalError` instead of panicking. The assumptions are:
   - A local is assigned before it is read.
@@ -323,6 +328,7 @@ Budgets, cancellation, the structural guarantee and their diagnostics are decide
 
   The caller (the differential test of #135) formats a `Failed` error itself; it is not converted into a diagnostic. Sema re-exports `EvaluationError` like `Value`.
 - **Comparison** (for [#135](https://github.com/mgerhold/backseat/issues/135)): for every fixture with a `[run]` table, the test interprets `main` and compares `result & 0xFF` (two's complement, the low 8 bits of the `I32` result) with the expected exit status, the same value the native executable produces ([decision 0006 §1](0006-entry-point-and-linking.md#1-entry-point-and-exit-status)). A non-`I32` result or a failure fails the test. The fixtures use `Database::interpret` through `Compilation::interpret_main` of the driver, which the driver's `fixtures` test target calls (amended 2026-12-13, editorial); neither the driver nor `backseat-fixtures` depends on `backseat-interpreter`.
+- *Milestone 3a.1:* [decision 0017 §8](0017-first-output-slice.md#8-testing-and-differential-execution): a run that stops at a call of an extern function is reported by `interpret_main` as `InterpretOutcome::ExternCall`; the comparison is then not applicable, and only the native result is checked.
 
 ### Examples
 

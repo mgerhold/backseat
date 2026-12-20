@@ -12,6 +12,8 @@ Amended 2026-12-04 (approved by the project owner, 2026-12-04; owner decisions r
 
 Amended 2026-12-15 (approved by the project owner, 2026-12-15; owner decisions recorded in [#204](https://github.com/mgerhold/backseat/issues/204), comments "Owner preferences (before starting, 2026-12-15)" and "Owner preferences (review of PR #236, 2026-12-15)"): the formatting of the Milestone 3a syntax of [decision 0013](0013-compile-time-blocks.md) and [decision 0016](0016-token-sequences-and-inject.md). The rules proposed in [decision 0013 §8](0013-compile-time-blocks.md#8-formatting) are adopted as written (owner): compile-time blocks, expression statements and the blank line between declarations ([§3](#3-blank-lines), [§4](#4-function-declarations-and-bodies)); a compile-time block is a declaration like a function for comments and syntax errors as well ([§5](#5-comments), [§7](#7-syntax-errors)). The contents of a token-sequence literal are formatted as declarations if they parse without errors, otherwise kept as written (owner, [§4](#4-function-declarations-and-bodies)). The details were proposed by #204 and accepted by the owner in the review of its pull request ([#204](https://github.com/mgerhold/backseat/issues/204#issuecomment-7751397104)): literals without contents and with comments only, comments in literals, kept contents and their line ends, nested literals, literals on continuation lines, blocks inside literals, erroneous blocks ([§7](#7-syntax-errors)), the width check ([§6](#6-line-width-calls-and-trailing-commas)) and the exemption of kept contents from the output form ([§9](#9-guarantees-and-how-83-tests-them)).
 
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): the formatting of the Milestone 3a.1 syntax, decided by the owner on [#241](https://github.com/mgerhold/backseat/issues/241) (answer 10): exactly one blank line between any two declarations, also between consecutive extern declarations ([§3](#3-blank-lines)); parameter lists are formatted like call arguments and `unsafe { … }` like a body ([§4](#4-function-declarations-and-bodies), [§6](#6-line-width-calls-and-trailing-commas)). The detailed rules are in [decision 0017 §9](0017-first-output-slice.md#9-formatting).
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended when the syntax grows (parameters, statements, operators, user-defined syntax), and they must not be read as long-term formatting policy. The other rules are intended to remain valid.
 
 ## Context
@@ -92,7 +94,7 @@ Four spaces per indentation level (owner). The formatter never writes a tab outs
 
 ### 3. Blank lines
 
-- **Between two top-level functions:** exactly one blank line (owner). Amended 2026-12-15 (owner, decision 0013 §8): this applies between any two declarations, whether functions or compile-time blocks, and the rule for comments between two functions below applies to comments between any two declarations.
+- **Between two top-level functions:** exactly one blank line (owner). Amended 2026-12-15 (owner, decision 0013 §8): this applies between any two declarations, whether functions or compile-time blocks, and the rule for comments between two functions below applies to comments between any two declarations. Amended 2026-12-20 ([decision 0017 §9](0017-first-output-slice.md#9-formatting)): this includes extern declarations, also two consecutive ones.
 - **Start and end of the file:** all blank lines are removed (owner). The first element is on line 1; the last line ends with the single final `\n`.
 - **Inside a body:** one or more blank lines between two elements of the body contents (comments, statements and the tail expression) become exactly one; there is no blank line directly after the line with `{` or directly before the line with `}` (owner). Without statements, such blank lines are always next to a comment, since a body has at most one expression.
 - **After statements** (amended 2026-12-04, [decision 0009 §11](0009-compile-time-expressions.md#11-formatting)): one or more blank lines between a statement and the next statement, or between the last statement and the tail expression, become exactly one, also when no comment is next to them. No blank line is added where the input has none, and none stays before `}`. Amended 2026-12-15 (owner, decision 0013 §8): this applies to expression statements as well, in function bodies and in compile-time blocks.
@@ -112,6 +114,8 @@ function name() ~> Type {
 ```
 
 One space after `function`, no space between the name and `(`, nothing between `(` and `)`, one space on both sides of `~>`, one space before `{`. The header is never split because of the width; it contains no list in Milestone 1 (provisional: parameter lists will need a split rule).
+
+*Milestone 3a.1* ([decision 0017 §9](0017-first-output-slice.md#9-formatting)): a parameter is written `name: Type`; a parameter list is laid out flat or split like an argument list, with `) ~> Type {` after a split list; an extern declaration is written `unsafe extern function name(…) ~> Type;`; an `unsafe { … }` block is formatted like a body, one level deeper than the line on which `unsafe` stands, and `unsafe { }` when truly empty.
 
 **Body** (owner):
 
@@ -206,6 +210,8 @@ callee(
 An empty argument list is never split because of the width (amended 2026-12-03): there is no argument to put on its own line, so rule 3 does not apply to it.
 
 If a comment between the callee and `(` puts the `(` on a continuation line, the arguments of the split call are one level deeper than the line on which the `(` stands, and the `)` is at that line's level (owner, amended 2026-12-03).
+
+*Milestone 3a.1* ([decision 0017 §9](0017-first-output-slice.md#9-formatting)): a parameter list follows these rules, measured with the whole header line up to its `{` or `;`; an unsafe block in a call is measured up to its first line break, like a token-sequence literal with formatted contents.
 
 Once a call is split, each argument is laid out on its own line, and an argument that is a call is split further only if it still does not fit there. In a chain such as `f(1)(2)`, the outer call is the last suffix; its callee `f(1)` is laid out by the same rules with `(` as the token that must follow it.
 

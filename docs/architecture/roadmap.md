@@ -16,6 +16,7 @@ The milestone ordering and acceptance criteria below are proposed planning detai
 | 1 | First native executable | Complete source-to-native pipeline |
 | 2 | Compile-time execution | Shared BIR semantics and interpreter boundary |
 | 3a | Compile-time injection in one file | Transactional state and the capability gate |
+| 3a.1 | First output | Calls into C and the runtime/compile-time boundary for external code |
 | 3b | Reflection and type factories | Reflection and nominal identity |
 | 3c | Modules and metaprogramming tooling | Semantic dependencies and declaration scheduling |
 | 4 | Library-defined language extension | Configurable grammar and transformation bootstrap |
@@ -141,6 +142,8 @@ No JIT or separate bytecode format is required. Full virtual memory semantics ne
 
 Milestone 3 is split into three slices, 3a, 3b and 3c ([decision 0012](../decisions/0012-milestone-3-slices.md), amending this section). Every former deliverable and acceptance criterion of this section belongs to exactly one slice, or is split between slices as noted; the criteria keep their texts. The former section is mapped to the slices in decision 0012 §2–§4.
 
+Milestone 3a.1 ([§5.1.1](#511-milestone-3a1--first-output), [decision 0017](../decisions/0017-first-output-slice.md)) is inserted after 3a. It is not part of metaprogramming: it makes the first program with visible output possible, through function parameters and calls of C functions. It is placed here because it needs nothing from 3b and 3c, and Milestones 3b and 3c keep their names and section numbers.
+
 ### 5.1 Milestone 3a — Injection, transactions and the capability gate
 
 **Goal:** Inject declarations at compile time into the same file inside an AST transaction that can be rolled back, and compile and run the resulting program natively. External capabilities requested by compile-time code are granted or denied explicitly.
@@ -165,6 +168,59 @@ Milestone 3 is split into three slices, 3a, 3b and 3c ([decision 0012](../decisi
 The identity criterion (rename, move, replacement) is validated at the level of the AST store's API; a source-level edit API comes with reflection in [Milestone 3b](#52-milestone-3b--types-as-values-reflection-classes-and-factories). The guarantee that injections are not replayed is covered by the transaction criteria above.
 
 Define a minimal injection API without treating provisional language spellings as settled.
+
+### 5.1.1 Milestone 3a.1 — First output
+
+**Goal:** Print text from a native program by calling a C library function, with function parameters and declarations of C functions ([decision 0017](../decisions/0017-first-output-slice.md)).
+
+#### Reference program
+
+`examples/hi.bs`:
+
+```text
+unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+```
+
+Expected workflow:
+
+```sh
+backseat build examples/hi.bs
+./hi
+# Hi
+echo $?
+# 0
+```
+
+#### Deliverables
+
+- Function parameters `name: Type` of every built-in type, with argument checking, at runtime and at compile time.
+- Extern declarations `unsafe extern function name(parameters) ~> Type;` of C functions with `I32` (C `int`) parameters and `I32` or `Unit` (C `void`) return types, linked against the C library under their verbatim names.
+- `unsafe { … }` blocks as expressions; calls of extern functions require one.
+- Rejection of extern calls at compile time when they are evaluated, with the call chain.
+- Differential execution that skips programs whose interpretation reaches an extern call and checks their native result, including standard output.
+- Formatting, dumps and document symbols for the new syntax (an amendment of [decision 0008](../decisions/0008-formatting-rules.md)).
+
+#### Acceptance criteria
+
+- The reference program builds, prints `Hi` and a line feed, and exits with status 0 on x86-64 Linux; a fixture checks its standard output.
+- Functions with parameters are called at runtime and at compile time with the same results (differential tests); wrong argument counts and types, duplicate parameters and a parameter used in a compile-time context produce diagnostics.
+- An extern declaration without `unsafe` and a call of an extern function outside an unsafe context are rejected.
+- A call of an extern function at compile time is rejected with a diagnostic that shows the call chain; the interpreter still has no path to host resources other than the host interface.
+- Differential execution treats a program whose interpretation stops at an extern call as not applicable and checks its native result.
+- The formatter, the dumps and the language server's document symbols support the new syntax; formatting stays idempotent.
+
+#### Explicitly out of scope
+
+Strings, pointers, C types other than `int` and `void`, variadic functions such as `printf`, character literals, user-defined unsafe functions, output at compile time, C header import, and a standard library or prelude.
 
 ### 5.2 Milestone 3b — Types as values, reflection, classes and factories
 

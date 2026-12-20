@@ -10,6 +10,8 @@ Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#19
 
 Rules marked **provisional** apply to Milestone 2 only. They are expected to be replaced or extended by the decisions of the features that need them, and must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): parameters of Milestone 3a.1 are looked up after the bindings and before the functions, and a parameter used in a compile-time context is `E0054` ([§6](#6-scoping-and-name-resolution)). The other rules of this record stay valid.
+
 ## Context
 
 [Milestone 2](../architecture/roadmap.md#4-milestone-2--compile-time-execution) executes the same ordinary checked BIR function at compile time and at runtime. Its reference programs are:
@@ -124,6 +126,7 @@ arguments      = expression , { "," , expression } , [ "," ] ;
 
 - A `comptime let` **introduces a binding** whose scope extends from the statement after it to the end of the body, that is, over the following statements and the tail expression. Its own initializer does not see it: in `comptime let x = x;` the initializer's `x` is an earlier binding or a function named `x`.
 - **Lookup order** (extending [decision 0005 §5](0005-milestone-1-grammar.md#5-i32)): a name in a body is looked up first among the bindings in scope, the most recent first, then among the functions of the file, then in the built-in scope. Return types are outside every body, so bindings never affect them, and bodies contain no type positions in Milestone 2.
+- *Milestone 3a.1:* [decision 0017 §2](0017-first-output-slice.md#2-function-parameters): parameters are looked up after the bindings in scope and before the functions of the file. A parameter used in a compile-time context is `E0054`, since it has no value at compile time.
 - **Shadowing** (owner, Rust-style): a binding may shadow a function, a built-in name and any earlier binding, including one of the same name in the same body. `comptime let answer = answer();` is valid: the initializer calls the function, and after the statement `answer` denotes the binding. `comptime let x = 1; comptime let x = 2;` is valid, and `comptime x` then transfers 2.
 - The naming convention is still not enforced ([decision 0005 §3](0005-milestone-1-grammar.md#3-identifiers)): `comptime let I32 = 1;` is valid and shadows the built-in name inside the body only.
 - **Unused bindings** are valid and produce no warning (a later lint may report them). They are still evaluated ([§9](#9-evaluation)).
