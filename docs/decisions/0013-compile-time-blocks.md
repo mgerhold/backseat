@@ -8,6 +8,8 @@ This record amends [decision 0009](0009-compile-time-expressions.md) (forms and 
 
 Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#199](https://github.com/mgerhold/backseat/issues/199), approved by the project owner 2026-12-15): the grammar of [§1](#grammar) gains the token-sequence literal as a `primary`, and `inject` cannot generate a compile-time block (`E0023`). The other rules of this record stay valid.
 
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241); proposed, takes effect when decision 0017 is accepted): parameters are no longer a rejected form ([§5](#5-rejected-forms)). The other rules of this record stay valid.
+
 Rules marked **provisional** apply to Milestone 3a only. They are expected to be replaced or extended by the decisions of the features that need them, and must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
 ## Context
@@ -148,7 +150,7 @@ The grammar admits forms that the parser rejects as constraints: a `comptime_exp
 - **Compile-time blocks in function bodies** (owner): `comptime { … }` inside a body stays "not supported yet" (`E0023`), with a message and help that point to the declaration position ([§7](#7-diagnostics)). The language design defines the form; it needs blocks in expression position.
 - **Nested compile-time code** (owner): a `comptime` keyword anywhere in a compile-time block is in a compile-time context and is reported as nested (`E0037`, decision 0009 §5), with the secondary label on the block's `comptime`. This includes `comptime { comptime f(); }` and `comptime { comptime { } }`; recovery is that of decision 0009 §5.
 - **Bindings in a block** (owner): `let` and `comptime let` in a block are "not supported yet" (`E0023`, "bindings are not supported in compile-time blocks yet"), labeled on `let` or on `comptime let` (proposed). A `comptime let` in a block is not reported as nested `comptime`, because the form that is missing is the binding, and removing `comptime` would only lead to the next error.
-- **Parameters** and **runtime `let`** stay rejected as before (decision 0005 §8, decision 0009 §3).
+- **Parameters** and **runtime `let`** stay rejected as before (decision 0005 §8, decision 0009 §3). *Milestone 3a.1:* [decision 0017 §2](0017-first-output-slice.md#2-function-parameters) allows parameters.
 - **Diagnostics that change or disappear** ([§7](#7-diagnostics)): the `E0023` message "`;` is not supported yet; the last expression of a body is its value" is removed, because `;` now terminates expression statements; every other misplaced `;` is an unexpected token (`E0021`). A `comptime` among the declarations is no longer a stray token.
 
 ### 6. Keywords

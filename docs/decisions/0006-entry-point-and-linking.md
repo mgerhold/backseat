@@ -6,6 +6,8 @@
 
 Amended 2026-12-02 (approved by the project owner): inputs must have the extension `.bs`; an explicit `-o` naming the input is rejected as well; an empty `BACKSEAT_LINKER` counts as unset (#79); see [§7](#7-linker-discovery-and-environment) and [§8](#8-output-and-temporary-files).
 
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241); proposed, takes effect when decision 0017 is accepted): extern C functions of Milestone 3a.1. `E0002` becomes reachable with parameters ([§2](#2-accepted-signatures-and-diagnostics)); an extern function is an LLVM declaration with external linkage under its verbatim C name, and an extern function named `main` is rejected (`E0053`) ([§3](#3-symbol-naming-and-linkage)); extern functions use the C calling convention ([§4](#4-calling-convention)). The other rules of this record stay valid.
+
 ## Context
 
 Milestone 1 ([roadmap §3](../architecture/roadmap.md#3-milestone-1--first-native-executable)) must turn the reference program
@@ -79,6 +81,8 @@ Further findings:
 
 - **Diagnostic codes** (the owner asked for codes for these diagnostics): the entry-point diagnostics carry the codes above, so fixtures and tools can match them independently of the wording. The format is `E` followed by four decimal digits, as in rustc: `E` marks an error, and the number is an opaque identifier that is assigned once, in order of introduction, and never reused or reassigned to a different meaning. These are the first codes in the project. The general code-numbering scheme and catalog remain open ([development §6](../architecture/development.md#6-diagnostics)); if that later decision chooses a different format, these three codes are renamed with it.
 
+- *Milestone 3a.1:* [decision 0017 §2](0017-first-output-slice.md#2-function-parameters) introduces parameters, so `E0002` can occur.
+
 - An erroneous return type (for example an unknown type name, already reported by name resolution) does not produce another entry-point diagnostic, so errors do not cascade. A duplicate `main` is reported by the general duplicate-function check (#72), not by the entry-point query.
 
 ### 3. Symbol naming and linkage
@@ -88,11 +92,14 @@ Further findings:
 - Lowering adds functions under exactly these names and treats any renaming by LLVM (`name.1`) as an internal error. Name resolution already rejects duplicate functions.
 - Internal names appear only as local (`STB_LOCAL`) symbols in the symbol table (useful for debugging). They cannot clash with C library symbols at link time.
 - **Known limitation:** an internal user function whose name matches a libcall that LLVM generates (`memset`, `memcpy`, `__divti3`, …) captures that libcall (see the investigation). This cannot happen in Milestone 1. The owner deferred the rule: before the first feature that can make LLVM emit libcalls, a mangling scheme or a reserved prefix for Backseat functions must be decided.
+- *Milestone 3a.1:* [decision 0017 §6](0017-first-output-slice.md#6-symbol-names-namespace-and-linkage): an extern function `unsafe extern function putchar(c: I32) ~> I32;` becomes the LLVM declaration `declare i32 @putchar(i32)` with external linkage under its verbatim name, resolved by the linker against libc; it shares the namespace of the other functions. The wrapper stays the only externally visible symbol that the object defines. An extern function named `main` is rejected (`E0053`).
 - A mangling scheme for exported symbols is decided when multi-module builds or separate compilation need exported symbols. Plain names only work while a program is one LLVM module.
 
 ### 4. Calling convention
 
 Provisionally, all Backseat functions use LLVM's default C calling convention (`ccc`, System V AMD64 on the target). Lowering sets no function attributes. LLVM may still switch internal functions whose address is not taken to `fastcc` when optimizations are enabled later. A Backseat-specific convention is decided together with FFI and function values.
+
+*Milestone 3a.1:* [decision 0017 §3](0017-first-output-slice.md#3-extern-declarations): extern functions always use the C calling convention of the target; `I32` is C `int` and a `Unit` return type is `void`.
 
 ### 5. Object emission
 

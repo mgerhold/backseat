@@ -10,6 +10,8 @@ Amended 2026-12-02 (approved by the project owner): fixtures without `[run]` are
 
 Amended 2026-12-12 (approved by the project owner, [#135](https://github.com/mgerhold/backseat/issues/135), comment "Owner preferences"): every fixture with a `[run]` table is also interpreted, without a change to the expectation format. The low 8 bits of the interpreted `main`'s result must equal the expected exit status (differential check, [decision 0010 §9](0010-interpreter-and-host-interface.md#9-differential-execution)); see §3, §4 and §5.
 
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241); proposed, takes effect when decision 0017 is accepted): a differential run that stops at a call of an extern C function is not applicable, and only the native result is checked; see §4.
+
 ## Context
 
 [Development §7.1](../architecture/development.md#71-fixture-conventions) proposes `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata, and requires the concrete convention to be defined in Milestone 0. Cargo does not discover the repository-level `tests/` directories without a test target or harness ([development §7](../architecture/development.md#7-testing-strategy)).
@@ -86,6 +88,7 @@ column = 5                   # required; one-based column of the primary label s
 - `message` matches if it is a case-sensitive **substring** of the observed message. Fixtures do not depend on exact wording, while still identifying the diagnostic.
 - The diagnostic list is **exhaustive** for top-level diagnostics: every observed diagnostic must match exactly one expected entry, and every expected entry must match exactly one observed diagnostic. Unexpected extra diagnostics, including warnings, fail the fixture. Attached notes, help texts and secondary labels are not compared.
 - **Differential check:** with a `[run]` table, the program's `main` function is also run by the compile-time interpreter with the default execution policy, also if the build failed. The low 8 bits of its `I32` result in two's complement (`result & 0xFF`) must equal the expected `exit-status`, which is the exit status the native executable produces ([decision 0006 §1](0006-entry-point-and-linking.md#1-entry-point-and-exit-status), [decision 0010 §9](0010-interpreter-and-host-interface.md#9-differential-execution)). It is compared with the expected status, not with the observed native one, whose mismatch the exit-status check already reports. An interpretation that was not performed or failed (e.g. an exhausted step budget) is a mismatch, and so is a missing interpretation. The mismatch names the interpreted value (or the failure), the expected exit status and the observed native termination. Without a `[run]` table, `main` is not interpreted.
+  *Milestone 3a.1:* [decision 0017 §8](0017-first-output-slice.md#8-testing-and-differential-execution): if the interpretation stops at a call of an extern function (the condition of `E0050`), the differential check is not applicable and passes; the exit status and `stdout` of the native run are still checked.
 - Matching is independent of emission order.
 - All mismatches of a fixture are reported together, with the fixture path, expected and observed values.
 

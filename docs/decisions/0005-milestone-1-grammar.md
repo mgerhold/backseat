@@ -20,6 +20,8 @@ Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#19
 
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended by the decisions of the features that need them, and they must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
+Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241); proposed, takes effect when decision 0017 is accepted): parameters `name: Type`, extern declarations `unsafe extern function …;` and `unsafe { … }` blocks of Milestone 3a.1. `unsafe` and `extern` become keywords ([§4](#4-keywords)), `Punct(:)` separates a parameter's name and type ([§7](#7-punctuation-and-symbol-characters)), the grammar gains parameters, extern declarations and unsafe blocks, and "parameters are not supported yet" is removed ([§8](#8-grammar)); `unsafe` and `extern` become synchronization points of the structural parser ([§10](#10-stage-split-and-core-operator-environment)). The other rules of this record stay valid.
+
 ## Context
 
 [Milestone 1](../architecture/roadmap.md#3-milestone-1--first-native-executable) compiles the reference program `examples/answer.bs`:
@@ -112,6 +114,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - Consequence: a Milestone 1 program may name a function, for example, `let`, and it stops compiling when `let` becomes a keyword. This is accepted; there is no compatibility guarantee before a stable release.
 - *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §1 reserves `comptime` and `let`.
 - *Milestone 3a:* [decision 0013](0013-compile-time-blocks.md) §6 reserves `unit` (provisional).
+- *Milestone 3a.1:* [decision 0017](0017-first-output-slice.md#grammar) reserves `unsafe` and `extern`.
 
 ### 5. `I32`
 
@@ -184,6 +187,7 @@ The range check is semantic and not lexical because the permitted range depends 
 - `~>` is a single token (longest match), because it is fixed core syntax needed by the structural parser. A `~` not followed by `>` is a `Punct`.
 - *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §2 makes `;` the dedicated token `Semicolon`; `=` stays a `Punct`.
 - *Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §1: a backtick immediately followed by `{` is the token `` `{ ``, and `}` immediately followed by a backtick is the token `` }` ``; they open and close a token-sequence literal. Every other backtick stays a `Punct`. Both join the fixed multi-character symbol tokens named below.
+- *Milestone 3a.1:* [decision 0017 §2](0017-first-output-slice.md#2-function-parameters): `:` stays a `Punct`; the structural parser accepts it between a parameter's name and its type.
 - **Every other ASCII graphic character** that is not a letter, digit, `_` or one of the punctuation tokens above becomes a **single-character `Punct` token**, without a lexical diagnostic. Adjacent `Punct` tokens are not combined: `+=` is `Punct(+)` followed by `Punct(=)`. Whether two tokens are adjacent (written without trivia in between) is visible from their ranges.
 - `//` and `/*` start comments and take precedence over `Punct(/)`.
 - `Punct` tokens are rejected by the parser that meets them: by the structural parser outside function bodies, and by the expression stage inside them ("unsupported operator `+`"). The lexer does not decide which symbol characters form operators.
@@ -245,6 +249,7 @@ arguments      = expression , { "," , expression } , [ "," ] ;
 - **Block:** contains at most one expression, the **tail expression**, which is the function's result. There are no statements and **no separators** in Milestone 1: `;` is a `Punct` and therefore rejected, and two expressions in a row (`{ 1 2 }`) are a syntax error ("expected `}`"). *Amendment:* a `;` anywhere in a body (after the tail expression as in `{ 42; }`, alone, or inside an argument list) has the dedicated message "`;` is not supported yet; the last expression of a body is its value", labeled on the `;`; every other `Punct` is an unsupported operator. The meaning of `;`, statements and `{ 42; }` is decided with the features that introduce them. An empty block is syntactically valid ([§9](#9-body-without-a-tail-expression)).
   *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §3 adds `comptime let` statements before the tail expression; every other `;` keeps the dedicated message above.
   *Milestone 3a:* [decision 0013](0013-compile-time-blocks.md) §1 adds compile-time blocks among the declarations, expression statements and the `unit` literal, and removes the dedicated `;` message.
+  *Milestone 3a.1:* [decision 0017](0017-first-output-slice.md#grammar) allows parameters `name: Type` (removing "parameters are not supported yet"), extern declarations without a body and `unsafe { … }` blocks.
 - **Expressions:** an integer literal, a name, or a call.
   - **Bare function names are valid expressions** (owner decision). A name that resolves to a function denotes that function as a value of a function type; it is not called implicitly. `function main() ~> I32 { answer }` is therefore a return type mismatch, not a syntax error.
   - **Calls** are a postfix operation on any expression. `answer()` calls `answer`; `answer()()` is syntactically valid and rejected semantically because `answer()` has type `I32`, which is not callable; `42()` is rejected semantically in the same way.
@@ -284,6 +289,8 @@ The wording says nothing about a unit type or about what an empty block evaluate
 | call | postfix | `expression "(" [ expression { "," expression } ] ")"` | the only operator; repeated postfix application associates to the left (`f()()` is `(f())()`) |
 
 Literals and names are atoms of the Pratt parser, not operators. Without the call entry, `answer()` is rejected ("unsupported operator `(`"), which shows that the call grammar comes from the environment (#69).
+
+*Milestone 3a.1:* [decision 0017](0017-first-output-slice.md#grammar): `unsafe` and `extern` start declarations at the top level and are synchronization points like `function` and `comptime`; an erroneous parameter is skipped up to the next `,` or `)`; the expression stage parses the contents of an unsafe block recursively.
 
 **Stage 3 — expression parsing (#69)** parses each token group according to `block_contents`. The group is empty or contains exactly one expression. Any remaining token (a second expression, a `Punct`, a stray `)` or `{`) is a syntax error with an error node; at most one such diagnostic is reported per group.
 

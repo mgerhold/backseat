@@ -246,6 +246,7 @@ Animal@virtual(std::Sendable, Serializable("to_json"))
 - Ordinary function/method arguments are not silently borrowed or dereferenced.
 - Function pointers carry relevant **effect guarantees**.
 - *Decided in [decision 0005](../decisions/0005-milestone-1-grammar.md#8-grammar):* a function's name used without a call is a valid expression that denotes the function as a value of a function type; it is never called implicitly. `function main() ~> I32 { answer }` is therefore a type mismatch, not a syntax error.
+- *Milestone 3a.1 (proposed in [decision 0017](../decisions/0017-first-output-slice.md#2-function-parameters)):* parameters are written `name: Type`, comma-separated with an optional trailing comma; they are immutable runtime values and cannot be used in compile-time contexts.
 
 ### 9.1 Lambdas and captures
 
@@ -502,6 +503,7 @@ class InternalHelper { /* only this module */ }
 - Both **anchored and unanchored** raw-pointer-to-reference conversions are possible only through unsafe operations, with appropriate lifetime obligations.
 - Calling an `unsafe function` requires an `unsafe` context, but an unsafe function's own body still requires **explicit unsafe blocks** for unsafe operations.
 - `unsafe` permits specific otherwise-forbidden operations; it does **not** disable ordinary type checking or borrow checking.
+- *Milestone 3a.1 (proposed in [decision 0017](../decisions/0017-first-output-slice.md#3-extern-declarations)):* C functions are declared `unsafe extern function name(parameters) ~> Type;` and are unsafe functions; a call of one needs an unsafe context, written as the expression `unsafe { … }`. User-defined unsafe functions are not supported yet.
 
 ### 21.3 Interior mutability, volatile, and pinning
 
@@ -584,7 +586,7 @@ The following are explicitly **not** settled simply by this document:
 - Names and complete contracts for `Copyable`, `Callable`, `Sendable`, `Shareable`, allocator wrappers, and array builders.
 - Exact effect taxonomy, permission profiles, and optional constant-evaluation annotations.
 - Panic behavior and detailed runtime failure/abort policies.
-- ABI, object layout, dynamic dispatch metadata, linker/interop rules, and optimization strategy.
+- ABI, object layout, dynamic dispatch metadata, linker/interop rules, and optimization strategy. *Milestone 3a.1 (proposed in [decision 0017](../decisions/0017-first-output-slice.md#6-symbol-names-namespace-and-linkage)):* extern C functions with `int` and `void` signatures, the C ABI and verbatim symbol names.
 
 ### 25.3 Features to implement incrementally rather than blocking the first compiler
 
