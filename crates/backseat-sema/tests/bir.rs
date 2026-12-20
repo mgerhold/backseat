@@ -306,46 +306,72 @@ fn a_file_with_a_compile_time_block_is_never_built() {
     );
 }
 
+/// Token-sequence literals in functions that only compile-time code calls
+/// (decision 0016-token-sequences-and-inject, §2).
+const TOKEN_SEQUENCES: &str = "\
+function make() ~> TokenSequence {
+    `{ function answer() ~> I32 { 42 } }`
+}
+
+function emit() ~> Unit {
+    `{ x }`;
+    make();
+}
+
+function one() ~> I32 {
+    `{ y }`;
+    1
+}
+
+function main() ~> I32 {
+    comptime let tokens = make();
+    comptime let same = tokens;
+    comptime let done = emit();
+    comptime one()
+}
+";
+
 #[test]
-fn token_sequences_are_never_built() {
-    let unsupported = |text: &str| {
-        let error = quiet_internal_error(text);
-        let BirBuildError::Unsupported { construct, node } = error else {
-            panic!("{text}: {error:?}");
-        };
-        (construct, node.to_string())
-    };
-    for text in [
-        "function main() ~> I32 { `{ x }` }",
-        "function main() ~> I32 { `{}`() }",
-        "function main() ~> I32 { `{}`; 0 }",
-    ] {
-        assert_eq!(
-            unsupported(text),
-            ("token-sequence literal", "expr0".to_owned()),
-            "{text}"
-        );
-    }
-    let error = quiet_internal_error("function main() ~> I32 { `{}` }");
-    assert_eq!(
-        error.to_string(),
-        "the token-sequence literal expr0 is not supported by semantic analysis yet"
-    );
+fn token_sequences_dump() {
+    // Each literal is the constant of its handle, numbered in source order;
+    // the bindings and the transfers leave nothing in `main`.
+    insta::assert_snapshot!(dump(TOKEN_SEQUENCES));
 }
 
 #[test]
-fn compile_time_evaluation_of_an_unsupported_function_is_an_internal_error() {
-    // Evaluating `comptime f()` needs the BIR of `f`, which has a
-    // token-sequence literal.
-    let error = quiet_internal_error(
-        "function f() ~> I32 { `{}`; 1 }\nfunction main() ~> I32 { comptime f() }",
+fn token_sequence_constants_resolve_to_their_literals() {
+    let (analyzed, program) = Analyzed::error_free(TOKEN_SEQUENCES);
+    let mut literals = Vec::new();
+    for (_, function) in program.functions() {
+        for (_, block) in function.blocks() {
+            for statement in &block.statements {
+                let StatementKind::Assign { value, .. } = &statement.kind;
+                if let backseat_ir::Operand::Constant(backseat_ir::Constant::TokenSequence(
+                    handle,
+                )) = value
+                {
+                    let literal = analyzed.db.token_sequence(*handle).unwrap();
+                    let ast = analyzed.db.ast();
+                    assert!(matches!(ast.expr(literal), Some(Expr::TokenSequence(_))));
+                    let span = ast.provenance(literal).unwrap().span();
+                    // The statement carries the span of its literal.
+                    assert_eq!(statement.span, span);
+                    literals.push((handle.index(), analyzed.text(span)));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        literals,
+        [
+            (0, "`{ function answer() ~> I32 { 42 } }`"),
+            (1, "`{ x }`"),
+            (2, "`{ y }`"),
+        ]
     );
-    assert!(
-        error
-            .to_string()
-            .contains("the token-sequence literal expr0 is not supported"),
-        "{error}"
-    );
+    // No literal has a further handle.
+    let unused = backseat_sema::TokenSequenceHandle::new(3);
+    assert_eq!(analyzed.db.token_sequence(unused), None);
 }
 
 /// Unit functions and expression statements of every kind (decision

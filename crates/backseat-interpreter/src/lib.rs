@@ -25,6 +25,18 @@
 //! - **Steps:** each iteration of the loop executes one step, a single BIR
 //!   statement or terminator.
 //!
+//! # Token sequences
+//!
+//! A token sequence (decision 0016, `docs/decisions/0016-token-sequences-and-inject.md`,
+//! §2) is a compile-time-only value that the host owns. The interpreter
+//! sees it only as a [`TokenSequenceHandle`]: the constant of a
+//! token-sequence literal evaluates to [`Value::TokenSequence`] with the
+//! constant's handle, which the interpreter copies like any other value and
+//! never looks into. No host method creates or resolves a sequence: the
+//! host chose the handle when it built the BIR, and it resolves the handle
+//! itself where it receives one back. A handle is never transferred to
+//! native code.
+//!
 //! # Execution policy
 //!
 //! Every evaluation runs with an [`ExecutionPolicy`] (decision 0011,
@@ -110,3 +122,8 @@ pub use eval::evaluate;
 pub use host::{Host, HostError, Refusal};
 pub use policy::{CancellationFlag, ExecutionPolicy};
 pub use value::Value;
+
+/// The handle of a token sequence that the host owns (decision 0016 §2),
+/// re-exported from `backseat-ir` so that a host can name it without
+/// depending on BIR's other types.
+pub use backseat_ir::TokenSequenceHandle;

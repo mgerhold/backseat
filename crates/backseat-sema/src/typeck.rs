@@ -111,9 +111,8 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                 Some(Definition::Binding(_) | Definition::BuiltinType(_)) | None => Type::Error,
             },
             Some(Expr::Unit) => Type::Unit,
-            // Token-sequence literals are not checked yet (#208) and are
-            // treated like error nodes.
-            Some(Expr::TokenSequence(_) | Expr::Error) | None => Type::Error,
+            Some(Expr::TokenSequence(_)) => Type::TokenSequence,
+            Some(Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -127,7 +126,7 @@ fn call_type(db: &Database, callee: Option<&Type>) -> Type {
         Some(Type::Function(function)) => db
             .function_signature(*function)
             .map_or(Type::Error, |signature| signature.return_type().clone()),
-        Some(Type::I32 | Type::Unit | Type::Error) | None => Type::Error,
+        Some(Type::I32 | Type::Unit | Type::TokenSequence | Type::Error) | None => Type::Error,
     }
 }
 
@@ -137,15 +136,15 @@ fn call_type(db: &Database, callee: Option<&Type>) -> Type {
 /// A compile-time expression in a compile-time context is nested (reported
 /// by the parser) and transparent: it has its operand's type. Otherwise it
 /// is a transfer to runtime, which only `I32` values can cross; the transfer
-/// of any other value, a `Unit` value included (reported by [`check_body`]),
-/// has the error type.
+/// of any other value, a `Unit` value or a token sequence included (reported
+/// by [`check_body`]), has the error type.
 fn comptime_type(db: &Database, id: ExprId, operand: Type) -> Type {
     if is_compile_time(db, id) {
         return operand;
     }
     match operand {
         Type::I32 => Type::I32,
-        Type::Unit | Type::Function(_) | Type::Error => Type::Error,
+        Type::Unit | Type::TokenSequence | Type::Function(_) | Type::Error => Type::Error,
     }
 }
 
@@ -366,7 +365,7 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
     }
     let ty = db.type_of(operand)?;
     match ty {
-        Type::Unit | Type::Function(_) => Some(
+        Type::Unit | Type::TokenSequence | Type::Function(_) => Some(
             with_primary(
                 Diagnostic::error(format!(
                     "cannot transfer a value of type {} to runtime",
@@ -413,7 +412,7 @@ fn check_call_through_binding(db: &Database, callee: ExprId) -> Option<Diagnosti
 fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
     let ty = db.type_of(callee)?;
     match ty {
-        Type::I32 | Type::Unit => Some(with_primary(
+        Type::I32 | Type::Unit | Type::TokenSequence => Some(with_primary(
             Diagnostic::error(format!(
                 "`{}` of type {} is not callable",
                 quote(db, callee),
@@ -462,12 +461,13 @@ fn check_argument_count(db: &Database, callee: ExprId, args: &ArgumentList) -> O
     Some(diagnostic)
 }
 
-/// Describes a type for a diagnostic message: `` `I32` ``, `` `Unit` `` or
-/// ``function `answer` ``.
+/// Describes a type for a diagnostic message: `` `I32` ``, `` `Unit` ``,
+/// `` `TokenSequence` `` or ``function `answer` ``.
 fn describe(db: &Database, ty: &Type) -> String {
     match ty {
         Type::I32 => "`I32`".to_owned(),
         Type::Unit => "`Unit`".to_owned(),
+        Type::TokenSequence => "`TokenSequence`".to_owned(),
         Type::Function(function) => db
             .ast()
             .function(*function)

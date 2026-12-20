@@ -1,0 +1,10 @@
+# Functions that create token sequences are valid as long as only compile-time code calls them
+# (decision 0016 §2): `main` uses them in compile-time contexts only. They stay part of the
+# program, and code generation lowers each with a body that traps. The run is also interpreted
+# (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

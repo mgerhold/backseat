@@ -268,7 +268,7 @@ impl Evaluator<'_> {
     ) -> Result<Frame, Failure> {
         let callee = match operand_value(callee) {
             Value::Function(callee) => callee,
-            value @ (Value::I32(_) | Value::Unit) => {
+            value @ (Value::I32(_) | Value::Unit | Value::TokenSequence(_)) => {
                 return Err(InternalError::NotAFunction { callee: value }.into());
             }
         };

@@ -1,0 +1,19 @@
+function make() ~> TokenSequence {
+    `{ function answer() ~> I32 { 42 } }`
+}
+
+function emit() ~> Unit {
+    `{ x }`;
+    make();
+}
+
+function answer() ~> I32 {
+    `{ y }`;
+    42
+}
+
+function main() ~> I32 {
+    comptime let tokens = make();
+    comptime let done = emit();
+    comptime answer()
+}

@@ -4,6 +4,38 @@ use std::fmt;
 
 use crate::id::FuncId;
 
+/// An opaque reference to a token sequence that the host owns (decision
+/// 0016-token-sequences-and-inject, §2; decision
+/// 0014-transactions-and-compile-time-blocks, §8).
+///
+/// A token sequence exists only during compile-time execution. BIR and the
+/// interpreter see it only through this handle: they copy it, never look
+/// into it, and pass it back to the host, which resolves it. Semantic
+/// analysis assigns one handle per token-sequence literal.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct TokenSequenceHandle(u32);
+
+impl TokenSequenceHandle {
+    /// Creates the handle with the number `index`, chosen by the host.
+    #[must_use]
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    /// The number of the handle, as chosen by the host.
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// Formats the handle as `tokens<n>`, e.g. `tokens0`.
+impl fmt::Display for TokenSequenceHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "tokens{}", self.0)
+    }
+}
+
 /// Type of a local, an operand or a function's parameter or return value.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
@@ -14,6 +46,12 @@ pub enum Type {
     /// and locals, parameters and operands may have it. Native code
     /// generation erases it (it carries no data).
     Unit,
+    /// The compile-time-only type of token sequences (decision
+    /// 0016-token-sequences-and-inject, §2), whose values are
+    /// [`Constant::TokenSequence`] handles. It has no runtime
+    /// representation: native code generation lowers every function that
+    /// involves it with a body that traps.
+    TokenSequence,
     /// The type of a reference to one specific function, the value of a
     /// [`Constant::Function`]. Each function has its own type, so the callee
     /// of a call with an operand of this type is known statically. Values of
@@ -21,12 +59,13 @@ pub enum Type {
     Function(FuncId),
 }
 
-/// Formats the type, e.g. `I32` or `function fn0`.
+/// Formats the type, e.g. `I32`, `TokenSequence` or `function fn0`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::I32 => f.write_str("I32"),
             Self::Unit => f.write_str("Unit"),
+            Self::TokenSequence => f.write_str("TokenSequence"),
             Self::Function(function) => write!(f, "function {function}"),
         }
     }
@@ -39,6 +78,9 @@ pub enum Constant {
     I32(i32),
     /// The unit value, the only value of [`Type::Unit`].
     Unit,
+    /// A token sequence owned by the host, the value of a token-sequence
+    /// literal, of type [`Type::TokenSequence`].
+    TokenSequence(TokenSequenceHandle),
     /// A reference to a function of the program, e.g. the callee of a call.
     Function(FuncId),
 }
@@ -50,19 +92,22 @@ impl Constant {
         match self {
             Self::I32(_) => Type::I32,
             Self::Unit => Type::Unit,
+            Self::TokenSequence(_) => Type::TokenSequence,
             Self::Function(function) => Type::Function(function),
         }
     }
 }
 
 /// Formats the constant as `const <value>: I32` for integers, e.g.
-/// `const 42: I32`, as `const unit` for the unit value, and as
+/// `const 42: I32`, as `const unit` for the unit value, as
+/// `const <handle>` for token sequences, e.g. `const tokens0`, and as
 /// `const <function>` for function references, e.g. `const fn0`.
 impl fmt::Display for Constant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::I32(value) => write!(f, "const {value}: {}", Type::I32),
             Self::Unit => f.write_str("const unit"),
+            Self::TokenSequence(handle) => write!(f, "const {handle}"),
             Self::Function(function) => write!(f, "const {function}"),
         }
     }
@@ -77,6 +122,10 @@ mod tests {
         assert_eq!(Constant::I32(-7).ty(), Type::I32);
         assert_eq!(Constant::Unit.ty(), Type::Unit);
         assert_eq!(
+            Constant::TokenSequence(TokenSequenceHandle::new(1)).ty(),
+            Type::TokenSequence
+        );
+        assert_eq!(
             Constant::Function(FuncId::new(2)).ty(),
             Type::Function(FuncId::new(2))
         );
@@ -88,6 +137,19 @@ mod tests {
         assert_eq!(Constant::Function(FuncId::new(2)).to_string(), "const fn2");
         assert_eq!(Constant::Unit.to_string(), "const unit");
         assert_eq!(Type::Unit.to_string(), "Unit");
+        assert_eq!(
+            Constant::TokenSequence(TokenSequenceHandle::new(3)).to_string(),
+            "const tokens3"
+        );
+        assert_eq!(Type::TokenSequence.to_string(), "TokenSequence");
         assert_eq!(Type::Function(FuncId::new(2)).to_string(), "function fn2");
+    }
+
+    #[test]
+    fn token_sequence_handles_round_trip_their_index() {
+        let handle = TokenSequenceHandle::new(7);
+        assert_eq!(handle.index(), 7);
+        assert_eq!(handle.to_string(), "tokens7");
+        assert!(TokenSequenceHandle::new(1) < TokenSequenceHandle::new(2));
     }
 }

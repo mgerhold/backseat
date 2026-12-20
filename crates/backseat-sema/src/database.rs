@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use backseat_ast::{Ast, BindingId, ExprId, FunctionId, TypeExpr, TypeExprId};
 use backseat_base::{LineIndex, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
-use backseat_interpreter::{ExecutionPolicy, Value};
+use backseat_interpreter::{ExecutionPolicy, TokenSequenceHandle, Value};
 use backseat_ir::{FuncId, Function, Program};
 
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
@@ -19,7 +19,9 @@ use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
 use crate::resolve::{self, node_span};
+use crate::runtime;
 use crate::scope::{BodyScopes, FileScope};
+use crate::tokens::TokenSequences;
 use crate::ty::Type;
 use crate::typeck::{self, ExprTypes};
 
@@ -106,6 +108,11 @@ struct Derived {
     /// The diagnostics of name resolution, type checking and entry-point
     /// validation, which don't depend on compile-time evaluation.
     check_diagnostics: OnceLock<Vec<Diagnostic>>,
+    /// The diagnostics of compile-time-only operations reachable at runtime
+    /// (`E0048`), which are not errors of the function containing them.
+    runtime_diagnostics: OnceLock<Vec<Diagnostic>>,
+    /// The handles of the token-sequence literals.
+    token_sequences: OnceLock<TokenSequences>,
     /// The semantic diagnostics of the file, those of compile-time
     /// evaluation included.
     semantic_diagnostics: OnceLock<Vec<Diagnostic>>,
@@ -354,6 +361,22 @@ impl Database {
         self.expr_types().get(&expr).cloned()
     }
 
+    /// The token-sequence literal that `handle` refers to (decision
+    /// 0016-token-sequences-and-inject, §2), or `None` if no literal of the
+    /// input has the handle.
+    ///
+    /// Semantic analysis assigns one handle per literal of a function body
+    /// and builds each literal as the BIR constant of its handle
+    /// (`const tokens0`). The interpreter only passes handles around, so a
+    /// [`Value::TokenSequence`] that an evaluation returns resolves here to
+    /// the literal it came from. Handles are numbered in source order (the
+    /// functions in declaration order) and stay the same within a
+    /// revision. This query never evaluates.
+    #[must_use]
+    pub fn token_sequence(&self, handle: TokenSequenceHandle) -> Option<ExprId> {
+        self.token_sequences().literal(handle)
+    }
+
     /// The diagnostics of entry-point validation (decision
     /// 0006-entry-point-and-linking, §2): a missing `main` function or a
     /// `main` function with the wrong signature.
@@ -370,13 +393,14 @@ impl Database {
     /// The semantic diagnostics of the file, in a deterministic order.
     ///
     /// The diagnostics of name resolution, type checking,
-    /// [entry-point validation](Self::entry_point_diagnostics) and
+    /// [entry-point validation](Self::entry_point_diagnostics), the
+    /// compile-time-only operations reachable at runtime (`E0048`) and
     /// compile-time evaluation are sorted by the start of their primary
     /// label, which for a lowered file is source order. The sort is stable:
     /// diagnostics whose primary labels start at the same position keep the
     /// order in which they are found (per function its name, return type and
-    /// body, then the entry point, then the evaluations), and diagnostics
-    /// without a primary label come last. See the
+    /// body, then the entry point, then the runtime uses, then the
+    /// evaluations), and diagnostics without a primary label come last. See the
     /// [crate documentation](crate#diagnostics) for the reported problems.
     ///
     /// To report the failed evaluations, this query evaluates every
@@ -397,6 +421,7 @@ impl Database {
             return Ok(diagnostics);
         }
         let mut diagnostics = self.check_diagnostics().to_vec();
+        diagnostics.extend_from_slice(self.runtime_diagnostics());
         for (id, _) in self.ast.functions() {
             self.function_bir(id)?;
         }
@@ -697,6 +722,31 @@ impl Database {
             sort_by_position(&mut diagnostics);
             diagnostics
         })
+    }
+
+    /// The diagnostics of the compile-time-only operations that are
+    /// reachable at runtime (`E0048`, memoized). They are not errors of the
+    /// function containing the operation, so they are not part of
+    /// [`check_diagnostics`](Self::check_diagnostics).
+    fn runtime_diagnostics(&self) -> &[Diagnostic] {
+        self.derived.runtime_diagnostics.get_or_init(|| {
+            let mut diagnostics = runtime::diagnostics(self);
+            sort_by_position(&mut diagnostics);
+            diagnostics
+        })
+    }
+
+    /// The handle of the token-sequence literal `literal`, or `None` if it
+    /// is not a literal of a function body.
+    pub(crate) fn token_sequence_handle(&self, literal: ExprId) -> Option<TokenSequenceHandle> {
+        self.token_sequences().handle(literal)
+    }
+
+    /// The handles of the token-sequence literals (memoized).
+    fn token_sequences(&self) -> &TokenSequences {
+        self.derived
+            .token_sequences
+            .get_or_init(|| TokenSequences::collect(self))
     }
 
     /// The evaluation sites of the function bodies (memoized).

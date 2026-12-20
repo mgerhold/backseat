@@ -1,0 +1,38 @@
+---
+source: crates/backseat-sema/tests/bir.rs
+expression: dump(TOKEN_SEQUENCES)
+---
+function fn0 make() ~> TokenSequence {
+    local %0: TokenSequence // return place
+    bb0:
+        %0 = const tokens0
+        return
+}
+
+function fn1 emit() ~> Unit {
+    local %0: Unit // return place
+    local %1: TokenSequence
+    local %2: TokenSequence
+    bb0:
+        %1 = const tokens1
+        %2 = call const fn0() on_return bb1
+    bb1:
+        %0 = const unit
+        return
+}
+
+function fn2 one() ~> I32 {
+    local %0: I32 // return place
+    local %1: TokenSequence
+    bb0:
+        %1 = const tokens2
+        %0 = const 1: I32
+        return
+}
+
+function fn3 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 1: I32
+        return
+}

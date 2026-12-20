@@ -1,0 +1,20 @@
+# A call of a compile-time-only function and a token-sequence literal reachable at runtime
+# from `main` are rejected statically (decision 0016 §2). The body of `make` is not reported
+# again through the call.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "a token sequence can only be created at compile time"
+line = 6
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "`make` can only be called at compile time"
+line = 10
+column = 5

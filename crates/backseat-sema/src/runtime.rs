@@ -1,0 +1,282 @@
+//! The runtime call graph and the compile-time-only operations reachable at
+//! runtime (`E0048`; decision 0015-capability-gate, §5, extended by decision
+//! 0016-token-sequences-and-inject, §2).
+//!
+//! The **runtime call graph** starts at `main` and follows the calls in the
+//! runtime contexts of each body: the expressions of expression statements
+//! and the tail expression, outside every `comptime` expression; the
+//! initializers of `comptime let` statements are compile-time contexts. A
+//! function is reachable at runtime if the graph reaches it. Each reachable
+//! function is reached by its shortest chain of runtime calls from `main`,
+//! found breadth-first, with the functions of each level in declaration
+//! order and the calls of each body in source order.
+//!
+//! The **compile-time-only operations** are, in Milestone 3a:
+//!
+//! - a call of a compile-time-only function, whose signature involves
+//!   `TokenSequence` (its return type; functions have no parameters yet);
+//! - a token-sequence literal.
+//!
+//! The calls of the compile-time-only intrinsics `inject` and `read_env`
+//! join them when the intrinsics exist (#210, #213).
+//!
+//! Each compile-time-only operation in a runtime context of a reachable
+//! function is reported once as `E0048`, unless it lies in the argument
+//! list of another reported operation. The graph does not continue through
+//! a reported call, so the body of the called function is not reported
+//! again through it.
+//!
+//! The check is static and runs on the complete program. Its diagnostics
+//! are not errors of the function that contains the operation (decision
+//! 0015, §5): the function's BIR is still built, and compile-time code can
+//! still call it.
+
+use std::collections::{HashMap, HashSet};
+
+use backseat_ast::{Expr, ExprId, FunctionId, Stmt};
+use backseat_base::Span;
+use backseat_diagnostics::Diagnostic;
+
+use crate::database::{Database, Definition};
+use crate::evaluation::chain_note;
+use crate::resolve::{node_span, with_primary};
+use crate::ty::Type;
+use crate::walk::{ExprWalk, WalkEvent};
+
+/// Code of the diagnostic for a compile-time-only operation reachable at
+/// runtime.
+const COMPILE_TIME_ONLY_AT_RUNTIME: &str = "E0048";
+
+/// The largest number of labels on the calls of the runtime chain of an
+/// `E0048` diagnostic, as for the call-stack labels of decision record
+/// 0010-interpreter-and-host-interface, §8.
+const MAX_CHAIN_LABELS: usize = 8;
+
+/// A compile-time-only operation in a runtime context.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Operation {
+    /// The call `call` of the compile-time-only function `callee`.
+    Call {
+        /// The call expression.
+        call: ExprId,
+        /// The called function.
+        callee: FunctionId,
+    },
+    /// The token-sequence literal `literal`.
+    Literal(ExprId),
+}
+
+/// What a runtime context of one body contains: its runtime calls of other
+/// functions and its compile-time-only operations, each in source order.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+struct RuntimeBody {
+    /// The calls of functions that are not compile-time-only, with the
+    /// called function.
+    calls: Vec<(ExprId, FunctionId)>,
+    /// The compile-time-only operations.
+    operations: Vec<Operation>,
+}
+
+/// How the runtime call graph reaches a function other than `main`: the
+/// call in its caller's body, and the caller.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Edge {
+    /// The calling function.
+    caller: FunctionId,
+    /// The call expression.
+    call: ExprId,
+}
+
+/// The `E0048` diagnostics of the database's input.
+pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
+    let Some(Definition::Function(main)) = db.lookup("main") else {
+        return Vec::new();
+    };
+    let order: HashMap<FunctionId, usize> = db
+        .ast()
+        .functions()
+        .enumerate()
+        .map(|(index, (id, _))| (id, index))
+        .collect();
+    let mut parents: HashMap<FunctionId, Edge> = HashMap::new();
+    let mut reached: HashSet<FunctionId> = HashSet::from([main]);
+    let mut level = vec![main];
+    let mut diagnostics = Vec::new();
+    while !level.is_empty() {
+        level.sort_by_key(|function| order.get(function).copied());
+        let mut next = Vec::new();
+        for &function in &level {
+            let body = runtime_body(db, function);
+            for &(call, callee) in &body.calls {
+                if reached.insert(callee) {
+                    parents.insert(
+                        callee,
+                        Edge {
+                            caller: function,
+                            call,
+                        },
+                    );
+                    next.push(callee);
+                }
+            }
+            let chain = chain(&parents, function);
+            for &operation in &body.operations {
+                diagnostics.push(diagnostic(db, main, operation, &chain));
+            }
+        }
+        level = next;
+    }
+    diagnostics
+}
+
+/// Whether `function` is compile-time-only: its signature involves
+/// `TokenSequence` (decision 0016, §2).
+fn is_compile_time_only(db: &Database, function: FunctionId) -> bool {
+    db.function_signature(function)
+        .is_some_and(|signature| *signature.return_type() == Type::TokenSequence)
+}
+
+/// The runtime calls and compile-time-only operations of the runtime
+/// contexts of the body of `function`.
+fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
+    let ast = db.ast();
+    let mut body = RuntimeBody::default();
+    let Some(block) = ast
+        .function(function)
+        .and_then(|function| ast.block(function.body()))
+    else {
+        return body;
+    };
+    // The initializers of `comptime let` statements are compile-time
+    // contexts.
+    let roots = block
+        .statements()
+        .iter()
+        .filter_map(|&statement| match ast.stmt(statement) {
+            Some(Stmt::Expr { expr }) => Some(*expr),
+            Some(Stmt::ComptimeLet { .. }) | None => None,
+        })
+        .chain(block.tail());
+    for root in roots {
+        let mut walk = ExprWalk::new(ast, root);
+        while let Some(event) = walk.next() {
+            let WalkEvent::Enter(id) = event else {
+                continue;
+            };
+            match ast.expr(id) {
+                // The operand of a `comptime` expression is a compile-time
+                // context.
+                Some(Expr::Comptime { .. }) => walk.skip_children(),
+                Some(Expr::TokenSequence(_)) => body.operations.push(Operation::Literal(id)),
+                Some(Expr::Call { callee, .. }) => {
+                    let Some(Definition::Function(called)) = db.resolve_name(*callee) else {
+                        continue;
+                    };
+                    if is_compile_time_only(db, called) {
+                        // Its arguments belong to the reported operation.
+                        body.operations.push(Operation::Call {
+                            call: id,
+                            callee: called,
+                        });
+                        walk.skip_children();
+                    } else {
+                        body.calls.push((id, called));
+                    }
+                }
+                Some(Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error) | None => {}
+            }
+        }
+    }
+    body
+}
+
+/// The runtime chain of `function`: the edges from `main` to it, outermost
+/// first. The chain of `main` is empty.
+fn chain(parents: &HashMap<FunctionId, Edge>, function: FunctionId) -> Vec<(Edge, FunctionId)> {
+    let mut chain = Vec::new();
+    let mut current = function;
+    // Each function has at most one parent and the parents form a tree
+    // rooted at `main`, so the walk ends; the bound only guards against an
+    // inconsistent map.
+    while let Some(&edge) = parents.get(&current)
+        && chain.len() <= parents.len()
+    {
+        chain.push((edge, current));
+        current = edge.caller;
+    }
+    chain.reverse();
+    chain
+}
+
+/// The name of `function` for a diagnostic, or `?` if it has none.
+fn function_name(db: &Database, function: FunctionId) -> String {
+    db.ast()
+        .function(function)
+        .and_then(|function| function.name())
+        .map_or_else(|| "?".to_owned(), |name| name.text().to_owned())
+}
+
+/// The diagnostic `E0048` for `operation`, in the body of the function at
+/// the end of `chain`, which starts at `main` (the function is `main` if
+/// the chain is empty).
+///
+/// The calls of the chain are secondary labels, innermost first, at most
+/// [`MAX_CHAIN_LABELS`]; a note names the whole chain, shortened like the
+/// chain of `E0044` if it has more than eight functions.
+fn diagnostic(
+    db: &Database,
+    main: FunctionId,
+    operation: Operation,
+    chain: &[(Edge, FunctionId)],
+) -> Diagnostic {
+    let mut diagnostic = match operation {
+        Operation::Call { call, callee } => {
+            let name = function_name(db, callee);
+            with_primary(
+                Diagnostic::error(format!("`{name}` can only be called at compile time")),
+                node_span(db, call.into()),
+                "called at runtime here",
+            )
+        }
+        Operation::Literal(literal) => with_primary(
+            Diagnostic::error("a token sequence can only be created at compile time"),
+            node_span(db, literal.into()),
+            "created at runtime here",
+        ),
+    }
+    .with_code(COMPILE_TIME_ONLY_AT_RUNTIME);
+    for &(edge, callee) in chain.iter().rev().take(MAX_CHAIN_LABELS) {
+        if let Some(span) = call_span(db, edge.call) {
+            diagnostic = diagnostic.with_secondary_label(
+                span,
+                format!("`{}` is called at runtime here", function_name(db, callee)),
+            );
+        }
+    }
+    let names: Vec<String> = std::iter::once(main)
+        .chain(chain.iter().map(|&(_, callee)| callee))
+        .map(|function| function_name(db, function))
+        .collect();
+    diagnostic = diagnostic.with_note(format!("runtime call chain: {}", chain_note(&names, false)));
+    match operation {
+        Operation::Call { callee, .. } => {
+            let name = function_name(db, callee);
+            diagnostic
+                .with_note(format!(
+                    "`{name}` returns a `TokenSequence`, which exists only at compile time"
+                ))
+                .with_help(format!(
+                    "call it from a compile-time block or a `comptime let` initializer, \
+                     e.g. `comptime let tokens = {name}();`"
+                ))
+        }
+        Operation::Literal(_) => {
+            diagnostic.with_help("create it in a function that only compile-time code calls")
+        }
+    }
+}
+
+/// The source span of the call `call`, if it has one.
+fn call_span(db: &Database, call: ExprId) -> Option<Span> {
+    node_span(db, call.into())
+}
