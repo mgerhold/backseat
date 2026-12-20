@@ -58,7 +58,9 @@ fn callees(function: &Function) -> Vec<FuncId> {
                 callee: Operand::Constant(Constant::Function(callee)),
                 ..
             } => Some(*callee),
-            TerminatorKind::Return | TerminatorKind::Call { .. } => None,
+            TerminatorKind::Return
+            | TerminatorKind::Call { .. }
+            | TerminatorKind::Intrinsic { .. } => None,
         })
         .collect()
 }

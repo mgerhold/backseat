@@ -7,7 +7,7 @@
 use std::fmt;
 
 use crate::id::{BlockId, FuncId, LocalId};
-use crate::instruction::{BasicBlock, StatementKind, TerminatorKind};
+use crate::instruction::{BasicBlock, Operand, StatementKind, TerminatorKind};
 use crate::program::{Function, Program};
 
 impl Program {
@@ -118,13 +118,29 @@ fn write_block(f: &mut fmt::Formatter<'_>, id: BlockId, block: &BasicBlock) -> f
             target,
         }) => {
             write!(f, "        {destination} = call {callee}(")?;
-            for (index, arg) in args.iter().enumerate() {
-                if index > 0 {
-                    f.write_str(", ")?;
-                }
-                write!(f, "{arg}")?;
-            }
+            write_args(f, args)?;
+            writeln!(f, ") on_return {target}")
+        }
+        Some(TerminatorKind::Intrinsic {
+            intrinsic,
+            args,
+            destination,
+            target,
+        }) => {
+            write!(f, "        {destination} = intrinsic {intrinsic}(")?;
+            write_args(f, args)?;
             writeln!(f, ") on_return {target}")
         }
     }
+}
+
+/// Writes the arguments `args` of a call, separated by commas.
+fn write_args(f: &mut fmt::Formatter<'_>, args: &[Operand]) -> fmt::Result {
+    for (index, arg) in args.iter().enumerate() {
+        if index > 0 {
+            f.write_str(", ")?;
+        }
+        write!(f, "{arg}")?;
+    }
+    Ok(())
 }

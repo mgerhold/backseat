@@ -53,6 +53,9 @@ impl Host for TokenHost {
             .cloned()
             .ok_or_else(|| Refusal::Internal(format!("unknown function {function}")).into())
     }
+    fn read_env(&self, _name: TokenSequenceHandle) -> Result<i32, HostError> {
+        Err(Refusal::Internal("read_env is not supported by this host".to_owned()).into())
+    }
 }
 
 /// A function `name(params) ~> TokenSequence` that returns the constant of `handle`.

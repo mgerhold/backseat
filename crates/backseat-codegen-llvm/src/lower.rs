@@ -182,7 +182,8 @@ fn internal(message: impl Display) -> LoweringError {
 ///   *involves* it, because its return type, a parameter or another local has the type
 ///   [`Type::TokenSequence`] or an instruction uses a [`Constant::TokenSequence`], keeps its
 ///   place in the module but gets a body that only traps: a call of `llvm.trap` followed by
-///   `unreachable`. A `TokenSequence` return type is lowered as `void`, and a `TokenSequence`
+///   `unreachable`. So does a function that calls a compiler intrinsic (decision 0015, §5),
+///   which is compile-time-only; every intrinsic takes a token sequence anyway. A `TokenSequence` return type is lowered as `void`, and a `TokenSequence`
 ///   parameter is left out like a unit parameter. Semantic analysis guarantees that the native
 ///   program never executes such a function (`E0048`); a function that merely calls a function
 ///   returning another type is lowered normally.
@@ -194,7 +195,7 @@ fn internal(message: impl Display) -> LoweringError {
 /// - Each BIR block `bbk` becomes an LLVM block `bbk`. An assignment becomes a `store`, `return`
 ///   loads the return place and returns it (`ret void` in a unit function), and a call
 ///   terminator becomes an LLVM `call` whose result is stored in the destination, followed by a
-///   branch to the call's target block.
+///   branch to the call's target block. An operand that copies a place loads its local.
 ///
 /// # Validation
 ///
@@ -363,6 +364,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
             .collect();
         let body = FunctionBody {
             lowerer: self,
+            function,
             slots: self.allocate_locals(function, start)?,
             blocks,
             return_type: function.return_type(),
@@ -453,7 +455,8 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
 
 /// Whether `function` involves `TokenSequence` (decision 0016, §2): its return type, a
 /// parameter or another local has the type, or a statement or terminator uses a token-sequence
-/// constant.
+/// constant; or whether it calls an intrinsic, which is compile-time-only (decision 0015, §5).
+/// Such a function is lowered with a body that traps.
 fn involves_token_sequence(function: &Function) -> bool {
     let is_tokens =
         |operand: &Operand| matches!(operand, Operand::Constant(Constant::TokenSequence(_)));
@@ -475,6 +478,7 @@ fn involves_token_sequence(function: &Function) -> bool {
                         TerminatorKind::Call { callee, args, .. } => {
                             is_tokens(callee) || args.iter().any(is_tokens)
                         }
+                        TerminatorKind::Intrinsic { .. } => true,
                     })
         })
 }
@@ -483,6 +487,8 @@ fn involves_token_sequence(function: &Function) -> bool {
 struct FunctionBody<'l, 'a, 'ctx> {
     /// The program-wide lowering state.
     lowerer: &'l Lowerer<'a, 'ctx>,
+    /// The lowered BIR function.
+    function: &'l Function,
     /// The storage of each local, indexed by [`LocalId`]; `None` for locals without data.
     slots: Vec<Option<PointerValue<'ctx>>>,
     /// The LLVM block of each BIR block, indexed by [`BlockId`].
@@ -536,7 +542,7 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
     /// Lowers the assignment `place = value`.
     fn assign(&self, place: Place, value: Operand) -> Result<(), LoweringError> {
         match (self.slot(place.local())?, value) {
-            (Some(slot), Operand::Constant(Constant::I32(_))) => {
+            (Some(slot), Operand::Constant(Constant::I32(_)) | Operand::Copy(_)) => {
                 self.builder()
                     .build_store(slot, self.i32_operand(value)?)
                     .map_err(internal)?;
@@ -544,6 +550,7 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
             }
             // Function references and the unit value carry no data.
             (None, Operand::Constant(Constant::Function(_) | Constant::Unit)) => Ok(()),
+            (None, Operand::Copy(source)) if self.slot(source.local())?.is_none() => Ok(()),
             _ => Err(internal(format!(
                 "cannot store {value} in {place}: types differ"
             ))),
@@ -557,6 +564,15 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
                 .lowerer
                 .i32_type()
                 .const_int(u64::from(value.cast_unsigned()), false)),
+            Operand::Copy(place) => Ok(self
+                .builder()
+                .build_load(
+                    self.lowerer.i32_type(),
+                    self.data_slot(place.local())?,
+                    "copy",
+                )
+                .map_err(internal)?
+                .into_int_value()),
             Operand::Constant(
                 Constant::Unit | Constant::TokenSequence(_) | Constant::Function(_),
             ) => Err(internal(format!("{operand} is not an I32 value"))),
@@ -594,7 +610,7 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
                 // Unit arguments are erased.
                 let args = args
                     .iter()
-                    .filter(|arg| arg.ty() != Type::Unit)
+                    .filter(|arg| arg.ty(self.function) != Some(Type::Unit))
                     .map(|&arg| self.i32_operand(arg).map(Into::into))
                     .collect::<Result<Vec<BasicMetadataValueEnum<'ctx>>, _>>()?;
                 let function = self.lowerer.function(callee)?;
@@ -614,6 +630,12 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
                     self.builder().build_store(slot, result).map_err(internal)?;
                 }
                 self.branch(*target)?;
+            }
+            // A function that calls an intrinsic is lowered as a trap.
+            TerminatorKind::Intrinsic { intrinsic, .. } => {
+                return Err(internal(format!(
+                    "the call of the intrinsic {intrinsic} cannot be lowered"
+                )));
             }
         }
         Ok(())

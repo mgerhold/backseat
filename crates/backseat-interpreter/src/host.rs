@@ -1,9 +1,11 @@
 //! The compiler host interface through which the interpreter obtains
-//! checked BIR.
+//! checked BIR and requests the operations of intrinsics.
 
 use std::rc::Rc;
 
-use backseat_ir::{FuncId, Function};
+use backseat_ir::{FuncId, Function, TokenSequenceHandle};
+
+use crate::policy::Capability;
 
 /// The services the compiler provides to an evaluation (decision 0010 §4).
 ///
@@ -22,6 +24,23 @@ pub trait Host {
     /// the function: a [`Refusal`] fails the evaluation, a canceled or
     /// abandoned request stops it.
     fn function(&self, function: FuncId) -> Result<Rc<Function>, HostError>;
+
+    /// Serves the intrinsic `read_env` (decision 0015 §2): the value of the
+    /// environment variable named by the token sequence `name`.
+    ///
+    /// The interpreter passes the handle through without looking into it;
+    /// the host resolves it, checks that the execution policy grants
+    /// reading the variable (the capability gate, decision 0015 §4) and
+    /// reads it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`HostError`] if the host does not serve the request: a
+    /// request that is not granted is refused with [`Refusal::Denied`], a
+    /// malformed name or a value that is unset or not an `I32` with
+    /// [`Refusal::Rejected`], and a host that does not support the
+    /// intrinsic refuses with [`Refusal::Internal`].
+    fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError>;
 }
 
 /// Why the host did not serve a request (decision 0010 §4, amended by
@@ -76,9 +95,26 @@ pub enum Refusal {
     /// A violated compiler invariant, described for the internal error
     /// without the prefix `internal compiler error: `, which
     /// [`EvaluationErrorKind`](crate::EvaluationErrorKind) adds when it
-    /// reports the error.
+    /// reports the error. A host that does not support an intrinsic refuses
+    /// its request with this error (decision 0015 §5).
     #[error("{0}")]
     Internal(String),
+    /// The request needs a capability that the execution policy does not
+    /// grant (the capability gate, decision 0015 §4). The host performed
+    /// nothing.
+    #[error("the capability `{}` is not granted", format_capability(.0))]
+    Denied(Capability),
+    /// The host rejected the request, for example a failed intrinsic; it
+    /// recorded why and reports it (decision 0014 §8, decision 0015 §4).
+    #[error("the host rejected the request")]
+    Rejected,
+}
+
+/// Formats a capability as in diagnostics, e.g. `ReadEnv(PORT)`.
+fn format_capability(capability: &Capability) -> String {
+    match capability {
+        Capability::ReadEnv(name) => format!("ReadEnv({name})"),
+    }
 }
 
 /// Formats a cycle as e.g. `fn0 → fn1 → fn0`.
@@ -106,6 +142,14 @@ mod tests {
             "compile-time evaluation depends on its own result (cycle: fn0 → fn1 → fn0)"
         );
         assert_eq!(Refusal::Internal("broken".to_owned()).to_string(), "broken");
+        assert_eq!(
+            Refusal::Denied(Capability::ReadEnv("PORT".to_owned())).to_string(),
+            "the capability `ReadEnv(PORT)` is not granted"
+        );
+        assert_eq!(
+            Refusal::Rejected.to_string(),
+            "the host rejected the request"
+        );
         assert_eq!(
             HostError::from(Refusal::HasErrors),
             HostError::Refused(Refusal::HasErrors)

@@ -6,6 +6,8 @@ use std::fmt;
 use backseat_base::Span;
 
 use crate::id::{BlockId, FuncId, LocalId};
+use crate::intrinsic::Intrinsic;
+use crate::program::{Function, LocalDecl};
 use crate::ty::{Constant, Type};
 
 /// A memory location that can be read or assigned.
@@ -49,21 +51,30 @@ impl fmt::Display for Place {
 
 /// A value used by an instruction: an assigned value or a call argument.
 ///
-/// Milestone 1 only uses constants. Reading a place will be added as
-/// separate operand kinds (e.g. a copy and a move of a place) once the
-/// ownership semantics define them; this enum is where they go.
+/// An operand is a constant or the copy of a place. Every BIR type is
+/// copyable so far (`I32`, `Unit`, token-sequence handles and function
+/// references carry no ownership), so reading a place is a copy; a move
+/// will be added as a separate operand kind once the ownership semantics
+/// define it. In an error-free program, semantic analysis copies a place
+/// only to pass the result of a call to an intrinsic (decision
+/// 0015-capability-gate, §2), for example `read_env(make())`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Operand {
     /// A constant value.
     Constant(Constant),
+    /// The value of a place, which must be assigned, copied.
+    Copy(Place),
 }
 
 impl Operand {
-    /// Type of the operand's value.
+    /// Type of the operand's value in `function`: the type of a constant, or
+    /// the type of the copied place's local; `None` if `function` does not
+    /// declare that local.
     #[must_use]
-    pub const fn ty(self) -> Type {
+    pub fn ty(self, function: &Function) -> Option<Type> {
         match self {
-            Self::Constant(constant) => constant.ty(),
+            Self::Constant(constant) => Some(constant.ty()),
+            Self::Copy(place) => function.local(place.local()).map(LocalDecl::ty),
         }
     }
 }
@@ -74,11 +85,12 @@ impl From<Constant> for Operand {
     }
 }
 
-/// Formats the operand, e.g. `const 42: I32`.
+/// Formats the operand, e.g. `const 42: I32` or `copy %1`.
 impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Constant(constant) => constant.fmt(f),
+            Self::Copy(place) => write!(f, "copy {place}"),
         }
     }
 }
@@ -166,6 +178,24 @@ impl Terminator {
         })
     }
 
+    /// Creates the terminator
+    /// `destination = intrinsic intrinsic(args) on_return target` for a call
+    /// of the intrinsic `intrinsic`, without a source span.
+    #[must_use]
+    pub const fn intrinsic(
+        intrinsic: Intrinsic,
+        args: Vec<Operand>,
+        destination: Place,
+        target: BlockId,
+    ) -> Self {
+        Self::new(TerminatorKind::Intrinsic {
+            intrinsic,
+            args,
+            destination,
+            target,
+        })
+    }
+
     /// Returns the terminator with its source span set to `span`.
     #[must_use]
     pub const fn with_span(mut self, span: Span) -> Self {
@@ -201,6 +231,27 @@ pub enum TerminatorKind {
         /// return type.
         destination: Place,
         /// The block executed after the call returns.
+        target: BlockId,
+    },
+    /// Calls the compiler intrinsic `intrinsic` with `args`, stores its
+    /// result in `destination` and continues at `target` (decision
+    /// 0015-capability-gate, §2).
+    ///
+    /// An intrinsic is not a function, so this is not a [`Call`](Self::Call)
+    /// with a function operand: the intrinsic has no [`FuncId`] and no
+    /// body. The interpreter executes it in one step without pushing a
+    /// frame, by calling the host method of the intrinsic; native code
+    /// generation lowers it as a trap, because semantic analysis rejects
+    /// every intrinsic call that the native program could execute.
+    Intrinsic {
+        /// The called intrinsic.
+        intrinsic: Intrinsic,
+        /// The arguments, one per parameter of the intrinsic.
+        args: Vec<Operand>,
+        /// Receives the intrinsic's result; its type is the intrinsic's
+        /// return type.
+        destination: Place,
+        /// The block executed after the intrinsic returns.
         target: BlockId,
     },
 }
@@ -276,8 +327,37 @@ mod tests {
 
     #[test]
     fn operand_has_the_type_of_its_constant() {
+        let function = Function::new("f", [], Type::Unit).unwrap();
         let operand = Operand::from(Constant::I32(5));
-        assert_eq!(operand.ty(), Type::I32);
+        assert_eq!(operand.ty(&function), Some(Type::I32));
         assert_eq!(operand.to_string(), "const 5: I32");
+    }
+
+    #[test]
+    fn copies_have_the_type_of_their_local() {
+        let mut function = Function::new("f", [], Type::Unit).unwrap();
+        let local = function.add_local(Type::TokenSequence).unwrap();
+        let copy = Operand::Copy(local.into());
+        assert_eq!(copy.ty(&function), Some(Type::TokenSequence));
+        assert_eq!(copy.to_string(), "copy %1");
+        assert_eq!(Operand::Copy(LocalId::new(2).into()).ty(&function), None);
+    }
+
+    #[test]
+    fn intrinsic_terminators_have_no_span_by_default() {
+        let terminator = Terminator::intrinsic(
+            Intrinsic::ReadEnv,
+            Vec::new(),
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(1),
+        );
+        assert_eq!(terminator.span, None);
+        assert!(matches!(
+            terminator.kind,
+            TerminatorKind::Intrinsic {
+                intrinsic: Intrinsic::ReadEnv,
+                ..
+            }
+        ));
     }
 }

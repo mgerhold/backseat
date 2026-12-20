@@ -8,8 +8,8 @@
 use backseat_base::Target;
 use backseat_codegen_llvm::{LlvmContext, LoweringError, lower_program};
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Program, Statement, Terminator,
-    TokenSequenceHandle, Type,
+    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, Program,
+    Statement, Terminator, TokenSequenceHandle, Type,
 };
 
 /// Lowers `program` for `x86_64-unknown-linux-gnu` into a module named `test.bs` and returns
@@ -341,6 +341,71 @@ fn functions_involving_token_sequences_trap() {
     .unwrap();
     program.add_function(port).unwrap();
     program.add_function(constant_function("main", 42)).unwrap();
+
+    insta::assert_snapshot!(lower(&program).unwrap());
+}
+
+#[test]
+fn copies_load_locals_and_intrinsic_calls_trap() {
+    let mut program = Program::new();
+    // `port() ~> I32` reads `PORT`: an intrinsic call is compile-time only, so the function is
+    // lowered as a trap.
+    let mut port = Function::new("port", [], Type::I32).unwrap();
+    port.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::intrinsic(
+            Intrinsic::ReadEnv,
+            vec![Constant::TokenSequence(TokenSequenceHandle::new(0)).into()],
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    port.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(port).unwrap();
+
+    // `first(%1: I32, %2: Unit) ~> I32` returns a copy of its first parameter.
+    let mut first = Function::new("first", [Type::I32, Type::Unit], Type::I32).unwrap();
+    first
+        .add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Operand::Copy(LocalId::new(1).into()),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+    let first = program.add_function(first).unwrap();
+
+    // `main` passes copies of an `I32` local and a unit local, which is left out of the call.
+    let mut main = Function::new("main", [], Type::I32).unwrap();
+    let value = main.add_local(Type::I32).unwrap();
+    let unit = main.add_local(Type::Unit).unwrap();
+    let copied = main.add_local(Type::Unit).unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        vec![
+            Statement::assign(value.into(), Constant::I32(42).into()),
+            Statement::assign(unit.into(), Constant::Unit.into()),
+            Statement::assign(copied.into(), Operand::Copy(unit.into())),
+        ],
+        Terminator::call(
+            first,
+            vec![Operand::Copy(value.into()), Operand::Copy(unit.into())],
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(main).unwrap();
 
     insta::assert_snapshot!(lower(&program).unwrap());
 }

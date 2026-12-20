@@ -24,6 +24,21 @@
 //!   caller at the start of the terminator's target block.
 //! - **Steps:** each iteration of the loop executes one step, a single BIR
 //!   statement or terminator.
+//! - **Operands:** a constant evaluates to its [`Value`]; a copy of a place
+//!   reads the value of its local, which must be assigned.
+//!
+//! # Intrinsics
+//!
+//! A call of an intrinsic (decision 0015, `docs/decisions/0015-capability-gate.md`,
+//! §2) is a terminator of its own. Executing it costs one step and pushes no
+//! frame, so it does not count against the call depth: the evaluator
+//! evaluates the arguments, calls the [`Host`] method of the intrinsic
+//! (`read_env` calls [`Host::read_env`] with the token-sequence handle,
+//! which it never looks into), stores the returned value in the
+//! terminator's destination and continues at its target block. Every
+//! external operation goes through such a host method, which checks the
+//! capability gate; the interpreter ignores the policy's
+//! [`capabilities`](ExecutionPolicy::capabilities), which are data.
 //!
 //! # Token sequences
 //!
@@ -41,7 +56,8 @@
 //!
 //! Every evaluation runs with an [`ExecutionPolicy`] (decision 0011,
 //! `docs/decisions/0011-execution-policy.md`): a step budget, a call-depth
-//! limit and a [`CancellationFlag`]. The defaults are 10 000 000 steps and
+//! limit, a [`CancellationFlag`] and the set of [`Capability`]s granted to
+//! compile-time code (decision 0015 §1), empty by default. The defaults are 10 000 000 steps and
 //! 1024 frames. The policy's nesting limit of evaluations
 //! ([`ExecutionPolicy::max_evaluation_nesting`]) is checked by the host,
 //! not by the interpreter.
@@ -101,7 +117,13 @@
 //!
 //! If a call fails, the failing call is the innermost entry of the stack:
 //! the callee and the span of the failing call terminator, although no frame
-//! was pushed for it. This holds for a request the host refuses
+//! was pushed for it. If a call of an intrinsic fails, its innermost entry
+//! has no function (an intrinsic has none) and the span of the intrinsic
+//! terminator; a refused request of an intrinsic is a [`Refusal`] like a
+//! refused callee: [`Refusal::Denied`] when the capability gate denies it,
+//! [`Refusal::Rejected`] when the host rejects it for a reason it records,
+//! and [`Refusal::Internal`] when the host does not support the intrinsic
+//! (decision 0015 §4, §5). This holds for a request the host refuses
 //! ([`HostError`], whether it fails or stops the evaluation), for a call that would exceed the call-depth limit and
 //! for internal errors when entering the callee (a wrong
 //! argument count or argument type). A callee operand that is not a
@@ -120,7 +142,7 @@ mod value;
 pub use error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError, Stopped};
 pub use eval::evaluate;
 pub use host::{Host, HostError, Refusal};
-pub use policy::{CancellationFlag, ExecutionPolicy};
+pub use policy::{CancellationFlag, Capability, ExecutionPolicy};
 pub use value::Value;
 
 /// The handle of a token sequence that the host owns (decision 0016 §2),

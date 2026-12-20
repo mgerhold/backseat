@@ -4,8 +4,8 @@
 
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Program, Statement, Terminator,
-    TokenSequenceHandle, Type,
+    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, Program,
+    Statement, Terminator, TokenSequenceHandle, Type,
 };
 
 /// The BIR of the Milestone 1 reference program `examples/answer.bs`:
@@ -200,6 +200,72 @@ fn token_sequence_type_and_value() {
     ))
     .unwrap();
     program.add_function(emit).unwrap();
+
+    assert_eq!(program.validate(), Ok(()));
+    insta::assert_snapshot!(program.dump());
+}
+
+#[test]
+fn intrinsic_calls_and_copies() {
+    // `function port() ~> I32 { read_env(`{ PORT }`) }` with the argument
+    // as a constant, and `read_env(make())` with the argument copied from
+    // the local that receives the result of `make`.
+    let mut program = Program::new();
+    let mut port = Function::new("port", [], Type::I32).unwrap();
+    port.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::intrinsic(
+            Intrinsic::ReadEnv,
+            vec![Constant::TokenSequence(TokenSequenceHandle::new(0)).into()],
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    port.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(port).unwrap();
+
+    let mut make = Function::new("make", [], Type::TokenSequence).unwrap();
+    make.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::TokenSequence(TokenSequenceHandle::new(1)).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let make = program.add_function(make).unwrap();
+
+    let mut indirect = Function::new("indirect", [], Type::I32).unwrap();
+    let tokens = indirect.add_local(Type::TokenSequence).unwrap();
+    indirect
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::call(make, Vec::new(), tokens.into(), BlockId::new(1)),
+        ))
+        .unwrap();
+    indirect
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::intrinsic(
+                Intrinsic::ReadEnv,
+                vec![Operand::Copy(tokens.into())],
+                LocalId::RETURN_PLACE.into(),
+                BlockId::new(2),
+            ),
+        ))
+        .unwrap();
+    indirect
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::return_(),
+        ))
+        .unwrap();
+    program.add_function(indirect).unwrap();
 
     assert_eq!(program.validate(), Ok(()));
     insta::assert_snapshot!(program.dump());

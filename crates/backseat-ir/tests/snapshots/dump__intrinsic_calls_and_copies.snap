@@ -1,0 +1,29 @@
+---
+source: crates/backseat-ir/tests/dump.rs
+expression: program.dump()
+---
+function fn0 port() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = intrinsic read_env(const tokens0) on_return bb1
+    bb1:
+        return
+}
+
+function fn1 make() ~> TokenSequence {
+    local %0: TokenSequence // return place
+    bb0:
+        %0 = const tokens1
+        return
+}
+
+function fn2 indirect() ~> I32 {
+    local %0: I32 // return place
+    local %1: TokenSequence
+    bb0:
+        %1 = call const fn1() on_return bb1
+    bb1:
+        %0 = intrinsic read_env(copy %1) on_return bb2
+    bb2:
+        return
+}

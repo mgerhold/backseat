@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/capability_gate.rs
+expression: analyzed.rendered()
+---
+[E0046] Error: environment variable `PORT` is not set
+   ╭─[ port.bs:2:5 ]
+   │
+ 2 │     read_env(`{ PORT }`)
+   │     ──────────┬─────────  
+   │               ╰─────────── read at compile time here
+   │ 
+ 6 │     comptime port()
+   │     ───────┬────┬──  
+   │            ╰───────── evaluated at compile time here
+   │                 │    
+   │                 ╰──── in `port`, called here
+   │ 
+   │ Help: set `PORT` to a decimal integer from -2147483648 to 2147483647
+───╯

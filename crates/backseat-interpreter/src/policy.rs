@@ -1,11 +1,29 @@
 //! The execution policy of an evaluation: its budgets, the nesting limit of
-//! evaluations and its cancellation flag (decision 0011).
+//! evaluations, its cancellation flag (decision 0011) and the capabilities
+//! granted to compile-time code (decision 0015 §1).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The limits and the cancellation hook of one evaluation (decision 0011
-/// §1–§3).
+/// An external operation that compile-time code may be granted (decision
+/// 0015 §1).
+///
+/// A capability is data: holding one gives the interpreter no access to
+/// anything. The host checks each request of compile-time code against the
+/// capabilities of the [`ExecutionPolicy`] and refuses it with
+/// [`Refusal::Denied`](crate::Refusal::Denied) unless it is granted.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Capability {
+    /// Reading the environment variable with this name through the
+    /// intrinsic `read_env` (provisional). Granting one name grants nothing
+    /// else; a name that is not a Backseat identifier never matches a
+    /// request, because a request names an identifier.
+    ReadEnv(String),
+}
+
+/// The limits, the cancellation hook and the granted capabilities of one
+/// evaluation (decision 0011 §1–§3, decision 0015 §1).
 ///
 /// Every evaluation starts with the full budgets. Zero limits are allowed:
 /// with `max_steps = 0` the evaluation fails before its first step, and with
@@ -34,6 +52,10 @@ pub struct ExecutionPolicy {
     /// The flag checked before every step; once set, the evaluation stops
     /// with [`Stopped::Canceled`](crate::Stopped::Canceled).
     pub cancellation: CancellationFlag,
+    /// The capabilities granted to compile-time code; empty by default, so
+    /// nothing is granted. The host checks them; the interpreter ignores
+    /// them.
+    pub capabilities: BTreeSet<Capability>,
 }
 
 impl ExecutionPolicy {
@@ -46,14 +68,15 @@ impl ExecutionPolicy {
 }
 
 impl Default for ExecutionPolicy {
-    /// The default budgets and nesting limit, and a fresh, unset
-    /// cancellation flag.
+    /// The default budgets and nesting limit, a fresh, unset cancellation
+    /// flag and no granted capabilities.
     fn default() -> Self {
         Self {
             max_steps: Self::DEFAULT_MAX_STEPS,
             max_call_depth: Self::DEFAULT_MAX_CALL_DEPTH,
             max_evaluation_nesting: Self::DEFAULT_MAX_EVALUATION_NESTING,
             cancellation: CancellationFlag::default(),
+            capabilities: BTreeSet::new(),
         }
     }
 }
@@ -97,6 +120,26 @@ mod tests {
         assert_eq!(policy.max_call_depth, 1024);
         assert_eq!(policy.max_evaluation_nesting, 64);
         assert!(!policy.cancellation.is_canceled());
+        assert!(policy.capabilities.is_empty());
+    }
+
+    #[test]
+    fn capabilities_are_ordered_and_granted_once() {
+        let policy = ExecutionPolicy {
+            capabilities: BTreeSet::from([
+                Capability::ReadEnv("PORT".to_owned()),
+                Capability::ReadEnv("HOST".to_owned()),
+                Capability::ReadEnv("PORT".to_owned()),
+            ]),
+            ..ExecutionPolicy::default()
+        };
+        assert_eq!(
+            policy.capabilities.iter().collect::<Vec<_>>(),
+            [
+                &Capability::ReadEnv("HOST".to_owned()),
+                &Capability::ReadEnv("PORT".to_owned()),
+            ]
+        );
     }
 
     #[test]
