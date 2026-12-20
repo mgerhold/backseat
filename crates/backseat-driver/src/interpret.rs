@@ -74,10 +74,16 @@ pub(crate) fn failure_message(db: &Database, error: &EvaluationError) -> String 
 }
 
 /// Collapses consecutive entries of `stack` with the same function into one entry with their
-/// count. The entry frame (`None`) is `main` itself.
+/// count. The entry frame (`None`, the last entry) is `main` itself. Any other entry without a
+/// function is the call of an intrinsic that the host refused (decision 0015-capability-gate,
+/// §4); it is no function of the program and is left out.
 fn collapse(stack: &[FrameInfo]) -> Vec<(Option<FuncId>, usize)> {
     let mut entries: Vec<(Option<FuncId>, usize)> = Vec::new();
-    for frame in stack {
+    let last = stack.len().saturating_sub(1);
+    for (index, frame) in stack.iter().enumerate() {
+        if frame.function.is_none() && index != last {
+            continue;
+        }
         match entries.last_mut() {
             Some((function, count)) if *function == frame.function => {
                 *count = count.saturating_add(1);
@@ -183,6 +189,29 @@ mod tests {
         assert_eq!(
             failure_message(&database(), &error),
             "interpreting `main` failed: internal compiler error: broken"
+        );
+    }
+
+    #[test]
+    fn a_refused_intrinsic_call_is_not_named_as_a_frame() {
+        // `read_env` refused in `g`, called from `main`: the innermost entry is the intrinsic
+        // call, which has no function, and the last entry is the entry frame.
+        let error = EvaluationError {
+            kind: EvaluationErrorKind::Host(Refusal::Rejected),
+            stack: vec![frame(None), frame(Some(1)), frame(None)],
+        };
+        assert_eq!(
+            failure_message(&database(), &error),
+            "interpreting `main` failed: the host rejected the request \
+             (in `g`, called from `main`)"
+        );
+        let error = EvaluationError {
+            kind: EvaluationErrorKind::Host(Refusal::Rejected),
+            stack: vec![frame(None), frame(None)],
+        };
+        assert_eq!(
+            failure_message(&database(), &error),
+            "interpreting `main` failed: the host rejected the request (in `main`)"
         );
     }
 }

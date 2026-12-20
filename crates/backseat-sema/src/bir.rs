@@ -13,6 +13,11 @@
 //!   (`const tokens0`; decision 0016-token-sequences-and-inject, §2).
 //! - A call becomes a call terminator whose callee is the called function's
 //!   constant; the code after the call continues in a fresh block.
+//! - A call of an intrinsic becomes an intrinsic terminator (decision
+//!   0015-capability-gate, §2), `%0 = intrinsic read_env(const tokens0)
+//!   on_return bb1`. Each argument is evaluated first, in source order:
+//!   one that is not a call is the constant it evaluates to, and a call is
+//!   evaluated into a fresh local, which the argument copies (`copy %1`).
 //! - A transfer (a `comptime` expression in a runtime context) becomes an
 //!   assignment of the constant of its memoized value; a `comptime let`
 //!   statement becomes nothing (decision record
@@ -60,6 +65,7 @@ use crate::evaluation::{Canceled, EvaluationInternalError, EvaluationSite};
 use crate::resolve::node_span;
 use crate::scope::Context;
 use crate::ty::Type;
+use crate::typeck::intrinsic_callee;
 
 /// The result of the query [`Database::bir`]: the checked BIR program of a
 /// file, or why there is none.
@@ -665,27 +671,37 @@ impl Builder<'_> {
     /// Appends the evaluation of `expr` into `destination` to `body`.
     ///
     /// A literal, the token-sequence literal included, is assigned in the
-    /// current block. A call finishes the
-    /// current block and continues in the next one. Arguments are never
-    /// evaluated: Milestone 1 functions have no parameters, so no call of an
-    /// error-free file has arguments, and the callee is always a name. A
-    /// transfer assigns the constant of its memoized value. A name assigns
-    /// the constant of the function or, in a compile-time context, of the
-    /// binding's memoized value.
+    /// current block. A call finishes the current block and continues in
+    /// the next one. The arguments of a function call are never evaluated:
+    /// Milestone 1 functions have no parameters, so no call of an
+    /// error-free file has arguments, and the callee is always a name. The
+    /// arguments of an intrinsic call are evaluated first
+    /// ([`operand`](Self::operand)). A transfer assigns the constant of its
+    /// memoized value. A name assigns the constant of the function or, in a
+    /// compile-time context, of the binding's memoized value.
     fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), BuildFailure> {
         let node = self.db.ast().expr(expr).ok_or_else(|| missing_node(expr))?;
         match node {
-            Expr::IntLiteral(value) => {
-                let value = value
-                    .to_u64()
-                    .and_then(|value| i32::try_from(value).ok())
-                    .ok_or(BirBuildError::LiteralOutOfRange { expr })?;
-                body.assign(destination, Constant::I32(value), self.span(expr));
-                Ok(())
-            }
             Expr::Call { callee, args } => {
                 if args.is_malformed() {
                     return Err(artifact(expr).into());
+                }
+                if let Some(intrinsic) = intrinsic_callee(self.db, *callee) {
+                    let args = args
+                        .iter()
+                        .map(|&arg| self.operand(body, arg))
+                        .collect::<Result<Vec<Operand>, BuildFailure>>()?;
+                    let target = body.next_block()?;
+                    body.finish(Terminator {
+                        kind: TerminatorKind::Intrinsic {
+                            intrinsic,
+                            args,
+                            destination,
+                            target,
+                        },
+                        span: self.span(expr),
+                    })?;
+                    return Ok(());
                 }
                 if !args.is_empty() {
                     return Err(BirBuildError::UnexpectedArguments { expr }.into());
@@ -704,13 +720,55 @@ impl Builder<'_> {
                     },
                     span: self.span(expr),
                 })?;
-                Ok(())
             }
-            Expr::Name(_) => {
-                let value = self.name_value(expr)?;
+            Expr::IntLiteral(_)
+            | Expr::Name(_)
+            | Expr::Comptime { .. }
+            | Expr::Unit
+            | Expr::TokenSequence(_)
+            | Expr::Error => {
+                let value = self.constant(expr, node)?;
                 body.assign(destination, value, self.span(expr));
-                Ok(())
             }
+        }
+        Ok(())
+    }
+
+    /// The operand of the argument `expr` of an intrinsic call: the constant
+    /// that an expression other than a call evaluates to, or a copy of the
+    /// fresh local of its type that a call is evaluated into, appended to
+    /// `body`.
+    fn operand(&self, body: &mut Body, expr: ExprId) -> Result<Operand, BuildFailure> {
+        let node = self.db.ast().expr(expr).ok_or_else(|| missing_node(expr))?;
+        if let Expr::Call { .. } = node {
+            let ty = self
+                .db
+                .type_of_now(expr)
+                .and_then(|ty| self.signatures.lower_type(&ty));
+            let Some(ty) = ty else {
+                return Err(self.untyped(expr));
+            };
+            let local = body.function.add_local(ty)?;
+            self.expr(body, expr, local.into())?;
+            return Ok(Operand::Copy(local.into()));
+        }
+        Ok(self.constant(expr, node)?.into())
+    }
+
+    /// The constant that the expression `expr` with the node `node`, which
+    /// is not a call, evaluates to: the value of a literal, the constant of
+    /// a name ([`name_value`](Self::name_value)), or the memoized value of a
+    /// transfer.
+    fn constant(&self, expr: ExprId, node: &Expr) -> Result<Constant, BuildFailure> {
+        match node {
+            Expr::IntLiteral(value) => {
+                let value = value
+                    .to_u64()
+                    .and_then(|value| i32::try_from(value).ok())
+                    .ok_or(BirBuildError::LiteralOutOfRange { expr })?;
+                Ok(Constant::I32(value))
+            }
+            Expr::Name(_) => self.name_value(expr),
             Expr::Comptime { .. } => {
                 // A nested `comptime` is reported by the parser (decision
                 // 0009-compile-time-expressions, §5).
@@ -721,26 +779,18 @@ impl Builder<'_> {
                     .db
                     .memoized_value(EvaluationSite::Transfer(expr))
                     .ok_or(BuildFailure::MissingValue)?;
-                body.assign(destination, value.into(), self.span(expr));
-                Ok(())
+                Ok(value.into())
             }
-            Expr::Unit => {
-                body.assign(destination, Constant::Unit, self.span(expr));
-                Ok(())
-            }
+            Expr::Unit => Ok(Constant::Unit),
             Expr::TokenSequence(_) => {
                 let handle = self
                     .db
                     .token_sequence_handle(expr)
                     .ok_or(BirBuildError::MissingTokenSequenceHandle { expr })?;
-                body.assign(
-                    destination,
-                    Constant::TokenSequence(handle),
-                    self.span(expr),
-                );
-                Ok(())
+                Ok(Constant::TokenSequence(handle))
             }
-            Expr::Error => Err(artifact(expr).into()),
+            // Calls are built by `expr`, which never asks for their constant.
+            Expr::Call { .. } | Expr::Error => Err(artifact(expr).into()),
         }
     }
 
@@ -769,7 +819,7 @@ impl Builder<'_> {
                     .ok_or(BuildFailure::MissingValue)?;
                 Ok(value.into())
             }
-            Some(Definition::BuiltinType(_)) | None => {
+            Some(Definition::BuiltinType(_) | Definition::Intrinsic(_)) | None => {
                 Err(BirBuildError::NameAsValue { expr }.into())
             }
         }
@@ -789,9 +839,10 @@ impl Builder<'_> {
         match self.db.ast().expr(expr) {
             Some(Expr::Name(_)) => match self.db.resolve_name_now(expr) {
                 Some(Definition::Function(function)) => self.signatures.func_id(function),
-                Some(Definition::BuiltinType(_) | Definition::Binding(_)) | None => {
-                    Err(BirBuildError::IndirectCallee { expr })
-                }
+                Some(
+                    Definition::BuiltinType(_) | Definition::Binding(_) | Definition::Intrinsic(_),
+                )
+                | None => Err(BirBuildError::IndirectCallee { expr }),
             },
             Some(Expr::Error) => Err(artifact(expr)),
             Some(

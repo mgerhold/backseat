@@ -1,0 +1,17 @@
+---
+source: crates/backseat-sema/tests/capability_gate.rs
+expression: analyzed.rendered()
+---
+[E0045] Error: reading the environment variable `PORT` at compile time is not permitted
+   ╭─[ port.bs:2:14 ]
+   │
+ 2 │     comptime read_env(`{ PORT }`)
+   │     ──────────────┬────┬─────────  
+   │                   ╰──────────────── evaluated at compile time here
+   │                        │           
+   │                        ╰─────────── needs the capability `ReadEnv(PORT)`
+   │ 
+   │ Help: grant `Capability::ReadEnv("PORT")` to read `PORT`
+   │ 
+   │ Note: capabilities are granted through the execution policy of the driver API; the command line grants none
+───╯

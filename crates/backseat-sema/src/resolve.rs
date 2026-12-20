@@ -1,12 +1,13 @@
 //! Name resolution diagnostics: duplicate functions, unresolved names,
-//! unknown type names, type names that denote functions, types used as
-//! values and compile-time-only bindings used at runtime.
+//! unknown type names, type names that denote functions or intrinsics,
+//! types and intrinsics used as values and compile-time-only bindings used
+//! at runtime.
 
 use backseat_ast::{ExprId, Function, FunctionId, Ident, NodeId};
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 
-use crate::builtins;
+use crate::builtins::{self, Builtin};
 use crate::database::{Database, Definition};
 use crate::scope::Context;
 use crate::ty::Type;
@@ -19,7 +20,8 @@ pub(crate) const UNRESOLVED_NAME: &str = "E0005";
 const UNKNOWN_TYPE: &str = "E0006";
 /// Code of the diagnostic for a type name that does not denote a type.
 const NOT_A_TYPE: &str = "E0007";
-/// Code of the diagnostic for a type used where a value is expected.
+/// Code of the diagnostic for a type or an intrinsic used where a value is
+/// expected.
 const TYPE_AS_VALUE: &str = "E0008";
 /// Code of the diagnostic for a compile-time-only binding used at runtime.
 const BINDING_AT_RUNTIME: &str = "E0038";
@@ -89,13 +91,18 @@ fn check_return_type(db: &Database, function: &Function, diagnostics: &mut Vec<D
                 diagnostic = diagnostic
                     .with_secondary_label(span, format!("`{name}` is declared here as a function"));
             }
-            if builtins::lookup(name).is_some() {
+            if let Some(Builtin::Type(_)) = builtins::lookup(name) {
                 diagnostic = diagnostic.with_note(format!(
                     "the function `{name}` shadows the built-in type `{name}`"
                 ));
             }
             diagnostics.push(diagnostic);
         }
+        Some(Definition::Intrinsic(_)) => diagnostics.push(with_primary(
+            Diagnostic::error(format!("`{name}` is not a type")).with_code(NOT_A_TYPE),
+            span,
+            "expected a type, found an intrinsic",
+        )),
         None => diagnostics.push(with_primary(
             Diagnostic::error(format!("unknown type `{name}`")).with_code(UNKNOWN_TYPE),
             span,
@@ -105,10 +112,16 @@ fn check_return_type(db: &Database, function: &Function, diagnostics: &mut Vec<D
 }
 
 /// The diagnostic for the name expression `id` with the text `name`, if the
-/// name is not declared, denotes a type, which is not a value, or denotes a
-/// compile-time-only binding but is used at runtime (decision
-/// 0009-compile-time-expressions, §7).
-pub(crate) fn check_name_use(db: &Database, id: ExprId, name: &str) -> Option<Diagnostic> {
+/// name is not declared, denotes a type, which is not a value, denotes an
+/// intrinsic but is not the callee of a call (`callee` is false; decision
+/// 0015-capability-gate, §5), or denotes a compile-time-only binding but is
+/// used at runtime (decision 0009-compile-time-expressions, §7).
+pub(crate) fn check_name_use(
+    db: &Database,
+    id: ExprId,
+    name: &str,
+    callee: bool,
+) -> Option<Diagnostic> {
     let span = node_span(db, id.into());
     let scopes = db.body_scopes();
     // Every expression of a body has a context.
@@ -135,6 +148,15 @@ pub(crate) fn check_name_use(db: &Database, id: ExprId, name: &str) -> Option<Di
                 diagnostic
             })
         }
+        Some(Definition::Intrinsic(intrinsic)) if !callee => Some(
+            with_primary(
+                Diagnostic::error(format!("intrinsic `{intrinsic}` is not a value"))
+                    .with_code(TYPE_AS_VALUE),
+                span,
+                "intrinsics can only be called",
+            )
+            .with_help(format!("call it: `{intrinsic}(…)`")),
+        ),
         Some(Definition::Binding(binding)) if context == Context::Runtime => {
             let mut diagnostic = with_primary(
                 Diagnostic::error(format!(

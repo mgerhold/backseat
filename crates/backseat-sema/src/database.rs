@@ -10,12 +10,13 @@ use backseat_ast::{Ast, BindingId, DeclId, ExprId, FunctionId, TypeExpr, TypeExp
 use backseat_base::{LineIndex, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{ExecutionPolicy, TokenSequenceHandle, Value};
-use backseat_ir::{FuncId, Function, Program};
+use backseat_ir::{FuncId, Function, Intrinsic, Program};
 
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
-use crate::builtins;
+use crate::builtins::{self, Builtin};
 use crate::construct::{self, BlockOutcome, Construction};
 use crate::entry_point;
+use crate::environment::{Environment, EnvironmentInput};
 use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
@@ -57,6 +58,10 @@ pub enum Definition {
     /// A compile-time-only binding introduced by a `comptime let` of the
     /// same body (decision 0009-compile-time-expressions, §6).
     Binding(BindingId),
+    /// A compiler intrinsic from the provisional built-in scope (decision
+    /// 0015-capability-gate, §5). It is no value: its name may only be the
+    /// callee of a call.
+    Intrinsic(Intrinsic),
 }
 
 impl Definition {
@@ -68,7 +73,7 @@ impl Definition {
     pub const fn is_type(&self) -> bool {
         match self {
             Self::BuiltinType(_) => true,
-            Self::Function(_) | Self::Binding(_) => false,
+            Self::Function(_) | Self::Binding(_) | Self::Intrinsic(_) => false,
         }
     }
 }
@@ -160,6 +165,9 @@ pub struct Database {
     syntax_diagnostics: Diagnostics,
     /// The execution policy of compile-time evaluations.
     policy: ExecutionPolicy,
+    /// The environment that compile-time code reads through granted
+    /// capabilities, and the read log of the revision.
+    environment: EnvironmentInput,
     /// The revision of the input.
     revision: Revision,
     /// Results derived from the input in the current revision.
@@ -190,6 +198,7 @@ impl Database {
             ast,
             syntax_diagnostics,
             policy: ExecutionPolicy::default(),
+            environment: EnvironmentInput::default(),
             revision: Revision::INITIAL,
             derived: Derived::default(),
         }
@@ -211,8 +220,7 @@ impl Database {
         self.text = text.into();
         self.ast = ast;
         self.syntax_diagnostics = syntax_diagnostics;
-        self.revision = self.revision.next();
-        self.derived = Derived::default();
+        self.new_revision();
     }
 
     /// Replaces the execution policy of compile-time evaluations (decision
@@ -225,8 +233,34 @@ impl Database {
     /// nested one included, starts with the full budgets of the policy.
     pub fn set_execution_policy(&mut self, policy: ExecutionPolicy) {
         self.policy = policy;
+        self.new_revision();
+    }
+
+    /// Replaces the provider of the environment variables that compile-time
+    /// code reads through granted capabilities (decision
+    /// 0015-capability-gate, §3).
+    ///
+    /// The provider is an input of the database: the revision is
+    /// incremented and all derived results and the read log are discarded,
+    /// like with [`set_input`](Self::set_input). A new database has an empty
+    /// environment, in which every variable is unset; sema never reads the
+    /// process environment itself.
+    pub fn set_environment(&mut self, environment: Rc<dyn Environment>) {
+        self.environment = EnvironmentInput::new(environment);
+        self.new_revision();
+    }
+
+    /// Starts a new revision of the input: increments the revision and
+    /// discards all derived results and the read log.
+    fn new_revision(&mut self) {
         self.revision = self.revision.next();
         self.derived = Derived::default();
+        self.environment.clear_log();
+    }
+
+    /// The environment of the input with the read log of the revision.
+    pub(crate) const fn environment(&self) -> &EnvironmentInput {
+        &self.environment
     }
 
     /// The input: the execution policy of compile-time evaluations.
@@ -808,7 +842,12 @@ impl Database {
         self.scope()
             .function(name)
             .map(Definition::Function)
-            .or_else(|| builtins::lookup(name).map(Definition::BuiltinType))
+            .or_else(|| {
+                builtins::lookup(name).map(|builtin| match builtin {
+                    Builtin::Type(ty) => Definition::BuiltinType(ty),
+                    Builtin::Intrinsic(intrinsic) => Definition::Intrinsic(intrinsic),
+                })
+            })
     }
 
     /// The value that the name expression `expr` denotes, as the program
@@ -825,9 +864,12 @@ impl Database {
     pub(crate) fn resolve_type_now(&self, type_expr: TypeExprId) -> Type {
         match self.resolve_type_name(type_expr) {
             Some((_, Some(Definition::BuiltinType(ty)))) => ty,
-            Some((_, Some(Definition::Function(_) | Definition::Binding(_)) | None)) | None => {
-                Type::Error
-            }
+            Some((
+                _,
+                Some(Definition::Function(_) | Definition::Binding(_) | Definition::Intrinsic(_))
+                | None,
+            ))
+            | None => Type::Error,
         }
     }
 
@@ -926,6 +968,12 @@ impl Database {
     /// is not a literal of a function body.
     pub(crate) fn token_sequence_handle(&self, literal: ExprId) -> Option<TokenSequenceHandle> {
         self.token_sequences().handle(literal)
+    }
+
+    /// The token-sequence literal that `handle` refers to, or `None` if no
+    /// literal has the handle.
+    pub(crate) fn token_sequence_literal(&self, handle: TokenSequenceHandle) -> Option<ExprId> {
+        self.token_sequences().literal(handle)
     }
 
     /// The handles of the token-sequence literals (memoized).

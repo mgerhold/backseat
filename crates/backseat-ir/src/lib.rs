@@ -4,8 +4,9 @@
 //! BIR is typed and control-flow based: functions consist of typed locals
 //! and basic blocks of statements ended by a terminator; it does not require
 //! SSA (architecture document §3.3). This crate defines the Milestone 1
-//! subset (constants, direct calls and returns), extended by the unit type
-//! and the token-sequence type of Milestone 3a.
+//! subset (constants, direct calls and returns), extended by the unit type,
+//! the token-sequence type and the calls of compiler intrinsics of
+//! Milestone 3a.
 //!
 //! # Structure
 //!
@@ -17,9 +18,13 @@
 //! - A [`BasicBlock`] holds [`Statement`]s and ends with a [`Terminator`].
 //!   Both carry an optional source [`Span`](backseat_base::Span).
 //! - The only statement is an assignment of an [`Operand`] to a [`Place`].
-//!   The terminators are `return`, which returns the value of the return
-//!   place, and a call, which stores the callee's return value in a place
-//!   and continues at a target block.
+//!   An operand is a constant or the copy of a place (`copy %1`). The
+//!   terminators are `return`, which returns the value of the return place,
+//!   a call, which stores the callee's return value in a place and continues
+//!   at a target block, and the call of an [`Intrinsic`] (decision record
+//!   0015-capability-gate, §2), which does the same for a built-in operation
+//!   of the host: `%2 = intrinsic read_env(copy %1) on_return bb1`. An
+//!   intrinsic is not a function and has no [`FuncId`].
 //! - Types ([`Type`]) are `I32`, the unit type `Unit` (decision record
 //!   0013-compile-time-blocks, §4), whose only value is the constant
 //!   `const unit`, the compile-time-only type `TokenSequence` (decision
@@ -112,6 +117,7 @@
 mod dump;
 mod id;
 mod instruction;
+mod intrinsic;
 mod program;
 mod ty;
 mod validate;
@@ -120,6 +126,7 @@ pub use id::{BlockId, FuncId, LocalId};
 pub use instruction::{
     BasicBlock, Operand, Place, Statement, StatementKind, Terminator, TerminatorKind,
 };
+pub use intrinsic::Intrinsic;
 pub use program::{CapacityError, Function, LocalDecl, Program, Signature};
 pub use ty::{Constant, TokenSequenceHandle, Type};
 pub use validate::{Location, Position, ValidationError};

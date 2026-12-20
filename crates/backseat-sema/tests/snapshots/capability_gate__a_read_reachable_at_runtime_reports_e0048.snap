@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/capability_gate.rs
+expression: analyzed.rendered()
+---
+[E0048] Error: `read_env` can only be called at compile time
+   ╭─[ port.bs:2:5 ]
+   │
+ 2 │     read_env(`{ PORT }`)
+   │     ──────────┬─────────  
+   │               ╰─────────── called at runtime here
+   │ 
+ 6 │     port()
+   │     ───┬──  
+   │        ╰──── `port` is called at runtime here
+   │ 
+   │ Help: call it from a compile-time block or a `comptime` expression, e.g. `comptime port()`
+   │ 
+   │ Note: runtime call chain: main → port
+───╯

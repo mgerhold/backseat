@@ -8,6 +8,7 @@ use std::fmt;
 
 use crate::id::{BlockId, FuncId, LocalId};
 use crate::instruction::{Operand, Place, StatementKind, TerminatorKind};
+use crate::intrinsic::Intrinsic;
 use crate::program::{Function, LocalDecl, Program, Signature, position};
 use crate::ty::{Constant, Type};
 
@@ -137,6 +138,38 @@ pub enum ValidationError {
         /// Type of the argument.
         found: Type,
     },
+    /// A call of an intrinsic passes a different number of arguments than
+    /// the intrinsic has parameters.
+    #[error(
+        "{location}: intrinsic {intrinsic} takes {expected} arguments, but {found} were passed"
+    )]
+    IntrinsicArgumentCountMismatch {
+        /// The call.
+        location: Location,
+        /// The called intrinsic.
+        intrinsic: Intrinsic,
+        /// Number of parameters of the intrinsic.
+        expected: usize,
+        /// Number of passed arguments.
+        found: usize,
+    },
+    /// An argument of a call of an intrinsic has a different type than the
+    /// corresponding parameter.
+    #[error(
+        "{location}: argument {index} of the call to intrinsic {intrinsic} has type {found}, but {expected} was expected"
+    )]
+    IntrinsicArgumentTypeMismatch {
+        /// The call.
+        location: Location,
+        /// The called intrinsic.
+        intrinsic: Intrinsic,
+        /// Zero-based position of the argument.
+        index: usize,
+        /// Type of the parameter.
+        expected: Type,
+        /// Type of the argument.
+        found: Type,
+    },
 }
 
 impl Program {
@@ -151,7 +184,9 @@ impl Program {
     ///   value of a call and its destination.
     /// - The callee of a call is a function reference, and the call passes
     ///   one argument per parameter of the callee, each of the parameter's
-    ///   type.
+    ///   type. A call of an intrinsic passes one argument per parameter of
+    ///   the intrinsic, each of the parameter's type, and its destination has
+    ///   the intrinsic's return type.
     ///
     /// # Errors
     ///
@@ -263,7 +298,7 @@ impl<'a> Validator<'a> {
                 };
                 match &statement.kind {
                     StatementKind::Assign { place, value } => {
-                        let value_type = self.operand(location, *value);
+                        let value_type = self.operand(function, location, *value);
                         self.store(function, location, *place, value_type);
                     }
                 }
@@ -289,15 +324,75 @@ impl<'a> Validator<'a> {
                     target,
                 } => {
                     self.call(function, location, *callee, args, *destination);
-                    if function.block(*target).is_none() {
-                        self.errors.push(ValidationError::UnknownBlock {
-                            location,
-                            target: *target,
-                        });
-                    }
+                    self.target(function, location, *target);
+                }
+                TerminatorKind::Intrinsic {
+                    intrinsic,
+                    args,
+                    destination,
+                    target,
+                } => {
+                    self.intrinsic(function, location, *intrinsic, args, *destination);
+                    self.target(function, location, *target);
                 }
             }
         }
+    }
+
+    /// Validates that the block `target` of the terminator at `location`
+    /// exists.
+    fn target(&mut self, function: &Function, location: Location, target: BlockId) {
+        if function.block(target).is_none() {
+            self.errors
+                .push(ValidationError::UnknownBlock { location, target });
+        }
+    }
+
+    /// Validates a call of the intrinsic `intrinsic` with `args` whose
+    /// result is stored in `destination`.
+    fn intrinsic(
+        &mut self,
+        function: &Function,
+        location: Location,
+        intrinsic: Intrinsic,
+        args: &[Operand],
+        destination: Place,
+    ) {
+        let arg_types: Vec<Option<Type>> = args
+            .iter()
+            .map(|arg| self.operand(function, location, *arg))
+            .collect();
+        let param_types = intrinsic.params();
+        if param_types.len() == arg_types.len() {
+            for (index, (&found, &expected)) in arg_types.iter().zip(param_types).enumerate() {
+                if let Some(found) = found
+                    && found != expected
+                {
+                    self.errors
+                        .push(ValidationError::IntrinsicArgumentTypeMismatch {
+                            location,
+                            intrinsic,
+                            index,
+                            expected,
+                            found,
+                        });
+                }
+            }
+        } else {
+            self.errors
+                .push(ValidationError::IntrinsicArgumentCountMismatch {
+                    location,
+                    intrinsic,
+                    expected: param_types.len(),
+                    found: arg_types.len(),
+                });
+        }
+        self.store(
+            function,
+            location,
+            destination,
+            Some(intrinsic.return_type()),
+        );
     }
 
     /// Validates a call of `callee` with `args` whose return value is stored
@@ -310,14 +405,19 @@ impl<'a> Validator<'a> {
         args: &[Operand],
         destination: Place,
     ) {
-        let callee_type = self.operand(location, callee);
-        let arg_types: Vec<Type> = args
+        let callee_type = self.operand(function, location, callee);
+        let arg_types: Vec<Option<Type>> = args
             .iter()
-            .map(|arg| self.operand(location, *arg))
+            .map(|arg| self.operand(function, location, *arg))
             .collect();
         let callee = match callee_type {
-            Type::Function(callee) => callee,
-            Type::I32 | Type::Unit | Type::TokenSequence => {
+            Some(Type::Function(callee)) => callee,
+            // A copy of an unknown local was reported by `operand`.
+            None => {
+                self.place_type(function, location, destination);
+                return;
+            }
+            Some(callee_type @ (Type::I32 | Type::Unit | Type::TokenSequence)) => {
                 self.errors.push(ValidationError::NotCallable {
                     location,
                     callee_type,
@@ -335,7 +435,9 @@ impl<'a> Validator<'a> {
         let param_types = signature.params();
         if param_types.len() == arg_types.len() {
             for (index, (&found, &expected)) in arg_types.iter().zip(param_types).enumerate() {
-                if found != expected {
+                if let Some(found) = found
+                    && found != expected
+                {
                     self.errors.push(ValidationError::ArgumentTypeMismatch {
                         location,
                         callee,
@@ -353,16 +455,31 @@ impl<'a> Validator<'a> {
                 found: arg_types.len(),
             });
         }
-        self.store(function, location, destination, signature.return_type());
+        self.store(
+            function,
+            location,
+            destination,
+            Some(signature.return_type()),
+        );
     }
 
-    /// Validates `operand` and returns its type.
-    fn operand(&mut self, location: Location, operand: Operand) -> Type {
+    /// Validates `operand` of an instruction of `function` and returns its
+    /// type, or `None` if it copies a local that `function` does not
+    /// declare.
+    fn operand(
+        &mut self,
+        function: &Function,
+        location: Location,
+        operand: Operand,
+    ) -> Option<Type> {
         match operand {
-            Operand::Constant(Constant::Function(function)) if !self.callees.contains(function) => {
-                self.errors
-                    .push(ValidationError::UnknownFunction { location, function });
+            Operand::Constant(Constant::Function(callee)) if !self.callees.contains(callee) => {
+                self.errors.push(ValidationError::UnknownFunction {
+                    location,
+                    function: callee,
+                });
             }
+            Operand::Copy(place) => return self.place_type(function, location, place),
             Operand::Constant(
                 Constant::I32(_)
                 | Constant::Unit
@@ -370,12 +487,20 @@ impl<'a> Validator<'a> {
                 | Constant::Function(_),
             ) => {}
         }
-        operand.ty()
+        operand.ty(function)
     }
 
-    /// Validates storing a value of type `value_type` in `place`.
-    fn store(&mut self, function: &Function, location: Location, place: Place, value_type: Type) {
+    /// Validates storing a value of type `value_type` in `place`; a value
+    /// of unknown type (reported where it is read) is not checked.
+    fn store(
+        &mut self,
+        function: &Function,
+        location: Location,
+        place: Place,
+        value_type: Option<Type>,
+    ) {
         if let Some(place_type) = self.place_type(function, location, place)
+            && let Some(value_type) = value_type
             && place_type != value_type
         {
             self.errors.push(ValidationError::AssignmentTypeMismatch {
@@ -1174,5 +1299,197 @@ mod tests {
             errors[0].to_string(),
             "fn1, bb0, terminator: cannot call a value of type TokenSequence"
         );
+    }
+
+    /// A program of one function `fn0` returning `I32` with a local
+    /// `%1: TokenSequence` assigned `const tokens0`, whose entry block ends
+    /// with `terminator`, followed by `bb1`, which returns.
+    fn intrinsic_program(terminator: Terminator) -> Program {
+        let mut function = Function::new("port", [], Type::I32).unwrap();
+        let tokens = function.add_local(Type::TokenSequence).unwrap();
+        function
+            .add_block(BasicBlock::with_terminator(
+                vec![Statement::assign(
+                    tokens.into(),
+                    Constant::TokenSequence(TokenSequenceHandle::new(0)).into(),
+                )],
+                terminator,
+            ))
+            .unwrap();
+        function
+            .add_block(BasicBlock::with_terminator(
+                Vec::new(),
+                Terminator::return_(),
+            ))
+            .unwrap();
+        let mut program = Program::new();
+        program.add_function(function).unwrap();
+        program
+    }
+
+    /// `destination = intrinsic read_env(args) on_return bb1`.
+    fn read_env(args: Vec<Operand>, destination: LocalId) -> Terminator {
+        Terminator::intrinsic(
+            Intrinsic::ReadEnv,
+            args,
+            destination.into(),
+            BlockId::new(1),
+        )
+    }
+
+    /// The location of the terminator of `fn0`, `bb0`.
+    const INTRINSIC: Location = Location {
+        function: FuncId::new(0),
+        block: BlockId::ENTRY,
+        position: Position::Terminator,
+    };
+
+    #[test]
+    fn well_formed_intrinsic_calls_pass() {
+        // The argument as a copy of a local and as a constant.
+        let copy = Operand::Copy(LocalId::new(1).into());
+        let program = intrinsic_program(read_env(vec![copy], LocalId::RETURN_PLACE));
+        assert_eq!(program.validate(), Ok(()));
+        let tokens = Constant::TokenSequence(TokenSequenceHandle::new(3)).into();
+        let program = intrinsic_program(read_env(vec![tokens], LocalId::RETURN_PLACE));
+        assert_eq!(program.validate(), Ok(()));
+    }
+
+    #[test]
+    fn intrinsic_calls_are_checked_against_the_signature_of_the_intrinsic() {
+        let errors_of = |terminator| errors(&intrinsic_program(terminator));
+        let found = errors_of(read_env(Vec::new(), LocalId::RETURN_PLACE));
+        assert_eq!(
+            found,
+            [ValidationError::IntrinsicArgumentCountMismatch {
+                location: INTRINSIC,
+                intrinsic: Intrinsic::ReadEnv,
+                expected: 1,
+                found: 0,
+            }]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            "fn0, bb0, terminator: intrinsic read_env takes 1 arguments, but 0 were passed"
+        );
+        let found = errors_of(read_env(
+            vec![Constant::I32(1).into()],
+            LocalId::RETURN_PLACE,
+        ));
+        assert_eq!(
+            found,
+            [ValidationError::IntrinsicArgumentTypeMismatch {
+                location: INTRINSIC,
+                intrinsic: Intrinsic::ReadEnv,
+                index: 0,
+                expected: Type::TokenSequence,
+                found: Type::I32,
+            }]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            "fn0, bb0, terminator: argument 0 of the call to intrinsic read_env has type I32, \
+             but TokenSequence was expected"
+        );
+        // The result is an `I32`, which a token-sequence local can't hold.
+        let copy = Operand::Copy(LocalId::new(1).into());
+        assert_eq!(
+            errors_of(read_env(vec![copy], LocalId::new(1))),
+            [ValidationError::AssignmentTypeMismatch {
+                location: INTRINSIC,
+                place: LocalId::new(1).into(),
+                place_type: Type::TokenSequence,
+                value_type: Type::I32,
+            }]
+        );
+        // An unknown target block.
+        let terminator = Terminator::intrinsic(
+            Intrinsic::ReadEnv,
+            vec![copy],
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(5),
+        );
+        assert_eq!(
+            errors_of(terminator),
+            [ValidationError::UnknownBlock {
+                location: INTRINSIC,
+                target: BlockId::new(5),
+            }]
+        );
+    }
+
+    #[test]
+    fn copies_of_unknown_locals_are_rejected_once() {
+        let copy = Operand::Copy(LocalId::new(7).into());
+        // As the argument of an intrinsic: its type is unknown, so it is
+        // not compared with the parameter's.
+        assert_eq!(
+            errors(&intrinsic_program(read_env(
+                vec![copy],
+                LocalId::RETURN_PLACE
+            ))),
+            [ValidationError::UnknownLocal {
+                location: INTRINSIC,
+                local: LocalId::new(7),
+            }]
+        );
+        // As an assigned value and as an argument of a call.
+        let program = program_with(
+            vec![Statement::assign(LocalId::RETURN_PLACE.into(), copy)],
+            Terminator::return_(),
+        );
+        assert_eq!(
+            errors(&program),
+            [ValidationError::UnknownLocal {
+                location: statement(0),
+                local: LocalId::new(7),
+            }]
+        );
+        let call = call_fn0(vec![copy], LocalId::RETURN_PLACE);
+        assert_eq!(
+            errors(&program_with_call(&[Type::I32], call)),
+            [ValidationError::UnknownLocal {
+                location: CALL,
+                local: LocalId::new(7),
+            }]
+        );
+        // As the callee of a call: the destination is still checked.
+        let call = Terminator::new(TerminatorKind::Call {
+            callee: copy,
+            args: Vec::new(),
+            destination: LocalId::new(8).into(),
+            target: BlockId::new(1),
+        });
+        assert_eq!(
+            errors(&program_with_call(&[], call)),
+            [
+                ValidationError::UnknownLocal {
+                    location: CALL,
+                    local: LocalId::new(7),
+                },
+                ValidationError::UnknownLocal {
+                    location: CALL,
+                    local: LocalId::new(8),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn copies_have_the_type_of_their_local() {
+        let mut function = Function::new("f", [], Type::I32).unwrap();
+        let local = function.add_local(Type::I32).unwrap();
+        function
+            .add_block(BasicBlock::with_terminator(
+                vec![
+                    assign_one(local),
+                    Statement::assign(LocalId::RETURN_PLACE.into(), Operand::Copy(local.into())),
+                ],
+                Terminator::return_(),
+            ))
+            .unwrap();
+        let mut program = Program::new();
+        program.add_function(function).unwrap();
+        assert_eq!(program.validate(), Ok(()));
     }
 }

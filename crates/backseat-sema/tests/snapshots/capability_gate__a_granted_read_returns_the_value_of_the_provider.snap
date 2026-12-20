@@ -1,0 +1,18 @@
+---
+source: crates/backseat-sema/tests/capability_gate.rs
+expression: program.dump()
+---
+function fn0 port() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = intrinsic read_env(const tokens0) on_return bb1
+    bb1:
+        return
+}
+
+function fn1 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 8080: I32
+        return
+}

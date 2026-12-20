@@ -98,13 +98,15 @@ use backseat_ast::{AstError, BindingId, ComptimeBlockId, Expr, ExprId, FunctionI
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{
-    EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Refusal, Stopped, Value,
+    EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Refusal, Stopped,
+    TokenSequenceHandle, Value,
 };
 use backseat_ir::{FuncId, Function};
 
 use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
 use crate::construct::{block_keyword_span, block_name};
 use crate::database::{Database, span_owns_error};
+use crate::intrinsics::{self, Rejection};
 use crate::resolve::{node_span, with_primary};
 use crate::scope::Context;
 use crate::walk::{ExprWalk, WalkEvent};
@@ -243,7 +245,9 @@ fn description(error: &EvaluationError) -> String {
     match &error.kind {
         EvaluationErrorKind::Internal(internal) => internal.to_string(),
         EvaluationErrorKind::Host(Refusal::Internal(description)) => description.clone(),
-        EvaluationErrorKind::Host(Refusal::HasErrors | Refusal::Cycle { .. })
+        EvaluationErrorKind::Host(
+            Refusal::HasErrors | Refusal::Cycle { .. } | Refusal::Denied(_) | Refusal::Rejected,
+        )
         | EvaluationErrorKind::StepBudgetExhausted { .. }
         | EvaluationErrorKind::CallDepthExceeded { .. } => error.to_string(),
     }
@@ -1132,7 +1136,9 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
                 error: Box::new(error),
             }),
         ),
-        Err(Run::Evaluate(error)) => SiteMemo::failed(failure(db, site, id, unit, error)),
+        Err(Run::Evaluate(error, rejection)) => {
+            SiteMemo::failed(failure(db, site, id, unit, error, rejection))
+        }
     };
     memo.unit = built;
     finish(db, id);
@@ -1203,7 +1209,10 @@ fn interpret_once(
     Ok(Err(match error.kind {
         EvaluationErrorKind::Host(Refusal::HasErrors) => InterpretError::NotPerformed,
         EvaluationErrorKind::StepBudgetExhausted { .. }
-        | EvaluationErrorKind::CallDepthExceeded { .. } => InterpretError::Failed(error),
+        | EvaluationErrorKind::CallDepthExceeded { .. }
+        | EvaluationErrorKind::Host(Refusal::Denied(_) | Refusal::Rejected) => {
+            InterpretError::Failed(error)
+        }
         // The run is not on the active stack, so a request of the host closes
         // no cycle, and a function on a cycle has no BIR: a cycle error
         // here is a compiler bug.
@@ -1373,6 +1382,15 @@ fn run_block_unit(
             EvaluationErrorKind::Host(Refusal::HasErrors | Refusal::Cycle { .. }) => {
                 BlockRunResult::Failed(None)
             }
+            EvaluationErrorKind::Host(Refusal::Denied(capability)) => BlockRunResult::Failed(Some(
+                intrinsics::denied_diagnostic(db, span, &error, capability),
+            )),
+            EvaluationErrorKind::Host(Refusal::Rejected) => match host.rejection.take() {
+                Some(rejection) => BlockRunResult::Failed(Some(intrinsics::rejected_diagnostic(
+                    db, span, &error, &rejection,
+                ))),
+                None => internal(rejected_without_reason(error)),
+            },
             EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
                 internal(error)
             }
@@ -1386,8 +1404,9 @@ fn run_block_unit(
 enum Run {
     /// The unit could not be built.
     Build(BuildFailure),
-    /// The interpreter failed.
-    Evaluate(EvaluationError),
+    /// The interpreter failed, with the reason that the host recorded if it
+    /// rejected an intrinsic request.
+    Evaluate(EvaluationError, Option<Rejection>),
     /// The host served a function whose height is at least the nesting
     /// limit, so the evaluation would be nested more deeply than the limit
     /// allows; the host stopped the run there.
@@ -1430,22 +1449,27 @@ fn run(
     }
     match result {
         Ok(value) => Ok((value, host.served.get())),
-        Err(Stopped::Failed(error)) => Err(Run::Evaluate(error)),
+        Err(Stopped::Failed(error)) => Err(Run::Evaluate(error, host.rejection.take())),
         // The interpreter saw the flag, or the host refused a request with
         // `HostError::Canceled`, which records the stop handled above.
         Err(Stopped::Canceled { .. }) => Err(Run::Stop(Stop::Canceled)),
-        Err(Stopped::Abandoned { stack }) => Err(Run::Evaluate(abandoned_without_reason(stack))),
+        Err(Stopped::Abandoned { stack }) => {
+            Err(Run::Evaluate(abandoned_without_reason(stack), None))
+        }
     }
 }
 
 /// The failure of the evaluation `id` of `site` (unit `unit`) with the
-/// interpreter's `error`; reports budget errors and records cycle segments.
+/// interpreter's `error`, and the reason `rejection` that the host recorded
+/// if it rejected an intrinsic request; reports budget errors and refused
+/// intrinsic requests and records cycle segments.
 fn failure(
     db: &Database,
     site: EvaluationSite,
     id: ActivityId,
     unit: String,
     error: EvaluationError,
+    rejection: Option<Rejection>,
 ) -> EvaluationFailure {
     let internal = |error| {
         EvaluationFailure::Internal(EvaluationInternalError::UnitEvaluation { unit, error })
@@ -1495,9 +1519,38 @@ fn failure(
             );
             EvaluationFailure::Failed
         }
+        EvaluationErrorKind::Host(Refusal::Denied(capability)) => {
+            let diagnostic =
+                intrinsics::denied_diagnostic(db, site_span(db, site), &error, capability);
+            report(db, diagnostic);
+            EvaluationFailure::Failed
+        }
+        EvaluationErrorKind::Host(Refusal::Rejected) => {
+            let Some(rejection) = rejection else {
+                return internal(rejected_without_reason(error));
+            };
+            let diagnostic =
+                intrinsics::rejected_diagnostic(db, site_span(db, site), &error, &rejection);
+            report(db, diagnostic);
+            EvaluationFailure::Failed
+        }
         EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
             internal(error)
         }
+    }
+}
+
+/// The internal error of a run whose intrinsic request the host rejected
+/// without recording why, with the interpreter's `error`.
+///
+/// The host records the reason of every request it rejects
+/// ([`SemaHost::rejection`]); a rejection without one is a compiler bug.
+fn rejected_without_reason(error: EvaluationError) -> EvaluationError {
+    EvaluationError {
+        kind: EvaluationErrorKind::Host(Refusal::Internal(
+            "the host rejected an intrinsic request without recording why".to_owned(),
+        )),
+        stack: error.stack,
     }
 }
 
@@ -1645,12 +1698,28 @@ fn budget_diagnostic_at(
     code: &str,
     help: &str,
 ) -> Diagnostic {
-    let mut diagnostic = with_primary(
+    let diagnostic = with_primary(
         Diagnostic::error(error.kind.to_string()).with_code(code),
         span,
         "evaluated at compile time here",
     );
-    let frames = collapse(&error.stack);
+    with_frame_labels(db, diagnostic, &error.stack).with_help(help)
+}
+
+/// `diagnostic` with one secondary label per frame of the error's stack
+/// `stack` on the call that created it, innermost first: "in `f`, called
+/// here" (decision record 0010-interpreter-and-host-interface, §8).
+/// Consecutive frames with the same function and call site collapse into
+/// one label ("in `f`, called here (1023 times)"). At most
+/// [`MAX_FRAME_LABELS`] labels are shown, and a note counts the frames of
+/// the others. The entry frame and a failing intrinsic call, which have no
+/// function, get no label.
+pub(crate) fn with_frame_labels(
+    db: &Database,
+    mut diagnostic: Diagnostic,
+    stack: &[FrameInfo],
+) -> Diagnostic {
+    let frames = collapse(stack);
     let mut hidden = 0_usize;
     for (index, (function, span, count)) in frames.into_iter().enumerate() {
         if index >= MAX_FRAME_LABELS {
@@ -1672,7 +1741,7 @@ fn budget_diagnostic_at(
         let frames = if hidden == 1 { "frame" } else { "frames" };
         diagnostic = diagnostic.with_note(format!("… and {hidden} more compile-time {frames}"));
     }
-    diagnostic.with_help(help)
+    diagnostic
 }
 
 /// The frames of `stack` other than the entry frame, innermost first, with
@@ -1875,6 +1944,9 @@ struct SemaHost<'db> {
     stop: RefCell<Option<Stop>>,
     /// The served function whose height reaches the nesting limit.
     too_deep: Cell<Option<FunctionId>>,
+    /// Why the host rejected an intrinsic request with
+    /// [`Refusal::Rejected`], for the diagnostic of the failed run.
+    rejection: RefCell<Option<Rejection>>,
 }
 
 impl<'db> SemaHost<'db> {
@@ -1887,6 +1959,7 @@ impl<'db> SemaHost<'db> {
             served: Cell::default(),
             stop: RefCell::default(),
             too_deep: Cell::default(),
+            rejection: RefCell::default(),
         }
     }
 
@@ -1946,6 +2019,17 @@ impl Host for SemaHost<'_> {
         #[cfg(test)]
         state.reach(self.db, CancelPoint::Host(function));
         result
+    }
+
+    /// Serves `read_env` through the capability gate (see
+    /// [`intrinsics::read_env`]) and records why it rejects a request.
+    fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError> {
+        intrinsics::read_env(self.db, name).map_err(|(refusal, rejection)| {
+            if let Some(rejection) = rejection {
+                self.rejection.replace(Some(rejection));
+            }
+            refusal.into()
+        })
     }
 }
 
