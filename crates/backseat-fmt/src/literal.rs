@@ -1,0 +1,135 @@
+//! The layout of a token-sequence literal `` `{ … }` `` (decision 0008, §4, amended for #204).
+//!
+//! The contents of a literal are unparsed tokens (decision 0016, §1). The formatter parses them
+//! on their own with the shared parser, as a source file. If they parse without diagnostics,
+//! they are declarations, and they are formatted by the rules of a file, one level deeper than
+//! the line that opens the literal, with the `` }` `` on its own line at that line's level;
+//! contents without any element give `` `{ }` ``. Anything else (a fragment such as
+//! `` `{ PORT }` ``, contents with syntax errors) is kept as written, except that line endings
+//! become LF and trailing whitespace is removed from its lines (§2). Nothing is executed.
+
+use backseat_syntax::SyntaxNode;
+
+use crate::input::{Element, Input};
+use crate::plan;
+use crate::writer::Writer;
+
+/// The number of nested literals whose contents are still formatted. The contents of a literal
+/// inside this many enclosing literals are kept as written, so that the formatter's recursion
+/// stays bounded on hostile input.
+pub(crate) const MAX_DEPTH: usize = 16;
+
+/// The opening delimiter of a literal.
+const OPEN: &str = "`{";
+
+/// The closing delimiter of a literal.
+const CLOSE: &str = "}`";
+
+/// The layout of a literal.
+#[derive(Debug)]
+pub(crate) enum Literal<'a> {
+    /// Contents that parse without diagnostics and contain no element: `` `{ }` ``.
+    Empty,
+    /// Contents that parse as declarations without diagnostics; they are formatted.
+    Formatted {
+        /// The text of the contents, between `` `{ `` and `` }` ``.
+        text: &'a str,
+        /// The root of the CST of the contents.
+        root: SyntaxNode,
+        /// The column of the input at which the contents start.
+        first_column: usize,
+    },
+    /// Any other contents: the literal's text with LF line endings and without trailing
+    /// whitespace on its lines.
+    Verbatim(String),
+}
+
+impl<'a> Literal<'a> {
+    /// Classifies the literal `element` of `input`, inside `depth` enclosing literals.
+    pub(crate) fn new(input: &Input<'a>, element: &Element<'a>, depth: usize) -> Self {
+        let parsed = element
+            .text
+            .strip_prefix(OPEN)
+            .and_then(|text| text.strip_suffix(CLOSE))
+            .filter(|_| depth < MAX_DEPTH)
+            .and_then(|text| {
+                let parse = backseat_syntax::parse(input.file(), text).ok()?;
+                parse
+                    .diagnostics()
+                    .is_empty()
+                    .then(|| (text, parse.syntax()))
+            });
+        match parsed {
+            Some((text, _)) if text.trim_matches([' ', '\t', '\r', '\n']).is_empty() => Self::Empty,
+            Some((text, root)) => Self::Formatted {
+                text,
+                root,
+                first_column: input.column(element.start()) + OPEN.chars().count(),
+            },
+            None => Self::Verbatim(normalize_line_ends(element.text)),
+        }
+    }
+
+    /// The width of the literal's first output line in columns, and whether a line break
+    /// follows it inside the literal.
+    pub(crate) fn first_line(&self) -> (usize, bool) {
+        match self {
+            Self::Empty => (OPEN.len() + 1 + CLOSE.len(), false),
+            Self::Formatted { .. } => (OPEN.len(), true),
+            Self::Verbatim(text) => match text.split_once('\n') {
+                Some((first, _)) => (first.chars().count(), true),
+                None => (text.chars().count(), false),
+            },
+        }
+    }
+
+    /// Writes the literal.
+    pub(crate) fn write(&self, writer: &mut Writer<'_, '_>) {
+        match self {
+            Self::Empty => {
+                writer.text(OPEN);
+                writer.text(" ");
+                writer.text(CLOSE);
+            }
+            Self::Formatted {
+                text,
+                root,
+                first_column,
+            } => {
+                let level = writer.line_level();
+                writer.text(OPEN);
+                writer.line_break(level + 1, false);
+                let input = Input::new(writer.input().file(), text, root, *first_column);
+                let items = plan::plan(&input, root, &[]);
+                let mut nested = Writer::nested(&input, writer);
+                crate::write_items(&mut nested, &items);
+                writer.append(&nested);
+                writer.line_break(level, false);
+                writer.text(CLOSE);
+            }
+            Self::Verbatim(text) => writer.lines(text),
+        }
+    }
+}
+
+/// `text` with `\r\n` replaced by `\n` and trailing spaces and tabs removed from every line.
+fn normalize_line_ends(text: &str) -> String {
+    text.split('\n')
+        .map(crate::writer::trim_line_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_ends_are_normalized() {
+        assert_eq!(
+            normalize_line_ends("`{ a \t\r\n\r\n  b }`"),
+            "`{ a\n\n  b }`"
+        );
+        assert_eq!(normalize_line_ends("`{ a }`"), "`{ a }`");
+    }
+}

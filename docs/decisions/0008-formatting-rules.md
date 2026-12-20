@@ -10,6 +10,8 @@ Amended 2026-12-03 (approved by the project owner): the `--check` message of `ba
 
 Amended 2026-12-04 (approved by the project owner, 2026-12-04; owner decisions recorded in [#127](https://github.com/mgerhold/backseat/issues/127), comment "Owner preferences"): the formatting of the compile-time syntax of [decision 0009](0009-compile-time-expressions.md). It records the basic rules of [decision 0009 §11](0009-compile-time-expressions.md#11-formatting) (spacing of `comptime` and `comptime let`, one statement per line, blank lines after statements) in the [formatting model](#formatting-model), [§3](#3-blank-lines) and [§4](#4-function-declarations-and-bodies), and adds the owner's refinements: comments inside a compile-time construct are in continuation positions ([§5](#5-comments)), there is no line break after `comptime` or `=`, and `;` is the token that must follow a call in the width check ([§6](#6-line-width-calls-and-trailing-commas)). The guarantees are also tested over the second reference program of Milestone 2 ([§9](#9-guarantees-and-how-83-tests-them)).
 
+Amended 2026-12-15 (approved by the project owner, 2026-12-15; owner decisions recorded in [#204](https://github.com/mgerhold/backseat/issues/204), comments "Owner preferences (before starting, 2026-12-15)" and "Owner preferences (review of PR #236, 2026-12-15)"): the formatting of the Milestone 3a syntax of [decision 0013](0013-compile-time-blocks.md) and [decision 0016](0016-token-sequences-and-inject.md). The rules proposed in [decision 0013 §8](0013-compile-time-blocks.md#8-formatting) are adopted as written (owner): compile-time blocks, expression statements and the blank line between declarations ([§3](#3-blank-lines), [§4](#4-function-declarations-and-bodies)); a compile-time block is a declaration like a function for comments and syntax errors as well ([§5](#5-comments), [§7](#7-syntax-errors)). The contents of a token-sequence literal are formatted as declarations if they parse without errors, otherwise kept as written (owner, [§4](#4-function-declarations-and-bodies)). The details were proposed by #204 and accepted by the owner in the review of its pull request ([#204](https://github.com/mgerhold/backseat/issues/204#issuecomment-7751397104)): literals without contents and with comments only, comments in literals, kept contents and their line ends, nested literals, literals on continuation lines, blocks inside literals, erroneous blocks ([§7](#7-syntax-errors)), the width check ([§6](#6-line-width-calls-and-trailing-commas)) and the exemption of kept contents from the output form ([§9](#9-guarantees-and-how-83-tests-them)).
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended when the syntax grows (parameters, statements, operators, user-defined syntax), and they must not be read as long-term formatting policy. The other rules are intended to remain valid.
 
 ## Context
@@ -21,6 +23,7 @@ Constraints:
 - The formatter operates on source syntax ([architecture §12](../architecture/architecture.md#12-shared-tooling-diagnostics-and-execution-policy)). It uses the shared lexer, parser and CST and the operator configuration, does not execute user code and builds without LLVM ([development §2.2](../architecture/development.md#22-dependency-boundaries)). It runs no semantic analysis, so semantic errors (unresolved names, arity, type mismatches, out-of-range literals) do not affect formatting.
 - The syntax is exactly the subset of [decision 0005](0005-milestone-1-grammar.md): `//` line comments and nesting `/* */` block comments ([§1](0005-milestone-1-grammar.md#1-comments)); whitespace is space, tab, `\n` and `\r\n` and has no meaning other than separating tokens ([§2](0005-milestone-1-grammar.md#2-whitespace-and-line-terminators)); a file is a sequence of `function name() ~> Type { … }` declarations whose body holds at most one tail expression made of integer literals, names and calls with comma-separated arguments; a trailing comma after the last argument is valid, a comma in an empty list is not ([§8](0005-milestone-1-grammar.md#8-grammar)). Everything else (`Punct` tokens, `_`, parameters, parenthesized expressions, a second expression in a body, malformed literals, lone `\r`, …) is a lexical or syntax error.
 - [Decision 0009](0009-compile-time-expressions.md) (Milestone 2, amendment of 2026-12-04) adds compile-time expressions `comptime <expression>` and the statement `comptime let <name> = <expression>;` before the tail expression of a body; `comptime` and `let` are keywords, `;` is the `Semicolon` token and `=` a `Punct` token ([§3](0009-compile-time-expressions.md#3-forms-statements-and-the-block-grammar)). `comptime { … }` and runtime `let` are syntax errors.
+- [Decision 0013](0013-compile-time-blocks.md) (Milestone 3a, amendment of 2026-12-15) adds compile-time blocks `comptime { … }` among the declarations, whose contents are expression statements `expression;` and an optional tail expression, expression statements in function bodies, and the unit literal `unit` (a keyword). [Decision 0016](0016-token-sequences-and-inject.md) adds the token-sequence literal `` `{ … }` ``, an expression whose contents are unparsed tokens, trivia included, between the tokens `` `{ `` (`TokensOpen`) and `` }` `` (`TokensClose`); braces and nested literals inside it balance. The formatter does not execute compile-time code, so it never runs a block or an `inject`.
 - [Decision 0005 §6](0005-milestone-1-grammar.md#6-integer-literals) left open whether the formatter normalizes the case of hexadecimal digits.
 - The implementing task [#83](https://github.com/mgerhold/backseat/issues/83) needs rules that can be tested one by one, an idempotence test and a test that the non-trivia token sequence and all comments are preserved. The CST task [#68](https://github.com/mgerhold/backseat/issues/68) documents which node owns leading and trailing trivia.
 - Columns of the line index of `backseat-base` count Unicode scalar values ([crate docs](../../crates/backseat-base/src/lib.rs)).
@@ -57,6 +60,11 @@ Constraints:
 | 6 | Compile-time syntax and the width | no line break after `comptime` or `=`, only argument lists split; the text before the call on its line is counted (in `comptime let x = f(a);`, everything before `f`), and `;` must follow the call on its line, like `,` (amended 2026-12-04) | owner |
 | 7 | Syntax errors | format valid functions only; erroneous functions, erroneous text between functions and their surrounding whitespace stay byte-for-byte, also at the start and end of the file; diagnostics reported, exit status 1 | owner |
 | 7 | Erroneous function | any label (primary or secondary) of a lexical or syntax diagnostic overlapping the function including its leading comments (own-line comments directly above, up to the first blank line) | owner |
+| 3, 4 | Compile-time blocks (amended 2026-12-15) | `comptime {` at column 1, contents as a body's, `}` alone at column 1; `comptime { }` if truly empty; exactly one blank line between two declarations, functions or blocks; comments between `comptime` and `{` as in a header | owner (decision 0013 §8) |
+| 4 | Expression statements and `unit` (amended 2026-12-15) | `expression;`, whatever follows the `;` starts a new line, as for `comptime let`; `Unit` and `unit` need no rule | owner (decision 0013 §8) |
+| 4 | Token-sequence literals (amended 2026-12-15) | contents that parse as declarations without errors are formatted by the rules of a file, one level deeper than the line that opens the literal, `` }` `` on its own line at that line's level; anything else is kept as written | owner |
+| 4, 5 | Literal details (amended 2026-12-15) | no element: `` `{ }` ``; comments only: formatted like declarations; a comment on the `` `{ `` line moves into the contents; kept contents get LF line endings and lose trailing whitespace; nested literals follow the same rule, up to 16 levels | owner (review of #236) |
+| 6 | Literals and the width (amended 2026-12-15) | a literal is measured up to its first line break; a literal with formatted contents does not force a split | owner (review of #236) |
 | 8 | Configuration | none | owner |
 | 9 | Guarantees | idempotence; non-trivia tokens unchanged except added trailing commas; comment text unchanged except whitespace at line ends and starts | proposed |
 
@@ -67,8 +75,9 @@ The rules below are stated on the token sequence of [decision 0005 §8](0005-mil
 - The formatter reads the file into the lossless CST and its lexical and syntax diagnostics. It then emits the **elements** of every valid function, that is its non-trivia tokens and its comments, in their original order. Between two consecutive elements it writes a **separator**: nothing, one space, a line break, or a line break followed by one blank line. Each line break is followed by the indentation of the next line.
 - **Whitespace of the input is discarded and regenerated**, with two exceptions: whether a comment starts and ends a line in the input, and whether a blank line is next to it, is kept ([§5](#5-comments), [§3](#3-blank-lines)); and whether a blank line follows the `;` of a statement is kept (amended 2026-12-04, [decision 0009 §11](0009-compile-time-expressions.md#11-formatting)). Other line breaks and spaces between two non-trivia tokens with no comment between them carry no information and are never preserved.
 - The **text of tokens is never changed**. In particular, the case of hexadecimal digits, digit separators and literal prefixes stay as written (this answers the question left open in [decision 0005 §6](0005-milestone-1-grammar.md#valid-forms)). The only token the formatter ever adds is a trailing comma in a split argument list ([§6](#6-line-width-calls-and-trailing-commas)); it never removes, reorders or merges tokens.
+- **Token-sequence literals** (amended 2026-12-15): a literal, from its `` `{ `` to its `` }` ``, is **one element** of the code around it. Its contents are not elements of that code; they are laid out by the rules of [§4](#4-function-declarations-and-bodies) for literals, separately from the enclosing declaration.
 - Each layout separator between two tokens is at least what keeps them two tokens. The formatter never writes two tokens next to each other where the lexer would read them as one (in the subset, the only adjacencies without a space are around `(`, `)` and before `,` and `;`, none of which can merge; `=` always has a space on both sides).
-- **Indentation levels:** top-level elements are at level 0. The contents of a body are one level deeper than the function, that is at level 1, also when the header has continuation lines and the `{` is on one of them (owner, amended 2026-12-03; see the example of a line comment in a header in [Examples](#examples)), and its `}` is at the level of the function; statements and the tail expression each start a line at the body level (amended 2026-12-04); the arguments of a split call are one level deeper than the line with its `(`. A line break that a comment forces where the layout has none (for example inside a header) starts a **continuation line**, one level deeper than the first line of the construct (owner; provisional). For a statement or the tail expression, the construct's first line is its line at the body level, so its continuation lines outside argument lists are at level 2 (amended 2026-12-04).
+- **Indentation levels:** top-level elements are at level 0. The contents of a body are one level deeper than the function, that is at level 1, also when the header has continuation lines and the `{` is on one of them (owner, amended 2026-12-03; see the example of a line comment in a header in [Examples](#examples)), and its `}` is at the level of the function; statements and the tail expression each start a line at the body level (amended 2026-12-04); the arguments of a split call are one level deeper than the line with its `(`. A line break that a comment forces where the layout has none (for example inside a header) starts a **continuation line**, one level deeper than the first line of the construct (owner; provisional). For a statement or the tail expression, the construct's first line is its line at the body level, so its continuation lines outside argument lists are at level 2 (amended 2026-12-04). The contents of a compile-time block are at level 1 like a body's (amended 2026-12-15). The formatted contents of a token-sequence literal start at the level of the line that opens the literal plus one: a declaration in them is at that level, its body one level deeper, and so on; the `` }` `` is at the level of the opening line (owner, amended 2026-12-15), also when that line is a continuation line.
 
 ### 1. Indentation
 
@@ -83,10 +92,11 @@ Four spaces per indentation level (owner). The formatter never writes a tab outs
 
 ### 3. Blank lines
 
-- **Between two top-level functions:** exactly one blank line (owner).
+- **Between two top-level functions:** exactly one blank line (owner). Amended 2026-12-15 (owner, decision 0013 §8): this applies between any two declarations, whether functions or compile-time blocks, and the rule for comments between two functions below applies to comments between any two declarations.
 - **Start and end of the file:** all blank lines are removed (owner). The first element is on line 1; the last line ends with the single final `\n`.
 - **Inside a body:** one or more blank lines between two elements of the body contents (comments, statements and the tail expression) become exactly one; there is no blank line directly after the line with `{` or directly before the line with `}` (owner). Without statements, such blank lines are always next to a comment, since a body has at most one expression.
-- **After statements** (amended 2026-12-04, [decision 0009 §11](0009-compile-time-expressions.md#11-formatting)): one or more blank lines between a statement and the next statement, or between the last statement and the tail expression, become exactly one, also when no comment is next to them. No blank line is added where the input has none, and none stays before `}`.
+- **After statements** (amended 2026-12-04, [decision 0009 §11](0009-compile-time-expressions.md#11-formatting)): one or more blank lines between a statement and the next statement, or between the last statement and the tail expression, become exactly one, also when no comment is next to them. No blank line is added where the input has none, and none stays before `}`. Amended 2026-12-15 (owner, decision 0013 §8): this applies to expression statements as well, in function bodies and in compile-time blocks.
+- **Inside formatted literal contents** (amended 2026-12-15, owner): the rules of a file apply, as if the contents were a file of their own: one blank line between declarations, the rules for comments at the top level, and no blank line directly after the `` `{ `` line or before the `` }` `` line.
 - **Comments between two functions** (owner): one or more blank lines between two of these elements become exactly one. If the gap between the two functions contains no blank line, one is inserted directly after the first function (after its trailing comment, if any), so that the comments stay attached to the function that follows them, which is where they usually belong. This keeps "exactly one blank line between declarations" without moving comments.
 - **Comments at the start or end of the file** (proposed): blank lines between them follow the same rule; blank lines before the first and after the last element are removed.
 - **Split argument lists** (proposed, by analogy with bodies): one or more blank lines next to a comment become exactly one; none directly after the line with `(` or directly before the line with `)`.
@@ -120,6 +130,27 @@ One space after `function`, no space between the name and `(`, nothing between `
 - A body with statements is always multi-line, also without a tail expression: `{ comptime let a = 1; }` becomes three lines.
 - Blank lines after statements follow [§3](#3-blank-lines); comments in and between statements follow [§5](#5-comments).
 
+**Compile-time blocks** (amended 2026-12-15; owner: the rules proposed in [decision 0013 §8](0013-compile-time-blocks.md#8-formatting), adopted as written):
+
+- A block is written `comptime {`, with one space between `comptime` and `{`, starting at column 1. Its contents follow the rules for body contents: one level deeper, each statement on its own line, the tail expression on its own line, and `}` alone at column 1. A block with statements, a tail expression or comments is always multi-line, a comment-only block has one comment per line, and a truly empty block is `comptime { }`.
+- Comments between `comptime` and `{` are in continuation positions, like those in a function header ([§5](#5-comments)).
+- A block is a declaration: exactly one blank line separates it from the declaration before and after it ([§3](#3-blank-lines)), its leading comments are those of a function, and a block with a syntax error is kept byte-for-byte like an erroneous function ([§7](#7-syntax-errors)).
+
+**Expression statements and the unit literal** (amended 2026-12-15; owner, decision 0013 §8):
+
+- An expression statement is written as its expression followed directly by `;`, in function bodies and in compile-time blocks. Whatever follows the `;` starts a new line, as after a `comptime let`; blank lines after it follow [§3](#3-blank-lines), and `;` must follow a call on its line in the width check ([§6](#6-line-width-calls-and-trailing-commas)).
+- `Unit` is a type name like `I32`, and `unit` an atom like a name; they need no rule of their own.
+
+**Token-sequence literals** (amended 2026-12-15; owner, before starting and, for the details, in the review of #236). The formatter decides how to lay out the contents of a literal `` `{ … }` `` by parsing them on their own, with the shared lexer and parser, as the text of a source file. It never executes them, and the decision depends only on the contents, not on where the literal stands or how the file is laid out:
+
+- **Declarations** (owner): if the contents parse as a source file **without any diagnostic**, they are formatted by the rules of this record for a file, one level deeper than the line that opens the literal (the line that contains the `` `{ ``). The `` `{ `` ends its line, and the closing `` }` `` stands on its own line at the opening line's indentation; whatever follows the literal (`)`, `,`, `;`) follows the `` }` `` directly. The contents may contain functions and compile-time blocks, which are formatted as blocks (owner); an injected block is rejected only when the program is compiled ([decision 0016 §4](0016-token-sequences-and-inject.md#4-what-may-be-injected)), which does not concern the formatter.
+- **Anything else is kept as written** (owner): fragments that are not declarations (`` `{ PORT }` ``, `` `{ 42 }` ``), contents with lexical or syntax errors, and later the interpolation of Milestone 3b. The literal's text is copied from `` `{ `` to `` }` ``, including its line breaks, indentation and comments; when the opening line moves, the following lines of the literal do not move with it (owner). Only its line ends are normalized (owner, [§2](#2-line-endings-final-newline-and-trailing-whitespace)): `\r\n` becomes `\n`, and spaces and tabs at the end of its lines are removed. These are not errors of the file: the file's parser does not parse the contents (decision 0016 §1), so the file has no diagnostic, and the declaration that contains the literal is formatted.
+- **No element** (owner): contents that are empty or only whitespace give `` `{ }` ``, with one space, like an empty body.
+- **Comments only** (owner): contents without a declaration but with comments parse without errors, so they are formatted like declarations, on their own lines between `` `{ `` and `` }` ``, by the rules for comments at the top level of a file.
+- **Comments in formatted contents** follow [§5](#5-comments) as at the top level of a file, with one addition (owner): nothing follows a `` `{ `` on its line, so a comment after it moves to the first line of the contents, as after `{` ([§5](#5-comments), opening delimiters).
+- **Nested literals** (owner): a literal inside formatted contents follows the same rules, relative to its own opening line. The contents of a literal that is inside 16 other literals are kept as written, which keeps the formatter's work bounded on hostile input.
+- An **unclosed literal** or a literal outside a declaration is a syntax error of the file ([decision 0016 §1](0016-token-sequences-and-inject.md#matching-the-delimiters)); the declaration or the text that contains it is kept byte-for-byte ([§7](#7-syntax-errors)).
+
 ### 5. Comments
 
 **Owner rules.** Comments keep their position and their spacing is normalized:
@@ -128,6 +159,8 @@ One space after `function`, no space between the name and `(`, nothing between `
 - A trailing comment stays on its line, separated from the code before it by exactly one space. The exception is a comment after `{`, which always moves into the body ([§4](#4-function-declarations-and-bodies)).
 - Comments in unusual places (between `function` and the name, between the name and `(`, between `)` and `~>`, before `{`, between a callee and `(`, between arguments) stay where they are, separated from their neighbors by single spaces. A comment that shares a line with code gets exactly one space on each side, including next to `(`, `)` and `,`: `f( /* none */ )`, `a /* note */ ,`.
 - **Comments inside a compile-time construct** (owner, amended 2026-12-04): the positions between `comptime` and `let`, `let` and the name, the name and `=`, `=` and the initializer, the initializer and `;`, and between `comptime` and its operand are continuation positions, like the positions inside a header. Block comments stay inline, with one space on each side: `comptime /* a */ let value /* b */ = answer() /* c */ ;`. A line comment, or a block comment that ends its line, puts the rest of the construct on a continuation line one level deeper ([Formatting model](#formatting-model)). Blank lines there are removed ([§3](#3-blank-lines)).
+- **Comments between `comptime` and the `{` of a compile-time block** (amended 2026-12-15; owner, decision 0013 §8) are in continuation positions, like the positions inside a function header: `comptime /* a */ {`; a line comment there puts the `{` on a continuation line.
+- **Comments inside a token-sequence literal** (amended 2026-12-15) are part of its contents: in formatted contents they follow these rules as at the top level of a file, and in contents kept as written they are kept with them ([§4](#4-function-declarations-and-bodies)).
 - **Comments between statements** follow the rules for body contents: an own-line comment is re-indented to the body level, a trailing comment stays after the `;` with one space, and an inline comment between a `;` and the next statement on the same line moves with that statement to the start of its line, by the rule for inline comments at layout line breaks below (amended 2026-12-04).
 - The contents of a block comment are never changed, except that trailing whitespace is removed from its lines ([§2](#2-line-endings-final-newline-and-trailing-whitespace)) and that the lines after the first move with the first line (below).
 - **Multi-line block comments:** if the first line of the comment (the `/*`) moves by N columns, every following line of the comment moves by the same N columns, so its inner layout is preserved. Moving right prepends N spaces; moving left removes up to N whitespace characters from the start of the line, and never more than the line has (a line is never moved below column 1). Lines that are empty after removing trailing whitespace stay empty. Leading tabs count as one column each, consistent with [§6](#6-line-width-calls-and-trailing-commas).
@@ -187,7 +220,9 @@ Once a call is split, each argument is laid out on its own line, and an argument
     );
 ```
 
-Lines can still exceed 100 columns where no call can be split: long headers, a long name or literal, a long statement without a call that can be split, long comments, and argument lines that are too long even when split. This is accepted.
+**Token-sequence literals and the width** (amended 2026-12-15, owner): a literal is measured up to its first line break in the output. A literal with formatted contents is therefore measured as `` `{ `` (2 columns), `` `{ }` `` as 5 columns, and a literal kept as written as its text up to its first line break, or as a whole if it has none. If a literal of a call's argument list contains a line break, the measured text of rule 3 ends there: the text after the literal (further arguments, the `)` and the token that must follow it) is on another line and not counted. Unlike a multi-line block comment, a literal that contains a line break does not force the split layout: a call is laid out flat if the text up to the first `` `{ `` that is followed by a line break fits, as in `inject(` followed by `` `{ `` in the [examples](#examples). In a split argument list, a literal gets the trailing comma after its `` }` ``.
+
+Lines can still exceed 100 columns where no call can be split: long headers, a long name or literal, a long statement without a call that can be split, long comments, argument lines that are too long even when split, the line of a `` }` `` together with what follows it, and the lines of literal contents kept as written (amended 2026-12-15). This is accepted.
 
 ### 7. Syntax errors
 
@@ -196,6 +231,7 @@ Lines can still exceed 100 columns where no call can be split: long headers, a l
 **Details** (owner where marked, otherwise proposed):
 
 - **Leading comments** of a function (owner) are the own-line comments ([§5](#5-comments)) directly above its `function` keyword, walking backwards up to the first blank line, the first non-trivia token or the start of the file.
+- **Compile-time blocks** (owner, amended 2026-12-15): every rule of this section for functions applies to compile-time blocks as well, with `comptime` in place of `function`: a block is erroneous if a diagnostic overlaps it or its leading comments, and its extent ends with the `}` that closes it. Stray tokens extend up to the next `function` or `comptime` keyword ([decision 0013 §1](0013-compile-time-blocks.md#rules)). A syntax error inside a token-sequence literal's contents is no diagnostic of the file ([§4](#4-function-declarations-and-bodies)); a lexical error inside them is, and makes the enclosing declaration erroneous ([decision 0016 §1](0016-token-sequences-and-inject.md#contents-trivia-and-spans)).
 - A comment on the same line before `function` (`/* c */ function main() ~> I32 {`) is not a leading comment and not part of the extent (owner). It is formatted as an ordinary comment and stays on the `function` line; if it carries its own diagnostic, it is erroneous text outside functions (kept byte-for-byte together with the whitespace up to `function`), and the function itself is still formatted.
 - The **extent** of a function is the range from the start of its first leading comment (or `function`) to the end of the `}` that closes its body, or to the end of the CST function node if the body is not closed.
 - A diagnostic **overlaps** an extent if any of its labels, primary or secondary (owner), intersects it; a zero-length label counts if it lies within the extent or at one of its ends.
@@ -220,11 +256,11 @@ None in Milestone 1 (owner): no configuration file, no command-line options that
 
 Let `fmt` be the formatting function and `x` any input text.
 
-1. **Idempotence:** `fmt(fmt(x)) == fmt(x)`. Every layout decision depends only on the non-trivia tokens, on comment texts, on whether line breaks and blank lines are next to comments and on whether a blank line follows the `;` of a statement; the formatter's output reproduces each of these, and an added trailing comma selects the split layout that caused it. #83 tests this over every formatter test input, every `.bs` file in the repository and every prefix of the reference program (prefixes cover erroneous input); #127 adds every prefix of the second reference program of Milestone 2 (amended 2026-12-04).
-2. **Non-trivia tokens:** the sequence of non-trivia tokens (kind and text) of `fmt(x)` equals that of `x`, except that `,` tokens may be inserted directly before the `)` of a non-empty argument list. #83 tests this by removing every `,` that is directly followed by `)` from both sequences and comparing them, and by checking that, outside verbatim regions, every `,` before `)` in the output ends its line apart from comments (it belongs to a split list). Since whitespace has no syntactic meaning ([decision 0005 §2](0005-milestone-1-grammar.md#2-whitespace-and-line-terminators)) and a trailing comma is optional, this guarantees that the syntax meaning is preserved.
+1. **Idempotence:** `fmt(fmt(x)) == fmt(x)`. Every layout decision depends only on the non-trivia tokens, on comment texts, on whether line breaks and blank lines are next to comments and on whether a blank line follows the `;` of a statement; the formatter's output reproduces each of these, and an added trailing comma selects the split layout that caused it. #83 tests this over every formatter test input, every `.bs` file in the repository and every prefix of the reference program (prefixes cover erroneous input); #127 adds every prefix of the second reference program of Milestone 2 (amended 2026-12-04); #204 adds every prefix of the two reference programs of Milestone 3a and of their formatted forms (amended 2026-12-15). Whether the contents of a literal are formatted depends only on its tokens, which formatting keeps, and formatted contents parse without errors again.
+2. **Non-trivia tokens:** the sequence of non-trivia tokens (kind and text) of `fmt(x)` equals that of `x`, except that `,` tokens may be inserted directly before the `)` of a non-empty argument list, also inside formatted literal contents (amended 2026-12-15). #83 tests this by removing every `,` that is directly followed by `)` from both sequences and comparing them, and by checking that, outside verbatim regions, every `,` before `)` in the output ends its line apart from comments (it belongs to a split list). Since whitespace has no syntactic meaning ([decision 0005 §2](0005-milestone-1-grammar.md#2-whitespace-and-line-terminators)) and a trailing comma is optional, this guarantees that the syntax meaning is preserved.
 3. **Comments:** the sequence of comment texts is unchanged after normalizing both sides in the same way: `\r\n` becomes `\n`, and whitespace is removed from the end of each line and from the start of every line after the first. #83 compares these sequences.
 4. **Verbatim regions:** each verbatim region of `x` occurs unchanged, in order, in `fmt(x)`, and the lexical and syntax diagnostics of `fmt(x)` have the same messages, in the same order, as those of `x`.
-5. **Output form** of a file without errors: only LF line endings, no trailing whitespace, no tab outside comments, no blank line at the start or end, exactly one final `\n` (a file without elements is a single `\n`).
+5. **Output form** of a file without errors: only LF line endings, no trailing whitespace, no tab outside comments and outside the contents of token-sequence literals kept as written (amended 2026-12-15), no blank line at the start or end, exactly one final `\n` (a file without elements is a single `\n`).
 
 Before/after tests cover each rule of [§1–§8](#1-indentation), including the examples below.
 
@@ -482,6 +518,67 @@ function main() ~> I32 {
 }
 ```
 
+**Compile-time blocks and token sequences** (amended 2026-12-15). The first reference program of Milestone 3a ([decision 0016](0016-token-sequences-and-inject.md#reference-program-examplesinject-answerbs)) is formatted to:
+
+```text
+function main() ~> I32 {
+    answer()
+}
+
+comptime {
+    inject(`{
+        function answer() ~> I32 {
+            42
+        }
+    }`);
+}
+```
+
+The contents of the literal parse as one function declaration, so they are formatted one level deeper than the line `    inject(`{`, and `` }` `` is on its own line at that line's indentation, followed directly by `);`. In the second reference program, the literal in `emit` is formatted in the same way, and `function main() ~> I32 { answer() }` gets a multi-line body. Before:
+
+```text
+// Emits the answer.
+function emit()~>Unit{ inject(`{
+    // generated
+    function answer() ~> I32 { 42 } }`) ; }
+comptime/* runs emit */{emit();
+     read_env(`{   PORT }`)   // a fragment
+}
+comptime {}
+```
+
+After:
+
+```text
+// Emits the answer.
+function emit() ~> Unit {
+    inject(`{
+        // generated
+        function answer() ~> I32 {
+            42
+        }
+    }`);
+}
+
+comptime /* runs emit */ {
+    emit();
+    read_env(`{   PORT }`) // a fragment
+}
+
+comptime { }
+```
+
+The leading comment stays with `emit`. The contents of the first literal are declarations with a comment; the fragment `` `{   PORT }` `` is not a declaration and is kept as written. Each declaration is separated from the next by one blank line, and the empty block is `comptime { }`. Contents with a syntax error are kept as written as well, including their line breaks:
+
+```text
+comptime {
+    inject(`{ function answer() I32 {
+        42 } }`);
+}
+```
+
+is unchanged: `~>` is missing, so the contents do not parse.
+
 **CRLF input.** The bytes `function answer() ~> I32 {\r\n    42\r\n}\r\n` become `function answer() ~> I32 {\n    42\n}\n`. A block comment `/* a\r\n   b */` becomes `/* a\n   b */`.
 
 **One valid and one erroneous function.** Before:
@@ -529,5 +626,6 @@ function main() I32 {
 - The formatter depends on the CST of #68 for function extents, body braces and the diagnostics' spans, and on the expression parser of #69 with the core operator environment for call structure. It needs no particular trivia attachment rule, only access to the trivia between two consecutive non-trivia tokens. It relies on recovery being independent of whitespace, which decision 0005 already implies.
 - The call layout is provisional: calls become library-defined operators in Milestone 4, where the formatter uses the operator environment ([roadmap §6](../architecture/roadmap.md#6-milestone-4--library-defined-language-extensions)). The rules for headers (never split), continuation lines, the single tail expression per body and function-granular partial formatting are provisional as well and will be revisited with parameters, statements and operators.
 - [#127](https://github.com/mgerhold/backseat/issues/127) implements the amendment of 2026-12-04 in `backseat-fmt`: functions with compile-time syntax and without errors are formatted instead of kept byte-for-byte. Erroneous compile-time syntax (a malformed `comptime let`, a nested `comptime`, `comptime { … }`, runtime `let`) makes its function erroneous ([§7](#7-syntax-errors)). The statement rules will be revisited when further statements (runtime `let`, expression statements) or blocks are introduced.
+- [#204](https://github.com/mgerhold/backseat/issues/204) implements the amendment of 2026-12-15 in `backseat-fmt`: compile-time blocks are formatted as declarations instead of kept byte-for-byte, and the contents of token-sequence literals are parsed with `backseat-syntax` to decide their layout. The literal rules will be revisited when token sequences gain interpolation (Milestone 3b).
 - Indentation, LF line endings, the final newline, the width of 100 columns in scalar values, the comment rules, the trailing comma rule and the guarantees are intended to remain valid.
 - [Development §5](../architecture/development.md#5-cli-and-developer-facing-tooling) links this record from the `backseat fmt` row.

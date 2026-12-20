@@ -1,5 +1,6 @@
-//! The top-level plan of a file: which functions are formatted, which parts are kept
-//! byte-for-byte, and the comments between them (decision 0008, §7).
+//! The top-level plan of a file: which declarations (functions and compile-time blocks) are
+//! formatted, which parts are kept byte-for-byte, and the comments between them (decision 0008,
+//! §7).
 
 use std::ops::RangeInclusive;
 
@@ -12,13 +13,13 @@ use crate::input::{Element, Input};
 /// An item at the top level of a file, in source order.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum TopItem {
-    /// A comment outside every function and verbatim region, by element index.
+    /// A comment outside every declaration and verbatim region, by element index.
     Comment(usize),
     /// A verbatim region, copied unchanged.
     Verbatim(TextRange),
-    /// A function without lexical or syntax diagnostics, by the element indices of its first
-    /// and last token.
-    Function(RangeInclusive<usize>),
+    /// A declaration (a function or a compile-time block) without lexical or syntax
+    /// diagnostics, by the element indices of its first and last token.
+    Declaration(RangeInclusive<usize>),
 }
 
 /// Plans the top level of `input`, whose CST is rooted at `root`, given its lexical and syntax
@@ -30,14 +31,16 @@ pub(crate) fn plan(
 ) -> Vec<TopItem> {
     let labels = label_ranges(diagnostics);
     let elements = input.elements();
-    let mut in_function = vec![false; elements.len()];
-    let mut valid_functions = Vec::new();
+    let mut in_declaration = vec![false; elements.len()];
+    let mut valid_declarations = Vec::new();
     let mut erroneous = Vec::new();
 
-    for node in root
-        .children()
-        .filter(|node| node.kind() == SyntaxKind::Function)
-    {
+    for node in root.children().filter(|node| {
+        matches!(
+            node.kind(),
+            SyntaxKind::Function | SyntaxKind::ComptimeBlock
+        )
+    }) {
         let range = node.text_range();
         let first = elements.partition_point(|element| element.range.start() < range.start());
         let Some(last) = elements
@@ -46,7 +49,7 @@ pub(crate) fn plan(
         else {
             continue;
         };
-        let Some(members) = in_function.get_mut(first..=last) else {
+        let Some(members) = in_declaration.get_mut(first..=last) else {
             continue;
         };
         members.fill(true);
@@ -55,13 +58,13 @@ pub(crate) fn plan(
         if labels.iter().any(|label| overlaps(*label, extent)) {
             erroneous.push(lead..=last);
         } else {
-            valid_functions.push(first..=last);
+            valid_declarations.push(first..=last);
         }
     }
 
-    // Erroneous text outside functions: stray tokens and comments with a diagnostic.
+    // Erroneous text outside declarations: stray tokens and comments with a diagnostic.
     for (index, element) in elements.iter().enumerate() {
-        let outside = in_function.get(index).is_some_and(|inside| !inside);
+        let outside = in_declaration.get(index).is_some_and(|inside| !inside);
         if outside
             && (!element.is_comment() || labels.iter().any(|label| overlaps(*label, element.range)))
         {
@@ -72,15 +75,17 @@ pub(crate) fn plan(
     let regions = merge(input, erroneous);
     let mut items = Vec::new();
     let mut regions = regions.into_iter().peekable();
-    let mut functions = valid_functions.into_iter().peekable();
+    let mut declarations = valid_declarations.into_iter().peekable();
     let mut index = 0;
     while index < elements.len() {
         if let Some(region) = regions.next_if(|region| *region.start() == index) {
             items.push(TopItem::Verbatim(verbatim_range(input, &region)));
             index = region.end() + 1;
-        } else if let Some(function) = functions.next_if(|function| *function.start() == index) {
-            index = function.end() + 1;
-            items.push(TopItem::Function(function));
+        } else if let Some(declaration) =
+            declarations.next_if(|declaration| *declaration.start() == index)
+        {
+            index = declaration.end() + 1;
+            items.push(TopItem::Declaration(declaration));
         } else {
             items.push(TopItem::Comment(index));
             index += 1;
@@ -114,8 +119,8 @@ fn overlaps(label: TextRange, extent: TextRange) -> bool {
     }
 }
 
-/// The element index where the leading comments of the function whose `function` keyword has
-/// element index `first` start (decision 0008, §7): the own-line comments directly above it,
+/// The element index where the leading comments of the declaration whose first token
+/// (`function` or `comptime`) has element index `first` start (decision 0008, §7): the own-line comments directly above it,
 /// walking backwards up to the first blank line, the first non-trivia token or the start of
 /// the file. Returns `first` if there are none.
 fn leading_comments_start(input: &Input<'_>, first: usize) -> usize {
@@ -205,7 +210,7 @@ mod tests {
             .unwrap();
         let parse = backseat_syntax::parse(file, text).unwrap();
         let root = parse.syntax();
-        let input = Input::new(text, &root);
+        let input = Input::new(file, text, &root, 0);
         // The primary label lies between the functions; the secondary label is on `2`.
         let diagnostic = Diagnostic::error("example")
             .with_primary_span(backseat_base::Span::new(file, range(26, 26)))
@@ -214,7 +219,7 @@ mod tests {
         assert_eq!(
             items,
             [
-                TopItem::Function(0..=8),
+                TopItem::Declaration(0..=8),
                 TopItem::Verbatim(range(25, u32::try_from(text.len()).unwrap())),
             ]
         );

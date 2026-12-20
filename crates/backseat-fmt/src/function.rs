@@ -1,18 +1,22 @@
-//! The layout of a function without errors (decision 0008, §4–§6).
+//! The layout of a declaration without errors, a function or a compile-time block (decision
+//! 0008, §4–§6).
 //!
-//! The function is processed as its sequence of non-trivia tokens. Between two consecutive
+//! The declaration is processed as its sequence of non-trivia tokens. Between two consecutive
 //! tokens the layout chooses a separator from the token kinds and from the state of the open
-//! argument lists; the comments between them are placed by [`Writer::gap`]. In a function
-//! without errors, the tokens are `function`, the name, `(`, `)`, `~>`, the type, `{`, the
-//! statements (`comptime let name = initializer;`), at most one tail expression and the closing
-//! `}`. Expressions are made of literals, names, `comptime`, `(`, `,` and `)`, so every `(`
-//! after the `{` opens an argument list, and every `;` ends a statement.
+//! argument lists; the comments between them are placed by [`Writer::gap`]. In a declaration
+//! without errors, the tokens are its header (`function`, the name, `(`, `)`, `~>` and the
+//! type, or `comptime`), `{`, the statements (`comptime let name = initializer;` and expression
+//! statements `expression;`), at most one tail expression and the closing `}`. Expressions are
+//! made of literals, names, `unit`, `comptime`, `(`, `,` and `)`, and token-sequence literals,
+//! each of which is a single element ([`Literal`]), so every `(` after the `{` opens an
+//! argument list, and every `;` ends a statement.
 
 use std::ops::Range;
 
 use backseat_syntax::SyntaxKind;
 
 use crate::input::{Element, Input};
+use crate::literal::Literal;
 use crate::writer::{Gap, GapItem, Layout, Writer};
 
 /// The maximum line width in columns (decision 0008, §6).
@@ -39,8 +43,9 @@ struct ArgumentList {
     continuation: usize,
 }
 
-/// Writes the function whose tokens and comments are the elements `first..=last` of the input.
-pub(crate) fn write_function(writer: &mut Writer<'_, '_>, first: usize, last: usize) {
+/// Writes the declaration whose tokens and comments are the elements `first..=last` of the
+/// input.
+pub(crate) fn write_declaration(writer: &mut Writer<'_, '_>, first: usize, last: usize) {
     let input = writer.input();
     let tokens: Vec<usize> = (first..=last)
         .filter(|&index| {
@@ -49,11 +54,11 @@ pub(crate) fn write_function(writer: &mut Writer<'_, '_>, first: usize, last: us
                 .is_some_and(|element| !element.is_comment())
         })
         .collect();
-    let layout = FunctionLayout::new(input, tokens);
+    let layout = FunctionLayout::new(input, tokens, writer.depth());
     layout.write(writer);
 }
 
-/// The non-trivia tokens of a function and the structure derived from them.
+/// The non-trivia tokens of a declaration and the structure derived from them.
 #[derive(Debug)]
 struct FunctionLayout<'i, 'a> {
     /// The input.
@@ -62,6 +67,8 @@ struct FunctionLayout<'i, 'a> {
     tokens: Vec<usize>,
     /// For each token position: the position of the matching `)` if the token is a `(`.
     closing: Vec<Option<usize>>,
+    /// For each token position: the layout of the token-sequence literal at it, if any.
+    literals: Vec<Option<Literal<'a>>>,
     /// The position of the `{` that opens the body.
     body_open: usize,
     /// The position of the last token, the `}` that closes the body.
@@ -69,8 +76,18 @@ struct FunctionLayout<'i, 'a> {
 }
 
 impl<'i, 'a> FunctionLayout<'i, 'a> {
-    /// Derives the structure of the function with the non-trivia tokens `tokens`.
-    fn new(input: &'i Input<'a>, tokens: Vec<usize>) -> Self {
+    /// Derives the structure of the declaration with the non-trivia tokens `tokens`, inside
+    /// `depth` token-sequence literals.
+    fn new(input: &'i Input<'a>, tokens: Vec<usize>, depth: usize) -> Self {
+        let literals = tokens
+            .iter()
+            .map(|&index| {
+                input
+                    .element(index)
+                    .filter(|element| element.kind == SyntaxKind::TokenSequence)
+                    .map(|element| Literal::new(input, element, depth))
+            })
+            .collect();
         let mut closing = vec![None; tokens.len()];
         let mut open = Vec::new();
         for (position, &index) in tokens.iter().enumerate() {
@@ -96,6 +113,7 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
             input,
             tokens,
             closing,
+            literals,
             body_open,
             body_close,
         }
@@ -117,7 +135,7 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
         }
     }
 
-    /// Writes the function.
+    /// Writes the declaration.
     fn write(&self, writer: &mut Writer<'_, '_>) {
         let mut lists: Vec<ArgumentList> = Vec::new();
         for (position, &index) in self.tokens.iter().enumerate() {
@@ -136,7 +154,10 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
             if in_body && element.kind == SyntaxKind::LParen {
                 lists.push(self.open_list(writer, position, lists.last()));
             }
-            writer.text(element.text);
+            match self.literals.get(position) {
+                Some(Some(literal)) => literal.write(writer),
+                Some(None) | None => writer.text(element.text),
+            }
             if in_body && element.kind == SyntaxKind::RParen {
                 lists.pop();
             }
@@ -163,7 +184,7 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
         let x = self.kind(previous);
         let y = self.kind(position);
         if position <= self.body_open {
-            // The header (decision 0008, §4): `function name() ~> Type {`.
+            // The header (decision 0008, §4): `function name() ~> Type {` or `comptime {`.
             let tight = y == Some(SyntaxKind::LParen)
                 || x == Some(SyntaxKind::LParen)
                 || y == Some(SyntaxKind::RParen);
@@ -249,12 +270,14 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
             return flat;
         };
         let empty = close == position + 1;
+        let (width, broken) = self.flat_width(position, close);
+        let following = if broken {
+            0
+        } else {
+            self.following_width(close)
+        };
         let split = self.forces_split(position, close)
-            || (!empty
-                && writer.column()
-                    + self.flat_width(position, close)
-                    + self.following_width(close)
-                    > MAX_WIDTH);
+            || (!empty && writer.column() + width + following > MAX_WIDTH);
         if split {
             ArgumentList {
                 split: true,
@@ -288,33 +311,43 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
     }
 
     /// The width of the flat layout of the argument list from the `(` at `open` to the `)` at
-    /// `close`, including the comments in it, each with one space on both sides.
-    fn flat_width(&self, open: usize, close: usize) -> usize {
-        (open..=close)
-            .map(|position| {
-                let token = self
+    /// `close`, including the comments in it, each with one space on both sides, and whether a
+    /// line break inside a token-sequence literal ends the measured text early: then the width
+    /// is that of the text up to the first such line break (decision 0008, §6, amended for
+    /// #204).
+    fn flat_width(&self, open: usize, close: usize) -> (usize, bool) {
+        let mut width = 0;
+        for position in open..=close {
+            if let Some(Some(literal)) = self.literals.get(position) {
+                let (first_line, broken) = literal.first_line();
+                width += first_line;
+                if broken {
+                    return (width, true);
+                }
+            } else {
+                width += self
                     .tokens
                     .get(position)
                     .and_then(|&index| self.input.element(index))
                     .map_or(0, Element::width);
-                if position == close {
-                    return token;
-                }
-                let comments = self.comments_after(position);
-                let separator = if comments.is_empty() {
-                    usize::from(self.kind(position) == Some(SyntaxKind::Comma))
-                } else {
-                    let count = comments.len();
-                    comments
-                        .filter_map(|index| self.input.element(index))
-                        .map(Element::width)
-                        .sum::<usize>()
-                        + count
-                        + 1
-                };
-                token + separator
-            })
-            .sum()
+            }
+            if position == close {
+                break;
+            }
+            let comments = self.comments_after(position);
+            width += if comments.is_empty() {
+                usize::from(self.kind(position) == Some(SyntaxKind::Comma))
+            } else {
+                let count = comments.len();
+                comments
+                    .filter_map(|index| self.input.element(index))
+                    .map(Element::width)
+                    .sum::<usize>()
+                    + count
+                    + 1
+            };
+        }
+        (width, false)
     }
 
     /// The width of the token that must follow the call whose argument list ends with the `)`
