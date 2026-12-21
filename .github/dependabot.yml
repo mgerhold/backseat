@@ -42,6 +42,28 @@ updates:
         patterns:
           - "*"
 
+  - package-ecosystem: npm
+    directory: /editors/vscode
+    schedule:
+      interval: quarterly
+    commit-message:
+      prefix: build(deps)
+    groups:
+      # Compatible updates in one pull request; major updates get their own pull requests.
+      npm-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # @types/vscode must not be newer than engines.vscode in package.json, or `vsce package`
+      # fails. Both are raised together by hand.
+      - dependency-name: "@types/vscode"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+
   - package-ecosystem: nix
     directory: /
     schedule:
