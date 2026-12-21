@@ -1,0 +1,10 @@
+unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}

@@ -542,18 +542,8 @@ fn help_lists_dump_as_internal() {
     }
 }
 
-/// The reference program of Milestone 3a.1 (decision 0017, Examples).
-const FIRST_OUTPUT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
-
-function main() ~> I32 {
-    unsafe {
-        putchar(72);
-        putchar(105);
-        putchar(10);
-        0
-    }
-}
-";
+/// The reference program of Milestone 3a.1 `examples/hi.bs` (decision 0017, Examples).
+const FIRST_OUTPUT_PROGRAM: &str = include_str!("../../../examples/hi.bs");
 
 /// The differential fixture of decision 0017 (Examples), with a parameter of type `Unit`.
 const PARAMETERS_PROGRAM: &str = "function pick(first: I32, second: I32) ~> I32 {
@@ -622,25 +612,19 @@ fn dumps_bir_of_first_output_program() {
 }
 
 #[test]
-fn the_first_output_program_checks_and_code_generation_fails_loudly_until_255() {
-    // `check` passes; until #255, every stage that needs code generation stops with an internal
-    // error instead of compiling the program without its extern function.
-    let workspace = Workspace::with_file("hi.bs", FIRST_OUTPUT_PROGRAM);
-    let check = workspace.backseat(&["check", "hi.bs"]);
-    assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
-    for args in [&["dump", "llvm-ir", "hi.bs"][..], &["build", "hi.bs"]] {
-        let output = workspace.backseat(args);
-        assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{args:?}");
-        let error = stderr(&output);
-        assert!(
-            error.contains(
-                "[E0034] Error: internal compiler error: LLVM lowering: extern function `putchar` (fn0) \
-                 is not supported by code generation yet"
-            ),
-            "{args:?}:\n{error}"
-        );
+fn dumps_llvm_ir_of_first_output_program() {
+    // `putchar` is declared with external linkage under its verbatim name, and the calls in the
+    // unsafe block are ordinary C calls; `backseat.main` keeps internal linkage, and the wrapper
+    // `main` is the only symbol the module defines with external linkage (decision 0017 §6).
+    let ir = dump_program("hi.bs", FIRST_OUTPUT_PROGRAM, &["llvm-ir"]);
+    for expected in [
+        "declare i32 @putchar(i32)",
+        "define internal i32 @backseat.main()",
+        "define i32 @main()",
+    ] {
+        assert!(ir.contains(expected), "{expected}:\n{ir}");
     }
-    assert_eq!(workspace.files(), ["hi.bs"]);
+    insta::assert_snapshot!(ir);
 }
 
 #[test]

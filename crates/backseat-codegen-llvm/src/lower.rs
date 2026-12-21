@@ -6,8 +6,8 @@ use std::fmt::Display;
 
 use backseat_base::Target;
 use backseat_ir::{
-    BlockId, Constant, FuncId, Function, LocalId, Operand, Place, Program, StatementKind,
-    Terminator, TerminatorKind, Type, ValidationError,
+    BlockId, Constant, ExternFunction, FuncId, Function, LocalId, Operand, Place, Program,
+    StatementKind, Terminator, TerminatorKind, Type, ValidationError,
 };
 use inkwell::basic_block::BasicBlock as LlvmBlock;
 use inkwell::builder::Builder;
@@ -107,24 +107,14 @@ pub enum LoweringError {
         /// The function named `main`.
         function: FuncId,
     },
-    /// A function has a parameter or return type that lowering does not support yet.
+    /// A function has a parameter or return type that lowering does not support yet, or an
+    /// extern function has a parameter or return type without a C counterpart.
     #[error("cannot lower {function}: parameters and return values of type {ty} are not supported")]
     UnsupportedSignature {
         /// The function with the unsupported signature.
         function: FuncId,
         /// The unsupported parameter or return type.
         ty: Type,
-    },
-    /// The program has an extern function (decision 0017-first-output-slice, §6), which
-    /// lowering does not support yet. Interim, until #255, which lowers extern functions to
-    /// LLVM declarations: a program that declares or calls an extern function fails loudly
-    /// instead of being compiled without it.
-    #[error("extern function `{name}` ({function}) is not supported by code generation yet")]
-    ExternFunction {
-        /// The first extern function of the program.
-        function: FuncId,
-        /// Its name.
-        name: String,
     },
     /// LLVM did not add a function under the requested name, e.g. because two functions have
     /// the same name or the name contains a NUL character. This is an internal error: name
@@ -178,10 +168,18 @@ fn internal(message: impl Display) -> LoweringError {
 /// - Each BIR function becomes an LLVM function with internal linkage, the C calling convention
 ///   and no function attributes, named after the BIR function. The Backseat `main` is named
 ///   `backseat.main` instead, and a C-ABI wrapper `define i32 @main()` with external linkage
-///   calls it and returns its result. This wrapper is the only externally visible symbol
-///   (`docs/decisions/0006-entry-point-and-linking.md`, §1 and §3). Any renaming by LLVM (e.g.
+///   calls it and returns its result. This wrapper is the only externally visible symbol that
+///   the module defines (`docs/decisions/0006-entry-point-and-linking.md`, §1 and §3). Any renaming by LLVM (e.g.
 ///   `answer.1` for a second function named `answer`) is reported as
 ///   [`LoweringError::SymbolRenamed`].
+/// - Each extern function becomes an LLVM declaration (no body) with external linkage, default
+///   visibility and the C calling convention of the target, under its verbatim name, e.g.
+///   `declare i32 @putchar(i32)` (`docs/decisions/0017-first-output-slice.md`, §6). `I32` is C
+///   `int` (`i32`), and a `Unit` return type is `void`; any other parameter or return type has
+///   no C counterpart and is reported as [`LoweringError::UnsupportedSignature`]. Extern
+///   functions are declared whether or not the program calls them, and a call of one is an
+///   ordinary call. The linker resolves them against the C library; a symbol that no linked
+///   library defines is reported by the linker, not here.
 /// - `I32` maps to `i32`. Values of a function reference type ([`Type::Function`]) carry no data,
 ///   so locals of such a type get no storage and assignments to them are dropped. Parameters and
 ///   return values of such a type are not supported yet.
@@ -221,10 +219,9 @@ fn internal(message: impl Display) -> LoweringError {
 /// - [`LoweringError::MissingMain`] or [`LoweringError::InvalidMainSignature`] if the entry-point
 ///   wrapper cannot be generated. These cases are normally reported earlier by the entry-point
 ///   check of semantic analysis.
-/// - [`LoweringError::ExternFunction`] if the program has an extern function (interim, until
-///   #255).
 /// - [`LoweringError::UnsupportedSignature`] if a function has a parameter or return value of a
-///   function reference type.
+///   function reference type, or an extern function has a parameter or return value without a C
+///   counterpart (anything but `I32`, and `Unit` as the return type).
 /// - [`LoweringError::SymbolRenamed`] if two functions get the same LLVM name.
 /// - [`LoweringError::TargetMachine`] if the LLVM target machine cannot be created.
 /// - [`LoweringError::Verification`] if the LLVM verifier rejects the module.
@@ -238,13 +235,6 @@ pub fn lower_program<'ctx>(
     program
         .validate()
         .map_err(|errors| LoweringError::InvalidProgram { errors })?;
-    // Interim, until #255: extern functions are not lowered yet.
-    if let Some((function, extern_function)) = program.extern_functions().next() {
-        return Err(LoweringError::ExternFunction {
-            function,
-            name: extern_function.name().to_owned(),
-        });
-    }
     let main = find_main(program)?;
     let machine = TargetMachine::new(target)?;
     let module = machine.create_module(&context.context, module_name);
@@ -283,6 +273,16 @@ fn local_name(local: LocalId) -> String {
     format!("_{}", local.index())
 }
 
+/// An entry of the function table of a BIR program: a function with a body or an extern
+/// function.
+#[derive(Clone, Copy)]
+enum Entry<'a> {
+    /// A function with a body.
+    Function(&'a Function),
+    /// An extern function.
+    Extern(&'a ExternFunction),
+}
+
 /// The state shared by the lowering of all functions of one program.
 struct Lowerer<'a, 'ctx> {
     /// The LLVM context of the module.
@@ -293,8 +293,8 @@ struct Lowerer<'a, 'ctx> {
     builder: Builder<'ctx>,
     /// The program being lowered.
     program: &'a Program,
-    /// The LLVM function of each BIR function, indexed by [`FuncId`]; filled by
-    /// [`declare_functions`](Self::declare_functions).
+    /// The LLVM function of each BIR function and extern function, indexed by [`FuncId`];
+    /// filled by [`declare_functions`](Self::declare_functions).
     functions: Vec<FunctionValue<'ctx>>,
 }
 
@@ -319,39 +319,97 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
     /// Backseat `main` function `main`.
     fn lower(mut self, main: FuncId) -> Result<(), LoweringError> {
         self.declare_functions(main)?;
-        for ((_, function), &value) in self.program.functions().zip(&self.functions) {
-            self.define_function(function, value)?;
+        for (id, function) in self.program.functions() {
+            self.define_function(function, self.function(id)?)?;
         }
         self.define_entry_point(main)
     }
 
-    /// Adds an LLVM function declaration for every BIR function.
+    /// Adds an LLVM function declaration for every BIR function and every extern function, in
+    /// [`FuncId`] order.
     fn declare_functions(&mut self, main: FuncId) -> Result<(), LoweringError> {
-        for (id, function) in self.program.functions() {
-            let mut param_types: Vec<BasicMetadataTypeEnum<'ctx>> = Vec::new();
-            for ty in function.param_types() {
-                // Unit parameters are erased.
-                if let Some(ty) = self.signature_type(id, ty)? {
-                    param_types.push(ty.into());
-                }
-            }
-            let fn_type: FunctionType<'ctx> =
-                match self.signature_type(id, function.return_type())? {
-                    Some(return_type) => return_type.fn_type(&param_types, false),
-                    None => self.context.void_type().fn_type(&param_types, false),
-                };
-            let name = if id == main {
-                BACKSEAT_MAIN_SYMBOL
-            } else {
-                function.name()
+        let mut entries: Vec<(FuncId, Entry<'a>)> = self
+            .program
+            .functions()
+            .map(|(id, function)| (id, Entry::Function(function)))
+            .chain(
+                self.program
+                    .extern_functions()
+                    .map(|(id, function)| (id, Entry::Extern(function))),
+            )
+            .collect();
+        entries.sort_unstable_by_key(|&(id, _)| id);
+        for (id, entry) in entries {
+            let value = match entry {
+                Entry::Function(function) => self.declare_function(id, function, main)?,
+                Entry::Extern(function) => self.declare_extern_function(id, function)?,
             };
-            let value = self
-                .module
-                .add_function(name, fn_type, Some(Linkage::Internal));
-            check_name(value, name)?;
             self.functions.push(value);
         }
         Ok(())
+    }
+
+    /// Adds the LLVM function of the BIR function `function` with ID `id`, with internal
+    /// linkage; `main` is the ID of the Backseat `main` function.
+    fn declare_function(
+        &self,
+        id: FuncId,
+        function: &Function,
+        main: FuncId,
+    ) -> Result<FunctionValue<'ctx>, LoweringError> {
+        let mut param_types: Vec<BasicMetadataTypeEnum<'ctx>> = Vec::new();
+        for ty in function.param_types() {
+            // Unit parameters are erased.
+            if let Some(ty) = self.signature_type(id, ty)? {
+                param_types.push(ty.into());
+            }
+        }
+        let return_type = self.signature_type(id, function.return_type())?;
+        let fn_type: FunctionType<'ctx> = return_type.map_or_else(
+            || self.context.void_type().fn_type(&param_types, false),
+            |return_type| return_type.fn_type(&param_types, false),
+        );
+        let name = if id == main {
+            BACKSEAT_MAIN_SYMBOL
+        } else {
+            function.name()
+        };
+        let value = self
+            .module
+            .add_function(name, fn_type, Some(Linkage::Internal));
+        check_name(value, name)?;
+        Ok(value)
+    }
+
+    /// Adds the LLVM declaration of the extern function `function` with ID `id`: external
+    /// linkage, default visibility and the C calling convention, under its verbatim name
+    /// (decision 0017-first-output-slice, §6).
+    fn declare_extern_function(
+        &self,
+        id: FuncId,
+        function: &ExternFunction,
+    ) -> Result<FunctionValue<'ctx>, LoweringError> {
+        let signature = function.signature();
+        let unsupported = |ty| LoweringError::UnsupportedSignature { function: id, ty };
+        let param_types = signature
+            .params()
+            .iter()
+            .map(|&ty| match ty {
+                Type::I32 => Ok(self.i32_type().into()),
+                Type::Unit | Type::TokenSequence | Type::Function(_) => Err(unsupported(ty)),
+            })
+            .collect::<Result<Vec<BasicMetadataTypeEnum<'ctx>>, _>>()?;
+        let fn_type = match signature.return_type() {
+            Type::I32 => self.i32_type().fn_type(&param_types, false),
+            Type::Unit => self.context.void_type().fn_type(&param_types, false),
+            ty @ (Type::TokenSequence | Type::Function(_)) => return Err(unsupported(ty)),
+        };
+        // A new LLVM function has the C calling convention and default visibility.
+        let value = self
+            .module
+            .add_function(function.name(), fn_type, Some(Linkage::External));
+        check_name(value, function.name())?;
+        Ok(value)
     }
 
     /// The LLVM type of a parameter or the return value of `function`, or `None` for `Unit` and
@@ -719,47 +777,6 @@ mod tests {
             }
         );
         assert_eq!(error.to_string(), expected);
-    }
-
-    #[test]
-    fn extern_functions_are_not_supported_yet() {
-        // Interim, until #255: a program with an extern function, called or not, fails loudly.
-        let mut program = Program::new();
-        let putchar = program
-            .add_extern_function(backseat_ir::ExternFunction::new(
-                "putchar",
-                backseat_ir::Signature::new([Type::I32], Type::I32),
-            ))
-            .unwrap();
-        let mut main = Function::new(MAIN_NAME, [], Type::I32).unwrap();
-        main.add_block(BasicBlock::with_terminator(
-            vec![Statement::assign(
-                LocalId::RETURN_PLACE.into(),
-                Constant::I32(0).into(),
-            )],
-            Terminator::return_(),
-        ))
-        .unwrap();
-        program.add_function(main).unwrap();
-        let context = LlvmContext::default();
-        let error = lower_program(
-            &context,
-            &program,
-            Target::x86_64_unknown_linux_gnu(),
-            "hi.bs",
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            LoweringError::ExternFunction {
-                function: putchar,
-                name: "putchar".to_owned(),
-            }
-        );
-        assert_eq!(
-            error.to_string(),
-            "extern function `putchar` (fn0) is not supported by code generation yet"
-        );
     }
 
     #[test]
