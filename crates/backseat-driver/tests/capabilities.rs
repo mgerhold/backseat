@@ -261,7 +261,7 @@ fn the_ast_dump_shows_the_injection_of_a_committed_block() {
     let bir = dump(&compilation, DumpStage::Bir);
     // The BIR numbers the functions in the order of the constructed program.
     assert!(
-        bir.contains("function fn1 answer() ~> I32 {   // injected by comptime@5:1 at 6:5\n"),
+        bir.contains("function fn1 answer() ~> I32 { // injected by comptime@5:1 at 6:5\n"),
         "{bir}"
     );
     // Functions written in the source have no comment.

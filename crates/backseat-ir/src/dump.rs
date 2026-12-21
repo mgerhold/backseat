@@ -24,7 +24,7 @@ impl Program {
 
     /// Returns the [dump](Program::dump) of the program in which the header
     /// line of each function for which `notes` returns a text ends with
-    /// that text as a comment: `function fn1 answer() ~> I32 {   // <note>`.
+    /// that text as a comment: `function fn1 answer() ~> I32 { // <note>`.
     /// The driver uses it to show where an injected function came from.
     #[must_use]
     pub fn dump_with_header_notes(&self, notes: impl Fn(FuncId) -> Option<String>) -> String {
@@ -125,7 +125,7 @@ fn write_function(
     }
     write!(f, ") ~> {} {{", function.return_type())?;
     if let Some(note) = note {
-        write!(f, "   // {note}")?;
+        write!(f, " // {note}")?;
     }
     writeln!(f)?;
     writeln!(

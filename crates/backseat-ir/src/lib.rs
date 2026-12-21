@@ -115,7 +115,7 @@
 //! of ID and name (`function comptime@6:12() ~> I32 {`).
 //! [`Program::dump_with_header_notes`] ends the header line of chosen
 //! functions with a comment, which the driver uses to mark injected
-//! functions (`function fn1 answer() ~> I32 {   // injected by comptime@5:1
+//! functions (`function fn1 answer() ~> I32 { // injected by comptime@5:1
 //! at 6:5`).
 
 mod dump;

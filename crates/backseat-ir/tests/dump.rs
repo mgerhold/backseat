@@ -365,7 +365,7 @@ fn header_notes_end_the_header_lines_as_comments() {
         dump,
         program.dump().replace(
             "function fn0 answer() ~> I32 {\n",
-            "function fn0 answer() ~> I32 {   // injected by comptime@5:1 at 6:5\n"
+            "function fn0 answer() ~> I32 { // injected by comptime@5:1 at 6:5\n"
         )
     );
     assert_ne!(dump, program.dump());

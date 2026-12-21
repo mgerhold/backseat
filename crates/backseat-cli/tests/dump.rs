@@ -266,7 +266,7 @@ fn dumps_bir_of_inject_answer_program() {
     let dump = dump_program("inject-answer.bs", INJECT_ANSWER_PROGRAM, &["bir"]);
     insta::assert_snapshot!(dump);
     assert!(
-        dump.contains("function fn1 answer() ~> I32 {   // injected by comptime@5:1 at 6:5\n"),
+        dump.contains("function fn1 answer() ~> I32 { // injected by comptime@5:1 at 6:5\n"),
         "{dump}"
     );
 }

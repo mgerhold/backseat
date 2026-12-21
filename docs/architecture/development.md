@@ -262,7 +262,7 @@ Since #215, `dump ast` prints the **constructed program**, the one that is compi
     …
 ```
 
-The other lines of an injected function keep their byte ranges, which point into the token-sequence literal. `dump bir` marks the header of an injected function with a trailing comment, `function fn1 answer() ~> I32 {   // injected by comptime@5:1 at 6:5`. The diagnostics of `dump ast` stay lexical and syntax: a block that is rolled back or not performed is shown with its outcome, and `check` reports why.
+The other lines of an injected function keep their byte ranges, which point into the token-sequence literal. `dump bir` marks the header of an injected function with a trailing comment, `function fn1 answer() ~> I32 { // injected by comptime@5:1 at 6:5`. The diagnostics of `dump ast` stay lexical and syntax: a block that is rolled back or not performed is shown with its outcome, and `check` reports why.
 
 The dump formats come from the crates that own the representations (`backseat-syntax`, `backseat-ast`, `backseat-ir`, `backseat-codegen-llvm`), and the driver exposes them through `Compilation::dump`. Diagnostics, errors and the summary go to stderr in the format of `check`, but only the diagnostics of the requested stage are shown, counted in the summary and decide the exit status (`Compilation::dump_diagnostics`):
 

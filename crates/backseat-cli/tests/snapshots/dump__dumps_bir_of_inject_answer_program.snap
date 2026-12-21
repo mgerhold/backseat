@@ -10,7 +10,7 @@ function fn0 main() ~> I32 {
         return
 }
 
-function fn1 answer() ~> I32 {   // injected by comptime@5:1 at 6:5
+function fn1 answer() ~> I32 { // injected by comptime@5:1 at 6:5
     local %0: I32 // return place
     bb0:
         %0 = const 42: I32
