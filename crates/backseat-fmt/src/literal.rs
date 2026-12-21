@@ -5,9 +5,8 @@
 //! they are declarations, and they are formatted by the rules of a file, one level deeper than
 //! the line that opens the literal, with the `` }` `` on its own line at that line's level;
 //! contents without any element give `` `{ }` ``. Anything else (a fragment such as
-//! `` `{ PORT }` ``, contents with syntax errors, contents with syntax that the formatter has
-//! no rules for yet, see [`plan::has_unformatted_syntax`]) is kept as written, except that line
-//! endings become LF and trailing whitespace is removed from its lines (§2). Nothing is executed.
+//! `` `{ PORT }` ``, contents with syntax errors) is kept as written, except that line endings
+//! become LF and trailing whitespace is removed from its lines (§2). Nothing is executed.
 
 use backseat_syntax::SyntaxNode;
 
@@ -55,9 +54,10 @@ impl<'a> Literal<'a> {
             .filter(|_| depth < MAX_DEPTH)
             .and_then(|text| {
                 let parse = backseat_syntax::parse(input.file(), text).ok()?;
-                let root = parse.syntax();
-                (parse.diagnostics().is_empty() && !plan::has_unformatted_syntax(&root))
-                    .then_some((text, root))
+                parse
+                    .diagnostics()
+                    .is_empty()
+                    .then(|| (text, parse.syntax()))
             });
         match parsed {
             Some((text, _)) if text.trim_matches([' ', '\t', '\r', '\n']).is_empty() => Self::Empty,

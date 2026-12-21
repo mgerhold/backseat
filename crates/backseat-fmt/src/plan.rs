@@ -1,6 +1,6 @@
-//! The top-level plan of a file: which declarations (functions and compile-time blocks) are
-//! formatted, which parts are kept byte-for-byte, and the comments between them (decision 0008,
-//! §7).
+//! The top-level plan of a file: which declarations (functions, extern declarations and
+//! compile-time blocks) are formatted, which parts are kept byte-for-byte, and the comments
+//! between them (decision 0008, §7).
 
 use std::ops::RangeInclusive;
 
@@ -17,8 +17,8 @@ pub(crate) enum TopItem {
     Comment(usize),
     /// A verbatim region, copied unchanged.
     Verbatim(TextRange),
-    /// A declaration (a function or a compile-time block) without lexical or syntax
-    /// diagnostics, by the element indices of its first and last token.
+    /// A declaration (a function, an extern declaration or a compile-time block) without
+    /// lexical or syntax diagnostics, by the element indices of its first and last token.
     Declaration(RangeInclusive<usize>),
 }
 
@@ -38,7 +38,7 @@ pub(crate) fn plan(
     for node in root.children().filter(|node| {
         matches!(
             node.kind(),
-            SyntaxKind::Function | SyntaxKind::ComptimeBlock
+            SyntaxKind::Function | SyntaxKind::ExternDecl | SyntaxKind::ComptimeBlock
         )
     }) {
         let range = node.text_range();
@@ -55,7 +55,7 @@ pub(crate) fn plan(
         members.fill(true);
         let lead = leading_comments_start(input, first);
         let extent = element_range(input, lead, last);
-        if labels.iter().any(|label| overlaps(*label, extent)) || has_unformatted_syntax(&node) {
+        if labels.iter().any(|label| overlaps(*label, extent)) {
             erroneous.push(lead..=last);
         } else {
             valid_declarations.push(first..=last);
@@ -94,19 +94,6 @@ pub(crate) fn plan(
     items
 }
 
-/// Whether the tree rooted at `node` contains syntax of decision 0017 (parameters, extern
-/// declarations and unsafe blocks), for which the formatter has no rules yet (#256). A
-/// declaration that contains it is kept verbatim, like an erroneous one; an extern declaration
-/// is not a declaration for the formatter yet, so its tokens are kept verbatim as well.
-pub(crate) fn has_unformatted_syntax(node: &SyntaxNode) -> bool {
-    node.descendants().any(|node| {
-        matches!(
-            node.kind(),
-            SyntaxKind::Parameter | SyntaxKind::ExternDecl | SyntaxKind::UnsafeBlock
-        )
-    })
-}
-
 /// The ranges of all labels, primary and secondary, of `diagnostics`.
 fn label_ranges(diagnostics: &[Diagnostic]) -> Vec<TextRange> {
     diagnostics
@@ -133,9 +120,9 @@ fn overlaps(label: TextRange, extent: TextRange) -> bool {
 }
 
 /// The element index where the leading comments of the declaration whose first token
-/// (`function` or `comptime`) has element index `first` start (decision 0008, §7): the own-line comments directly above it,
-/// walking backwards up to the first blank line, the first non-trivia token or the start of
-/// the file. Returns `first` if there are none.
+/// (`function`, `unsafe` or `comptime`) has element index `first` start (decision 0008, §7):
+/// the own-line comments directly above it, walking backwards up to the first blank line, the
+/// first non-trivia token or the start of the file. Returns `first` if there are none.
 fn leading_comments_start(input: &Input<'_>, first: usize) -> usize {
     let mut lead = first;
     while let Some(previous) = lead.checked_sub(1) {

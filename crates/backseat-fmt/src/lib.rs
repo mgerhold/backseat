@@ -9,10 +9,23 @@
 //!
 //! - Four spaces per indentation level, LF line endings, no trailing whitespace (also inside
 //!   comments), exactly one final `\n`; a file without elements becomes a single `\n`.
-//! - Exactly one blank line between declarations (functions and compile-time blocks); no blank
-//!   lines at the start and end of the file; blank lines next to comments or after the `;` of a
-//!   statement become exactly one, except directly after `{` or `(` and before `}` or `)`.
+//! - Exactly one blank line between declarations (functions, extern declarations and
+//!   compile-time blocks); no blank lines at the start and end of the file; blank lines next to
+//!   comments or after the `;` of a statement become exactly one, except directly after `{` or
+//!   `(` and before `}` or `)`.
 //! - `function name() ~> Type {`, a multi-line body (`{ }` if it is truly empty), `f(a, b)`.
+//! - Parameters `name: Type` (decision 0017, §9), laid out like the arguments of a call:
+//!   `function f(a: I32, b: Unit) ~> I32 {`, or split with one parameter per line, a trailing
+//!   comma and `) ~> Type {` at the declaration's level. A header is split only in its
+//!   parameter list, measured with the whole header line up to its `{` or `;`; an empty list is
+//!   never split.
+//! - Extern declarations `unsafe extern function name(c: I32) ~> I32;`, a declaration like a
+//!   function for blank lines, leading comments and syntax errors.
+//! - Unsafe blocks `unsafe {` with contents laid out like a body, one level deeper than the
+//!   line on which `unsafe` stands, and `}` at that line's level (`unsafe { }` if truly empty).
+//!   The block stays where it is in an argument list and after `comptime` (`f(unsafe {`,
+//!   `})`), is measured up to `unsafe {` in the width check, and does not force a call into
+//!   the split layout.
 //! - `comptime {` with contents laid out like a body (`comptime { }` if truly empty) and
 //!   expression statements `expression;` (decision 0013, §8): whatever follows a `;` starts a
 //!   new line.
@@ -43,27 +56,23 @@
 //!
 //! # Syntax errors
 //!
-//! Only declarations (functions and compile-time blocks) without lexical or syntax diagnostics
-//! are formatted. A declaration is erroneous if a label of a diagnostic overlaps it or its
-//! leading comments (the own-line comments directly above it, up to a blank line). Erroneous
-//! declarations, stray tokens and comments with a diagnostic outside declarations are kept
-//! byte-for-byte together with the whitespace around
-//! them, in **verbatim regions** ([`Formatted::verbatim_regions`]), which are exempt from all
+//! Only declarations (functions, extern declarations and compile-time blocks) without lexical
+//! or syntax diagnostics are formatted. A declaration is erroneous if a label of a diagnostic
+//! overlaps it or its leading comments (the own-line comments directly above it, up to a blank
+//! line). Erroneous declarations, stray tokens and comments with a diagnostic outside
+//! declarations are kept byte-for-byte together with the whitespace around them, in **verbatim
+//! regions** ([`Formatted::verbatim_regions`]), which are exempt from all
 //! rules above.
-//!
-//! Until the formatting rules of decision 0017 exist (#256), a declaration that contains
-//! parameters or an unsafe block, an extern declaration, and literal contents with either are
-//! kept verbatim as well, without a diagnostic.
 //!
 //! # Guarantees
 //!
 //! For every input text `x`, with `fmt` the formatted text of `x`:
 //!
 //! - **Idempotence:** formatting `fmt` gives `fmt` again.
-//! - **Output form** of an input without errors and without the syntax of decision 0017: LF line endings, no trailing whitespace, no
+//! - **Output form** of an input without errors: LF line endings, no trailing whitespace, no
 //!   tab outside comments and outside literal contents kept as written.
 //! - **Tokens:** the non-trivia tokens of `fmt` are those of `x`, except for `,` tokens added
-//!   before the `)` of split argument lists.
+//!   before the `)` of split argument and parameter lists.
 //! - **Comments:** the comment texts are unchanged except for whitespace at the ends of lines
 //!   and at the starts of lines after the first.
 //! - **Verbatim regions** of `x` occur unchanged and in order in `fmt`, and the diagnostics of
