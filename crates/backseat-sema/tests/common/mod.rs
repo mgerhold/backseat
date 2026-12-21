@@ -16,8 +16,20 @@ pub(crate) struct Analyzed {
 
 impl Analyzed {
     /// Parses and lowers `text` as the file `file_name` into a new database with the default
-    /// policy. Unless `syntax_errors_allowed`, the test fails if `text` has syntax errors.
-    pub(crate) fn parse(file_name: &str, text: &str, syntax_errors_allowed: bool) -> Self {
+    /// policy. The test fails if `text` has syntax errors.
+    pub(crate) fn parse(file_name: &str, text: &str) -> Self {
+        Self::analyze(file_name, text, false)
+    }
+
+    /// Parses and lowers `text` as the file `file_name` into a new database with the default
+    /// policy, also if `text` has syntax errors, which the database then reports.
+    pub(crate) fn parse_allowing_syntax_errors(file_name: &str, text: &str) -> Self {
+        Self::analyze(file_name, text, true)
+    }
+
+    /// Parses and lowers `text` as the file `file_name` into a new database. Unless
+    /// `syntax_errors_allowed`, the test fails if `text` has syntax errors.
+    fn analyze(file_name: &str, text: &str, syntax_errors_allowed: bool) -> Self {
         let mut sources = SourceMap::new();
         let file = sources.add(file_name, text).unwrap();
         let parse = backseat_syntax::parse(file, text).unwrap();

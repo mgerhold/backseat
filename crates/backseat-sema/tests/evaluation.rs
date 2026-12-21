@@ -8,6 +8,10 @@
 //! `tests/snapshots/`. ASTs are built by parsing and lowering source text.
 #![cfg(test)]
 
+#[expect(
+    dead_code,
+    reason = "these tests use only `parse_allowing_syntax_errors`"
+)]
 mod common;
 
 use backseat_ast::{Expr, FunctionId, Stmt};
@@ -36,7 +40,7 @@ const SELF_CYCLE: &str =
 impl Analyzed {
     /// Parses and lowers `text` into a new database.
     fn new(text: &str) -> Self {
-        Self::parse("test.bs", text, true)
+        Self::parse_allowing_syntax_errors("test.bs", text)
     }
 
     /// Parses and lowers `text` into a new database with `policy`.

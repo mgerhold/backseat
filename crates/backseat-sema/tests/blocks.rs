@@ -6,6 +6,10 @@
 //! reviewed `insta` snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
+#[expect(
+    dead_code,
+    reason = "these tests use only `parse_allowing_syntax_errors`"
+)]
 mod common;
 
 use backseat_ast::DeclId;
@@ -18,7 +22,7 @@ use common::Analyzed;
 impl Analyzed {
     /// Parses and lowers `text` into a new database.
     fn new(text: &str) -> Self {
-        Self::parse("blocks.bs", text, true)
+        Self::parse_allowing_syntax_errors("blocks.bs", text)
     }
 
     /// Parses and lowers `text` into a new database with `policy`.

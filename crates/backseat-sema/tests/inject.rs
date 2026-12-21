@@ -7,6 +7,7 @@
 //! compared as rendered text with reviewed `insta` snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
+#[expect(dead_code, reason = "these tests use only `parse`")]
 mod common;
 
 use std::collections::BTreeMap;
@@ -24,7 +25,7 @@ use common::Analyzed;
 impl Analyzed {
     /// Parses and lowers `text`, which must have no syntax errors, into a new database.
     fn new(text: &str) -> Self {
-        Self::parse("inject.bs", text, false)
+        Self::parse("inject.bs", text)
     }
 
     /// The constructed program.

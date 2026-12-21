@@ -6,6 +6,7 @@
 //! reviewed `insta` snapshots in `tests/snapshots/`. No test reads the process environment.
 #![cfg(test)]
 
+#[expect(dead_code, reason = "these tests use only `parse`")]
 mod common;
 
 use std::cell::{Cell, RefCell};
@@ -79,7 +80,7 @@ impl Analyzed {
     /// Parses and lowers `text`, which must have no syntax errors, into a new database with the
     /// default policy and the empty environment.
     fn new(text: &str) -> Self {
-        Self::parse("port.bs", text, false)
+        Self::parse("port.bs", text)
     }
 
     /// Parses and lowers `text` into a database with `policy` and the environment `provider`.

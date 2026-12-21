@@ -7,6 +7,7 @@
 //! snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
+#[expect(dead_code, reason = "these tests use only `parse`")]
 mod common;
 
 use backseat_ast::{Ast, DeclId, FunctionId};
@@ -17,7 +18,7 @@ use common::Analyzed;
 impl Analyzed {
     /// Parses and lowers `text`, which must have no syntax errors, into a new database.
     fn new(text: &str) -> Self {
-        Self::parse("transactions.bs", text, false)
+        Self::parse("transactions.bs", text)
     }
 
     /// The results of the blocks' outcomes, in source order.

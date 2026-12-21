@@ -7,6 +7,10 @@
 //! snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
+#[expect(
+    dead_code,
+    reason = "these tests use only `parse_allowing_syntax_errors`"
+)]
 mod common;
 
 use backseat_ast::{Expr, FunctionId};
@@ -21,7 +25,7 @@ impl Analyzed {
     /// Parses and lowers `text` into a new database with the nesting limit
     /// `limit` and otherwise the default policy.
     fn new(text: &str, limit: u32) -> Self {
-        let mut analyzed = Self::parse("chain.bs", text, true);
+        let mut analyzed = Self::parse_allowing_syntax_errors("chain.bs", text);
         analyzed.db.set_execution_policy(nesting(limit));
         analyzed
     }
