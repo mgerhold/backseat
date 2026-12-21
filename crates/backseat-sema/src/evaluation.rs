@@ -95,8 +95,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use backseat_ast::{
-    AstError, BindingId, ComptimeBlockId, Expr, ExprId, ExternFunction, FunctionId, Stmt, StmtId,
-    comptime_name,
+    AstError, BindingId, ComptimeBlockId, Expr, ExprId, FunctionId, Stmt, StmtId, comptime_name,
 };
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
@@ -127,6 +126,8 @@ const CALL_DEPTH_EXCEEDED: &str = "E0043";
 /// Code of the diagnostic for an evaluation that is nested more deeply than
 /// the nesting limit allows.
 const NESTING_EXCEEDED: &str = "E0044";
+/// Code of the diagnostic for an extern function called at compile time.
+const EXTERN_CALL: &str = "E0050";
 
 /// The largest number of call-stack labels of a diagnostic, counted after
 /// collapsing repeated frames (decision record
@@ -241,7 +242,11 @@ fn description(error: &EvaluationError) -> String {
         EvaluationErrorKind::Internal(internal) => internal.to_string(),
         EvaluationErrorKind::Host(Refusal::Internal(description)) => description.clone(),
         EvaluationErrorKind::Host(
-            Refusal::HasErrors | Refusal::Cycle { .. } | Refusal::Denied(_) | Refusal::Rejected,
+            Refusal::HasErrors
+            | Refusal::Cycle { .. }
+            | Refusal::Denied(_)
+            | Refusal::Rejected
+            | Refusal::Extern(_),
         )
         | EvaluationErrorKind::StepBudgetExhausted { .. }
         | EvaluationErrorKind::CallDepthExceeded { .. } => error.to_string(),
@@ -1244,7 +1249,7 @@ fn interpret_once(
         EvaluationErrorKind::Host(Refusal::HasErrors) => InterpretError::NotPerformed,
         EvaluationErrorKind::StepBudgetExhausted { .. }
         | EvaluationErrorKind::CallDepthExceeded { .. }
-        | EvaluationErrorKind::Host(Refusal::Denied(_) | Refusal::Rejected) => {
+        | EvaluationErrorKind::Host(Refusal::Denied(_) | Refusal::Rejected | Refusal::Extern(_)) => {
             InterpretError::Failed(error)
         }
         // The run is not on the active stack, so a request of the host closes
@@ -1425,6 +1430,9 @@ fn run_block_unit(
                 EvaluationErrorKind::Host(Refusal::Denied(capability)) => BlockRunResult::Failed(
                     vec![intrinsics::denied_diagnostic(db, span, &error, capability)],
                 ),
+                EvaluationErrorKind::Host(Refusal::Extern(function)) => BlockRunResult::Failed(
+                    vec![extern_call_diagnostic(db, span, &error, *function)],
+                ),
                 EvaluationErrorKind::Host(Refusal::Rejected) => match host.rejection.take() {
                     Some(rejection) => BlockRunResult::Failed(intrinsics::rejected_diagnostics(
                         db, span, &error, rejection,
@@ -1562,6 +1570,11 @@ fn failure(
         EvaluationErrorKind::Host(Refusal::Denied(capability)) => {
             let diagnostic =
                 intrinsics::denied_diagnostic(db, site_span(db, site), &error, capability);
+            report(db, diagnostic);
+            EvaluationFailure::Failed
+        }
+        EvaluationErrorKind::Host(Refusal::Extern(function)) => {
+            let diagnostic = extern_call_diagnostic(db, site_span(db, site), &error, *function);
             report(db, diagnostic);
             EvaluationFailure::Failed
         }
@@ -1744,6 +1757,59 @@ fn budget_diagnostic_at(
         "evaluated at compile time here",
     );
     with_frame_labels(db, diagnostic, &error.stack).with_help(help)
+}
+
+/// The diagnostic `E0050` for an evaluation or a block's run at `site` that
+/// failed with `error` because it called the extern function `function`
+/// (decision 0017-first-output-slice, §7, §11).
+///
+/// The primary label is on the refused call, the innermost entry of the
+/// error's stack; the frames that contain it follow as call-stack labels
+/// "in `f`, called here", innermost first, and the site is labeled
+/// "evaluated at compile time here". If the call has no span, the site is
+/// the primary label.
+fn extern_call_diagnostic(
+    db: &Database,
+    site: Option<Span>,
+    error: &EvaluationError,
+    function: FuncId,
+) -> Diagnostic {
+    let diagnostic = Diagnostic::error(format!(
+        "`{}` can't be called at compile time",
+        extern_function_name(db, function)
+    ))
+    .with_code(EXTERN_CALL);
+    // The innermost entry of the stack is the refused call (decision record
+    // 0010-interpreter-and-host-interface, §8).
+    let (call, frames) = error
+        .stack
+        .split_first()
+        .map_or((None, &[][..]), |(call, frames)| (call.call_span, frames));
+    let mut diagnostic = match call {
+        Some(call) => diagnostic.with_primary_label_message(call, "called at compile time here"),
+        None => with_primary(diagnostic, site, "evaluated at compile time here"),
+    };
+    diagnostic = with_frame_labels(db, diagnostic, frames);
+    if let (Some(_), Some(site)) = (call, site) {
+        diagnostic = diagnostic.with_secondary_label(site, "evaluated at compile time here");
+    }
+    diagnostic
+        .with_note(
+            "extern functions run only in the native program; \
+             the compile-time interpreter cannot call C functions",
+        )
+        .with_help("call it only from code that runs at runtime")
+}
+
+/// The name of the extern function with the BIR function ID `id` for a
+/// diagnostic, or the ID if it has none.
+fn extern_function_name(db: &Database, id: FuncId) -> String {
+    db.bir_signatures()
+        .as_ref()
+        .ok()
+        .and_then(|signatures| signatures.extern_function(id))
+        .and_then(|function| db.program_now().extern_function(function)?.name())
+        .map_or_else(|| id.to_string(), |name| name.text().to_owned())
 }
 
 /// `diagnostic` with one secondary label per frame of the error's stack
@@ -2020,21 +2086,9 @@ impl Host for SemaHost<'_> {
             .map_err(|error| Refusal::Internal(error.to_string()))?;
         let function = match signatures.entry(id) {
             Some(Callable::Function(function)) => function,
-            // Interim, until #254, which refuses the request with
-            // `Refusal::Extern` (`E0050`): an extern function called at
-            // compile time fails loudly as an internal error.
-            Some(Callable::Extern(function)) => {
-                let name = self
-                    .db
-                    .program_now()
-                    .extern_function(function)
-                    .and_then(ExternFunction::name)
-                    .map_or_else(|| id.to_string(), |name| name.text().to_owned());
-                return Err(Refusal::Internal(format!(
-                    "extern function `{name}` cannot be evaluated yet"
-                ))
-                .into());
-            }
+            // An extern function has no BIR and runs only in the native
+            // program (decision 0017-first-output-slice, §7, `E0050`).
+            Some(Callable::Extern(_)) => return Err(Refusal::Extern(id).into()),
             None => {
                 return Err(Refusal::Internal(format!("the program has no function {id}")).into());
             }

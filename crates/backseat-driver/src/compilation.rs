@@ -12,14 +12,15 @@ use backseat_codegen_llvm::{LlvmContext, lower_program};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Program;
 use backseat_sema::{
-    CheckedBir, Database, Definition, Environment, ExecutionPolicy, InterpretError, Value,
+    CheckedBir, Database, Definition, Environment, EvaluationErrorKind, ExecutionPolicy,
+    InterpretError, Refusal, Value,
 };
 use backseat_syntax::Parse;
 
 use crate::config::BuildOptions;
 use crate::environment::ProcessEnvironment;
 use crate::error::{DriverError, InternalError};
-use crate::interpret::{InterpretOutcome, failure_message};
+use crate::interpret::{InterpretOutcome, extern_function_name, failure_message};
 use crate::link::link;
 
 /// The extension of Backseat source files, without the dot.
@@ -414,7 +415,11 @@ impl Compilation {
     /// in functions that `main` does not call; only the errors of `main` and of the functions
     /// it calls prevent the run ([`InterpretOutcome::NotPerformed`]), as does a missing `main`.
     /// A run that exhausts the step budget or exceeds the call-depth limit is
-    /// [`InterpretOutcome::Failed`] with a message that names the error and the call stack.
+    /// [`InterpretOutcome::Failed`] with a message that names the error and the call stack. A
+    /// run that reaches a call of an extern function stops there, since the interpreter cannot
+    /// call C functions (decision 0017-first-output-slice, §7, §8), and is
+    /// [`InterpretOutcome::ExternCall`] with the function's name; an extern call in a function
+    /// that the run never reaches does not stop it.
     ///
     /// # Errors
     ///
@@ -434,10 +439,19 @@ impl Compilation {
                 Err(InternalError::MainResult { ty: value.ty() }.into())
             }
             Err(InterpretError::NotPerformed) => Ok(InterpretOutcome::NotPerformed),
-            Err(InterpretError::Failed(error)) => Ok(InterpretOutcome::Failed(failure_message(
-                &self.database,
-                &error,
-            ))),
+            Err(InterpretError::Failed(error)) => match error.kind {
+                EvaluationErrorKind::Host(Refusal::Extern(function)) => {
+                    Ok(InterpretOutcome::ExternCall {
+                        function: extern_function_name(&self.database, function),
+                    })
+                }
+                EvaluationErrorKind::Host(_)
+                | EvaluationErrorKind::Internal(_)
+                | EvaluationErrorKind::StepBudgetExhausted { .. }
+                | EvaluationErrorKind::CallDepthExceeded { .. } => Ok(InterpretOutcome::Failed(
+                    failure_message(&self.database, &error),
+                )),
+            },
             Err(InterpretError::Internal(error)) => {
                 Err(InternalError::Interpretation(error).into())
             }
@@ -671,6 +685,57 @@ mod tests {
                  (in `f` (3 times), called from `main`)"
                     .to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn interpret_main_stops_at_an_extern_call() {
+        // `main` reaches `putchar` through `shout`: the run stops at the call, and the
+        // comparison with the native run is not applicable (decision 0017-first-output-slice,
+        // §8). Interpreting adds no diagnostics.
+        let (_dir, compilation) = compilation(
+            "unsafe extern function putchar(c: I32) ~> I32;
+             function shout() ~> I32 { unsafe { putchar(33) } }
+             function main() ~> I32 { shout(); 0 }
+",
+        );
+        assert_eq!(compilation.diagnostics().unwrap(), []);
+        assert_eq!(
+            compilation.interpret_main().unwrap(),
+            InterpretOutcome::ExternCall {
+                function: "putchar".to_owned()
+            }
+        );
+        assert_eq!(compilation.diagnostics().unwrap(), []);
+    }
+
+    #[test]
+    fn interpret_main_names_an_injected_extern_function() {
+        let (_dir, injected) = compilation(
+            "comptime { inject(`{ unsafe extern function putchar(c: I32) ~> I32; }`); }\n\
+             function main() ~> I32 { unsafe { putchar(72) } }\n",
+        );
+        assert_eq!(
+            injected.interpret_main().unwrap(),
+            InterpretOutcome::ExternCall {
+                function: "putchar".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn interpret_main_runs_past_an_unreached_extern_call() {
+        // Only `shout` calls `putchar`, and `main` never calls `shout`: `main` is interpreted
+        // completely, so the comparison with the native run still applies.
+        let (_dir, compilation) = compilation(
+            "unsafe extern function putchar(c: I32) ~> I32;
+             function shout() ~> I32 { unsafe { putchar(33) } }
+             function main() ~> I32 { 7 }
+",
+        );
+        assert_eq!(
+            compilation.interpret_main().unwrap(),
+            InterpretOutcome::Returned(7)
         );
     }
 

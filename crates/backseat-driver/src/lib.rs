@@ -38,8 +38,11 @@
 //!   [`InterpretOutcome::Returned`] with its `I32` result, [`InterpretOutcome::NotPerformed`]
 //!   if `main` is missing or it or a function it calls has errors, or
 //!   [`InterpretOutcome::Failed`] with a message for an exhausted step budget or an exceeded
-//!   call-depth limit. The fixture tests compare the result with the native exit status
-//!   (differential execution, decision 0010-interpreter-and-host-interface, §9).
+//!   call-depth limit, or [`InterpretOutcome::ExternCall`] with the function's name if the run
+//!   reaches a call of an extern function, which the interpreter cannot call. The fixture tests
+//!   compare the result with the native exit status (differential execution, decision
+//!   0010-interpreter-and-host-interface, §9); for [`InterpretOutcome::ExternCall`] the
+//!   comparison is not applicable (decision 0017-first-output-slice, §8).
 //! - **Errors:** problems that are not errors in the program, such as an unreadable source file,
 //!   a missing or failing linker or a compiler bug, are reported as [`DriverError`]. Each has
 //!   a diagnostic code ([`DriverError::code`]), grouped by cause, under which applications

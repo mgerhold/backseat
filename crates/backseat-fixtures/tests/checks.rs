@@ -99,6 +99,13 @@ const FAILING: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "interpretation-not-applicable",
+        &[
+            "exit status: expected 42, observed exit status 1",
+            r#"stdout: expected "Hi\n", observed "Ho\n""#,
+        ],
+    ),
+    (
         "interpretation-not-performed",
         &[
             "interpretation: expected exit status 42, interpreted `main` was not performed, \
@@ -274,6 +281,11 @@ fn interpretation_exposes_its_exit_status() {
         Some(0)
     );
     assert_eq!(ObservedInterpretation::NotPerformed.exit_status(), None);
+    assert_eq!(ObservedInterpretation::NotApplicable.exit_status(), None);
+    assert_eq!(
+        ObservedInterpretation::NotApplicable.to_string(),
+        "stopped at a call of an extern function"
+    );
     assert_eq!(
         ObservedInterpretation::Failed(String::from("budget")).exit_status(),
         None

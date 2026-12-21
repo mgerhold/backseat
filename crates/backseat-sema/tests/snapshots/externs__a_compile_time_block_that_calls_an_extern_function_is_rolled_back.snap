@@ -1,0 +1,21 @@
+---
+source: crates/backseat-sema/tests/externs.rs
+expression: analyzed.rendered()
+---
+[E0050] Error: `putchar` can't be called at compile time
+    ╭─[ externs.bs:4:14 ]
+    │
+  4 │     unsafe { putchar(33) }
+    │              ─────┬─────  
+    │                   ╰─────── called at compile time here
+    │ 
+ 11 │ comptime { shout(); }
+    │ ────┬───   ───┬───  
+    │     ╰─────────────── evaluated at compile time here
+    │               │     
+    │               ╰───── in `shout`, called here
+    │ 
+    │ Help: call it only from code that runs at runtime
+    │ 
+    │ Note: extern functions run only in the native program; the compile-time interpreter cannot call C functions
+────╯

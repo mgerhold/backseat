@@ -17,7 +17,10 @@
 //!   [`Compilation::interpret_main`] and the default execution policy, whether or not the build
 //!   succeeded. The harness compares the low 8 bits of its result with the expected exit status
 //!   (differential execution, decision 0010-interpreter-and-host-interface, §9); this target only
-//!   reports the [`InterpretOutcome`] as an [`ObservedInterpretation`].
+//!   reports the [`InterpretOutcome`] as an [`ObservedInterpretation`]. A run that stops at a
+//!   call of an extern function ([`InterpretOutcome::ExternCall`]) is
+//!   [`ObservedInterpretation::NotApplicable`], for which the harness checks only the native
+//!   result (decision 0017-first-output-slice, §8).
 //!
 //! A [`DriverError`] (an unreadable file, a missing or failing linker, an internal compiler
 //! error) or a disagreement between [`Compilation::has_errors`] and the build result makes the
@@ -140,6 +143,9 @@ fn interpret(compilation: &Compilation) -> Result<ObservedInterpretation, Outcom
         InterpretOutcome::Returned(value) => ObservedInterpretation::Returned(value),
         InterpretOutcome::NotPerformed => ObservedInterpretation::NotPerformed,
         InterpretOutcome::Failed(message) => ObservedInterpretation::Failed(message),
+        // The interpreter cannot call C functions: the comparison is not applicable (decision
+        // 0017-first-output-slice, §8).
+        InterpretOutcome::ExternCall { .. } => ObservedInterpretation::NotApplicable,
     })
 }
 

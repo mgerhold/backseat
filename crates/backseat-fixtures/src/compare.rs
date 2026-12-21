@@ -258,7 +258,8 @@ pub fn compare(expectations: &Expectations, observed: &ObservedOutcome) -> Vec<M
     match (expectations.run(), observed.interpretation()) {
         (Some(_), None) => mismatches.push(Mismatch::MissingInterpretation),
         (None, Some(_)) => mismatches.push(Mismatch::UnexpectedInterpretation),
-        (None, None) => {}
+        // The interpretation stopped at an extern call: the comparison is not applicable.
+        (None, None) | (Some(_), Some(ObservedInterpretation::NotApplicable)) => {}
         (Some(expected), Some(interpreted)) => {
             if interpreted.exit_status() != Some(expected.exit_status()) {
                 mismatches.push(Mismatch::Interpretation {

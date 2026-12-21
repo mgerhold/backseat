@@ -104,9 +104,11 @@ pub struct FrameInfo {
 fn host_message(refusal: &Refusal) -> String {
     match refusal {
         Refusal::Internal(description) => format!("internal compiler error: {description}"),
-        Refusal::HasErrors | Refusal::Cycle { .. } | Refusal::Denied(_) | Refusal::Rejected => {
-            refusal.to_string()
-        }
+        Refusal::HasErrors
+        | Refusal::Cycle { .. }
+        | Refusal::Denied(_)
+        | Refusal::Rejected
+        | Refusal::Extern(_) => refusal.to_string(),
     }
 }
 

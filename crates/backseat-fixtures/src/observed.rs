@@ -172,6 +172,10 @@ pub enum ObservedInterpretation {
     /// The interpretation failed, e.g. because it exhausted its step budget; the string
     /// describes the error and its call stack.
     Failed(String),
+    /// The interpretation stopped at a call of an extern function, which the interpreter
+    /// cannot call (decision record 0017-first-output-slice, §8): the differential comparison is
+    /// not applicable and passes, and only the native result is checked.
+    NotApplicable,
 }
 
 impl ObservedInterpretation {
@@ -182,7 +186,7 @@ impl ObservedInterpretation {
     pub const fn exit_status(&self) -> Option<i32> {
         match self {
             Self::Returned(value) => Some(*value & 0xFF),
-            Self::NotPerformed | Self::Failed(_) => None,
+            Self::NotPerformed | Self::Failed(_) | Self::NotApplicable => None,
         }
     }
 }
@@ -199,6 +203,7 @@ impl fmt::Display for ObservedInterpretation {
             }
             Self::NotPerformed => formatter.write_str("was not performed"),
             Self::Failed(message) => write!(formatter, "failed: {message}"),
+            Self::NotApplicable => formatter.write_str("stopped at a call of an extern function"),
         }
     }
 }

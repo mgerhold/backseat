@@ -131,6 +131,12 @@ pub enum Refusal {
     /// (decision 0014 §8, decision 0015 §4, decision 0016 §5, §6).
     #[error("the host rejected the request")]
     Rejected,
+    /// The requested function is an extern function, which has no BIR and
+    /// runs only in the native program (decision 0017-first-output-slice,
+    /// §7). The interpreter treats it like every other refusal; only the
+    /// host knows which functions are extern.
+    #[error("the extern function {0} cannot be called at compile time")]
+    Extern(FuncId),
 }
 
 /// Formats a capability as in diagnostics, e.g. `ReadEnv(PORT)`.
@@ -172,6 +178,10 @@ mod tests {
         assert_eq!(
             Refusal::Rejected.to_string(),
             "the host rejected the request"
+        );
+        assert_eq!(
+            Refusal::Extern(FuncId::new(3)).to_string(),
+            "the extern function fn3 cannot be called at compile time"
         );
         assert_eq!(
             HostError::from(Refusal::HasErrors),
