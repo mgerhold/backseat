@@ -1,6 +1,6 @@
 ---
 source: crates/backseat-ast/tests/lower.rs
-assertion_line: 130
+assertion_line: 331
 expression: "render_all(&[\"function () ~> I32 { 42 }\", \"function main ~> I32 { 42 }\",\n\"function main(x, y: I32) ~> I32 { 42 }\", \"function main() I32 { 42 }\",\n\"function main() ~> { 42 }\", \"function main() { 42 }\",\n\"function main() ~> I32 42 }\", \"function main(\", \"function\",\n\"42 function main() ~> I32 { 42 } +\",])"
 ---
 --- source ---
@@ -36,7 +36,13 @@ file @ file #0 0..38
   function: fn0 @ 0..38
     name: "main" @ 9..13
     params: params0 @ 13..24
-    return type: type0 error @ 25..31
+      param: param0 @ 14..15
+        name: "x" @ 14..15
+        type: type0 error @ 15..15
+      param: param1 @ 17..23
+        name: "y" @ 17..18
+        type: type1 name "I32" @ 20..23
+    return type: type2 name "I32" @ 28..31
     body: block0 @ 32..38
       tail: expr0 int 42 @ 34..36
 --- syntax diagnostics ---

@@ -806,6 +806,8 @@ impl Database {
                         .filter(|outcome| outcome.block() == block)
                         .filter_map(|outcome| outcome.unit().cloned()),
                 ),
+                // An extern declaration has no body, so it has no sites.
+                DeclId::ExternFunction(_) => {}
             }
         }
         Ok(units)

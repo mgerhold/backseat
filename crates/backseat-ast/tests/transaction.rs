@@ -1,28 +1,32 @@
 //! Tests of the transactions of the AST store (decision 0014, §2): begin,
 //! commit and rollback; the transaction requirement of every edit; the
 //! declarations returned by a rollback; and generated sequences of edits
-//! whose rollback restores the store exactly. Both kinds of declarations,
-//! functions and compile-time blocks, and expression statements take part.
+//! whose rollback restores the store exactly. All kinds of declarations,
+//! functions, extern declarations and compile-time blocks, parameters,
+//! unsafe blocks and expression statements take part.
 #![cfg(test)]
 
 mod common;
 
 use backseat_ast::{
     ArgumentList, Ast, AstError, Binding, Block, BlockId, ComptimeBlock, ComptimeBlockId, DeclId,
-    DeclPosition, Expr, ExprId, ExprSlot, Function, FunctionId, Ident, IntValue, NodeId, ParamList,
-    RolledBack, Stmt, StmtId, TypeExpr, lower,
+    DeclPosition, Expr, ExprId, ExprSlot, ExternFunction, ExternFunctionId, Function, FunctionId,
+    Ident, IntValue, NodeId, Param, ParamList, RolledBack, Stmt, StmtId, TypeExpr, lower,
 };
 use backseat_base::{LineIndex, SourceMap};
 use common::{alloc_function, call, int, provenance, roots, tail};
 
 /// A file with calls with arguments, a compile-time block with expression
 /// statements, the unit literal and a token-sequence literal, a
-/// `comptime let`, a compile-time expression and a body without a tail.
+/// `comptime let`, a compile-time expression, a body without a tail, an
+/// extern declaration, parameters and an unsafe block.
 const PROGRAM: &str = "function a() ~> I32 { f(1, g(2, 3)) }\n\
 comptime { h(unit); `{ y }`; k() }\n\
 function b() ~> I32 { comptime let x = g(4); comptime h(x, 5) }\n\
 function c() ~> I32 { }\n\
-function d() ~> I32 { k() }\n";
+function d() ~> I32 { k() }\n\
+unsafe extern function e(p: I32) ~> I32;\n\
+function u(p: I32, q: Unit) ~> I32 { unsafe { e(p); m(q) } }\n";
 
 /// Parses and lowers [`PROGRAM`], without a transaction.
 fn program() -> Ast {
@@ -45,6 +49,33 @@ fn decls(ast: &Ast) -> Vec<DeclId> {
 /// The compile-time blocks of the file root, in order.
 fn blocks(ast: &Ast) -> Vec<ComptimeBlockId> {
     ast.comptime_blocks().map(|(id, _)| id).collect()
+}
+
+/// Allocates a detached extern declaration
+/// `unsafe extern function name(p: I32) ~> I32;`.
+fn alloc_extern(ast: &mut Ast, name: &str, value: u32) -> ExternFunctionId {
+    let ty = ast
+        .alloc_type_expr(TypeExpr::Name("I32".into()), provenance(value))
+        .unwrap();
+    let param = ast
+        .alloc_param(
+            Param::new(Some(Ident::new("p", provenance(value))), ty),
+            provenance(value),
+        )
+        .unwrap();
+    let params = ast
+        .alloc_param_list(ParamList::with_params(vec![param]), provenance(value))
+        .unwrap();
+    let return_type = ast
+        .alloc_type_expr(TypeExpr::Name("I32".into()), provenance(value))
+        .unwrap();
+    let name = Ident::new(name, provenance(value));
+    let unsafe_span = provenance(value).span();
+    ast.alloc_extern_function(
+        ExternFunction::new(Some(name), params, return_type, unsafe_span),
+        provenance(value),
+    )
+    .unwrap()
 }
 
 /// Allocates a detached compile-time block `comptime { name(value); }`.
@@ -314,7 +345,7 @@ struct Fixture {
 /// [`program`] with the nodes of a [`Fixture`].
 fn fixture() -> (Ast, Fixture) {
     let mut ast = program();
-    let [a, b, c, d] = roots(&ast)[..] else {
+    let [a, b, c, d, ..] = roots(&ast)[..] else {
         panic!()
     };
     let a_call = tail(&ast, a);
@@ -602,6 +633,48 @@ fn a_statement_or_function_inside_a_transaction_cannot_adopt_an_older_node() {
 }
 
 #[test]
+fn a_parameter_or_extern_declaration_inside_a_transaction_cannot_adopt_an_older_node() {
+    let mut ast = program();
+    let older_type = ast
+        .alloc_type_expr(TypeExpr::Name("I32".into()), provenance(0))
+        .unwrap();
+    let older_param = ast
+        .alloc_param(Param::new(None, older_type), provenance(0))
+        .unwrap();
+    let older_params = ast
+        .alloc_param_list(ParamList::new(), provenance(0))
+        .unwrap();
+    ast.begin().unwrap();
+    let before = ast.clone();
+    let older = |node: NodeId| Some(AstError::AdoptsOlderNode { node });
+    assert_eq!(
+        ast.alloc_param_list(ParamList::with_params(vec![older_param]), provenance(0))
+            .err(),
+        older(older_param.into())
+    );
+    let new_type = ast.alloc_type_expr(TypeExpr::Error, provenance(0)).unwrap();
+    let before_extern = ast.clone();
+    assert_eq!(
+        ast.alloc_extern_function(
+            ExternFunction::new(None, older_params, new_type, None),
+            provenance(0)
+        )
+        .err(),
+        older(older_params.into())
+    );
+    assert_eq!(ast, before_extern);
+    // Nodes of the same transaction can be adopted, and the rollback detaches the inserted
+    // extern declaration.
+    let function = alloc_extern(&mut ast, "new", 1);
+    ast.insert_decl(function.into(), DeclPosition::End).unwrap();
+    let rolled_back = ast.roll_back().unwrap();
+    assert_eq!(rolled_back.detached, [DeclId::from(function)]);
+    assert_eq!(ast.parent(function), None);
+    assert_eq!(ast.parent(older_param), None);
+    assert_ne!(ast, before);
+}
+
+#[test]
 fn an_attached_child_is_reported_before_an_older_one() {
     let mut ast = program();
     let a_call = tail(&ast, roots(&ast)[0]);
@@ -746,15 +819,18 @@ impl Known {
         self.nodes.push(node.into());
     }
 
-    /// Every declaration: function or compile-time block.
+    /// Every declaration: function, extern declaration or compile-time
+    /// block.
     fn decls(&self) -> Vec<DeclId> {
         self.nodes
             .iter()
             .filter_map(|&node| match node {
                 NodeId::Function(id) => Some(id.into()),
+                NodeId::ExternFunction(id) => Some(id.into()),
                 NodeId::ComptimeBlock(id) => Some(id.into()),
                 NodeId::Root
                 | NodeId::ParamList(_)
+                | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
                 | NodeId::Block(_)
                 | NodeId::Expr(_)
@@ -772,8 +848,10 @@ impl Known {
                 NodeId::Stmt(id) => Some(id),
                 NodeId::Root
                 | NodeId::Function(_)
+                | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
                 | NodeId::ParamList(_)
+                | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
                 | NodeId::Block(_)
                 | NodeId::Expr(_)
@@ -789,8 +867,10 @@ impl Known {
             .filter_map(|&node| match node {
                 NodeId::Function(id) => Some(id),
                 NodeId::Root
+                | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
                 | NodeId::ParamList(_)
+                | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
                 | NodeId::Block(_)
                 | NodeId::Expr(_)
@@ -808,8 +888,10 @@ impl Known {
                 NodeId::Expr(id) => Some(id),
                 NodeId::Root
                 | NodeId::Function(_)
+                | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
                 | NodeId::ParamList(_)
+                | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
                 | NodeId::Block(_)
                 | NodeId::Stmt(_)
@@ -826,9 +908,31 @@ impl Known {
                 NodeId::Block(id) => Some(id),
                 NodeId::Root
                 | NodeId::Function(_)
+                | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
                 | NodeId::ParamList(_)
+                | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
+                | NodeId::Expr(_)
+                | NodeId::Stmt(_)
+                | NodeId::Binding(_) => None,
+            })
+            .collect()
+    }
+
+    /// Every extern declaration.
+    fn extern_functions(&self) -> Vec<ExternFunctionId> {
+        self.nodes
+            .iter()
+            .filter_map(|&node| match node {
+                NodeId::ExternFunction(id) => Some(id),
+                NodeId::Root
+                | NodeId::Function(_)
+                | NodeId::ComptimeBlock(_)
+                | NodeId::ParamList(_)
+                | NodeId::Param(_)
+                | NodeId::TypeExpr(_)
+                | NodeId::Block(_)
                 | NodeId::Expr(_)
                 | NodeId::Stmt(_)
                 | NodeId::Binding(_) => None,
@@ -883,7 +987,27 @@ impl Known {
         let block = copy
             .alloc_comptime_block(ComptimeBlock::new(block_body), provenance(0))
             .unwrap();
-        let fresh: [(NodeId, u32); 8] = [
+        let param_type = copy
+            .alloc_type_expr(TypeExpr::Error, provenance(0))
+            .unwrap();
+        let param = copy
+            .alloc_param(Param::new(None, param_type), provenance(0))
+            .unwrap();
+        let extern_params = copy
+            .alloc_param_list(ParamList::with_params(vec![param]), provenance(0))
+            .unwrap();
+        let extern_type = copy
+            .alloc_type_expr(TypeExpr::Error, provenance(0))
+            .unwrap();
+        let extern_function = copy
+            .alloc_extern_function(
+                ExternFunction::new(None, extern_params, extern_type, None),
+                provenance(0),
+            )
+            .unwrap();
+        let fresh: [(NodeId, u32); 10] = [
+            (param.into(), param.index()),
+            (extern_function.into(), extern_function.index()),
             (binding.into(), binding.index()),
             (initializer.into(), initializer.index()),
             (stmt.into(), stmt.index()),
@@ -914,6 +1038,18 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
                 function.body().into(),
             ]
         }
+        NodeId::ExternFunction(id) => {
+            let function = ast.extern_function(id).unwrap();
+            vec![function.params().into(), function.return_type().into()]
+        }
+        NodeId::ParamList(id) => ast
+            .param_list(id)
+            .unwrap()
+            .params()
+            .iter()
+            .map(|&param| param.into())
+            .collect(),
+        NodeId::Param(id) => vec![ast.param(id).unwrap().ty().into()],
         NodeId::ComptimeBlock(id) => vec![ast.comptime_block(id).unwrap().body().into()],
         NodeId::Block(id) => {
             let block = ast.block(id).unwrap();
@@ -937,15 +1073,14 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
                 .map(NodeId::from)
                 .collect(),
             Expr::Comptime { operand } => vec![(*operand).into()],
+            Expr::Unsafe { body } => vec![(*body).into()],
             Expr::IntLiteral(_)
             | Expr::Name(_)
             | Expr::Unit
             | Expr::TokenSequence(_)
             | Expr::Error => Vec::new(),
         },
-        NodeId::Root | NodeId::ParamList(_) | NodeId::TypeExpr(_) | NodeId::Binding(_) => {
-            Vec::new()
-        }
+        NodeId::Root | NodeId::TypeExpr(_) | NodeId::Binding(_) => Vec::new(),
     }
 }
 
@@ -957,8 +1092,10 @@ fn snapshot(ast: &Ast, nodes: &[NodeId]) -> (Vec<DeclId>, Vec<String>) {
         .map(|&node| {
             let data = match node {
                 NodeId::Function(id) => format!("{:?}", ast.function(id)),
+                NodeId::ExternFunction(id) => format!("{:?}", ast.extern_function(id)),
                 NodeId::ComptimeBlock(id) => format!("{:?}", ast.comptime_block(id)),
                 NodeId::ParamList(id) => format!("{:?}", ast.param_list(id)),
+                NodeId::Param(id) => format!("{:?}", ast.param(id)),
                 NodeId::TypeExpr(id) => format!("{:?}", ast.type_expr(id)),
                 NodeId::Block(id) => format!("{:?}", ast.block(id)),
                 NodeId::Expr(id) => format!("{:?}", ast.expr(id)),
@@ -987,7 +1124,7 @@ fn add_known_decl(ast: &Ast, known: &mut Known, decl: DeclId) {
 }
 
 /// The kinds of generated steps, for counting the successful edits.
-const STEP_KINDS: [&str; 12] = [
+const STEP_KINDS: [&str; 14] = [
     "allocate a function",
     "insert_decl",
     "remove_decl",
@@ -1000,6 +1137,8 @@ const STEP_KINDS: [&str; 12] = [
     "allocate a call adopting a known expression",
     "allocate a compile-time block",
     "replace the expression of a statement",
+    "allocate an extern declaration",
+    "rename_extern_function",
 ];
 
 /// Performs one random step on `ast` with arguments drawn from the known
@@ -1077,10 +1216,23 @@ fn random_step(ast: &mut Ast, known: &mut Known, rng: &mut Rng) -> (usize, bool)
             add_known_decl(ast, known, block.into());
             Ok(())
         }
-        _ => {
+        11 => {
             let statement = rng.pick(&known.stmts());
             let expr = ast.stmt(statement).unwrap().expr();
             ast.replace_expr(expr, rng.pick(&exprs))
+        }
+        12 => {
+            let value = u32::try_from(rng.below(100)).unwrap();
+            let function = alloc_extern(ast, "generated", value);
+            add_known_decl(ast, known, function.into());
+            Ok(())
+        }
+        _ => {
+            let name = match rng.below(3) {
+                0 => None,
+                value => Some(Ident::new(format!("name{value}"), provenance(0))),
+            };
+            ast.rename_extern_function(rng.pick(&known.extern_functions()), name)
         }
     };
     (kind, result.is_ok())
@@ -1122,7 +1274,7 @@ fn rollback_of_generated_edit_sequences_restores_the_store() {
     let mut successes = [0_usize; STEP_KINDS.len()];
     let mut rollbacks = 0;
     let mut detached = 0;
-    for seed in 0..600 {
+    for seed in 0..800 {
         let mut rng = Rng(seed);
         let mut ast = program();
         let mut known = Known::of(&ast);

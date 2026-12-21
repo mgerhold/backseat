@@ -1,0 +1,159 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+assertion_line: 1196
+expression: "render_all(&[HI_PROGRAM, PICK_PROGRAM, PRINT_PROGRAM])"
+---
+--- source ---
+unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+
+--- ast ---
+file @ file #0 0..168
+  extern function: extern0 @ 0..46
+    unsafe @ 0..6
+    name: "putchar" @ 23..30
+    params: params0 @ 30..38
+      param: param0 @ 31..37
+        name: "c" @ 31..32
+        type: type0 name "I32" @ 34..37
+    return type: type1 name "I32" @ 42..45
+  function: fn0 @ 48..167
+    name: "main" @ 57..61
+    params: params1 @ 61..63
+    return type: type2 name "I32" @ 67..70
+    body: block1 @ 71..167
+      tail: expr10 unsafe @ 77..165
+        body: block0 @ 84..165
+          statement: stmt0 expression @ 94..106
+            expression: expr2 call @ 94..105
+              callee: expr0 name "putchar" @ 94..101
+              arguments: list @ 101..105
+                argument: expr1 int 72 @ 102..104
+          statement: stmt1 expression @ 115..128
+            expression: expr5 call @ 115..127
+              callee: expr3 name "putchar" @ 115..122
+              arguments: list @ 122..127
+                argument: expr4 int 105 @ 123..126
+          statement: stmt2 expression @ 137..149
+            expression: expr8 call @ 137..148
+              callee: expr6 name "putchar" @ 137..144
+              arguments: list @ 144..148
+                argument: expr7 int 10 @ 145..147
+          tail: expr9 int 0 @ 158..159
+--- syntax diagnostics ---
+
+--- source ---
+function pick(first: I32, second: I32) ~> I32 {
+    second
+}
+
+function main() ~> I32 {
+    comptime let chosen = pick(1, 42);
+    pick(7, comptime chosen)
+}
+
+--- ast ---
+file @ file #0 0..157
+  function: fn0 @ 0..60
+    name: "pick" @ 9..13
+    params: params0 @ 13..38
+      param: param0 @ 14..24
+        name: "first" @ 14..19
+        type: type0 name "I32" @ 21..24
+      param: param1 @ 26..37
+        name: "second" @ 26..32
+        type: type1 name "I32" @ 34..37
+    return type: type2 name "I32" @ 42..45
+    body: block0 @ 46..60
+      tail: expr0 name "second" @ 52..58
+  function: fn1 @ 62..156
+    name: "main" @ 71..75
+    params: params1 @ 75..77
+    return type: type3 name "I32" @ 81..84
+    body: block1 @ 85..156
+      statement: stmt0 comptime let @ 91..125
+        binding: binding0 "chosen" @ 104..110
+        initializer: expr4 call @ 113..124
+          callee: expr1 name "pick" @ 113..117
+          arguments: list @ 117..124
+            argument: expr2 int 1 @ 118..119
+            argument: expr3 int 42 @ 121..123
+      tail: expr9 call @ 130..154
+        callee: expr5 name "pick" @ 130..134
+        arguments: list @ 134..154
+          argument: expr6 int 7 @ 135..136
+          argument: expr8 comptime @ 138..153
+            operand: expr7 name "chosen" @ 147..153
+--- syntax diagnostics ---
+
+--- source ---
+unsafe extern function putchar(c: I32) ~> I32;
+
+function print(c: I32) ~> Unit {
+    unsafe {
+        putchar(c);
+    }
+}
+
+function main() ~> I32 {
+    print(72);
+    print(105);
+    print(10);
+    0
+}
+
+--- ast ---
+file @ file #0 0..202
+  extern function: extern0 @ 0..46
+    unsafe @ 0..6
+    name: "putchar" @ 23..30
+    params: params0 @ 30..38
+      param: param0 @ 31..37
+        name: "c" @ 31..32
+        type: type0 name "I32" @ 34..37
+    return type: type1 name "I32" @ 42..45
+  function: fn0 @ 48..121
+    name: "print" @ 57..62
+    params: params1 @ 62..70
+      param: param1 @ 63..69
+        name: "c" @ 63..64
+        type: type2 name "I32" @ 66..69
+    return type: type3 name "Unit" @ 74..78
+    body: block1 @ 79..121
+      tail: expr3 unsafe @ 85..119
+        body: block0 @ 92..119
+          statement: stmt0 expression @ 102..113
+            expression: expr2 call @ 102..112
+              callee: expr0 name "putchar" @ 102..109
+              arguments: list @ 109..112
+                argument: expr1 name "c" @ 110..111
+  function: fn1 @ 123..201
+    name: "main" @ 132..136
+    params: params2 @ 136..138
+    return type: type4 name "I32" @ 142..145
+    body: block2 @ 146..201
+      statement: stmt1 expression @ 152..162
+        expression: expr6 call @ 152..161
+          callee: expr4 name "print" @ 152..157
+          arguments: list @ 157..161
+            argument: expr5 int 72 @ 158..160
+      statement: stmt2 expression @ 167..178
+        expression: expr9 call @ 167..177
+          callee: expr7 name "print" @ 167..172
+          arguments: list @ 172..177
+            argument: expr8 int 105 @ 173..176
+      statement: stmt3 expression @ 183..193
+        expression: expr12 call @ 183..192
+          callee: expr10 name "print" @ 183..188
+          arguments: list @ 188..192
+            argument: expr11 int 10 @ 189..191
+      tail: expr13 int 0 @ 198..199
+--- syntax diagnostics ---

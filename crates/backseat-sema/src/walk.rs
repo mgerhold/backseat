@@ -88,8 +88,12 @@ impl Iterator for ExprWalk<'_> {
                     self.pending.push(WalkEvent::Enter(*callee));
                 }
                 Some(Expr::Comptime { operand }) => self.pending.push(WalkEvent::Enter(*operand)),
+                // Interim, until #253: the contents of an unsafe block are
+                // statements of a block, which the walk does not visit, so
+                // the analyses do not look into it.
                 Some(
-                    Expr::IntLiteral(_)
+                    Expr::Unsafe { .. }
+                    | Expr::IntLiteral(_)
                     | Expr::Name(_)
                     | Expr::Unit
                     | Expr::TokenSequence(_)

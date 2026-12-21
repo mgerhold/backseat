@@ -200,7 +200,14 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                         body.calls.push((id, called));
                     }
                 }
-                Some(Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error) | None => {}
+                Some(
+                    Expr::Unsafe { .. }
+                    | Expr::IntLiteral(_)
+                    | Expr::Name(_)
+                    | Expr::Unit
+                    | Expr::Error,
+                )
+                | None => {}
             }
         }
     }

@@ -9,11 +9,13 @@ use backseat_syntax::cst::{self, AstNode};
 use backseat_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::ast::{Ast, AstError};
-use crate::id::{BlockId, ComptimeBlockId, ExprId, FunctionId, ParamListId, StmtId, TypeExprId};
+use crate::id::{
+    BlockId, ComptimeBlockId, DeclId, ExprId, ParamId, ParamListId, StmtId, TypeExprId,
+};
 use crate::int_value::IntValue;
 use crate::node::{
-    ArgumentList, Binding, Block, ComptimeBlock, Expr, Function, Ident, ParamList, Stmt, Token,
-    TokenSequence, TypeExpr,
+    ArgumentList, Binding, Block, ComptimeBlock, Expr, ExternFunction, Function, Ident, Param,
+    ParamList, Stmt, Token, TokenSequence, TypeExpr,
 };
 use crate::provenance::Provenance;
 
@@ -48,7 +50,7 @@ pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
         offset: parse.offset(),
         origin: Origin::Source,
         ast: &mut ast,
-        functions: Vec::new(),
+        decls: Vec::new(),
     };
     // Functions, extern declarations and compile-time blocks, in source
     // order.
@@ -64,16 +66,19 @@ pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
     Ok(ast)
 }
 
-/// Lowers the function declarations of `parse`, the CST of injected tokens,
-/// into `ast` and returns their IDs in source order (decision
+/// Lowers the declarations of `parse`, the CST of injected tokens, into
+/// `ast` and returns their IDs in source order (decision
 /// 0016-token-sequences-and-inject, §4, §5).
+///
+/// The declarations are function declarations and extern declarations,
+/// which `inject` may generate as well (decision 0017, §3).
 ///
 /// `parse` is the result of [`backseat_syntax::parse_tokens`]: the
 /// tokens of a token-sequence literal parsed as a source file, whose ranges
 /// are relative to its [offset](Parse::offset). Every node gets
 /// [`Provenance::Injected`] with the originating block `block`, the span
 /// `call` of the `inject` call and the span of its tokens in the file. The
-/// functions are allocated **detached**: the caller attaches them with
+/// declarations are allocated **detached**: the caller attaches them with
 /// [`Ast::insert_decl`], inside its transaction. Lowering is as error
 /// tolerant as [`lower`], but the caller is expected to inject only tokens
 /// without syntax errors. Compile-time blocks among the declarations are
@@ -89,13 +94,13 @@ pub fn lower_injected(
     ast: &mut Ast,
     block: ComptimeBlockId,
     call: Span,
-) -> Result<Vec<FunctionId>, AstError> {
+) -> Result<Vec<DeclId>, AstError> {
     let mut lowerer = Lowerer {
         file: parse.file(),
         offset: parse.offset(),
         origin: Origin::Injected { block, call },
         ast,
-        functions: Vec::new(),
+        decls: Vec::new(),
     };
     for node in parse.source_file().syntax().children() {
         if let Some(function) = cst::Function::cast(node.clone()) {
@@ -104,7 +109,7 @@ pub fn lower_injected(
             lowerer.extern_decl(&decl)?;
         }
     }
-    Ok(lowerer.functions)
+    Ok(lowerer.decls)
 }
 
 /// Where the lowered nodes come from, which determines their provenance.
@@ -135,8 +140,8 @@ struct Lowerer<'ast> {
     origin: Origin,
     /// The AST under construction.
     ast: &'ast mut Ast,
-    /// The functions allocated detached, for [`Origin::Injected`].
-    functions: Vec<FunctionId>,
+    /// The declarations allocated detached, for [`Origin::Injected`].
+    decls: Vec<DeclId>,
 }
 
 /// An expression that remains to be lowered.
@@ -194,7 +199,8 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Lowers a function declaration and adds it to the file root.
+    /// Lowers a function declaration and adds it to the file root, or
+    /// allocates it detached for injected tokens.
     fn function(&mut self, function: &cst::Function) -> Result<(), AstError> {
         let syntax = function.syntax();
         let return_type = function.return_type();
@@ -205,26 +211,11 @@ impl Lowerer<'_> {
             .name()
             .map(|token| Ident::new(token.text(), self.source(token.text_range())));
 
-        let params_range = function.parameter_list().map_or_else(
-            || {
-                let next = start_of(return_type.as_ref().map(AstNode::syntax))
-                    .or_else(|| start_of(body.as_ref().map(AstNode::syntax)));
-                gap(syntax, next)
-            },
-            |params| params.syntax().text_range(),
-        );
-        let params = self.param_list(params_range)?;
+        let next = start_of(return_type.as_ref().map(AstNode::syntax))
+            .or_else(|| start_of(body.as_ref().map(AstNode::syntax)));
+        let params = self.param_list(function.parameter_list(), gap(syntax, next))?;
 
-        let has_parameters = function
-            .parameter_list()
-            .is_some_and(|list| list.parameters().next().is_some());
         let return_type = match &return_type {
-            // Parameters are not lowered yet (decision 0017, §2; #251): the
-            // erroneous return type keeps the function from being checked
-            // or built as one without parameters.
-            Some(return_type) if has_parameters => {
-                self.alloc_type_expr(TypeExpr::Error, return_type.syntax().text_range())?
-            }
             Some(return_type) => self.return_type(return_type)?,
             None => self.alloc_type_expr(
                 TypeExpr::Error,
@@ -244,46 +235,51 @@ impl Lowerer<'_> {
         };
 
         let function = Function::new(name, params, return_type, body);
-        self.add_function(function, syntax.text_range())
-    }
-
-    /// Lowers an extern declaration, which is not lowered as such yet
-    /// (decision 0017, §3; #251): it becomes a function with its name, an
-    /// empty parameter list, an erroneous return type and a body whose tail
-    /// is an error, so that its name is declared, but neither it nor a
-    /// function that calls it is checked further or built.
-    fn extern_decl(&mut self, decl: &cst::ExternDecl) -> Result<(), AstError> {
-        let syntax = decl.syntax();
-        let name = decl
-            .name()
-            .map(|token| Ident::new(token.text(), self.source(token.text_range())));
-        let params_range = decl
-            .parameter_list()
-            .map_or_else(|| gap(syntax, None), |list| list.syntax().text_range());
-        let params = self.param_list(params_range)?;
-        let return_range = decl.return_type().map_or_else(
-            || gap(syntax, None),
-            |return_type| return_type.syntax().text_range(),
-        );
-        let return_type = self.alloc_type_expr(TypeExpr::Error, return_range)?;
-        let range = gap(syntax, None);
-        let tail = self.lower_expr(Operand::Error(range))?;
-        let body = self.alloc_block(Vec::new(), Some(tail), range)?;
-        let function = Function::new(name, params, return_type, body);
-        self.add_function(function, syntax.text_range())
-    }
-
-    /// Adds `function`, lowered from the CST range `range`: to the file
-    /// root for a source file, detached for injected tokens.
-    fn add_function(&mut self, function: Function, range: TextRange) -> Result<(), AstError> {
-        let provenance = self.source(range);
+        let provenance = self.source(syntax.text_range());
         match self.origin {
             Origin::Source => {
                 self.ast.add_function(function, provenance)?;
             }
             Origin::Injected { .. } => {
                 let id = self.ast.alloc_function(function, provenance)?;
-                self.functions.push(id);
+                self.decls.push(id.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Lowers an extern declaration (decision 0017, §3) and adds it to the
+    /// file root, or allocates it detached for injected tokens.
+    fn extern_decl(&mut self, decl: &cst::ExternDecl) -> Result<(), AstError> {
+        let syntax = decl.syntax();
+        let return_type = decl.return_type();
+        let semicolon = decl.semicolon().map(|token| token.text_range().start());
+
+        let unsafe_span = decl.unsafe_kw().map(|token| self.span(token.text_range()));
+        let name = decl
+            .name()
+            .map(|token| Ident::new(token.text(), self.source(token.text_range())));
+
+        let next = return_type
+            .as_ref()
+            .map(|return_type| return_type.syntax().text_range().start())
+            .or(semicolon);
+        let params = self.param_list(decl.parameter_list(), gap(syntax, next))?;
+
+        let return_type = match &return_type {
+            Some(return_type) => self.return_type(return_type)?,
+            None => self.alloc_type_expr(TypeExpr::Error, gap(syntax, semicolon))?,
+        };
+
+        let function = ExternFunction::new(name, params, return_type, unsafe_span);
+        let provenance = self.source(syntax.text_range());
+        match self.origin {
+            Origin::Source => {
+                self.ast.add_extern_function(function, provenance)?;
+            }
+            Origin::Injected { .. } => {
+                let id = self.ast.alloc_extern_function(function, provenance)?;
+                self.decls.push(id.into());
             }
         }
         Ok(())
@@ -306,10 +302,83 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    /// Allocates an empty parameter list with the range.
-    fn param_list(&mut self, range: TextRange) -> Result<ParamListId, AstError> {
-        let provenance = self.source(range);
-        self.ast.alloc_param_list(ParamList::new(), provenance)
+    /// Lowers a parameter list: one [`Param`] for each segment between
+    /// `(`, `,` and `)` that is not empty (decision 0017, §2).
+    ///
+    /// A segment that is exactly one parameter node is that parameter. Any
+    /// other segment (a parameter that the parser skipped as an error node,
+    /// possibly next to a parameter) is a parameter without a name and with
+    /// an erroneous type, both spanning the segment's non-trivia elements,
+    /// so that the number of parameters stays the number of segments. A
+    /// missing parameter list is an empty one with the range `missing`.
+    fn param_list(
+        &mut self,
+        list: Option<cst::ParameterList>,
+        missing: TextRange,
+    ) -> Result<ParamListId, AstError> {
+        let Some(list) = list else {
+            let provenance = self.source(missing);
+            return self.ast.alloc_param_list(ParamList::new(), provenance);
+        };
+        let mut segments = Vec::new();
+        let mut current = Vec::new();
+        for element in list.syntax().children_with_tokens() {
+            let kind = element.kind();
+            if kind == SyntaxKind::Comma {
+                segments.push(std::mem::take(&mut current));
+            } else if kind != SyntaxKind::LParen && kind != SyntaxKind::RParen && !kind.is_trivia()
+            {
+                current.push(element);
+            }
+        }
+        segments.push(current);
+
+        let mut params = Vec::new();
+        for segment in segments {
+            let (Some(first_element), Some(last_element)) = (segment.first(), segment.last())
+            else {
+                continue;
+            };
+            let single = match segment.as_slice() {
+                [element] => element.as_node().cloned().and_then(cst::Parameter::cast),
+                _ => None,
+            };
+            let param = if let Some(param) = single {
+                self.param(&param)?
+            } else {
+                let range = TextRange::new(
+                    first_element.text_range().start(),
+                    last_element.text_range().end(),
+                );
+                let ty = self.alloc_type_expr(TypeExpr::Error, range)?;
+                let provenance = self.source(range);
+                self.ast.alloc_param(Param::new(None, ty), provenance)?
+            };
+            params.push(param);
+        }
+        let provenance = self.source(list.syntax().text_range());
+        self.ast
+            .alloc_param_list(ParamList::with_params(params), provenance)
+    }
+
+    /// Lowers a parameter: its name and its type, an error if the type is
+    /// missing.
+    fn param(&mut self, param: &cst::Parameter) -> Result<ParamId, AstError> {
+        let syntax = param.syntax();
+        let name = param
+            .name()
+            .map(|token| Ident::new(token.text(), self.source(token.text_range())));
+        let type_name = param
+            .type_name()
+            .and_then(|type_name| Some((type_name.ident()?, type_name.syntax().text_range())));
+        let ty = match type_name {
+            Some((ident, range)) => {
+                self.alloc_type_expr(TypeExpr::Name(ident.text().to_owned()), range)?
+            }
+            None => self.alloc_type_expr(TypeExpr::Error, gap(syntax, None))?,
+        };
+        let provenance = self.source(syntax.text_range());
+        self.ast.alloc_param(Param::new(name, ty), provenance)
     }
 
     /// Allocates a type expression with the range.
@@ -348,8 +417,8 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Lowers a body of a function or a compile-time block: its statements
-    /// in source order, then its tail.
+    /// Lowers a body of a function, a compile-time block or an unsafe block:
+    /// its statements in source order, then its tail.
     fn block(&mut self, block: &cst::Block) -> Result<BlockId, AstError> {
         let range = block.syntax().text_range();
         // The elements that are not statements are the tail segment.
@@ -472,11 +541,8 @@ impl Lowerer<'_> {
                     )
                 }
                 Operand::Expr(cst::Expr::Unit(unit)) => (Expr::Unit, unit.syntax().text_range()),
-                // Not lowered yet (decision 0017, §5; #251): an error node,
-                // which semantic analysis does not check and which makes the
-                // BIR of the function an internal error.
                 Operand::Expr(cst::Expr::Unsafe(block)) => {
-                    (Expr::Error, block.syntax().text_range())
+                    (self.unsafe_block(&block)?, block.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::TokenSequence(tokens)) => {
                     (self.token_sequence(&tokens), tokens.syntax().text_range())
@@ -565,6 +631,19 @@ impl Lowerer<'_> {
 }
 
 impl Lowerer<'_> {
+    /// The expression of an unsafe block, whose body is lowered
+    /// recursively; the parser limits the nesting depth of unsafe blocks
+    /// (decision 0017, §5). Without a body (`unsafe` without `{`), the
+    /// block is incomplete and an error.
+    fn unsafe_block(&mut self, block: &cst::UnsafeBlock) -> Result<Expr, AstError> {
+        Ok(match block.body() {
+            Some(body) => Expr::Unsafe {
+                body: self.block(&body)?,
+            },
+            None => Expr::Error,
+        })
+    }
+
     /// The expression of a token-sequence literal: its unparsed contents
     /// with the kind, text and span of each token, or an error if the
     /// literal is unclosed (incomplete, reported by the parser).

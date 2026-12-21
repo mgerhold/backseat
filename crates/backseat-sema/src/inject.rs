@@ -112,9 +112,9 @@ pub(crate) fn inject(
             return Ok(Err(duplicates));
         }
         let mut anchor = anchor;
-        for function in lower_injected(&parse, ast, block, call)? {
-            ast.insert_decl(function.into(), DeclPosition::After(anchor))?;
-            anchor = function.into();
+        for decl in lower_injected(&parse, ast, block, call)? {
+            ast.insert_decl(decl, DeclPosition::After(anchor))?;
+            anchor = decl;
         }
         Ok(Ok(anchor))
     });

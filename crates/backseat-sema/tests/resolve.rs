@@ -100,6 +100,7 @@ impl Analyzed {
                 }
                 Expr::IntLiteral(_)
                 | Expr::Comptime { .. }
+                | Expr::Unsafe { .. }
                 | Expr::Unit
                 | Expr::TokenSequence(_)
                 | Expr::Error => {}
