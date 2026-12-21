@@ -4,6 +4,7 @@ description = "Test harness for program-level Backseat fixtures: discovery, expe
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
