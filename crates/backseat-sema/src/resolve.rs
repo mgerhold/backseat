@@ -18,8 +18,10 @@ use crate::database::{Database, Definition};
 use crate::scope::Context;
 use crate::ty::{Callable, Type};
 
-/// Code of the diagnostic for a duplicate function declaration.
-pub(crate) const DUPLICATE_FUNCTION: &str = "E0004";
+/// Code of the diagnostic for a duplicate definition: a function or an
+/// extern function whose name an earlier one declares, or a parameter whose
+/// name an earlier parameter of the same function has.
+pub(crate) const DUPLICATE_DEFINITION: &str = "E0004";
 /// Code of the diagnostic for a name that is not declared.
 pub(crate) const UNRESOLVED_NAME: &str = "E0005";
 /// Code of the diagnostic for a type name that is not declared.
@@ -85,10 +87,11 @@ pub(crate) fn check_extern_declaration(
     }
     check_params(db, function.params(), diagnostics);
     let ast = db.program_now();
-    let params = ast
-        .param_list(function.params())
-        .map_or(&[][..], backseat_ast::ParamList::params);
-    for param in params.iter().filter_map(|&param| ast.param(param)) {
+    for param in ast
+        .params(function.params())
+        .iter()
+        .filter_map(|&param| ast.param(param))
+    {
         diagnostics.extend(check_c_type(db, param.ty(), true));
     }
     check_type(db, function.return_type(), diagnostics);
@@ -101,29 +104,30 @@ pub(crate) fn check_extern_declaration(
 /// `TokenSequence` (decision 0017-first-output-slice, §3).
 fn check_c_type(db: &Database, type_expr: TypeExprId, is_param: bool) -> Option<Diagnostic> {
     let span = node_span(db, type_expr.into());
-    match db.resolve_type_now(type_expr) {
-        Type::Unit if is_param => Some(
-            with_primary(
-                Diagnostic::error(
-                    "type `Unit` cannot be the type of a parameter of an extern function",
-                )
-                .with_code(NO_C_COUNTERPART),
-                span,
-                "no C parameter type",
-            )
-            .with_help("remove the parameter"),
-        ),
-        Type::TokenSequence => Some(
-            with_primary(
-                Diagnostic::error("type `TokenSequence` cannot be used in an extern function")
-                    .with_code(NO_C_COUNTERPART),
-                span,
-                "no C type",
-            )
-            .with_note("token sequences exist only at compile time"),
-        ),
-        Type::I32 | Type::Unit | Type::Function(_) | Type::ExternFunction(_) | Type::Error => None,
+    let ty = db.resolve_type_now(type_expr);
+    if ty.has_c_counterpart(is_param) {
+        return None;
     }
+    Some(if ty == Type::Unit {
+        with_primary(
+            Diagnostic::error(
+                "type `Unit` cannot be the type of a parameter of an extern function",
+            )
+            .with_code(NO_C_COUNTERPART),
+            span,
+            "no C parameter type",
+        )
+        .with_help("remove the parameter")
+    } else {
+        // The only other type without a C counterpart.
+        with_primary(
+            Diagnostic::error("type `TokenSequence` cannot be used in an extern function")
+                .with_code(NO_C_COUNTERPART),
+            span,
+            "no C type",
+        )
+        .with_note("token sequences exist only at compile time")
+    })
 }
 
 /// Reports the problems of the parameter list `params` of a function, in
@@ -160,7 +164,7 @@ fn duplicate_param(name: &Ident, first: &Ident) -> Diagnostic {
             "parameter `{}` is declared more than once",
             name.text()
         ))
-        .with_code(DUPLICATE_FUNCTION),
+        .with_code(DUPLICATE_DEFINITION),
         ident_span(name),
         "duplicate parameter",
     );
@@ -182,16 +186,11 @@ fn check_name(
     let Some(name) = name else {
         return;
     };
-    let first = match db.lookup_now(name.text()) {
-        Some(Definition::Function(first)) => Callable::Function(first),
-        Some(Definition::ExternFunction(first)) => Callable::Extern(first),
-        Some(
-            Definition::BuiltinType(_)
-            | Definition::Binding(_)
-            | Definition::Param(_)
-            | Definition::Intrinsic(_),
-        )
-        | None => return,
+    let Some(first) = db
+        .lookup_now(name.text())
+        .and_then(|definition| definition.callable())
+    else {
+        return;
     };
     if first == id {
         return;
@@ -200,7 +199,7 @@ fn check_name(
         "function `{}` is defined more than once",
         name.text()
     ))
-    .with_code(DUPLICATE_FUNCTION);
+    .with_code(DUPLICATE_DEFINITION);
     diagnostic = with_primary(diagnostic, ident_span(name), "duplicate definition");
     if let Some(span) = callable_name_span(db, first) {
         diagnostic = diagnostic.with_secondary_label(span, "first defined here");
@@ -222,13 +221,8 @@ fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut Vec<Diagno
         // 0017-first-output-slice, §2).
         Some(Definition::BuiltinType(_) | Definition::Binding(_) | Definition::Param(_)) => {}
         Some(definition @ (Definition::Function(_) | Definition::ExternFunction(_))) => {
-            let function = match definition {
-                Definition::ExternFunction(function) => Callable::Extern(function),
-                Definition::Function(function) => Callable::Function(function),
-                Definition::BuiltinType(_)
-                | Definition::Binding(_)
-                | Definition::Param(_)
-                | Definition::Intrinsic(_) => return,
+            let Some(function) = definition.callable() else {
+                return;
             };
             let mut diagnostic = with_primary(
                 Diagnostic::error(format!("`{name}` is not a type")).with_code(NOT_A_TYPE),
@@ -394,18 +388,13 @@ const fn ident_span(ident: &Ident) -> Option<Span> {
     ident.provenance().span()
 }
 
-/// The source span of the name of a function, if it has one.
-pub(crate) fn function_name_span(db: &Database, function: FunctionId) -> Option<Span> {
-    ident_span(db.program_now().function(function)?.name()?)
+/// The name of a function or an extern function, if it has one.
+pub(crate) fn callable_name(db: &Database, function: Callable) -> Option<&Ident> {
+    db.program_now().decl_name(function.into())
 }
 
 /// The source span of the name of a function or an extern function, if it
 /// has one.
 pub(crate) fn callable_name_span(db: &Database, function: Callable) -> Option<Span> {
-    match function {
-        Callable::Function(function) => function_name_span(db, function),
-        Callable::Extern(function) => {
-            ident_span(db.program_now().extern_function(function)?.name()?)
-        }
-    }
+    ident_span(callable_name(db, function)?)
 }

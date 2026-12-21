@@ -32,10 +32,7 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
             let Some(function) = db.program_now().function(main) else {
                 return Vec::new();
             };
-            let has_params = db
-                .program_now()
-                .param_list(function.params())
-                .is_some_and(|list| !list.params().is_empty());
+            let has_params = !db.program_now().params(function.params()).is_empty();
             let params = has_params.then(|| {
                 with_primary(
                     Diagnostic::error("`main` must not have parameters").with_code(MAIN_PARAMETERS),

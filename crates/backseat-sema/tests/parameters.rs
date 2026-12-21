@@ -9,15 +9,11 @@
 
 mod common;
 
-use backseat_base::Span;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode};
 use backseat_sema::{
     CheckedBir, Definition, EvaluationSite, FunctionSignature, InterpretError, Type, Value,
 };
 use common::Analyzed;
-
-/// A one-based line and column.
-type Position = (u32, u32);
 
 impl Analyzed {
     /// Parses and lowers the file `text`, which has no syntax errors.
@@ -25,67 +21,17 @@ impl Analyzed {
         Self::parse("parameters.bs", text)
     }
 
-    /// The source text of `span`.
-    fn text(&self, span: Span) -> &str {
-        self.sources.resolve(span).unwrap()
-    }
-
-    /// The one-based line and column at which `span` starts.
-    fn position(&self, span: Span) -> (u32, u32) {
-        let line_col = self
-            .sources
-            .line_col(span.file(), span.range().start())
-            .unwrap();
-        (line_col.line() + 1, line_col.column() + 1)
-    }
-
-    /// The position of the primary label of `diagnostic` and the positions of its secondary
-    /// labels with their messages.
-    fn labels(&self, diagnostic: &Diagnostic) -> (Position, Vec<(Position, String)>) {
-        let primary = self.position(diagnostic.primary_label().unwrap().span());
-        let secondary = diagnostic
-            .secondary_labels()
-            .iter()
-            .map(|label| (self.position(label.span()), label.message().to_owned()))
-            .collect();
-        (primary, secondary)
-    }
-
-    /// The only diagnostic of the file.
-    fn single(&self) -> &Diagnostic {
-        let [diagnostic] = self.db.diagnostics().unwrap() else {
-            panic!(
-                "expected one diagnostic: {:#?}",
-                self.db.diagnostics().unwrap()
-            );
-        };
-        diagnostic
-    }
-
     /// The signature of the function named `name`.
     fn signature(&self, name: &str) -> FunctionSignature {
-        let Some(Definition::Function(function)) = self.db.lookup(name).unwrap() else {
-            panic!("`{name}` is not a function");
-        };
-        self.db.function_signature(function).unwrap().unwrap()
+        self.db
+            .function_signature(self.function(name))
+            .unwrap()
+            .unwrap()
     }
 
     /// The result of the interpreted `main`.
     fn interpret_main(&self) -> Result<Value, InterpretError> {
-        let Some(Definition::Function(main)) = self.db.lookup("main").unwrap() else {
-            panic!("no `main`");
-        };
-        self.db.interpret(main).unwrap()
-    }
-
-    /// The program's BIR, which must exist.
-    fn assert_builds(&self) {
-        assert_eq!(self.codes(), Vec::<&str>::new(), "{}", self.rendered());
-        assert!(
-            matches!(self.db.bir().unwrap(), CheckedBir::Built(_)),
-            "{:?}",
-            self.db.bir().unwrap()
-        );
+        self.db.interpret(self.function("main")).unwrap()
     }
 }
 
@@ -325,6 +271,36 @@ fn every_compile_time_context_rejects_parameters() {
         ]
     );
     insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn the_comptime_let_starts_the_context_of_a_nested_comptime() {
+    // A `comptime` nested in the initializer of a `comptime let` (`E0037`) does not start the
+    // context: the secondary label of `E0054` is on the `comptime let` at 2:5, as for `E0037`.
+    for (body, primary) in [
+        ("comptime let y = comptime x;", (2, 31)),
+        ("comptime let y = unsafe { comptime x };", (2, 40)),
+    ] {
+        let analyzed = Analyzed::parse_allowing_syntax_errors(
+            "parameters.bs",
+            &format!(
+                "function f(x: I32) ~> I32 {{\n    {body}\n    0\n}}\nfunction main() ~> I32 {{ 0 }}"
+            ),
+        );
+        assert_eq!(analyzed.codes(), ["E0037", "E0054"], "{body}");
+        let diagnostics = analyzed.db.diagnostics().unwrap();
+        let start = ((2, 5), "compile-time context starts here".to_owned());
+        assert_eq!(
+            analyzed.labels(&diagnostics[1]),
+            (primary, vec![start]),
+            "{body}"
+        );
+        assert_eq!(
+            analyzed.position(diagnostics[0].secondary_labels()[0].span()),
+            (2, 5),
+            "{body}"
+        );
+    }
 }
 
 #[test]

@@ -85,6 +85,8 @@
 //!   naming the frames of an [`EvaluationError`].
 //! - [`Database::extern_function_of`]: the extern function with a BIR
 //!   function ID.
+//! - [`Database::declaration_of`]: the function or extern function with a
+//!   BIR function ID, for naming either.
 //! - [`Database::type_of`]: the [`Type`] of an expression in a body.
 //! - [`Database::token_sequence`]: the token-sequence literal that a
 //!   [`TokenSequenceHandle`] refers to.
@@ -574,8 +576,7 @@
 //!
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
-//! | `E0004` | Duplicate function | ``function `f` is defined more than once`` | the duplicate's name | the first definition's name |
-//! | `E0004` | Duplicate function or extern function, in any combination (decision 0017-first-output-slice, §6) | ``function `putchar` is defined more than once`` | the duplicate's name | the first declaration's name |
+//! | `E0004` | Duplicate function or extern function, in any combination (decision 0017-first-output-slice, §6) | ``function `f` is defined more than once`` (help: `functions cannot be overloaded; rename one of them`) | the duplicate's name: "duplicate definition" | the first declaration's name: "first defined here" |
 //! | `E0004` | Duplicate parameter, also of an extern declaration (decision 0017-first-output-slice, §2) | ``parameter `a` is declared more than once`` | the duplicate's name: "duplicate parameter" | the first parameter's name: "first declared here" |
 //! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` | the name | |
 //! | `E0006` | Unknown type name, of a parameter or the return type | ``unknown type `i32` `` | the type name | |
@@ -592,15 +593,15 @@
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
 //! | `E0009` | Integer literal above 2 147 483 647 | ``integer literal `0x8000_0000` is out of range for `I32` `` (note: ``the maximum value is 2147483647``) | the literal | |
-//! | `E0010` | Call with the wrong number of arguments | ``function `pick` takes 2 arguments but 1 argument was supplied``, ``function `answer` takes 0 arguments but 1 argument was supplied``, ``intrinsic `read_env` takes 1 argument but 0 arguments were supplied`` | the argument list, from `(` to `)`: "expected 2 arguments", "expected no arguments" | the called function's name: "function defined here"; none for an intrinsic |
+//! | `E0010` | Call with the wrong number of arguments | ``function `pick` takes 2 arguments but 1 argument was supplied``, ``function `answer` takes 0 arguments but 1 argument was supplied``, ``intrinsic `read_env` takes 1 argument but 0 arguments were supplied`` | the argument list, from `(` to `)`: "expected 2 arguments", "expected no arguments" | the called function's name: "function defined here", for an extern function "function declared here"; none for an intrinsic |
 //! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable``, `` `unit` of type `Unit` is not callable``, `` `t` of type `TokenSequence` is not callable`` | the callee | |
 //! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` ``, ``expected `Unit`, found `I32` `` or ``expected `I32`, found `TokenSequence` `` (help: ``call the function: `answer()` `` if the function has no parameters and calling it returns the expected type) | the tail expression | the return type |
 //! | `E0012` | Argument of a function of the wrong type (decision 0017-first-output-slice, §2) | ``mismatched types: expected `I32`, found `Unit` `` | the argument: ``expected `I32` `` | the parameter's type: "parameter declared here" |
 //! | `E0012` | Argument of an intrinsic of the wrong type | ``mismatched types: expected `TokenSequence`, found `I32` `` (note: ``the parameter of `read_env` has type `TokenSequence` ``) | the argument: ``expected `TokenSequence` `` | |
 //! | `E0013` | Body without a tail expression in a function that does not return `Unit` | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type; the `;` of the last statement if it is an expression statement of the return type: "remove this `;` to return the value" |
 //! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime``, ``cannot transfer a value of type `Unit` to runtime``, ``cannot transfer a value of type `TokenSequence` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
-//! | `E0051` | Call of an extern function outside an unsafe context (decision 0017-first-output-slice, §4, §11) | ``call of the unsafe function `putchar` requires an `unsafe` block`` (note: `the compiler cannot check what a C function does`; help: ``wrap the call in `unsafe { … }` ``) | the call: "call of an unsafe function" | the `unsafe` of the extern declaration: "declared unsafe here" (none if it is missing, `E0052`) |
 //! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
+//! | `E0051` | Call of an extern function outside an unsafe context (decision 0017-first-output-slice, §4, §11) | ``call of the unsafe function `putchar` requires an `unsafe` block`` (note: `the compiler cannot check what a C function does`; help: ``wrap the call in `unsafe { … }` ``) | the call: "call of an unsafe function" | the `unsafe` of the extern declaration: "declared unsafe here" (none if it is missing, `E0052`) |
 //!
 //! The runtime call graph reports (see [Token sequences](#token-sequences)):
 //!
@@ -824,8 +825,9 @@
 //! the span of the body.
 //!
 //! **Validation:** each built function is checked on its own with
-//! [`Function::validate`](backseat_ir::Function::validate) against the
-//! signatures of all functions of the file, without their bodies, and the
+//! [`Function::validate_with`](backseat_ir::Function::validate_with)
+//! against the signatures of the program table, those of all functions and
+//! extern functions of the file, without their bodies, and the
 //! assembled program with
 //! [`Program::validate`](backseat_ir::Program::validate); a violation is
 //! the internal error [`BirBuildError::InvalidBir`]. The BIR of the

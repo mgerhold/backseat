@@ -30,7 +30,7 @@
 //! advance discards all derived results. The active stack, its pending
 //! cycles and this construction record survive. While the program is
 //! constructed, a function's BIR function ID is its arena index, which an
-//! injection does not change (see [`Signatures`](crate::bir::Signatures)).
+//! injection does not change (see [`ProgramTable`](crate::bir::ProgramTable)).
 //!
 //! When a run fails, the diagnostics of the functions that the block itself
 //! injected are taken into its outcome before the rollback detaches them,
@@ -496,19 +496,11 @@ fn detached_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic
 fn report_kept(db: &Database, program: &Ast, mut outcomes: Vec<BlockOutcome>) -> Vec<BlockOutcome> {
     let blocks: Vec<ComptimeBlockId> = outcomes.iter().map(BlockOutcome::block).collect();
     let mut injectors: HashMap<&str, Option<ComptimeBlockId>> = HashMap::new();
-    let declarations = program
-        .functions()
-        .map(|(id, function)| (NodeId::from(id), function.name()))
-        .chain(
-            program
-                .extern_functions()
-                .map(|(id, function)| (NodeId::from(id), function.name())),
-        );
-    for (id, name) in declarations {
-        if let Some(name) = name {
+    for decl in program.decls() {
+        if let Some(name) = program.decl_name(decl) {
             injectors.entry(name.text()).or_insert_with(|| {
                 program
-                    .provenance(id)
+                    .provenance(NodeId::from(decl))
                     .and_then(Provenance::injection)
                     .map(|(block, _)| block)
             });

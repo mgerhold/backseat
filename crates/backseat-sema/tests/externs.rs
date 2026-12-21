@@ -10,56 +10,18 @@
 
 mod common;
 
-use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::{FuncId, TerminatorKind};
 use backseat_sema::{
     BlockFailure, BlockResult, CheckedBir, CheckedFunctionBir, Definition, EvaluationErrorKind,
     InterpretError, Refusal, Type, Value,
 };
-use common::Analyzed;
-
-/// A one-based line and column.
-type Position = (u32, u32);
+use common::{Analyzed, Position};
 
 impl Analyzed {
     /// Parses and lowers the file `text`, which has no syntax errors.
     fn new(text: &str) -> Self {
         Self::parse("externs.bs", text)
-    }
-
-    /// The one-based line and column at which `span` starts.
-    fn position(&self, span: Span) -> Position {
-        let line_col = self
-            .sources
-            .line_col(span.file(), span.range().start())
-            .unwrap();
-        (line_col.line() + 1, line_col.column() + 1)
-    }
-
-    /// The source text of `span`.
-    fn text(&self, span: Span) -> &str {
-        self.sources.resolve(span).unwrap()
-    }
-
-    /// The position of the primary label of `diagnostic` and the positions of its secondary
-    /// labels with their messages.
-    fn labels(&self, diagnostic: &Diagnostic) -> (Position, Vec<(Position, String)>) {
-        let primary = self.position(diagnostic.primary_label().unwrap().span());
-        let secondary = diagnostic
-            .secondary_labels()
-            .iter()
-            .map(|label| (self.position(label.span()), label.message().to_owned()))
-            .collect();
-        (primary, secondary)
-    }
-
-    /// The only diagnostic of the file.
-    fn single(&self) -> &Diagnostic {
-        let [diagnostic] = self.db.diagnostics().unwrap() else {
-            panic!("expected one diagnostic:\n{}", self.rendered());
-        };
-        diagnostic
     }
 
     /// The positions of the primary labels of all diagnostics with their codes.
@@ -75,24 +37,6 @@ impl Analyzed {
                 )
             })
             .collect()
-    }
-
-    /// The program's BIR, which must exist.
-    fn assert_builds(&self) {
-        assert_eq!(self.codes(), Vec::<&str>::new(), "{}", self.rendered());
-        assert!(
-            matches!(self.db.bir().unwrap(), CheckedBir::Built(_)),
-            "{:?}",
-            self.db.bir().unwrap()
-        );
-    }
-
-    /// The function named `name`.
-    fn function(&self, name: &str) -> backseat_ast::FunctionId {
-        let Some(Definition::Function(function)) = self.db.lookup(name).unwrap() else {
-            panic!("`{name}` is not a function");
-        };
-        function
     }
 }
 
@@ -279,6 +223,34 @@ fn the_contents_of_an_unsafe_block_are_checked_like_a_body() {
 }
 
 #[test]
+fn e0010_labels_an_extern_function_as_declared() {
+    // An extern function is declared, not defined, as in `E0007` and `E0051`; a function with a
+    // body keeps "function defined here".
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction one() ~> I32 {{ 1 }}\n\
+         function main() ~> I32 {{ unsafe {{ putchar(); }}; one(2) }}"
+    ));
+    assert_eq!(analyzed.codes(), ["E0010", "E0010"]);
+    let labels: Vec<_> = analyzed
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| analyzed.labels(diagnostic))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (
+                (3, 42),
+                vec![((1, 24), "function declared here".to_owned())]
+            ),
+            ((3, 52), vec![((2, 10), "function defined here".to_owned())]),
+        ]
+    );
+}
+
+#[test]
 fn extern_signatures_without_a_c_counterpart_are_e0053() {
     // The examples of decision 0017, §11.
     let analyzed = Analyzed::new(
@@ -399,6 +371,41 @@ fn extern_functions_share_the_namespace_with_functions() {
     assert_eq!(
         analyzed.positions(),
         [("E0004", (2, 10)), ("E0051", (3, 26))]
+    );
+}
+
+#[test]
+fn an_injected_duplicate_names_the_first_declaration_in_the_file() {
+    // Owner decision on PR #282: with an extern function and a function of the same name
+    // (`E0004`), the "first defined here" label of an injected duplicate is on the declaration
+    // that comes first in the file, here the extern `f`, as for `E0004` itself.
+    let analyzed = Analyzed::new(
+        "unsafe extern function f() ~> I32;\n\
+         function f() ~> I32 { 0 }\n\
+         function main() ~> I32 { 0 }\n\
+         comptime { inject(`{ function f() ~> I32 { 1 } }`); }",
+    );
+    assert_eq!(
+        analyzed.codes(),
+        ["E0004", "E0004"],
+        "{}",
+        analyzed.rendered()
+    );
+    let first = |diagnostic: &Diagnostic| {
+        let label = diagnostic
+            .secondary_labels()
+            .iter()
+            .find(|label| label.message() == "first defined here")
+            .unwrap();
+        analyzed.position(label.span())
+    };
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| (analyzed.labels(diagnostic).0, first(diagnostic)))
+            .collect::<Vec<_>>(),
+        [((2, 10), (1, 24)), ((4, 31), (1, 24))]
     );
 }
 
@@ -529,6 +536,23 @@ fn a_compile_time_call_of_an_extern_function_is_e0050() {
         (
             (2, 44),
             vec![((2, 26), "evaluated at compile time here".to_owned())]
+        )
+    );
+}
+
+#[test]
+fn a_compile_time_call_inside_an_unsafe_block_is_only_e0050() {
+    // The `comptime` inside the unsafe block is in its unsafe context, so the call is no
+    // `E0051`; the host refuses it at compile time.
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction main() ~> I32 {{ unsafe {{ comptime putchar(1) }} }}"
+    ));
+    assert_eq!(analyzed.codes(), ["E0050"], "{}", analyzed.rendered());
+    assert_eq!(
+        analyzed.labels(analyzed.single()),
+        (
+            (2, 44),
+            vec![((2, 35), "evaluated at compile time here".to_owned())]
         )
     );
 }

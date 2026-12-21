@@ -139,6 +139,6 @@ pub use instruction::{
     BasicBlock, Operand, Place, Statement, StatementKind, Terminator, TerminatorKind,
 };
 pub use intrinsic::Intrinsic;
-pub use program::{CapacityError, ExternFunction, Function, LocalDecl, Program, Signature};
+pub use program::{CapacityError, Entry, ExternFunction, Function, LocalDecl, Program, Signature};
 pub use ty::{Constant, TokenSequenceHandle, Type};
 pub use validate::{Location, Position, ValidationError};

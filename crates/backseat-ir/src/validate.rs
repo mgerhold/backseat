@@ -223,9 +223,9 @@ impl Function {
         id: FuncId,
         signatures: &[Signature],
     ) -> Result<(), Vec<ValidationError>> {
-        let mut validator = Validator::new(Callees::Signatures(signatures));
-        validator.function(id, self);
-        validator.finish()
+        self.validate_with(id, &|callee| {
+            signatures.get(position(callee.index())?).cloned()
+        })
     }
 
     /// Checks the structural rules of BIR for this function alone, like
@@ -258,8 +258,6 @@ impl Function {
 enum Callees<'a> {
     /// The functions of the validated program.
     Program(&'a Program),
-    /// A signature table, indexed by [`FuncId`].
-    Signatures(&'a [Signature]),
     /// A function that returns the signature of each function.
     Lookup(&'a dyn Fn(FuncId) -> Option<Signature>),
 }
@@ -269,7 +267,6 @@ impl Callees<'_> {
     fn signature(self, id: FuncId) -> Option<Signature> {
         match self {
             Self::Program(program) => program.signature(id),
-            Self::Signatures(signatures) => signatures.get(position(id.index())?).cloned(),
             Self::Lookup(signature) => signature(id),
         }
     }
@@ -278,9 +275,6 @@ impl Callees<'_> {
     fn contains(self, id: FuncId) -> bool {
         match self {
             Self::Program(program) => program.signature(id).is_some(),
-            Self::Signatures(signatures) => {
-                position(id.index()).is_some_and(|index| index < signatures.len())
-            }
             Self::Lookup(signature) => signature(id).is_some(),
         }
     }

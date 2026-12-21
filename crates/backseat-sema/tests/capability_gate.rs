@@ -6,7 +6,7 @@
 //! reviewed `insta` snapshots in `tests/snapshots/`. No test reads the process environment.
 #![cfg(test)]
 
-#[expect(dead_code, reason = "these tests use only `parse`")]
+#[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
 use std::cell::{Cell, RefCell};

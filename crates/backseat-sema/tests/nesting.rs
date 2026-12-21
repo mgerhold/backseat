@@ -7,17 +7,13 @@
 //! snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
-#[expect(
-    dead_code,
-    reason = "these tests use only `parse_allowing_syntax_errors`"
-)]
+#[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
-use backseat_ast::{Expr, FunctionId};
+use backseat_ast::Expr;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode};
 use backseat_sema::{
-    CheckedFunctionBir, Definition, EvaluationFailure, EvaluationSite, ExecutionPolicy,
-    InterpretError, Value,
+    CheckedFunctionBir, EvaluationFailure, EvaluationSite, ExecutionPolicy, InterpretError, Value,
 };
 use common::Analyzed;
 
@@ -28,14 +24,6 @@ impl Analyzed {
         let mut analyzed = Self::parse_allowing_syntax_errors("chain.bs", text);
         analyzed.db.set_execution_policy(nesting(limit));
         analyzed
-    }
-
-    /// The declared function with the given name.
-    fn function(&self, name: &str) -> FunctionId {
-        match self.db.lookup(name).unwrap() {
-            Some(Definition::Function(id)) => id,
-            other => panic!("`{name}` is not a function: {other:?}"),
-        }
     }
 
     /// The evaluation site of the function `name`, the `comptime`

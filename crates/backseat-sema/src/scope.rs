@@ -35,20 +35,13 @@ impl FileScope {
     pub(crate) fn build(ast: &Ast) -> Self {
         let mut scope = Self::default();
         for decl in ast.decls() {
-            let (name, definition) = match decl {
-                DeclId::Function(id) => (
-                    ast.function(id).and_then(Function::name),
-                    Definition::Function(id),
-                ),
-                DeclId::ExternFunction(id) => (
-                    ast.extern_function(id)
-                        .and_then(backseat_ast::ExternFunction::name),
-                    Definition::ExternFunction(id),
-                ),
-                DeclId::ComptimeBlock(_) => continue,
-            };
-            let Some(name) = name else {
+            let Some(name) = ast.decl_name(decl) else {
                 continue;
+            };
+            let definition = match decl {
+                DeclId::Function(id) => Definition::Function(id),
+                DeclId::ExternFunction(id) => Definition::ExternFunction(id),
+                DeclId::ComptimeBlock(_) => continue,
             };
             if !scope.by_name.contains_key(name.text()) {
                 if let Definition::Function(id) = definition {
@@ -122,8 +115,9 @@ pub(crate) struct BodyScopes {
     initializers: HashMap<BindingId, ExprId>,
     /// For each name that denotes a parameter in a compile-time context
     /// (`E0054`), the node whose `comptime` starts the context: the
-    /// outermost `comptime` expression around it, or the `comptime let`
-    /// statement whose initializer contains it.
+    /// `comptime let` statement whose initializer contains it, or else the
+    /// outermost `comptime` expression around it. A `comptime` nested in
+    /// the initializer (`E0037`) does not start the context.
     compile_time_starts: HashMap<ExprId, NodeId>,
     /// The expressions in an unsafe context (decision
     /// 0017-first-output-slice, §4): those inside an unsafe block, nested
@@ -211,7 +205,9 @@ impl BodyScopes {
     /// Resolves the names of the expression `root` in the context `context`
     /// with the names of `scope` in scope, and records the context of it
     /// and its subexpressions. `start` is the node whose `comptime` starts
-    /// the context if it is a compile-time context of a function body.
+    /// the context if it is a compile-time context of a function body: the
+    /// `comptime let` statement of an initializer, which also starts the
+    /// context of every `comptime` nested in it.
     ///
     /// The operand of a `comptime` expression is a compile-time context, so
     /// the walk tracks the outermost `comptime` expression it is inside of
@@ -258,7 +254,8 @@ impl BodyScopes {
                     let definition = scope.lookup(name).or_else(|| db.lookup_now(name));
                     if let Some(definition) = definition {
                         if let Definition::Param(_) = definition
-                            && let Some(start) = outermost_comptime.map(NodeId::from).or(start)
+                            && let Some(start) =
+                                start.or_else(|| outermost_comptime.map(NodeId::from))
                         {
                             self.compile_time_starts.insert(id, start);
                         }
@@ -339,10 +336,7 @@ impl Scope<'_, '_> {
 /// the same name, the first one. A parameter without a name is left out.
 fn params<'ast>(ast: &'ast Ast, function: &Function) -> HashMap<&'ast str, ParamId> {
     let mut params = HashMap::new();
-    for &id in ast
-        .param_list(function.params())
-        .map_or(&[][..], backseat_ast::ParamList::params)
-    {
+    for &id in ast.params(function.params()) {
         if let Some(name) = ast.param(id).and_then(Param::name) {
             params.entry(name.text()).or_insert(id);
         }

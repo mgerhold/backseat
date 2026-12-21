@@ -38,9 +38,10 @@ pub struct Program {
     entries: Vec<Entry>,
 }
 
-/// An entry of the function table of a [`Program`].
+/// An entry of the function table of a [`Program`]: a function with a body
+/// or an extern function ([`Program::entries`]).
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum Entry {
+pub enum Entry {
     /// A function with a body.
     Function(Function),
     /// An extern function, without a body.
@@ -150,8 +151,9 @@ impl Program {
         Some(self.entries.get(position(id.index())?)?.signature())
     }
 
-    /// All entries with their IDs, in ID order.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (FuncId, &Entry)> {
+    /// All entries with their IDs, in ID order: the functions with a body
+    /// and the extern functions together.
+    pub fn entries(&self) -> impl Iterator<Item = (FuncId, &Entry)> {
         (0..).map(FuncId::new).zip(&self.entries)
     }
 }

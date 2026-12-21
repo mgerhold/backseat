@@ -44,7 +44,7 @@ use backseat_syntax::{Parse, not_supported_yet, parse_tokens};
 use crate::construct::block_keyword_span;
 use crate::database::Database;
 use crate::intrinsics::{InjectionProblem, IntrinsicFailure, Rejection};
-use crate::resolve::{DUPLICATE_FUNCTION, node_span};
+use crate::resolve::{DUPLICATE_DEFINITION, node_span};
 
 /// Code of the diagnostic for an unexpected token, here the end of tokens
 /// without a declaration.
@@ -280,14 +280,7 @@ fn empty(closer: Option<Span>) -> InjectionProblem {
 /// of the same call. Names of the built-in scope are no duplicates.
 fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
     let mut declared: HashMap<String, Option<Span>> = HashMap::new();
-    let names = ast
-        .functions()
-        .filter_map(|(_, function)| function.name())
-        .chain(
-            ast.extern_functions()
-                .filter_map(|(_, function)| function.name()),
-        );
-    for name in names {
+    for name in ast.decls().filter_map(|decl| ast.decl_name(decl)) {
         declared
             .entry(name.text().to_owned())
             .or_insert_with(|| name.provenance().span());
@@ -312,7 +305,7 @@ fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
                     "function `{}` is defined more than once",
                     name.text()
                 ))
-                .with_code(DUPLICATE_FUNCTION)
+                .with_code(DUPLICATE_DEFINITION)
                 .with_primary_label_message(span, "injected again here");
                 if let Some(first) = first {
                     diagnostic = diagnostic.with_secondary_label(*first, "first defined here");

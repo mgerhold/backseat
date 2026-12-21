@@ -6,7 +6,7 @@ use std::fmt::Display;
 
 use backseat_base::Target;
 use backseat_ir::{
-    BlockId, Constant, ExternFunction, FuncId, Function, LocalId, Operand, Place, Program,
+    BlockId, Constant, Entry, ExternFunction, FuncId, Function, LocalId, Operand, Place, Program,
     StatementKind, Terminator, TerminatorKind, Type, ValidationError,
 };
 use inkwell::basic_block::BasicBlock as LlvmBlock;
@@ -273,16 +273,6 @@ fn local_name(local: LocalId) -> String {
     format!("_{}", local.index())
 }
 
-/// An entry of the function table of a BIR program: a function with a body or an extern
-/// function.
-#[derive(Clone, Copy)]
-enum Entry<'a> {
-    /// A function with a body.
-    Function(&'a Function),
-    /// An extern function.
-    Extern(&'a ExternFunction),
-}
-
 /// The state shared by the lowering of all functions of one program.
 struct Lowerer<'a, 'ctx> {
     /// The LLVM context of the module.
@@ -328,18 +318,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
     /// Adds an LLVM function declaration for every BIR function and every extern function, in
     /// [`FuncId`] order.
     fn declare_functions(&mut self, main: FuncId) -> Result<(), LoweringError> {
-        let mut entries: Vec<(FuncId, Entry<'a>)> = self
-            .program
-            .functions()
-            .map(|(id, function)| (id, Entry::Function(function)))
-            .chain(
-                self.program
-                    .extern_functions()
-                    .map(|(id, function)| (id, Entry::Extern(function))),
-            )
-            .collect();
-        entries.sort_unstable_by_key(|&(id, _)| id);
-        for (id, entry) in entries {
+        for (id, entry) in self.program.entries() {
             let value = match entry {
                 Entry::Function(function) => self.declare_function(id, function, main)?,
                 Entry::Extern(function) => self.declare_extern_function(id, function)?,

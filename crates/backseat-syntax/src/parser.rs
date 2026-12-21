@@ -373,6 +373,32 @@ impl Item {
     }
 }
 
+/// What [`Parser::parameter_error`] reports as expected in a parameter
+/// list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ParamItem {
+    /// A `,` or the `)` after a parameter.
+    Separator,
+    /// A parameter or the `)` of the list.
+    Parameter,
+    /// The `:` after the name of a parameter.
+    Colon,
+    /// The type of a parameter.
+    TypeName,
+}
+
+impl ParamItem {
+    /// The description of the item in "expected …" messages.
+    const fn description(self) -> &'static str {
+        match self {
+            Self::Separator => "`,` or `)`",
+            Self::Parameter => "a parameter or `)`",
+            Self::Colon => "`:`",
+            Self::TypeName => "a type name",
+        }
+    }
+}
+
 /// The outcome of [`Parser::expect`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Expected {
@@ -794,11 +820,11 @@ impl Parser<'_, '_> {
                     return;
                 }
                 if next_kind != Some(SyntaxKind::Comma) {
-                    self.parameter_error("`,` or `)`", next);
+                    self.parameter_error(ParamItem::Separator, next);
                     self.skip_parameter();
                 }
             } else {
-                self.parameter_error("a parameter or `)`", Some(token));
+                self.parameter_error(ParamItem::Parameter, Some(token));
                 self.skip_parameter();
             }
             if self.peek_kind() == Some(SyntaxKind::Comma) {
@@ -818,7 +844,7 @@ impl Parser<'_, '_> {
         if colon.is_some_and(|token| is_punct(self.lexed, token, ":")) {
             self.bump();
         } else {
-            self.parameter_error("`:`", colon);
+            self.parameter_error(ParamItem::Colon, colon);
             if colon.is_none_or(|token| token.kind() != SyntaxKind::Ident) {
                 self.finish_node();
                 return;
@@ -828,27 +854,25 @@ impl Parser<'_, '_> {
         if type_name.is_some_and(|token| token.kind() == SyntaxKind::Ident) {
             self.type_name();
         } else {
-            self.parameter_error("a type name", type_name);
+            self.parameter_error(ParamItem::TypeName, type_name);
         }
         self.finish_node();
     }
 
-    /// Reports that `expected` was expected in a parameter list where
-    /// `found` was found, unless a problem of the parameter list was
-    /// already reported. Characters that the lexer reported are not reported
-    /// again, but they suppress the list's further diagnostics.
-    fn parameter_error(&mut self, expected: &str, found: Option<Token>) {
+    /// Reports that `item` was expected in a parameter list where `found`
+    /// was found, unless a problem of the parameter list was already
+    /// reported. Characters that the lexer reported are not reported again,
+    /// but they suppress the list's further diagnostics.
+    fn parameter_error(&mut self, item: ParamItem, found: Option<Token>) {
         let Some(token) = found else { return };
         if std::mem::replace(&mut self.parameters_reported, true)
             || token.kind() == SyntaxKind::Error
         {
             return;
         }
-        let message = format!("expected {expected}, found {}", self.describe(found));
-        let mut diagnostic = Diagnostic::error(message)
-            .with_code(codes::UNEXPECTED_TOKEN)
-            .with_primary_label_message(self.span(token.range()), format!("expected {expected}"));
-        if expected == "a type name" && token.kind() == SyntaxKind::UnitKw {
+        let mut diagnostic = self.unexpected(item.description(), found, token.range());
+        if item == ParamItem::TypeName && token.kind() == SyntaxKind::UnitKw {
+            // Decision 0013, §7: the type of `unit` is `Unit`.
             diagnostic = diagnostic.with_help(UNIT_TYPE_HELP);
         }
         self.diagnostics.push(diagnostic);
@@ -1086,17 +1110,7 @@ impl Parser<'_, '_> {
             Some(token) if !starts_declaration(token.kind()) => token.range(),
             Some(_) | None => TextRange::empty(self.previous_end),
         };
-        let message = format!(
-            "expected {}, found {}",
-            item.description(),
-            self.describe(found)
-        );
-        let mut diagnostic = Diagnostic::error(message)
-            .with_code(codes::UNEXPECTED_TOKEN)
-            .with_primary_label_message(
-                self.span(range),
-                format!("expected {}", item.description()),
-            );
+        let mut diagnostic = self.unexpected(item.description(), found, range);
         let found = found.map(Token::kind);
         if item == Item::TypeName && found == Some(SyntaxKind::UnitKw) {
             // Decision 0013, §7: the type of `unit` is `Unit`.
@@ -1109,6 +1123,18 @@ impl Parser<'_, '_> {
             );
         }
         self.diagnostics.push(diagnostic);
+    }
+
+    /// The diagnostic `E0021` that `expected`, described as in "a type
+    /// name", was expected where `found` (`None` for the end of the file)
+    /// was found, with the primary label "expected …" at `range`.
+    fn unexpected(&self, expected: &str, found: Option<Token>, range: TextRange) -> Diagnostic {
+        Diagnostic::error(format!(
+            "expected {expected}, found {}",
+            self.describe(found)
+        ))
+        .with_code(codes::UNEXPECTED_TOKEN)
+        .with_primary_label_message(self.span(range), format!("expected {expected}"))
     }
 
     /// Describes `token` (`None` for the end of the file) in a message.

@@ -7,18 +7,17 @@
 //! compared as rendered text with reviewed `insta` snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
-#[expect(dead_code, reason = "these tests use only `parse`")]
+#[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use backseat_ast::{Ast, DeclId, FunctionId, Provenance};
+use backseat_ast::{Ast, DeclId, Provenance};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::{Constant, Operand, TerminatorKind};
 use backseat_sema::{
-    BlockFailure, BlockResult, Capability, CheckedBir, Definition, ExecutionPolicy, InterpretError,
-    Value,
+    BlockFailure, BlockResult, Capability, CheckedBir, ExecutionPolicy, InterpretError, Value,
 };
 use common::Analyzed;
 
@@ -45,19 +44,6 @@ impl Analyzed {
                 DeclId::ComptimeBlock(_) => "comptime".to_owned(),
             })
             .collect()
-    }
-
-    /// The function of the program named `name`.
-    fn function(&self, name: &str) -> FunctionId {
-        match self.db.lookup(name).unwrap() {
-            Some(Definition::Function(id)) => id,
-            other => panic!("`{name}` is not a function: {other:?}"),
-        }
-    }
-
-    /// The source text of `span`.
-    fn text(&self, span: backseat_base::Span) -> &str {
-        self.sources.resolve(span).unwrap()
     }
 
     /// The source text of the primary label of `diagnostic` and its message.

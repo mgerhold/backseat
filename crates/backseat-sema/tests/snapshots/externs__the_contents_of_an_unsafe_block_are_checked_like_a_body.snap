@@ -7,7 +7,7 @@ expression: analyzed.rendered()
    │
  1 │ unsafe extern function putchar(c: I32) ~> I32;
    │                        ───┬───  
-   │                           ╰───── function defined here
+   │                           ╰───── function declared here
  2 │ function main() ~> I32 { unsafe { putchar(); putchar(unit) } }
    │                                          ─┬  
    │                                           ╰── expected 1 argument

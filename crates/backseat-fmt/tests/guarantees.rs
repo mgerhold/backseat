@@ -8,8 +8,12 @@
 #[path = "support/guarantees.rs"]
 mod guarantees;
 
+#[path = "support/generate.rs"]
+mod generate;
+
 use std::path::{Path, PathBuf};
 
+use generate::{Random, declarations};
 use guarantees::{assert_guarantees, format};
 
 /// The Milestone 1 reference program `examples/answer.bs`.
@@ -271,20 +275,6 @@ const TEMPLATES: &[&[&str]] = &[
     ],
 ];
 
-/// A deterministic pseudo-random number generator (a 64-bit linear congruential generator).
-struct Random(u64);
-
-impl Random {
-    /// The next number below `bound`.
-    fn below(&mut self, bound: usize) -> usize {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        usize::try_from(self.0 >> 33).unwrap() % bound
-    }
-}
-
 #[test]
 fn generated_inputs_satisfy_the_guarantees() {
     let mut random = Random(83);
@@ -292,21 +282,8 @@ fn generated_inputs_satisfy_the_guarantees() {
     let mut valid_comptime_with_comments = 0;
     let mut valid_literals_with_comments = 0;
     for _ in 0..3000 {
-        let mut input = String::new();
         // Mostly valid functions with random whitespace and comments, and random pieces.
-        for _ in 0..random.below(4) {
-            for token in TEMPLATES[random.below(TEMPLATES.len())] {
-                input.push_str(token);
-                if random.below(40) == 0 {
-                    input.push_str(PIECES[random.below(PIECES.len())]);
-                } else if random.below(3) == 0 {
-                    input.push_str(TRIVIA[random.below(TRIVIA.len())]);
-                } else if random.below(2) == 0 {
-                    input.push(' ');
-                }
-            }
-            input.push_str(["\n", "\n\n", " ", ""][random.below(4)]);
-        }
+        let mut input = declarations(&mut random, TEMPLATES, PIECES, TRIVIA);
         if random.below(2) == 0 {
             for _ in 0..random.below(12) {
                 input.push_str(PIECES[random.below(PIECES.len())]);
