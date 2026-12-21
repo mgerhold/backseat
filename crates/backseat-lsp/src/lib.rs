@@ -16,8 +16,8 @@
 //!
 //! - **`initialize`** negotiates the position encoding and announces the
 //!   capabilities: the negotiated `positionEncoding`, full document
-//!   synchronization (`openClose: true`, `change: Full`) and document
-//!   symbols. Before it, requests are answered with `ServerNotInitialized`
+//!   synchronization (`openClose: true`, `change: Full`), document symbols
+//!   and document formatting. Before it, requests are answered with `ServerNotInitialized`
 //!   and notifications other than `exit` are dropped; a second
 //!   `initialize` is answered with `InvalidRequest`.
 //! - **`initialized`** is accepted and needs no action.
@@ -83,13 +83,33 @@
 //! there are no symbols, and every client handles it like a document
 //! without functions.
 //!
+//! # Formatting
+//!
+//! `textDocument/formatting` (decision 0018, §4) formats the open document
+//! with the formatting service of `backseat-ide`, which gives exactly the
+//! result of `backseat fmt` for the same text (decision 0008), also for a
+//! document with syntax errors, whose erroneous parts stay verbatim. The
+//! answer is one `TextEdit` that replaces the whole document, from the
+//! start to the end of its current text (with the end position in the
+//! negotiated encoding), by the formatted text, or an empty list if the
+//! document is already formatted. The request's `FormattingOptions` (tab
+//! size, spaces and the rest) are ignored: there is one style, as for
+//! `backseat fmt`. Formatting does not change the stored document; the
+//! editor applies the edit and sends the new text as a change. A request
+//! for a document that is not open is answered with an empty list, like
+//! document symbols (owner decision on #289). A document the formatter
+//! cannot format (`TextTooLargeError`) is answered with a `RequestFailed`
+//! error whose message names the reason; the store already rejects such
+//! texts, so this does not happen in practice. Range and on-type
+//! formatting are not offered.
+//!
 //! # Positions
 //!
 //! During `initialize`, the server chooses the position encoding from the
 //! client's `capabilities.general.positionEncodings`: UTF-8 if offered,
 //! else UTF-32 if offered, else UTF-16, regardless of the order of the
 //! client's list. The encoding is stored per connection and used for every
-//! position. Positions are computed from the byte offsets of
+//! position, those of formatting edits included. Positions are computed from the byte offsets of
 //! `backseat-base` in this crate; the IDE services never see LSP positions.
 //! Lines end at `\n`, `\r\n` and, as in LSP, at a lone `\r`, which
 //! `backseat-base` does not count as a line break. A lone `\r` is a lexical
