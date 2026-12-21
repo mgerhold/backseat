@@ -1,0 +1,7 @@
+comptime {
+    read_file(`{ secret.txt }`);
+}
+
+function main() ~> I32 {
+    0
+}

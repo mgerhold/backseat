@@ -1,0 +1,31 @@
+function main() ~> I32 {
+    first()
+}
+
+comptime {
+    inject(`{
+        function first() ~> I32 {
+            second()
+        }
+    }`);
+}
+
+comptime {
+    inject(`{
+        function second() ~> I32 {
+            third()
+        }
+    }`);
+}
+
+comptime {
+    inject(`{
+        function third() ~> I32 {
+            fourth()
+        }
+
+        function fourth() ~> I32 {
+            42
+        }
+    }`);
+}

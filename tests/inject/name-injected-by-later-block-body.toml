@@ -1,0 +1,13 @@
+# The variant of `name-injected-by-later-block` with the use in the block's own body: the body
+# of the first block does not check, so the block is not performed (decision 0014 §3), and its
+# `E0005` gets the same note, label and help (decision 0016, Examples).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `later` in this file"
+line = 2
+column = 5

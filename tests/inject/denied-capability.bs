@@ -1,0 +1,12 @@
+comptime {
+    inject(`{
+        function helper() ~> I32 {
+            42
+        }
+    }`);
+    read_env(`{ PORT }`);
+}
+
+function main() ~> I32 {
+    helper()
+}

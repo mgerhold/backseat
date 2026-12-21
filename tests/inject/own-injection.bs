@@ -1,0 +1,16 @@
+comptime {
+    inject(`{
+        function answer() ~> I32 {
+            42
+        }
+    }`);
+    check();
+}
+
+function check() ~> Unit {
+    answer();
+}
+
+function main() ~> I32 {
+    answer()
+}

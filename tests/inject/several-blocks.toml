@@ -1,0 +1,9 @@
+# Three blocks run in source order, and each injects part of the call chain that `main` calls;
+# the last one injects two functions with one call of `inject` (decision 0016 §3, §8). The run
+# is also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

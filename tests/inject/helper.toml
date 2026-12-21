@@ -1,0 +1,10 @@
+# The block calls `outer`, which calls `emit`, which calls `inject`: the injection happens at
+# the originating call site, the block, not inside the helpers (decision 0016 §7; roadmap §5.1,
+# criterion 2). `emit` stays part of the program and is lowered with a trapping body, since
+# only the block calls it (decision 0016 §2). The run is also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

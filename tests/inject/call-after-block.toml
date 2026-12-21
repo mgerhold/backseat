@@ -1,0 +1,9 @@
+# The block injects `answer`, which calls the original `forty_two`; `main` comes after the
+# block and calls the injected function (roadmap §5.1, criterion 1). The run is also
+# interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

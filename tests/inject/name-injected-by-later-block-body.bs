@@ -1,0 +1,13 @@
+comptime {
+    later();
+}
+
+comptime {
+    inject(`{
+        function later() ~> Unit { }
+    }`);
+}
+
+function main() ~> I32 {
+    0
+}

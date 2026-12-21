@@ -1,0 +1,11 @@
+# `main` comes before the block that injects `answer`: once all blocks have committed, every
+# ordinary declaration sees the complete namespace, independent of order (decision 0016 §8;
+# roadmap §5.1, criterion 1). Until the block commits, `main`'s call of `answer` is a temporary
+# inconsistency that does not fail anything (decision 0014 §7). The run is also interpreted
+# (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

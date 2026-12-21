@@ -1,0 +1,21 @@
+# The block injects `helper` and then fails: the call of `recurse` exceeds the call-depth limit
+# (`E0043`, reported at the block). An uncaught execution error rolls back the block's
+# injections (decision 0014 §2, §7; roadmap §5.1, criterion 5), so `helper` does not exist when
+# `main` is analyzed.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0043"
+message = "exceeded the call depth limit"
+line = 5
+column = 1
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `helper`"
+line = 15
+column = 5

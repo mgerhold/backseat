@@ -1,0 +1,11 @@
+comptime {
+    inject(`{
+        comptime {
+            emit();
+        }
+    }`);
+}
+
+function main() ~> I32 {
+    0
+}

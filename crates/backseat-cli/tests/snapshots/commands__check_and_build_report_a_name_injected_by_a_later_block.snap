@@ -1,0 +1,24 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0005] Error: cannot find `answer` in this file
+    ╭─[ later.bs:10:5 ]
+    │
+  5 │ comptime {
+    │ ────┬───  
+    │     ╰───── needed when this compile-time block runs
+    │ 
+ 10 │     answer();
+    │     ───┬──  
+    │        ╰──── not declared
+    │ 
+ 13 │ comptime {
+    │ ────┬───  
+    │     ╰───── injected by this later compile-time block
+    │ 
+    │ Help: move that block before this one
+    │ 
+    │ Note: injected only by a later compile-time block; blocks run in source order
+────╯
+Error: could not compile `later.bs` due to 1 error

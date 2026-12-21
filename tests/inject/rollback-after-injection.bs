@@ -1,0 +1,16 @@
+function recurse() ~> Unit {
+    recurse();
+}
+
+comptime {
+    inject(`{
+        function helper() ~> I32 {
+            42
+        }
+    }`);
+    recurse();
+}
+
+function main() ~> I32 {
+    helper()
+}

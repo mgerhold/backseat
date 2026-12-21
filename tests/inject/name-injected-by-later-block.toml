@@ -1,0 +1,15 @@
+# The first block runs `show`, whose body calls `answer`, which only the later block injects:
+# blocks run in source order and see only earlier injections (decision 0016 §8). The first block
+# fails and rolls back; its kept `E0005` is reported after the last block, with a label on the
+# later block, a note and the help to move that block before this one. `main`'s call of `answer`
+# resolves in the constructed program and is not an error.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `answer` in this file"
+line = 10
+column = 5

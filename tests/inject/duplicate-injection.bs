@@ -1,0 +1,20 @@
+function answer() ~> I32 {
+    42
+}
+
+comptime {
+    inject(`{
+        function helper() ~> I32 {
+            1
+        }
+    }`);
+    inject(`{
+        function answer() ~> I32 {
+            7
+        }
+    }`);
+}
+
+function main() ~> I32 {
+    helper()
+}

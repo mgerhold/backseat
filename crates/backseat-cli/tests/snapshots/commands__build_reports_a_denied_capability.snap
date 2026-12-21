@@ -1,0 +1,27 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0045] Error: reading the environment variable `PORT` at compile time is not permitted
+   ╭─[ denied.bs:7:5 ]
+   │
+ 1 │ comptime {
+   │ ────┬───  
+   │     ╰───── evaluated at compile time here
+   │ 
+ 7 │     read_env(`{ PORT }`);
+   │     ──────────┬─────────  
+   │               ╰─────────── needs the capability `ReadEnv(PORT)`
+   │ 
+   │ Help: grant `Capability::ReadEnv("PORT")` to read `PORT`
+   │ 
+   │ Note: capabilities are granted through the execution policy of the driver API; the command line grants none
+───╯
+[E0005] Error: cannot find `helper` in this file
+    ╭─[ denied.bs:11:5 ]
+    │
+ 11 │     helper()
+    │     ───┬──  
+    │        ╰──── not declared
+────╯
+Error: could not compile `denied.bs` due to 2 errors

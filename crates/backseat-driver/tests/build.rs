@@ -179,15 +179,10 @@ fn build_and_run_example(name: &str) -> (Compilation, Option<i32>) {
     (compilation, run(&output).code())
 }
 
-/// The BIR dump of `compilation` after the signature of `main`, which is the last function of
-/// every example.
+/// The BIR dump of `compilation` after the signature of `main`: the body of `main` and the
+/// functions after it (none in the examples of Milestones 1 and 2, which end with `main`).
 fn bir_of_main(compilation: &Compilation) -> String {
-    let DumpOutcome::Text(bir) = compilation
-        .dump(DumpStage::Bir, Target::x86_64_unknown_linux_gnu())
-        .unwrap()
-    else {
-        panic!("the BIR was not dumped");
-    };
+    let bir = bir(compilation);
     let (_, main) = bir.split_once(" main() ~> I32 {").unwrap();
     main.to_owned()
 }
@@ -208,6 +203,43 @@ fn examples_build_and_exit_with_42() {
         assert!(main.contains("%0 = const 42: I32"), "{name}: {main}");
         assert!(!main.contains("call"), "{name}: {main}");
         assert!(!main.contains("fn0"), "{name}: {main}");
+    }
+}
+
+/// The whole BIR dump of `compilation`.
+fn bir(compilation: &Compilation) -> String {
+    let DumpOutcome::Text(bir) = compilation
+        .dump(DumpStage::Bir, Target::x86_64_unknown_linux_gnu())
+        .unwrap()
+    else {
+        panic!("the BIR was not dumped");
+    };
+    bir
+}
+
+#[test]
+fn inject_examples_build_and_exit_with_42() {
+    // The reference programs of Milestone 3a (#189, decision 0016): a compile-time block
+    // injects `answer`, directly or through the helper `emit`, and `main` calls it at runtime
+    // (roadmap §5.1, criteria 1 and 2). In both, the injected function follows the block that
+    // injected it, and its origin is that block with the position of the `inject` call: in
+    // `inject-helper.bs`, the call in `emit` at 2:5 injects at the originating block at 9:1.
+    for (name, answer) in [
+        (
+            "inject-answer.bs",
+            "function fn1 answer() ~> I32 { // injected by comptime@5:1 at 6:5\n",
+        ),
+        (
+            "inject-helper.bs",
+            "function fn1 answer() ~> I32 { // injected by comptime@9:1 at 2:5\n",
+        ),
+    ] {
+        let (compilation, status) = build_and_run_example(name);
+        assert_eq!(status, Some(42), "{name}");
+        let bir = bir(&compilation);
+        assert!(bir.contains(answer), "{name}: {bir}");
+        let main = bir_of_main(&compilation);
+        assert!(main.contains("%0 = call const fn1()"), "{name}: {main}");
     }
 }
 
