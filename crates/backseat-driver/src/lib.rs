@@ -113,14 +113,16 @@
 //! - The object file is linked with
 //!   `<linker> --target=<triple> -fuse-ld=lld -pie -o <output> <object>`, where the triple comes
 //!   from the target and the linker driver defaults to `clang` on `PATH`. The executable links
-//!   dynamically against glibc.
+//!   dynamically against glibc, which also defines the extern functions that the program calls
+//!   (decision 0017-first-output-slice, §6).
 //! - The linker process inherits the environment without `NIX_LDFLAGS`, so that the Nix
 //!   `clang-wrapper` adds no `RUNPATH` that names the dev shell's directory. All other variables
 //!   are passed unchanged.
 //! - The linker's standard output and standard error are captured. A missing linker driver is
 //!   [`DriverError::LinkerNotFound`], naming the program and `BACKSEAT_LINKER`; a non-zero exit
 //!   status is [`DriverError::LinkerFailed`] with the command, the exit status and the standard
-//!   error output.
+//!   error output. This includes a called extern function that no linked library defines, which
+//!   only the linker detects (`undefined symbol: …`).
 //! - The default output path is the source file's name without `.bs` in the current
 //!   working directory ([`default_output_path`]); [`BuildOptions::output`] overrides it. An
 //!   output path that is the source file itself is rejected ([`DriverError::OutputIsInput`]).
