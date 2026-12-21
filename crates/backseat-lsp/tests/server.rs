@@ -19,6 +19,20 @@ const URI: &str = "file:///project/answer.bs";
 /// A valid document with two functions: the reference program `examples/answer.bs`.
 const VALID: &str = include_str!("../../../examples/answer.bs");
 
+/// The reference program of Milestone 3a.1, `examples/hi.bs` (decision
+/// 0017, #244): an extern declaration and a function with an unsafe block.
+const FIRST_OUTPUT: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+";
+
 /// A document whose function body is not closed.
 const UNCLOSED: &str = "function answer() ~> I32 {\n    42\n";
 
@@ -332,6 +346,50 @@ fn document_symbols_are_the_functions_with_full_and_name_ranges() {
                 "kind": 12,
                 "range": range((5, 0), (7, 1)),
                 "selectionRange": range((5, 9), (5, 13)),
+            },
+        ])
+    );
+    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+}
+
+#[test]
+fn extern_declarations_are_function_symbols_and_their_errors_are_published() {
+    let mut client = Client::initialized(Some(&["utf-16"]));
+    // Without `unsafe`, the extern declaration is a syntax error (`E0052`).
+    let without_unsafe = FIRST_OUTPUT.strip_prefix("unsafe ").unwrap();
+    client.open(URI, without_unsafe, 1);
+    assert_eq!(
+        client.diagnostics()["diagnostics"],
+        json!([{
+            "range": range((0, 0), (0, 6)),
+            "severity": 1,
+            "code": "E0052",
+            "source": "backseat",
+            "message": "extern functions must be declared `unsafe`\n\
+                        not marked `unsafe`\n\
+                        help: write `unsafe extern function putchar(…)`",
+        }])
+    );
+
+    client.change(URI, FIRST_OUTPUT, 2);
+    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+    let response = client.document_symbols(URI);
+    // The extern declaration is a function from `unsafe` to `;`, without
+    // child symbols for its parameter.
+    assert_eq!(
+        response.response_result.unwrap(),
+        json!([
+            {
+                "name": "putchar",
+                "kind": 12,
+                "range": range((0, 0), (0, 46)),
+                "selectionRange": range((0, 23), (0, 30)),
+            },
+            {
+                "name": "main",
+                "kind": 12,
+                "range": range((2, 0), (9, 1)),
+                "selectionRange": range((2, 9), (2, 13)),
             },
         ])
     );
