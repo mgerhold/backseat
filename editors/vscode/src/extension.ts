@@ -104,6 +104,3 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 export function deactivate(): Promise<void> {
     return enqueue(stopClient);
 }
-
-/** Deliberate lint error (unused variable) to check that the CI job fails. */
-const unusedForCiCheck = 1;
