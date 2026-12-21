@@ -4,11 +4,13 @@
 //! innermost stack entry is the intrinsic call.
 #![cfg(test)]
 
+mod common;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use backseat_base::{SourceMap, Span, TextRange, TextSize};
+use backseat_base::Span;
 use backseat_interpreter::{
     Capability, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Host, HostError,
     InternalError, Refusal, Stopped, TokenSequenceHandle, Value, evaluate,
@@ -17,6 +19,7 @@ use backseat_ir::{
     BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, Statement,
     Terminator, Type,
 };
+use common::{ENTRY, span, unsupported};
 
 /// A host that serves `read_env` and `inject` with fixed answers and records the requests.
 struct EnvHost {
@@ -70,13 +73,6 @@ impl Host for EnvHost {
         self.injections.borrow_mut().push((tokens, call));
         self.injected.clone()
     }
-}
-
-/// Distinct spans in one file: `span(n)` covers the bytes `n..n + 1`.
-fn span(n: u32) -> Span {
-    let mut sources = SourceMap::new();
-    let file = sources.add("test.bs", "x".repeat(100)).unwrap();
-    Span::new(file, TextRange::new(TextSize::new(n), TextSize::new(n + 1)))
 }
 
 /// The handle of the literal `` `{ PORT }` `` in these tests.
@@ -140,12 +136,6 @@ fn injects(args: Vec<Operand>) -> Function {
 fn unit() -> Function {
     reads("comptime@1:1", vec![Constant::TokenSequence(PORT).into()])
 }
-
-/// The entry frame of a stack.
-const ENTRY: FrameInfo = FrameInfo {
-    function: None,
-    call_span: None,
-};
 
 /// The stack entry of the intrinsic call of [`reads`].
 fn intrinsic_call() -> FrameInfo {
@@ -282,17 +272,12 @@ fn a_canceled_or_abandoned_intrinsic_call_stops_the_evaluation() {
 fn an_unsupported_intrinsic_is_an_internal_error_of_the_host() {
     // A host without support for the intrinsic refuses it as a compiler bug (decision 0015
     // §5); the evaluation reports it as an internal error.
-    let host = EnvHost::new(Err(Refusal::Internal(
-        "read_env is not supported by this host".to_owned(),
-    )
-    .into()));
+    let host = EnvHost::new(Err(unsupported(Intrinsic::ReadEnv).into()));
     let error = evaluate(&host, Rc::new(unit()), &ExecutionPolicy::default()).unwrap_err();
     assert_eq!(
         error,
         Stopped::Failed(EvaluationError {
-            kind: EvaluationErrorKind::Host(Refusal::Internal(
-                "read_env is not supported by this host".to_owned()
-            )),
+            kind: EvaluationErrorKind::Host(unsupported(Intrinsic::ReadEnv)),
             stack: vec![intrinsic_call(), ENTRY],
         })
     );
@@ -424,10 +409,7 @@ fn an_inject_call_passes_the_handle_and_the_call_span_and_returns_unit() {
 
 #[test]
 fn a_refused_inject_call_fails_with_the_call_as_innermost_entry() {
-    for refusal in [
-        Refusal::Rejected,
-        Refusal::Internal("inject is not supported by this host".to_owned()),
-    ] {
+    for refusal in [Refusal::Rejected, unsupported(Intrinsic::Inject)] {
         let host = EnvHost::injecting(Err(refusal.clone().into()));
         let unit = injects(vec![Constant::TokenSequence(ANSWER).into()]);
         assert_eq!(

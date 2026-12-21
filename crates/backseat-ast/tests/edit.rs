@@ -7,14 +7,17 @@
 //! `transaction.rs`.
 #![cfg(test)]
 
+mod common;
+
 use std::collections::HashMap;
 
 use backseat_ast::{
     ArgumentList, Ast, AstError, Block, BlockId, ComptimeBlock, ComptimeBlockId, DeclId,
-    DeclPosition, Expr, ExprId, ExprSlot, Function, FunctionId, Ident, IntValue, NodeId, ParamList,
-    Provenance, Stmt, StmtId, TokenSequence, TypeExpr, lower,
+    DeclPosition, Expr, ExprId, ExprSlot, FunctionId, Ident, IntValue, NodeId, Stmt, StmtId,
+    TokenSequence, lower,
 };
-use backseat_base::{LineIndex, SourceMap, Span, TextRange, TextSize};
+use backseat_base::{LineIndex, SourceMap};
+use common::{alloc_function, call, int, provenance, roots, tail};
 
 /// A file with three functions: a call with two arguments, a
 /// `comptime let` with a compile-time tail, and a body without a tail.
@@ -32,21 +35,6 @@ fn program() -> Ast {
     ast
 }
 
-/// Some provenance for nodes built by the tests.
-fn provenance() -> Provenance {
-    let mut sources = SourceMap::new();
-    let file = sources.add("generated.bs", "").unwrap();
-    Provenance::Source(Span::new(
-        file,
-        TextRange::new(TextSize::new(0), TextSize::new(0)),
-    ))
-}
-
-/// The IDs of the function declarations of the file root, in order.
-fn roots(ast: &Ast) -> Vec<FunctionId> {
-    ast.functions().map(|(id, _)| id).collect()
-}
-
 /// The function of the file root named `name`.
 fn function(ast: &Ast, name: &str) -> FunctionId {
     ast.functions()
@@ -58,11 +46,6 @@ fn function(ast: &Ast, name: &str) -> FunctionId {
 /// The body of a function.
 fn body(ast: &Ast, function: FunctionId) -> BlockId {
     ast.function(function).unwrap().body()
-}
-
-/// The tail expression of a function's body.
-fn tail(ast: &Ast, function: FunctionId) -> ExprId {
-    ast.block(body(ast, function)).unwrap().tail().unwrap()
 }
 
 /// The callee and arguments of a call.
@@ -78,54 +61,6 @@ fn first_statement(ast: &Ast, function: FunctionId) -> StmtId {
     ast.block(body(ast, function)).unwrap().statements()[0]
 }
 
-/// Allocates a detached function `name() ~> I32 { value }`.
-fn alloc_function(ast: &mut Ast, name: &str, value: u32) -> FunctionId {
-    let params = ast
-        .alloc_param_list(ParamList::new(), provenance())
-        .unwrap();
-    let return_type = ast
-        .alloc_type_expr(TypeExpr::Name("I32".into()), provenance())
-        .unwrap();
-    let literal = int(ast, value);
-    let body = ast
-        .alloc_block(Block::new(Some(literal)), provenance())
-        .unwrap();
-    ast.alloc_function(
-        Function::new(
-            Some(Ident::new(name, provenance())),
-            params,
-            return_type,
-            body,
-        ),
-        provenance(),
-    )
-    .unwrap()
-}
-
-/// Allocates a detached integer literal.
-fn int(ast: &mut Ast, value: u32) -> ExprId {
-    ast.alloc_expr(
-        Expr::IntLiteral(IntValue::from(u64::from(value))),
-        provenance(),
-    )
-    .unwrap()
-}
-
-/// Allocates a detached call `name(arguments)`.
-fn call(ast: &mut Ast, name: &str, arguments: Vec<ExprId>) -> ExprId {
-    let callee = ast
-        .alloc_expr(Expr::Name(name.into()), provenance())
-        .unwrap();
-    ast.alloc_expr(
-        Expr::Call {
-            callee,
-            args: ArgumentList::new(arguments, provenance()),
-        },
-        provenance(),
-    )
-    .unwrap()
-}
-
 // Criterion 4: identity across rename, move and replacement.
 
 #[test]
@@ -136,7 +71,7 @@ fn a_renamed_function_keeps_its_id_subtree_and_position() {
     let before = ast.function(a).unwrap().clone();
     let provenance_before = ast.provenance(a).cloned();
 
-    let name = Ident::new("renamed", provenance());
+    let name = Ident::new("renamed", provenance(0));
     ast.rename_function(a, Some(name.clone())).unwrap();
 
     let after = ast.function(a).unwrap();
@@ -285,7 +220,7 @@ fn every_kind_of_slot_can_be_replaced() {
 
     // The callee `g` of the detached call.
     let h_name = ast
-        .alloc_expr(Expr::Name("h".into()), provenance())
+        .alloc_expr(Expr::Name("h".into()), provenance(0))
         .unwrap();
     ast.replace_expr(g_callee, h_name).unwrap();
     assert_eq!(call_parts(&ast, initializer).0, h_name);
@@ -297,7 +232,7 @@ fn every_kind_of_slot_can_be_replaced() {
         panic!()
     };
     let y_name = ast
-        .alloc_expr(Expr::Name("y".into()), provenance())
+        .alloc_expr(Expr::Name("y".into()), provenance(0))
         .unwrap();
     ast.replace_expr(operand, y_name).unwrap();
     assert_eq!(
@@ -322,29 +257,29 @@ fn every_kind_of_slot_can_be_replaced() {
 fn program_with_block() -> (Ast, ComptimeBlockId) {
     let mut ast = program();
     let callee = ast
-        .alloc_expr(Expr::Name("h".into()), provenance())
+        .alloc_expr(Expr::Name("h".into()), provenance(0))
         .unwrap();
     let h_call = ast
         .alloc_expr(
             Expr::Call {
                 callee,
-                args: ArgumentList::new(Vec::new(), provenance()),
+                args: ArgumentList::new(Vec::new(), provenance(0)),
             },
-            provenance(),
+            provenance(0),
         )
         .unwrap();
     let statement = ast
-        .alloc_stmt(Stmt::Expr { expr: h_call }, provenance())
+        .alloc_stmt(Stmt::Expr { expr: h_call }, provenance(0))
         .unwrap();
-    let unit = ast.alloc_expr(Expr::Unit, provenance()).unwrap();
+    let unit = ast.alloc_expr(Expr::Unit, provenance(0)).unwrap();
     let body = ast
         .alloc_block(
             Block::with_statements(vec![statement], Some(unit)),
-            provenance(),
+            provenance(0),
         )
         .unwrap();
     let block = ast
-        .alloc_comptime_block(ComptimeBlock::new(body), provenance())
+        .alloc_comptime_block(ComptimeBlock::new(body), provenance(0))
         .unwrap();
     assert_eq!(ast.parent(block), None);
     assert_eq!(ast.parent(body), Some(block.into()));
@@ -401,9 +336,9 @@ fn compile_time_block_edits_reject_violated_preconditions() {
     // An ID past the end of this store's block arena.
     let unknown = {
         let mut larger = ast.clone();
-        let body = larger.alloc_block(Block::new(None), provenance()).unwrap();
+        let body = larger.alloc_block(Block::new(None), provenance(0)).unwrap();
         larger
-            .alloc_comptime_block(ComptimeBlock::new(body), provenance())
+            .alloc_comptime_block(ComptimeBlock::new(body), provenance(0))
             .unwrap()
     };
     let before = ast.clone();
@@ -431,13 +366,13 @@ fn compile_time_block_edits_reject_violated_preconditions() {
     // The body of a block cannot get a second parent.
     let body = ast.comptime_block(block).unwrap().body();
     assert_eq!(
-        ast.alloc_comptime_block(ComptimeBlock::new(body), provenance()),
+        ast.alloc_comptime_block(ComptimeBlock::new(body), provenance(0)),
         Err(AstError::Attached { node: body.into() })
     );
     let mut committed = ast.clone();
     committed.commit().unwrap();
     assert_eq!(
-        committed.add_comptime_block(ComptimeBlock::new(body), provenance()),
+        committed.add_comptime_block(ComptimeBlock::new(body), provenance(0)),
         Err(AstError::Attached { node: body.into() })
     );
 }
@@ -480,11 +415,11 @@ fn the_expression_of_an_expression_statement_is_a_mandatory_slot() {
 #[test]
 fn unit_and_token_sequence_literals_have_no_slots() {
     let mut ast = program();
-    let unit = ast.alloc_expr(Expr::Unit, provenance()).unwrap();
+    let unit = ast.alloc_expr(Expr::Unit, provenance(0)).unwrap();
     let tokens = ast
         .alloc_expr(
             Expr::TokenSequence(TokenSequence::new(Vec::new())),
-            provenance(),
+            provenance(0),
         )
         .unwrap();
     let literal = int(&mut ast, 1);
@@ -503,7 +438,7 @@ fn unit_and_token_sequence_literals_have_no_slots() {
     }
     // A detached literal in a statement or a call stays a leaf there.
     let statement = ast
-        .alloc_stmt(Stmt::Expr { expr: tokens }, provenance())
+        .alloc_stmt(Stmt::Expr { expr: tokens }, provenance(0))
         .unwrap();
     assert_eq!(ast.parent(tokens), Some(statement.into()));
     let call = call(&mut ast, "f", vec![unit]);
@@ -996,14 +931,14 @@ fn unknown_expr(ast: &Ast) -> ExprId {
 /// A block ID that does not exist in `ast`.
 fn unknown_block(ast: &Ast) -> BlockId {
     let mut copy = ast.clone();
-    copy.alloc_block(Block::new(None), provenance()).unwrap()
+    copy.alloc_block(Block::new(None), provenance(0)).unwrap()
 }
 
 /// A statement ID that does not exist in `ast`.
 fn unknown_statement(ast: &Ast) -> StmtId {
     let mut copy = ast.clone();
     let binding = copy
-        .alloc_binding(backseat_ast::Binding::new(None), provenance())
+        .alloc_binding(backseat_ast::Binding::new(None), provenance(0))
         .unwrap();
     let initializer = int(&mut copy, 0);
     copy.alloc_stmt(
@@ -1011,7 +946,7 @@ fn unknown_statement(ast: &Ast) -> StmtId {
             binding,
             initializer,
         },
-        provenance(),
+        provenance(0),
     )
     .unwrap()
 }
@@ -1028,25 +963,25 @@ fn allocation_rejects_children_that_already_have_a_parent() {
 
     let attached = |node: NodeId| AstError::Attached { node };
     assert_eq!(
-        ast.alloc_block(Block::new(Some(f)), provenance()),
+        ast.alloc_block(Block::new(Some(f)), provenance(0)),
         Err(attached(f.into()))
     );
     assert_eq!(
-        ast.alloc_expr(Expr::Comptime { operand: callee }, provenance()),
+        ast.alloc_expr(Expr::Comptime { operand: callee }, provenance(0)),
         Err(attached(callee.into()))
     );
     assert_eq!(
         ast.alloc_expr(
             Expr::Call {
                 callee: args[0],
-                args: ArgumentList::new(Vec::new(), provenance())
+                args: ArgumentList::new(Vec::new(), provenance(0))
             },
-            provenance()
+            provenance(0)
         ),
         Err(attached(args[0].into()))
     );
     assert_eq!(
-        ast.alloc_function(a_function.clone(), provenance()),
+        ast.alloc_function(a_function.clone(), provenance(0)),
         Err(attached(params.into()))
     );
     // The building method is refused inside a transaction, so it is
@@ -1054,7 +989,7 @@ fn allocation_rejects_children_that_already_have_a_parent() {
     let mut committed = ast.clone();
     committed.commit().unwrap();
     assert_eq!(
-        committed.add_function(a_function, provenance()),
+        committed.add_function(a_function, provenance(0)),
         Err(attached(params.into()))
     );
     let b = function(&ast, "b");
@@ -1067,16 +1002,16 @@ fn allocation_rejects_children_that_already_have_a_parent() {
     // A detached child used twice in one node would get two parents.
     let literal = int(&mut ast, 1);
     let name = ast
-        .alloc_expr(Expr::Name("f".into()), provenance())
+        .alloc_expr(Expr::Name("f".into()), provenance(0))
         .unwrap();
     let before = ast.clone();
     assert_eq!(
         ast.alloc_expr(
             Expr::Call {
                 callee: name,
-                args: ArgumentList::new(vec![literal, literal], provenance())
+                args: ArgumentList::new(vec![literal, literal], provenance(0))
             },
-            provenance()
+            provenance(0)
         ),
         Err(attached(literal.into()))
     );
@@ -1086,7 +1021,7 @@ fn allocation_rejects_children_that_already_have_a_parent() {
                 binding,
                 initializer: literal
             },
-            provenance()
+            provenance(0)
         ),
         Err(attached(binding.into()))
     );
@@ -1095,7 +1030,7 @@ fn allocation_rejects_children_that_already_have_a_parent() {
 
 #[test]
 fn errors_and_slots_describe_themselves() {
-    let expr = int(&mut Ast::new(provenance()), 0);
+    let expr = int(&mut Ast::new(provenance(0)), 0);
     let ast = program();
     let a = function(&ast, "a");
     let block = body(&ast, a);

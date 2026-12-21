@@ -2,7 +2,7 @@
 source: crates/backseat-syntax/tests/expression_dump.rs
 expression: render(INJECT_ANSWER_PROGRAM)
 ---
-SourceFile@0..105
+SourceFile@0..137
   Function@0..39
     FunctionKw@0..8 "function"
     Whitespace@8..9 " "
@@ -30,42 +30,42 @@ SourceFile@0..105
         Whitespace@37..38 "\n"
       RBrace@38..39 "}"
   Whitespace@39..41 "\n\n"
-  ComptimeBlock@41..104
+  ComptimeBlock@41..136
     ComptimeKw@41..49 "comptime"
     Whitespace@49..50 " "
-    Block@50..104
+    Block@50..136
       LBrace@50..51 "{"
-      TokenGroup@51..103
+      TokenGroup@51..135
         Whitespace@51..56 "\n    "
-        ExprStmt@56..102
-          Call@56..101
+        ExprStmt@56..134
+          Call@56..133
             NameRef@56..62
               Ident@56..62 "inject"
-            ArgumentList@62..101
+            ArgumentList@62..133
               LParen@62..63 "("
-              TokenSequence@63..100
+              TokenSequence@63..132
                 TokensOpen@63..65 "`{"
-                Whitespace@65..66 " "
-                FunctionKw@66..74 "function"
-                Whitespace@74..75 " "
-                Ident@75..81 "answer"
-                LParen@81..82 "("
-                RParen@82..83 ")"
-                Whitespace@83..84 " "
-                Arrow@84..86 "~>"
-                Whitespace@86..87 " "
-                Ident@87..90 "I32"
-                Whitespace@90..91 " "
-                LBrace@91..92 "{"
-                Whitespace@92..93 " "
-                IntLiteral@93..95 "42"
-                Whitespace@95..96 " "
-                RBrace@96..97 "}"
-                Whitespace@97..98 " "
-                TokensClose@98..100 "}`"
-              RParen@100..101 ")"
-          Semicolon@101..102 ";"
-        Whitespace@102..103 "\n"
-      RBrace@103..104 "}"
-  Whitespace@104..105 "\n"
+                Whitespace@65..74 "\n        "
+                FunctionKw@74..82 "function"
+                Whitespace@82..83 " "
+                Ident@83..89 "answer"
+                LParen@89..90 "("
+                RParen@90..91 ")"
+                Whitespace@91..92 " "
+                Arrow@92..94 "~>"
+                Whitespace@94..95 " "
+                Ident@95..98 "I32"
+                Whitespace@98..99 " "
+                LBrace@99..100 "{"
+                Whitespace@100..113 "\n            "
+                IntLiteral@113..115 "42"
+                Whitespace@115..124 "\n        "
+                RBrace@124..125 "}"
+                Whitespace@125..130 "\n    "
+                TokensClose@130..132 "}`"
+              RParen@132..133 ")"
+          Semicolon@133..134 ";"
+        Whitespace@134..135 "\n"
+      RBrace@135..136 "}"
+  Whitespace@136..137 "\n"
 --- diagnostics ---

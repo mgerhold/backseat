@@ -37,8 +37,8 @@ use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
 
+use crate::chain::chain_note;
 use crate::database::{Database, Definition};
-use crate::evaluation::chain_note;
 use crate::resolve::{node_span, with_primary};
 use crate::ty::Type;
 use crate::typeck::intrinsic_callee;

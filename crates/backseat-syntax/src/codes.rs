@@ -1,6 +1,13 @@
 //! The diagnostic codes of the lexical and syntax diagnostics, one per kind
 //! of fix (development guide §6.1). The crate documentation lists the
 //! messages under each code.
+//!
+//! [`not_supported_yet`] builds the diagnostic `E0023` for syntax that is
+//! not supported yet; the semantic analysis uses it as well, for an
+//! injected compile-time block.
+
+use backseat_base::Span;
+use backseat_diagnostics::Diagnostic;
 
 /// Characters that cannot start a token.
 pub(crate) const UNEXPECTED_CHARACTER: &str = "E0014";
@@ -32,6 +39,9 @@ pub(crate) const UNCLOSED_DELIMITER: &str = "E0022";
 /// Syntax of the language that is not supported yet.
 pub(crate) const NOT_SUPPORTED_YET: &str = "E0023";
 
+/// The primary label text of a diagnostic [`NOT_SUPPORTED_YET`].
+pub(crate) const NOT_SUPPORTED_YET_LABEL: &str = "not supported yet";
+
 /// An operator that the operator environment does not contain.
 pub(crate) const UNSUPPORTED_OPERATOR: &str = "E0024";
 
@@ -40,3 +50,36 @@ pub(crate) const EXPRESSION_TOO_DEEP: &str = "E0025";
 
 /// A `comptime` inside a compile-time context (decision 0009, §5).
 pub(crate) const NESTED_COMPTIME: &str = "E0037";
+
+/// The error `E0023` with the message `message`, for syntax that is not
+/// supported yet at `span`, labeled "not supported yet".
+#[must_use]
+pub fn not_supported_yet(message: impl Into<String>, span: Span) -> Diagnostic {
+    Diagnostic::error(message)
+        .with_code(NOT_SUPPORTED_YET)
+        .with_primary_label_message(span, NOT_SUPPORTED_YET_LABEL)
+}
+
+#[cfg(test)]
+mod tests {
+    use backseat_base::{SourceMap, TextRange};
+    use backseat_diagnostics::DiagnosticCode;
+
+    use super::*;
+
+    #[test]
+    fn not_supported_yet_has_the_code_and_label_of_e0023() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("unsupported.bs", "( 1 )").unwrap();
+        let span = Span::new(file, TextRange::new(0.into(), 1.into()));
+        let diagnostic = not_supported_yet("parenthesized expressions are not supported yet", span);
+        assert_eq!(
+            diagnostic.message(),
+            "parenthesized expressions are not supported yet"
+        );
+        assert_eq!(diagnostic.code(), Some(&DiagnosticCode::new("E0023")));
+        let label = diagnostic.primary_label().unwrap();
+        assert_eq!(label.span(), span);
+        assert_eq!(label.message(), Some("not supported yet"));
+    }
+}

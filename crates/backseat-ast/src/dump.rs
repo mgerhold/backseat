@@ -27,7 +27,7 @@ impl Ast {
     ///
     /// The line of a function that a compile-time block injected ends with
     /// its origin, `injected by comptime@1:1 at 1:12`
-    /// ([`Ast::injection_origin`]).
+    /// ([`Ast::injection_note`]).
     #[must_use]
     pub fn dump(&self, lines: &LineIndex) -> String {
         self.dump_with_block_notes(lines, |_| None)
@@ -144,9 +144,7 @@ impl fmt::Display for Dump<'_> {
                 write_span(f, span, root_file)?;
             }
             let note = match node {
-                Node::Function(id) => ast
-                    .injection_origin(id, self.lines)
-                    .map(|origin| format!("injected by {origin}")),
+                Node::Function(id) => ast.injection_note(id, self.lines),
                 Node::ComptimeBlock(id) => (self.notes)(id),
                 Node::Name(_)
                 | Node::ParamList(_)

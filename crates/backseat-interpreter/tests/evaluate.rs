@@ -3,21 +3,24 @@
 //! budget, call-depth limit and cancellation).
 #![cfg(test)]
 
+mod common;
+
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use backseat_base::{SourceMap, Span, TextRange, TextSize};
+use backseat_base::Span;
 use backseat_interpreter::{
     CancellationFlag, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Host,
     HostError, InternalError, Refusal, Stopped, TokenSequenceHandle, Value, evaluate,
 };
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Operand, Statement, Terminator,
-    TerminatorKind, Type,
+    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, Statement,
+    Terminator, TerminatorKind, Type,
 };
+use common::{ENTRY, span, unsupported};
 
 /// A host over a fixed table of functions and refusals, which records the requests.
 #[derive(Default)]
@@ -54,18 +57,11 @@ impl Host for TestHost {
         })
     }
     fn read_env(&self, _name: TokenSequenceHandle) -> Result<i32, HostError> {
-        Err(Refusal::Internal("read_env is not supported by this host".to_owned()).into())
+        Err(unsupported(Intrinsic::ReadEnv).into())
     }
     fn inject(&self, _tokens: TokenSequenceHandle, _call: Option<Span>) -> Result<(), HostError> {
-        Err(Refusal::Internal("inject is not supported by this host".to_owned()).into())
+        Err(unsupported(Intrinsic::Inject).into())
     }
-}
-
-/// Distinct spans in one file: `span(n)` covers the bytes `n..n + 1`.
-fn span(n: u32) -> Span {
-    let mut sources = SourceMap::new();
-    let file = sources.add("test.bs", "x".repeat(100)).unwrap();
-    Span::new(file, TextRange::new(TextSize::new(n), TextSize::new(n + 1)))
 }
 
 /// A function `() ~> I32` that returns `value`.
@@ -107,12 +103,6 @@ fn calls(name: &str, callee: u32, args: Vec<Operand>, call_span: Span) -> Functi
         .unwrap();
     function
 }
-
-/// The entry of the stack for the entry frame.
-const ENTRY: FrameInfo = FrameInfo {
-    function: None,
-    call_span: None,
-};
 
 /// The stack entry of a frame of `function` created by the call with `call_span`.
 fn frame(function: u32, call_span: Span) -> FrameInfo {

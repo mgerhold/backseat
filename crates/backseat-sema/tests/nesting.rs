@@ -7,32 +7,27 @@
 //! snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
-use backseat_ast::{Expr, FunctionId, lower};
-use backseat_base::SourceMap;
-use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer};
+#[expect(
+    dead_code,
+    reason = "these tests use only `parse_allowing_syntax_errors`"
+)]
+mod common;
+
+use backseat_ast::{Expr, FunctionId};
+use backseat_diagnostics::{Diagnostic, DiagnosticCode};
 use backseat_sema::{
-    CheckedFunctionBir, Database, Definition, EvaluationFailure, EvaluationSite, ExecutionPolicy,
+    CheckedFunctionBir, Definition, EvaluationFailure, EvaluationSite, ExecutionPolicy,
     InterpretError, Value,
 };
-
-/// A parsed and lowered file with its database.
-struct Analyzed {
-    /// The source map that holds the file.
-    sources: SourceMap,
-    /// The database whose input is the file's AST.
-    db: Database,
-}
+use common::Analyzed;
 
 impl Analyzed {
     /// Parses and lowers `text` into a new database with the nesting limit
     /// `limit` and otherwise the default policy.
     fn new(text: &str, limit: u32) -> Self {
-        let mut sources = SourceMap::new();
-        let file = sources.add("chain.bs", text).unwrap();
-        let parse = backseat_syntax::parse(file, text).unwrap();
-        let mut db = Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone());
-        db.set_execution_policy(nesting(limit));
-        Self { sources, db }
+        let mut analyzed = Self::parse_allowing_syntax_errors("chain.bs", text);
+        analyzed.db.set_execution_policy(nesting(limit));
+        analyzed
     }
 
     /// The declared function with the given name.
@@ -60,16 +55,6 @@ impl Analyzed {
         self.db.comptime_value(self.site(name)).unwrap().unwrap()
     }
 
-    /// The codes of all diagnostics.
-    fn codes(&self) -> Vec<&str> {
-        self.db
-            .diagnostics()
-            .unwrap()
-            .iter()
-            .map(|diagnostic| diagnostic.code().map_or("", DiagnosticCode::as_str))
-            .collect()
-    }
-
     /// The only diagnostic; fails if there is not exactly one.
     fn single_diagnostic(&self) -> &Diagnostic {
         let diagnostics = self.db.diagnostics().unwrap();
@@ -81,15 +66,6 @@ impl Analyzed {
     fn primary_text(&self) -> &str {
         let label = self.single_diagnostic().primary_label().unwrap();
         self.sources.resolve(label.span()).unwrap()
-    }
-
-    /// The diagnostics of the file, rendered without color.
-    fn rendered(&self) -> String {
-        let mut output = Vec::new();
-        Renderer::new(&self.sources, ColorMode::Disabled)
-            .render_all(self.db.diagnostics().unwrap(), &mut output)
-            .unwrap();
-        String::from_utf8(output).unwrap()
     }
 }
 

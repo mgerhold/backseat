@@ -26,29 +26,13 @@ const COMPTIME_ANSWER_PROGRAM: &str = include_str!("../../../examples/comptime-a
 /// (`examples/comptime-let.bs`, epic #118).
 const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
-/// The first reference program of Milestone 3a (#189), with the spellings
-/// of decisions 0013 and 0016.
-const INJECT_ANSWER_PROGRAM: &str = "function main() ~> I32 {
-    answer()
-}
+/// The first reference program of Milestone 3a, `examples/inject-answer.bs`
+/// (decision 0016, Examples).
+const INJECT_ANSWER_PROGRAM: &str = include_str!("../../../examples/inject-answer.bs");
 
-comptime {
-    inject(`{ function answer() ~> I32 { 42 } }`);
-}
-";
-
-/// The second reference program of Milestone 3a (#189), with the spellings
-/// of decisions 0013 and 0016.
-const INJECT_HELPER_PROGRAM: &str = "function emit() ~> Unit {
-    inject(`{ function answer() ~> I32 { 42 } }`);
-}
-
-comptime {
-    emit();
-}
-
-function main() ~> I32 { answer() }
-";
+/// The second reference program of Milestone 3a, `examples/inject-helper.bs`
+/// (decision 0016, Examples).
+const INJECT_HELPER_PROGRAM: &str = include_str!("../../../examples/inject-helper.bs");
 
 /// A program that uses every kind of node and trivia in every position.
 const RICH_PROGRAM: &str = "// leading comment\nfunction /* a */ answer /* b */ ( /* c */ ) /* d */ ~> /* e */ I32 /* f */ {\n    // tail\n    f /* g */ ( /* h */ 0x2A /* i */ , g()() , ) /* j */\n}\n// trailing comment\n";
@@ -793,24 +777,23 @@ fn erroneous_milestone_3a_syntax() {
 #[test]
 fn provenance_of_milestone_3a_nodes_is_their_source_text() {
     let (sources, ast) = lower_text(INJECT_HELPER_PROGRAM);
+    let literal = "`{\n        function answer() ~> I32 {\n            42\n        }\n    }`";
+    let call = format!("inject({literal})");
+    let statement = format!("{call};");
+    let block = format!("{{\n    {statement}\n}}");
+    let function = format!("function emit() ~> Unit {block}");
     let expected = owned(&[
         ("root", INJECT_HELPER_PROGRAM),
-        (
-            "fn0",
-            "function emit() ~> Unit {\n    inject(`{ function answer() ~> I32 { 42 } }`);\n}",
-        ),
+        ("fn0", function.as_str()),
         ("fn0 name", "emit"),
         ("params0", "()"),
         ("type0", "Unit"),
-        (
-            "block0",
-            "{\n    inject(`{ function answer() ~> I32 { 42 } }`);\n}",
-        ),
-        ("stmt0", "inject(`{ function answer() ~> I32 { 42 } }`);"),
-        ("expr2", "inject(`{ function answer() ~> I32 { 42 } }`)"),
+        ("block0", block.as_str()),
+        ("stmt0", statement.as_str()),
+        ("expr2", call.as_str()),
         ("expr0", "inject"),
-        ("expr1", "`{ function answer() ~> I32 { 42 } }`"),
-        ("Whitespace", " "),
+        ("expr1", literal),
+        ("Whitespace", "\n        "),
         ("FunctionKw", "function"),
         ("Whitespace", " "),
         ("Ident", "answer"),
@@ -822,21 +805,21 @@ fn provenance_of_milestone_3a_nodes_is_their_source_text() {
         ("Ident", "I32"),
         ("Whitespace", " "),
         ("LBrace", "{"),
-        ("Whitespace", " "),
+        ("Whitespace", "\n            "),
         ("IntLiteral", "42"),
-        ("Whitespace", " "),
+        ("Whitespace", "\n        "),
         ("RBrace", "}"),
-        ("Whitespace", " "),
+        ("Whitespace", "\n    "),
         ("comptime0", "comptime {\n    emit();\n}"),
         ("block1", "{\n    emit();\n}"),
         ("stmt1", "emit();"),
         ("expr4", "emit()"),
         ("expr3", "emit"),
-        ("fn1", "function main() ~> I32 { answer() }"),
+        ("fn1", "function main() ~> I32 {\n    answer()\n}"),
         ("fn1 name", "main"),
         ("params1", "()"),
         ("type1", "I32"),
-        ("block2", "{ answer() }"),
+        ("block2", "{\n    answer()\n}"),
         ("expr6", "answer()"),
         ("expr5", "answer"),
     ]);
@@ -1072,6 +1055,12 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
         ast.injection_origin(answer, &LineIndex::new("").unwrap())
             .as_deref(),
         Some("comptime@?:? at ?:?")
+    );
+    // The dumps show the origin after `injected by`.
+    assert_eq!(ast.injection_note(main, &lines), None);
+    assert_eq!(
+        ast.injection_note(answer, &lines).as_deref(),
+        Some("injected by comptime@3:1 at 4:5")
     );
 
     let dump = ast.dump(&lines);

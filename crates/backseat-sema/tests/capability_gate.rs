@@ -6,6 +6,9 @@
 //! reviewed `insta` snapshots in `tests/snapshots/`. No test reads the process environment.
 #![cfg(test)]
 
+#[expect(dead_code, reason = "these tests use only `parse`")]
+mod common;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -13,13 +16,14 @@ use std::rc::Rc;
 
 use backseat_ast::{DeclId, Expr, lower};
 use backseat_base::SourceMap;
-use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer};
+use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
 use backseat_sema::{
     BlockResult, Canceled, CancellationFlag, Capability, CheckedBir, CheckedFunctionBir, Database,
     Definition, Environment, EvaluationErrorKind, EvaluationFailure, EvaluationSite,
     ExecutionPolicy, InterpretError, Refusal, Type, Value,
 };
+use common::Analyzed;
 
 /// A provider that answers like a fixed map, counts its calls and can set a cancellation flag
 /// when it is called.
@@ -72,24 +76,11 @@ fn granting(names: &[&str]) -> ExecutionPolicy {
     }
 }
 
-/// A parsed and lowered file with its database.
-struct Analyzed {
-    /// The source map that holds the file.
-    sources: SourceMap,
-    /// The database whose input is the file's AST.
-    db: Database,
-}
-
 impl Analyzed {
     /// Parses and lowers `text`, which must have no syntax errors, into a new database with the
     /// default policy and the empty environment.
     fn new(text: &str) -> Self {
-        let mut sources = SourceMap::new();
-        let file = sources.add("port.bs", text).unwrap();
-        let parse = backseat_syntax::parse(file, text).unwrap();
-        assert_eq!(parse.diagnostics().as_slice(), [], "{text}");
-        let db = Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone());
-        Self { sources, db }
+        Self::parse("port.bs", text)
     }
 
     /// Parses and lowers `text` into a database with `policy` and the environment `provider`.
@@ -100,30 +91,11 @@ impl Analyzed {
         analyzed
     }
 
-    /// The codes of all diagnostics of the file.
-    fn codes(&self) -> Vec<&str> {
-        self.db
-            .diagnostics()
-            .unwrap()
-            .iter()
-            .map(|diagnostic| diagnostic.code().map_or("", DiagnosticCode::as_str))
-            .collect()
-    }
-
     /// The only diagnostic; fails if there is not exactly one.
     fn single_diagnostic(&self) -> &Diagnostic {
         let diagnostics = self.db.diagnostics().unwrap();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
         &diagnostics[0]
-    }
-
-    /// The diagnostics of the file, rendered without color.
-    fn rendered(&self) -> String {
-        let mut output = Vec::new();
-        Renderer::new(&self.sources, ColorMode::Disabled)
-            .render_all(self.db.diagnostics().unwrap(), &mut output)
-            .unwrap();
-        String::from_utf8(output).unwrap()
     }
 
     /// The source text of the primary label of `diagnostic` and its message.
@@ -164,7 +136,7 @@ impl Analyzed {
 }
 
 /// `port` reads `PORT`; a block calls it, so `port` is not reachable at runtime (the example
-/// of decision 0015, without the injection that #210 adds).
+/// of decision 0015 without its injection, which `tests/inject.rs` covers).
 const PORT_BLOCK: &str = "\
 function port() ~> I32 {
     read_env(`{ PORT }`)

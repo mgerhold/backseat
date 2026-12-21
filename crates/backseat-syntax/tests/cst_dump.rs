@@ -12,29 +12,13 @@ use backseat_syntax::parse_structure;
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
-/// The first reference program of Milestone 3a (#189), with the spellings
-/// of decisions 0013 and 0016.
-const INJECT_ANSWER_PROGRAM: &str = "function main() ~> I32 {
-    answer()
-}
+/// The first reference program of Milestone 3a, `examples/inject-answer.bs`
+/// (decision 0016, Examples).
+const INJECT_ANSWER_PROGRAM: &str = include_str!("../../../examples/inject-answer.bs");
 
-comptime {
-    inject(`{ function answer() ~> I32 { 42 } }`);
-}
-";
-
-/// The second reference program of Milestone 3a (#189), with the spellings
-/// of decisions 0013 and 0016.
-const INJECT_HELPER_PROGRAM: &str = "function emit() ~> Unit {
-    inject(`{ function answer() ~> I32 { 42 } }`);
-}
-
-comptime {
-    emit();
-}
-
-function main() ~> I32 { answer() }
-";
+/// The second reference program of Milestone 3a, `examples/inject-helper.bs`
+/// (decision 0016, Examples).
+const INJECT_HELPER_PROGRAM: &str = include_str!("../../../examples/inject-helper.bs");
 
 /// Parses `text` and renders its CST dump, followed by its diagnostics
 /// (message, primary label range and text, label text, help texts).

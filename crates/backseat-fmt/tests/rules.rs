@@ -523,14 +523,15 @@ cases! {
 
     /// The first reference program of #189: the contents of the literal are declarations, so
     /// they are formatted one level deeper than the line with `` `{ ``, and `` }` `` is on its
-    /// own line at that line's indentation.
+    /// own line at that line's indentation. The input is spelled as in decision 0016 on purpose;
+    /// the output is `examples/inject-answer.bs`.
     first_inject_reference_program:
         "function main() ~> I32 {\n    answer()\n}\n\ncomptime {\n    inject(`{ function answer() ~> I32 { 42 } }`);\n}\n"
-        => "function main() ~> I32 {\n    answer()\n}\n\ncomptime {\n    inject(`{\n        function answer() ~> I32 {\n            42\n        }\n    }`);\n}\n";
-    /// The second reference program of #189.
+        => include_str!("../../../examples/inject-answer.bs");
+    /// The second reference program of #189; the output is `examples/inject-helper.bs`.
     second_inject_reference_program:
         "function emit() ~> Unit {\n    inject(`{ function answer() ~> I32 { 42 } }`);\n}\n\ncomptime {\n    emit();\n}\n\nfunction main() ~> I32 { answer() }\n"
-        => "function emit() ~> Unit {\n    inject(`{\n        function answer() ~> I32 {\n            42\n        }\n    }`);\n}\n\ncomptime {\n    emit();\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
+        => include_str!("../../../examples/inject-helper.bs");
     /// The contents follow the rules of a file: one blank line between declarations, none at
     /// the start and end, comments keep their positions.
     literal_with_several_declarations:

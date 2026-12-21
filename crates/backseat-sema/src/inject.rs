@@ -37,7 +37,7 @@ use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{Refusal, TokenSequenceHandle};
 use backseat_syntax::cst::AstNode as _;
-use backseat_syntax::{Parse, parse_tokens};
+use backseat_syntax::{Parse, not_supported_yet, parse_tokens};
 
 use crate::construct::block_keyword_span;
 use crate::database::Database;
@@ -47,9 +47,6 @@ use crate::resolve::{DUPLICATE_FUNCTION, node_span};
 /// Code of the diagnostic for an unexpected token, here the end of tokens
 /// without a declaration.
 const UNEXPECTED_TOKEN: &str = "E0021";
-/// Code of the diagnostic for syntax that is not supported yet, here an
-/// injected compile-time block.
-const NOT_SUPPORTED_YET: &str = "E0023";
 /// The label on the `inject` call of a problem of its tokens.
 const TOKENS_INJECTED_HERE: &str = "these tokens are injected here";
 /// The label on the `inject` call of a duplicate.
@@ -238,10 +235,11 @@ fn check(parse: &Parse, closer: Option<Span>) -> Vec<InjectionProblem> {
                 .comptime_kw()
                 .map_or_else(|| block.syntax().text_range(), |token| token.text_range());
             InjectionProblem {
-                diagnostic: Diagnostic::error("injecting compile-time blocks is not supported yet")
-                    .with_code(NOT_SUPPORTED_YET)
-                    .with_primary_label_message(file_span(parse, keyword), "not supported yet")
-                    .with_help("call the block's code from the injecting block instead"),
+                diagnostic: not_supported_yet(
+                    "injecting compile-time blocks is not supported yet",
+                    file_span(parse, keyword),
+                )
+                .with_help("call the block's code from the injecting block instead"),
                 call_label: TOKENS_INJECTED_HERE,
             }
         })

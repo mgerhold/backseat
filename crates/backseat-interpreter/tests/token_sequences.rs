@@ -3,18 +3,22 @@
 //! looking into it, and which only the host that chose it resolves.
 #![cfg(test)]
 
+#[expect(dead_code, reason = "these tests need no spans")]
+mod common;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use backseat_base::Span;
 use backseat_interpreter::{
-    EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Host, HostError,
-    InternalError, Refusal, Stopped, TokenSequenceHandle, Value, evaluate,
+    EvaluationError, EvaluationErrorKind, ExecutionPolicy, Host, HostError, InternalError, Refusal,
+    Stopped, TokenSequenceHandle, Value, evaluate,
 };
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, LocalId, Statement, Terminator,
+    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Statement, Terminator,
     TerminatorKind, Type,
 };
+use common::{ENTRY, unsupported};
 
 /// A host that owns token sequences, as sema does: it chooses one handle per literal when it
 /// builds BIR and keeps the table from handle to literal, which the interpreter never sees.
@@ -55,10 +59,10 @@ impl Host for TokenHost {
             .ok_or_else(|| Refusal::Internal(format!("unknown function {function}")).into())
     }
     fn read_env(&self, _name: TokenSequenceHandle) -> Result<i32, HostError> {
-        Err(Refusal::Internal("read_env is not supported by this host".to_owned()).into())
+        Err(unsupported(Intrinsic::ReadEnv).into())
     }
     fn inject(&self, _tokens: TokenSequenceHandle, _call: Option<Span>) -> Result<(), HostError> {
-        Err(Refusal::Internal("inject is not supported by this host".to_owned()).into())
+        Err(unsupported(Intrinsic::Inject).into())
     }
 }
 
@@ -99,12 +103,6 @@ fn forwards(return_type: Type, callee: u32, args: Vec<Constant>) -> Function {
         .unwrap();
     function
 }
-
-/// The entry frame of a stack.
-const ENTRY: FrameInfo = FrameInfo {
-    function: None,
-    call_span: None,
-};
 
 /// An internal error of the entry frame.
 fn internal(error: InternalError) -> Stopped {

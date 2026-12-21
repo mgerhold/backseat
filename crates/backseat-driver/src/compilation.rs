@@ -479,9 +479,9 @@ impl Compilation {
         let mut origins = HashMap::new();
         for (id, _) in program.functions() {
             if let Some(function) = self.database.function_of(id).map_err(InternalError::from)?
-                && let Some(origin) = constructed.injection_origin(function, &lines)
+                && let Some(note) = constructed.injection_note(function, &lines)
             {
-                origins.insert(id, format!("injected by {origin}"));
+                origins.insert(id, note);
             }
         }
         Ok(program.dump_with_header_notes(|id| origins.get(&id).cloned()))

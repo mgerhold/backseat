@@ -8,6 +8,12 @@ This record amends [decision 0010](0010-interpreter-and-host-interface.md) (host
 
 Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#199](https://github.com/mgerhold/backseat/issues/199), approved by the project owner 2026-12-15): `Provenance::Injected` gains the span of the `inject` call ([§1](#1-edits-and-identity)); the outcome of a block that is not performed or fails keeps the `E0005` diagnostics of the functions its run requested, and those whose name a later block injected are reported with a note after the last block ([§3](#3-blocks-as-scheduled-actions), [§7](#7-temporary-inconsistency-and-failure)); the host's steps of `inject` are fixed ([§8](#8-host-interface)). The other rules of this record stay valid.
 
+Amended 2026-12-20 (note of [#209](https://github.com/mgerhold/backseat/issues/209), approved by the project owner 2026-12-20): a block whose chain exceeds the nesting limit fails with `E0044` at its `comptime` keyword ([§3](#3-blocks-as-scheduled-actions)).
+
+Amended 2026-12-21 (note of [#211](https://github.com/mgerhold/backseat/issues/211), approved by the project owner 2026-12-21): the analysis of each internal revision reads the program store through a shared `Rc` snapshot; the journal stays the only rollback mechanism ([§5](#5-queries-in-a-transaction)).
+
+Amended 2026-12-21 (note of [#262](https://github.com/mgerhold/backseat/issues/262), approved by the project owner 2026-12-21): the AST dump shows only each block's outcome, not its rolled-back declarations ([§2](#2-journal-commit-and-rollback)).
+
 ## Context
 
 [Milestone 3a](../architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate) lets a compile-time block among the declarations of a file inject declarations into the same file. Its reference program `examples/inject-helper.bs` ([#189](https://github.com/mgerhold/backseat/issues/189)) is, with the spellings of [#198](https://github.com/mgerhold/backseat/issues/198) and the token-sequence delimiter of [#199](https://github.com/mgerhold/backseat/issues/199) still shown as the placeholder `⟨tokens⟩ … ⟨/tokens⟩`:
@@ -172,6 +178,7 @@ pub struct RolledBack {
 - **The original subtree** is the state before the transaction, which the rollback restores in place: the block stays in the file root, and every declaration and expression that the transaction edited is back where it was.
 - **The error wrapper** is the block's **rollback record**, part of the outcome of the block in sema's construction record (§3): the failure (its diagnostic, if it has one, §7) and the declarations of `RolledBack::detached`. They stay in the program store, detached, with their IDs and provenance.
 - **Who sees it:** tools and tests, through the outcome of each block (`Database::block_outcomes`, §6); diagnostics, which can label nodes of the record by their provenance span; and dumps, which can show them (proposed: the AST dump of the constructed program lists the rolled-back declarations below their block, marked as rolled back; [#215](https://github.com/mgerhold/backseat/issues/215)). **Analysis never sees them:** every query walks the file root, which no longer contains them.
+  *Note (#262, owner, 2026-12-21):* the AST dump implemented by [#215](https://github.com/mgerhold/backseat/issues/215) shows only each block's outcome at the end of its line (`committed`, `rolled back` or `not performed`), not the rolled-back declarations; the owner kept this. Tools and tests still reach the declarations through `Database::block_outcomes`.
 
 ### 3. Blocks as scheduled actions
 
@@ -186,7 +193,7 @@ pub struct RolledBack {
 
 **Rules:**
 - **When:** lazily, when the first query of a revision needs the program (§6). Each query that reads the program runs the action to its end first. Ordinary analysis never runs before or between blocks; inside a block's run, only the analysis that the run requests happens, in the transactional view (§5).
-- **Which blocks:** the blocks of the input, in source order. Whether `inject` can generate a block, and when such a block would run, is decided by #199; the action as decided here never runs an injected block.
+- **Which blocks:** the blocks of the input, in source order. Whether `inject` can generate a block, and when such a block would run, is decided by #199 (decided in decision 0016: it cannot, `E0023`); the action as decided here never runs an injected block.
 - **Not memoized** (owner): a block's run is not a query. Its outcome is the record of an action that happened, not a derived result: no query recomputes it, and invalidation never replays it.
 - **Never replayed** (owner): within a revision, a block runs at most once to completion. The only exception is cancellation, where a run that left no trace is started again from the start (§4).
 - **Block bodies in the final analysis** (proposed): ordinary analysis of the constructed program does not check the bodies of blocks again. A block's body was checked in the view at its start, and the namespace of the final program would hide that a name was only injected later. The diagnostics of the check are part of the block's outcome.
@@ -209,7 +216,7 @@ pub struct RolledBack {
   - A **canceled block rolls back** its transaction. Its run records no outcome: it is neither committed nor failed. Everything memoized in its transaction is discarded (§5), as for #159: nothing of the canceled run is memoized. The query returns `Canceled`.
   - **Earlier blocks stay committed.** Their outcomes and the program store as it stood before the canceled block remain for the revision.
   - **The next analysis of the same revision** (after `CancellationFlag::reset`) runs the canceled block and every later block again **from the start**, then the ordinary analysis.
-- **External effects are not rolled back** (architecture §7): if a canceled or failed block performed a granted external operation, such as reading an environment variable, the rollback doesn't undo it, and a block that runs again performs it again. How the result of such a read is recorded, so that a rerun is reproducible or diagnosed, is decided by #201.
+- **External effects are not rolled back** (architecture §7): if a canceled or failed block performed a granted external operation, such as reading an environment variable, the rollback doesn't undo it, and a block that runs again performs it again. How the result of such a read is recorded, so that a rerun is reproducible or diagnosed, is decided by #201 (decided in decision 0015: the read log of its §6, so a rerun sees the recorded value).
 
 ### 5. Queries in a transaction
 
@@ -248,7 +255,7 @@ pub struct RolledBack {
   An internal error also rolls back and is reported as an internal compiler error. A canceled block rolls back without failing (§4).
 - **What does not roll back** (owner): errors in injected code. The block commits, and the injected declarations are analyzed with the program. Their errors are ordinary diagnostics whose labels come from the nodes' provenance (§1). Proposed: a secondary label on the originating block reads "injected by this compile-time block".
 - **Diagnostics of a failed block** (proposed):
-  - A budget, nesting, denied or rejected failure is reported at the block, with the call-stack labels of [decision 0010 §8](0010-interpreter-and-host-interface.md#8-errors); the codes and texts of `Denied` and of the rejected intrinsics are #201's and #199's.
+  - A budget, nesting, denied or rejected failure is reported at the block, with the call-stack labels of [decision 0010 §8](0010-interpreter-and-host-interface.md#8-errors); the codes and texts of `Denied` and of the rejected intrinsics are #201's and #199's (decided in decisions 0015 and 0016).
   - A failure through `HasErrors` or `Cycle` has **no diagnostic of its own**, as in decision 0010 §7–§8: the cause is reported where it is.
   - **Kept diagnostics:** at a rollback, the transaction's diagnostics about nodes of the detached declarations are moved into the block's outcome and reported. Analysis of the program never sees these declarations again, so without this a failure caused by an error in code that the block itself injected would have no diagnostic.
 - **Own errors of a function** (proposed, amends [decision 0010 §6](0010-interpreter-and-host-interface.md#6-checked-bir-per-function)): injected nodes have spans inside other declarations, such as the token sequence in the body of `emit`. The span rule would therefore count an error of an injected `answer` as an error of `emit`. Semantic diagnostics are attributed to the declaration whose check produced them; the span rule stays for syntax diagnostics, which exist only for source text, because an unparsable injection fails the intrinsic.
@@ -276,11 +283,11 @@ pub enum HostError {
 }
 ```
 
-- **The handle** is the interpreter's value of a token sequence, an ID of a host-owned object ([decision 0010 §2](0010-interpreter-and-host-interface.md#2-values), growth path). Its type, the BIR form of the `inject` call and its result value are decided by #199 and implemented by [#208](https://github.com/mgerhold/backseat/issues/208) and [#210](https://github.com/mgerhold/backseat/issues/210). This record decides only the edit side.
+- **The handle** is the interpreter's value of a token sequence, an ID of a host-owned object ([decision 0010 §2](0010-interpreter-and-host-interface.md#2-values), growth path). Its type, the BIR form of the `inject` call and its result value are decided by #199 (decided in decision 0016) and implemented by [#208](https://github.com/mgerhold/backseat/issues/208) and [#210](https://github.com/mgerhold/backseat/issues/210). This record decides only the edit side.
 - **The originating site is not an argument.** A host serves one run (decision 0010 §4), and the run of a block is served by a host that knows the block. Frames of a helper are frames of the same run, so an `inject` in `emit` injects at the block that called it (language design record §15, criterion 2).
 - **Steps of `inject` in sema's host** (proposed):
   1. Refuse with `Rejected` unless the host serves a block's run and only the block's entry is on the active stack. An evaluation nested in a block (a `comptime` expression in a function that the block calls), a transfer's evaluation and `Database::interpret` are memoized or effect-free by decision 0010 §5, so they can't edit. The language-level diagnostic is #199's.
-  2. Apply #199's rules (parsing the tokens, duplicates) and #201's gate, if one applies.
+  2. Apply #199's rules (parsing the tokens, duplicates) and #201's gate, if one applies (decided in decisions 0016 and 0015).
   3. Allocate the declaration's nodes with `Provenance::Injected`, and `insert_decl` it **after the block and after the declarations that the block injected before**, so that the injections of one block keep their order.
   4. Advance the internal revision (§5).
 - *Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §3–§6: step 1's refusal is the diagnostic `E0049`; in step 2 the tokens are parsed as a source file with the structural stage, the core operator environment and the expression stage, an injected compile-time block (`E0023`) and an empty sequence (`E0021`) are rejected, duplicates are `E0004`, and a call inserts all its declarations or none.
@@ -333,7 +340,7 @@ function main() ~> I32 { helper() }
 1. The block is checked and run as above. The first `inject` inserts `helper` after the block: `[answer, comptime@3:1, helper, main]`.
 2. The second `inject` parses `answer`, finds the existing declaration and returns `HostError::Rejected`, recording the duplicate. Its nodes were allocated but never attached. The interpreter stops with `Host(Rejected)` and the frame stack.
 3. The run failed, so sema calls `roll_back`. The journal's inverse detaches `helper`, and the root is `[answer, comptime@3:1, main]` again. `RolledBack { detached: [helper] }`.
-4. The internal revision advances and the transaction's derived results are discarded. The outcome is *rolled back*: the duplicate diagnostic (code and text by #199), at the block with its call-stack labels, and the detached `helper`, whose nodes keep their IDs and provenance. Diagnostics may label them, and the AST dump shows them below the block.
+4. The internal revision advances and the transaction's derived results are discarded. The outcome is *rolled back*: the duplicate diagnostic (code and text by #199), at the block with its call-stack labels, and the detached `helper`, whose nodes keep their IDs and provenance. Diagnostics may label them, and the AST dump shows them below the block (see the note of #262 in §2: the implemented dump shows only the outcome).
 5. The program is constructed. Analysis never sees `helper`, so `main`'s `helper()` is an unknown name. `block_outcomes` reports the rollback record, and the program has no BIR.
 
 **A block that needs a later injection:**
@@ -377,6 +384,6 @@ The first block is checked before the second runs: `later` is unknown, so the fi
 - **[#209](https://github.com/mgerhold/backseat/issues/209)** implements the action of §3, the budgets and cancellation of §4, the no-deferral rule inside a block's run, `Database::program`, `block_outcomes`, the cancelable signatures of §6, and the diagnostics of a failed block (§7).
 - **[#210](https://github.com/mgerhold/backseat/issues/210)** implements `Host::inject` and `HostError::Rejected` with #199's rules; the interpreter's test host implements the method.
 - **[#211](https://github.com/mgerhold/backseat/issues/211)** implements internal revisions, the transactional view, the numbering by arena index and the attribution of semantic diagnostics by declaration, with tests for criteria 5 and 6.
-- **[#215](https://github.com/mgerhold/backseat/issues/215)** shows rolled-back declarations in the AST dump.
+- **[#215](https://github.com/mgerhold/backseat/issues/215)** shows rolled-back declarations in the AST dump. *Note (#262, owner, 2026-12-21):* it shows only each block's outcome; see §2.
 - **Cost:** each edit and each block discards the derived results, so a file with many blocks is analyzed many times. This is acceptable for single files in Milestone 3a and is the first target of Milestone 3c's dependency tracking.
 - **Documentation:** decisions 0010 and 0011 carry notes on the amended sections; architecture §6, §7, §9 and §14 record the decision; the crate documentation of `backseat-ast` and `backseat-sema` is updated by the implementing tasks.
