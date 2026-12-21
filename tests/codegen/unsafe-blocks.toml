@@ -1,0 +1,11 @@
+# Unsafe blocks as statements, as an argument, nested and as the tail (decision 0017 §4, §5); a
+# `comptime` expression in an unsafe block. The result of `putchar` (the character it wrote) is
+# the value of the tail, so the exit status is 10. Interpreting `main` stops at the first call of
+# `putchar`, so only the native result is checked (decision 0017 §8).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 10
+stdout = "AB\n\n"

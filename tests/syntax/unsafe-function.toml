@@ -1,0 +1,12 @@
+# User-defined unsafe functions are not part of Milestone 3a.1 (decision 0017 §4, §11): `E0023`
+# at `function`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "unsafe functions are not supported yet"
+line = 1
+column = 8

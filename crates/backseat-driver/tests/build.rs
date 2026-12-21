@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use backseat_base::Target;
 use backseat_driver::{
-    BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage, LinkerDriver,
+    BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage, InterpretOutcome,
+    LinkerDriver,
 };
 use tempfile::TempDir;
 
@@ -176,9 +177,23 @@ fn example(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The path of the program-level fixture `name` (without extension) in the repository's
+/// `tests/` directory, e.g. `codegen/answer`.
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests")
+        .join(format!("{name}.bs"))
+}
+
 /// Builds the example `name` into a fresh directory, runs the executable and returns the
 /// compilation, the exit code and the standard output.
 fn build_and_run_example(name: &str) -> (Compilation, Option<i32>, String) {
+    build_and_run(&example(name))
+}
+
+/// Builds the source file `source` into a fresh directory, runs the executable and returns the
+/// compilation, the exit code and the standard output.
+fn build_and_run(source: &Path) -> (Compilation, Option<i32>, String) {
     let dir = TempDir::new().unwrap();
     let output = dir.path().join("program");
     let options = BuildOptions {
@@ -186,11 +201,16 @@ fn build_and_run_example(name: &str) -> (Compilation, Option<i32>, String) {
         temp_root: Some(dir.path().to_owned()),
         ..BuildOptions::default()
     };
-    let compilation = Compilation::load(example(name)).unwrap();
+    let compilation = Compilation::load(source).unwrap();
 
     let outcome = compilation.build(&options).unwrap();
 
-    assert_eq!(outcome, BuildOutcome::Executable(output.clone()), "{name}");
+    assert_eq!(
+        outcome,
+        BuildOutcome::Executable(output.clone()),
+        "{}",
+        source.display()
+    );
     let (status, stdout) = run_capturing_stdout(&output);
     (compilation, status.code(), stdout)
 }
@@ -324,6 +344,30 @@ fn unused_extern_function_does_not_need_a_definition() {
     let text = "unsafe extern function backseat_undefined_function() ~> Unit;\n\n\
                 function main() ~> I32 {\n    7\n}\n";
     assert_eq!(exit_code(text), 7);
+}
+
+#[test]
+fn an_extern_call_in_an_unreached_function_keeps_the_differential_check() {
+    // The fixture `codegen/extern-call-in-unreached-function`: only `shout` calls `putchar`,
+    // and `main` never calls `shout`. The interpretation of `main` therefore returns and is
+    // compared with the native run; it is not skipped as for a program that reaches an extern
+    // call (decision 0017 §8), for which the fixture harness would accept any result.
+    let (compilation, status, stdout) =
+        build_and_run(&fixture("codegen/extern-call-in-unreached-function"));
+    assert_eq!(status, Some(42));
+    assert_eq!(stdout, "");
+    assert_eq!(
+        compilation.interpret_main().unwrap(),
+        InterpretOutcome::Returned(42)
+    );
+    // The reference program reaches `putchar`, so its comparison is not applicable.
+    let (hi, _, _) = build_and_run_example("hi.bs");
+    assert_eq!(
+        hi.interpret_main().unwrap(),
+        InterpretOutcome::ExternCall {
+            function: "putchar".to_owned()
+        }
+    );
 }
 
 #[test]

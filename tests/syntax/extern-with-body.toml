@@ -1,0 +1,12 @@
+# An extern declaration has no body (decision 0017 §3, §11): `E0021` at the `{`, and the braces
+# and their contents are skipped.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `;`, found `{`"
+line = 1
+column = 47

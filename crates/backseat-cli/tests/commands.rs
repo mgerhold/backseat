@@ -32,6 +32,15 @@ const NAME_INJECTED_BY_LATER_BLOCK: &str =
 /// environment variable, which the command line does not grant (decision 0015).
 const DENIED_CAPABILITY: &str = include_str!("../../../tests/inject/denied-capability.bs");
 
+/// The fixture `tests/comptime/extern-call-at-compile-time.bs`: `main` calls `shout` at compile
+/// time, and `shout` calls the extern function `putchar` (decision 0017, Examples).
+const EXTERN_CALL_AT_COMPILE_TIME: &str =
+    include_str!("../../../tests/comptime/extern-call-at-compile-time.bs");
+
+/// The fixture `tests/semantics/extern-call-outside-unsafe-block.bs` (decision 0017, Examples).
+const EXTERN_CALL_OUTSIDE_UNSAFE_BLOCK: &str =
+    include_str!("../../../tests/semantics/extern-call-outside-unsafe-block.bs");
+
 /// Exit status for compile errors, I/O errors and linker failures.
 const EXIT_FAILURE: i32 = 1;
 
@@ -336,6 +345,37 @@ fn build_reports_a_denied_capability() {
     );
     insta::assert_snapshot!(error);
     assert_eq!(workspace.files(), ["denied.bs"]);
+}
+
+#[test]
+fn check_and_build_report_an_extern_call_at_compile_time() {
+    // `E0050` with the call chain: the refused call, the site that is evaluated at compile time
+    // and the call of `shout` from it, with the note and the help (roadmap §5.1.1, criterion 4;
+    // the snapshot is behavior: review every change by hand).
+    let workspace = Workspace::with_file("shout.bs", EXTERN_CALL_AT_COMPILE_TIME);
+    let check = workspace.backseat(&["check", "shout.bs"]);
+    let error = assert_failure(&check, "E0050", "`putchar` can't be called at compile time");
+    insta::assert_snapshot!(error);
+    let build = workspace.backseat(&["build", "shout.bs"]);
+    assert_eq!(build.status.code(), Some(EXIT_FAILURE));
+    assert_eq!(stdout(&build), "");
+    assert_eq!(stderr(&build), error, "build and check report the same");
+    assert_eq!(workspace.files(), ["shout.bs"]);
+}
+
+#[test]
+fn build_reports_a_call_outside_an_unsafe_block() {
+    // `E0051` with the label on the extern declaration's `unsafe`, the note and the help
+    // (roadmap §5.1.1, criterion 3; the snapshot is behavior: review every change by hand).
+    let workspace = Workspace::with_file("outside.bs", EXTERN_CALL_OUTSIDE_UNSAFE_BLOCK);
+    let build = workspace.backseat(&["build", "outside.bs"]);
+    let error = assert_failure(
+        &build,
+        "E0051",
+        "call of the unsafe function `putchar` requires an `unsafe` block",
+    );
+    insta::assert_snapshot!(error);
+    assert_eq!(workspace.files(), ["outside.bs"]);
 }
 
 #[test]

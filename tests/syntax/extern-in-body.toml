@@ -1,0 +1,12 @@
+# Extern declarations stand only at the top level of a file (decision 0017 §3, §11): in a body,
+# `unsafe extern` is `E0021` at `extern`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `{`, found `extern`"
+line = 2
+column = 12

@@ -1,0 +1,22 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0050] Error: `putchar` can't be called at compile time
+   ╭─[ shout.bs:4:14 ]
+   │
+ 4 │     unsafe { putchar(33) }
+   │              ─────┬─────  
+   │                   ╰─────── called at compile time here
+   │ 
+ 8 │     comptime shout()
+   │     ────────┬───┬───  
+   │             ╰───────── evaluated at compile time here
+   │                 │     
+   │                 ╰───── in `shout`, called here
+   │ 
+   │ Help: call it only from code that runs at runtime
+   │ 
+   │ Note: extern functions run only in the native program; the compile-time interpreter cannot call C functions
+───╯
+Error: could not compile `shout.bs` due to 1 error

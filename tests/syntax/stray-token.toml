@@ -1,0 +1,12 @@
+# A token that starts no declaration at the top level (decision 0017 §11, changed message):
+# `E0021`, whose help names every kind of declaration.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a declaration, found `42`"
+line = 1
+column = 1

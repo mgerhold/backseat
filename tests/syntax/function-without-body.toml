@@ -1,0 +1,11 @@
+# Only extern functions are declared without a body (decision 0017 §11): `E0021` at the `;`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `{`, found `;`"
+line = 1
+column = 25

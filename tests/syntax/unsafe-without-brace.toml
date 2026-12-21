@@ -1,0 +1,12 @@
+# `unsafe` in a body must be followed by `{` (decision 0017 §5, §11): `E0021` at the token after
+# `unsafe`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `{`, found `putchar`"
+line = 4
+column = 12

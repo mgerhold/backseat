@@ -1,0 +1,5 @@
+42
+
+function main() ~> I32 {
+    0
+}

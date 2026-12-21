@@ -1,0 +1,22 @@
+unsafe extern function putchar(c: I32) ~> I32;
+
+function id(x: I32) ~> I32 {
+    x
+}
+
+function main() ~> I32 {
+    unsafe {
+        putchar(65);
+    };
+    id(unsafe {
+        putchar(unsafe {
+            66
+        })
+    });
+    unsafe {
+        unsafe {
+            putchar(10);
+        };
+        putchar(comptime id(10))
+    }
+}

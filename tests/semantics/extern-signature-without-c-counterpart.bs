@@ -1,0 +1,9 @@
+unsafe extern function f(u: Unit) ~> I32;
+
+unsafe extern function g(t: TokenSequence) ~> I32;
+
+unsafe extern function h() ~> TokenSequence;
+
+function main() ~> I32 {
+    0
+}

@@ -1,0 +1,6 @@
+function main() ~> I32 {
+    unsafe {
+        comptime let x = 1;
+        0
+    }
+}
