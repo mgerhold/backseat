@@ -214,6 +214,8 @@ pub struct RolledBack {
 ### 5. Queries in a transaction
 
 - **Transactional view** (owner): while a block runs, every query that the run triggers (name lookup, types, `function_bir`, nested evaluations) reads the program store **as it stands**, including the uncommitted edits of the transaction. There is no second copy of the AST; the journal only records how to undo.
+
+  *Note (#211, owner, 2026-12-21):* refined in the implementation: the journal stays the only mechanism for rollback, but the analysis of each internal revision reads the program store through a shared `Rc` snapshot taken on first use. Every edit advances the internal revision, so the snapshot is always the store as it stands; an edit copies the store only while a snapshot still shares it, at most once per edit or block. Queries take `&self` and return references that live as long as the database borrow, so the analysis needs an `&Ast` with that lifetime; the alternative was a `RefCell` guard on every AST borrow in sema.
 - **Internal revisions** (owner, proposed for edits): derived results belong to an **internal revision** of the database. These events advance it, and each discards all derived results memoized so far:
   - **commit** and **rollback** (owner);
   - **every edit** inside a transaction (proposed). An injection changes the namespace, so a scope or a function's BIR memoized earlier in the same transaction would be stale. Criterion 5 asks that a query sees the modification.
