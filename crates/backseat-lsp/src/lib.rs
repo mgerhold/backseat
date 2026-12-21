@@ -72,10 +72,12 @@
 //! # Document symbols
 //!
 //! `textDocument/documentSymbol` answers with the symbols of the open
-//! document as a flat list of hierarchical `DocumentSymbol`s: the full span
-//! of a function becomes its `range` and its name span the
-//! `selectionRange`. Like the full span, the range excludes comments above
-//! the function. A request for a document that is not open is answered
+//! document as a flat list of hierarchical `DocumentSymbol`s without
+//! children: functions and extern declarations, both of kind `Function`
+//! (decision 0017, §10), in source order. The full span of a declaration
+//! becomes its `range` (for an extern declaration from `unsafe` to `;`)
+//! and its name span the `selectionRange`. Like the full span, the range
+//! excludes comments above the declaration. A request for a document that is not open is answered
 //! with an empty list (owner decision in the review of #112): the result
 //! type also allows `null`, but an empty list states unambiguously that
 //! there are no symbols, and every client handles it like a document

@@ -10,8 +10,10 @@
 //!
 //! It offers three services for an open document. Their behavior is the
 //! one of Milestone 1; the syntax diagnostics now include those of the
-//! compile-time syntax of Milestones 2 and 3a, and the document symbols
-//! list only functions, not compile-time blocks:
+//! compile-time syntax of Milestones 2 and 3a and of the parameters,
+//! extern declarations and unsafe blocks of Milestone 3a.1 (decision 0017),
+//! and the document symbols list functions and extern declarations, not
+//! compile-time blocks:
 //!
 //! - the **document store** ([`DocumentStore`]): open a document with an
 //!   identifier, a text and a version, replace its full text with a newer
@@ -19,8 +21,9 @@
 //! - **syntax diagnostics** ([`Document::diagnostics`]): the lexical,
 //!   structural and expression diagnostics of [`backseat_syntax::parse`], as
 //!   structured [`Diagnostic`](backseat_diagnostics::Diagnostic)s;
-//! - **document symbols** ([`Document::symbols`]): the functions of the
-//!   document with their names, full ranges and name ranges.
+//! - **document symbols** ([`Document::symbols`]): the functions and extern
+//!   declarations of the document with their names, full ranges and name
+//!   ranges.
 //!
 //! # Documents
 //!
@@ -73,24 +76,33 @@
 //!
 //! # Document symbols
 //!
-//! Every function of the CST with a name becomes a [`DocumentSymbol`] of
-//! kind [`SymbolKind::Function`], in source order. Its spans refer to the
-//! document's file:
+//! Every function and every extern declaration of the CST with a name
+//! becomes a [`DocumentSymbol`] of kind [`SymbolKind::Function`] (decision
+//! 0017, §10), in source order, so functions and extern declarations are
+//! interleaved as in the file. Parameters are not listed as child symbols,
+//! and compile-time blocks are not symbols. The spans of a symbol refer to
+//! the document's file:
 //!
 //! - The **full span** ([`DocumentSymbol::full_span`]) is the range of the
-//!   `Function` node. By the CST trivia attachment rule (architecture §3.1),
-//!   a function node starts with the `function` keyword and ends with its
-//!   last token, so the full span **excludes comments above the function**
-//!   and the whitespace around it. If the body is not closed, the function
-//!   extends to the end of the file.
+//!   `Function` or `ExternDecl` node. By the CST trivia attachment rule
+//!   (architecture §3.1), such a node starts with its first keyword and
+//!   ends with its last token, so the full span **excludes comments above
+//!   the declaration** and the whitespace around it. A function's range
+//!   runs from `function` (or a rejected `unsafe` before it) to the `}` of
+//!   its body; if the body is not closed, the function extends to the end
+//!   of the file. An extern declaration's range runs from `unsafe` (or from
+//!   `extern` if `unsafe` is missing) to the `;`, or to its last token if
+//!   the `;` is missing.
 //! - The **name span** ([`DocumentSymbol::name_span`]) is the range of the
 //!   name token; it lies within the full span. An editor selects it when the
 //!   symbol is chosen.
 //!
-//! A function without a name (e.g. `function () ~> I32 { 0 }`) has no
-//! symbol: an editor needs a non-empty name, and a placeholder would show a
-//! name that is not in the source. The syntax diagnostics report the
-//! missing name.
+//! A declaration without a name (e.g. `function () ~> I32 { 0 }` or
+//! `unsafe extern function (c: I32) ~> I32;`) has no symbol: an editor
+//! needs a non-empty name, and a placeholder would show a name that is not
+//! in the source. The syntax diagnostics report the missing name. An
+//! erroneous declaration that has a name, such as an extern declaration
+//! without `unsafe`, is a symbol like a correct one.
 //!
 //! # Example
 //!
