@@ -375,6 +375,41 @@ fn extern_functions_share_the_namespace_with_functions() {
 }
 
 #[test]
+fn an_injected_duplicate_names_the_first_declaration_in_the_file() {
+    // Owner decision on PR #282: with an extern function and a function of the same name
+    // (`E0004`), the "first defined here" label of an injected duplicate is on the declaration
+    // that comes first in the file, here the extern `f`, as for `E0004` itself.
+    let analyzed = Analyzed::new(
+        "unsafe extern function f() ~> I32;\n\
+         function f() ~> I32 { 0 }\n\
+         function main() ~> I32 { 0 }\n\
+         comptime { inject(`{ function f() ~> I32 { 1 } }`); }",
+    );
+    assert_eq!(
+        analyzed.codes(),
+        ["E0004", "E0004"],
+        "{}",
+        analyzed.rendered()
+    );
+    let first = |diagnostic: &Diagnostic| {
+        let label = diagnostic
+            .secondary_labels()
+            .iter()
+            .find(|label| label.message() == "first defined here")
+            .unwrap();
+        analyzed.position(label.span())
+    };
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| (analyzed.labels(diagnostic).0, first(diagnostic)))
+            .collect::<Vec<_>>(),
+        [((2, 10), (1, 24)), ((4, 31), (1, 24))]
+    );
+}
+
+#[test]
 fn parameters_and_bindings_shadow_extern_functions() {
     let analyzed = Analyzed::new(&format!(
         "{PUTCHAR}\nfunction f(putchar: I32) ~> I32 {{ putchar }}\n\
