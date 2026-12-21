@@ -1,0 +1,8 @@
+# Files left out of the packaged extension (.vsix): sources, tests and development configuration.
+.vscode/**
+src/**
+out/test/**
+**/*.map
+**/*.ts
+tsconfig.json
+eslint.config.mjs

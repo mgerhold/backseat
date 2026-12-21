@@ -13,3 +13,8 @@ result-*
 
 # Windows download metadata
 *:Zone.Identifier
+
+# VS Code extension (editors/vscode/): npm packages, compiled output and packaged extensions
+node_modules/
+/editors/vscode/out/
+*.vsix

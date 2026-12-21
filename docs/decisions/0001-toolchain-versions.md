@@ -36,6 +36,7 @@ Relevant upstream facts as of 2026-11-29:
 | Direct `llvm-sys` use | not needed for Milestones 0–1; if needed later, use the same `llvm-sys` 231.x that Inkwell selects |
 | Linking mode | dynamic: `force-dynamic` against `libLLVM.so.23.1` from the Nix `llvm` package; no extra native libraries need to be listed (libffi, zlib, libxml2 come in as dependencies of the shared library through its RPATH) |
 | Environment variables | `LLVM_SYS_231_PREFIX = "${llvmPackages_23.llvm.dev}"` (the output that contains `llvm-config`). Nothing else is required. |
+| Node.js and npm | `nodejs_26` 26.13.1 (the current LTS release line, "Lithium") with its bundled npm 11.20.0, from the same revision; added for the VS Code extension ([decision 0018 §8](0018-editor-integration.md#8-environment-and-ci)) |
 | Rust edition | 2024 |
 | `rust-version` (MSRV) | `"1.99"`, equal to the pinned compiler, which is the only version that is built and tested |
 
@@ -46,7 +47,7 @@ The decision was checked with a throwaway prototype (flake dev shell + a crate t
 Bump nixpkgs, LLVM and Inkwell together, in one pull request:
 
 1. Point the `nixpkgs` input at the new branch or revision and run `nix flake update nixpkgs`.
-2. Check the versions in the new revision (`rustc`, `rust-analyzer`, `llvmPackages_NN`). Use the newest `llvmPackages_NN` that the current Inkwell release supports.
+2. Check the versions in the new revision (`rustc`, `rust-analyzer`, `llvmPackages_NN`). Use the newest `llvmPackages_NN` that the current Inkwell release supports. Use the `nodejs_NN` of the newest Node.js LTS release line in the revision.
 3. If the LLVM major changes, update `llvmPackages_NN` in the flake, rename `LLVM_SYS_<NNN>_PREFIX`, and change the Inkwell feature to `llvmNN-M-force-dynamic` (bump Inkwell if needed).
 4. Set `rust-version` to the new pinned `rustc` version.
 5. Run `nix build --dry-run .#devShells.x86_64-linux.default` and confirm that no LLVM, Clang or Rust derivation will be built locally.

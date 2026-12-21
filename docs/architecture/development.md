@@ -71,7 +71,7 @@ backseat/
     └── decisions/
 ```
 
-This is the intended destination, not a requirement to create fifteen crates immediately. The workspace contains these crates (the repository also has `examples/` and the fixture directories `tests/syntax/`, `tests/semantics/` and `tests/codegen/` from Milestone 1; Milestone 2 added the fixture directory `tests/comptime/` and the examples `comptime-answer.bs` and `comptime-let.bs`; Milestone 3a added the fixture directory `tests/inject/` and the examples `inject-answer.bs` and `inject-helper.bs`; Milestone 3a.1 added the example `hi.bs`); crates and parts added in Milestones 2, 3a and 3a.1 are marked as such:
+This is the intended destination, not a requirement to create fifteen crates immediately. The workspace contains these crates (the repository also has `examples/` and the fixture directories `tests/syntax/`, `tests/semantics/` and `tests/codegen/` from Milestone 1; Milestone 2 added the fixture directory `tests/comptime/` and the examples `comptime-answer.bs` and `comptime-let.bs`; Milestone 3a added the fixture directory `tests/inject/` and the examples `inject-answer.bs` and `inject-helper.bs`; Milestone 3a.1 added the example `hi.bs`; Milestone 3a.2 adds the VS Code extension in `editors/vscode/`, an npm package described in its [README](../../editors/vscode/README.md) and in [decision 0018 §2](../decisions/0018-editor-integration.md#2-the-extension)); crates and parts added in Milestones 2, 3a and 3a.1 are marked as such:
 
 | Crate | State |
 | --- | --- |
@@ -90,7 +90,7 @@ This is the intended destination, not a requirement to create fifteen crates imm
 | `backseat-cli` | The `backseat` executable ([§5](#5-cli-and-developer-facing-tooling)) |
 | `backseat-fixtures` | The test-support harness for program-level fixtures ([§7.1](#71-fixture-conventions)); Milestone 3a.1: `ObservedInterpretation::NotApplicable`, for which only the native result is checked |
 
-`lint`, `library/`, `editors/` and `benchmarks/`, and the fixture directories other than the five above do not exist yet. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
+`lint`, `library/` and `benchmarks/`, editor integrations other than `editors/vscode/`, and the fixture directories other than the five above do not exist yet. Start with the crates needed for the current vertical slice, group closely related code until separation becomes useful, and extract components as their responsibilities stabilize. Do not populate speculative directories with empty abstractions.
 
 ### 2.1 Crate responsibilities
 
@@ -147,7 +147,7 @@ The following technology choices reflect the architecture discussion. All extern
 | CLI | `clap` | Recommended; in use (`backseat-cli`) |
 | Instrumentation | `tracing` | Recommended |
 | Snapshot testing | `insta` | Recommended; in use (`backseat-ast`, `backseat-cli`, `backseat-codegen-llvm`, `backseat-diagnostics`, `backseat-ir`, `backseat-sema`, `backseat-syntax`) |
-| First editor integration | VS Code | Proposed |
+| First editor integration | VS Code: an extension in TypeScript (compiled with `tsc`, linted with ESLint) that starts `backseat lsp` through `vscode-languageclient`, packaged as a local `.vsix` with `@vscode/vsce`; no bundler | Agreed ([decision 0018](../decisions/0018-editor-integration.md)); in use (`editors/vscode/`) |
 
 Introduce dependencies when their first vertical slice needs them, rather than installing every candidate during workspace initialization. Record decisions involving library substitution, architectural impact or significant maintenance cost.
 
@@ -159,8 +159,9 @@ The Nix flake ([`flake.nix`](../../flake.nix), versions in [decision 0001](../de
 - LLVM, Clang and LLD, including what the Rust bindings need (`LLVM_SYS_231_PREFIX` points at the Nix LLVM).
 - `cargo-llvm-cov` and the matching LLVM coverage tools ([§7.2](#72-test-coverage)).
 - mdBook, which builds the documentation site ([§8.4](#84-documentation-site)).
+- Node.js (the current LTS release) with npm, which build, lint, test and package the VS Code extension in `editors/vscode/` ([decision 0018 §8](../decisions/0018-editor-integration.md#8-environment-and-ci)). The extension's npm dependencies are pinned in `editors/vscode/package-lock.json` and installed with `npm ci` only; see the extension's [README](../../editors/vscode/README.md).
 
-Still to be added when needed: debugging and profiling tools, and Node.js and editor-extension dependencies when VS Code integration begins.
+Still to be added when needed: debugging and profiling tools.
 
 The LLVM major version and corresponding Inkwell feature selection must match. Configure the workspace to use the LLVM installation provided by Nix, not an unrelated system installation. Add environment variables such as the version-specific `LLVM_SYS_<major>_PREFIX` only where required by the chosen binding configuration.
 
