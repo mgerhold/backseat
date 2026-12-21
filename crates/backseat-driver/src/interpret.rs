@@ -24,6 +24,24 @@ pub enum InterpretOutcome {
     /// "interpreting `main` exceeded its budget of 10000000 steps (in `g`, called from
     /// `main`)".
     Failed(String),
+    /// The run stopped at a call of the extern function with this name, which the interpreter
+    /// cannot call (decision 0017-first-output-slice, §8). The differential comparison is not
+    /// applicable to such a program; only its native result can be checked.
+    ExternCall {
+        /// The name of the called extern function, e.g. `putchar`.
+        function: String,
+    },
+}
+
+/// The name of the extern function with the BIR function ID `id` in the constructed program of
+/// `db`, which includes injected declarations, or its ID if it has none.
+pub(crate) fn extern_function_name(db: &Database, id: FuncId) -> String {
+    // The run has constructed the program, so the query is not canceled.
+    db.extern_function_of(id)
+        .ok()
+        .flatten()
+        .and_then(|function| db.program().ok()?.extern_function(function)?.name())
+        .map_or_else(|| id.to_string(), |name| name.text().to_owned())
 }
 
 /// The message of [`InterpretOutcome::Failed`] for the run of `main` that failed with `error`,
