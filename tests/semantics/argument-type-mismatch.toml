@@ -1,0 +1,20 @@
+# Each argument must have its parameter's type (`E0012`), and a call passes one argument per
+# parameter (`E0010`, without `E0012` for the arguments of a call with the wrong count; decision
+# 0017 §2, §11).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0012"
+message = "mismatched types: expected `I32`, found `Unit`"
+line = 6
+column = 10
+
+[[diagnostics]]
+severity = "error"
+code = "E0010"
+message = "function `pick` takes 2 arguments but 1 argument was supplied"
+line = 7
+column = 9

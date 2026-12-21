@@ -106,14 +106,45 @@ fn a_function_without_a_name_may_be_main() {
 }
 
 #[test]
-fn parameters_of_main_are_a_syntax_error_only() {
-    // The parser rejects parameters and the AST has none, so `E0002` cannot
-    // occur in Milestone 1.
-    let (_, db, syntax_errors) = analyze("function main(x) ~> I32 { 0 }");
-    assert_eq!(syntax_errors, 1);
-    assert_eq!(db.semantic_diagnostics().unwrap(), []);
+fn parameters_of_main_are_reported_at_the_parameter_list() {
+    // Decision 0017 §11: `E0002` at 1:14, the `(`.
+    let (sources, db, syntax_errors) = analyze("function main(x: I32) ~> I32 { x }");
+    assert_eq!(syntax_errors, 0);
+    let [diagnostic] = db.diagnostics().unwrap() else {
+        panic!("expected one diagnostic: {:#?}", db.diagnostics().unwrap());
+    };
+    assert_eq!(diagnostic.message(), "`main` must not have parameters");
+    assert_eq!(codes(db.entry_point_diagnostics().unwrap()), ["E0002"]);
+    let span = diagnostic.primary_label().unwrap().span();
+    assert_eq!(sources.resolve(span).unwrap(), "(x: I32)");
+    let line_col = sources.line_col(span.file(), span.range().start()).unwrap();
+    assert_eq!((line_col.line() + 1, line_col.column() + 1), (1, 14));
+    // `main` has no BIR, since the diagnostic is its own.
+    let main = db.declared_functions().unwrap()[0];
     assert_eq!(
-        db.diagnostics().unwrap(),
-        db.syntax_diagnostics().as_slice()
+        db.function_bir(main).unwrap(),
+        backseat_sema::CheckedFunctionBir::HasErrors
     );
+}
+
+#[test]
+fn parameters_of_main_are_reported_with_the_other_entry_point_diagnostics() {
+    for (text, expected) in [
+        // A `TokenSequence` parameter gives only `E0002`, no `E0048` (owner preference on #252).
+        (
+            "function main(t: TokenSequence) ~> I32 { 0 }",
+            &["E0002"][..],
+        ),
+        ("function main(u: Unit) ~> Unit { u }", &["E0002", "E0003"]),
+        // An erroneous parameter is still a parameter.
+        ("function main(x: Bogus) ~> I32 { 0 }", &["E0002", "E0006"]),
+        ("function main(x, ) ~> I32 { 0 }", &["E0002"]),
+    ] {
+        let (_, db, _) = analyze(text);
+        assert_eq!(
+            codes(db.semantic_diagnostics().unwrap()),
+            expected,
+            "{text}"
+        );
+    }
 }

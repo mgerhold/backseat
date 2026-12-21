@@ -1,0 +1,31 @@
+---
+source: crates/backseat-sema/tests/parameters.rs
+expression: analyzed.rendered()
+---
+[E0054] Error: parameter `x` cannot be used at compile time
+   ╭─[ parameters.bs:3:25 ]
+   │
+ 3 │     comptime let a = id(x);
+   │     ────┬───            ┬  
+   │         ╰────────────────── compile-time context starts here
+   │                         │  
+   │                         ╰── a runtime value
+   │ 
+   │ Help: pass the value as an argument of the function that is called at compile time
+   │ 
+   │ Note: a parameter has a value only while its function runs
+───╯
+
+[E0054] Error: parameter `y` cannot be used at compile time
+   ╭─[ parameters.bs:4:20 ]
+   │
+ 4 │     id(comptime id(y))
+   │        ────┬───    ┬  
+   │            ╰────────── compile-time context starts here
+   │                    │  
+   │                    ╰── a runtime value
+   │ 
+   │ Help: pass the value as an argument of the function that is called at compile time
+   │ 
+   │ Note: a parameter has a value only while its function runs
+───╯

@@ -14,7 +14,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use backseat_ast::{ArgumentList, Block, ComptimeBlockId, Expr, ExprId, Function, IntValue, Stmt};
+use backseat_ast::{
+    ArgumentList, Block, ComptimeBlockId, Expr, ExprId, Function, FunctionId, IntValue, Param,
+    ParamList, Stmt, TypeExprId,
+};
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
@@ -33,7 +36,7 @@ const WRONG_ARGUMENT_COUNT: &str = "E0010";
 /// Code of the diagnostic for a call of a value that is not a function.
 const NOT_CALLABLE: &str = "E0011";
 /// Code of the diagnostic for a tail expression whose type is not the
-/// declared return type.
+/// declared return type, or an argument whose type is not its parameter's.
 const MISMATCHED_TYPES: &str = "E0012";
 /// Code of the diagnostic for a body without a tail expression.
 const MISSING_TAIL_EXPRESSION: &str = "E0013";
@@ -121,10 +124,20 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                     .initializer(binding)
                     .and_then(|initializer| types.get(&initializer).cloned())
                     .unwrap_or(Type::Error),
+                // A parameter is a runtime value; one used at compile time is
+                // reported by `check_body`. Its type is its declared type,
+                // the error type if that is erroneous.
+                Some(Definition::Param(param)) if !is_compile_time(db, id) => db
+                    .program_now()
+                    .param(param)
+                    .map_or(Type::Error, |param| db.resolve_type_now(param.ty())),
                 // An intrinsic is no value; a call of it has the intrinsic's
                 // return type.
                 Some(
-                    Definition::Binding(_) | Definition::BuiltinType(_) | Definition::Intrinsic(_),
+                    Definition::Binding(_)
+                    | Definition::Param(_)
+                    | Definition::BuiltinType(_)
+                    | Definition::Intrinsic(_),
                 )
                 | None => Type::Error,
             },
@@ -147,7 +160,12 @@ pub(crate) fn intrinsic_callee(db: &Database, callee: ExprId) -> Option<Intrinsi
     };
     match db.resolve_name_now(callee) {
         Some(Definition::Intrinsic(intrinsic)) => Some(intrinsic),
-        Some(Definition::Function(_) | Definition::BuiltinType(_) | Definition::Binding(_))
+        Some(
+            Definition::Function(_)
+            | Definition::BuiltinType(_)
+            | Definition::Binding(_)
+            | Definition::Param(_),
+        )
         | None => None,
     }
 }
@@ -298,11 +316,14 @@ fn mismatched_types(
         diagnostic = diagnostic.with_secondary_label(span, "return type declared here");
     }
     // Calling the function would fix the mismatch if it returns the expected
-    // type; Milestone 1 functions take no arguments.
+    // type; the help shows the call only for a function without parameters,
+    // whose arguments it would have to guess otherwise.
     if let Type::Function(function) = found
         && db
             .function_signature_now(*function)
-            .is_some_and(|signature| signature.return_type() == expected)
+            .is_some_and(|signature| {
+                signature.return_type() == expected && signature.params().is_empty()
+            })
     {
         diagnostic = diagnostic.with_help(format!("call the function: `{}()`", quote(db, tail)));
     }
@@ -383,9 +404,9 @@ fn closing_brace_span(db: &Database, function: &Function) -> Option<Span> {
 }
 
 /// Reports the problems of the expression `root` and its subexpressions:
-/// unresolved names, types and intrinsics used as values, out-of-range
-/// literals, calls of values that are not functions, wrong argument counts
-/// and arguments of intrinsics of the wrong type.
+/// unresolved names, types and intrinsics used as values, parameters used at
+/// compile time, out-of-range literals, calls of values that are not
+/// functions, wrong argument counts and arguments of the wrong type.
 ///
 /// The problems are reported in a pre-order walk, at the `Enter` event of
 /// each expression. The [`ExprWalk`] does not recurse, so deeply nested
@@ -426,7 +447,7 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                 }
                 diagnostics.extend(check_callable(db, *callee));
                 diagnostics.extend(check_call_through_binding(db, *callee));
-                diagnostics.extend(check_argument_count(db, *callee, args));
+                check_function_arguments(db, *callee, args, diagnostics);
             }
             Some(Expr::Comptime { operand }) => {
                 diagnostics.extend(check_transfer(db, id, *operand));
@@ -510,39 +531,98 @@ fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
     }
 }
 
-/// The diagnostic for a call of `callee` with the argument list `args` if
-/// it calls a function with a different number of arguments than the
-/// function has parameters.
+/// Reports the problems of the argument list `args` of a call of `callee`
+/// if it calls a function (decision 0017-first-output-slice, §2): a number
+/// of arguments other than the function's number of parameters (`E0010`),
+/// or else each argument whose type is not the type of its parameter
+/// (`E0012`).
 ///
-/// Nothing is reported for a [malformed](ArgumentList::is_malformed)
-/// argument list, whose number of arguments may be wrong.
-fn check_argument_count(db: &Database, callee: ExprId, args: &ArgumentList) -> Option<Diagnostic> {
-    let callee_type = db.type_of_now(callee)?;
-    let Type::Function(function) = callee_type else {
-        return None;
+/// A call with the wrong number of arguments pairs no argument with a
+/// parameter, so it gets no `E0012` (owner preference on #252). Nothing is
+/// reported for a [malformed](ArgumentList::is_malformed) argument list,
+/// whose number of arguments may be wrong, or for an argument or a
+/// parameter with the error type.
+fn check_function_arguments(
+    db: &Database,
+    callee: ExprId,
+    args: &ArgumentList,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(callee_type @ Type::Function(function)) = db.type_of_now(callee) else {
+        return;
     };
-    // Milestone 1 functions have no parameters (decision
-    // 0005-milestone-1-grammar, §8), so every argument is one too many.
-    if args.is_empty() || args.is_malformed() {
-        return None;
+    if args.is_malformed() {
+        return;
     }
-    let supplied = match args.len() {
-        1 => "1 argument was supplied".to_owned(),
-        count => format!("{count} arguments were supplied"),
+    let Some(signature) = db.function_signature_now(function) else {
+        return;
     };
-    let mut diagnostic = with_primary(
-        Diagnostic::error(format!(
-            "{} takes 0 arguments but {supplied}",
-            describe(db, &callee_type)
-        ))
-        .with_code(WRONG_ARGUMENT_COUNT),
-        args.provenance().span(),
-        "expected no arguments",
-    );
-    if let Some(span) = function_name_span(db, function) {
-        diagnostic = diagnostic.with_secondary_label(span, "function defined here");
+    let params = signature.params();
+    if args.len() != params.len() {
+        let supplied = match args.len() {
+            1 => "1 argument was supplied".to_owned(),
+            count => format!("{count} arguments were supplied"),
+        };
+        let (takes, label) = match params.len() {
+            0 => ("0 arguments".to_owned(), "expected no arguments".to_owned()),
+            1 => ("1 argument".to_owned(), "expected 1 argument".to_owned()),
+            count => (
+                format!("{count} arguments"),
+                format!("expected {count} arguments"),
+            ),
+        };
+        let mut diagnostic = with_primary(
+            Diagnostic::error(format!(
+                "{} takes {takes} but {supplied}",
+                describe(db, &callee_type)
+            ))
+            .with_code(WRONG_ARGUMENT_COUNT),
+            args.provenance().span(),
+            &label,
+        );
+        if let Some(span) = function_name_span(db, function) {
+            diagnostic = diagnostic.with_secondary_label(span, "function defined here");
+        }
+        diagnostics.push(diagnostic);
+        return;
     }
-    Some(diagnostic)
+    let param_types = param_type_exprs(db, function);
+    for (index, (&arg, expected)) in args.iter().zip(params).enumerate() {
+        let Some(found) = db.type_of_now(arg) else {
+            continue;
+        };
+        if expected.is_error() || found.is_error() || found == *expected {
+            continue;
+        }
+        let expected_text = describe(db, expected);
+        let mut diagnostic = with_primary(
+            Diagnostic::error(format!(
+                "mismatched types: expected {expected_text}, found {}",
+                describe(db, &found)
+            ))
+            .with_code(MISMATCHED_TYPES),
+            node_span(db, arg.into()),
+            &format!("expected {expected_text}"),
+        );
+        if let Some(span) = param_types
+            .get(index)
+            .and_then(|&ty| node_span(db, ty.into()))
+        {
+            diagnostic = diagnostic.with_secondary_label(span, "parameter declared here");
+        }
+        diagnostics.push(diagnostic);
+    }
+}
+
+/// The type expressions of the parameters of `function`, in order.
+fn param_type_exprs(db: &Database, function: FunctionId) -> Vec<TypeExprId> {
+    let ast = db.program_now();
+    ast.function(function)
+        .and_then(|function| ast.param_list(function.params()))
+        .map_or(&[][..], ParamList::params)
+        .iter()
+        .filter_map(|&param| ast.param(param).map(Param::ty))
+        .collect()
 }
 
 /// Reports the problems of the argument list `args` of a call of

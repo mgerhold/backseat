@@ -10,7 +10,9 @@
 //! 0013-compile-time-blocks), the construction of the program in AST
 //! transactions (decision 0014-transactions-and-compile-time-blocks), the
 //! capability gate (decision 0015-capability-gate) and token sequences
-//! with `inject` (decision 0016-token-sequences-and-inject).
+//! with `inject` (decision 0016-token-sequences-and-inject), and, for
+//! Milestone 3a.1, by function parameters (decision 0017-first-output-slice,
+//! §2).
 //!
 //! # Database
 //!
@@ -116,24 +118,39 @@
 //! so a call may precede the callee's definition. There is no overloading:
 //! the first declaration of a name declares it, later ones are duplicates,
 //! and a name always resolves to the first declaration (whose duplicates'
-//! return types and bodies are still resolved). A function without a name
-//! (from erroneous source) declares nothing, but its return type and body are
+//! signatures and bodies are still resolved). A function without a name
+//! (from erroneous source) declares nothing, but its signature and body are
 //! still resolved.
 //!
-//! **Body scopes** (decision 0009-compile-time-expressions, §6): a
-//! `comptime let` statement introduces a compile-time-only binding
+//! **Signatures** (decision 0017-first-output-slice, §2): the type of each
+//! parameter and the return type are resolved in the file's namespace, so
+//! an unknown name is `E0006` and a name that is not a type `E0007`.
+//! Parameter names are not visible in types: in `function f(I32: I32) ~>
+//! I32`, both types are the built-in type. Two parameters of one function
+//! with the same name are `E0004` at the later one; a parameter with the
+//! name of its function is no duplicate. [`Database::function_signature`]
+//! returns the parameter types and the return type, with [`Type::Error`]
+//! for each erroneous one.
+//!
+//! **Body scopes** (decision 0009-compile-time-expressions, §6, extended by
+//! decision 0017-first-output-slice, §2): the parameters of a function
+//! ([`Definition::Param`]) are visible in its whole body, and a `comptime
+//! let` statement introduces a compile-time-only binding
 //! ([`Definition::Binding`]), visible from the statement after it to the
 //! end of the body, that is, in the following statements and the tail
-//! expression; its own initializer does not see it, and bindings are not
-//! visible in other functions. A name in a body is looked up first among
-//! the bindings in scope, the most recent first, then among the functions of
-//! the file, then in the built-in scope ([`Database::resolve_name`]). A
-//! binding may therefore shadow a function, a built-in name and any earlier
-//! binding, also one of the same name in the same body. Return types are
-//! outside every body, so bindings never affect them, and the file's
-//! namespace ([`Database::lookup`]) contains no bindings. A binding without a
-//! name (from erroneous source) introduces nothing. Unused bindings are
-//! valid.
+//! expression; its own initializer does not see it, and neither parameters
+//! nor bindings are visible in other functions or in compile-time blocks. A
+//! name in a body is looked up first among the bindings in scope, the most
+//! recent first, then among the parameters, then among the functions of the
+//! file, then in the built-in scope ([`Database::resolve_name`]). A
+//! parameter may therefore shadow a function or a built-in name, and a
+//! binding may shadow a parameter, a function, a built-in name and any
+//! earlier binding, also one of the same name in the same body. Signatures
+//! are outside every body, so parameters and bindings never affect them,
+//! and the file's namespace ([`Database::lookup`]) contains neither. A
+//! parameter or binding without a name (from erroneous source) introduces
+//! nothing; of two parameters with the same name, the first is found.
+//! Unused parameters and bindings are valid.
 //!
 //! **Compile-time contexts** (decision 0009, §5): the initializer of a
 //! `comptime let`, the operand of a `comptime` expression and the body of a
@@ -141,7 +158,10 @@
 //! subexpressions, are compile-time contexts; every other position of a
 //! body, the expressions of expression statements included, is a runtime
 //! context. A binding can be used in a compile-time context only; using it
-//! at runtime is an error.
+//! at runtime is an error (`E0038`). A parameter is a runtime value, which
+//! has a value only while its function runs: using it in a compile-time
+//! context is an error (`E0054`, decision 0017-first-output-slice, §2),
+//! with a secondary label on the `comptime` that starts the context.
 //!
 //! # Built-in scope
 //!
@@ -183,16 +203,25 @@
 //! - A name that denotes a function has the function's [`Type::Function`];
 //!   it is not called implicitly. A name that denotes a binding has the
 //!   binding's type, the type of its initializer, in a compile-time context,
-//!   and the error type at runtime (reported). A name without a value
-//!   (unresolved, or a type) has the error type.
+//!   and the error type at runtime (reported). A name that denotes a
+//!   parameter has the parameter's declared type at runtime and the error
+//!   type in a compile-time context (reported); a parameter whose type is
+//!   erroneous has the error type, so its uses cause no further diagnostic.
+//!   A name without a value (unresolved, or a type) has the error type.
 //! - A call of a function has the function's declared return type, also
-//!   when the argument count is wrong. A call of anything else (an `I32`
+//!   when its arguments are wrong. A call of anything else (an `I32`
 //!   value) is reported as not callable and has the error type, as does a
 //!   call whose callee has the error type. Arguments are type-checked
-//!   like any other expression. Milestone 1 functions have no parameters,
-//!   so a call with arguments has the wrong argument count, unless its
-//!   argument list is [malformed](backseat_ast::ArgumentList::is_malformed),
-//!   in which case the number of arguments may be wrong and is not checked.
+//!   like any other expression, and then against the function's parameters
+//!   (decision 0017-first-output-slice, §2): a call passes one argument per
+//!   parameter, in order. A different number of arguments is reported at
+//!   the argument list (`E0010`), and its arguments are not paired with
+//!   parameters, so they get no `E0012`; otherwise each argument whose type
+//!   differs from its parameter's type is reported at the argument
+//!   (`E0012`), with a secondary label on the parameter's type. Nothing is
+//!   checked for a [malformed](backseat_ast::ArgumentList::is_malformed)
+//!   argument list, whose number of arguments may be wrong, and nothing for
+//!   an argument or a parameter with the error type.
 //! - A **call of an intrinsic** has the intrinsic's return type (`read_env`:
 //!   `I32`), also when its arguments are wrong. The arguments are checked
 //!   against the intrinsic's parameters (`read_env(TokenSequence)`): a wrong
@@ -372,8 +401,8 @@
 //!   handle to its literal. A literal denotes the same sequence every time it
 //!   is evaluated, so no host method creates or resolves a sequence.
 //! - **Compile-time-only functions:** a function whose signature involves
-//!   `TokenSequence` (its return type; functions have no parameters yet) is
-//!   compile-time-only. Containing a literal does not make a function
+//!   `TokenSequence`, as its return type or as the type of a parameter
+//!   (decision 0017-first-output-slice, §2), is compile-time-only. Containing a literal does not make a function
 //!   compile-time-only.
 //! - **Runtime use** (`E0048`, decision 0015-capability-gate, §5): the
 //!   runtime call graph starts at `main` and follows the calls in runtime
@@ -399,7 +428,12 @@
 //! a mismatch nor a missing tail expression. An argument with the error
 //! type does not suppress the argument count error of its call, because
 //! the count is still known (`answer(missing)` reports the unresolved name
-//! and the argument count); only a malformed argument list does.
+//! and the argument count); only a malformed argument list does. A
+//! parameter whose type has an error is kept in the scope with the error
+//! type: neither its uses nor the arguments passed to it are reported. A
+//! call of a function whose signature has an error makes the caller's BIR
+//! unavailable without a diagnostic of its own (decision
+//! 0017-first-output-slice, §11).
 //!
 //! # Capability gate
 //!
@@ -466,31 +500,34 @@
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
 //! | `E0001` | No `main` function | ``no `main` function found`` (help: ``add `function main() ~> I32 { … }` ``) | empty, at the end of the file | |
+//! | `E0002` | `main` has parameters, also erroneous ones (decision 0017-first-output-slice, §2) | `` `main` must not have parameters`` (help: ``remove the parameters: `function main() ~> I32 { … }` ``) | the parameter list, from `(` to `)`: "expected no parameters" | |
 //! | `E0003` | `main` does not return `I32` (`Unit`, `TokenSequence`) | `` `main` must return `I32` `` | the return type | |
 //!
-//! `E0002` (`main` has parameters) is not reported yet: the parser rejects
-//! parameters (decision 0005-milestone-1-grammar, §8), so a Milestone 1 AST
-//! has none.
+//! A `main` with a `TokenSequence` parameter gets only `E0002`, no
+//! `E0048`.
 //!
 //! Name resolution reports:
 //!
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
 //! | `E0004` | Duplicate function | ``function `f` is defined more than once`` | the duplicate's name | the first definition's name |
+//! | `E0004` | Duplicate parameter (decision 0017-first-output-slice, §2) | ``parameter `a` is declared more than once`` | the duplicate's name: "duplicate parameter" | the first parameter's name: "first declared here" |
 //! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` | the name | |
-//! | `E0006` | Unknown type name | ``unknown type `i32` `` | the type name | |
+//! | `E0006` | Unknown type name, of a parameter or the return type | ``unknown type `i32` `` | the type name | |
 //! | `E0007` | Type name that denotes a function or an intrinsic | `` `f` is not a type``, `` `read_env` is not a type`` | the type name (for an intrinsic: "expected a type, found an intrinsic") | the function's name |
 //! | `E0008` | Name in an expression that denotes a type, or an intrinsic that is not called | `` `I32` is a type, not a value`` (help for `Unit`: ``the unit value is written `unit` ``), ``intrinsic `read_env` is not a value`` (help: ``call it: `read_env(…)` ``) | the name (for an intrinsic: "intrinsics can only be called") | |
 //! | `E0038` | Compile-time-only binding used in a runtime context | `` `value` is a compile-time-only binding and cannot be used at runtime`` (help: ``transfer its value to runtime with `comptime value` ``) | the name: "used at runtime here" | the binding's name: "bound at compile time here" |
+//! | `E0054` | Parameter used in a compile-time context (decision 0017-first-output-slice, §2, §11) | ``parameter `x` cannot be used at compile time`` (note: `a parameter has a value only while its function runs`; help: `pass the value as an argument of the function that is called at compile time`) | the name: "a runtime value" | the `comptime` of the `comptime` expression or `comptime let` that starts the context: "compile-time context starts here" |
 //!
 //! Type checking reports:
 //!
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
 //! | `E0009` | Integer literal above 2 147 483 647 | ``integer literal `0x8000_0000` is out of range for `I32` `` (note: ``the maximum value is 2147483647``) | the literal | |
-//! | `E0010` | Call with the wrong number of arguments | ``function `answer` takes 0 arguments but 1 argument was supplied``, ``intrinsic `read_env` takes 1 argument but 0 arguments were supplied`` | the argument list, from `(` to `)` (for an intrinsic: "expected 1 argument") | the called function's name; none for an intrinsic |
+//! | `E0010` | Call with the wrong number of arguments | ``function `pick` takes 2 arguments but 1 argument was supplied``, ``function `answer` takes 0 arguments but 1 argument was supplied``, ``intrinsic `read_env` takes 1 argument but 0 arguments were supplied`` | the argument list, from `(` to `)`: "expected 2 arguments", "expected no arguments" | the called function's name: "function defined here"; none for an intrinsic |
 //! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable``, `` `unit` of type `Unit` is not callable``, `` `t` of type `TokenSequence` is not callable`` | the callee | |
-//! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` ``, ``expected `Unit`, found `I32` `` or ``expected `I32`, found `TokenSequence` `` (help: ``call the function: `answer()` `` if calling the function returns the expected type) | the tail expression | the return type |
+//! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` ``, ``expected `Unit`, found `I32` `` or ``expected `I32`, found `TokenSequence` `` (help: ``call the function: `answer()` `` if the function has no parameters and calling it returns the expected type) | the tail expression | the return type |
+//! | `E0012` | Argument of a function of the wrong type (decision 0017-first-output-slice, §2) | ``mismatched types: expected `I32`, found `Unit` `` | the argument: ``expected `I32` `` | the parameter's type: "parameter declared here" |
 //! | `E0012` | Argument of an intrinsic of the wrong type | ``mismatched types: expected `TokenSequence`, found `I32` `` (note: ``the parameter of `read_env` has type `TokenSequence` ``) | the argument: ``expected `TokenSequence` `` | |
 //! | `E0013` | Body without a tail expression in a function that does not return `Unit` | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type; the `;` of the last statement if it is an expression statement of the return type: "remove this `;` to return the value" |
 //! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime``, ``cannot transfer a value of type `Unit` to runtime``, ``cannot transfer a value of type `TokenSequence` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
@@ -500,9 +537,9 @@
 //!
 //! | Code | Problem | Message | Primary label | Secondary labels |
 //! | --- | --- | --- | --- | --- |
-//! | `E0048` | A call of a compile-time-only function reachable at runtime | `` `make` can only be called at compile time`` (notes: ``runtime call chain: main → emit``, `` `make` returns a `TokenSequence`, which exists only at compile time``; help: ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = make();` ``) | the call: "called at runtime here" | each call of the runtime chain, innermost first, at most 8: "`emit` is called at runtime here" |
+//! | `E0048` | A call of a compile-time-only function reachable at runtime | `` `make` can only be called at compile time`` (notes: ``runtime call chain: main → emit``, `` `make` returns a `TokenSequence`, which exists only at compile time`` and, for its first `TokenSequence` parameter, `` `make` has the parameter `t` of type `TokenSequence`, which exists only at compile time``; help: ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = make();` ``, with `value` for a function that does not return a token sequence and `make(…)` for a function with parameters) | the call: "called at runtime here" | each call of the runtime chain, innermost first, at most 8: "`emit` is called at runtime here" |
 //! | `E0048` | A token-sequence literal reachable at runtime | `a token sequence can only be created at compile time` (note: the runtime call chain; help: `create it in a function that only compile-time code calls`) | the literal: "created at runtime here" | as above |
-//! | `E0048` | A call of an intrinsic reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is not `main` and returns `I32`, otherwise the call itself) | the call: "called at runtime here" | as above |
+//! | `E0048` | A call of an intrinsic reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is not `main`, has no parameters and returns `I32`, otherwise the call itself) | the call: "called at runtime here" | as above |
 //! | `E0048` | A call of `inject` reachable at runtime | `` `inject` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a `comptime { … }` block``) | the call: "called at runtime here" | as above |
 //!
 //! The note names the whole chain from `main`, also `main` alone; a chain of
@@ -615,20 +652,19 @@
 //! Since the syntax diagnostics are part of the input, a whole program is
 //! only built for a file without any error, and every built program may be
 //! lowered. An error-recovery artifact in the AST of a function without
-//! errors of its own (an error node, a function without a name, an
-//! erroneous return type or a malformed argument list) means that the
+//! errors of its own (an error node, a function or parameter without a
+//! name, an erroneous return or parameter type or a malformed argument
+//! list) means that the
 //! syntax diagnostics do not belong to the AST; it is the internal error
 //! [`BirBuildError::ErrorRecoveryArtifact`].
 //!
 //! **Milestone 3a.1 syntax (interim):** semantic analysis does not support
-//! parameters (until #252), extern declarations and unsafe blocks (until
-//! #253) yet. Checking ignores them: an extern declaration declares no name
-//! and is not checked, an unsafe block has the error type and checking does
-//! not look into it, and the parameters of a function are neither in the
-//! scope of its body nor counted in its calls. Building BIR
-//! refuses them instead of building the program without them: a function
-//! with parameters, a program with an extern declaration and an unsafe
-//! block are the internal error [`BirBuildError::Unsupported`].
+//! extern declarations and unsafe blocks (until #253) yet. Checking ignores
+//! them: an extern declaration declares no name and is not checked, and an
+//! unsafe block has the error type and checking does not look into it.
+//! Building BIR refuses them instead of building the program without them:
+//! a program with an extern declaration and an unsafe block are the
+//! internal error [`BirBuildError::Unsupported`].
 //!
 //! **Compile-time code:** building a function's BIR first evaluates the
 //! evaluation sites of its body (see
@@ -651,9 +687,11 @@
 //!   injection inserts declarations before others without changing what a
 //!   running frame's `const fnN` names. The units of the blocks, listed by
 //!   [`Database::evaluation_units`], keep this numbering. Since an error-free file has no duplicate names,
-//!   the names are unique. Milestone 1 functions have no parameters, so each
-//!   BIR function has its return place `%0` and one temporary local per
-//!   expression statement. `Unit` is the BIR type `Unit` (decision
+//!   the names are unique. Each BIR function has its return place `%0`, one
+//!   local per parameter (`%1` to `%n`, in order, with the parameter's name
+//!   for the dump: `local %1: I32 // parameter c`; decision
+//!   0017-first-output-slice, §2, §10) and one temporary local per
+//!   expression statement and per argument that is a call. `Unit` is the BIR type `Unit` (decision
 //!   0013-compile-time-blocks, §4; representation chosen by #207), and
 //!   `TokenSequence` the BIR type `TokenSequence`.
 //! - **Integer literals** become `I32` constants. Type checking has
@@ -662,22 +700,27 @@
 //! - **Token-sequence literals** become the constant of their handle,
 //!   `const tokens0` (see [Token sequences](#token-sequences)), in a local
 //!   of type `TokenSequence`.
-//! - **Calls** become call terminators (`%0 = call const fn1() on_return
-//!   bb1`) whose callee is the constant of the called function; the code
-//!   after the call continues in a fresh block. In an error-free file the
-//!   callee is always a name that denotes a function or an intrinsic, and a
-//!   call of a function has no arguments; anything else is an internal
-//!   error.
+//! - **Calls** become call terminators (`%0 = call const fn1(const 7: I32,
+//!   copy %1) on_return bb1`) whose callee is the constant of the called
+//!   function, with one operand per argument; the code after the call
+//!   continues in a fresh block. In an error-free file the callee is always
+//!   a name that denotes a function or an intrinsic; anything else is an
+//!   internal error, and so is a call whose arguments do not match the
+//!   callee's parameters, which the validator rejects.
 //! - **Intrinsic calls** become intrinsic terminators (`%0 = intrinsic
-//!   read_env(const tokens0) on_return bb1`). An argument that is a call is
-//!   evaluated first into a fresh local, which the intrinsic call then
-//!   copies (`copy %1`); any other argument is a constant.
+//!   read_env(const tokens0) on_return bb1`).
+//! - **Arguments** of both kinds of call are evaluated before the call,
+//!   from left to right, each completely (decision 0017-first-output-slice,
+//!   §2): an argument that is a call is evaluated into a fresh local, which
+//!   the call then copies (`copy %1`); a parameter is the copy of its local;
+//!   any other argument is a constant.
 //! - **Transfers** (`comptime` expressions in a runtime context) become an
 //!   assignment of the constant of their memoized value (`%0 = const 42:
 //!   I32`), with the span of the `comptime` expression; the computation is
 //!   not part of the runtime body.
 //! - **Names** of functions become the function's constant (`%1 = const
-//!   fn0` for the statement `answer;`).
+//!   fn0` for the statement `answer;`), names of parameters the copy of the
+//!   parameter's local (`%0 = copy %2`).
 //! - **`comptime let` statements** become nothing.
 //! - **Expression statements** are evaluated, in source order, into a fresh
 //!   temporary local of the type of their expression, which is never read
@@ -689,12 +732,11 @@
 //!   `const unit` to the return place and returns.
 //!
 //! Besides a transfer, the only expression that can contain another
-//! expression is a call, whose callee is a name and whose argument list is
-//! empty in an error-free file, except for the arguments of an intrinsic
-//! call. Every expression is therefore a literal, a name or a transfer,
-//! assigned to its destination, or a call that stores its result in its
-//! destination directly, and only an intrinsic argument that is a call
-//! needs a further temporary local. A function name as the tail expression of a function is
+//! expression is a call, whose callee is a name in an error-free file.
+//! Every expression is therefore a literal, a name or a transfer, assigned
+//! to its destination, or a call that stores its result in its destination
+//! directly, and only an argument that is a call needs a further temporary
+//! local. A function name as the tail expression of a function is
 //! rejected by type checking, since no type expression denotes a function
 //! type.
 //!
@@ -837,9 +879,10 @@
 //! [`ExecutionPolicy`], with the full budgets. It returns the function's
 //! [`Value`] or an [`InterpretError`]:
 //!
-//! - [`InterpretError::NotPerformed`]: the function or a function it calls
-//!   has no BIR because of reported errors, a failed evaluation or a
-//!   compile-time cycle included.
+//! - [`InterpretError::NotPerformed`]: the function has parameters, whose
+//!   arguments a run would have to guess (decision 0017-first-output-slice,
+//!   §2), or the function or a function it calls has no BIR because of
+//!   reported errors, a failed evaluation or a compile-time cycle included.
 //! - [`InterpretError::Failed`]: the run exhausted its step budget,
 //!   exceeded the call-depth limit or executed a read that the capability
 //!   gate refused ([`Refusal::Denied`], [`Refusal::Rejected`]; the innermost

@@ -1,0 +1,50 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"pick.bs\", PARAMETERS_PROGRAM, &[\"bir\", \"--comptime\"])"
+---
+function fn0 pick(%1: I32, %2: I32) ~> I32 {
+    local %0: I32 // return place
+    local %1: I32 // parameter first
+    local %2: I32 // parameter second
+    bb0:
+        %0 = copy %2
+        return
+}
+
+function fn1 ignore(%1: Unit, %2: I32) ~> I32 {
+    local %0: I32 // return place
+    local %1: Unit // parameter u
+    local %2: I32 // parameter value
+    bb0:
+        %0 = call const fn0(copy %2, copy %2) on_return bb1
+    bb1:
+        return
+}
+
+function fn2 main() ~> I32 {
+    local %0: I32 // return place
+    local %1: I32
+    bb0:
+        %1 = call const fn0(const 7: I32, const 42: I32) on_return bb1
+    bb1:
+        %0 = call const fn1(const unit, copy %1) on_return bb2
+    bb2:
+        return
+}
+
+// compile-time evaluation units
+
+function comptime@10:5() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn0(const 1: I32, const 42: I32) on_return bb1
+    bb1:
+        return
+}
+
+function comptime@11:26() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 42: I32
+        return
+}

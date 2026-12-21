@@ -1,0 +1,8 @@
+function pick(first: I32, second: I32) ~> I32 {
+    second
+}
+
+function main() ~> I32 {
+    comptime let chosen = pick(1, 42);
+    pick(7, comptime chosen)
+}

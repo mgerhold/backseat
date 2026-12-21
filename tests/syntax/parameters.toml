@@ -1,7 +1,15 @@
-# A parameter without a type (decision 0017, §2 and §11): `E0021` at the `)`.
+# A parameter without a type (decision 0017, §2 and §11): `E0021` at the `)`. The function is
+# `main`, which must not have parameters, also an erroneous one (`E0002`, decision 0017 §11).
 
 [compile]
 outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0002"
+message = "`main` must not have parameters"
+line = 1
+column = 14
 
 [[diagnostics]]
 severity = "error"

@@ -1,0 +1,9 @@
+# A `TokenSequence` parameter makes the function compile-time-only (decision 0017 §2): `main`
+# calls it only at compile time, and code generation lowers it with a body that traps. The run is
+# also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

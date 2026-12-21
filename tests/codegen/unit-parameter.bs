@@ -1,0 +1,16 @@
+function second(u: Unit, x: I32) ~> I32 {
+    u;
+    x
+}
+
+function nothing(x: I32) ~> Unit {
+    x;
+}
+
+function forward(u: Unit, x: I32) ~> I32 {
+    second(u, x)
+}
+
+function main() ~> I32 {
+    forward(nothing(1), second(unit, comptime forward(unit, 42)))
+}

@@ -555,6 +555,38 @@ function main() ~> I32 {
 }
 ";
 
+/// The differential fixture of decision 0017 (Examples), with a parameter of type `Unit`.
+const PARAMETERS_PROGRAM: &str = "function pick(first: I32, second: I32) ~> I32 {
+    second
+}
+
+function ignore(u: Unit, value: I32) ~> I32 {
+    pick(value, value)
+}
+
+function main() ~> I32 {
+    comptime let chosen = pick(1, 42);
+    ignore(unit, pick(7, comptime chosen))
+}
+";
+
+#[test]
+fn dumps_bir_with_comptime_units_of_parameters_program() {
+    // Parameter locals with their names, call arguments and a compile-time call (#252).
+    insta::assert_snapshot!(dump_program(
+        "pick.bs",
+        PARAMETERS_PROGRAM,
+        &["bir", "--comptime"]
+    ));
+}
+
+#[test]
+fn dumps_llvm_ir_of_parameters_program() {
+    // `I32` parameters are LLVM parameters stored in their allocas; the `Unit` parameter and its
+    // argument are left out (#252).
+    insta::assert_snapshot!(dump_program("pick.bs", PARAMETERS_PROGRAM, &["llvm-ir"]));
+}
+
 #[test]
 fn dumps_ast_of_first_output_program() {
     // Extern declarations, parameters and unsafe blocks in the AST (#251).

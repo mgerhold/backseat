@@ -16,7 +16,8 @@
 //! - a call of a compile-time-only intrinsic (`read_env`, `inject`;
 //!   decision 0015, §5);
 //! - a call of a compile-time-only function, whose signature involves
-//!   `TokenSequence` (its return type; functions have no parameters yet);
+//!   `TokenSequence`: its return type or the type of a parameter (decision
+//!   0017-first-output-slice, §2);
 //! - a token-sequence literal.
 //!
 //! Each compile-time-only operation in a runtime context of a reachable
@@ -138,10 +139,34 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
 }
 
 /// Whether `function` is compile-time-only: its signature involves
-/// `TokenSequence` (decision 0016, §2).
+/// `TokenSequence`, as its return type (decision 0016, §2) or as the type
+/// of a parameter (decision 0017, §2).
 fn is_compile_time_only(db: &Database, function: FunctionId) -> bool {
     db.function_signature_now(function)
-        .is_some_and(|signature| *signature.return_type() == Type::TokenSequence)
+        .is_some_and(|signature| {
+            *signature.return_type() == Type::TokenSequence
+                || signature.params().contains(&Type::TokenSequence)
+        })
+}
+
+/// The name of the first parameter of `function` whose type is
+/// `TokenSequence`, if it has one with a name.
+fn token_sequence_param(db: &Database, function: FunctionId) -> Option<String> {
+    let ast = db.program_now();
+    let signature = db.function_signature_now(function)?;
+    let index = signature
+        .params()
+        .iter()
+        .position(|ty| *ty == Type::TokenSequence)?;
+    let list = ast.param_list(ast.function(function)?.params())?;
+    let param = ast.param(*list.params().get(index)?)?;
+    Some(param.name()?.text().to_owned())
+}
+
+/// Whether `function` has parameters.
+fn has_params(db: &Database, function: FunctionId) -> bool {
+    db.function_signature_now(function)
+        .is_some_and(|signature| !signature.params().is_empty())
 }
 
 /// The runtime calls and compile-time-only operations of the runtime
@@ -301,14 +326,26 @@ fn diagnostic(
         )),
         Operation::Call { callee, .. } => {
             let name = function_name(db, callee);
-            diagnostic
-                .with_note(format!(
+            let returns_tokens = db
+                .function_signature_now(callee)
+                .is_some_and(|signature| *signature.return_type() == Type::TokenSequence);
+            if returns_tokens {
+                diagnostic = diagnostic.with_note(format!(
                     "`{name}` returns a `TokenSequence`, which exists only at compile time"
-                ))
-                .with_help(format!(
-                    "call it from a compile-time block or a `comptime let` initializer, \
-                     e.g. `comptime let tokens = {name}();`"
-                ))
+                ));
+            }
+            if let Some(param) = token_sequence_param(db, callee) {
+                diagnostic = diagnostic.with_note(format!(
+                    "`{name}` has the parameter `{param}` of type `TokenSequence`, which exists \
+                     only at compile time"
+                ));
+            }
+            let binding = if returns_tokens { "tokens" } else { "value" };
+            let args = if has_params(db, callee) { "…" } else { "" };
+            diagnostic.with_help(format!(
+                "call it from a compile-time block or a `comptime let` initializer, \
+                 e.g. `comptime let {binding} = {name}({args});`"
+            ))
         }
         Operation::Literal(_) => {
             diagnostic.with_help("create it in a function that only compile-time code calls")
@@ -318,9 +355,9 @@ fn diagnostic(
 
 /// The call to put in a `comptime` expression instead of the intrinsic call
 /// `call` in the body of `function`, for the help of `E0048`: a call of
-/// `function` if it returns `I32` and is not `main`, so that its value can
-/// be transferred to runtime (`port()`), and otherwise the intrinsic call
-/// itself as written.
+/// `function` if it returns `I32`, has no parameters and is not `main`, so
+/// that its value can be transferred to runtime (`port()`), and otherwise
+/// the intrinsic call itself as written.
 fn compile_time_call(
     db: &Database,
     main: FunctionId,
@@ -330,7 +367,7 @@ fn compile_time_call(
     let returns_i32 = db
         .function_signature_now(function)
         .is_some_and(|signature| *signature.return_type() == Type::I32);
-    if function != main && returns_i32 {
+    if function != main && returns_i32 && !has_params(db, function) {
         return format!("{}()", function_name(db, function));
     }
     call_span(db, call)

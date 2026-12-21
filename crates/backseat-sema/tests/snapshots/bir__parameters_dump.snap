@@ -1,0 +1,48 @@
+---
+source: crates/backseat-sema/tests/bir.rs
+expression: dump(PARAMETERS)
+---
+function fn0 second(%1: Unit, %2: I32) ~> I32 {
+    local %0: I32 // return place
+    local %1: Unit // parameter u
+    local %2: I32 // parameter x
+    local %3: Unit
+    bb0:
+        %3 = copy %1
+        %0 = copy %2
+        return
+}
+
+function fn1 nothing(%1: I32) ~> Unit {
+    local %0: Unit // return place
+    local %1: I32 // parameter x
+    local %2: I32
+    bb0:
+        %2 = copy %1
+        %0 = const unit
+        return
+}
+
+function fn2 forward(%1: Unit, %2: I32) ~> I32 {
+    local %0: I32 // return place
+    local %1: Unit // parameter u
+    local %2: I32 // parameter x
+    bb0:
+        %0 = call const fn0(copy %1, copy %2) on_return bb1
+    bb1:
+        return
+}
+
+function fn3 main() ~> I32 {
+    local %0: I32 // return place
+    local %1: Unit
+    local %2: I32
+    bb0:
+        %1 = call const fn1(const 1: I32) on_return bb1
+    bb1:
+        %2 = call const fn0(const unit, const 42: I32) on_return bb2
+    bb2:
+        %0 = call const fn2(copy %1, copy %2) on_return bb3
+    bb3:
+        return
+}
