@@ -448,7 +448,7 @@ Use GitHub Actions for the initial CI workflow, running inside the pinned Nix en
 
 ### 8.1 CI workflow
 
-[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on pushes to `main`, on pull requests and on manual dispatch (`workflow_dispatch`). It has two jobs that run in parallel: **Rust checks** and **Coverage**. Both run on GitHub-hosted x86-64 Ubuntu runners. **Rust checks** installs Nix and runs every Rust command through the flake's development shell, so CI uses exactly the toolchain pinned in `flake.lock`; no rustup or apt packages are involved. The steps are:
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on pushes to `main`, on pull requests and on manual dispatch (`workflow_dispatch`). It has three jobs that run in parallel: **Rust checks**, **Coverage** and **VS Code extension**. All run on GitHub-hosted x86-64 Ubuntu runners. **Rust checks** installs Nix and runs every Rust command through the flake's development shell, so CI uses exactly the toolchain pinned in `flake.lock`; no rustup or apt packages are involved. The steps are:
 
 1. `nix flake check --no-update-lock-file` and `git diff --exit-code flake.lock`: fails if the flake needs lock file changes that were not committed.
 2. `cargo fmt --all -- --check`
@@ -461,6 +461,17 @@ Use GitHub Actions for the initial CI workflow, running inside the pinned Nix en
 `--locked` makes Cargo fail if `Cargo.lock` is missing or out of date, and `--no-update-lock-file` (passed to every `nix` command) does the same for `flake.lock`. The job sets `INSTA_UPDATE=no`, so `insta` never writes or accepts snapshots and a snapshot mismatch fails the test. The workflow needs no secrets and its token is limited to `contents: read`. All actions are pinned to full commit SHAs with the release tag in a comment; update the SHA and the comment together. Cargo's registry and `target/` are cached with `actions/cache`, keyed on `flake.lock` and the Cargo manifests; the Nix store itself is not cached and is fetched from `cache.nixos.org`. A new push to a pull request cancels the older runs for it.
 
 **Coverage** ([§7.2](#72-test-coverage), [decision 0004](../decisions/0004-test-coverage.md)) runs `cargo llvm-cov --workspace --locked --fail-under-lines 90` in the same development shell, so it fails if an instrumented test fails or total line coverage is below 90 %. It then writes a per-file table of line, region and function coverage and the list of measured test targets to the job summary, and uploads the HTML report, `lcov.info` and a JSON summary as the `coverage-report` artifact (kept 14 days). It has its own Cargo cache (key prefix `coverage-`) and does not change the working tree. No coverage data is sent to external services.
+
+**VS Code extension** ([decision 0018 §8](../decisions/0018-editor-integration.md#8-environment-and-ci)) checks the extension in `editors/vscode/` with the Node.js and npm of the same development shell. It builds no Rust code and starts no VS Code; there are no end-to-end tests in VS Code. In `editors/vscode/`, it runs:
+
+1. `npm ci`: installs exactly the versions of `package-lock.json` and fails if the lockfile does not match `package.json`.
+2. `npm run lint`: ESLint.
+3. `npm test`: compiles the sources and runs the unit tests with Node's test runner (`node --test`); further tests of the extension are added to this script.
+4. `npm run compile`: `tsc`.
+5. `npm run package`: `vsce package`, which writes the `.vsix` (not uploaded).
+6. A final check that the steps left the working tree unmodified.
+
+npm's download cache (`~/.npm`) is cached with `actions/cache`, keyed on `editors/vscode/package-lock.json` (key prefix `npm-`); `node_modules/` is not cached.
 
 To reproduce the CI job locally, run the same commands from the repository root:
 
@@ -476,6 +487,12 @@ nix develop --no-update-lock-file --command cargo build --workspace --locked
 nix develop --no-update-lock-file --command cargo test --workspace --locked
 git status --porcelain   # must print nothing
 nix develop --no-update-lock-file --command cargo llvm-cov --workspace --locked --fail-under-lines 90
+cd editors/vscode
+nix develop --no-update-lock-file --command npm ci
+nix develop --no-update-lock-file --command npm run lint
+nix develop --no-update-lock-file --command npm test
+nix develop --no-update-lock-file --command npm run compile
+nix develop --no-update-lock-file --command npm run package
 ```
 
 Inside an already active shell (`nix develop` or direnv), the `cargo` commands can be run directly, as listed in [§4.2](#42-common-rust-commands).
@@ -496,11 +513,12 @@ Branch, pull request and commit message conventions are established in [AGENTS.m
 
 ### 8.3 Dependency updates
 
-[`.github/dependabot.yml`](../../.github/dependabot.yml) makes Dependabot open version-update pull requests once per quarter for three ecosystems, all from the repository root:
+[`.github/dependabot.yml`](../../.github/dependabot.yml) makes Dependabot open version-update pull requests once per quarter for four ecosystems, all from the repository root except `npm`:
 
 | Ecosystem | Updates | Commit prefix | Grouping |
 | --- | --- | --- | --- |
 | `cargo` | `Cargo.toml` / `Cargo.lock` of the whole workspace (direct dependencies) | `build(deps)` | minor and patch updates in one pull request; breaking updates separately |
+| `npm` | `package.json` / `package-lock.json` of the VS Code extension in `editors/vscode/` (direct dependencies) | `build(deps)` | minor and patch updates in one pull request; major updates separately |
 | `github-actions` | the SHA pins in `.github/workflows/` and their version comments | `ci(deps)` | all updates in one pull request |
 | `nix` | `flake.lock` (the `nixpkgs` revision) | `build(nix)` | single input |
 
@@ -509,6 +527,7 @@ The prefixes end with `)`, so Dependabot adds `: ` and its commit subjects (for 
 Toolchain updates stay coordinated as described in [decision 0001](../decisions/0001-toolchain-versions.md#update-procedure):
 
 - Breaking (semver-major) updates of `inkwell` and `llvm-sys` are ignored, because they belong to an LLVM major change. Compatible updates within the current release line are proposed normally.
+- Minor and major updates of `@types/vscode` are ignored: its version must not exceed `engines.vscode` in the extension's `package.json`, or `vsce package` fails. Both are raised together by hand.
 - For `nixpkgs`, Dependabot only moves `flake.lock` to a newer revision of the pinned branch (`nixos-26.11`). Proposals to switch `flake.nix` to a newer `nixos-YY.MM` branch are ignored (`versions: [">= 26.12"]`). Switching branches or LLVM majors remains a manual update that follows the procedure in decision 0001.
 - A `nixpkgs` revision bump can still change the `rustc` or LLVM minor version within the branch. Before merging such a pull request, check the versions (step 2 of the procedure) and, if the `rustc` minor version changed, update `rust-version` on the same branch (step 4).
 
