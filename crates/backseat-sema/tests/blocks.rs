@@ -6,10 +6,7 @@
 //! reviewed `insta` snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
-#[expect(
-    dead_code,
-    reason = "these tests use only `parse_allowing_syntax_errors`"
-)]
+#[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
 use backseat_ast::DeclId;

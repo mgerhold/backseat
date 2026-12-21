@@ -10,34 +10,15 @@
 #[path = "support/guarantees.rs"]
 mod guarantees;
 
+#[path = "support/cases.rs"]
+mod cases;
+
+#[path = "support/generate.rs"]
+mod generate;
+
+use cases::{assert_formats, cases};
+use generate::{Random, declarations};
 use guarantees::{assert_guarantees, format};
-
-/// Declares before/after cases: one test per case, and [`CASES`] with all of them.
-macro_rules! cases {
-    ($($(#[doc = $doc:literal])* $name:ident: $input:expr => $expected:expr;)*) => {
-        $(
-            $(#[doc = $doc])*
-            #[test]
-            fn $name() {
-                assert_formats($input, $expected);
-            }
-        )*
-
-        /// The name, input and expected output of every case.
-        const CASES: &[(&str, &str, &str)] = &[$((stringify!($name), $input, $expected)),*];
-    };
-}
-
-/// Asserts that `input` is formatted to `expected`.
-fn assert_formats(input: &str, expected: &str) {
-    let formatted = format(input);
-    assert_eq!(
-        formatted.text(),
-        expected,
-        "\n--- input ---\n{input}\n--- actual ---\n{}\n--- expected ---\n{expected}",
-        formatted.text()
-    );
-}
 
 cases! {
     // §3 Blank lines (decision 0017, §9: requirement 1).
@@ -528,39 +509,12 @@ const TEMPLATES: &[&[&str]] = &[
     ],
 ];
 
-/// A deterministic pseudo-random number generator (a 64-bit linear congruential generator).
-struct Random(u64);
-
-impl Random {
-    /// The next number below `bound`.
-    fn below(&mut self, bound: usize) -> usize {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        usize::try_from(self.0 >> 33).unwrap() % bound
-    }
-}
-
 #[test]
 fn generated_inputs_satisfy_the_guarantees() {
     let mut random = Random(256);
     let mut valid_with_comments = 0;
     for _ in 0..2000 {
-        let mut input = String::new();
-        for _ in 0..random.below(4) {
-            for token in TEMPLATES[random.below(TEMPLATES.len())] {
-                input.push_str(token);
-                if random.below(40) == 0 {
-                    input.push_str(PIECES[random.below(PIECES.len())]);
-                } else if random.below(3) == 0 {
-                    input.push_str(TRIVIA[random.below(TRIVIA.len())]);
-                } else if random.below(2) == 0 {
-                    input.push(' ');
-                }
-            }
-            input.push_str(["\n", "\n\n", " ", ""][random.below(4)]);
-        }
+        let input = declarations(&mut random, TEMPLATES, PIECES, TRIVIA);
         let output = assert_guarantees(&input);
         if format(&input).diagnostics().is_empty() && output.contains("/*") && output != input {
             valid_with_comments += 1;

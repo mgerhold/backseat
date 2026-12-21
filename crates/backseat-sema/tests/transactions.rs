@@ -7,12 +7,12 @@
 //! snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
-#[expect(dead_code, reason = "these tests use only `parse`")]
+#[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
-use backseat_ast::{Ast, DeclId, FunctionId};
+use backseat_ast::{Ast, DeclId};
 use backseat_ir::FuncId;
-use backseat_sema::{BlockResult, CheckedBir, Definition, Value};
+use backseat_sema::{BlockResult, CheckedBir, Value};
 use common::Analyzed;
 
 impl Analyzed {
@@ -41,14 +41,6 @@ impl Analyzed {
                 DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => None,
             })
             .collect()
-    }
-
-    /// The function of the program named `name`.
-    fn function(&self, name: &str) -> FunctionId {
-        match self.db.lookup(name).unwrap() {
-            Some(Definition::Function(id)) => id,
-            other => panic!("`{name}` is not a function: {other:?}"),
-        }
     }
 }
 

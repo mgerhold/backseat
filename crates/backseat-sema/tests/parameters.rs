@@ -9,15 +9,11 @@
 
 mod common;
 
-use backseat_base::Span;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode};
 use backseat_sema::{
     CheckedBir, Definition, EvaluationSite, FunctionSignature, InterpretError, Type, Value,
 };
 use common::Analyzed;
-
-/// A one-based line and column.
-type Position = (u32, u32);
 
 impl Analyzed {
     /// Parses and lowers the file `text`, which has no syntax errors.
@@ -25,67 +21,17 @@ impl Analyzed {
         Self::parse("parameters.bs", text)
     }
 
-    /// The source text of `span`.
-    fn text(&self, span: Span) -> &str {
-        self.sources.resolve(span).unwrap()
-    }
-
-    /// The one-based line and column at which `span` starts.
-    fn position(&self, span: Span) -> (u32, u32) {
-        let line_col = self
-            .sources
-            .line_col(span.file(), span.range().start())
-            .unwrap();
-        (line_col.line() + 1, line_col.column() + 1)
-    }
-
-    /// The position of the primary label of `diagnostic` and the positions of its secondary
-    /// labels with their messages.
-    fn labels(&self, diagnostic: &Diagnostic) -> (Position, Vec<(Position, String)>) {
-        let primary = self.position(diagnostic.primary_label().unwrap().span());
-        let secondary = diagnostic
-            .secondary_labels()
-            .iter()
-            .map(|label| (self.position(label.span()), label.message().to_owned()))
-            .collect();
-        (primary, secondary)
-    }
-
-    /// The only diagnostic of the file.
-    fn single(&self) -> &Diagnostic {
-        let [diagnostic] = self.db.diagnostics().unwrap() else {
-            panic!(
-                "expected one diagnostic: {:#?}",
-                self.db.diagnostics().unwrap()
-            );
-        };
-        diagnostic
-    }
-
     /// The signature of the function named `name`.
     fn signature(&self, name: &str) -> FunctionSignature {
-        let Some(Definition::Function(function)) = self.db.lookup(name).unwrap() else {
-            panic!("`{name}` is not a function");
-        };
-        self.db.function_signature(function).unwrap().unwrap()
+        self.db
+            .function_signature(self.function(name))
+            .unwrap()
+            .unwrap()
     }
 
     /// The result of the interpreted `main`.
     fn interpret_main(&self) -> Result<Value, InterpretError> {
-        let Some(Definition::Function(main)) = self.db.lookup("main").unwrap() else {
-            panic!("no `main`");
-        };
-        self.db.interpret(main).unwrap()
-    }
-
-    /// The program's BIR, which must exist.
-    fn assert_builds(&self) {
-        assert_eq!(self.codes(), Vec::<&str>::new(), "{}", self.rendered());
-        assert!(
-            matches!(self.db.bir().unwrap(), CheckedBir::Built(_)),
-            "{:?}",
-            self.db.bir().unwrap()
-        );
+        self.db.interpret(self.function("main")).unwrap()
     }
 }
 

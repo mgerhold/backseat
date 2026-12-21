@@ -177,8 +177,8 @@ fn example(name: &str) -> PathBuf {
 }
 
 /// Builds the example `name` into a fresh directory, runs the executable and returns the
-/// compilation and the exit code.
-fn build_and_run_example(name: &str) -> (Compilation, Option<i32>) {
+/// compilation, the exit code and the standard output.
+fn build_and_run_example(name: &str) -> (Compilation, Option<i32>, String) {
     let dir = TempDir::new().unwrap();
     let output = dir.path().join("program");
     let options = BuildOptions {
@@ -191,7 +191,8 @@ fn build_and_run_example(name: &str) -> (Compilation, Option<i32>) {
     let outcome = compilation.build(&options).unwrap();
 
     assert_eq!(outcome, BuildOutcome::Executable(output.clone()), "{name}");
-    (compilation, run(&output).code())
+    let (status, stdout) = run_capturing_stdout(&output);
+    (compilation, status.code(), stdout)
 }
 
 /// The BIR dump of `compilation` after the signature of `main`: the body of `main` and the
@@ -207,12 +208,12 @@ fn examples_build_and_exit_with_42() {
     // The compile-time examples produce the same exit status as their runtime counterpart
     // `answer.bs`, and the runtime body of `main` contains the value computed at compile time
     // instead of a call of `answer` (`fn0`) at that site (roadmap §4).
-    let (runtime, status) = build_and_run_example("answer.bs");
+    let (runtime, status, _) = build_and_run_example("answer.bs");
     assert_eq!(status, Some(42));
     let main = bir_of_main(&runtime);
     assert!(main.contains("%0 = call const fn0()"), "{main}");
     for name in ["comptime-answer.bs", "comptime-let.bs"] {
-        let (compilation, status) = build_and_run_example(name);
+        let (compilation, status, _) = build_and_run_example(name);
         assert_eq!(status, Some(42), "{name}");
         let main = bir_of_main(&compilation);
         assert!(main.contains("%0 = const 42: I32"), "{name}: {main}");
@@ -249,7 +250,7 @@ fn inject_examples_build_and_exit_with_42() {
             "function fn1 answer() ~> I32 { // injected by comptime@9:1 at 2:5\n",
         ),
     ] {
-        let (compilation, status) = build_and_run_example(name);
+        let (compilation, status, _) = build_and_run_example(name);
         assert_eq!(status, Some(42), "{name}");
         let bir = bir(&compilation);
         assert!(bir.contains(answer), "{name}: {bir}");
@@ -263,21 +264,9 @@ fn first_output_example_prints_hi_and_exits_with_0() {
     // The reference program of Milestone 3a.1 (roadmap §5.1.1, criterion 1; decision 0017,
     // Examples): `putchar` is linked against the C library, and its output is flushed when the
     // program exits.
-    let dir = TempDir::new().unwrap();
-    let output = dir.path().join("hi");
-    let options = BuildOptions {
-        output: Some(output.clone()),
-        temp_root: Some(dir.path().to_owned()),
-        ..BuildOptions::default()
-    };
-    let compilation = Compilation::load(example("hi.bs")).unwrap();
+    let (compilation, status, stdout) = build_and_run_example("hi.bs");
     assert!(!compilation.has_errors().unwrap());
-
-    let outcome = compilation.build(&options).unwrap();
-
-    assert_eq!(outcome, BuildOutcome::Executable(output.clone()));
-    let (status, stdout) = run_capturing_stdout(&output);
-    assert_eq!(status.code(), Some(0));
+    assert_eq!(status, Some(0));
     assert_eq!(stdout, "Hi\n");
     // The extern function is `fn0` in the program table, and `main` calls it.
     let bir = bir(&compilation);

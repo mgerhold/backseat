@@ -10,56 +10,18 @@
 
 mod common;
 
-use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::{FuncId, TerminatorKind};
 use backseat_sema::{
     BlockFailure, BlockResult, CheckedBir, CheckedFunctionBir, Definition, EvaluationErrorKind,
     InterpretError, Refusal, Type, Value,
 };
-use common::Analyzed;
-
-/// A one-based line and column.
-type Position = (u32, u32);
+use common::{Analyzed, Position};
 
 impl Analyzed {
     /// Parses and lowers the file `text`, which has no syntax errors.
     fn new(text: &str) -> Self {
         Self::parse("externs.bs", text)
-    }
-
-    /// The one-based line and column at which `span` starts.
-    fn position(&self, span: Span) -> Position {
-        let line_col = self
-            .sources
-            .line_col(span.file(), span.range().start())
-            .unwrap();
-        (line_col.line() + 1, line_col.column() + 1)
-    }
-
-    /// The source text of `span`.
-    fn text(&self, span: Span) -> &str {
-        self.sources.resolve(span).unwrap()
-    }
-
-    /// The position of the primary label of `diagnostic` and the positions of its secondary
-    /// labels with their messages.
-    fn labels(&self, diagnostic: &Diagnostic) -> (Position, Vec<(Position, String)>) {
-        let primary = self.position(diagnostic.primary_label().unwrap().span());
-        let secondary = diagnostic
-            .secondary_labels()
-            .iter()
-            .map(|label| (self.position(label.span()), label.message().to_owned()))
-            .collect();
-        (primary, secondary)
-    }
-
-    /// The only diagnostic of the file.
-    fn single(&self) -> &Diagnostic {
-        let [diagnostic] = self.db.diagnostics().unwrap() else {
-            panic!("expected one diagnostic:\n{}", self.rendered());
-        };
-        diagnostic
     }
 
     /// The positions of the primary labels of all diagnostics with their codes.
@@ -75,24 +37,6 @@ impl Analyzed {
                 )
             })
             .collect()
-    }
-
-    /// The program's BIR, which must exist.
-    fn assert_builds(&self) {
-        assert_eq!(self.codes(), Vec::<&str>::new(), "{}", self.rendered());
-        assert!(
-            matches!(self.db.bir().unwrap(), CheckedBir::Built(_)),
-            "{:?}",
-            self.db.bir().unwrap()
-        );
-    }
-
-    /// The function named `name`.
-    fn function(&self, name: &str) -> backseat_ast::FunctionId {
-        let Some(Definition::Function(function)) = self.db.lookup(name).unwrap() else {
-            panic!("`{name}` is not a function");
-        };
-        function
     }
 }
 

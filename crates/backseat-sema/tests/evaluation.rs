@@ -8,18 +8,15 @@
 //! `tests/snapshots/`. ASTs are built by parsing and lowering source text.
 #![cfg(test)]
 
-#[expect(
-    dead_code,
-    reason = "these tests use only `parse_allowing_syntax_errors`"
-)]
+#[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
-use backseat_ast::{Expr, FunctionId, Stmt};
+use backseat_ast::{Expr, Stmt};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode};
 use backseat_ir::FuncId;
 use backseat_sema::{
-    Canceled, CheckedBir, CheckedFunctionBir, Definition, EvaluationFailure, EvaluationSite,
-    ExecutionPolicy, Value,
+    Canceled, CheckedBir, CheckedFunctionBir, EvaluationFailure, EvaluationSite, ExecutionPolicy,
+    Value,
 };
 use common::Analyzed;
 
@@ -48,14 +45,6 @@ impl Analyzed {
         let mut analyzed = Self::new(text);
         analyzed.db.set_execution_policy(policy);
         analyzed
-    }
-
-    /// The declared function with the given name.
-    fn function(&self, name: &str) -> FunctionId {
-        match self.db.lookup(name).unwrap() {
-            Some(Definition::Function(id)) => id,
-            other => panic!("`{name}` is not a function: {other:?}"),
-        }
     }
 
     /// The evaluation sites of the function `name`: its statements, then a
