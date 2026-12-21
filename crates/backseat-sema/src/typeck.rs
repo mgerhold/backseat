@@ -17,14 +17,14 @@ use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
     ArgumentList, Block, ComptimeBlockId, Expr, ExprId, ExternFunction, Function, IntValue, Param,
-    ParamList, Stmt, TypeExprId,
+    Stmt, TypeExprId,
 };
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
 
 use crate::database::{Database, Definition};
-use crate::resolve::{callable_name_span, check_name_use, node_span, with_primary};
+use crate::resolve::{callable_name, callable_name_span, check_name_use, node_span, with_primary};
 use crate::scope::Context;
 use crate::ty::{Callable, Type};
 use crate::walk::{ExprWalk, WalkEvent};
@@ -614,27 +614,7 @@ fn check_function_arguments(
     };
     let params = signature.params();
     if args.len() != params.len() {
-        let supplied = match args.len() {
-            1 => "1 argument was supplied".to_owned(),
-            count => format!("{count} arguments were supplied"),
-        };
-        let (takes, label) = match params.len() {
-            0 => ("0 arguments".to_owned(), "expected no arguments".to_owned()),
-            1 => ("1 argument".to_owned(), "expected 1 argument".to_owned()),
-            count => (
-                format!("{count} arguments"),
-                format!("expected {count} arguments"),
-            ),
-        };
-        let mut diagnostic = with_primary(
-            Diagnostic::error(format!(
-                "{} takes {takes} but {supplied}",
-                describe(db, &callee_type)
-            ))
-            .with_code(WRONG_ARGUMENT_COUNT),
-            args.provenance().span(),
-            &label,
-        );
+        let mut diagnostic = wrong_argument_count(&describe(db, &callee_type), params.len(), args);
         if let Some(span) = callable_name_span(db, function) {
             diagnostic = diagnostic.with_secondary_label(span, "function defined here");
         }
@@ -642,30 +622,16 @@ fn check_function_arguments(
         return;
     }
     let param_types = param_type_exprs(db, function);
-    for (index, (&arg, expected)) in args.iter().zip(params).enumerate() {
-        let Some(found) = db.type_of_now(arg) else {
-            continue;
-        };
-        if expected.is_error() || found.is_error() || found == *expected {
-            continue;
-        }
-        let expected_text = describe(db, expected);
-        let mut diagnostic = with_primary(
-            Diagnostic::error(format!(
-                "mismatched types: expected {expected_text}, found {}",
-                describe(db, &found)
-            ))
-            .with_code(MISMATCHED_TYPES),
-            node_span(db, arg.into()),
-            &format!("expected {expected_text}"),
+    for (index, _, diagnostic) in mismatched_arguments(db, args, params.iter().cloned()) {
+        diagnostics.push(
+            match param_types
+                .get(index)
+                .and_then(|&ty| node_span(db, ty.into()))
+            {
+                Some(span) => diagnostic.with_secondary_label(span, "parameter declared here"),
+                None => diagnostic,
+            },
         );
-        if let Some(span) = param_types
-            .get(index)
-            .and_then(|&ty| node_span(db, ty.into()))
-        {
-            diagnostic = diagnostic.with_secondary_label(span, "parameter declared here");
-        }
-        diagnostics.push(diagnostic);
     }
 }
 
@@ -677,8 +643,7 @@ fn param_type_exprs(db: &Database, function: Callable) -> Vec<TypeExprId> {
         Callable::Extern(function) => ast.extern_function(function).map(ExternFunction::params),
     };
     params
-        .and_then(|params| ast.param_list(params))
-        .map_or(&[][..], ParamList::params)
+        .map_or(&[][..], |params| ast.params(params))
         .iter()
         .filter_map(|&param| ast.param(param).map(Param::ty))
         .collect()
@@ -704,48 +669,79 @@ fn check_intrinsic_arguments(
     }
     let params = intrinsic.params();
     if args.len() != params.len() {
-        let supplied = match args.len() {
-            1 => "1 argument was supplied".to_owned(),
-            count => format!("{count} arguments were supplied"),
-        };
-        let expected = match params.len() {
-            1 => "1 argument".to_owned(),
-            count => format!("{count} arguments"),
-        };
-        diagnostics.push(with_primary(
-            Diagnostic::error(format!(
-                "intrinsic `{intrinsic}` takes {expected} but {supplied}"
-            ))
-            .with_code(WRONG_ARGUMENT_COUNT),
-            args.provenance().span(),
-            &format!("expected {expected}"),
+        diagnostics.push(wrong_argument_count(
+            &format!("intrinsic `{intrinsic}`"),
+            params.len(),
+            args,
         ));
         return;
     }
-    for (&arg, &param) in args.iter().zip(params) {
-        let expected = intrinsic_type(param);
+    let params = params.iter().map(|&param| intrinsic_type(param));
+    for (_, expected, diagnostic) in mismatched_arguments(db, args, params) {
+        diagnostics.push(diagnostic.with_note(format!(
+            "the parameter of `{intrinsic}` has type {}",
+            describe(db, &expected)
+        )));
+    }
+}
+
+/// The diagnostic `E0010` for the argument list `args` of a call of
+/// `callee`, described as in ``function `pick` `` or ``intrinsic
+/// `read_env` ``, which takes `param_count` arguments, a number other than
+/// the number of `args`. The primary label is on the argument list; the
+/// caller adds its own labels.
+fn wrong_argument_count(callee: &str, param_count: usize, args: &ArgumentList) -> Diagnostic {
+    let supplied = match args.len() {
+        1 => "1 argument was supplied".to_owned(),
+        count => format!("{count} arguments were supplied"),
+    };
+    let (takes, label) = match param_count {
+        0 => ("0 arguments".to_owned(), "expected no arguments".to_owned()),
+        1 => ("1 argument".to_owned(), "expected 1 argument".to_owned()),
+        count => (
+            format!("{count} arguments"),
+            format!("expected {count} arguments"),
+        ),
+    };
+    with_primary(
+        Diagnostic::error(format!("{callee} takes {takes} but {supplied}"))
+            .with_code(WRONG_ARGUMENT_COUNT),
+        args.provenance().span(),
+        &label,
+    )
+}
+
+/// The diagnostics `E0012` for the arguments `args` of a call whose types
+/// are not the types `params` of their parameters, each with the index of
+/// the argument and the parameter's type. The primary label is on the
+/// argument; the caller adds its own labels and notes. An argument or a
+/// parameter with the error type is not reported.
+fn mismatched_arguments(
+    db: &Database,
+    args: &ArgumentList,
+    params: impl IntoIterator<Item = Type>,
+) -> Vec<(usize, Type, Diagnostic)> {
+    let mut mismatches = Vec::new();
+    for (index, (&arg, expected)) in args.iter().zip(params).enumerate() {
         let Some(found) = db.type_of_now(arg) else {
             continue;
         };
-        if found.is_error() || found == expected {
+        if expected.is_error() || found.is_error() || found == expected {
             continue;
         }
         let expected_text = describe(db, &expected);
-        diagnostics.push(
-            with_primary(
-                Diagnostic::error(format!(
-                    "mismatched types: expected {expected_text}, found {}",
-                    describe(db, &found)
-                ))
-                .with_code(MISMATCHED_TYPES),
-                node_span(db, arg.into()),
-                &format!("expected {expected_text}"),
-            )
-            .with_note(format!(
-                "the parameter of `{intrinsic}` has type {expected_text}"
-            )),
+        let diagnostic = with_primary(
+            Diagnostic::error(format!(
+                "mismatched types: expected {expected_text}, found {}",
+                describe(db, &found)
+            ))
+            .with_code(MISMATCHED_TYPES),
+            node_span(db, arg.into()),
+            &format!("expected {expected_text}"),
         );
+        mismatches.push((index, expected, diagnostic));
     }
+    mismatches
 }
 
 /// Describes a type for a diagnostic message: `` `I32` ``, `` `Unit` ``,
@@ -756,18 +752,9 @@ fn describe(db: &Database, ty: &Type) -> String {
         Type::I32 => "`I32`".to_owned(),
         Type::Unit => "`Unit`".to_owned(),
         Type::TokenSequence => "`TokenSequence`".to_owned(),
-        Type::Function(function) => db
-            .program_now()
-            .function(*function)
-            .and_then(Function::name)
-            .map_or_else(
-                || "a function".to_owned(),
-                |name| format!("function `{}`", name.text()),
-            ),
-        Type::ExternFunction(function) => db
-            .program_now()
-            .extern_function(*function)
-            .and_then(ExternFunction::name)
+        Type::Function(_) | Type::ExternFunction(_) => ty
+            .callable()
+            .and_then(|function| callable_name(db, function))
             .map_or_else(
                 || "a function".to_owned(),
                 |name| format!("function `{}`", name.text()),

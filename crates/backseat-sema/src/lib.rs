@@ -85,6 +85,8 @@
 //!   naming the frames of an [`EvaluationError`].
 //! - [`Database::extern_function_of`]: the extern function with a BIR
 //!   function ID.
+//! - [`Database::declaration_of`]: the function or extern function with a
+//!   BIR function ID, for naming either.
 //! - [`Database::type_of`]: the [`Type`] of an expression in a body.
 //! - [`Database::token_sequence`]: the token-sequence literal that a
 //!   [`TokenSequenceHandle`] refers to.

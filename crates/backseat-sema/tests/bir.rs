@@ -7,7 +7,9 @@
 //! tests (#79), so this crate does not depend on the LLVM backend.
 #![cfg(test)]
 
-use backseat_ast::{Ast, Block, Expr, Function, Ident, ParamList, Provenance, TypeExpr, lower};
+use backseat_ast::{
+    Ast, Block, DeclId, Expr, Function, Ident, ParamList, Provenance, TypeExpr, lower,
+};
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostics;
 use backseat_ir::{FuncId, Program, StatementKind, TerminatorKind};
@@ -380,6 +382,27 @@ fn extern_functions_are_numbered_with_the_functions_in_declaration_order() {
         analyzed.db.extern_function_of(FuncId::new(5)).unwrap(),
         None
     );
+    // `declaration_of` finds both kinds, and the program names them.
+    let Some(Definition::Function(print)) = analyzed.db.lookup("print").unwrap() else {
+        panic!("`print` is no function");
+    };
+    assert_eq!(
+        analyzed.db.declaration_of(FuncId::new(0)).unwrap(),
+        Some(DeclId::ExternFunction(putchar))
+    );
+    assert_eq!(
+        analyzed.db.declaration_of(FuncId::new(1)).unwrap(),
+        Some(DeclId::Function(print))
+    );
+    assert_eq!(analyzed.db.declaration_of(FuncId::new(5)).unwrap(), None);
+    let program = analyzed.db.program().unwrap();
+    let declared: Vec<_> = (0..5)
+        .map(|index| {
+            let decl = analyzed.db.declaration_of(FuncId::new(index)).unwrap();
+            program.decl_name(decl.unwrap()).unwrap().text().to_owned()
+        })
+        .collect();
+    assert_eq!(declared, ["putchar", "print", "flush", "answer", "main"]);
 }
 
 #[test]

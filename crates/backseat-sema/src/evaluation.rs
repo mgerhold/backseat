@@ -1709,11 +1709,11 @@ fn func_id(db: &Database, function: FunctionId) -> Option<FuncId> {
 }
 
 /// The name of the BIR function `id` for a diagnostic: the name of the
-/// function, or the ID if it has none.
+/// function or extern function, or the ID if it has none.
 fn function_name(db: &Database, id: FuncId) -> String {
-    db.function_of_now(id)
-        .and_then(|function| ast_function_name(db, function))
-        .unwrap_or_else(|| id.to_string())
+    db.declaration_of_now(id)
+        .and_then(|decl| db.program_now().decl_name(decl))
+        .map_or_else(|| id.to_string(), |name| name.text().to_owned())
 }
 
 /// The name of the function `function` of the input, if it has one.
@@ -1776,7 +1776,7 @@ fn extern_call_diagnostic(
 ) -> Diagnostic {
     let diagnostic = Diagnostic::error(format!(
         "`{}` can't be called at compile time",
-        extern_function_name(db, function)
+        function_name(db, function)
     ))
     .with_code(EXTERN_CALL);
     // The innermost entry of the stack is the refused call (decision record
@@ -1799,17 +1799,6 @@ fn extern_call_diagnostic(
              the compile-time interpreter cannot call C functions",
         )
         .with_help("call it only from code that runs at runtime")
-}
-
-/// The name of the extern function with the BIR function ID `id` for a
-/// diagnostic, or the ID if it has none.
-fn extern_function_name(db: &Database, id: FuncId) -> String {
-    db.bir_signatures()
-        .as_ref()
-        .ok()
-        .and_then(|signatures| signatures.extern_function(id))
-        .and_then(|function| db.program_now().extern_function(function)?.name())
-        .map_or_else(|| id.to_string(), |name| name.text().to_owned())
 }
 
 /// `diagnostic` with one secondary label per frame of the error's stack

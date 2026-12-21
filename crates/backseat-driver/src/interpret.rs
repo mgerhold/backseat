@@ -36,11 +36,11 @@ pub enum InterpretOutcome {
 /// The name of the extern function with the BIR function ID `id` in the constructed program of
 /// `db`, which includes injected declarations, or its ID if it has none.
 pub(crate) fn extern_function_name(db: &Database, id: FuncId) -> String {
-    // The run has constructed the program, so the query is not canceled.
-    db.extern_function_of(id)
+    // The run has constructed the program, so the queries are not canceled.
+    db.declaration_of(id)
         .ok()
         .flatten()
-        .and_then(|function| db.program().ok()?.extern_function(function)?.name())
+        .and_then(|decl| db.program().ok()?.decl_name(decl))
         .map_or_else(|| id.to_string(), |name| name.text().to_owned())
 }
 

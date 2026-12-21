@@ -1295,6 +1295,43 @@ fn milestone_3a1_nodes_have_the_spans_of_their_source() {
 }
 
 #[test]
+fn declarations_have_their_names_and_parameter_lists_their_parameters() {
+    let (_, ast) = lower_text(
+        "unsafe extern function putchar(c: I32) ~> I32;\n\
+         function pick(first: I32, second: I32) ~> I32 { second }\n\
+         comptime { }\n\
+         function (x: I32) ~> I32 { x }",
+    );
+    let decls: Vec<DeclId> = ast.decls().collect();
+    let names: Vec<_> = decls
+        .iter()
+        .map(|&decl| ast.decl_name(decl).map(|name| name.text().to_owned()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            Some("putchar".to_owned()),
+            Some("pick".to_owned()),
+            None,
+            None
+        ]
+    );
+    let param_names = |list: ParamListId| -> Vec<String> {
+        ast.params(list)
+            .iter()
+            .map(|&param| ast.param(param).unwrap().name().unwrap().text().to_owned())
+            .collect()
+    };
+    let (_, putchar) = ast.extern_functions().next().unwrap();
+    assert_eq!(param_names(putchar.params()), ["c"]);
+    let (_, pick) = ast.functions().next().unwrap();
+    assert_eq!(param_names(pick.params()), ["first", "second"]);
+    // A parameter list that does not exist has no parameters.
+    let empty = Ast::new(ast.root_provenance().clone());
+    assert_eq!(empty.params(pick.params()), []);
+}
+
+#[test]
 fn injected_extern_declarations_are_lowered_with_injected_provenance() {
     // Decision 0017 allows `inject` to generate extern declarations (§3); they are lowered like
     // those of the file, detached and with the provenance of injected declarations.

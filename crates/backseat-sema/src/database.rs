@@ -94,6 +94,16 @@ impl Definition {
             | Self::Intrinsic(_) => false,
         }
     }
+
+    /// The function that the name denotes, if it denotes a function or an
+    /// extern function, like [`Type::callable`].
+    pub(crate) const fn callable(&self) -> Option<Callable> {
+        match self {
+            Self::Function(function) => Some(Callable::Function(*function)),
+            Self::ExternFunction(function) => Some(Callable::Extern(*function)),
+            Self::BuiltinType(_) | Self::Binding(_) | Self::Param(_) | Self::Intrinsic(_) => None,
+        }
+    }
 }
 
 /// The signature of a function declaration or an extern declaration: the
@@ -572,6 +582,25 @@ impl Database {
         Ok(self.function_of_now(id))
     }
 
+    /// The declaration of the program with the BIR function ID `id`, a
+    /// function or an extern function (decision 0017-first-output-slice,
+    /// §7), as [`function_of`](Self::function_of) and
+    /// [`extern_function_of`](Self::extern_function_of) find it. Its name in
+    /// the [program](Self::program) is [`Ast::decl_name`]. It never
+    /// evaluates.
+    ///
+    /// The inner result is `None` if the program has no function or extern
+    /// function with this ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn declaration_of(&self, id: FuncId) -> Result<Option<DeclId>, Canceled> {
+        self.construct()?;
+        Ok(self.declaration_of_now(id))
+    }
+
     /// The extern function of the program with the BIR function ID `id`
     /// (decision 0017-first-output-slice, §7): extern functions are
     /// numbered together with the other functions, in declaration order
@@ -587,11 +616,10 @@ impl Database {
     /// canceled.
     pub fn extern_function_of(&self, id: FuncId) -> Result<Option<ExternFunctionId>, Canceled> {
         self.construct()?;
-        Ok(self
-            .bir_signatures()
-            .as_ref()
-            .ok()
-            .and_then(|signatures| signatures.extern_function(id)))
+        Ok(match self.declaration_of_now(id) {
+            Some(DeclId::ExternFunction(function)) => Some(function),
+            Some(DeclId::Function(_) | DeclId::ComptimeBlock(_)) | None => None,
+        })
     }
 
     /// The type of an expression in a function body or a compile-time
@@ -1101,8 +1129,7 @@ impl Database {
         let function = self.program_now().function(function)?;
         let params = self
             .program_now()
-            .param_list(function.params())
-            .map_or(&[][..], backseat_ast::ParamList::params)
+            .params(function.params())
             .iter()
             .map(|&param| {
                 self.program_now()
@@ -1128,19 +1155,16 @@ impl Database {
         function: ExternFunctionId,
     ) -> Option<FunctionSignature> {
         let function = self.program_now().extern_function(function)?;
-        let c_type = |ty: Type, is_param: bool| match ty {
-            Type::TokenSequence => Type::Error,
-            Type::Unit if is_param => Type::Error,
-            ty @ (Type::I32
-            | Type::Unit
-            | Type::Function(_)
-            | Type::ExternFunction(_)
-            | Type::Error) => ty,
+        let c_type = |ty: Type, is_param: bool| {
+            if ty.has_c_counterpart(is_param) {
+                ty
+            } else {
+                Type::Error
+            }
         };
         let params = self
             .program_now()
-            .param_list(function.params())
-            .map_or(&[][..], backseat_ast::ParamList::params)
+            .params(function.params())
             .iter()
             .map(|&param| {
                 self.program_now()
@@ -1168,7 +1192,20 @@ impl Database {
     /// The function with the BIR function ID `id`, as the program stands
     /// now (see [`function_of`](Self::function_of)).
     pub(crate) fn function_of_now(&self, id: FuncId) -> Option<FunctionId> {
-        self.bir_signatures().as_ref().ok()?.function(id)
+        match self.declaration_of_now(id)? {
+            DeclId::Function(function) => Some(function),
+            DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => None,
+        }
+    }
+
+    /// The declaration with the BIR function ID `id`, as the program stands
+    /// now (see [`declaration_of`](Self::declaration_of)).
+    pub(crate) fn declaration_of_now(&self, id: FuncId) -> Option<DeclId> {
+        self.bir_signatures()
+            .as_ref()
+            .ok()?
+            .entry(id)
+            .map(DeclId::from)
     }
 
     /// The type of the expression `expr`, as the program stands now (see

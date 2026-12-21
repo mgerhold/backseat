@@ -35,20 +35,13 @@ impl FileScope {
     pub(crate) fn build(ast: &Ast) -> Self {
         let mut scope = Self::default();
         for decl in ast.decls() {
-            let (name, definition) = match decl {
-                DeclId::Function(id) => (
-                    ast.function(id).and_then(Function::name),
-                    Definition::Function(id),
-                ),
-                DeclId::ExternFunction(id) => (
-                    ast.extern_function(id)
-                        .and_then(backseat_ast::ExternFunction::name),
-                    Definition::ExternFunction(id),
-                ),
-                DeclId::ComptimeBlock(_) => continue,
-            };
-            let Some(name) = name else {
+            let Some(name) = ast.decl_name(decl) else {
                 continue;
+            };
+            let definition = match decl {
+                DeclId::Function(id) => Definition::Function(id),
+                DeclId::ExternFunction(id) => Definition::ExternFunction(id),
+                DeclId::ComptimeBlock(_) => continue,
             };
             if !scope.by_name.contains_key(name.text()) {
                 if let Definition::Function(id) = definition {
@@ -343,10 +336,7 @@ impl Scope<'_, '_> {
 /// the same name, the first one. A parameter without a name is left out.
 fn params<'ast>(ast: &'ast Ast, function: &Function) -> HashMap<&'ast str, ParamId> {
     let mut params = HashMap::new();
-    for &id in ast
-        .param_list(function.params())
-        .map_or(&[][..], backseat_ast::ParamList::params)
-    {
+    for &id in ast.params(function.params()) {
         if let Some(name) = ast.param(id).and_then(Param::name) {
             params.entry(name.text()).or_insert(id);
         }

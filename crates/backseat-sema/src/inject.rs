@@ -280,14 +280,7 @@ fn empty(closer: Option<Span>) -> InjectionProblem {
 /// of the same call. Names of the built-in scope are no duplicates.
 fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
     let mut declared: HashMap<String, Option<Span>> = HashMap::new();
-    let names = ast
-        .functions()
-        .filter_map(|(_, function)| function.name())
-        .chain(
-            ast.extern_functions()
-                .filter_map(|(_, function)| function.name()),
-        );
-    for name in names {
+    for name in ast.decls().filter_map(|decl| ast.decl_name(decl)) {
         declared
             .entry(name.text().to_owned())
             .or_insert_with(|| name.provenance().span());

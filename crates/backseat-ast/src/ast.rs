@@ -14,7 +14,8 @@ use crate::id::{
     NodeKind, ParamId, ParamListId, StmtId, TypeExprId,
 };
 use crate::node::{
-    Binding, Block, ComptimeBlock, Expr, ExternFunction, Function, Param, ParamList, Stmt, TypeExpr,
+    Binding, Block, ComptimeBlock, Expr, ExternFunction, Function, Ident, Param, ParamList, Stmt,
+    TypeExpr,
 };
 use crate::provenance::Provenance;
 
@@ -647,6 +648,18 @@ impl Ast {
         self.comptime_blocks.get(id.index())
     }
 
+    /// The declared name of the function or extern declaration `id`, or
+    /// `None` if the declaration does not exist, has no name (from
+    /// erroneous source) or is a compile-time block, which has none.
+    #[must_use]
+    pub fn decl_name(&self, id: DeclId) -> Option<&Ident> {
+        match id {
+            DeclId::Function(id) => self.function(id)?.name(),
+            DeclId::ExternFunction(id) => self.extern_function(id)?.name(),
+            DeclId::ComptimeBlock(_) => None,
+        }
+    }
+
     /// The name of a compile-time block in diagnostics, dumps and internal
     /// errors: `comptime@L:C`, the one-based line and column of its
     /// `comptime` keyword (decision 0013, §1).
@@ -707,6 +720,13 @@ impl Ast {
     #[must_use]
     pub fn param_list(&self, id: ParamListId) -> Option<&ParamList> {
         self.param_lists.get(id.index())
+    }
+
+    /// The parameters of the parameter list with the ID, in order; none if
+    /// the list does not exist.
+    #[must_use]
+    pub fn params(&self, id: ParamListId) -> &[ParamId] {
+        self.param_list(id).map_or(&[], ParamList::params)
     }
 
     /// The parameter with the ID, or `None` if it does not exist.

@@ -491,19 +491,12 @@ impl Compilation {
         let constructed = self.database.program().map_err(InternalError::from)?;
         let lines = self.line_index()?;
         let mut origins = HashMap::new();
-        for (id, _) in program.functions() {
-            if let Some(function) = self.database.function_of(id).map_err(InternalError::from)?
-                && let Some(note) = constructed.injection_note(function, &lines)
-            {
-                origins.insert(id, note);
-            }
-        }
-        for (id, _) in program.extern_functions() {
-            if let Some(function) = self
+        for (id, _) in program.entries() {
+            if let Some(decl) = self
                 .database
-                .extern_function_of(id)
+                .declaration_of(id)
                 .map_err(InternalError::from)?
-                && let Some(note) = constructed.injection_note(function, &lines)
+                && let Some(note) = constructed.injection_note(decl, &lines)
             {
                 origins.insert(id, note);
             }

@@ -422,24 +422,6 @@ impl Signatures {
         self.entries.get(&id).map(|entry| entry.callable)
     }
 
-    /// The function of the input with the BIR function ID `id`, or `None`
-    /// if there is none or it is an extern function.
-    pub(crate) fn function(&self, id: FuncId) -> Option<FunctionId> {
-        match self.entry(id)? {
-            Callable::Function(function) => Some(function),
-            Callable::Extern(_) => None,
-        }
-    }
-
-    /// The extern function of the input with the BIR function ID `id`, or
-    /// `None` if there is none or it is a function with a body.
-    pub(crate) fn extern_function(&self, id: FuncId) -> Option<ExternFunctionId> {
-        match self.entry(id)? {
-            Callable::Extern(function) => Some(function),
-            Callable::Function(_) => None,
-        }
-    }
-
     /// The BIR signature of the function or extern function `id`, a
     /// placeholder if it has errors, or `None` if no entry has the ID.
     fn signature(&self, id: FuncId) -> Option<Signature> {
@@ -501,11 +483,7 @@ pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
 /// BIR does not pass [`Function::validate`].
 pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
-    let builder = Builder {
-        db,
-        signatures,
-        params: HashMap::new(),
-    };
+    let builder = Builder::new(db, signatures);
     let function = builder.function(id)?;
     signatures.validate(&function, signatures.func_id(id)?)?;
     Ok(function)
@@ -532,11 +510,7 @@ pub(crate) fn unit(
     name: &str,
 ) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
-    let builder = Builder {
-        db,
-        signatures,
-        params: HashMap::new(),
-    };
+    let builder = Builder::new(db, signatures);
     let expr = match site {
         EvaluationSite::Transfer(expr) => match db.program_now().expr(expr) {
             Some(Expr::Comptime { operand }) => *operand,
@@ -578,11 +552,7 @@ pub(crate) fn block_unit(
     name: &str,
 ) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
-    let builder = Builder {
-        db,
-        signatures,
-        params: HashMap::new(),
-    };
+    let builder = Builder::new(db, signatures);
     let node = db
         .program_now()
         .comptime_block(block)
@@ -715,7 +685,17 @@ struct Builder<'db> {
     params: HashMap<ParamId, LocalId>,
 }
 
-impl Builder<'_> {
+impl<'db> Builder<'db> {
+    /// A builder of the input of `db` with the program table `signatures`,
+    /// without parameters.
+    fn new(db: &'db Database, signatures: &'db Signatures) -> Self {
+        Self {
+            db,
+            signatures,
+            params: HashMap::new(),
+        }
+    }
+
     /// Builds the BIR function of the function `id`.
     fn function(mut self, id: FunctionId) -> Result<Function, BuildFailure> {
         let missing = || missing_node(id);
@@ -1053,19 +1033,13 @@ impl Builder<'_> {
     /// The BIR function that the callee `expr` refers to directly.
     fn callee(&self, expr: ExprId) -> Result<FuncId, BirBuildError> {
         match self.db.program_now().expr(expr) {
-            Some(Expr::Name(_)) => match self.db.resolve_name_now(expr) {
-                Some(Definition::Function(function)) => self.signatures.func_id(function),
-                Some(Definition::ExternFunction(function)) => {
-                    self.signatures.callable_id(Callable::Extern(function))
-                }
-                Some(
-                    Definition::BuiltinType(_)
-                    | Definition::Binding(_)
-                    | Definition::Param(_)
-                    | Definition::Intrinsic(_),
-                )
-                | None => Err(BirBuildError::IndirectCallee { expr }),
-            },
+            Some(Expr::Name(_)) => self
+                .db
+                .resolve_name_now(expr)
+                .and_then(|definition| definition.callable())
+                .map_or(Err(BirBuildError::IndirectCallee { expr }), |function| {
+                    self.signatures.callable_id(function)
+                }),
             Some(Expr::Error) => Err(artifact(expr)),
             Some(
                 Expr::Unsafe { .. }

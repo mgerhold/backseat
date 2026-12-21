@@ -1,6 +1,6 @@
 //! The semantic representation of types.
 
-use backseat_ast::{ExternFunctionId, FunctionId};
+use backseat_ast::{DeclId, ExternFunctionId, FunctionId};
 
 /// A type, as semantic analysis sees it.
 ///
@@ -63,6 +63,20 @@ impl Type {
         matches!(self, Self::Error)
     }
 
+    /// Whether this type has a C counterpart in the signature of an extern
+    /// function (decision 0017-first-output-slice, §3), as the type of a
+    /// parameter if `is_param`, otherwise as the return type: every type
+    /// but `TokenSequence`, which exists only at compile time, and `Unit`
+    /// as the type of a parameter. The error type counts as one, since it
+    /// is reported elsewhere.
+    pub(crate) const fn has_c_counterpart(&self, is_param: bool) -> bool {
+        match self {
+            Self::TokenSequence => false,
+            Self::Unit => !is_param,
+            Self::I32 | Self::Function(_) | Self::ExternFunction(_) | Self::Error => true,
+        }
+    }
+
     /// The function that a value of this type is, if it is a function or an
     /// extern function.
     pub(crate) const fn callable(&self) -> Option<Callable> {
@@ -85,6 +99,15 @@ pub(crate) enum Callable {
     Extern(ExternFunctionId),
 }
 
+impl From<Callable> for DeclId {
+    fn from(callable: Callable) -> Self {
+        match callable {
+            Callable::Function(id) => Self::Function(id),
+            Callable::Extern(id) => Self::ExternFunction(id),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +118,16 @@ mod tests {
         assert!(!Type::I32.is_error());
         assert!(!Type::Unit.is_error());
         assert!(!Type::TokenSequence.is_error());
+    }
+
+    #[test]
+    fn token_sequences_and_unit_parameters_have_no_c_counterpart() {
+        for is_param in [true, false] {
+            assert!(Type::I32.has_c_counterpart(is_param));
+            assert!(Type::Error.has_c_counterpart(is_param));
+            assert!(!Type::TokenSequence.has_c_counterpart(is_param));
+        }
+        assert!(!Type::Unit.has_c_counterpart(true));
+        assert!(Type::Unit.has_c_counterpart(false));
     }
 }
