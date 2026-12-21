@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/externs.rs
+expression: analyzed.rendered()
+---
+[E0051] Error: call of the unsafe function `putchar` requires an `unsafe` block
+   ╭─[ externs.bs:4:5 ]
+   │
+ 1 │ unsafe extern function putchar(c: I32) ~> I32;
+   │ ───┬──  
+   │    ╰──── declared unsafe here
+   │ 
+ 4 │     putchar(72)
+   │     ─────┬─────  
+   │          ╰─────── call of an unsafe function
+   │ 
+   │ Help: wrap the call in `unsafe { … }`
+   │ 
+   │ Note: the compiler cannot check what a C function does
+───╯

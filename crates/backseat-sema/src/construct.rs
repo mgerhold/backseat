@@ -41,7 +41,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId, Provenance, comptime_name};
+use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId, NodeId, Provenance, comptime_name};
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use backseat_ir::Function;
@@ -432,8 +432,8 @@ fn kept_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// The diagnostics about the functions that the failed block `block`
-/// injected, which its rollback is about to detach (decision
+/// The diagnostics about the functions and extern functions that the failed
+/// block `block` injected, which its rollback is about to detach (decision
 /// 0014-transactions-and-compile-time-blocks, §7): the diagnostics of their
 /// checks and of the evaluations in them, with the injection labels.
 ///
@@ -446,15 +446,22 @@ fn detached_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic
     if injected.is_empty() {
         return Vec::new();
     }
+    let injected_by_block = |node: NodeId| {
+        program
+            .provenance(node)
+            .and_then(Provenance::injection)
+            .is_some_and(|(injector, _)| injector == block)
+    };
     let mut diagnostics: Vec<Diagnostic> = program
         .functions()
-        .filter(|&(function, _)| {
-            program
-                .provenance(function)
-                .and_then(Provenance::injection)
-                .is_some_and(|(injector, _)| injector == block)
-        })
+        .filter(|&(function, _)| injected_by_block(function.into()))
         .flat_map(|(function, _)| db.own_check_diagnostics(function))
+        .chain(
+            program
+                .extern_functions()
+                .filter(|&(function, _)| injected_by_block(function.into()))
+                .flat_map(|(function, _)| db.own_extern_check_diagnostics(function)),
+        )
         .cloned()
         .collect();
     diagnostics.extend(
@@ -489,8 +496,16 @@ fn detached_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic
 fn report_kept(db: &Database, program: &Ast, mut outcomes: Vec<BlockOutcome>) -> Vec<BlockOutcome> {
     let blocks: Vec<ComptimeBlockId> = outcomes.iter().map(BlockOutcome::block).collect();
     let mut injectors: HashMap<&str, Option<ComptimeBlockId>> = HashMap::new();
-    for (id, function) in program.functions() {
-        if let Some(name) = function.name() {
+    let declarations = program
+        .functions()
+        .map(|(id, function)| (NodeId::from(id), function.name()))
+        .chain(
+            program
+                .extern_functions()
+                .map(|(id, function)| (NodeId::from(id), function.name())),
+        );
+    for (id, name) in declarations {
+        if let Some(name) = name {
             injectors.entry(name.text()).or_insert_with(|| {
                 program
                     .provenance(id)

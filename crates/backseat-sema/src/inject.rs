@@ -14,8 +14,10 @@
 //!    the call with every problem of the first failing check: syntax errors
 //!    (their own codes), injected compile-time blocks (`E0023`), tokens
 //!    without a declaration (`E0021`), then names already declared by an
-//!    attached function or earlier in the same call (`E0004`);
-//! 4. lowers the functions into the program store with
+//!    attached function or extern function or earlier in the same call
+//!    (`E0004`);
+//! 4. lowers the functions and extern functions (decision
+//!    0017-first-output-slice, §3) into the program store with
 //!    `Provenance::Injected` (the block, the span of the call, the spans of
 //!    the tokens) and inserts them, in their order, after the block and
 //!    after the declarations that the block injected before, inside the
@@ -152,16 +154,19 @@ pub(crate) fn with_injection_labels(
     label_injected(db, &injected, diagnostics)
 }
 
-/// An injected function: its span (the tokens inside the literal), the
-/// block that injected it and the span of the `inject` call.
+/// An injected function or extern function: its span (the tokens inside
+/// the literal), the block that injected it and the span of the `inject`
+/// call.
 pub(crate) type Injected = (Span, ComptimeBlockId, Span);
 
-/// The functions attached to the file root of `ast` that were injected, by
-/// the block `by` if it is given, in their order in the root.
+/// The functions and extern functions attached to the file root of `ast`
+/// that were injected, by the block `by` if it is given, in their order in
+/// the root.
 pub(crate) fn injected_functions(ast: &Ast, by: Option<ComptimeBlockId>) -> Vec<Injected> {
-    ast.functions()
-        .filter_map(|(id, _)| {
-            let provenance = ast.provenance(id)?;
+    ast.decls()
+        .filter(|decl| !matches!(decl, DeclId::ComptimeBlock(_)))
+        .filter_map(|decl| {
+            let provenance = ast.provenance(decl)?;
             let (block, call) = provenance.injection()?;
             if by.is_some_and(|by| by != block) {
                 return None;
@@ -247,7 +252,7 @@ fn check(parse: &Parse, closer: Option<Span>) -> Vec<InjectionProblem> {
     if !blocks.is_empty() {
         return blocks;
     }
-    if source_file.functions().next().is_none() {
+    if source_file.functions().next().is_none() && source_file.extern_decls().next().is_none() {
         return vec![empty(closer)];
     }
     Vec::new()
@@ -268,25 +273,38 @@ fn empty(closer: Option<Span>) -> InjectionProblem {
     }
 }
 
-/// The duplicates among the functions of `parse` (decision
-/// 0016-token-sequences-and-inject, §6): each function whose name a
-/// function attached to the file root of `ast` declares, or an earlier
-/// function of the same call. Names of the built-in scope are no
-/// duplicates.
+/// The duplicates among the functions and extern functions of `parse`
+/// (decision 0016-token-sequences-and-inject, §6; decision
+/// 0017-first-output-slice, §6): each one whose name a function or extern
+/// function attached to the file root of `ast` declares, or an earlier one
+/// of the same call. Names of the built-in scope are no duplicates.
 fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
     let mut declared: HashMap<String, Option<Span>> = HashMap::new();
-    for (_, function) in ast.functions() {
-        if let Some(name) = function.name() {
-            declared
-                .entry(name.text().to_owned())
-                .or_insert_with(|| name.provenance().span());
-        }
+    let names = ast
+        .functions()
+        .filter_map(|(_, function)| function.name())
+        .chain(
+            ast.extern_functions()
+                .filter_map(|(_, function)| function.name()),
+        );
+    for name in names {
+        declared
+            .entry(name.text().to_owned())
+            .or_insert_with(|| name.provenance().span());
     }
+    let source_file = parse.source_file();
+    let mut names: Vec<_> = source_file
+        .functions()
+        .filter_map(|function| function.name())
+        .chain(
+            source_file
+                .extern_decls()
+                .filter_map(|function| function.name()),
+        )
+        .collect();
+    names.sort_by_key(|name| name.text_range().start());
     let mut problems = Vec::new();
-    for function in parse.source_file().functions() {
-        let Some(name) = function.name() else {
-            continue;
-        };
+    for name in names {
         let span = file_span(parse, name.text_range());
         match declared.get(name.text()) {
             Some(first) => {

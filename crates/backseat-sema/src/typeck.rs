@@ -10,12 +10,13 @@
 //! its tail expression, so the type of a binding (the type of its
 //! initializer) is known before any use of it. The type of a body is the
 //! type of its tail expression, or `Unit` if it has none (decision
-//! 0013-compile-time-blocks, §3).
+//! 0013-compile-time-blocks, §3), and so is the type of an unsafe block
+//! (decision 0017-first-output-slice, §5).
 
 use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
-    ArgumentList, Block, ComptimeBlockId, Expr, ExprId, Function, FunctionId, IntValue, Param,
+    ArgumentList, Block, ComptimeBlockId, Expr, ExprId, ExternFunction, Function, IntValue, Param,
     ParamList, Stmt, TypeExprId,
 };
 use backseat_base::{Span, TextRange, TextSize};
@@ -23,9 +24,9 @@ use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
 
 use crate::database::{Database, Definition};
-use crate::resolve::{check_name_use, function_name_span, node_span, with_primary};
+use crate::resolve::{callable_name_span, check_name_use, node_span, with_primary};
 use crate::scope::Context;
-use crate::ty::Type;
+use crate::ty::{Callable, Type};
 use crate::walk::{ExprWalk, WalkEvent};
 
 /// Code of the diagnostic for an integer literal outside the range of
@@ -45,6 +46,9 @@ const MISSING_TAIL_EXPRESSION: &str = "E0013";
 const INELIGIBLE_TRANSFER: &str = "E0039";
 /// Code of the diagnostic for a call through a compile-time-only binding.
 const CALL_THROUGH_BINDING: &str = "E0040";
+/// Code of the diagnostic for a call of an extern function outside an
+/// unsafe context.
+const UNSAFE_CALL: &str = "E0051";
 
 /// The largest value of an integer literal: 2³¹ − 1, the maximum of `I32`
 /// (decision 0005-milestone-1-grammar, §6).
@@ -116,6 +120,7 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             }
             Some(Expr::Name(_)) => match db.resolve_name_now(id) {
                 Some(Definition::Function(function)) => Type::Function(function),
+                Some(Definition::ExternFunction(function)) => Type::ExternFunction(function),
                 // A binding used at runtime is reported by `check_body`. The
                 // initializer of a binding precedes every use of it, so its
                 // type is already inferred.
@@ -143,10 +148,17 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             },
             Some(Expr::Unit) => Type::Unit,
             Some(Expr::TokenSequence(_)) => Type::TokenSequence,
-            // Interim, until #253: the contents of an unsafe block are not
-            // checked, and the block has the error type, so that it causes
-            // no diagnostic; building BIR refuses it.
-            Some(Expr::Unsafe { .. } | Expr::Error) | None => Type::Error,
+            // The value of an unsafe block is its tail, or `unit` without
+            // one (decision 0017-first-output-slice, §5); the tail is a
+            // child, so its type is already inferred.
+            Some(Expr::Unsafe { body }) => {
+                db.program_now().block(*body).map_or(Type::Error, |block| {
+                    block.tail().map_or(Type::Unit, |tail| {
+                        types.get(&tail).cloned().unwrap_or(Type::Error)
+                    })
+                })
+            }
+            Some(Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -162,6 +174,7 @@ pub(crate) fn intrinsic_callee(db: &Database, callee: ExprId) -> Option<Intrinsi
         Some(Definition::Intrinsic(intrinsic)) => Some(intrinsic),
         Some(
             Definition::Function(_)
+            | Definition::ExternFunction(_)
             | Definition::BuiltinType(_)
             | Definition::Binding(_)
             | Definition::Param(_),
@@ -183,15 +196,14 @@ const fn intrinsic_type(ty: backseat_ir::Type) -> Type {
 }
 
 /// The type of a call whose callee has the type `callee`: the return type
-/// of the called function, or the error type if the callee is not a
-/// function (reported by [`check_body`]) or has the error type.
+/// of the called function or extern function, or the error type if the
+/// callee is not a function (reported by [`check_body`]) or has the error
+/// type.
 fn call_type(db: &Database, callee: Option<&Type>) -> Type {
-    match callee {
-        Some(Type::Function(function)) => db
-            .function_signature_now(*function)
-            .map_or(Type::Error, |signature| signature.return_type().clone()),
-        Some(Type::I32 | Type::Unit | Type::TokenSequence | Type::Error) | None => Type::Error,
-    }
+    callee
+        .and_then(Type::callable)
+        .and_then(|callable| db.callable_signature_now(callable))
+        .map_or(Type::Error, |signature| signature.return_type().clone())
 }
 
 /// The type of the compile-time expression `id` whose operand has the type
@@ -208,7 +220,11 @@ fn comptime_type(db: &Database, id: ExprId, operand: Type) -> Type {
     }
     match operand {
         Type::I32 => Type::I32,
-        Type::Unit | Type::TokenSequence | Type::Function(_) | Type::Error => Type::Error,
+        Type::Unit
+        | Type::TokenSequence
+        | Type::Function(_)
+        | Type::ExternFunction(_)
+        | Type::Error => Type::Error,
     }
 }
 
@@ -447,6 +463,7 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                 }
                 diagnostics.extend(check_callable(db, *callee));
                 diagnostics.extend(check_call_through_binding(db, *callee));
+                diagnostics.extend(check_unsafe_call(db, id, *callee));
                 check_function_arguments(db, *callee, args, diagnostics);
             }
             Some(Expr::Comptime { operand }) => {
@@ -470,7 +487,7 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
     }
     let ty = db.type_of_now(operand)?;
     match ty {
-        Type::Unit | Type::TokenSequence | Type::Function(_) => Some(
+        Type::Unit | Type::TokenSequence | Type::Function(_) | Type::ExternFunction(_) => Some(
             with_primary(
                 Diagnostic::error(format!(
                     "cannot transfer a value of type {} to runtime",
@@ -500,9 +517,7 @@ fn check_call_through_binding(db: &Database, callee: ExprId) -> Option<Diagnosti
         return None;
     };
     let ty = db.type_of_now(callee)?;
-    let Type::Function(_) = ty else {
-        return None;
-    };
+    ty.callable()?;
     Some(with_primary(
         Diagnostic::error(format!(
             "calling a function through the compile-time binding `{name}` is not supported yet"
@@ -527,12 +542,49 @@ fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
             node_span(db, callee.into()),
             "not a function",
         )),
-        Type::Function(_) | Type::Error => None,
+        Type::Function(_) | Type::ExternFunction(_) | Type::Error => None,
     }
 }
 
+/// The diagnostic `E0051` for the call `call` of `callee` if `callee` names
+/// an extern function and the call is not in an unsafe context (decision
+/// 0017-first-output-slice, §4, §11).
+///
+/// Only a call is unsafe: naming an extern function without calling it is
+/// not reported. A call through a binding is reported as such (`E0040`).
+fn check_unsafe_call(db: &Database, call: ExprId, callee: ExprId) -> Option<Diagnostic> {
+    let Some(Definition::ExternFunction(function)) = db.resolve_name_now(callee) else {
+        return None;
+    };
+    if db.body_scopes().is_unsafe(call) {
+        return None;
+    }
+    let name = quote(db, callee);
+    let mut diagnostic = with_primary(
+        Diagnostic::error(format!(
+            "call of the unsafe function `{name}` requires an `unsafe` block"
+        ))
+        .with_code(UNSAFE_CALL),
+        node_span(db, call.into()),
+        "call of an unsafe function",
+    );
+    if let Some(span) = db
+        .program_now()
+        .extern_function(function)
+        .and_then(ExternFunction::unsafe_span)
+    {
+        diagnostic = diagnostic.with_secondary_label(span, "declared unsafe here");
+    }
+    Some(
+        diagnostic
+            .with_note("the compiler cannot check what a C function does")
+            .with_help("wrap the call in `unsafe { … }`"),
+    )
+}
+
 /// Reports the problems of the argument list `args` of a call of `callee`
-/// if it calls a function (decision 0017-first-output-slice, §2): a number
+/// if it calls a function or an extern function (decision
+/// 0017-first-output-slice, §2, §3): a number
 /// of arguments other than the function's number of parameters (`E0010`),
 /// or else each argument whose type is not the type of its parameter
 /// (`E0012`).
@@ -548,13 +600,16 @@ fn check_function_arguments(
     args: &ArgumentList,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let Some(callee_type @ Type::Function(function)) = db.type_of_now(callee) else {
+    let Some(callee_type) = db.type_of_now(callee) else {
+        return;
+    };
+    let Some(function) = callee_type.callable() else {
         return;
     };
     if args.is_malformed() {
         return;
     }
-    let Some(signature) = db.function_signature_now(function) else {
+    let Some(signature) = db.callable_signature_now(function) else {
         return;
     };
     let params = signature.params();
@@ -580,7 +635,7 @@ fn check_function_arguments(
             args.provenance().span(),
             &label,
         );
-        if let Some(span) = function_name_span(db, function) {
+        if let Some(span) = callable_name_span(db, function) {
             diagnostic = diagnostic.with_secondary_label(span, "function defined here");
         }
         diagnostics.push(diagnostic);
@@ -615,10 +670,14 @@ fn check_function_arguments(
 }
 
 /// The type expressions of the parameters of `function`, in order.
-fn param_type_exprs(db: &Database, function: FunctionId) -> Vec<TypeExprId> {
+fn param_type_exprs(db: &Database, function: Callable) -> Vec<TypeExprId> {
     let ast = db.program_now();
-    ast.function(function)
-        .and_then(|function| ast.param_list(function.params()))
+    let params = match function {
+        Callable::Function(function) => ast.function(function).map(Function::params),
+        Callable::Extern(function) => ast.extern_function(function).map(ExternFunction::params),
+    };
+    params
+        .and_then(|params| ast.param_list(params))
         .map_or(&[][..], ParamList::params)
         .iter()
         .filter_map(|&param| ast.param(param).map(Param::ty))
@@ -690,7 +749,8 @@ fn check_intrinsic_arguments(
 }
 
 /// Describes a type for a diagnostic message: `` `I32` ``, `` `Unit` ``,
-/// `` `TokenSequence` `` or ``function `answer` ``.
+/// `` `TokenSequence` `` or ``function `answer` ``, also for an extern
+/// function.
 fn describe(db: &Database, ty: &Type) -> String {
     match ty {
         Type::I32 => "`I32`".to_owned(),
@@ -700,6 +760,14 @@ fn describe(db: &Database, ty: &Type) -> String {
             .program_now()
             .function(*function)
             .and_then(Function::name)
+            .map_or_else(
+                || "a function".to_owned(),
+                |name| format!("function `{}`", name.text()),
+            ),
+        Type::ExternFunction(function) => db
+            .program_now()
+            .extern_function(*function)
+            .and_then(ExternFunction::name)
             .map_or_else(
                 || "a function".to_owned(),
                 |name| format!("function `{}`", name.text()),

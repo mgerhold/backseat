@@ -594,7 +594,7 @@ fn dumps_ast_of_first_output_program() {
 }
 
 #[test]
-fn syntax_stages_show_the_milestone_3a1_syntax_and_later_stages_fail_loudly() {
+fn syntax_stages_show_the_milestone_3a1_syntax() {
     // The new keywords, the `:` and the new nodes appear in the dumps (#250, #251).
     let tokens = dump_program("hi.bs", FIRST_OUTPUT_PROGRAM, &["tokens"]);
     for token in [
@@ -612,23 +612,46 @@ fn syntax_stages_show_the_milestone_3a1_syntax_and_later_stages_fail_loudly() {
     ] {
         assert!(cst.contains(node), "{node}:\n{cst}");
     }
-    // Until #253, semantic analysis does not support extern declarations and unsafe blocks:
-    // checking reports nothing, and every stage that needs BIR stops with an internal error
-    // instead of compiling the program without them.
+}
+
+#[test]
+fn dumps_bir_of_first_output_program() {
+    // The extern declaration is `fn0` in the program table, and the unsafe block is lowered in
+    // place (#253).
+    insta::assert_snapshot!(dump_program("hi.bs", FIRST_OUTPUT_PROGRAM, &["bir"]));
+}
+
+#[test]
+fn the_first_output_program_checks_and_code_generation_fails_loudly_until_255() {
+    // `check` passes; until #255, every stage that needs code generation stops with an internal
+    // error instead of compiling the program without its extern function.
     let workspace = Workspace::with_file("hi.bs", FIRST_OUTPUT_PROGRAM);
     let check = workspace.backseat(&["check", "hi.bs"]);
     assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
-    for args in [&["dump", "bir", "hi.bs"][..], &["build", "hi.bs"]] {
+    for args in [&["dump", "llvm-ir", "hi.bs"][..], &["build", "hi.bs"]] {
         let output = workspace.backseat(args);
         assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{args:?}");
         let error = stderr(&output);
         assert!(
             error.contains(
-                "[E0034] Error: internal compiler error: extern0 is not supported by semantic \
-                 analysis yet"
+                "[E0034] Error: internal compiler error: LLVM lowering: extern function `putchar` (fn0) \
+                 is not supported by code generation yet"
             ),
             "{args:?}:\n{error}"
         );
     }
     assert_eq!(workspace.files(), ["hi.bs"]);
+}
+
+#[test]
+fn dumps_bir_of_an_injected_extern_declaration_with_its_origin() {
+    let text = "comptime {\n    inject(`{ unsafe extern function putchar(c: I32) ~> I32; }`);\n}\n\n\
+                function main() ~> I32 {\n    unsafe { putchar(72); 0 }\n}\n";
+    let dump = dump_program("inject-extern.bs", text, &["bir"]);
+    assert!(
+        dump.starts_with(
+            "extern function fn0 putchar(%1: I32) ~> I32; // injected by comptime@1:1 at 2:5\n"
+        ),
+        "{dump}"
+    );
 }

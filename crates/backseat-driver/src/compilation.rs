@@ -467,8 +467,8 @@ impl Compilation {
     }
 
     /// The dump of the checked BIR `program` for [`DumpStage::Bir`]: the header of each
-    /// function that a compile-time block injected ends with the comment
-    /// `// injected by comptime@L:C at L:C`.
+    /// function, and the line of each extern function, that a compile-time block injected ends
+    /// with the comment `// injected by comptime@L:C at L:C`.
     ///
     /// # Errors
     ///
@@ -479,6 +479,16 @@ impl Compilation {
         let mut origins = HashMap::new();
         for (id, _) in program.functions() {
             if let Some(function) = self.database.function_of(id).map_err(InternalError::from)?
+                && let Some(note) = constructed.injection_note(function, &lines)
+            {
+                origins.insert(id, note);
+            }
+        }
+        for (id, _) in program.extern_functions() {
+            if let Some(function) = self
+                .database
+                .extern_function_of(id)
+                .map_err(InternalError::from)?
                 && let Some(note) = constructed.injection_note(function, &lines)
             {
                 origins.insert(id, note);

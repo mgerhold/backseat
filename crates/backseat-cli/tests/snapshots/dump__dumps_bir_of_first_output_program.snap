@@ -1,0 +1,21 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"hi.bs\", FIRST_OUTPUT_PROGRAM, &[\"bir\"])"
+---
+extern function fn0 putchar(%1: I32) ~> I32;
+
+function fn1 main() ~> I32 {
+    local %0: I32 // return place
+    local %1: I32
+    local %2: I32
+    local %3: I32
+    bb0:
+        %1 = call const fn0(const 72: I32) on_return bb1
+    bb1:
+        %2 = call const fn0(const 105: I32) on_return bb2
+    bb2:
+        %3 = call const fn0(const 10: I32) on_return bb3
+    bb3:
+        %0 = const 0: I32
+        return
+}

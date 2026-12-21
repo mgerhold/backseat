@@ -95,7 +95,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use backseat_ast::{
-    AstError, BindingId, ComptimeBlockId, Expr, ExprId, FunctionId, Stmt, StmtId, comptime_name,
+    AstError, BindingId, ComptimeBlockId, Expr, ExprId, ExternFunction, FunctionId, Stmt, StmtId,
+    comptime_name,
 };
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
@@ -113,6 +114,7 @@ use crate::inject;
 use crate::intrinsics::{self, IntrinsicFailure, Rejection};
 use crate::resolve::{node_span, with_primary};
 use crate::scope::Context;
+use crate::ty::Callable;
 use crate::walk::{ExprWalk, WalkEvent};
 
 /// Code of the diagnostic for an evaluation that depends on its own result.
@@ -2016,9 +2018,27 @@ impl Host for SemaHost<'_> {
             .bir_signatures()
             .as_ref()
             .map_err(|error| Refusal::Internal(error.to_string()))?;
-        let function = signatures
-            .function(id)
-            .ok_or_else(|| Refusal::Internal(format!("the program has no function {id}")))?;
+        let function = match signatures.entry(id) {
+            Some(Callable::Function(function)) => function,
+            // Interim, until #254, which refuses the request with
+            // `Refusal::Extern` (`E0050`): an extern function called at
+            // compile time fails loudly as an internal error.
+            Some(Callable::Extern(function)) => {
+                let name = self
+                    .db
+                    .program_now()
+                    .extern_function(function)
+                    .and_then(ExternFunction::name)
+                    .map_or_else(|| id.to_string(), |name| name.text().to_owned());
+                return Err(Refusal::Internal(format!(
+                    "extern function `{name}` cannot be evaluated yet"
+                ))
+                .into());
+            }
+            None => {
+                return Err(Refusal::Internal(format!("the program has no function {id}")).into());
+            }
+        };
         let state = self.db.evaluation_state();
         if let Some(index) = state.position(Activity::Build(function)) {
             let chain = state.close_cycle(self.db, index, Some(id));

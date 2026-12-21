@@ -10,8 +10,8 @@
 use backseat_ast::{Ast, Block, Expr, Function, Ident, ParamList, Provenance, TypeExpr, lower};
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostics;
-use backseat_ir::{Program, StatementKind, TerminatorKind};
-use backseat_sema::{BirBuildError, CheckedBir, Database};
+use backseat_ir::{FuncId, Program, StatementKind, TerminatorKind};
+use backseat_sema::{BirBuildError, CheckedBir, Database, Definition};
 
 /// The Milestone 1 reference program `examples/answer.bs`.
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
@@ -37,6 +37,46 @@ function max_decimal() ~> I32 { 2_147_483_647 }
 function max_hexadecimal() ~> I32 { 0x7FFF_FFFF }
 function leading_zeros() ~> I32 { 0x0000_0001 }
 function main() ~> I32 { decimal() }
+";
+
+/// The reference program of #244 (decision 0017, Examples, `examples/hi.bs`).
+const FIRST_OUTPUT: &str = "\
+unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+";
+
+/// Unsafe blocks in every position: as the body of a helper without a tail, as a statement, as
+/// an argument, nested, and inside a transfer; an extern function returning `Unit`, and an
+/// extern function named without a call.
+const UNSAFE_BLOCKS: &str = "\
+unsafe extern function putchar(c: I32) ~> I32;
+
+function print(c: I32) ~> Unit {
+    unsafe {
+        putchar(c);
+    }
+}
+
+unsafe extern function flush() ~> Unit;
+
+function answer() ~> I32 {
+    unsafe { 42 }
+}
+
+function main() ~> I32 {
+    print(72);
+    unsafe { flush(); };
+    putchar;
+    unsafe { putchar(unsafe { unsafe { comptime answer() } }) }
+}
 ";
 
 /// The differential fixture of decision 0017 (Examples): parameters at runtime and at compile
@@ -286,39 +326,60 @@ fn error_nodes_without_syntax_diagnostics_are_internal_errors() {
 }
 
 #[test]
-fn extern_declarations_and_unsafe_blocks_are_an_internal_error_until_253() {
-    // Semantic analysis does not support extern declarations and unsafe blocks (until #253) yet:
-    // checking reports nothing for them, and building BIR fails loudly instead of compiling the
-    // program without them.
-    for (text, node) in [
-        (
-            "unsafe extern function putchar(c: I32) ~> I32;\nfunction main() ~> I32 { 0 }",
-            "extern0",
-        ),
-        ("function main() ~> I32 { unsafe { 0 } }", "expr1"),
-        ("function main() ~> I32 { unsafe { 0 }; 0 }", "expr1"),
-        (
-            "function f(x: I32) ~> I32 { unsafe { x } }\nfunction main() ~> I32 { f(1) }",
-            "expr1",
-        ),
-    ] {
-        let analyzed = Analyzed::new(text);
-        assert_eq!(analyzed.syntax_errors, 0, "{text}");
-        assert_eq!(analyzed.db.diagnostics().unwrap(), [], "{text}");
-        assert_eq!(analyzed.db.evaluation_units().unwrap(), [], "{text}");
-        let CheckedBir::InternalError(error) = analyzed.db.bir().unwrap() else {
-            panic!("{text}: {:?}", analyzed.db.bir().unwrap());
-        };
-        assert!(
-            matches!(error, BirBuildError::Unsupported { .. }),
-            "{text}: {error:?}"
-        );
-        assert_eq!(
-            error.to_string(),
-            format!("{node} is not supported by semantic analysis yet"),
-            "{text}"
-        );
-    }
+fn first_output_dump() {
+    // The reference program of #244 (decision 0017, Examples): the extern declaration is `fn0`
+    // in the program table, and the unsafe block is built in place.
+    insta::assert_snapshot!(dump(FIRST_OUTPUT));
+}
+
+#[test]
+fn unsafe_blocks_dump() {
+    // Unsafe blocks as statements, arguments, nested, without a tail and in a compile-time
+    // context; an extern function returning `Unit` and named without a call.
+    insta::assert_snapshot!(dump(UNSAFE_BLOCKS));
+}
+
+#[test]
+fn extern_functions_are_numbered_with_the_functions_in_declaration_order() {
+    let (analyzed, program) = Analyzed::error_free(UNSAFE_BLOCKS);
+    let names: Vec<_> = (0..5)
+        .map(|index| {
+            let id = FuncId::new(index);
+            match (program.function(id), program.extern_function(id)) {
+                (Some(function), None) => format!("function {}", function.name()),
+                (None, Some(function)) => format!("extern {}", function.name()),
+                other => panic!("{id}: {other:?}"),
+            }
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "extern putchar",
+            "function print",
+            "extern flush",
+            "function answer",
+            "function main"
+        ]
+    );
+    // The program table maps the IDs back to the declarations.
+    let Some(Definition::ExternFunction(putchar)) = analyzed.db.lookup("putchar").unwrap() else {
+        panic!("`putchar` is no extern function");
+    };
+    assert_eq!(
+        analyzed.db.extern_function_of(FuncId::new(0)).unwrap(),
+        Some(putchar)
+    );
+    assert_eq!(analyzed.db.function_of(FuncId::new(0)).unwrap(), None);
+    assert_eq!(
+        analyzed.db.extern_function_of(FuncId::new(1)).unwrap(),
+        None
+    );
+    assert!(analyzed.db.function_of(FuncId::new(1)).unwrap().is_some());
+    assert_eq!(
+        analyzed.db.extern_function_of(FuncId::new(5)).unwrap(),
+        None
+    );
 }
 
 #[test]

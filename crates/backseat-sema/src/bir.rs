@@ -28,7 +28,13 @@
 //!   assignment of the constant of its memoized value; a `comptime let`
 //!   statement becomes nothing (decision record
 //!   0010-interpreter-and-host-interface, §5).
-//! - A name that denotes a function becomes the function's constant.
+//! - A name that denotes a function or an extern function becomes the
+//!   function's constant; a call of an extern function is an ordinary call
+//!   terminator (decision 0017-first-output-slice, §7).
+//! - An unsafe block has no representation in BIR: its statements and tail
+//!   are built in place, like those of a body, and without a tail it
+//!   assigns `const unit` to its destination (decision
+//!   0017-first-output-slice, §5).
 //! - An expression statement is evaluated into a fresh temporary local of
 //!   its type, which is never read: its value is discarded (decision
 //!   0013-compile-time-blocks, §3).
@@ -45,10 +51,10 @@
 //!
 //! Statements and terminators carry the source span of the expression they
 //! are built from. Each function and each unit is checked with
-//! [`Function::validate`] against the signatures of all functions of the
-//! file ([`Signatures`]), without their bodies. [`program`] assembles the
-//! functions in declaration order and checks the program with
-//! [`Program::validate`].
+//! [`Function::validate_with`] against the signatures of all functions and
+//! extern functions of the file (the program table, [`Signatures`]), without
+//! their bodies. [`program`] assembles the functions and extern functions in
+//! declaration order and checks the program with [`Program::validate`].
 //!
 //! The builder expects a function or site without errors of its own;
 //! anything that the parser or semantic analysis would have reported,
@@ -58,12 +64,14 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use backseat_ast::{ComptimeBlockId, Expr, ExprId, FunctionId, NodeId, ParamId, Stmt};
+use backseat_ast::{
+    ComptimeBlockId, DeclId, Expr, ExprId, ExternFunctionId, FunctionId, NodeId, ParamId, Stmt,
+};
 use backseat_base::Span;
 use backseat_ir::{
-    BasicBlock, BlockId, CapacityError, Constant, FuncId, Function, Intrinsic, LocalDecl, LocalId,
-    Operand, Place, Program, Signature, Statement, StatementKind, Terminator, TerminatorKind,
-    ValidationError,
+    BasicBlock, BlockId, CapacityError, Constant, ExternFunction, FuncId, Function, Intrinsic,
+    LocalDecl, LocalId, Operand, Place, Program, Signature, Statement, StatementKind, Terminator,
+    TerminatorKind, ValidationError,
 };
 
 use crate::construct::{BlockFailure, BlockResult, block_name};
@@ -71,7 +79,7 @@ use crate::database::{Database, Definition};
 use crate::evaluation::{Canceled, EvaluationInternalError, EvaluationSite};
 use crate::resolve::node_span;
 use crate::scope::Context;
-use crate::ty::Type;
+use crate::ty::{Callable, Type};
 use crate::typeck::intrinsic_callee;
 
 /// The result of the query [`Database::bir`]: the checked BIR program of a
@@ -160,16 +168,6 @@ pub enum BirBuildError {
         /// The erroneous node.
         node: NodeId,
     },
-    /// The program contains syntax that semantic analysis does not support
-    /// yet (interim, decision 0017): an extern declaration or an unsafe
-    /// block (until #253). Checking does not look into them, so BIR
-    /// construction refuses them instead of building the program without
-    /// them.
-    #[error("{node} is not supported by semantic analysis yet")]
-    Unsupported {
-        /// The node: the extern declaration or the unsafe block.
-        node: NodeId,
-    },
     /// A compile-time evaluation in the body of the function found a
     /// violated invariant (decision record
     /// 0010-interpreter-and-host-interface, §8): its unit could not be
@@ -247,12 +245,6 @@ fn artifact(node: impl Into<NodeId>) -> BirBuildError {
     BirBuildError::ErrorRecoveryArtifact { node: node.into() }
 }
 
-/// The internal error for the node `node`, which semantic analysis does
-/// not support yet (interim, until #253).
-fn unsupported(node: impl Into<NodeId>) -> BirBuildError {
-    BirBuildError::Unsupported { node: node.into() }
-}
-
 /// Joins validation errors into one message, separated by `; `.
 fn join(errors: &[ValidationError]) -> String {
     errors
@@ -286,70 +278,103 @@ impl From<CapacityError> for BuildFailure {
     }
 }
 
-/// The BIR signatures of the functions of the program as it stands.
+/// The program table: the BIR function ID of every function and extern
+/// function of the program as it stands, whether each ID is a function or
+/// an extern function, and their BIR signatures (decision
+/// 0017-first-output-slice, §7).
 ///
-/// The functions of the constructed program are numbered in declaration
-/// order. While the program is constructed, a function's BIR function ID is
-/// its arena index ([`FunctionId::index`]) instead (decision
+/// Functions and extern functions share the ID space. The constructed
+/// program numbers them together in declaration order. While the program is
+/// constructed, a function's BIR function ID is its arena index
+/// ([`FunctionId::index`]) instead (decision
 /// 0014-transactions-and-compile-time-blocks, §5): an injection inserts a
 /// declaration before others, and the numbering by arena index does not
 /// change then, so a running frame's `const fnN` still names the same
-/// function in the next internal revision.
+/// function in the next internal revision. An extern function is numbered
+/// from the top of the ID space then, `u32::MAX` minus its arena index
+/// ([`ExternFunctionId::index`]), so that no function injected later can
+/// take its ID either.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Signatures {
-    /// The BIR function ID of every function of the program.
-    ids: HashMap<FunctionId, FuncId>,
-    /// The function of the program with each BIR function ID, indexed by
-    /// [`FuncId`]; `None` for an arena index whose function is not attached
-    /// to the file root.
-    functions: Vec<Option<FunctionId>>,
-    /// The signature of every function, indexed by [`FuncId`]. A function
-    /// whose signature has errors, and an arena index without an attached
-    /// function, has a placeholder entry, which is never consulted:
-    /// [`build_function`] returns [`BuildFailure::CalleeSignatureErrors`]
-    /// for a call of such a function before validating.
-    table: Vec<Signature>,
-    /// Whether the signature of each function, indexed by [`FuncId`], has
-    /// errors; `true` for an arena index without an attached function.
-    erroneous: Vec<bool>,
+    /// The BIR function ID of every function and extern function of the
+    /// program.
+    ids: HashMap<Callable, FuncId>,
+    /// The entry of each BIR function ID of the program.
+    entries: HashMap<FuncId, Entry>,
+    /// The ID under which evaluation units are validated, which names no
+    /// entry.
+    unit_id: FuncId,
+}
+
+/// An entry of the program table.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Entry {
+    /// The function or extern function with the entry's ID.
+    callable: Callable,
+    /// The BIR signature, or a placeholder if the signature has errors,
+    /// which is never consulted: [`build_function`] returns
+    /// [`BuildFailure::CalleeSignatureErrors`] for a call of such a
+    /// function before validating.
+    signature: Signature,
+    /// Whether the signature has errors: its return type or a parameter
+    /// type.
+    erroneous: bool,
 }
 
 impl Signatures {
-    /// Collects the signatures of the functions of the program as it stands.
+    /// Collects the program table of the program as it stands.
     ///
     /// # Errors
     ///
     /// Returns [`CapacityError::TooManyFunctions`] if the program has more
-    /// functions than `u32` IDs exist.
+    /// functions and extern functions than `u32` IDs exist.
     pub(crate) fn collect(db: &Database) -> Result<Self, BirBuildError> {
         // Functions get their IDs first, so the ID of every function is
         // known before any signature or body refers to it.
         let by_arena_index = !db.is_constructed();
+        let ast = db.program_now();
         let mut ids = HashMap::new();
-        for (index, (id, _)) in db.program_now().functions().enumerate() {
-            let index = if by_arena_index {
-                id.index()
-            } else {
-                u32::try_from(index).map_err(|_| CapacityError::TooManyFunctions)?
+        let mut next: u32 = 0;
+        let mut unit_index: u32 = 0;
+        for decl in ast.decls() {
+            let (callable, index) = match decl {
+                DeclId::Function(id) => (
+                    Callable::Function(id),
+                    if by_arena_index { id.index() } else { next },
+                ),
+                DeclId::ExternFunction(id) => (
+                    Callable::Extern(id),
+                    if by_arena_index {
+                        u32::MAX - id.index()
+                    } else {
+                        next
+                    },
+                ),
+                DeclId::ComptimeBlock(_) => continue,
             };
-            ids.insert(id, FuncId::new(index));
+            if !by_arena_index || matches!(callable, Callable::Function(_)) {
+                unit_index = unit_index.max(
+                    index
+                        .checked_add(1)
+                        .ok_or(CapacityError::TooManyFunctions)?,
+                );
+            }
+            next = next.checked_add(1).ok_or(CapacityError::TooManyFunctions)?;
+            ids.insert(callable, FuncId::new(index));
         }
-        let count = ids
-            .values()
-            .map(|id| usize::try_from(id.index()).map(|index| index.saturating_add(1)))
-            .try_fold(0, |count, end| end.map(|end| count.max(end)))
-            .map_err(|_| CapacityError::TooManyFunctions)?;
-        let placeholder = Signature::new([], backseat_ir::Type::I32);
+        // The unit ID must name no extern function.
+        if ids.values().any(|id| id.index() == unit_index) {
+            return Err(CapacityError::TooManyFunctions.into());
+        }
         let mut signatures = Self {
             ids,
-            functions: vec![None; count],
-            table: vec![placeholder; count],
-            erroneous: vec![true; count],
+            entries: HashMap::new(),
+            unit_id: FuncId::new(unit_index),
         };
-        for (id, _) in db.program_now().functions() {
-            let func_id = signatures.func_id(id)?;
+        let mut entries = HashMap::new();
+        for (&callable, &id) in &signatures.ids {
             // `None` if the return type or a parameter type has errors.
-            let signature = db.function_signature_now(id).and_then(|signature| {
+            let signature = db.callable_signature_now(callable).and_then(|signature| {
                 let params = signature
                     .params()
                     .iter()
@@ -360,47 +385,73 @@ impl Signatures {
                     signatures.lower_type(signature.return_type())?,
                 ))
             });
-            let index =
-                usize::try_from(func_id.index()).map_err(|_| CapacityError::TooManyFunctions)?;
-            if let (Some(function), Some(entry), Some(erroneous)) = (
-                signatures.functions.get_mut(index),
-                signatures.table.get_mut(index),
-                signatures.erroneous.get_mut(index),
-            ) {
-                *function = Some(id);
-                *erroneous = signature.is_none();
-                if let Some(signature) = signature {
-                    *entry = signature;
-                }
-            }
+            entries.insert(
+                id,
+                Entry {
+                    callable,
+                    erroneous: signature.is_none(),
+                    signature: signature
+                        .unwrap_or_else(|| Signature::new([], backseat_ir::Type::I32)),
+                },
+            );
         }
+        signatures.entries = entries;
         Ok(signatures)
     }
 
     /// The BIR function ID of the function `function` of the input.
     pub(crate) fn func_id(&self, function: FunctionId) -> Result<FuncId, BirBuildError> {
+        self.callable_id(Callable::Function(function))
+    }
+
+    /// The BIR function ID of the function or extern function `callable`
+    /// of the input.
+    pub(crate) fn callable_id(&self, callable: Callable) -> Result<FuncId, BirBuildError> {
         self.ids
-            .get(&function)
+            .get(&callable)
             .copied()
-            .ok_or_else(|| missing_node(function))
+            .ok_or_else(|| match callable {
+                Callable::Function(function) => missing_node(function),
+                Callable::Extern(function) => missing_node(function),
+            })
+    }
+
+    /// The function or extern function of the input with the BIR function
+    /// ID `id`, or `None` if there is none.
+    pub(crate) fn entry(&self, id: FuncId) -> Option<Callable> {
+        self.entries.get(&id).map(|entry| entry.callable)
     }
 
     /// The function of the input with the BIR function ID `id`, or `None`
-    /// if there is none.
+    /// if there is none or it is an extern function.
     pub(crate) fn function(&self, id: FuncId) -> Option<FunctionId> {
-        usize::try_from(id.index())
-            .ok()
-            .and_then(|index| self.functions.get(index).copied().flatten())
+        match self.entry(id)? {
+            Callable::Function(function) => Some(function),
+            Callable::Extern(_) => None,
+        }
     }
 
-    /// The ID under which an evaluation unit is validated: one past the
-    /// last function, so it names no function of the input. Units are not
-    /// part of the program table (decision record
-    /// 0010-interpreter-and-host-interface, §5).
-    fn unit_id(&self) -> Result<FuncId, CapacityError> {
-        u32::try_from(self.functions.len())
-            .map(FuncId::new)
-            .map_err(|_| CapacityError::TooManyFunctions)
+    /// The extern function of the input with the BIR function ID `id`, or
+    /// `None` if there is none or it is a function with a body.
+    pub(crate) fn extern_function(&self, id: FuncId) -> Option<ExternFunctionId> {
+        match self.entry(id)? {
+            Callable::Extern(function) => Some(function),
+            Callable::Function(_) => None,
+        }
+    }
+
+    /// The BIR signature of the function or extern function `id`, a
+    /// placeholder if it has errors, or `None` if no entry has the ID.
+    fn signature(&self, id: FuncId) -> Option<Signature> {
+        self.entries.get(&id).map(|entry| entry.signature.clone())
+    }
+
+    /// Validates `function`, with the ID `id`, against the signatures of
+    /// the program table ([`Function::validate_with`]).
+    fn validate(&self, function: &Function, id: FuncId) -> Result<(), BirBuildError> {
+        function
+            .validate_with(id, &|callee| self.signature(callee))
+            .map_err(|errors| BirBuildError::InvalidBir { errors })
     }
 
     /// The BIR type of the semantic type `ty`, or `None` for the error type.
@@ -409,18 +460,18 @@ impl Signatures {
             Type::I32 => Some(backseat_ir::Type::I32),
             Type::Unit => Some(backseat_ir::Type::Unit),
             Type::TokenSequence => Some(backseat_ir::Type::TokenSequence),
-            Type::Function(callee) => self.func_id(*callee).ok().map(backseat_ir::Type::Function),
+            Type::Function(_) | Type::ExternFunction(_) => self
+                .callable_id(ty.callable()?)
+                .ok()
+                .map(backseat_ir::Type::Function),
             Type::Error => None,
         }
     }
 
-    /// Whether the signature of the function `id` has errors: its return
-    /// type or a parameter type.
+    /// Whether the signature of the function or extern function `id` has
+    /// errors: its return type or a parameter type.
     fn is_erroneous(&self, id: FuncId) -> bool {
-        usize::try_from(id.index())
-            .ok()
-            .and_then(|index| self.erroneous.get(index).copied())
-            .unwrap_or(true)
+        self.entries.get(&id).is_none_or(|entry| entry.erroneous)
     }
 }
 
@@ -456,9 +507,7 @@ pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, 
         params: HashMap::new(),
     };
     let function = builder.function(id)?;
-    function
-        .validate(signatures.func_id(id)?, &signatures.table)
-        .map_err(|errors| BirBuildError::InvalidBir { errors })?;
+    signatures.validate(&function, signatures.func_id(id)?)?;
     Ok(function)
 }
 
@@ -501,8 +550,7 @@ pub(crate) fn unit(
     let ty = db.type_of_now(expr).ok_or_else(|| missing_node(expr))?;
     let return_type = signatures.lower_type(&ty).ok_or_else(|| artifact(expr))?;
     let unit = builder.body(name, return_type, expr)?;
-    unit.validate(signatures.unit_id()?, &signatures.table)
-        .map_err(|errors| BirBuildError::InvalidBir { errors })?;
+    signatures.validate(&unit, signatures.unit_id)?;
     Ok(unit)
 }
 
@@ -562,14 +610,13 @@ pub(crate) fn block_unit(
         span,
     })?;
     let unit = unit.function;
-    unit.validate(signatures.unit_id()?, &signatures.table)
-        .map_err(|errors| BirBuildError::InvalidBir { errors })?;
+    signatures.validate(&unit, signatures.unit_id)?;
     Ok(unit)
 }
 
 /// Assembles the BIR program of the database's input, which has no errors,
-/// from the [checked BIR of its functions](Database::function_bir), in
-/// declaration order, and validates it.
+/// from the [checked BIR of its functions](Database::function_bir) and its
+/// extern functions, in declaration order, and validates it.
 ///
 /// # Errors
 ///
@@ -600,31 +647,60 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
             }
         }
     }
-    // Interim, until #253: extern declarations are not checked, so the
-    // program is not built without them.
-    if let Some((id, _)) = db.program_now().extern_functions().next() {
-        return Ok(Err(unsupported(id)));
-    }
     let mut program = Program::new();
-    for (id, _) in db.program_now().functions() {
-        match db.function_bir(id)? {
-            CheckedFunctionBir::Built(function) => {
-                if let Err(error) = program.add_function(Function::clone(&function)) {
-                    return Ok(Err(error.into()));
+    for decl in db.program_now().decls() {
+        let added = match decl {
+            DeclId::Function(id) => match db.function_bir(id)? {
+                CheckedFunctionBir::Built(function) => {
+                    program.add_function(Function::clone(&function))
                 }
-            }
-            CheckedFunctionBir::HasErrors => {
-                return Ok(Err(BirBuildError::UnexpectedFunctionErrors {
-                    function: id,
-                }));
-            }
-            CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
+                CheckedFunctionBir::HasErrors => {
+                    return Ok(Err(BirBuildError::UnexpectedFunctionErrors {
+                        function: id,
+                    }));
+                }
+                CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
+            },
+            DeclId::ExternFunction(id) => match extern_function(db, id) {
+                Ok(function) => program.add_extern_function(function),
+                Err(error) => return Ok(Err(error)),
+            },
+            DeclId::ComptimeBlock(_) => continue,
+        };
+        if let Err(error) = added {
+            return Ok(Err(error.into()));
         }
     }
     Ok(program
         .validate()
         .map(|()| program)
         .map_err(|errors| BirBuildError::InvalidBir { errors }))
+}
+
+/// The BIR of the extern declaration `id` of the database's input, which
+/// has no errors: its name and signature (decision 0017-first-output-slice,
+/// §6).
+///
+/// # Errors
+///
+/// Returns [`BirBuildError::ErrorRecoveryArtifact`] for a declaration
+/// without a name or with an erroneous signature, and
+/// [`BirBuildError::MissingNode`] if it does not exist.
+fn extern_function(db: &Database, id: ExternFunctionId) -> Result<ExternFunction, BirBuildError> {
+    let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
+    let node = db
+        .program_now()
+        .extern_function(id)
+        .ok_or_else(|| missing_node(id))?;
+    let name = node.name().ok_or_else(|| artifact(id))?;
+    let func_id = signatures.callable_id(Callable::Extern(id))?;
+    if signatures.is_erroneous(func_id) {
+        return Err(artifact(id));
+    }
+    let signature = signatures
+        .signature(func_id)
+        .ok_or_else(|| missing_node(id))?;
+    Ok(ExternFunction::new(name.text(), signature))
 }
 
 /// Builds the BIR function of one function of an input, or the evaluation
@@ -815,8 +891,31 @@ impl Builder<'_> {
                     span: self.span(expr),
                 })?;
             }
-            // Interim, until #253: unsafe blocks are not checked.
-            Expr::Unsafe { .. } => return Err(unsupported(expr).into()),
+            // An unsafe block has no representation in BIR: its statements
+            // and tail are built in place, like those of a body (decision
+            // 0017-first-output-slice, §5).
+            Expr::Unsafe { body: block } => {
+                let block = self
+                    .db
+                    .program_now()
+                    .block(*block)
+                    .ok_or_else(|| missing_node(*block))?;
+                for &statement in block.statements() {
+                    match self.db.program_now().stmt(statement) {
+                        Some(Stmt::Expr { expr }) => self.statement(body, *expr)?,
+                        // The parser rejects bindings in unsafe blocks.
+                        Some(Stmt::ComptimeLet { .. }) => {
+                            return Err(artifact(statement).into());
+                        }
+                        None => return Err(missing_node(statement).into()),
+                    }
+                }
+                match block.tail() {
+                    Some(tail) => self.expr(body, tail, destination)?,
+                    // Without a tail, the value is `unit`.
+                    None => body.assign(destination, Constant::Unit, self.span(expr)),
+                }
+            }
             Expr::IntLiteral(_)
             | Expr::Name(_)
             | Expr::Comptime { .. }
@@ -831,16 +930,17 @@ impl Builder<'_> {
     }
 
     /// The operand of the argument `expr` of a call: the operand that an
-    /// expression other than a call evaluates to ([`value`](Self::value)),
-    /// or a copy of the fresh local of its type that a call is evaluated
-    /// into, appended to `body`.
+    /// expression other than a call or an unsafe block evaluates to
+    /// ([`value`](Self::value)), or a copy of the fresh local of its type
+    /// that a call or an unsafe block is evaluated into, appended to
+    /// `body`.
     fn operand(&self, body: &mut Body, expr: ExprId) -> Result<Operand, BuildFailure> {
         let node = self
             .db
             .program_now()
             .expr(expr)
             .ok_or_else(|| missing_node(expr))?;
-        if let Expr::Call { .. } = node {
+        if let Expr::Call { .. } | Expr::Unsafe { .. } = node {
             let ty = self
                 .db
                 .type_of_now(expr)
@@ -889,10 +989,9 @@ impl Builder<'_> {
                     .ok_or(BirBuildError::MissingTokenSequenceHandle { expr })?;
                 Ok(Constant::TokenSequence(handle).into())
             }
-            // Calls are built by `expr`, which never asks for their value.
-            Expr::Call { .. } | Expr::Error => Err(artifact(expr).into()),
-            // Interim, until #253: unsafe blocks are not checked.
-            Expr::Unsafe { .. } => Err(unsupported(expr).into()),
+            // Calls and unsafe blocks are built by `expr`, which never asks
+            // for their value.
+            Expr::Call { .. } | Expr::Unsafe { .. } | Expr::Error => Err(artifact(expr).into()),
         }
     }
 
@@ -910,6 +1009,10 @@ impl Builder<'_> {
             Some(Definition::Function(function)) => {
                 Ok(Constant::Function(self.signatures.func_id(function)?).into())
             }
+            Some(Definition::ExternFunction(function)) => Ok(Constant::Function(
+                self.signatures.callable_id(Callable::Extern(function))?,
+            )
+            .into()),
             Some(Definition::Param(param)) => {
                 let local = self
                     .params
@@ -952,6 +1055,9 @@ impl Builder<'_> {
         match self.db.program_now().expr(expr) {
             Some(Expr::Name(_)) => match self.db.resolve_name_now(expr) {
                 Some(Definition::Function(function)) => self.signatures.func_id(function),
+                Some(Definition::ExternFunction(function)) => {
+                    self.signatures.callable_id(Callable::Extern(function))
+                }
                 Some(
                     Definition::BuiltinType(_)
                     | Definition::Binding(_)

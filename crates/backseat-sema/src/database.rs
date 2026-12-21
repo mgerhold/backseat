@@ -7,7 +7,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use backseat_ast::{Ast, BindingId, DeclId, ExprId, FunctionId, ParamId, TypeExpr, TypeExprId};
+use backseat_ast::{
+    Ast, BindingId, DeclId, ExprId, ExternFunctionId, FunctionId, ParamId, TypeExpr, TypeExprId,
+};
 use backseat_base::{LineIndex, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{ExecutionPolicy, TokenSequenceHandle, Value};
@@ -28,7 +30,7 @@ use crate::resolve::{self, node_span};
 use crate::runtime;
 use crate::scope::{BodyScopes, FileScope};
 use crate::tokens::TokenSequences;
-use crate::ty::Type;
+use crate::ty::{Callable, Type};
 use crate::typeck::{self, ExprTypes};
 
 /// A revision of the database's input.
@@ -56,6 +58,10 @@ impl Revision {
 pub enum Definition {
     /// A function declared in the file.
     Function(FunctionId),
+    /// An extern function declared in the file (decision
+    /// 0017-first-output-slice, §3, §6). It shares the namespace with the
+    /// other functions; a call of it requires an unsafe context.
+    ExternFunction(ExternFunctionId),
     /// A type from the provisional built-in scope (see the
     /// [crate documentation](crate#built-in-scope)).
     BuiltinType(Type),
@@ -81,13 +87,18 @@ impl Definition {
     pub const fn is_type(&self) -> bool {
         match self {
             Self::BuiltinType(_) => true,
-            Self::Function(_) | Self::Binding(_) | Self::Param(_) | Self::Intrinsic(_) => false,
+            Self::Function(_)
+            | Self::ExternFunction(_)
+            | Self::Binding(_)
+            | Self::Param(_)
+            | Self::Intrinsic(_) => false,
         }
     }
 }
 
-/// The signature of a function declaration: the types of its parameters
-/// and its return type (decision 0017-first-output-slice, §2).
+/// The signature of a function declaration or an extern declaration: the
+/// types of its parameters and its return type (decision
+/// 0017-first-output-slice, §2, §3).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct FunctionSignature {
     /// The declared parameter types, in order; [`Type::Error`] for an
@@ -249,6 +260,9 @@ struct Checks {
     /// (decision 0014-transactions-and-compile-time-blocks, §7: semantic
     /// diagnostics belong to the declaration whose check produced them).
     by_function: HashMap<FunctionId, Vec<Diagnostic>>,
+    /// The diagnostics of each extern declaration's check, in the order
+    /// they were found.
+    by_extern: HashMap<ExternFunctionId, Vec<Diagnostic>>,
 }
 
 /// The semantic database of one source file.
@@ -433,7 +447,8 @@ impl Database {
         self.derived.construction.outcomes().ok_or(Canceled)
     }
 
-    /// The functions that the program declares, in source order.
+    /// The functions that the program declares, in source order, without
+    /// the extern functions, which [`lookup`](Self::lookup) finds.
     ///
     /// Only the first declaration of each name is included: later
     /// declarations with the same name are duplicates (reported by
@@ -450,8 +465,9 @@ impl Database {
     }
 
     /// Looks up `name` in the single namespace of the program: first among
-    /// the declared functions, then in the provisional built-in scope
-    /// (decision 0005-milestone-1-grammar, §5).
+    /// the declared functions and extern functions, then in the provisional
+    /// built-in scope (decision 0005-milestone-1-grammar, §5; decision
+    /// 0017-first-output-slice, §6).
     ///
     /// The inner result is `None` if the name is not declared. The
     /// parameters and the compile-time-only bindings of a body are not part
@@ -535,8 +551,10 @@ impl Database {
 
     /// The function of the program with the BIR function ID `id` (decision
     /// record 0010-interpreter-and-host-interface, §4): `fnN` is the `N`-th
-    /// function of the program, counting functions without a name and
-    /// duplicates (see [`function_bir`](Self::function_bir)).
+    /// function of the program, counting functions without a name,
+    /// duplicates and extern functions (see
+    /// [`function_bir`](Self::function_bir)). The inner result is `None` for
+    /// an extern function ([`extern_function_of`](Self::extern_function_of)).
     ///
     /// The interpreter knows functions only by their BIR function ID, so
     /// this query names the functions of the frames of an
@@ -552,6 +570,28 @@ impl Database {
     pub fn function_of(&self, id: FuncId) -> Result<Option<FunctionId>, Canceled> {
         self.construct()?;
         Ok(self.function_of_now(id))
+    }
+
+    /// The extern function of the program with the BIR function ID `id`
+    /// (decision 0017-first-output-slice, §7): extern functions are
+    /// numbered together with the other functions, in declaration order
+    /// (see [`function_bir`](Self::function_bir)). It never evaluates.
+    ///
+    /// The inner result is `None` if the program has no extern function
+    /// with this ID, also if `id` is a function with a body
+    /// ([`function_of`](Self::function_of)).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn extern_function_of(&self, id: FuncId) -> Result<Option<ExternFunctionId>, Canceled> {
+        self.construct()?;
+        Ok(self
+            .bir_signatures()
+            .as_ref()
+            .ok()
+            .and_then(|signatures| signatures.extern_function(id)))
     }
 
     /// The type of an expression in a function body or a compile-time
@@ -727,7 +767,8 @@ impl Database {
     /// evaluation finds a violated invariant
     /// ([`BirBuildError::Evaluation`] for an evaluation). The function is
     /// `fnN` if it is the `N`-th function of the file, including functions
-    /// without a name and duplicates. Each transfer in the body is the
+    /// without a name, duplicates and extern functions, which have no BIR of
+    /// their own. Each transfer in the body is the
     /// constant of its value, and a `comptime let` leaves nothing.
     ///
     /// The result is memoized per revision: within a revision, every call
@@ -888,7 +929,8 @@ impl Database {
     /// syntax or semantic ([`has_errors`](Self::has_errors)); the errors are
     /// reported by [`diagnostics`](Self::diagnostics). Otherwise it is
     /// [`CheckedBir::Built`] with the program, which has one function per
-    /// function of the file, in declaration order and with the same names
+    /// function and extern function of the file, in declaration order and
+    /// with the same names
     /// (see the [crate documentation](crate#bir-construction) for the
     /// mapping), and always passes [`Program::validate`]. If BIR
     /// construction finds a violated invariant, such as a problem that
@@ -1016,15 +1058,12 @@ impl Database {
     /// [`lookup`](Self::lookup) and
     /// [`declared_functions_now`](Self::declared_functions_now)).
     pub(crate) fn lookup_now(&self, name: &str) -> Option<Definition> {
-        self.scope()
-            .function(name)
-            .map(Definition::Function)
-            .or_else(|| {
-                builtins::lookup(name).map(|builtin| match builtin {
-                    Builtin::Type(ty) => Definition::BuiltinType(ty),
-                    Builtin::Intrinsic(intrinsic) => Definition::Intrinsic(intrinsic),
-                })
+        self.scope().declaration(name).or_else(|| {
+            builtins::lookup(name).map(|builtin| match builtin {
+                Builtin::Type(ty) => Definition::BuiltinType(ty),
+                Builtin::Intrinsic(intrinsic) => Definition::Intrinsic(intrinsic),
             })
+        })
     }
 
     /// The value that the name expression `expr` denotes, as the program
@@ -1045,6 +1084,7 @@ impl Database {
                 _,
                 Some(
                     Definition::Function(_)
+                    | Definition::ExternFunction(_)
                     | Definition::Binding(_)
                     | Definition::Param(_)
                     | Definition::Intrinsic(_),
@@ -1074,6 +1114,55 @@ impl Database {
             params,
             return_type: self.resolve_type_now(function.return_type()),
         })
+    }
+
+    /// The signature of the extern function `function`, as the program
+    /// stands now, or `None` if it does not exist (decision
+    /// 0017-first-output-slice, §3).
+    ///
+    /// A type without a C counterpart (`E0053`), a `Unit` parameter or
+    /// `TokenSequence` anywhere, is [`Type::Error`] like an unknown type
+    /// (§11, cascades), so the signature has errors.
+    pub(crate) fn extern_signature_now(
+        &self,
+        function: ExternFunctionId,
+    ) -> Option<FunctionSignature> {
+        let function = self.program_now().extern_function(function)?;
+        let c_type = |ty: Type, is_param: bool| match ty {
+            Type::TokenSequence => Type::Error,
+            Type::Unit if is_param => Type::Error,
+            ty @ (Type::I32
+            | Type::Unit
+            | Type::Function(_)
+            | Type::ExternFunction(_)
+            | Type::Error) => ty,
+        };
+        let params = self
+            .program_now()
+            .param_list(function.params())
+            .map_or(&[][..], backseat_ast::ParamList::params)
+            .iter()
+            .map(|&param| {
+                self.program_now()
+                    .param(param)
+                    .map_or(Type::Error, |param| {
+                        c_type(self.resolve_type_now(param.ty()), true)
+                    })
+            })
+            .collect();
+        Some(FunctionSignature {
+            params,
+            return_type: c_type(self.resolve_type_now(function.return_type()), false),
+        })
+    }
+
+    /// The signature of `callable`, a function or an extern function, as
+    /// the program stands now.
+    pub(crate) fn callable_signature_now(&self, callable: Callable) -> Option<FunctionSignature> {
+        match callable {
+            Callable::Function(function) => self.function_signature_now(function),
+            Callable::Extern(function) => self.extern_signature_now(function),
+        }
     }
 
     /// The function with the BIR function ID `id`, as the program stands
@@ -1132,6 +1221,15 @@ impl Database {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The diagnostics that the check of the extern declaration `function`
+    /// produced, in the order they were found.
+    pub(crate) fn own_extern_check_diagnostics(&self, function: ExternFunctionId) -> &[Diagnostic] {
+        self.checks()
+            .by_extern
+            .get(&function)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Whether the function `function` has syntax errors of its own: a
     /// syntax diagnostic of severity [`Severity::Error`] whose primary label
     /// lies within the span of a function of the input (see
@@ -1167,6 +1265,15 @@ impl Database {
                     by_function.entry(id).or_default().extend(own);
                 }
             }
+            let mut by_extern: HashMap<ExternFunctionId, Vec<Diagnostic>> = HashMap::new();
+            for (id, function) in self.program_now().extern_functions() {
+                let mut own = Vec::new();
+                resolve::check_extern_declaration(self, id, function, &mut own);
+                if !own.is_empty() {
+                    diagnostics.extend_from_slice(&own);
+                    by_extern.entry(id).or_default().extend(own);
+                }
+            }
             let entry_point = self.entry_point_diagnostics_now();
             diagnostics.extend_from_slice(entry_point);
             if let Some(Definition::Function(main)) = self.lookup_now("main")
@@ -1181,6 +1288,7 @@ impl Database {
             Checks {
                 diagnostics,
                 by_function,
+                by_extern,
             }
         })
     }
