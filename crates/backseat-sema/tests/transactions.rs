@@ -38,7 +38,7 @@ impl Analyzed {
             .decls()
             .filter_map(|decl| match decl {
                 DeclId::Function(id) => Some(program.function(id)?.name()?.text().to_owned()),
-                DeclId::ComptimeBlock(_) => None,
+                DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => None,
             })
             .collect()
     }

@@ -252,25 +252,38 @@ fn error_nodes_without_syntax_diagnostics_are_internal_errors() {
 }
 
 #[test]
-fn milestone_3a1_syntax_is_an_internal_error() {
-    // Until #251, parameters, extern declarations and unsafe blocks lower to error-recovery
-    // artifacts (#250): checking reports nothing, and building BIR fails loudly instead of
-    // compiling them silently.
-    for text in [
-        "unsafe extern function putchar(c: I32) ~> I32;\nfunction main() ~> I32 { 0 }",
-        "function main() ~> I32 { unsafe { 0 } }",
-        "function f(x: I32) ~> I32 { 0 }\nfunction main() ~> I32 { 0 }",
+fn milestone_3a1_syntax_is_an_internal_error_until_252_and_253() {
+    // Semantic analysis does not support parameters (until #252), extern declarations and unsafe
+    // blocks (until #253) yet: checking reports nothing for them, and building BIR fails loudly
+    // instead of compiling the program without them.
+    for (text, node) in [
+        (
+            "unsafe extern function putchar(c: I32) ~> I32;\nfunction main() ~> I32 { 0 }",
+            "extern0",
+        ),
+        ("function main() ~> I32 { unsafe { 0 } }", "expr1"),
+        ("function main() ~> I32 { unsafe { 0 }; 0 }", "expr1"),
+        (
+            "function f(x: I32) ~> I32 { 0 }\nfunction main() ~> I32 { 0 }",
+            "params0",
+        ),
+        ("function main(x: I32) ~> I32 { 0 }", "params0"),
     ] {
         let analyzed = Analyzed::new(text);
         assert_eq!(analyzed.syntax_errors, 0, "{text}");
         assert_eq!(analyzed.db.diagnostics().unwrap(), [], "{text}");
+        assert_eq!(analyzed.db.evaluation_units().unwrap(), [], "{text}");
+        let CheckedBir::InternalError(error) = analyzed.db.bir().unwrap() else {
+            panic!("{text}: {:?}", analyzed.db.bir().unwrap());
+        };
         assert!(
-            matches!(
-                analyzed.db.bir().unwrap(),
-                CheckedBir::InternalError(BirBuildError::ErrorRecoveryArtifact { .. })
-            ),
-            "{text}: {:?}",
-            analyzed.db.bir().unwrap()
+            matches!(error, BirBuildError::Unsupported { .. }),
+            "{text}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("{node} is not supported by semantic analysis yet"),
+            "{text}"
         );
     }
 }

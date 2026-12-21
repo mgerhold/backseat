@@ -158,6 +158,17 @@ pub enum BirBuildError {
         /// The erroneous node.
         node: NodeId,
     },
+    /// The program contains syntax that semantic analysis does not support
+    /// yet (interim, decision 0017): a parameter list with parameters
+    /// (until #252), an extern declaration or an unsafe block (until #253).
+    /// Checking does not look into them, so BIR construction refuses them
+    /// instead of building the program without them.
+    #[error("{node} is not supported by semantic analysis yet")]
+    Unsupported {
+        /// The node: the parameter list, the extern declaration or the
+        /// unsafe block.
+        node: NodeId,
+    },
     /// A compile-time evaluation in the body of the function found a
     /// violated invariant (decision record
     /// 0010-interpreter-and-host-interface, §8): its unit could not be
@@ -233,6 +244,12 @@ fn missing_node(node: impl Into<NodeId>) -> BirBuildError {
 /// The internal error for the error-recovery artifact `node`.
 fn artifact(node: impl Into<NodeId>) -> BirBuildError {
     BirBuildError::ErrorRecoveryArtifact { node: node.into() }
+}
+
+/// The internal error for the node `node`, which semantic analysis does
+/// not support yet (interim, until #252 and #253).
+fn unsupported(node: impl Into<NodeId>) -> BirBuildError {
+    BirBuildError::Unsupported { node: node.into() }
 }
 
 /// Joins validation errors into one message, separated by `; `.
@@ -561,6 +578,11 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
             }
         }
     }
+    // Interim, until #253: extern declarations are not checked, so the
+    // program is not built without them.
+    if let Some((id, _)) = db.program_now().extern_functions().next() {
+        return Ok(Err(unsupported(id)));
+    }
     let mut program = Program::new();
     for (id, _) in db.program_now().functions() {
         match db.function_bir(id)? {
@@ -598,6 +620,16 @@ impl Builder<'_> {
         let missing = || missing_node(id);
         let function = self.db.program_now().function(id).ok_or_else(missing)?;
         let name = function.name().ok_or_else(|| artifact(id))?;
+        // Interim, until #252: parameters are not checked, so the function
+        // is not built without them.
+        let params = self
+            .db
+            .program_now()
+            .param_list(function.params())
+            .ok_or_else(|| missing_node(function.params()))?;
+        if !params.params().is_empty() {
+            return Err(unsupported(function.params()).into());
+        }
         let signature = self.db.function_signature_now(id).ok_or_else(missing)?;
         let return_type = self
             .signatures
@@ -751,6 +783,8 @@ impl Builder<'_> {
                     span: self.span(expr),
                 })?;
             }
+            // Interim, until #253: unsafe blocks are not checked.
+            Expr::Unsafe { .. } => return Err(unsupported(expr).into()),
             Expr::IntLiteral(_)
             | Expr::Name(_)
             | Expr::Comptime { .. }
@@ -825,6 +859,8 @@ impl Builder<'_> {
             }
             // Calls are built by `expr`, which never asks for their constant.
             Expr::Call { .. } | Expr::Error => Err(artifact(expr).into()),
+            // Interim, until #253: unsafe blocks are not checked.
+            Expr::Unsafe { .. } => Err(unsupported(expr).into()),
         }
     }
 
@@ -880,7 +916,8 @@ impl Builder<'_> {
             },
             Some(Expr::Error) => Err(artifact(expr)),
             Some(
-                Expr::IntLiteral(_)
+                Expr::Unsafe { .. }
+                | Expr::IntLiteral(_)
                 | Expr::Unit
                 | Expr::TokenSequence(_)
                 | Expr::Call { .. }

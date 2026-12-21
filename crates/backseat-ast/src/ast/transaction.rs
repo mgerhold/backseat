@@ -10,7 +10,7 @@
 //! journal keeps the arena lengths at [`Ast::begin`] to tell them apart.
 
 use super::{Ast, AstError, ExprSlot};
-use crate::id::{DeclId, ExprId, FunctionId, NodeId};
+use crate::id::{DeclId, ExprId, ExternFunctionId, FunctionId, NodeId};
 use crate::node::Ident;
 
 /// The result of [`Ast::roll_back`].
@@ -43,8 +43,10 @@ impl Journal {
         match node {
             NodeId::Root => true,
             NodeId::Function(id) => id.index() < w.functions,
+            NodeId::ExternFunction(id) => id.index() < w.extern_functions,
             NodeId::ComptimeBlock(id) => id.index() < w.comptime_blocks,
             NodeId::ParamList(id) => id.index() < w.param_lists,
+            NodeId::Param(id) => id.index() < w.params,
             NodeId::TypeExpr(id) => id.index() < w.type_exprs,
             NodeId::Block(id) => id.index() < w.blocks,
             NodeId::Expr(id) => id.index() < w.exprs,
@@ -62,10 +64,14 @@ impl Journal {
 struct Watermark {
     /// Number of functions.
     functions: u32,
+    /// Number of extern declarations.
+    extern_functions: u32,
     /// Number of compile-time blocks.
     comptime_blocks: u32,
     /// Number of parameter lists.
     param_lists: u32,
+    /// Number of parameters.
+    params: u32,
     /// Number of type expressions.
     type_exprs: u32,
     /// Number of blocks.
@@ -116,6 +122,14 @@ pub(super) enum Change {
         /// The name before the edit.
         old: Option<Ident>,
     },
+    /// [`Ast::rename_extern_function`] replaced the name `old` of
+    /// `function`.
+    ExternFunctionRenamed {
+        /// The renamed extern declaration.
+        function: ExternFunctionId,
+        /// The name before the edit.
+        old: Option<Ident>,
+    },
     /// [`Ast::move_decl`] moved `decl` from index `from` of the file root
     /// to index `to`.
     DeclMoved {
@@ -163,8 +177,10 @@ impl Ast {
         }
         let watermark = Watermark {
             functions: length(&self.functions.nodes),
+            extern_functions: length(&self.extern_functions.nodes),
             comptime_blocks: length(&self.comptime_blocks.nodes),
             param_lists: length(&self.param_lists.nodes),
+            params: length(&self.params.nodes),
             type_exprs: length(&self.type_exprs.nodes),
             blocks: length(&self.blocks.nodes),
             exprs: length(&self.exprs.nodes),
@@ -270,6 +286,15 @@ impl Ast {
             }
             Change::FunctionRenamed { function, old } => {
                 self.functions
+                    .get_mut(function.index())
+                    .ok_or_else(|| AstError::UnknownNode {
+                        node: function.into(),
+                    })?
+                    .set_name(old);
+                Ok(())
+            }
+            Change::ExternFunctionRenamed { function, old } => {
+                self.extern_functions
                     .get_mut(function.index())
                     .ok_or_else(|| AstError::UnknownNode {
                         node: function.into(),

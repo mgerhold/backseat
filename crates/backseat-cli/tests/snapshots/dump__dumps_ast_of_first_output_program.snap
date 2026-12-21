@@ -1,0 +1,37 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+assertion_line: 561
+expression: "dump_program(\"hi.bs\", FIRST_OUTPUT_PROGRAM, &[\"ast\"])"
+---
+file @ file #0 0..168
+  extern function: extern0 @ 0..46
+    unsafe @ 0..6
+    name: "putchar" @ 23..30
+    params: params0 @ 30..38
+      param: param0 @ 31..37
+        name: "c" @ 31..32
+        type: type0 name "I32" @ 34..37
+    return type: type1 name "I32" @ 42..45
+  function: fn0 @ 48..167
+    name: "main" @ 57..61
+    params: params1 @ 61..63
+    return type: type2 name "I32" @ 67..70
+    body: block1 @ 71..167
+      tail: expr10 unsafe @ 77..165
+        body: block0 @ 84..165
+          statement: stmt0 expression @ 94..106
+            expression: expr2 call @ 94..105
+              callee: expr0 name "putchar" @ 94..101
+              arguments: list @ 101..105
+                argument: expr1 int 72 @ 102..104
+          statement: stmt1 expression @ 115..128
+            expression: expr5 call @ 115..127
+              callee: expr3 name "putchar" @ 115..122
+              arguments: list @ 122..127
+                argument: expr4 int 105 @ 123..126
+          statement: stmt2 expression @ 137..149
+            expression: expr8 call @ 137..148
+              callee: expr6 name "putchar" @ 137..144
+              arguments: list @ 144..148
+                argument: expr7 int 10 @ 145..147
+          tail: expr9 int 0 @ 158..159

@@ -130,7 +130,10 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             },
             Some(Expr::Unit) => Type::Unit,
             Some(Expr::TokenSequence(_)) => Type::TokenSequence,
-            Some(Expr::Error) | None => Type::Error,
+            // Interim, until #253: the contents of an unsafe block are not
+            // checked, and the block has the error type, so that it causes
+            // no diagnostic; building BIR refuses it.
+            Some(Expr::Unsafe { .. } | Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -428,7 +431,8 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             Some(Expr::Comptime { operand }) => {
                 diagnostics.extend(check_transfer(db, id, *operand));
             }
-            Some(Expr::Unit | Expr::TokenSequence(_) | Expr::Error) | None => {}
+            Some(Expr::Unsafe { .. } | Expr::Unit | Expr::TokenSequence(_) | Expr::Error)
+            | None => {}
         }
     }
 }

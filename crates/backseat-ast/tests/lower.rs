@@ -3,14 +3,14 @@
 //! snapshots in `tests/snapshots/`), provenance, integer literal values,
 //! robustness against every prefix of the reference programs and deeply
 //! nested expressions; compile-time blocks, expression statements, the unit
-//! literal and token-sequence literals (#203); the interim lowering of the
-//! Milestone 3a.1 syntax (#250).
+//! literal and token-sequence literals (#203); parameters, extern
+//! declarations and unsafe blocks (#251).
 #![cfg(test)]
 
 use std::fmt::Write as _;
 
 use backseat_ast::{
-    Ast, BindingId, DeclId, DeclPosition, Expr, ExprId, IntValue, NodeId, Stmt, Token,
+    Ast, BindingId, DeclId, DeclPosition, Expr, ExprId, IntValue, NodeId, ParamListId, Stmt, Token,
     TokenSequence, TypeExpr, lower,
 };
 use backseat_base::{LineIndex, SourceMap};
@@ -34,6 +34,49 @@ const INJECT_ANSWER_PROGRAM: &str = include_str!("../../../examples/inject-answe
 /// The second reference program of Milestone 3a, `examples/inject-helper.bs`
 /// (decision 0016, Examples).
 const INJECT_HELPER_PROGRAM: &str = include_str!("../../../examples/inject-helper.bs");
+
+/// The reference program of Milestone 3a.1 (decision 0017, Examples; #244),
+/// which becomes `examples/hi.bs`.
+const HI_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+";
+
+/// The example "Parameters at runtime and at compile time" of decision
+/// 0017.
+const PICK_PROGRAM: &str = "function pick(first: I32, second: I32) ~> I32 {
+    second
+}
+
+function main() ~> I32 {
+    comptime let chosen = pick(1, 42);
+    pick(7, comptime chosen)
+}
+";
+
+/// The example "A helper with a parameter" of decision 0017.
+const PRINT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function print(c: I32) ~> Unit {
+    unsafe {
+        putchar(c);
+    }
+}
+
+function main() ~> I32 {
+    print(72);
+    print(105);
+    print(10);
+    0
+}
+";
 
 /// A program that uses every kind of node and trivia in every position.
 const RICH_PROGRAM: &str = "// leading comment\nfunction /* a */ answer /* b */ ( /* c */ ) /* d */ ~> /* e */ I32 /* f */ {\n    // tail\n    f /* g */ ( /* h */ 0x2A /* i */ , g()() , ) /* j */\n}\n// trailing comment\n";
@@ -84,10 +127,12 @@ fn render_all(texts: &[&str]) -> String {
 
 /// Every node of `ast` (and every function name) in preorder, each with a
 /// label and the text of its provenance span, resolved through `sources`.
-/// The nodes of a body are its statements (each followed by the binding of
-/// a `comptime let` and the statement's expressions), then the tail's
-/// expressions. The tokens of a token-sequence literal follow it, labeled
-/// with their kinds.
+/// The nodes of a parameter list are its parameters, each followed by its
+/// name and its type. The nodes of a body are its statements (each
+/// followed by the binding of a `comptime let` and the statement's
+/// expressions), then the tail's expressions; the body of an unsafe block
+/// follows the block. The tokens of a token-sequence literal follow it,
+/// labeled with their kinds.
 fn provenance_texts(sources: &SourceMap, ast: &Ast) -> Vec<(String, String)> {
     let text = |node: NodeId| {
         let span = ast.provenance(node).unwrap().span().unwrap();
@@ -97,6 +142,27 @@ fn provenance_texts(sources: &SourceMap, ast: &Ast) -> Vec<(String, String)> {
     for decl in ast.decls() {
         let id = match decl {
             DeclId::Function(id) => id,
+            DeclId::ExternFunction(id) => {
+                let function = ast.extern_function(id).unwrap();
+                result.push((id.to_string(), text(id.into())));
+                if let Some(span) = function.unsafe_span() {
+                    result.push((
+                        format!("{id} unsafe"),
+                        sources.resolve(span).unwrap().to_owned(),
+                    ));
+                }
+                if let Some(name) = function.name() {
+                    let span = name.provenance().span().unwrap();
+                    result.push((
+                        format!("{id} name"),
+                        sources.resolve(span).unwrap().to_owned(),
+                    ));
+                }
+                param_texts(sources, ast, function.params(), &mut result);
+                let return_type = function.return_type();
+                result.push((return_type.to_string(), text(return_type.into())));
+                continue;
+            }
             DeclId::ComptimeBlock(id) => {
                 result.push((id.to_string(), text(id.into())));
                 let body = ast.comptime_block(id).unwrap().body();
@@ -113,15 +179,39 @@ fn provenance_texts(sources: &SourceMap, ast: &Ast) -> Vec<(String, String)> {
                 sources.resolve(span).unwrap().to_owned(),
             ));
         }
-        result.push((
-            function.params().to_string(),
-            text(function.params().into()),
-        ));
+        param_texts(sources, ast, function.params(), &mut result);
         let return_type = function.return_type();
         result.push((return_type.to_string(), text(return_type.into())));
         body_texts(sources, ast, function.body(), &mut result);
     }
     result
+}
+
+/// Appends the labels and texts of the parameter list `params` and its
+/// nodes to `result` (see [`provenance_texts`]).
+fn param_texts(
+    sources: &SourceMap,
+    ast: &Ast,
+    params: ParamListId,
+    result: &mut Vec<(String, String)>,
+) {
+    let text = |node: NodeId| {
+        let span = ast.provenance(node).unwrap().span().unwrap();
+        sources.resolve(span).unwrap().to_owned()
+    };
+    result.push((params.to_string(), text(params.into())));
+    for &id in ast.param_list(params).unwrap().params() {
+        let param = ast.param(id).unwrap();
+        result.push((id.to_string(), text(id.into())));
+        if let Some(name) = param.name() {
+            let span = name.provenance().span().unwrap();
+            result.push((
+                format!("{id} name"),
+                sources.resolve(span).unwrap().to_owned(),
+            ));
+        }
+        result.push((param.ty().to_string(), text(param.ty().into())));
+    }
 }
 
 /// Appends the labels and texts of the body `body` and its nodes to
@@ -158,6 +248,7 @@ fn body_texts(
                     stack.push(*callee);
                 }
                 Some(Expr::Comptime { operand }) => stack.push(*operand),
+                Some(Expr::Unsafe { body }) => body_texts(sources, ast, *body, result),
                 Some(Expr::TokenSequence(tokens)) => {
                     for token in tokens.tokens() {
                         result.push((
@@ -212,6 +303,7 @@ fn literal_value(literal: &str) -> Option<IntValue> {
         other @ (Expr::Name(_)
         | Expr::Call { .. }
         | Expr::Comptime { .. }
+        | Expr::Unsafe { .. }
         | Expr::Unit
         | Expr::TokenSequence(_)) => {
             panic!("unexpected expression {other:?}")
@@ -943,7 +1035,16 @@ fn injected_declarations_are_lowered_detached_with_injected_provenance() {
     let call = sources.add("other.bs", "x").unwrap();
     let call = backseat_base::Span::new(call, backseat_base::TextRange::default());
     let before = ast.decls().count();
-    let functions = backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap();
+    let functions: Vec<_> = backseat_ast::lower_injected(&injected, &mut ast, block, call)
+        .unwrap()
+        .into_iter()
+        .map(|decl| match decl {
+            DeclId::Function(id) => id,
+            other @ (DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_)) => {
+                panic!("a function expected: {other}")
+            }
+        })
+        .collect();
     assert_eq!(functions.len(), 2);
     // Detached: the file root is unchanged.
     assert_eq!(ast.decls().count(), before);
@@ -1035,10 +1136,11 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
         file,
         backseat_base::TextRange::new(start.into(), end.into()),
     );
-    let [answer] = backseat_ast::lower_injected(&injected, &mut ast, block, call)
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let [DeclId::Function(answer)] =
+        backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap()[..]
+    else {
+        panic!("one function expected");
+    };
     ast.begin().unwrap();
     ast.insert_decl(answer.into(), DeclPosition::After(block.into()))
         .unwrap();
@@ -1089,45 +1191,124 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
     );
 }
 
-/// Until #251, parameters, extern declarations and unsafe blocks lower to
-/// error-recovery artifacts, so that no later stage accepts them silently:
-/// a function with parameters gets an error return type, an extern
-/// declaration becomes a function with an error return type and an error
-/// tail, and an unsafe block becomes an error expression.
 #[test]
-fn milestone_3a1_syntax_lowers_to_error_artifacts() {
+fn milestone_3a1_reference_programs() {
+    // The reference program of #244 and the examples `pick` and `print` of decision 0017.
+    insta::assert_snapshot!(render_all(&[HI_PROGRAM, PICK_PROGRAM, PRINT_PROGRAM]));
+}
+
+#[test]
+fn erroneous_milestone_3a1_syntax() {
     insta::assert_snapshot!(render_all(&[
-        "unsafe extern function putchar(c: I32) ~> I32;\nfunction main() ~> I32 { unsafe { putchar(72); 0 } }",
-        "function pick(first: I32, second: I32) ~> I32 { second }",
-        "extern function f() ~> I32;",
+        // An extern declaration without `unsafe` and an unsafe function (decision 0017, §3, §4).
+        "extern function f() ~> I32;\nunsafe function g() ~> I32 { 0 }",
+        // A parameter without a type, a parameter list that starts with `:`, and erroneous
+        // segments next to valid parameters.
+        "function h(x) ~> I32 { 0 }\nfunction k(: I32) ~> I32 { 0 }",
+        "function m(a: , b: I32, 3, c d: I32,) ~> I32 { 0 }\nfunction n(a: I32,,) ~> I32 { 0 }",
+        // Extern declarations with a body, with missing parts, or with a missing type name.
+        "unsafe extern function p(x: I32) ~> I32 { 0 }\nunsafe extern function q",
+        "unsafe extern function r() ~> ;\nunsafe extern function s ~> I32;",
+        // Unsafe blocks without `{`, with a call suffix, nested and unclosed.
+        "function main() ~> I32 { unsafe 0 }\nfunction t() ~> I32 { unsafe { f }() }",
+        "function u() ~> I32 { unsafe { unsafe { 0 } } }\nfunction v() ~> I32 { unsafe { 1",
     ]));
+}
 
-    let (_, ast) = lower_text("unsafe extern function putchar(c: I32) ~> I32;");
-    let (_, function) = ast.functions().next().unwrap();
+#[test]
+fn erroneous_milestone_3a1_syntax_keeps_its_structure() {
+    // An extern declaration without `unsafe` (E0052) has no `unsafe` span.
+    let (_, ast) = lower_text("extern function f() ~> I32;");
+    let (_, function) = ast.extern_functions().next().unwrap();
+    assert_eq!(function.name().unwrap().text(), "f");
+    assert_eq!(function.unsafe_span(), None);
     assert_eq!(
         ast.type_expr(function.return_type()),
-        Some(&TypeExpr::Error)
+        Some(&TypeExpr::Name("I32".into()))
     );
-    let tail = ast.block(function.body()).unwrap().tail().unwrap();
-    assert_eq!(ast.expr(tail), Some(&Expr::Error));
 
-    assert_eq!(
-        tail_of("function main() ~> I32 { unsafe { 0 } }"),
-        Expr::Error
-    );
-    let (_, ast) = lower_text("function f(x: I32) ~> I32 { 0 }");
+    // An unsafe function (E0023) is an ordinary function.
+    let (_, ast) = lower_text("unsafe function g() ~> I32 { 0 }");
+    assert_eq!(ast.extern_functions().count(), 0);
     let (_, function) = ast.functions().next().unwrap();
+    assert_eq!(function.name().unwrap().text(), "g");
+
+    // A parameter without a type has the error type, one without a name has the name `None`.
+    let (_, ast) = lower_text("function h(x) ~> I32 { 0 }\nfunction k(: I32) ~> I32 { 0 }");
+    let params: Vec<_> = ast
+        .functions()
+        .map(|(_, function)| {
+            let [param] = ast.param_list(function.params()).unwrap().params()[..] else {
+                panic!("one parameter expected");
+            };
+            let param = ast.param(param).unwrap();
+            (
+                param.name().map(|name| name.text().to_owned()),
+                ast.type_expr(param.ty()).unwrap().clone(),
+            )
+        })
+        .collect();
     assert_eq!(
-        ast.type_expr(function.return_type()),
-        Some(&TypeExpr::Error)
+        params,
+        [
+            (Some("x".to_owned()), TypeExpr::Error),
+            (None, TypeExpr::Error)
+        ]
+    );
+
+    // An unsafe block without `{` is an error expression.
+    assert_eq!(tail_of("function main() ~> I32 { unsafe 0 }"), Expr::Error);
+}
+
+#[test]
+fn milestone_3a1_nodes_have_the_spans_of_their_source() {
+    let (sources, ast) = lower_text(
+        "unsafe extern function putchar(c: I32) ~> I32;\n\
+         function main(x: I32,) ~> I32 { unsafe { putchar(x); 0 } }",
+    );
+    assert_eq!(
+        provenance_texts(&sources, &ast),
+        owned(&[
+            (
+                "root",
+                "unsafe extern function putchar(c: I32) ~> I32;\n\
+                 function main(x: I32,) ~> I32 { unsafe { putchar(x); 0 } }"
+            ),
+            ("extern0", "unsafe extern function putchar(c: I32) ~> I32;"),
+            ("extern0 unsafe", "unsafe"),
+            ("extern0 name", "putchar"),
+            ("params0", "(c: I32)"),
+            ("param0", "c: I32"),
+            ("param0 name", "c"),
+            ("type0", "I32"),
+            ("type1", "I32"),
+            (
+                "fn0",
+                "function main(x: I32,) ~> I32 { unsafe { putchar(x); 0 } }"
+            ),
+            ("fn0 name", "main"),
+            ("params1", "(x: I32,)"),
+            ("param1", "x: I32"),
+            ("param1 name", "x"),
+            ("type2", "I32"),
+            ("type3", "I32"),
+            ("block1", "{ unsafe { putchar(x); 0 } }"),
+            ("expr4", "unsafe { putchar(x); 0 }"),
+            ("block0", "{ putchar(x); 0 }"),
+            ("stmt0", "putchar(x);"),
+            ("expr2", "putchar(x)"),
+            ("expr0", "putchar"),
+            ("expr1", "x"),
+            ("expr3", "0"),
+        ])
     );
 }
 
 #[test]
-fn injected_extern_declarations_lower_to_functions_with_errors() {
-    // Decision 0017 allows `inject` to generate extern declarations; until #251 they lower like
-    // those of the file.
-    let text = "comptime { inject(`{ unsafe extern function putchar(c: I32) ~> I32; }`); }";
+fn injected_extern_declarations_are_lowered_with_injected_provenance() {
+    // Decision 0017 allows `inject` to generate extern declarations (§3); they are lowered like
+    // those of the file, detached and with the provenance of injected declarations.
+    let text = "comptime {\n    inject(`{ unsafe extern function putchar(c: I32) ~> I32;\n    function f() ~> Unit { } }`);\n}\n";
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
     let mut ast = lower(&parse(file, text).unwrap()).unwrap();
@@ -1143,20 +1324,72 @@ fn injected_extern_declarations_lower_to_functions_with_errors() {
     .unwrap();
     assert!(injected.diagnostics().is_empty());
     let (block, _) = ast.comptime_blocks().next().unwrap();
-    let call = ast.provenance(block).unwrap().span().unwrap();
-    let [putchar] = backseat_ast::lower_injected(&injected, &mut ast, block, call)
-        .unwrap()
-        .try_into()
+    let start = u32::try_from(text.find("inject").unwrap()).unwrap();
+    let end = u32::try_from(text.find(");").unwrap()).unwrap() + 1;
+    let call = backseat_base::Span::new(
+        file,
+        backseat_base::TextRange::new(start.into(), end.into()),
+    );
+    let before = ast.decls().count();
+    let decls = backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap();
+    // The declarations in source order, detached.
+    let [DeclId::ExternFunction(putchar), DeclId::Function(f)] = decls[..] else {
+        panic!("an extern declaration and a function expected: {decls:?}");
+    };
+    assert_eq!(ast.decls().count(), before);
+    assert_eq!(ast.parent(putchar), None);
+    assert_eq!(ast.parent(f), None);
+
+    // Every node of the extern declaration has injected provenance with the span of its tokens
+    // in the file.
+    let function = ast.extern_function(putchar).unwrap();
+    let [param] = ast.param_list(function.params()).unwrap().params()[..] else {
+        panic!("one parameter expected");
+    };
+    let nodes: [(NodeId, &str); 5] = [
+        (
+            putchar.into(),
+            "unsafe extern function putchar(c: I32) ~> I32;",
+        ),
+        (function.params().into(), "(c: I32)"),
+        (param.into(), "c: I32"),
+        (ast.param(param).unwrap().ty().into(), "I32"),
+        (function.return_type().into(), "I32"),
+    ];
+    for (node, expected) in nodes {
+        let provenance = ast.provenance(node).unwrap();
+        assert_eq!(provenance.injection(), Some((block, call)), "{node}");
+        assert_eq!(
+            sources.resolve(provenance.span().unwrap()).unwrap(),
+            expected
+        );
+    }
+    let name = function.name().unwrap().provenance();
+    assert_eq!(name.injection(), Some((block, call)));
+    assert_eq!(sources.resolve(name.span().unwrap()).unwrap(), "putchar");
+    assert_eq!(
+        sources.resolve(function.unsafe_span().unwrap()).unwrap(),
+        "unsafe"
+    );
+
+    // Attached, the dump marks it like an injected function.
+    ast.begin().unwrap();
+    ast.insert_decl(putchar.into(), DeclPosition::After(block.into()))
         .unwrap();
-    let function = ast.function(putchar).unwrap();
-    assert_eq!(function.name().unwrap().text(), "putchar");
+    ast.commit().unwrap();
+    let lines = LineIndex::new(text).unwrap();
     assert_eq!(
-        ast.type_expr(function.return_type()),
-        Some(&TypeExpr::Error)
+        ast.injection_note(putchar, &lines).as_deref(),
+        Some("injected by comptime@1:1 at 2:5")
     );
-    let span = ast.provenance(putchar).unwrap().span().unwrap();
+    let dump = ast.dump(&lines);
+    let marked: Vec<&str> = dump
+        .lines()
+        .filter(|line| line.contains("injected by"))
+        .collect();
     assert_eq!(
-        sources.resolve(span).unwrap(),
-        "unsafe extern function putchar(c: I32) ~> I32;"
+        marked,
+        ["  extern function: extern0 @ 25..71 injected by comptime@1:1 at 2:5"]
     );
+    assert!(dump.contains("    unsafe @ 25..31\n"), "{dump}");
 }

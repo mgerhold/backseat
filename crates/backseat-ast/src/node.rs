@@ -8,7 +8,7 @@
 use backseat_base::Span;
 use backseat_syntax::SyntaxKind;
 
-use crate::id::{BindingId, BlockId, ExprId, ParamListId, StmtId, TypeExprId};
+use crate::id::{BindingId, BlockId, ExprId, ParamId, ParamListId, StmtId, TypeExprId};
 use crate::int_value::IntValue;
 use crate::provenance::Provenance;
 
@@ -50,7 +50,7 @@ impl Ident {
     }
 }
 
-/// A function declaration: `function name() ~> Type { body }`.
+/// A function declaration: `function name(parameters) ~> Type { body }`.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Function {
     /// The declared name, or `None` if it is missing in erroneous source.
@@ -113,6 +113,78 @@ impl Function {
     }
 }
 
+/// An extern declaration of a C function:
+/// `unsafe extern function name(parameters) ~> Type;` (decision 0017, §3).
+///
+/// It is a declaration of its own kind, not a [`Function`] without a body:
+/// it has no body, and it records where its `unsafe` keyword is, at which
+/// the diagnostic for a call outside an unsafe context points ("declared
+/// unsafe here").
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct ExternFunction {
+    /// The declared name, or `None` if it is missing in erroneous source.
+    name: Option<Ident>,
+    /// The parameter list.
+    params: ParamListId,
+    /// The declared return type.
+    return_type: TypeExprId,
+    /// The span of the `unsafe` keyword, or `None` if it is missing in
+    /// erroneous source.
+    unsafe_span: Option<Span>,
+}
+
+impl ExternFunction {
+    /// Creates an extern declaration from its parts.
+    ///
+    /// A missing name (`None`) keeps a declaration from erroneous source
+    /// representable, and so does a missing `unsafe` (`unsafe_span` is
+    /// `None`), which the parser reports.
+    #[must_use]
+    pub const fn new(
+        name: Option<Ident>,
+        params: ParamListId,
+        return_type: TypeExprId,
+        unsafe_span: Option<Span>,
+    ) -> Self {
+        Self {
+            name,
+            params,
+            return_type,
+            unsafe_span,
+        }
+    }
+
+    /// The declared name, or `None` if it is missing.
+    #[must_use]
+    pub const fn name(&self) -> Option<&Ident> {
+        self.name.as_ref()
+    }
+
+    /// Replaces the name; used by
+    /// [`Ast::rename_extern_function`](crate::Ast::rename_extern_function).
+    pub(crate) fn set_name(&mut self, name: Option<Ident>) {
+        self.name = name;
+    }
+
+    /// The parameter list.
+    #[must_use]
+    pub const fn params(&self) -> ParamListId {
+        self.params
+    }
+
+    /// The declared return type.
+    #[must_use]
+    pub const fn return_type(&self) -> TypeExprId {
+        self.return_type
+    }
+
+    /// The span of the `unsafe` keyword, or `None` if it is missing.
+    #[must_use]
+    pub const fn unsafe_span(&self) -> Option<Span> {
+        self.unsafe_span
+    }
+}
+
 /// A compile-time block among the declarations of a file:
 /// `comptime { statements tail }` (decision 0013, §1).
 ///
@@ -143,21 +215,69 @@ impl ComptimeBlock {
     }
 }
 
-/// The parameter list of a function declaration.
+/// The parameter list of a function or an extern declaration: the
+/// [`Param`]s in source order (decision 0017, §2).
 ///
-/// Milestone 1 functions have no parameters (decision
-/// 0005-milestone-1-grammar, §8), so a parameter list has no contents yet.
 /// It is a node of its own so that it has an identity and a provenance (the
-/// parentheses) and can gain parameters without changing [`Function`].
+/// parentheses).
 #[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
-#[non_exhaustive]
-pub struct ParamList {}
+pub struct ParamList {
+    /// The parameters in source order.
+    params: Vec<ParamId>,
+}
 
 impl ParamList {
     /// Creates an empty parameter list.
     #[must_use]
     pub const fn new() -> Self {
-        Self {}
+        Self::with_params(Vec::new())
+    }
+
+    /// Creates a parameter list with the given parameters, in source order.
+    #[must_use]
+    pub const fn with_params(params: Vec<ParamId>) -> Self {
+        Self { params }
+    }
+
+    /// The parameters in source order.
+    #[must_use]
+    pub fn params(&self) -> &[ParamId] {
+        &self.params
+    }
+}
+
+/// A parameter of a function or an extern declaration: `name: Type`
+/// (decision 0017, §2).
+///
+/// Its provenance is the span from its name to its type.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Param {
+    /// The parameter name, or `None` if it is missing in erroneous source.
+    name: Option<Ident>,
+    /// The declared type.
+    ty: TypeExprId,
+}
+
+impl Param {
+    /// Creates a parameter with the given name and type.
+    ///
+    /// A missing name (`None`) keeps a parameter from erroneous source
+    /// representable.
+    #[must_use]
+    pub const fn new(name: Option<Ident>, ty: TypeExprId) -> Self {
+        Self { name, ty }
+    }
+
+    /// The parameter name, or `None` if it is missing.
+    #[must_use]
+    pub const fn name(&self) -> Option<&Ident> {
+        self.name.as_ref()
+    }
+
+    /// The declared type.
+    #[must_use]
+    pub const fn ty(&self) -> TypeExprId {
+        self.ty
     }
 }
 
@@ -179,7 +299,9 @@ pub enum TypeExpr {
 /// A block: `{ statements tail }`.
 ///
 /// A block holds its statements in source order and an optional tail
-/// expression, which is the value of the block (decision 0009, §3).
+/// expression, which is the value of the block (decision 0009, §3). It is
+/// the body of a function, of a compile-time block or of an unsafe block
+/// ([`Expr::Unsafe`]).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Block {
     /// The statements in source order.
@@ -318,6 +440,12 @@ pub enum Expr {
     Comptime {
         /// The expression evaluated at compile time.
         operand: ExprId,
+    },
+    /// An unsafe block `unsafe { statements tail }`, an expression whose
+    /// contents are an unsafe context (decision 0017, §4, §5).
+    Unsafe {
+        /// The contents: statements and an optional tail expression.
+        body: BlockId,
     },
     /// The unit literal `unit`, the single value of the type `Unit`
     /// (decision 0013, §4).

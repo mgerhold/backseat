@@ -11,8 +11,8 @@ use backseat_base::{FileId, LineIndex, Span};
 
 use crate::ast::Ast;
 use crate::id::{
-    BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, FunctionId, ParamListId, StmtId,
-    TypeExprId,
+    BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FunctionId, NodeId,
+    ParamId, ParamListId, StmtId, TypeExprId,
 };
 use crate::node::{ArgumentList, Expr, Ident, Stmt, Token, TypeExpr};
 use crate::provenance::Provenance;
@@ -25,9 +25,9 @@ impl Ast {
     /// `comptime@L:C` of a compile-time block is derived
     /// ([`Ast::comptime_block_name`]).
     ///
-    /// The line of a function that a compile-time block injected ends with
-    /// its origin, `injected by comptime@1:1 at 1:12`
-    /// ([`Ast::injection_note`]).
+    /// The line of a function or an extern declaration that a compile-time
+    /// block injected ends with its origin, `injected by comptime@1:1 at
+    /// 1:12` ([`Ast::injection_note`]).
     #[must_use]
     pub fn dump(&self, lines: &LineIndex) -> String {
         self.dump_with_block_notes(lines, |_| None)
@@ -80,12 +80,19 @@ struct Pending<'ast> {
 enum Node<'ast> {
     /// A function declaration.
     Function(FunctionId),
+    /// An extern declaration.
+    ExternFunction(ExternFunctionId),
     /// A compile-time block.
     ComptimeBlock(ComptimeBlockId),
-    /// The name of a function declaration, which may be missing.
+    /// A keyword with its span, written as the label alone, without an ID:
+    /// the `unsafe` of an extern declaration.
+    Keyword(Span),
+    /// The name of a declaration or a parameter, which may be missing.
     Name(Option<&'ast Ident>),
     /// A parameter list.
     ParamList(ParamListId),
+    /// A parameter.
+    Param(ParamId),
     /// A type expression.
     TypeExpr(TypeExprId),
     /// A block.
@@ -124,6 +131,11 @@ impl fmt::Display for Dump<'_> {
                     label: "function",
                     node: Node::Function(id),
                 },
+                DeclId::ExternFunction(id) => Pending {
+                    depth: 1,
+                    label: "extern function",
+                    node: Node::ExternFunction(id),
+                },
                 DeclId::ComptimeBlock(id) => Pending {
                     depth: 1,
                     label: "comptime block",
@@ -137,7 +149,10 @@ impl fmt::Display for Dump<'_> {
             for _ in 0..depth {
                 f.write_str("  ")?;
             }
-            write!(f, "{label}: ")?;
+            f.write_str(label)?;
+            if !matches!(node, Node::Keyword(_)) {
+                f.write_str(": ")?;
+            }
             let mut children = Vec::new();
             let span = self.write_node(f, node, &mut children)?;
             if let Some(span) = span {
@@ -145,9 +160,12 @@ impl fmt::Display for Dump<'_> {
             }
             let note = match node {
                 Node::Function(id) => ast.injection_note(id, self.lines),
+                Node::ExternFunction(id) => ast.injection_note(id, self.lines),
                 Node::ComptimeBlock(id) => (self.notes)(id),
-                Node::Name(_)
+                Node::Keyword(_)
+                | Node::Name(_)
                 | Node::ParamList(_)
+                | Node::Param(_)
                 | Node::TypeExpr(_)
                 | Node::Block(_)
                 | Node::Expr(_)
@@ -193,6 +211,8 @@ impl<'ast> Dump<'ast> {
                 }
                 ast.provenance(id)
             }
+            Node::ExternFunction(id) => self.write_signature_node(f, id.into(), children)?,
+            Node::Keyword(span) => return Ok(Some(span)),
             Node::ComptimeBlock(id) => {
                 write!(f, "{id} {}", ast.comptime_block_name(id, self.lines))?;
                 if let Some(block) = ast.comptime_block(id) {
@@ -212,10 +232,8 @@ impl<'ast> Dump<'ast> {
                 write!(f, "{:?}", name.text())?;
                 Some(name.provenance())
             }
-            Node::ParamList(id) => {
-                write!(f, "{id}")?;
-                ast.provenance(id)
-            }
+            Node::ParamList(id) => self.write_signature_node(f, id.into(), children)?,
+            Node::Param(id) => self.write_signature_node(f, id.into(), children)?,
             Node::TypeExpr(id) => {
                 write!(f, "{id}")?;
                 match ast.type_expr(id) {
@@ -271,6 +289,58 @@ impl<'ast> Dump<'ast> {
         Ok(provenance.and_then(Provenance::span))
     }
 
+    /// Writes the ID of `node`, an extern declaration, a parameter list or
+    /// a parameter, appends its children with their roles to `children` in
+    /// order and returns its provenance.
+    ///
+    /// The children of an extern declaration are its `unsafe`, if present,
+    /// its name, its parameter list and its return type; those of a
+    /// parameter list its parameters; those of a parameter its name and its
+    /// type.
+    fn write_signature_node(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        node: NodeId,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+        let ast = self.ast;
+        write!(f, "{node}")?;
+        match node {
+            NodeId::ExternFunction(id) => {
+                if let Some(function) = ast.extern_function(id) {
+                    if let Some(span) = function.unsafe_span() {
+                        children.push(("unsafe", Node::Keyword(span)));
+                    }
+                    children.push(("name", Node::Name(function.name())));
+                    children.push(("params", Node::ParamList(function.params())));
+                    children.push(("return type", Node::TypeExpr(function.return_type())));
+                }
+            }
+            NodeId::ParamList(id) => {
+                if let Some(params) = ast.param_list(id) {
+                    for &param in params.params() {
+                        children.push(("param", Node::Param(param)));
+                    }
+                }
+            }
+            NodeId::Param(id) => {
+                if let Some(param) = ast.param(id) {
+                    children.push(("name", Node::Name(param.name())));
+                    children.push(("type", Node::TypeExpr(param.ty())));
+                }
+            }
+            NodeId::Root
+            | NodeId::Function(_)
+            | NodeId::ComptimeBlock(_)
+            | NodeId::TypeExpr(_)
+            | NodeId::Block(_)
+            | NodeId::Expr(_)
+            | NodeId::Stmt(_)
+            | NodeId::Binding(_) => {}
+        }
+        Ok(ast.provenance(node))
+    }
+
     /// Writes the details of the statement `id` and appends its children
     /// with their roles to `children` in order.
     fn write_stmt_details(
@@ -315,6 +385,10 @@ impl<'ast> Dump<'ast> {
             Some(Expr::Comptime { operand }) => {
                 children.push(("operand", Node::Expr(*operand)));
                 f.write_str(" comptime")
+            }
+            Some(Expr::Unsafe { body }) => {
+                children.push(("body", Node::Block(*body)));
+                f.write_str(" unsafe")
             }
             Some(Expr::Unit) => f.write_str(" unit"),
             Some(Expr::TokenSequence(tokens)) => {

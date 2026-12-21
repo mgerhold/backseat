@@ -620,6 +620,16 @@
 //! syntax diagnostics do not belong to the AST; it is the internal error
 //! [`BirBuildError::ErrorRecoveryArtifact`].
 //!
+//! **Milestone 3a.1 syntax (interim):** semantic analysis does not support
+//! parameters (until #252), extern declarations and unsafe blocks (until
+//! #253) yet. Checking ignores them: an extern declaration declares no name
+//! and is not checked, an unsafe block has the error type and checking does
+//! not look into it, and the parameters of a function are neither in the
+//! scope of its body nor counted in its calls. Building BIR
+//! refuses them instead of building the program without them: a function
+//! with parameters, a program with an extern declaration and an unsafe
+//! block are the internal error [`BirBuildError::Unsupported`].
+//!
 //! **Compile-time code:** building a function's BIR first evaluates the
 //! evaluation sites of its body (see
 //! [Compile-time evaluation](#compile-time-evaluation)). A function with an
