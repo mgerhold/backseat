@@ -3,7 +3,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { DEFAULT_SERVER_PATH, SERVER_PATH_SETTING, serverCommand, serverPath, startFailureMessage } from "../server";
+import {
+    DEFAULT_SERVER_PATH,
+    resolveServerPath,
+    SERVER_PATH_SETTING,
+    serverCommand,
+    serverPath,
+    startFailureMessage,
+} from "../server";
 
 describe("serverPath", () => {
     it("uses a configured path as it is", () => {
@@ -25,6 +32,32 @@ describe("serverPath", () => {
         assert.equal(serverPath(undefined), "backseat");
         assert.equal(serverPath(null), "backseat");
         assert.equal(serverPath(42), "backseat");
+    });
+});
+
+describe("resolveServerPath", () => {
+    it("uses an absolute path as it is", () => {
+        assert.equal(resolveServerPath("/opt/backseat/bin/backseat", "/home/me/project"), "/opt/backseat/bin/backseat");
+        assert.equal(resolveServerPath("/opt/backseat/bin/backseat", undefined), "/opt/backseat/bin/backseat");
+    });
+
+    it("leaves a bare name to the PATH lookup", () => {
+        assert.equal(resolveServerPath("backseat", "/home/me/project"), "backseat");
+        assert.equal(resolveServerPath(serverPath(""), "/home/me/project"), "backseat");
+        assert.equal(resolveServerPath("backseat-dev", undefined), "backseat-dev");
+    });
+
+    it("resolves a relative path against the workspace folder", () => {
+        assert.equal(
+            resolveServerPath("target/debug/backseat", "/home/me/project"),
+            "/home/me/project/target/debug/backseat",
+        );
+        assert.equal(resolveServerPath("./tools/backseat", "/home/me/my project"), "/home/me/my project/tools/backseat");
+        assert.equal(resolveServerPath("../backseat/target/debug/backseat", "/home/me/app"), "/home/me/backseat/target/debug/backseat");
+    });
+
+    it("leaves a relative path as it is without a workspace folder", () => {
+        assert.equal(resolveServerPath("target/debug/backseat", undefined), "target/debug/backseat");
     });
 });
 
