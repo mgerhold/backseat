@@ -1,0 +1,76 @@
+{
+  "name": "backseat",
+  "displayName": "Backseat",
+  "description": "Backseat language support through the Backseat language server",
+  "version": "0.1.0",
+  "publisher": "mgerhold",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mgerhold/backseat.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:backseat"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "backseat",
+        "aliases": [
+          "Backseat"
+        ],
+        "extensions": [
+          ".bs"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "backseat.restartServer",
+        "title": "Restart Language Server",
+        "category": "Backseat"
+      }
+    ],
+    "configuration": {
+      "title": "Backseat",
+      "properties": {
+        "backseat.server.path": {
+          "type": "string",
+          "default": "backseat",
+          "markdownDescription": "Path of the `backseat` executable. The extension starts the language server with `<path> lsp`. The default `backseat` is looked up on the `PATH`."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "lint": "eslint",
+    "test": "tsc -p ./ && node --test \"out/test/**/*.test.js\"",
+    "package": "vsce package",
+    "vscode:prepublish": "npm run compile"
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "20.19.43",
+    "@types/vscode": "1.91.0",
+    "@vscode/vsce": "4.1.1",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0"
+  },
+  "allowScripts": {
+    "@vscode/vsce-sign": false
+  }
+}
