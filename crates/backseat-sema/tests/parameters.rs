@@ -328,6 +328,36 @@ fn every_compile_time_context_rejects_parameters() {
 }
 
 #[test]
+fn the_comptime_let_starts_the_context_of_a_nested_comptime() {
+    // A `comptime` nested in the initializer of a `comptime let` (`E0037`) does not start the
+    // context: the secondary label of `E0054` is on the `comptime let` at 2:5, as for `E0037`.
+    for (body, primary) in [
+        ("comptime let y = comptime x;", (2, 31)),
+        ("comptime let y = unsafe { comptime x };", (2, 40)),
+    ] {
+        let analyzed = Analyzed::parse_allowing_syntax_errors(
+            "parameters.bs",
+            &format!(
+                "function f(x: I32) ~> I32 {{\n    {body}\n    0\n}}\nfunction main() ~> I32 {{ 0 }}"
+            ),
+        );
+        assert_eq!(analyzed.codes(), ["E0037", "E0054"], "{body}");
+        let diagnostics = analyzed.db.diagnostics().unwrap();
+        let start = ((2, 5), "compile-time context starts here".to_owned());
+        assert_eq!(
+            analyzed.labels(&diagnostics[1]),
+            (primary, vec![start]),
+            "{body}"
+        );
+        assert_eq!(
+            analyzed.position(diagnostics[0].secondary_labels()[0].span()),
+            (2, 5),
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn wrong_argument_counts_are_e0010_only() {
     // Owner preference on #252: no `E0012` for the arguments of a call with the wrong count.
     let analyzed = Analyzed::new(

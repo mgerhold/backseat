@@ -534,6 +534,23 @@ fn a_compile_time_call_of_an_extern_function_is_e0050() {
 }
 
 #[test]
+fn a_compile_time_call_inside_an_unsafe_block_is_only_e0050() {
+    // The `comptime` inside the unsafe block is in its unsafe context, so the call is no
+    // `E0051`; the host refuses it at compile time.
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction main() ~> I32 {{ unsafe {{ comptime putchar(1) }} }}"
+    ));
+    assert_eq!(analyzed.codes(), ["E0050"], "{}", analyzed.rendered());
+    assert_eq!(
+        analyzed.labels(analyzed.single()),
+        (
+            (2, 44),
+            vec![((2, 35), "evaluated at compile time here".to_owned())]
+        )
+    );
+}
+
+#[test]
 fn a_compile_time_block_that_calls_an_extern_function_is_rolled_back() {
     // The block variant of the example "A call at compile time" of decision 0017.
     let analyzed = Analyzed::new(&SHOUT.replace(
