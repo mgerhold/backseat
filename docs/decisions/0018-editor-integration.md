@@ -39,7 +39,7 @@ What is missing: VS Code starts a language server only through an extension, so 
 ### 1. Roadmap placement
 
 - **Name and position** (owner 1): "Milestone 3a.2 — Editor integration", directly after Milestone 3a.1 and before 3b. Milestones 3b and 3c keep their names.
-- **Section** (proposed): roadmap **§5.1.2**, after §5.1.1, following the numbering of [decision 0017 §1](0017-first-output-slice.md#1-roadmap-placement); §5.2 and §5.3 keep their numbers. The note at the start of §5 names this slice as tooling, not metaprogramming.
+- **Section** (proposed): roadmap **[§5.1.2](../architecture/roadmap.md#512-milestone-3a2--editor-integration)**, after §5.1.1, following the numbering of [decision 0017 §1](0017-first-output-slice.md#1-roadmap-placement); §5.2 and §5.3 keep their numbers. The note at the start of §5 names this slice as tooling, not metaprogramming.
 - **§1** gets a row "3a.2 | Editor integration | Using the language from an editor" between 3a.1 and 3b.
 - **Acceptance criteria** (proposed):
   1. The extension is built and packaged as a `.vsix` from `editors/vscode/` inside the Nix environment, installs into VS Code and starts `backseat lsp` when a `*.bs` file is opened.
