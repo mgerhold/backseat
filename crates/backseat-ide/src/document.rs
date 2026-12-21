@@ -9,6 +9,7 @@ use backseat_base::{AddFileError, FileId, SourceFile, SourceMap};
 use backseat_diagnostics::Diagnostics;
 use backseat_syntax::{Parse, TextTooLargeError, parse};
 
+use crate::format::{Formatting, format_document};
 use crate::symbols::{DocumentSymbol, document_symbols};
 
 /// Opaque, editor-independent identifier of a document, e.g. the URI of an
@@ -177,6 +178,22 @@ impl Document {
     pub fn symbols(&self) -> Vec<DocumentSymbol> {
         document_symbols(&self.parse)
     }
+
+    /// Formats the text with `backseat-fmt`, exactly as `backseat fmt`
+    /// formats a file (decision 0008), and returns the whole new text, or
+    /// [`Formatting::Unchanged`] if the text is already formatted. Parts
+    /// with syntax errors stay verbatim. See the
+    /// [crate documentation](crate#formatting).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DocumentError::Format`] if the text is too large for the
+    /// formatter (longer than `u32::MAX` bytes). The store rejects such
+    /// texts when they are opened or changed, so a document of the store
+    /// never returns it.
+    pub fn format(&self) -> Result<Formatting, DocumentError> {
+        format_document(self)
+    }
 }
 
 /// The open documents, by identifier.
@@ -304,6 +321,15 @@ pub enum DocumentError {
     /// bytes.
     #[error("the text of document `{id}` cannot be parsed")]
     Parse {
+        /// The document.
+        id: DocumentId,
+        /// The reason.
+        source: TextTooLargeError,
+    },
+    /// The text cannot be formatted, because it is longer than `u32::MAX`
+    /// bytes.
+    #[error("the text of document `{id}` cannot be formatted")]
+    Format {
         /// The document.
         id: DocumentId,
         /// The reason.
