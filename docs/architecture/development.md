@@ -147,7 +147,7 @@ The following technology choices reflect the architecture discussion. All extern
 | CLI | `clap` | Recommended; in use (`backseat-cli`) |
 | Instrumentation | `tracing` | Recommended |
 | Snapshot testing | `insta` | Recommended; in use (`backseat-ast`, `backseat-cli`, `backseat-codegen-llvm`, `backseat-diagnostics`, `backseat-ir`, `backseat-sema`, `backseat-syntax`) |
-| First editor integration | VS Code: an extension in TypeScript (compiled with `tsc`, linted with ESLint) that starts `backseat lsp` through `vscode-languageclient`, packaged as a local `.vsix` with `@vscode/vsce`; no bundler | Agreed ([decision 0018](../decisions/0018-editor-integration.md)); in use (`editors/vscode/`) |
+| First editor integration | VS Code: an extension in TypeScript (compiled with `tsc`, linted with ESLint) that starts `backseat lsp` through `vscode-languageclient`, packaged as a local `.vsix` with `@vscode/vsce`; no bundler; a TextMate grammar for highlighting, tested with `vscode-tmgrammar-test` | Agreed ([decision 0018](../decisions/0018-editor-integration.md)); in use (`editors/vscode/`) |
 
 Introduce dependencies when their first vertical slice needs them, rather than installing every candidate during workspace initialization. Record decisions involving library substitution, architectural impact or significant maintenance cost.
 
