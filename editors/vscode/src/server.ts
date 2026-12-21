@@ -1,8 +1,11 @@
 /**
  * The parts of starting the Backseat language server that do not need VS Code: reading the
- * setting `backseat.server.path`, the command line of the server and the error message when it
- * cannot be started. This module does not import `vscode`, so Node's test runner can test it.
+ * setting `backseat.server.path`, resolving a relative path against a workspace folder, the
+ * command line of the server and the error message when it cannot be started. This module does
+ * not import `vscode`, so Node's test runner can test it.
  */
+
+import * as path from "node:path";
 
 /** The section of the extension's settings. */
 export const CONFIGURATION_SECTION = "backseat";
@@ -35,6 +38,24 @@ export function serverPath(configured: unknown): string {
     }
     const path = configured.trim();
     return path === "" ? DEFAULT_SERVER_PATH : path;
+}
+
+/**
+ * Resolves the executable `executable` (a value returned by {@link serverPath}) against the
+ * workspace folder `workspaceFolder`, so that the language server and "Build and Run" find the
+ * same file:
+ *
+ * - an absolute path is used as it is;
+ * - a name without a slash, such as the default `backseat`, stays as it is and is looked up on
+ *   the `PATH`;
+ * - any other path, such as `target/debug/backseat`, is relative to the workspace folder. Without
+ *   a workspace folder it stays as it is.
+ */
+export function resolveServerPath(executable: string, workspaceFolder: string | undefined): string {
+    if (path.posix.isAbsolute(executable) || !executable.includes("/") || workspaceFolder === undefined) {
+        return executable;
+    }
+    return path.posix.join(workspaceFolder, executable);
 }
 
 /** Returns the command line `<path> lsp` that starts the language server. */

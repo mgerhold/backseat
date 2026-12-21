@@ -19,7 +19,7 @@ The extension is distributed only as a local `.vsix` file for now; it is not pub
 backseat build hi.bs && ./hi
 ```
 
-The executable is written next to the source file. The terminal shows the compiler's diagnostics, or else the program's output. `backseat` stands for the setting `backseat.server.path`; it and the file name are quoted for the shell when needed (`backseat build 'my program.bs' && './my program'`). A relative path in the setting, such as `target/debug/backseat`, is resolved against the file's folder here, so use an absolute path or a name on the `PATH`. When the terminal is reused, the commands are preceded by `cd <folder> &&`, because the terminal may be in another folder. A file that was never saved cannot be built; the command then shows a message, as it does when no Backseat file is active. The command line is written for a POSIX shell (Linux).
+The executable is written next to the source file. The terminal shows the compiler's diagnostics, or else the program's output. `backseat` stands for the setting `backseat.server.path` (a relative path is resolved against the file's workspace folder, see [Settings](#settings)); it and the file name are quoted for the shell when needed (`backseat build 'my program.bs' && './my program'`). When the terminal is reused, the commands are preceded by `cd <folder> &&`, because the terminal may be in another folder. A file that was never saved cannot be built; the command then shows a message, as it does when no Backseat file is active. The command line is written for a POSIX shell (Linux).
 
 ## Requirements
 
@@ -29,7 +29,7 @@ The extension needs the `backseat` executable. Build and install it from the rep
 cargo install --path crates/backseat-cli
 ```
 
-Alternatively, build it with `cargo build` and point the setting `backseat.server.path` at the absolute path of `target/debug/backseat`.
+Alternatively, build it with `cargo build` and point the setting `backseat.server.path` at `target/debug/backseat` (relative to the workspace folder of the repository) or at its absolute path.
 
 ## Building and installing
 
@@ -57,6 +57,12 @@ The other npm scripts are used during development:
 | Setting | Default | Description |
 | --- | --- | --- |
 | `backseat.server.path` | `backseat` | The `backseat` executable. The extension starts the language server with `<path> lsp` and builds with `<path> build`; the default is looked up on the `PATH`. A change restarts the language server. |
+
+The path is used in one of three ways:
+
+- An absolute path, such as `/home/me/.cargo/bin/backseat`, is used as it is.
+- A name without a slash, such as the default `backseat`, is looked up on the `PATH`.
+- Any other path, such as `target/debug/backseat`, is relative to the workspace folder: for **Build and Run** the workspace folder of the file, for the language server (one for the whole window) the first workspace folder. Without a workspace folder it is left as it is.
 
 If the language server cannot be started, for example because the path is wrong, the extension shows an error message with the configured path and an **Open Settings** action.
 

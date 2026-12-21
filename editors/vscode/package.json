@@ -67,7 +67,7 @@
         "backseat.server.path": {
           "type": "string",
           "default": "backseat",
-          "markdownDescription": "Path of the `backseat` executable. The extension starts the language server with `<path> lsp`, and **Backseat: Build and Run** builds with `<path> build`. The default `backseat` is looked up on the `PATH`."
+          "markdownDescription": "Path of the `backseat` executable. The extension starts the language server with `<path> lsp`, and **Backseat: Build and Run** builds with `<path> build`. A name without a slash, such as the default `backseat`, is looked up on the `PATH`; a relative path such as `target/debug/backseat` is resolved against the workspace folder (for the language server, the first one)."
         }
       }
     }

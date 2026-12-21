@@ -18,6 +18,7 @@ import {
 import { buildAndRunCommandLine, inDirectory, TERMINAL_NAME } from "./buildAndRun";
 import {
     CONFIGURATION_SECTION,
+    resolveServerPath,
     SERVER_PATH_KEY,
     SERVER_PATH_SETTING,
     serverCommand,
@@ -54,14 +55,21 @@ async function showStartError(path: string, reason: unknown): Promise<void> {
     }
 }
 
-/** Returns the configured path of the `backseat` executable. */
-function configuredServerPath(): string {
-    return serverPath(vscode.workspace.getConfiguration(CONFIGURATION_SECTION).get(SERVER_PATH_KEY));
+/**
+ * Returns the configured path of the `backseat` executable, with a relative path resolved against
+ * the workspace folder `workspaceFolder` (see {@link resolveServerPath}).
+ */
+function configuredServerPath(workspaceFolder: vscode.WorkspaceFolder | undefined): string {
+    const configured = serverPath(vscode.workspace.getConfiguration(CONFIGURATION_SECTION).get(SERVER_PATH_KEY));
+    return resolveServerPath(configured, workspaceFolder?.uri.fsPath);
 }
 
-/** Starts the language server with the configured path. */
+/**
+ * Starts the language server with the configured path. The extension starts one server for the
+ * window, so a relative path is resolved against the first workspace folder.
+ */
 async function startClient(): Promise<void> {
-    const path = configuredServerPath();
+    const path = configuredServerPath(vscode.workspace.workspaceFolders?.[0]);
     const { command, args } = serverCommand(path);
     const executable: Executable = { command, args: [...args], transport: TransportKind.stdio };
     const serverOptions: ServerOptions = { run: executable, debug: executable };
@@ -128,7 +136,8 @@ async function buildAndRun(resource?: unknown): Promise<void> {
         return;
     }
     const directory = dirname(document.uri.fsPath);
-    const commandLine = buildAndRunCommandLine(configuredServerPath(), basename(document.uri.fsPath));
+    const binary = configuredServerPath(vscode.workspace.getWorkspaceFolder(document.uri));
+    const commandLine = buildAndRunCommandLine(binary, basename(document.uri.fsPath));
     const existing = vscode.window.terminals.find(
         (terminal) => terminal.name === TERMINAL_NAME && terminal.exitStatus === undefined,
     );
