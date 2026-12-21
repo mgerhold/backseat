@@ -1,7 +1,7 @@
 //! The main loop: the lifecycle of a connection and the dispatch of
 //! requests and notifications.
 
-use backseat_ide::{DocumentError, DocumentId, DocumentStore, DocumentVersion};
+use backseat_ide::{DocumentError, DocumentId, DocumentStore, DocumentVersion, Formatting};
 use gen_lsp_types::{self as lsp, Notification as _, Request as _};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 
@@ -14,6 +14,8 @@ const INITIALIZE: &str = lsp::InitializeRequest::METHOD.as_str();
 const SHUTDOWN: &str = lsp::ShutdownRequest::METHOD.as_str();
 /// Method of the `textDocument/documentSymbol` request.
 const DOCUMENT_SYMBOL: &str = lsp::DocumentSymbolRequest::METHOD.as_str();
+/// Method of the `textDocument/formatting` request.
+const FORMATTING: &str = lsp::DocumentFormattingRequest::METHOD.as_str();
 /// Method of the `exit` notification.
 const EXIT: &str = lsp::ExitNotification::METHOD.as_str();
 /// Method of the `textDocument/didOpen` notification.
@@ -104,6 +106,7 @@ impl<'a> Server<'a> {
                 self.respond(Response::new_ok(request.id, ()))
             }
             (Phase::Running, DOCUMENT_SYMBOL) => self.document_symbol(request),
+            (Phase::Running, FORMATTING) => self.formatting(request),
             (Phase::Running, _) => self.respond_error(
                 request.id,
                 ErrorCode::MethodNotFound,
@@ -174,6 +177,7 @@ impl<'a> Server<'a> {
                     .into(),
                 ),
                 document_symbol_provider: Some(true.into()),
+                document_formatting_provider: Some(true.into()),
                 ..lsp::ServerCapabilities::default()
             },
             server_info: Some(lsp::ServerInfo {
@@ -197,6 +201,38 @@ impl<'a> Server<'a> {
             |document| convert::document_symbols(document, self.encoding),
         );
         let result: <lsp::DocumentSymbolRequest as lsp::Request>::Result = Some(symbols.into());
+        self.respond(Response::new_ok(request.id, result))
+    }
+
+    /// Answers `textDocument/formatting` for an open document with one edit
+    /// that replaces the whole text by the formatted text, or with an empty
+    /// list if the document is already formatted or not open. The
+    /// formatting options of the request are ignored (decision 0018, §4).
+    /// If the document cannot be formatted, the request fails and nothing
+    /// changes.
+    fn formatting(&self, request: Request) -> Result<(), ServerError> {
+        let Some(params) = self.request_params::<lsp::DocumentFormattingRequest>(&request)? else {
+            return Ok(());
+        };
+        let id = DocumentId::new(params.text_document.uri.0);
+        // The store's only error for a query is `NotOpen`.
+        let Ok(document) = self.documents.document(&id) else {
+            return self.respond(Response::new_ok(request.id, Vec::<lsp::TextEdit>::new()));
+        };
+        let edits = match document.format() {
+            Ok(Formatting::Changed(text)) => {
+                vec![convert::whole_document_edit(document, text, self.encoding)]
+            }
+            Ok(Formatting::Unchanged) => Vec::new(),
+            Err(error) => {
+                return self.respond_error(
+                    request.id,
+                    ErrorCode::RequestFailed,
+                    convert::error_message(&error),
+                );
+            }
+        };
+        let result: <lsp::DocumentFormattingRequest as lsp::Request>::Result = Some(edits);
         self.respond(Response::new_ok(request.id, result))
     }
 

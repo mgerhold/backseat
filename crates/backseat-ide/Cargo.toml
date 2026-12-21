@@ -1,6 +1,6 @@
 [package]
 name = "backseat-ide"
-description = "Editor-independent IDE services of the Backseat toolchain: open documents, syntax diagnostics and document symbols"
+description = "Editor-independent IDE services of the Backseat toolchain: open documents, syntax diagnostics, document symbols and formatting"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
+backseat-fmt = { path = "../backseat-fmt" }
 backseat-syntax = { path = "../backseat-syntax" }
 thiserror.workspace = true
 

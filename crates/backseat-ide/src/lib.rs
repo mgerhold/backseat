@@ -5,15 +5,17 @@
 //! language server (`backseat-lsp`) adapts these services to the Language
 //! Server Protocol and converts identifiers and positions at its boundary
 //! (decision record 0007, `docs/decisions/0007-lsp-library.md`). The crate
-//! depends only on `backseat-base`, `backseat-diagnostics` and
-//! `backseat-syntax`, and builds without LLVM.
+//! depends only on `backseat-base`, `backseat-diagnostics`,
+//! `backseat-syntax` and `backseat-fmt`, and builds without LLVM and
+//! without the interpreter.
 //!
-//! It offers three services for an open document. Their behavior is the
-//! one of Milestone 1; the syntax diagnostics now include those of the
+//! It offers four services for an open document. The first three behave as
+//! in Milestone 1; the syntax diagnostics now include those of the
 //! compile-time syntax of Milestones 2 and 3a and of the parameters,
 //! extern declarations and unsafe blocks of Milestone 3a.1 (decision 0017),
 //! and the document symbols list functions and extern declarations, not
-//! compile-time blocks:
+//! compile-time blocks. Formatting was added in Milestone 3a.2 (decision
+//! 0018, §4):
 //!
 //! - the **document store** ([`DocumentStore`]): open a document with an
 //!   identifier, a text and a version, replace its full text with a newer
@@ -23,7 +25,9 @@
 //!   structured [`Diagnostic`](backseat_diagnostics::Diagnostic)s;
 //! - **document symbols** ([`Document::symbols`]): the functions and extern
 //!   declarations of the document with their names, full ranges and name
-//!   ranges.
+//!   ranges;
+//! - **formatting** ([`Document::format`]): the whole text as `backseat fmt`
+//!   formats it, or [`Formatting::Unchanged`] if it is already formatted.
 //!
 //! # Documents
 //!
@@ -104,10 +108,26 @@
 //! erroneous declaration that has a name, such as an extern declaration
 //! without `unsafe`, is a symbol like a correct one.
 //!
+//! # Formatting
+//!
+//! [`Document::format`] formats the current text of a document with
+//! [`backseat_fmt::format`], so the result is exactly the output of
+//! `backseat fmt` for the same text (decision 0008). There is one style and
+//! nothing to configure. A document with syntax errors is formatted as well:
+//! the parts with errors are kept verbatim (decision 0008, §7). The result
+//! is either the whole new text ([`Formatting::Changed`]) or
+//! [`Formatting::Unchanged`] if formatting would not change the text; the
+//! formatter works on whole files, so there is no partial result and no
+//! range formatting. Formatting does not change the document: the editor
+//! applies the new text and sends it back as a change. A text too large for
+//! the formatter is an error ([`DocumentError::Format`]); the store rejects
+//! such texts when they are opened or changed, so this does not happen for
+//! a document of the store.
+//!
 //! # Example
 //!
 //! ```
-//! use backseat_ide::{DocumentId, DocumentStore, DocumentVersion};
+//! use backseat_ide::{DocumentId, DocumentStore, DocumentVersion, Formatting};
 //!
 //! let mut store = DocumentStore::new();
 //! let id = DocumentId::new("file:///answer.bs");
@@ -124,13 +144,21 @@
 //! assert_eq!(symbols[0].name(), "answer");
 //! assert_eq!(document.source_map().resolve(symbols[0].name_span())?, "answer");
 //!
+//! let document = store.change(&id, "function answer()~>I32{42}", DocumentVersion::new(3))?;
+//! assert_eq!(
+//!     document.format()?,
+//!     Formatting::Changed("function answer() ~> I32 {\n    42\n}\n".to_owned()),
+//! );
+//!
 //! store.close(&id)?;
 //! assert!(store.document(&id).is_err());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 mod document;
+mod format;
 mod symbols;
 
 pub use document::{Document, DocumentError, DocumentId, DocumentStore, DocumentVersion};
+pub use format::Formatting;
 pub use symbols::{DocumentSymbol, SymbolKind};

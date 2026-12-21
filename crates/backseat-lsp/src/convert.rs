@@ -1,5 +1,6 @@
 //! Conversion of the results of the IDE services to LSP values.
 
+use backseat_base::{TextRange, TextSize};
 use backseat_diagnostics::Severity;
 use backseat_ide::{Document, DocumentSymbol, SymbolKind};
 use gen_lsp_types as lsp;
@@ -137,10 +138,40 @@ const fn symbol_kind(kind: SymbolKind) -> lsp::SymbolKind {
     }
 }
 
+/// The edit that replaces the whole text of `document` by `new_text`, with
+/// its range in `encoding`: from the start of the document to its end.
+pub(crate) fn whole_document_edit(
+    document: &Document,
+    new_text: String,
+    encoding: PositionEncoding,
+) -> lsp::TextEdit {
+    let text = document.text();
+    let mapper = PositionMapper::new(text, encoding);
+    let end = TextSize::new(u32::try_from(text.len()).unwrap_or(u32::MAX));
+    lsp::TextEdit {
+        range: mapper.range(TextRange::new(TextSize::new(0), end)),
+        new_text,
+    }
+}
+
+/// The message of `error` followed by the messages of its sources, each
+/// after `: `, so that a protocol error names the reason.
+pub(crate) fn error_message(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use backseat_base::{FileId, SourceMap, Span, TextRange, TextSize};
+    use backseat_base::{AddFileError, FileId, SourceMap, Span};
+    use backseat_ide::{DocumentError, DocumentId};
 
     /// A span of the single file of a fresh source map.
     fn span(start: u32, end: u32) -> Span {
@@ -224,5 +255,20 @@ mod tests {
             lsp::Message::String("only a message".to_owned())
         );
         assert_eq!(converted.related_information, None);
+    }
+
+    #[test]
+    fn error_messages_name_their_sources() {
+        let error = DocumentError::SourceFile {
+            id: DocumentId::new("file:///a.bs"),
+            source: AddFileError::TooManyFiles,
+        };
+        assert_eq!(
+            error_message(&error),
+            "the text of document `file:///a.bs` cannot be stored as a source file: \
+             too many source files (all file IDs are in use)"
+        );
+        let error = DocumentError::NotOpen(DocumentId::new("file:///a.bs"));
+        assert_eq!(error_message(&error), "document `file:///a.bs` is not open");
     }
 }

@@ -171,6 +171,20 @@ impl Client {
         )
     }
 
+    /// Requests the formatting of `uri` with the formatting options
+    /// `options`.
+    fn format_with(&mut self, uri: &str, options: &Value) -> Response {
+        self.request(
+            "textDocument/formatting",
+            json!({ "textDocument": { "uri": uri }, "options": options }),
+        )
+    }
+
+    /// Requests the formatting of `uri` with VS Code's default options.
+    fn format(&mut self, uri: &str) -> Response {
+        self.format_with(uri, &json!({ "tabSize": 4, "insertSpaces": true }))
+    }
+
     /// Sends `exit` and returns how the server ended. No message may be
     /// left unread.
     fn exit(self) -> Result<ExitStatus, ServerError> {
@@ -218,6 +232,7 @@ fn initialize_announces_the_capabilities() {
                 "positionEncoding": "utf-16",
                 "textDocumentSync": { "openClose": true, "change": 1 },
                 "documentSymbolProvider": true,
+                "documentFormattingProvider": true,
             },
             "serverInfo": { "name": "backseat", "version": env!("CARGO_PKG_VERSION") },
         })
@@ -412,6 +427,121 @@ fn document_symbols_of_a_document_that_is_not_open_are_empty() {
 }
 
 #[test]
+fn formatting_replaces_the_whole_document_with_ranges_in_the_negotiated_encoding() {
+    // The last line ends with `ä😀`: 6 UTF-8 bytes, 3 UTF-16 units and 2
+    // UTF-32 units, so the end of the document differs per encoding.
+    let text = "function answer()~>I32{42}\n// ä😀";
+    let formatted = "function answer() ~> I32 {\n    42\n}\n// ä😀\n";
+    let cases: [(&[&str], u32); 3] = [(&["utf-8"], 9), (&["utf-16"], 6), (&["utf-32"], 5)];
+    for (offered, end) in cases {
+        let mut client = Client::initialized(Some(offered));
+        client.open(URI, text, 1);
+        client.diagnostics();
+        let response = client.format(URI);
+        assert_eq!(
+            response.response_result.unwrap(),
+            json!([{ "range": range((0, 0), (1, end)), "newText": formatted }]),
+            "offered: {offered:?}"
+        );
+        assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+    }
+}
+
+#[test]
+fn formatting_the_compressed_first_output_program_yields_the_reference_program() {
+    let mut client = Client::initialized(None);
+    let compressed = "unsafe extern function putchar(c:I32)~>I32;function main()~>I32{\
+                      unsafe{putchar(72);putchar(105);putchar(10);0}}";
+    client.open(URI, compressed, 1);
+    client.diagnostics();
+    let response = client.format(URI);
+    assert_eq!(
+        response.response_result.unwrap(),
+        json!([{ "range": range((0, 0), (0, 111)), "newText": FIRST_OUTPUT }])
+    );
+    // Formatting does not change the document: the editor sends the new
+    // text as a change, after which the document is formatted.
+    let response = client.format(URI);
+    assert_eq!(
+        response.response_result.unwrap().as_array().unwrap().len(),
+        1
+    );
+    client.change(URI, FIRST_OUTPUT, 2);
+    client.diagnostics();
+    let response = client.format(URI);
+    assert_eq!(response.response_result.unwrap(), json!([]));
+    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+}
+
+#[test]
+fn formatting_a_formatted_document_yields_no_edit() {
+    let mut client = Client::initialized(None);
+    client.open(URI, VALID, 1);
+    client.diagnostics();
+    let response = client.format(URI);
+    assert_eq!(response.response_result.unwrap(), json!([]));
+    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+}
+
+#[test]
+fn formatting_keeps_the_verbatim_regions_of_a_document_with_syntax_errors() {
+    let mut client = Client::initialized(None);
+    // The unclosed function is kept as written up to the end of the file.
+    client.open(URI, UNCLOSED, 1);
+    client.diagnostics();
+    let response = client.format(URI);
+    assert_eq!(response.response_result.unwrap(), json!([]));
+
+    // The erroneous first function is kept, the second one is formatted.
+    let text = "function   broken( ) {  1 }\nfunction answer()~>I32{42}";
+    client.change(URI, text, 2);
+    client.diagnostics();
+    let response = client.format(URI);
+    assert_eq!(
+        response.response_result.unwrap(),
+        json!([{
+            "range": range((0, 0), (1, 26)),
+            "newText": "function   broken( ) {  1 }\nfunction answer() ~> I32 {\n    42\n}\n",
+        }])
+    );
+    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+}
+
+#[test]
+fn formatting_options_are_ignored() {
+    let mut client = Client::initialized(None);
+    client.open(URI, "function answer()~>I32{42}", 1);
+    client.diagnostics();
+    let options = json!({
+        "tabSize": 2,
+        "insertSpaces": false,
+        "trimTrailingWhitespace": false,
+        "insertFinalNewline": false,
+    });
+    let response = client.format_with(URI, &options);
+    assert_eq!(
+        response.response_result.unwrap()[0]["newText"],
+        "function answer() ~> I32 {\n    42\n}\n"
+    );
+    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+}
+
+#[test]
+fn formatting_a_document_that_is_not_open_yields_no_edit() {
+    let mut client = Client::initialized(None);
+    let response = client.format(URI);
+    assert_eq!(response.response_result.unwrap(), json!([]));
+    // Also after the document was closed.
+    client.open(URI, "function answer()~>I32{42}", 1);
+    client.diagnostics();
+    client.close(URI);
+    client.diagnostics();
+    let response = client.format(URI);
+    assert_eq!(response.response_result.unwrap(), json!([]));
+    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+}
+
+#[test]
 fn rejected_document_notifications_are_logged_to_the_client() {
     let client = Client::initialized(None);
     client.open(URI, VALID, 5);
@@ -465,8 +595,10 @@ fn incremental_changes_and_invalid_parameters_are_logged_and_ignored() {
         assert!(message.contains("invalid parameters"), "{message}");
     }
 
-    let response = client.request("textDocument/documentSymbol", json!({}));
-    assert_eq!(error_code(&response), ErrorCode::InvalidParams as i32);
+    for method in ["textDocument/documentSymbol", "textDocument/formatting"] {
+        let response = client.request(method, json!({}));
+        assert_eq!(error_code(&response), ErrorCode::InvalidParams as i32);
+    }
 
     // The document still has its first text.
     let response = client.document_symbols(URI);
