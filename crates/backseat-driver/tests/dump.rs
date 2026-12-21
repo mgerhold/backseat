@@ -1,19 +1,39 @@
 //! Tests of dumping the intermediate representations of a source file through the driver API
 //! ([`Compilation::dump`]). The dump formats belong to the crates that own the representations;
 //! these tests check that the driver returns each stage's dump and which stages need an
-//! error-free program. The snapshots of the dumps are taken through the CLI
+//! error-free program, and how the AST and BIR dumps show injected declarations and the outcome
+//! of each compile-time block. The snapshots of the dumps are taken through the CLI
 //! (`backseat-cli/tests/dump.rs`).
 #![cfg(test)]
 
+mod common;
+
 use backseat_base::{LineIndex, Target};
 use backseat_driver::{Compilation, DumpOutcome, DumpStage};
-use tempfile::TempDir;
+use common::{diagnostics, dump, load, load_port};
 
 /// The Milestone 1 reference program `examples/answer.bs`.
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
 /// The second Milestone 2 reference program `examples/comptime-let.bs`.
 const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
+
+/// The example `port.bs` of decision 0015-capability-gate: a block injects `answer` and then
+/// reads `PORT`; `main` calls `answer`.
+const INJECT_AND_READ_PORT: &str = "\
+function port() ~> I32 {
+    read_env(`{ PORT }`)
+}
+
+comptime {
+    inject(`{ function answer() ~> I32 { 42 } }`);
+    port();
+}
+
+function main() ~> I32 {
+    answer()
+}
+";
 
 /// A program with a syntax error and a semantic error.
 const INVALID_PROGRAM: &str =
@@ -28,27 +48,6 @@ const STAGES: [DumpStage; 6] = [
     DumpStage::BirWithComptime,
     DumpStage::LlvmIr,
 ];
-
-/// Loads `text` as the source file `name` in a fresh directory. The directory is returned so
-/// that it lives as long as the compilation is used.
-fn load(name: &str, text: &str) -> (TempDir, Compilation) {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join(name);
-    std::fs::write(&path, text).unwrap();
-    let compilation = Compilation::load(path).unwrap();
-    (dir, compilation)
-}
-
-/// The dump text of `stage`; fails the test if the outcome is not a text.
-fn dump(compilation: &Compilation, stage: DumpStage) -> String {
-    match compilation
-        .dump(stage, Target::x86_64_unknown_linux_gnu())
-        .unwrap()
-    {
-        DumpOutcome::Text(text) => text,
-        DumpOutcome::HasErrors => panic!("{stage:?} was not dumped"),
-    }
-}
 
 #[test]
 fn dumps_come_from_the_owning_crates() {
@@ -283,4 +282,83 @@ fn semantic_errors_are_not_diagnostics_of_the_syntax_stages() {
             "{stage:?}"
         );
     }
+}
+
+#[test]
+fn the_ast_dump_shows_the_injection_of_a_committed_block() {
+    let (_dir, compilation) = load_port(INJECT_AND_READ_PORT, &["PORT"], "8080");
+    assert_eq!(diagnostics(&compilation), []);
+
+    let ast = dump(&compilation, DumpStage::Ast);
+    let lines: Vec<&str> = ast.lines().collect();
+    let block = lines
+        .iter()
+        .position(|line| line.starts_with("  comptime block: "))
+        .unwrap();
+    assert_eq!(
+        lines[block],
+        "  comptime block: comptime0 comptime@5:1 @ 53..128 committed"
+    );
+    // `answer` follows the block, before `main`.
+    let answer = lines
+        .iter()
+        .position(|line| line.ends_with("injected by comptime@5:1 at 6:5"))
+        .unwrap();
+    assert!(lines[answer].starts_with("  function: fn2 @ "), "{ast}");
+    let main = lines
+        .iter()
+        .position(|line| line.contains("\"main\""))
+        .unwrap();
+    assert!(block < answer && answer < main, "{ast}");
+    // The AST stage reports only lexical and syntax diagnostics.
+    assert_eq!(
+        compilation.dump_diagnostics(DumpStage::Ast).unwrap().len(),
+        0
+    );
+
+    let bir = dump(&compilation, DumpStage::Bir);
+    // The BIR numbers the functions in the order of the constructed program.
+    assert!(
+        bir.contains("function fn1 answer() ~> I32 { // injected by comptime@5:1 at 6:5\n"),
+        "{bir}"
+    );
+    // Functions written in the source have no comment.
+    assert!(bir.contains("function fn0 port() ~> I32 {\n"), "{bir}");
+}
+
+#[test]
+fn the_ast_dump_shows_a_block_rolled_back_by_a_denied_read() {
+    let (_dir, compilation) = load_port(INJECT_AND_READ_PORT, &[], "8080");
+    // The denied read and the unresolved `answer` in `main`.
+    let codes: Vec<String> = diagnostics(&compilation)
+        .into_iter()
+        .map(|(code, _)| code)
+        .collect();
+    assert_eq!(codes, ["E0045", "E0005"]);
+
+    let ast = dump(&compilation, DumpStage::Ast);
+    assert!(
+        ast.contains("  comptime block: comptime0 comptime@5:1 @ 53..128 rolled back\n"),
+        "{ast}"
+    );
+    // The rolled-back injection is not part of the constructed program.
+    assert!(!ast.contains("injected by"), "{ast}");
+    assert_eq!(
+        compilation.dump_diagnostics(DumpStage::Ast).unwrap().len(),
+        0
+    );
+}
+
+#[test]
+fn the_ast_dump_shows_a_block_that_is_not_performed() {
+    let (_dir, compilation) = load_port(
+        "comptime {\n    missing();\n}\n\nfunction main() ~> I32 {\n    0\n}\n",
+        &[],
+        "8080",
+    );
+    let ast = dump(&compilation, DumpStage::Ast);
+    assert!(
+        ast.contains("  comptime block: comptime0 comptime@1:1 @ 0..27 not performed\n"),
+        "{ast}"
+    );
 }

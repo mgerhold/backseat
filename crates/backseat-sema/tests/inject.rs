@@ -7,63 +7,29 @@
 //! compared as rendered text with reviewed `insta` snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
-use std::ffi::OsString;
+mod common;
+
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use backseat_ast::{Ast, DeclId, FunctionId, Provenance};
-use backseat_base::SourceMap;
-use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer};
+use backseat_diagnostics::Diagnostic;
 use backseat_ir::{Constant, Operand, TerminatorKind};
 use backseat_sema::{
-    BlockFailure, BlockResult, Capability, CheckedBir, Database, Definition, Environment,
-    ExecutionPolicy, InterpretError, Value,
+    BlockFailure, BlockResult, Capability, CheckedBir, Definition, ExecutionPolicy, InterpretError,
+    Value,
 };
-
-/// A parsed and lowered file with its database.
-struct Analyzed {
-    /// The source map that holds the file.
-    sources: SourceMap,
-    /// The database whose input is the file's AST.
-    db: Database,
-}
+use common::Analyzed;
 
 impl Analyzed {
     /// Parses and lowers `text`, which must have no syntax errors, into a new database.
     fn new(text: &str) -> Self {
-        let mut sources = SourceMap::new();
-        let file = sources.add("inject.bs", text).unwrap();
-        let parse = backseat_syntax::parse(file, text).unwrap();
-        assert_eq!(parse.diagnostics().as_slice(), [], "{text}");
-        let db = Database::new(
-            text,
-            backseat_ast::lower(&parse).unwrap(),
-            parse.diagnostics().clone(),
-        );
-        Self { sources, db }
+        Self::parse("inject.bs", text, false)
     }
 
     /// The constructed program.
     fn program(&self) -> &Ast {
         self.db.program().unwrap()
-    }
-
-    /// The codes of all diagnostics of the file.
-    fn codes(&self) -> Vec<&str> {
-        self.db
-            .diagnostics()
-            .unwrap()
-            .iter()
-            .map(|diagnostic| diagnostic.code().map_or("", DiagnosticCode::as_str))
-            .collect()
-    }
-
-    /// The diagnostics of the file, rendered without color.
-    fn rendered(&self) -> String {
-        let mut output = Vec::new();
-        Renderer::new(&self.sources, ColorMode::Disabled)
-            .render_all(self.db.diagnostics().unwrap(), &mut output)
-            .unwrap();
-        String::from_utf8(output).unwrap()
     }
 
     /// The names of the declarations of a file root, `comptime` for a block.
@@ -109,28 +75,10 @@ impl Analyzed {
 }
 
 /// The reference program `examples/inject-answer.bs` of #189 (decision 0016, Examples).
-const INJECT_ANSWER: &str = "\
-function main() ~> I32 {
-    answer()
-}
-
-comptime {
-    inject(`{ function answer() ~> I32 { 42 } }`);
-}
-";
+const INJECT_ANSWER: &str = include_str!("../../../examples/inject-answer.bs");
 
 /// The reference program `examples/inject-helper.bs` of #189 (decision 0016, Examples).
-const INJECT_HELPER: &str = "\
-function emit() ~> Unit {
-    inject(`{ function answer() ~> I32 { 42 } }`);
-}
-
-comptime {
-    emit();
-}
-
-function main() ~> I32 { answer() }
-";
+const INJECT_HELPER: &str = include_str!("../../../examples/inject-helper.bs");
 
 /// Asserts that the program of `analyzed` builds and that `main` calls `answer` in its BIR.
 fn assert_main_calls_answer(analyzed: &Analyzed) {
@@ -191,11 +139,11 @@ fn a_block_injects_a_function_that_main_calls() {
     assert_eq!(*block, outcome.block());
     assert_eq!(
         analyzed.text(*call),
-        "inject(`{ function answer() ~> I32 { 42 } }`)"
+        "inject(`{\n        function answer() ~> I32 {\n            42\n        }\n    }`)"
     );
     assert_eq!(
         analyzed.text(span.unwrap()),
-        "function answer() ~> I32 { 42 }"
+        "function answer() ~> I32 {\n            42\n        }"
     );
     let name = analyzed.program().function(answer).unwrap().name().unwrap();
     assert_eq!(analyzed.text(name.provenance().span().unwrap()), "answer");
@@ -222,7 +170,7 @@ fn a_helper_injects_at_the_block_that_calls_it() {
     // The call is the one in the helper.
     assert_eq!(
         analyzed.text(*call),
-        "inject(`{ function answer() ~> I32 { 42 } }`)"
+        "inject(`{\n        function answer() ~> I32 {\n            42\n        }\n    }`)"
     );
     assert_eq!(call.range().start(), 30.into());
 }
@@ -485,15 +433,6 @@ fn duplicates_count_earlier_injections_and_the_same_call_but_not_built_in_names(
     assert_eq!(analyzed.db.interpret(main).unwrap(), Ok(Value::I32(3)));
 }
 
-/// An environment in which every variable is unset; it is never asked in these tests.
-struct Unset;
-
-impl Environment for Unset {
-    fn variable(&self, _name: &str) -> Option<OsString> {
-        None
-    }
-}
-
 #[test]
 fn inside_a_block_a_denied_read_env_rolls_back_the_blocks_injections() {
     // Moved from #213: the block injects `answer`, then its read is denied.
@@ -501,7 +440,10 @@ fn inside_a_block_a_denied_read_env_rolls_back_the_blocks_injections() {
         "function main() ~> I32 { 0 }\n\
          comptime {\n    inject(`{ function answer() ~> I32 { 42 } }`);\n    read_env(`{ PORT }`);\n}\n",
     );
-    analyzed.db.set_environment(Rc::new(Unset));
+    // An empty environment: every variable is unset.
+    analyzed
+        .db
+        .set_environment(Rc::new(BTreeMap::<String, String>::new()));
     assert_eq!(analyzed.codes(), ["E0045"]);
     let [outcome] = analyzed.db.block_outcomes().unwrap() else {
         panic!("one block expected");

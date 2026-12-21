@@ -5,12 +5,15 @@
 //! functions and compile-time blocks, and expression statements take part.
 #![cfg(test)]
 
+mod common;
+
 use backseat_ast::{
     ArgumentList, Ast, AstError, Binding, Block, BlockId, ComptimeBlock, ComptimeBlockId, DeclId,
     DeclPosition, Expr, ExprId, ExprSlot, Function, FunctionId, Ident, IntValue, NodeId, ParamList,
-    Provenance, RolledBack, Stmt, StmtId, TypeExpr, lower,
+    RolledBack, Stmt, StmtId, TypeExpr, lower,
 };
-use backseat_base::{LineIndex, SourceMap, Span, TextRange, TextSize};
+use backseat_base::{LineIndex, SourceMap};
+use common::{alloc_function, call, int, provenance, roots, tail};
 
 /// A file with calls with arguments, a compile-time block with expression
 /// statements, the unit literal and a token-sequence literal, a
@@ -34,22 +37,6 @@ fn dump(ast: &Ast) -> String {
     ast.dump(&LineIndex::new(PROGRAM).unwrap())
 }
 
-/// Some provenance for nodes built by the tests; `offset` distinguishes
-/// the provenance of different nodes.
-fn provenance(offset: u32) -> Provenance {
-    let mut sources = SourceMap::new();
-    let file = sources.add("generated.bs", "").unwrap();
-    Provenance::Source(Span::new(
-        file,
-        TextRange::new(TextSize::new(offset), TextSize::new(offset)),
-    ))
-}
-
-/// The IDs of the function declarations of the file root, in order.
-fn roots(ast: &Ast) -> Vec<FunctionId> {
-    ast.functions().map(|(id, _)| id).collect()
-}
-
 /// The declarations of the file root, in order.
 fn decls(ast: &Ast) -> Vec<DeclId> {
     ast.decls().collect()
@@ -58,36 +45,6 @@ fn decls(ast: &Ast) -> Vec<DeclId> {
 /// The compile-time blocks of the file root, in order.
 fn blocks(ast: &Ast) -> Vec<ComptimeBlockId> {
     ast.comptime_blocks().map(|(id, _)| id).collect()
-}
-
-/// The tail expression of a function's body.
-fn tail(ast: &Ast, function: FunctionId) -> ExprId {
-    let body = ast.function(function).unwrap().body();
-    ast.block(body).unwrap().tail().unwrap()
-}
-
-/// Allocates a detached function `name() ~> I32 { value }`.
-fn alloc_function(ast: &mut Ast, name: &str, value: u32) -> FunctionId {
-    let params = ast
-        .alloc_param_list(ParamList::new(), provenance(value))
-        .unwrap();
-    let return_type = ast
-        .alloc_type_expr(TypeExpr::Name("I32".into()), provenance(value))
-        .unwrap();
-    let literal = int(ast, value);
-    let body = ast
-        .alloc_block(Block::new(Some(literal)), provenance(value))
-        .unwrap();
-    ast.alloc_function(
-        Function::new(
-            Some(Ident::new(name, provenance(value))),
-            params,
-            return_type,
-            body,
-        ),
-        provenance(value),
-    )
-    .unwrap()
 }
 
 /// Allocates a detached compile-time block `comptime { name(value); }`.
@@ -105,30 +62,6 @@ fn alloc_block(ast: &mut Ast, name: &str, value: u32) -> ComptimeBlockId {
         .unwrap();
     ast.alloc_comptime_block(ComptimeBlock::new(body), provenance(value))
         .unwrap()
-}
-
-/// Allocates a detached integer literal.
-fn int(ast: &mut Ast, value: u32) -> ExprId {
-    ast.alloc_expr(
-        Expr::IntLiteral(IntValue::from(u64::from(value))),
-        provenance(value),
-    )
-    .unwrap()
-}
-
-/// Allocates a detached call `name(arguments)`.
-fn call(ast: &mut Ast, name: &str, arguments: Vec<ExprId>) -> ExprId {
-    let callee = ast
-        .alloc_expr(Expr::Name(name.into()), provenance(0))
-        .unwrap();
-    ast.alloc_expr(
-        Expr::Call {
-            callee,
-            args: ArgumentList::new(arguments, provenance(0)),
-        },
-        provenance(0),
-    )
-    .unwrap()
 }
 
 // Begin, commit and the transaction requirement.

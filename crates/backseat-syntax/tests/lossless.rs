@@ -29,27 +29,13 @@ const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 /// (decision 0009).
 const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
-/// The first reference program of Milestone 3a (decision 0016, Examples).
-const INJECT_ANSWER_PROGRAM: &str = "function main() ~> I32 {
-    answer()
-}
+/// The first reference program of Milestone 3a, `examples/inject-answer.bs`
+/// (decision 0016, Examples).
+const INJECT_ANSWER_PROGRAM: &str = include_str!("../../../examples/inject-answer.bs");
 
-comptime {
-    inject(`{ function answer() ~> I32 { 42 } }`);
-}
-";
-
-/// The second reference program of Milestone 3a (decision 0016, Examples).
-const INJECT_HELPER_PROGRAM: &str = "function emit() ~> Unit {
-    inject(`{ function answer() ~> I32 { 42 } }`);
-}
-
-comptime {
-    emit();
-}
-
-function main() ~> I32 { answer() }
-";
+/// The second reference program of Milestone 3a, `examples/inject-helper.bs`
+/// (decision 0016, Examples).
+const INJECT_HELPER_PROGRAM: &str = include_str!("../../../examples/inject-helper.bs");
 
 /// Hand-written valid and invalid inputs.
 const CORPUS: &[&str] = &[

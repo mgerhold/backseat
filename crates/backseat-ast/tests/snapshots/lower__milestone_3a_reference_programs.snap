@@ -1,6 +1,5 @@
 ---
 source: crates/backseat-ast/tests/lower.rs
-assertion_line: 736
 expression: "render_all(&[INJECT_ANSWER_PROGRAM, INJECT_HELPER_PROGRAM])"
 ---
 --- source ---
@@ -9,11 +8,15 @@ function main() ~> I32 {
 }
 
 comptime {
-    inject(`{ function answer() ~> I32 { 42 } }`);
+    inject(`{
+        function answer() ~> I32 {
+            42
+        }
+    }`);
 }
 
 --- ast ---
-file @ file #0 0..105
+file @ file #0 0..137
   function: fn0 @ 0..39
     name: "main" @ 9..13
     params: params0 @ 13..15
@@ -22,84 +25,90 @@ file @ file #0 0..105
       tail: expr1 call @ 29..37
         callee: expr0 name "answer" @ 29..35
         arguments: list @ 35..37
-  comptime block: comptime0 comptime@5:1 @ 41..104
-    body: block1 @ 50..104
-      statement: stmt0 expression @ 56..102
-        expression: expr4 call @ 56..101
+  comptime block: comptime0 comptime@5:1 @ 41..136
+    body: block1 @ 50..136
+      statement: stmt0 expression @ 56..134
+        expression: expr4 call @ 56..133
           callee: expr2 name "inject" @ 56..62
-          arguments: list @ 62..101
-            argument: expr3 tokens @ 63..100
-              token: Whitespace " " @ 65..66
-              token: FunctionKw "function" @ 66..74
-              token: Whitespace " " @ 74..75
-              token: Ident "answer" @ 75..81
-              token: LParen "(" @ 81..82
-              token: RParen ")" @ 82..83
-              token: Whitespace " " @ 83..84
-              token: Arrow "~>" @ 84..86
-              token: Whitespace " " @ 86..87
-              token: Ident "I32" @ 87..90
-              token: Whitespace " " @ 90..91
-              token: LBrace "{" @ 91..92
-              token: Whitespace " " @ 92..93
-              token: IntLiteral "42" @ 93..95
-              token: Whitespace " " @ 95..96
-              token: RBrace "}" @ 96..97
-              token: Whitespace " " @ 97..98
+          arguments: list @ 62..133
+            argument: expr3 tokens @ 63..132
+              token: Whitespace "\n        " @ 65..74
+              token: FunctionKw "function" @ 74..82
+              token: Whitespace " " @ 82..83
+              token: Ident "answer" @ 83..89
+              token: LParen "(" @ 89..90
+              token: RParen ")" @ 90..91
+              token: Whitespace " " @ 91..92
+              token: Arrow "~>" @ 92..94
+              token: Whitespace " " @ 94..95
+              token: Ident "I32" @ 95..98
+              token: Whitespace " " @ 98..99
+              token: LBrace "{" @ 99..100
+              token: Whitespace "\n            " @ 100..113
+              token: IntLiteral "42" @ 113..115
+              token: Whitespace "\n        " @ 115..124
+              token: RBrace "}" @ 124..125
+              token: Whitespace "\n    " @ 125..130
 --- syntax diagnostics ---
 
 --- source ---
 function emit() ~> Unit {
-    inject(`{ function answer() ~> I32 { 42 } }`);
+    inject(`{
+        function answer() ~> I32 {
+            42
+        }
+    }`);
 }
 
 comptime {
     emit();
 }
 
-function main() ~> I32 { answer() }
+function main() ~> I32 {
+    answer()
+}
 
 --- ast ---
-file @ file #0 0..142
-  function: fn0 @ 0..78
+file @ file #0 0..178
+  function: fn0 @ 0..110
     name: "emit" @ 9..13
     params: params0 @ 13..15
     return type: type0 name "Unit" @ 19..23
-    body: block0 @ 24..78
-      statement: stmt0 expression @ 30..76
-        expression: expr2 call @ 30..75
+    body: block0 @ 24..110
+      statement: stmt0 expression @ 30..108
+        expression: expr2 call @ 30..107
           callee: expr0 name "inject" @ 30..36
-          arguments: list @ 36..75
-            argument: expr1 tokens @ 37..74
-              token: Whitespace " " @ 39..40
-              token: FunctionKw "function" @ 40..48
-              token: Whitespace " " @ 48..49
-              token: Ident "answer" @ 49..55
-              token: LParen "(" @ 55..56
-              token: RParen ")" @ 56..57
-              token: Whitespace " " @ 57..58
-              token: Arrow "~>" @ 58..60
-              token: Whitespace " " @ 60..61
-              token: Ident "I32" @ 61..64
-              token: Whitespace " " @ 64..65
-              token: LBrace "{" @ 65..66
-              token: Whitespace " " @ 66..67
-              token: IntLiteral "42" @ 67..69
-              token: Whitespace " " @ 69..70
-              token: RBrace "}" @ 70..71
-              token: Whitespace " " @ 71..72
-  comptime block: comptime0 comptime@5:1 @ 80..104
-    body: block1 @ 89..104
-      statement: stmt1 expression @ 95..102
-        expression: expr4 call @ 95..101
-          callee: expr3 name "emit" @ 95..99
-          arguments: list @ 99..101
-  function: fn1 @ 106..141
-    name: "main" @ 115..119
-    params: params1 @ 119..121
-    return type: type1 name "I32" @ 125..128
-    body: block2 @ 129..141
-      tail: expr6 call @ 131..139
-        callee: expr5 name "answer" @ 131..137
-        arguments: list @ 137..139
+          arguments: list @ 36..107
+            argument: expr1 tokens @ 37..106
+              token: Whitespace "\n        " @ 39..48
+              token: FunctionKw "function" @ 48..56
+              token: Whitespace " " @ 56..57
+              token: Ident "answer" @ 57..63
+              token: LParen "(" @ 63..64
+              token: RParen ")" @ 64..65
+              token: Whitespace " " @ 65..66
+              token: Arrow "~>" @ 66..68
+              token: Whitespace " " @ 68..69
+              token: Ident "I32" @ 69..72
+              token: Whitespace " " @ 72..73
+              token: LBrace "{" @ 73..74
+              token: Whitespace "\n            " @ 74..87
+              token: IntLiteral "42" @ 87..89
+              token: Whitespace "\n        " @ 89..98
+              token: RBrace "}" @ 98..99
+              token: Whitespace "\n    " @ 99..104
+  comptime block: comptime0 comptime@9:1 @ 112..136
+    body: block1 @ 121..136
+      statement: stmt1 expression @ 127..134
+        expression: expr4 call @ 127..133
+          callee: expr3 name "emit" @ 127..131
+          arguments: list @ 131..133
+  function: fn1 @ 138..177
+    name: "main" @ 147..151
+    params: params1 @ 151..153
+    return type: type1 name "I32" @ 157..160
+    body: block2 @ 161..177
+      tail: expr6 call @ 167..175
+        callee: expr5 name "answer" @ 167..173
+        arguments: list @ 173..175
 --- syntax diagnostics ---

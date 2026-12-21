@@ -8,14 +8,16 @@
 //! `tests/snapshots/`. ASTs are built by parsing and lowering source text.
 #![cfg(test)]
 
-use backseat_ast::{Expr, FunctionId, Stmt, lower};
-use backseat_base::SourceMap;
-use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer};
+mod common;
+
+use backseat_ast::{Expr, FunctionId, Stmt};
+use backseat_diagnostics::{Diagnostic, DiagnosticCode};
 use backseat_ir::FuncId;
 use backseat_sema::{
-    Canceled, CheckedBir, CheckedFunctionBir, Database, Definition, EvaluationFailure,
-    EvaluationSite, ExecutionPolicy, Value,
+    Canceled, CheckedBir, CheckedFunctionBir, Definition, EvaluationFailure, EvaluationSite,
+    ExecutionPolicy, Value,
 };
+use common::Analyzed;
 
 /// The first reference program of Milestone 2 (`comptime answer()`).
 const COMPTIME_ANSWER: &str = include_str!("../../../examples/comptime-answer.bs");
@@ -31,22 +33,10 @@ const RECURSION: &str =
 const SELF_CYCLE: &str =
     "function main() ~> I32 { 0 }\nfunction f() ~> I32 {\n    comptime f()\n}\n";
 
-/// A parsed and lowered file with its database.
-struct Analyzed {
-    /// The source map that holds the file.
-    sources: SourceMap,
-    /// The database whose input is the file's AST.
-    db: Database,
-}
-
 impl Analyzed {
     /// Parses and lowers `text` into a new database.
     fn new(text: &str) -> Self {
-        let mut sources = SourceMap::new();
-        let file = sources.add("test.bs", text).unwrap();
-        let parse = backseat_syntax::parse(file, text).unwrap();
-        let db = Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone());
-        Self { sources, db }
+        Self::parse("test.bs", text, true)
     }
 
     /// Parses and lowers `text` into a new database with `policy`.
@@ -95,25 +85,6 @@ impl Analyzed {
     /// The value of the only evaluation site of the function `name`.
     fn value(&self, name: &str) -> Result<Value, EvaluationFailure> {
         self.db.comptime_value(self.site(name)).unwrap().unwrap()
-    }
-
-    /// The codes of all diagnostics.
-    fn codes(&self) -> Vec<&str> {
-        self.db
-            .diagnostics()
-            .unwrap()
-            .iter()
-            .map(|diagnostic| diagnostic.code().map_or("", DiagnosticCode::as_str))
-            .collect()
-    }
-
-    /// The diagnostics of the file, rendered without color.
-    fn rendered(&self) -> String {
-        let mut output = Vec::new();
-        Renderer::new(&self.sources, ColorMode::Disabled)
-            .render_all(self.db.diagnostics().unwrap(), &mut output)
-            .unwrap();
-        String::from_utf8(output).unwrap()
     }
 
     /// The BIR dump of the program, which must be built.

@@ -19,7 +19,9 @@ const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 /// compile-time-only binding.
 const COMPTIME_LET_PROGRAM: &str = include_str!("../../../examples/comptime-let.bs");
 
-/// The first reference program of Milestone 3a (#189), as decision 0016 spells it.
+/// The first reference program of Milestone 3a (#189), as decision 0016 spells it, with the
+/// literal on one line: kept inline on purpose, as the input that the formatter turns into the
+/// example file.
 const INJECT_ANSWER_PROGRAM: &str = "function main() ~> I32 {
     answer()
 }
@@ -29,7 +31,9 @@ comptime {
 }
 ";
 
-/// The second reference program of Milestone 3a (#189), as decision 0016 spells it.
+/// The second reference program of Milestone 3a (#189), as decision 0016 spells it, with the
+/// literal on one line: kept inline on purpose, as the input that the formatter turns into the
+/// example file.
 const INJECT_HELPER_PROGRAM: &str = "function emit() ~> Unit {
     inject(`{ function answer() ~> I32 { 42 } }`);
 }
@@ -41,37 +45,13 @@ comptime {
 function main() ~> I32 { answer() }
 ";
 
-/// The formatted first reference program of Milestone 3a.
-const INJECT_ANSWER_FORMATTED: &str = "function main() ~> I32 {
-    answer()
-}
+/// The first reference program of Milestone 3a, `examples/inject-answer.bs`: the formatted
+/// [`INJECT_ANSWER_PROGRAM`].
+const INJECT_ANSWER_FORMATTED: &str = include_str!("../../../examples/inject-answer.bs");
 
-comptime {
-    inject(`{
-        function answer() ~> I32 {
-            42
-        }
-    }`);
-}
-";
-
-/// The formatted second reference program of Milestone 3a.
-const INJECT_HELPER_FORMATTED: &str = "function emit() ~> Unit {
-    inject(`{
-        function answer() ~> I32 {
-            42
-        }
-    }`);
-}
-
-comptime {
-    emit();
-}
-
-function main() ~> I32 {
-    answer()
-}
-";
+/// The second reference program of Milestone 3a, `examples/inject-helper.bs`: the formatted
+/// [`INJECT_HELPER_PROGRAM`].
+const INJECT_HELPER_FORMATTED: &str = include_str!("../../../examples/inject-helper.bs");
 
 /// Collects the `.bs` files below `dir` into `files`, skipping hidden directories (`.git`,
 /// editor and tool state) and `target`.

@@ -7,52 +7,17 @@
 //! snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
-use backseat_ast::{Ast, DeclId, FunctionId};
-use backseat_base::SourceMap;
-use backseat_diagnostics::{ColorMode, DiagnosticCode, Renderer};
-use backseat_ir::FuncId;
-use backseat_sema::{BlockResult, CheckedBir, Database, Definition, Value};
+mod common;
 
-/// A parsed and lowered file with its database.
-struct Analyzed {
-    /// The source map that holds the file.
-    sources: SourceMap,
-    /// The database whose input is the file's AST.
-    db: Database,
-}
+use backseat_ast::{Ast, DeclId, FunctionId};
+use backseat_ir::FuncId;
+use backseat_sema::{BlockResult, CheckedBir, Definition, Value};
+use common::Analyzed;
 
 impl Analyzed {
     /// Parses and lowers `text`, which must have no syntax errors, into a new database.
     fn new(text: &str) -> Self {
-        let mut sources = SourceMap::new();
-        let file = sources.add("transactions.bs", text).unwrap();
-        let parse = backseat_syntax::parse(file, text).unwrap();
-        assert_eq!(parse.diagnostics().as_slice(), [], "{text}");
-        let db = Database::new(
-            text,
-            backseat_ast::lower(&parse).unwrap(),
-            parse.diagnostics().clone(),
-        );
-        Self { sources, db }
-    }
-
-    /// The codes of all diagnostics of the file.
-    fn codes(&self) -> Vec<&str> {
-        self.db
-            .diagnostics()
-            .unwrap()
-            .iter()
-            .map(|diagnostic| diagnostic.code().map_or("", DiagnosticCode::as_str))
-            .collect()
-    }
-
-    /// The diagnostics of the file, rendered without color.
-    fn rendered(&self) -> String {
-        let mut output = Vec::new();
-        Renderer::new(&self.sources, ColorMode::Disabled)
-            .render_all(self.db.diagnostics().unwrap(), &mut output)
-            .unwrap();
-        String::from_utf8(output).unwrap()
+        Self::parse("transactions.bs", text, false)
     }
 
     /// The results of the blocks' outcomes, in source order.
