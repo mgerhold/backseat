@@ -382,13 +382,15 @@ fn deep_call_chains_do_not_use_the_rust_stack() {
 #[test]
 fn host_errors_stop_the_evaluation_with_the_failing_call_innermost() {
     // The entry calls fn0 at span 1, fn0 calls fn1 at span 2, and fn1 calls fn2 at
-    // span 3, which the host refuses.
+    // span 3, which the host refuses. An extern function is refused like any other function
+    // (decision 0017-first-output-slice, §7).
     let refusals = [
         Refusal::HasErrors,
         Refusal::Cycle {
             chain: vec![FuncId::new(2), FuncId::new(2)],
         },
         Refusal::Internal("broken".to_owned()),
+        Refusal::Extern(FuncId::new(2)),
     ];
     for refusal in refusals {
         let mut host = TestHost::default();

@@ -132,6 +132,12 @@
 //! argument count or argument type). A callee operand that is not a
 //! function has no callee, so the stack then starts with the caller's frame.
 //!
+//! The host refuses a callee that is an extern C function with
+//! [`Refusal::Extern`] (decision 0017-first-output-slice, §7): the stack
+//! then starts with the extern function and the span of its call, as for
+//! every refused callee. The interpreter treats it like every other refusal
+//! and knows nothing else about extern functions; it cannot call them.
+//!
 //! The interpreter does not re-validate BIR, but it checks every assumption
 //! it relies on and reports a violation as an [`InternalError`] instead of
 //! panicking.

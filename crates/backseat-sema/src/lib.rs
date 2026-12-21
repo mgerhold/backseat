@@ -201,15 +201,22 @@
 //!   parser.
 //! - **Injection:** `inject` may generate extern declarations, which are
 //!   checked like declarations of the file (see [Injection](#injection)).
-//! - **Compile time** (interim, until #254): an extern function has a BIR
-//!   function ID like every function, but no BIR; when the interpreter
-//!   requests it, the host refuses with an internal error (``extern function
-//!   `putchar` cannot be evaluated yet``), so a compile-time call of an
-//!   extern function fails loudly as an internal error of the evaluation
-//!   ([`BirBuildError::Evaluation`]), of the block's run
-//!   ([`BirBuildError::Block`]) or of [`Database::interpret`]
-//!   ([`InterpretError::Internal`]). #254 replaces it with the program error
-//!   `E0050`.
+//! - **Compile time** (§7): an extern function has a BIR function ID like
+//!   every function, but no BIR; when the interpreter requests it, the host
+//!   refuses with [`Refusal::Extern`], and the interpreter stops as for
+//!   every refusal. The call is detected when it is executed, not by a
+//!   static analysis, so a function that calls an extern function can be
+//!   called at compile time as long as that call is not executed. A refused
+//!   call fails the evaluation with the program error `E0050`
+//!   (`` `putchar` can't be called at compile time ``): the primary label on
+//!   the extern call ("called at compile time here"), the call-stack labels
+//!   "in `f`, called here" of the frames that contain it, and the site
+//!   ("evaluated at compile time here"), with a note and a help. As for
+//!   `E0045`, a failed `comptime` expression or `comptime let` leaves the
+//!   function containing it without BIR, and a failed compile-time block is
+//!   rolled back; calls of the same function from runtime code are
+//!   unaffected. [`Database::interpret`] reports such a run as
+//!   [`InterpretError::Failed`].
 //!
 //! # Built-in scope
 //!
@@ -616,6 +623,7 @@
 //! | `E0042` | An evaluation or a block's run exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be an endless loop or a very long computation`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0043` | An evaluation or a block's run exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0044` | An evaluation or a block's run is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, from a block `nesting: comptime@7:1 → f0 → f1 (3 levels)`; help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | |
+//! | `E0050` | An evaluation or a block's run called an extern function (see [Extern functions](#extern-functions)) | `` `putchar` can't be called at compile time `` (note: `extern functions run only in the native program; the compile-time interpreter cannot call C functions`; help: `call it only from code that runs at runtime`) | the extern call: "called at compile time here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
 //!
 //! The capability gate reports (see [Capability gate](#capability-gate)); the
 //! primary label is the intrinsic call, the evaluation or the block's
@@ -954,7 +962,10 @@
 //! - [`InterpretError::Failed`]: the run exhausted its step budget,
 //!   exceeded the call-depth limit or executed a read that the capability
 //!   gate refused ([`Refusal::Denied`], [`Refusal::Rejected`]; the innermost
-//!   stack entry is then the intrinsic call, without a function), with the
+//!   stack entry is then the intrinsic call, without a function), or called
+//!   an extern function ([`Refusal::Extern`]; the innermost stack entry is
+//!   then the extern function and its call, see
+//!   [Extern functions](#extern-functions)), with the
 //!   interpreter's
 //!   [`EvaluationError`] and its frame stack, innermost first; the entry
 //!   frame is last. Sema re-exports the types of its fields
@@ -964,8 +975,7 @@
 //! - [`InterpretError::Internal`]: a violated invariant
 //!   ([`EvaluationInternalError::FunctionBuild`] if the function's BIR is an
 //!   internal error, [`EvaluationInternalError::FunctionInterpretation`] if
-//!   the interpreter stops with one), and, interim until #254, a run that
-//!   calls an extern function (see [Extern functions](#extern-functions)).
+//!   the interpreter stops with one).
 //!
 //! A canceled run is [`Canceled`], the outer error.
 //!

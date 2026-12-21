@@ -2,7 +2,7 @@
 //! 0017-first-output-slice, §3–§7, §11): extern functions in the namespace of the file
 //! (`E0004`), extern signatures and names without a C counterpart (`E0053`), the entry point,
 //! calls outside an unsafe context (`E0051`), unsafe blocks in type checking, injected extern
-//! declarations, and the interim failures of compile-time extern calls (until #254). The BIR of
+//! declarations, and compile-time calls of extern functions (`E0050`). The BIR of
 //! extern functions and unsafe blocks is tested in `bir.rs`. ASTs are built by parsing and
 //! lowering source text; rendered diagnostics are compared with reviewed `insta` snapshots in
 //! `tests/snapshots/`.
@@ -14,7 +14,8 @@ use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::{FuncId, TerminatorKind};
 use backseat_sema::{
-    BirBuildError, BlockResult, CheckedBir, CheckedFunctionBir, Definition, InterpretError, Type,
+    BlockFailure, BlockResult, CheckedBir, CheckedFunctionBir, Definition, EvaluationErrorKind,
+    InterpretError, Refusal, Type, Value,
 };
 use common::Analyzed;
 
@@ -454,84 +455,178 @@ fn an_extern_declaration_without_unsafe_is_still_unsafe() {
     assert_eq!(analyzed.labels(diagnostic), ((2, 26), Vec::new()));
 }
 
+/// The example "A call at compile time" of decision 0017.
+const SHOUT: &str = "\
+unsafe extern function putchar(c: I32) ~> I32;
+
+function shout() ~> I32 {
+    unsafe { putchar(33) }
+}
+
+function main() ~> I32 {
+    comptime shout()
+}
+";
+
+/// The labels of `E0050` for `putchar` in `shout`, which is called at `call` and evaluated at the
+/// site `site`.
+fn shout_labels(call: Position, site: Position) -> (Position, Vec<(Position, String)>) {
+    (
+        (4, 14),
+        vec![
+            (call, "in `shout`, called here".to_owned()),
+            (site, "evaluated at compile time here".to_owned()),
+        ],
+    )
+}
+
 #[test]
-fn compile_time_calls_of_extern_functions_fail_loudly_until_254() {
-    // Interim, until #254 (`E0050`): an extern function called at compile time is an internal
-    // error of the evaluation, not a diagnostic.
+fn a_compile_time_call_of_an_extern_function_is_e0050() {
+    // The example "A call at compile time" of decision 0017: the host refuses the request for
+    // `putchar`, so the site fails and `main` has no BIR; `shout` itself is fine.
+    let analyzed = Analyzed::new(SHOUT);
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0050");
+    assert_eq!(
+        diagnostic.message(),
+        "`putchar` can't be called at compile time"
+    );
+    assert_eq!(analyzed.labels(diagnostic), shout_labels((8, 14), (8, 5)));
+    assert_eq!(
+        analyzed.db.function_bir(analyzed.function("main")).unwrap(),
+        CheckedFunctionBir::HasErrors
+    );
+    assert!(matches!(
+        analyzed
+            .db
+            .function_bir(analyzed.function("shout"))
+            .unwrap(),
+        CheckedFunctionBir::Built(_)
+    ));
+    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
+    insta::assert_snapshot!(analyzed.rendered());
+
+    // A `comptime let` fails in the same way, at the statement.
+    let analyzed = Analyzed::new(&SHOUT.replace(
+        "    comptime shout()\n",
+        "    comptime let c = shout();\n    comptime c\n",
+    ));
+    assert_eq!(
+        analyzed.labels(analyzed.single()),
+        shout_labels((8, 22), (8, 5))
+    );
+    assert_eq!(
+        analyzed.db.function_bir(analyzed.function("main")).unwrap(),
+        CheckedFunctionBir::HasErrors
+    );
+
+    // A call of the extern function in the unit itself has no call-stack label.
     let analyzed = Analyzed::new(&format!(
         "{PUTCHAR}\nfunction main() ~> I32 {{ comptime unsafe {{ putchar(33) }} }}"
     ));
-    let CheckedFunctionBir::InternalError(error) =
-        analyzed.db.function_bir(analyzed.function("main")).unwrap()
-    else {
-        panic!("{:?}", analyzed.db.function_bir(analyzed.function("main")));
-    };
-    assert!(
-        matches!(error, BirBuildError::Evaluation { .. }),
-        "{error:?}"
+    assert_eq!(
+        analyzed.labels(analyzed.single()),
+        (
+            (2, 44),
+            vec![((2, 26), "evaluated at compile time here".to_owned())]
+        )
     );
-    assert!(
-        error
-            .to_string()
-            .contains("extern function `putchar` cannot be evaluated yet"),
-        "{error}"
-    );
-    assert!(matches!(
-        analyzed.db.bir().unwrap(),
-        CheckedBir::InternalError(_)
-    ));
+}
 
-    // In a compile-time block, the block's run is an internal error.
-    let analyzed = Analyzed::new(&format!(
-        "{PUTCHAR}\ncomptime {{ unsafe {{ putchar(33); }}; }}\nfunction main() ~> I32 {{ 0 }}"
+#[test]
+fn a_compile_time_block_that_calls_an_extern_function_is_rolled_back() {
+    // The block variant of the example "A call at compile time" of decision 0017.
+    let analyzed = Analyzed::new(&SHOUT.replace(
+        "    comptime shout()\n}\n",
+        "    0\n}\n\ncomptime { shout(); }\n",
     ));
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0050");
+    assert_eq!(analyzed.labels(diagnostic), shout_labels((11, 12), (11, 1)));
+    let outcomes = analyzed.db.block_outcomes().unwrap();
+    assert!(
+        matches!(
+            outcomes[0].result(),
+            BlockResult::RolledBack {
+                failure: BlockFailure::Failed,
+                ..
+            }
+        ),
+        "{:?}",
+        outcomes[0].result()
+    );
+    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
+    insta::assert_snapshot!(analyzed.rendered());
+
+    // The block's injection is rolled back with it. While the program is constructed, an extern
+    // function keeps its ID when a block injects a function: the block's unit, built before the
+    // injection, still calls `putchar`.
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction main() ~> I32 {{ 0 }}\n\
+         comptime {{ inject(`{{ function g() ~> Unit {{ }} }}`); unsafe {{ putchar(33); }}; }}"
+    ));
+    assert_eq!(analyzed.codes(), ["E0050"]);
     let outcomes = analyzed.db.block_outcomes().unwrap();
     assert!(
         matches!(outcomes[0].result(), BlockResult::RolledBack { .. }),
         "{:?}",
         outcomes[0].result()
     );
-    let CheckedBir::InternalError(error) = analyzed.db.bir().unwrap() else {
-        panic!("{:?}", analyzed.db.bir().unwrap());
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("extern function `putchar` cannot be evaluated yet"),
-        "{error}"
-    );
+    assert_eq!(analyzed.db.lookup("g").unwrap(), None);
+}
 
-    // While the program is constructed, an extern function keeps its ID when a block injects a
-    // function: the block's unit, built before the injection, still calls `putchar`.
-    let analyzed = Analyzed::new(&format!(
-        "{PUTCHAR}\nfunction main() ~> I32 {{ 0 }}\n\
-         comptime {{ inject(`{{ function g() ~> Unit {{ }} }}`); unsafe {{ putchar(33); }}; }}"
-    ));
-    let CheckedBir::InternalError(error) = analyzed.db.bir().unwrap() else {
-        panic!("{:?}", analyzed.db.bir().unwrap());
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("extern function `putchar` cannot be evaluated yet"),
-        "{error}"
-    );
-
-    // Interpreting a function that calls an extern function stops at the call (#254 reports it
-    // as `InterpretOutcome::ExternCall`).
-    let analyzed = Analyzed::new(&format!(
-        "{PUTCHAR}\nfunction main() ~> I32 {{ unsafe {{ putchar(72); 0 }} }}"
-    ));
+#[test]
+fn runtime_calls_of_a_function_that_calls_an_extern_function_are_unaffected() {
+    let analyzed = Analyzed::new(&SHOUT.replace("comptime shout()", "shout()"));
     analyzed.assert_builds();
+    // Next to the failed compile-time call, a runtime call of `shout` is unaffected.
+    let analyzed = Analyzed::new(&format!("{SHOUT}\nfunction later() ~> I32 {{ shout() }}"));
+    assert_eq!(analyzed.codes(), ["E0050"]);
+    assert!(matches!(
+        analyzed
+            .db
+            .function_bir(analyzed.function("later"))
+            .unwrap(),
+        CheckedFunctionBir::Built(_)
+    ));
+}
+
+#[test]
+fn interpreting_a_function_that_reaches_an_extern_call_fails_with_the_refusal() {
+    // `Database::interpret` reports the stop at the extern call as a failed run with
+    // `Refusal::Extern`; the innermost stack entry is the call of `putchar` in `shout`.
+    let analyzed = Analyzed::new(&SHOUT.replace("comptime shout()", "shout()"));
     let result = analyzed.db.interpret(analyzed.function("main")).unwrap();
-    let Err(InterpretError::Internal(error)) = result else {
+    let Err(InterpretError::Failed(error)) = result else {
         panic!("{result:?}");
     };
+    assert_eq!(
+        error.kind,
+        EvaluationErrorKind::Host(Refusal::Extern(FuncId::new(0)))
+    );
+    let functions: Vec<_> = error.stack.iter().map(|frame| frame.function).collect();
+    assert_eq!(
+        functions,
+        [Some(FuncId::new(0)), Some(FuncId::new(1)), None]
+    );
+    assert_eq!(
+        analyzed.position(error.stack[0].call_span.unwrap()),
+        (4, 14)
+    );
     assert!(
-        error
-            .to_string()
-            .contains("extern function `putchar` cannot be evaluated yet"),
-        "{error}"
+        analyzed
+            .db
+            .extern_function_of(FuncId::new(0))
+            .unwrap()
+            .is_some()
+    );
+
+    // An extern call that `main` never reaches does not stop the run.
+    let analyzed = Analyzed::new(&SHOUT.replace("comptime shout()", "7"));
+    analyzed.assert_builds();
+    assert_eq!(
+        analyzed.db.interpret(analyzed.function("main")).unwrap(),
+        Ok(Value::I32(7))
     );
 }
 
