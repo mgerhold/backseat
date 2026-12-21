@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use backseat_ast::{Ast, BindingId, DeclId, ExprId, FunctionId, TypeExpr, TypeExprId};
+use backseat_ast::{Ast, BindingId, DeclId, ExprId, FunctionId, ParamId, TypeExpr, TypeExprId};
 use backseat_base::{LineIndex, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{ExecutionPolicy, TokenSequenceHandle, Value};
@@ -62,6 +62,10 @@ pub enum Definition {
     /// A compile-time-only binding introduced by a `comptime let` of the
     /// same body (decision 0009-compile-time-expressions, §6).
     Binding(BindingId),
+    /// A parameter of the function whose body contains the name (decision
+    /// 0017-first-output-slice, §2). It is a runtime value: using it in a
+    /// compile-time context is an error.
+    Param(ParamId),
     /// A compiler intrinsic from the provisional built-in scope (decision
     /// 0015-capability-gate, §5). It is no value: its name may only be the
     /// callee of a call.
@@ -77,22 +81,30 @@ impl Definition {
     pub const fn is_type(&self) -> bool {
         match self {
             Self::BuiltinType(_) => true,
-            Self::Function(_) | Self::Binding(_) | Self::Intrinsic(_) => false,
+            Self::Function(_) | Self::Binding(_) | Self::Param(_) | Self::Intrinsic(_) => false,
         }
     }
 }
 
-/// The signature of a function declaration.
-///
-/// Milestone 1 functions have no parameters, so the signature consists of
-/// the return type only.
+/// The signature of a function declaration: the types of its parameters
+/// and its return type (decision 0017-first-output-slice, §2).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct FunctionSignature {
+    /// The declared parameter types, in order; [`Type::Error`] for an
+    /// erroneous one.
+    params: Vec<Type>,
     /// The declared return type; [`Type::Error`] if it is erroneous.
     return_type: Type,
 }
 
 impl FunctionSignature {
+    /// The declared parameter types, in order; [`Type::Error`] for a
+    /// parameter whose type is missing, unknown or not a type.
+    #[must_use]
+    pub fn params(&self) -> &[Type] {
+        &self.params
+    }
+
     /// The declared return type; [`Type::Error`] if the return type is
     /// missing, unknown or not a type.
     #[must_use]
@@ -442,7 +454,8 @@ impl Database {
     /// (decision 0005-milestone-1-grammar, §5).
     ///
     /// The inner result is `None` if the name is not declared. The
-    /// compile-time-only bindings of a body are not part of the namespace; a
+    /// parameters and the compile-time-only bindings of a body are not part
+    /// of the namespace; a
     /// name in a body is resolved with [`resolve_name`](Self::resolve_name),
     /// which considers them first.
     ///
@@ -459,13 +472,16 @@ impl Database {
     /// of a function body or a compile-time block to the value it denotes.
     ///
     /// The name is looked up first among the compile-time-only bindings in
-    /// scope at the expression, the most recent first, then in the program's
-    /// namespace ([`lookup`](Self::lookup)); see the
+    /// scope at the expression, the most recent first, then among the
+    /// parameters of the function whose body contains it
+    /// ([`Definition::Param`]), then in the program's namespace
+    /// ([`lookup`](Self::lookup)); see the
     /// [crate documentation](crate#name-resolution). A name that denotes a
     /// binding resolves to [`Definition::Binding`], also in a runtime
     /// context, where using it is an error (reported by
     /// [`diagnostics`](Self::diagnostics)) and type checking gives it the
-    /// error type.
+    /// error type; likewise, a name that denotes a parameter resolves to
+    /// [`Definition::Param`], also in a compile-time context.
     ///
     /// The inner result is `None` if the name is not declared or denotes a
     /// type, which is not a value (both reported by
@@ -498,8 +514,9 @@ impl Database {
         Ok(self.resolve_type_now(type_expr))
     }
 
-    /// The signature of a function declaration; the inner result is `None`
-    /// if the function does not exist in the program.
+    /// The signature of a function declaration, its parameter types and its
+    /// return type; the inner result is `None` if the function does not
+    /// exist in the program.
     ///
     /// Functions without a name and duplicate declarations have a signature
     /// as well, so that their bodies can be checked.
@@ -838,7 +855,9 @@ impl Database {
     ///
     /// Otherwise the inner result is an [`InterpretError`]:
     ///
-    /// - [`NotPerformed`](InterpretError::NotPerformed) if the function or a
+    /// - [`NotPerformed`](InterpretError::NotPerformed) if the function has
+    ///   parameters (decision 0017-first-output-slice, §2), whose arguments
+    ///   the run would have to guess, or if the function or a
     ///   function it calls has no BIR because of errors that
     ///   [`diagnostics`](Self::diagnostics) reports, a compile-time cycle
     ///   included;
@@ -1024,7 +1043,12 @@ impl Database {
             Some((_, Some(Definition::BuiltinType(ty)))) => ty,
             Some((
                 _,
-                Some(Definition::Function(_) | Definition::Binding(_) | Definition::Intrinsic(_))
+                Some(
+                    Definition::Function(_)
+                    | Definition::Binding(_)
+                    | Definition::Param(_)
+                    | Definition::Intrinsic(_),
+                )
                 | None,
             ))
             | None => Type::Error,
@@ -1035,7 +1059,19 @@ impl Database {
     /// [`function_signature`](Self::function_signature)).
     pub(crate) fn function_signature_now(&self, function: FunctionId) -> Option<FunctionSignature> {
         let function = self.program_now().function(function)?;
+        let params = self
+            .program_now()
+            .param_list(function.params())
+            .map_or(&[][..], backseat_ast::ParamList::params)
+            .iter()
+            .map(|&param| {
+                self.program_now()
+                    .param(param)
+                    .map_or(Type::Error, |param| self.resolve_type_now(param.ty()))
+            })
+            .collect();
         Some(FunctionSignature {
+            params,
             return_type: self.resolve_type_now(function.return_type()),
         })
     }

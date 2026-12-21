@@ -103,7 +103,9 @@ fn write_program(
 
 /// Writes the function `function` with ID `id`, or with its name alone if it
 /// has no ID: its signature, followed by the comment `note` if there is
-/// one, its locals other than parameters, and its blocks.
+/// one, its locals, and its blocks. Each parameter local is marked with a
+/// comment and, if it has one, its source name: `local %1: I32 // parameter
+/// c`.
 fn write_function(
     f: &mut fmt::Formatter<'_>,
     id: Option<FuncId>,
@@ -134,8 +136,15 @@ fn write_function(
         LocalId::RETURN_PLACE,
         function.return_type()
     )?;
-    for (local, decl) in function.locals().skip(1 + param_count) {
-        writeln!(f, "    local {local}: {}", decl.ty())?;
+    for (index, (local, decl)) in function.locals().skip(1).enumerate() {
+        write!(f, "    local {local}: {}", decl.ty())?;
+        if index < param_count {
+            f.write_str(" // parameter")?;
+            if let Some(name) = decl.name() {
+                write!(f, " {name}")?;
+            }
+        }
+        writeln!(f)?;
     }
     for (block_id, block) in function.blocks() {
         write_block(f, block_id, block)?;

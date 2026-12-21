@@ -4,8 +4,8 @@
 
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, Program,
-    Statement, Terminator, TokenSequenceHandle, Type,
+    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalDecl, LocalId, Operand,
+    Program, Statement, Terminator, TokenSequenceHandle, Type,
 };
 
 /// The BIR of the Milestone 1 reference program `examples/answer.bs`:
@@ -82,7 +82,16 @@ fn reference_program_dump() {
 #[test]
 fn parameters_locals_and_arguments() {
     let mut program = Program::new();
-    let mut add = Function::new("add", [Type::I32, Type::I32], Type::I32).unwrap();
+    // Parameters show their source names, if they have them.
+    let mut add = Function::with_params(
+        "add",
+        [
+            LocalDecl::named(Type::I32, "a"),
+            LocalDecl::named(Type::I32, "b"),
+        ],
+        Type::I32,
+    )
+    .unwrap();
     add.add_block(BasicBlock::with_terminator(
         vec![Statement::assign(
             LocalId::RETURN_PLACE.into(),
@@ -341,6 +350,7 @@ function comptime@6:5() ~> I32 {
         "\
 function f(%1: I32) ~> I32 {
     local %0: I32 // return place
+    local %1: I32 // parameter
     local %2: I32
     bb0:
         <missing terminator>

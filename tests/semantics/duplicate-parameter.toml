@@ -1,0 +1,11 @@
+# Two parameters of one function with the same name (decision 0017 §2, §11).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "parameter `a` is declared more than once"
+line = 1
+column = 20

@@ -9,26 +9,52 @@ use crate::ty::Type;
 
 /// Code of the diagnostic for a file without a `main` function.
 pub(crate) const NO_MAIN: &str = "E0001";
+/// Code of the diagnostic for a `main` function with parameters.
+const MAIN_PARAMETERS: &str = "E0002";
 /// Code of the diagnostic for a `main` function that does not return `I32`.
 const MAIN_RETURN_TYPE: &str = "E0003";
 
 /// Validates the entry point of the database's input: the file must
 /// declare a function `main` with the signature `function main() ~> I32`.
+///
+/// A `main` with parameters is `E0002` (decision 0006-entry-point-and-linking,
+/// §2, reachable since decision 0017-first-output-slice, §2), also if a
+/// parameter is erroneous; a `TokenSequence` parameter adds nothing else
+/// (owner preference on #252).
 pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
     match db.lookup_now("main") {
-        Some(Definition::Function(main)) => db
-            .program_now()
-            .function(main)
-            .and_then(|function| {
-                return_type_diagnostic(
+        Some(Definition::Function(main)) => {
+            let Some(function) = db.program_now().function(main) else {
+                return Vec::new();
+            };
+            let has_params = db
+                .program_now()
+                .param_list(function.params())
+                .is_some_and(|list| !list.params().is_empty());
+            let params = has_params.then(|| {
+                with_primary(
+                    Diagnostic::error("`main` must not have parameters").with_code(MAIN_PARAMETERS),
+                    node_span(db, function.params().into()),
+                    "expected no parameters",
+                )
+                .with_help("remove the parameters: `function main() ~> I32 { … }`")
+            });
+            params
+                .into_iter()
+                .chain(return_type_diagnostic(
                     &db.resolve_type_now(function.return_type()),
                     node_span(db, function.return_type().into()),
-                )
-            })
-            .into_iter()
-            .collect(),
-        // The file's namespace has no bindings; they belong to bodies.
-        Some(Definition::BuiltinType(_) | Definition::Binding(_) | Definition::Intrinsic(_))
+                ))
+                .collect()
+        }
+        // The file's namespace has neither bindings nor parameters; they
+        // belong to bodies.
+        Some(
+            Definition::BuiltinType(_)
+            | Definition::Binding(_)
+            | Definition::Param(_)
+            | Definition::Intrinsic(_),
+        )
         | None => {
             // A function whose name is missing because of a syntax error
             // may be the intended `main`.

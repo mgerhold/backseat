@@ -1,10 +1,13 @@
-//! Scopes: the functions a file declares, and the compile-time-only bindings
-//! of function bodies with the names they resolve and the contexts of their
-//! expressions.
+//! Scopes: the functions a file declares, and the parameters and
+//! compile-time-only bindings of function bodies with the names they resolve
+//! and the contexts of their expressions.
 
 use std::collections::HashMap;
 
-use backseat_ast::{Ast, Binding, BindingId, Block, Expr, ExprId, FunctionId, Stmt};
+use backseat_ast::{
+    Ast, Binding, BindingId, Block, Expr, ExprId, Function, FunctionId, NodeId, Param, ParamId,
+    Stmt,
+};
 
 use crate::database::{Database, Definition};
 use crate::walk::{ExprWalk, WalkEvent};
@@ -71,16 +74,19 @@ pub(crate) enum Context {
 /// and the initializer of each binding.
 ///
 /// Built in one walk per body, in source order (decision
-/// 0009-compile-time-expressions, §6): a `comptime let` introduces its
-/// binding after its own initializer, for the following statements and the
-/// tail expression. The expressions of expression statements and the tail
-/// expression are runtime contexts. A name is looked up first among the bindings in scope,
-/// the most recent first, then in the file's namespace
-/// ([`Database::lookup`]). A binding without a name (from erroneous source)
-/// introduces nothing, but its initializer is still resolved. The body of a
-/// compile-time block is resolved the same way, but every expression of it
-/// is in a compile-time context; it has no bindings, since the parser
-/// rejects them there.
+/// 0009-compile-time-expressions, §6, extended by decision
+/// 0017-first-output-slice, §2): the parameters of a function are visible in
+/// its whole body, and a `comptime let` introduces its binding after its own
+/// initializer, for the following statements and the tail expression. The
+/// expressions of expression statements and the tail expression are runtime
+/// contexts. A name is looked up first among the bindings in scope, the most
+/// recent first, then among the parameters, then in the file's namespace
+/// ([`Database::lookup`]). A binding or parameter without a name (from
+/// erroneous source) introduces nothing, but its initializer is still
+/// resolved; of two parameters with the same name (`E0004`), the first one
+/// is found. The body of a compile-time block is resolved the same way, but
+/// every expression of it is in a compile-time context; it has neither
+/// parameters nor bindings, since the parser rejects bindings there.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct BodyScopes {
     /// What each name expression with a declared name denotes, also a
@@ -90,6 +96,11 @@ pub(crate) struct BodyScopes {
     contexts: HashMap<ExprId, Context>,
     /// The initializer of every binding of every body.
     initializers: HashMap<BindingId, ExprId>,
+    /// For each name that denotes a parameter in a compile-time context
+    /// (`E0054`), the node whose `comptime` starts the context: the
+    /// outermost `comptime` expression around it, or the `comptime let`
+    /// statement whose initializer contains it.
+    compile_time_starts: HashMap<ExprId, NodeId>,
 }
 
 impl BodyScopes {
@@ -100,12 +111,13 @@ impl BodyScopes {
         let mut scopes = Self::default();
         for (_, function) in ast.functions() {
             if let Some(block) = ast.block(function.body()) {
-                scopes.body(db, block, Context::Runtime);
+                let params = params(ast, function);
+                scopes.body(db, block, Context::Runtime, &params);
             }
         }
         for (_, comptime) in ast.comptime_blocks() {
             if let Some(block) = ast.block(comptime.body()) {
-                scopes.body(db, block, Context::CompileTime);
+                scopes.body(db, block, Context::CompileTime, &HashMap::new());
             }
         }
         scopes
@@ -114,8 +126,15 @@ impl BodyScopes {
     /// Resolves the names of the body `block`, whose expression statements
     /// and tail expression are in the context `context`: a runtime context
     /// in a function body (decision 0013-compile-time-blocks, §3), a
-    /// compile-time context in a compile-time block (§1).
-    fn body(&mut self, db: &Database, block: &Block, context: Context) {
+    /// compile-time context in a compile-time block (§1). `params` are the
+    /// parameters of the function, by name.
+    fn body(
+        &mut self,
+        db: &Database,
+        block: &Block,
+        context: Context,
+        params: &HashMap<&str, ParamId>,
+    ) {
         let ast = db.program_now();
         // The bindings in scope, by name. Bindings only accumulate in a
         // body, so a later binding replacing an earlier one of the same name
@@ -127,24 +146,44 @@ impl BodyScopes {
                     binding,
                     initializer,
                 }) => {
-                    self.walk(db, *initializer, Context::CompileTime, &bindings);
+                    let scope = Scope {
+                        bindings: &bindings,
+                        params,
+                    };
+                    self.walk(
+                        db,
+                        *initializer,
+                        (Context::CompileTime, Some(statement.into())),
+                        &scope,
+                    );
                     self.initializers.insert(*binding, *initializer);
                     if let Some(name) = ast.binding(*binding).and_then(Binding::name) {
                         bindings.insert(name.text(), *binding);
                     }
                 }
-                Some(Stmt::Expr { expr }) => self.walk(db, *expr, context, &bindings),
+                Some(Stmt::Expr { expr }) => {
+                    let scope = Scope {
+                        bindings: &bindings,
+                        params,
+                    };
+                    self.walk(db, *expr, (context, None), &scope);
+                }
                 None => {}
             }
         }
         if let Some(tail) = block.tail() {
-            self.walk(db, tail, context, &bindings);
+            let scope = Scope {
+                bindings: &bindings,
+                params,
+            };
+            self.walk(db, tail, (context, None), &scope);
         }
     }
 
     /// Resolves the names of the expression `root` in the context `context`
-    /// with the bindings `bindings` in scope, and records the context of it
-    /// and its subexpressions.
+    /// with the names of `scope` in scope, and records the context of it
+    /// and its subexpressions. `start` is the node whose `comptime` starts
+    /// the context if it is a compile-time context of a function body.
     ///
     /// The operand of a `comptime` expression is a compile-time context, so
     /// the walk tracks the outermost `comptime` expression it is inside of
@@ -156,8 +195,8 @@ impl BodyScopes {
         &mut self,
         db: &Database,
         root: ExprId,
-        context: Context,
-        bindings: &HashMap<&str, BindingId>,
+        (context, start): (Context, Option<NodeId>),
+        scope: &Scope<'_, '_>,
     ) {
         let ast = db.program_now();
         // The outermost `comptime` expression that the walk is inside of.
@@ -180,11 +219,13 @@ impl BodyScopes {
             self.contexts.insert(id, context);
             match ast.expr(id) {
                 Some(Expr::Name(name)) => {
-                    let definition = bindings.get(name.as_str()).map_or_else(
-                        || db.lookup_now(name),
-                        |&binding| Some(Definition::Binding(binding)),
-                    );
+                    let definition = scope.lookup(name).or_else(|| db.lookup_now(name));
                     if let Some(definition) = definition {
+                        if let Definition::Param(_) = definition
+                            && let Some(start) = outermost_comptime.map(NodeId::from).or(start)
+                        {
+                            self.compile_time_starts.insert(id, start);
+                        }
                         self.names.insert(id, definition);
                     }
                 }
@@ -221,4 +262,48 @@ impl BodyScopes {
     pub(crate) fn initializer(&self, binding: BindingId) -> Option<ExprId> {
         self.initializers.get(&binding).copied()
     }
+
+    /// The node whose `comptime` starts the compile-time context of the
+    /// name expression `expr`, which denotes a parameter: a `comptime`
+    /// expression or a `comptime let` statement. `None` if `expr` is not a
+    /// name of a parameter in a compile-time context.
+    pub(crate) fn compile_time_start(&self, expr: ExprId) -> Option<NodeId> {
+        self.compile_time_starts.get(&expr).copied()
+    }
+}
+
+/// The names in scope at an expression of a function body, before the
+/// file's namespace: the bindings and the parameters.
+struct Scope<'names, 'ast> {
+    /// The bindings in scope, by name; a later binding replaces an earlier
+    /// one of the same name.
+    bindings: &'names HashMap<&'ast str, BindingId>,
+    /// The parameters of the function, by name.
+    params: &'names HashMap<&'ast str, ParamId>,
+}
+
+impl Scope<'_, '_> {
+    /// What `name` denotes among the bindings, then the parameters, or
+    /// `None` if neither declares it.
+    fn lookup(&self, name: &str) -> Option<Definition> {
+        self.bindings
+            .get(name)
+            .map(|&binding| Definition::Binding(binding))
+            .or_else(|| self.params.get(name).map(|&param| Definition::Param(param)))
+    }
+}
+
+/// The parameters of `function` in `ast` by name; of two parameters with
+/// the same name, the first one. A parameter without a name is left out.
+fn params<'ast>(ast: &'ast Ast, function: &Function) -> HashMap<&'ast str, ParamId> {
+    let mut params = HashMap::new();
+    for &id in ast
+        .param_list(function.params())
+        .map_or(&[][..], backseat_ast::ParamList::params)
+    {
+        if let Some(name) = ast.param(id).and_then(Param::name) {
+            params.entry(name.text()).or_insert(id);
+        }
+    }
+    params
 }

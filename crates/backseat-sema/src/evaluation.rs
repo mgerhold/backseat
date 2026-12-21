@@ -253,8 +253,10 @@ fn description(error: &EvaluationError) -> String {
 /// failure is returned here and never reported as a diagnostic.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum InterpretError {
-    /// Not performed: the function or a function it calls has errors; they
-    /// are reported by [`Database::diagnostics`].
+    /// Not performed: the function has parameters, whose arguments the run
+    /// would have to guess (decision 0017-first-output-slice, §2), or the
+    /// function or a function it calls has errors; they are reported by
+    /// [`Database::diagnostics`].
     #[error("the function or a function it calls has errors")]
     NotPerformed,
     /// The run failed with a program error, an exhausted step budget or an
@@ -1205,6 +1207,14 @@ fn interpret_once(
     db: &Database,
     function: FunctionId,
 ) -> Result<Result<Value, InterpretError>, Stop> {
+    // A function with parameters is no entry of a run: its arguments would
+    // have to be guessed (decision 0017-first-output-slice, §2).
+    if db
+        .function_signature_now(function)
+        .is_some_and(|signature| !signature.params().is_empty())
+    {
+        return Ok(Err(InterpretError::NotPerformed));
+    }
     let entry = match build(db, function)?.0.result {
         CheckedFunctionBir::Built(entry) => entry,
         CheckedFunctionBir::HasErrors => return Ok(Err(InterpretError::NotPerformed)),

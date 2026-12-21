@@ -1,0 +1,25 @@
+---
+source: crates/backseat-sema/tests/parameters.rs
+expression: analyzed.rendered()
+---
+[E0012] Error: mismatched types: expected `I32`, found `Unit`
+   ╭─[ parameters.bs:2:31 ]
+   │
+ 1 │ function pick(first: I32, second: I32) ~> I32 { second }
+   │                      ─┬─  
+   │                       ╰─── parameter declared here
+ 2 │ function main() ~> I32 { pick(unit, main) }
+   │                               ──┬─  
+   │                                 ╰─── expected `I32`
+───╯
+
+[E0012] Error: mismatched types: expected `I32`, found function `main`
+   ╭─[ parameters.bs:2:37 ]
+   │
+ 1 │ function pick(first: I32, second: I32) ~> I32 { second }
+   │                                   ─┬─  
+   │                                    ╰─── parameter declared here
+ 2 │ function main() ~> I32 { pick(unit, main) }
+   │                                     ──┬─  
+   │                                       ╰─── expected `I32`
+───╯

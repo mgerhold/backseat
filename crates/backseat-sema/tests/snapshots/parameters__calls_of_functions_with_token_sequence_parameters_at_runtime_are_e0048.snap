@@ -1,0 +1,33 @@
+---
+source: crates/backseat-sema/tests/parameters.rs
+expression: analyzed.rendered()
+---
+[E0048] Error: `count` can only be called at compile time
+   ╭─[ parameters.bs:4:5 ]
+   │
+ 4 │     count(`{ a }`);
+   │     ───────┬──────  
+   │            ╰──────── called at runtime here
+   │ 
+   │ Help: call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = count(…);`
+   │ 
+   │ Note 1: runtime call chain: main
+   │ 
+   │ Note 2: `count` returns a `TokenSequence`, which exists only at compile time
+   │ 
+   │ Note 3: `count` has the parameter `t` of type `TokenSequence`, which exists only at compile time
+───╯
+
+[E0048] Error: `make` can only be called at compile time
+   ╭─[ parameters.bs:5:5 ]
+   │
+ 5 │     make(`{ x }`)
+   │     ──────┬──────  
+   │           ╰──────── called at runtime here
+   │ 
+   │ Help: call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let value = make(…);`
+   │ 
+   │ Note 1: runtime call chain: main
+   │ 
+   │ Note 2: `make` has the parameter `t` of type `TokenSequence`, which exists only at compile time
+───╯

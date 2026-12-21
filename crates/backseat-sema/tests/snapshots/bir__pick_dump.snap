@@ -1,0 +1,20 @@
+---
+source: crates/backseat-sema/tests/bir.rs
+expression: dump(PICK)
+---
+function fn0 pick(%1: I32, %2: I32) ~> I32 {
+    local %0: I32 // return place
+    local %1: I32 // parameter first
+    local %2: I32 // parameter second
+    bb0:
+        %0 = copy %2
+        return
+}
+
+function fn1 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn0(const 7: I32, const 42: I32) on_return bb1
+    bb1:
+        return
+}

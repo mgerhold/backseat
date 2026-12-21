@@ -1,0 +1,9 @@
+# Parameters at runtime and at compile time, the example of decision 0017 (Examples): the binding
+# calls `pick` at compile time with 1 and 42, the runtime call passes 7 and the transferred 42.
+# The run is also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

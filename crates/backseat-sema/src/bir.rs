@@ -12,12 +12,18 @@
 //!   token-sequence literal an assignment of the constant of its handle
 //!   (`const tokens0`; decision 0016-token-sequences-and-inject, §2).
 //! - A call becomes a call terminator whose callee is the called function's
-//!   constant; the code after the call continues in a fresh block.
+//!   constant, with one operand per argument; the code after the call
+//!   continues in a fresh block (decision 0017-first-output-slice, §2).
 //! - A call of an intrinsic becomes an intrinsic terminator (decision
 //!   0015-capability-gate, §2), `%0 = intrinsic read_env(const tokens0)
-//!   on_return bb1`. Each argument is evaluated first, in source order:
-//!   one that is not a call is the constant it evaluates to, and a call is
-//!   evaluated into a fresh local, which the argument copies (`copy %1`).
+//!   on_return bb1`.
+//! - The arguments of both kinds of call are evaluated first, from left to
+//!   right, each completely: one that is not a call is the operand it
+//!   evaluates to, a constant or the copy of a parameter (`copy %1`), and a
+//!   call is evaluated into a fresh local, which the argument copies.
+//! - The parameters of a function are its locals `%1` to `%n`, in order,
+//!   which carry the parameters' names for the dump (`local %1: I32 //
+//!   parameter c`); a name that denotes a parameter is a copy of its local.
 //! - A transfer (a `comptime` expression in a runtime context) becomes an
 //!   assignment of the constant of its memoized value; a `comptime let`
 //!   statement becomes nothing (decision record
@@ -52,11 +58,12 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use backseat_ast::{ComptimeBlockId, Expr, ExprId, FunctionId, NodeId, Stmt};
+use backseat_ast::{ComptimeBlockId, Expr, ExprId, FunctionId, NodeId, ParamId, Stmt};
 use backseat_base::Span;
 use backseat_ir::{
-    BasicBlock, BlockId, CapacityError, Constant, FuncId, Function, LocalId, Operand, Place,
-    Program, Signature, Statement, StatementKind, Terminator, TerminatorKind, ValidationError,
+    BasicBlock, BlockId, CapacityError, Constant, FuncId, Function, Intrinsic, LocalDecl, LocalId,
+    Operand, Place, Program, Signature, Statement, StatementKind, Terminator, TerminatorKind,
+    ValidationError,
 };
 
 use crate::construct::{BlockFailure, BlockResult, block_name};
@@ -127,18 +134,12 @@ pub enum BirBuildError {
         expr: ExprId,
     },
     /// A name other than a callee denotes no value: it is unresolved, denotes
-    /// a type, or denotes a binding but is used in a runtime context. Type
-    /// checking reports all three.
+    /// a type, denotes a binding but is used in a runtime context, or
+    /// denotes a parameter but is used in a compile-time context. Type
+    /// checking reports all four.
     #[error("the name {expr} is used as a runtime value or denotes no value")]
     NameAsValue {
         /// The name expression.
-        expr: ExprId,
-    },
-    /// A call passes arguments. Milestone 1 functions have no parameters,
-    /// so type checking reports every argument.
-    #[error("the call {expr} passes arguments to a function without parameters")]
-    UnexpectedArguments {
-        /// The call expression.
         expr: ExprId,
     },
     /// The body of a function that does not return `Unit` has no tail
@@ -149,8 +150,9 @@ pub enum BirBuildError {
         function: FunctionId,
     },
     /// The AST contains an error-recovery artifact of a syntax error (an
-    /// error node, a function without a name, an erroneous return type or a
-    /// malformed argument list), although the input has no syntax errors:
+    /// error node, a function or parameter without a name, an erroneous
+    /// return or parameter type or a malformed argument list), although the
+    /// input has no syntax errors:
     /// the syntax diagnostics given to the database do not belong to the
     /// AST.
     #[error("{node} is an error-recovery artifact, but the input has no syntax errors")]
@@ -159,14 +161,13 @@ pub enum BirBuildError {
         node: NodeId,
     },
     /// The program contains syntax that semantic analysis does not support
-    /// yet (interim, decision 0017): a parameter list with parameters
-    /// (until #252), an extern declaration or an unsafe block (until #253).
-    /// Checking does not look into them, so BIR construction refuses them
-    /// instead of building the program without them.
+    /// yet (interim, decision 0017): an extern declaration or an unsafe
+    /// block (until #253). Checking does not look into them, so BIR
+    /// construction refuses them instead of building the program without
+    /// them.
     #[error("{node} is not supported by semantic analysis yet")]
     Unsupported {
-        /// The node: the parameter list, the extern declaration or the
-        /// unsafe block.
+        /// The node: the extern declaration or the unsafe block.
         node: NodeId,
     },
     /// A compile-time evaluation in the body of the function found a
@@ -247,7 +248,7 @@ fn artifact(node: impl Into<NodeId>) -> BirBuildError {
 }
 
 /// The internal error for the node `node`, which semantic analysis does
-/// not support yet (interim, until #252 and #253).
+/// not support yet (interim, until #253).
 fn unsupported(node: impl Into<NodeId>) -> BirBuildError {
     BirBuildError::Unsupported { node: node.into() }
 }
@@ -338,7 +339,6 @@ impl Signatures {
             .map(|id| usize::try_from(id.index()).map(|index| index.saturating_add(1)))
             .try_fold(0, |count, end| end.map(|end| count.max(end)))
             .map_err(|_| CapacityError::TooManyFunctions)?;
-        // Milestone 1 functions have no parameters.
         let placeholder = Signature::new([], backseat_ir::Type::I32);
         let mut signatures = Self {
             ids,
@@ -348,9 +348,18 @@ impl Signatures {
         };
         for (id, _) in db.program_now().functions() {
             let func_id = signatures.func_id(id)?;
-            let return_type = db
-                .function_signature_now(id)
-                .and_then(|signature| signatures.lower_type(signature.return_type()));
+            // `None` if the return type or a parameter type has errors.
+            let signature = db.function_signature_now(id).and_then(|signature| {
+                let params = signature
+                    .params()
+                    .iter()
+                    .map(|param| signatures.lower_type(param))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Signature::new(
+                    params,
+                    signatures.lower_type(signature.return_type())?,
+                ))
+            });
             let index =
                 usize::try_from(func_id.index()).map_err(|_| CapacityError::TooManyFunctions)?;
             if let (Some(function), Some(entry), Some(erroneous)) = (
@@ -359,9 +368,9 @@ impl Signatures {
                 signatures.erroneous.get_mut(index),
             ) {
                 *function = Some(id);
-                *erroneous = return_type.is_none();
-                if let Some(return_type) = return_type {
-                    *entry = Signature::new([], return_type);
+                *erroneous = signature.is_none();
+                if let Some(signature) = signature {
+                    *entry = signature;
                 }
             }
         }
@@ -405,7 +414,8 @@ impl Signatures {
         }
     }
 
-    /// Whether the signature of the function `id` has errors.
+    /// Whether the signature of the function `id` has errors: its return
+    /// type or a parameter type.
     fn is_erroneous(&self, id: FuncId) -> bool {
         usize::try_from(id.index())
             .ok()
@@ -440,7 +450,11 @@ pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
 /// BIR does not pass [`Function::validate`].
 pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
-    let builder = Builder { db, signatures };
+    let builder = Builder {
+        db,
+        signatures,
+        params: HashMap::new(),
+    };
     let function = builder.function(id)?;
     function
         .validate(signatures.func_id(id)?, &signatures.table)
@@ -469,7 +483,11 @@ pub(crate) fn unit(
     name: &str,
 ) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
-    let builder = Builder { db, signatures };
+    let builder = Builder {
+        db,
+        signatures,
+        params: HashMap::new(),
+    };
     let expr = match site {
         EvaluationSite::Transfer(expr) => match db.program_now().expr(expr) {
             Some(Expr::Comptime { operand }) => *operand,
@@ -512,7 +530,11 @@ pub(crate) fn block_unit(
     name: &str,
 ) -> Result<Function, BuildFailure> {
     let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
-    let builder = Builder { db, signatures };
+    let builder = Builder {
+        db,
+        signatures,
+        params: HashMap::new(),
+    };
     let node = db
         .program_now()
         .comptime_block(block)
@@ -612,35 +634,46 @@ struct Builder<'db> {
     db: &'db Database,
     /// The signatures of the functions of the input.
     signatures: &'db Signatures,
+    /// The local of each parameter of the function whose body is built;
+    /// empty for a unit, which has no parameters.
+    params: HashMap<ParamId, LocalId>,
 }
 
 impl Builder<'_> {
     /// Builds the BIR function of the function `id`.
-    fn function(&self, id: FunctionId) -> Result<Function, BuildFailure> {
+    fn function(mut self, id: FunctionId) -> Result<Function, BuildFailure> {
         let missing = || missing_node(id);
-        let function = self.db.program_now().function(id).ok_or_else(missing)?;
+        let ast = self.db.program_now();
+        let function = ast.function(id).ok_or_else(missing)?;
         let name = function.name().ok_or_else(|| artifact(id))?;
-        // Interim, until #252: parameters are not checked, so the function
-        // is not built without them.
-        let params = self
-            .db
-            .program_now()
-            .param_list(function.params())
-            .ok_or_else(|| missing_node(function.params()))?;
-        if !params.params().is_empty() {
-            return Err(unsupported(function.params()).into());
-        }
         let signature = self.db.function_signature_now(id).ok_or_else(missing)?;
         let return_type = self
             .signatures
             .lower_type(signature.return_type())
             .ok_or_else(|| artifact(function.return_type()))?;
-        let body = self
-            .db
-            .program_now()
+        let list = ast
+            .param_list(function.params())
+            .ok_or_else(|| missing_node(function.params()))?;
+        let mut params = Vec::new();
+        for (index, (&param, ty)) in list.params().iter().zip(signature.params()).enumerate() {
+            let node = ast.param(param).ok_or_else(|| missing_node(param))?;
+            let ty = self
+                .signatures
+                .lower_type(ty)
+                .ok_or_else(|| artifact(node.ty()))?;
+            let name = node.name().ok_or_else(|| artifact(param))?;
+            params.push(LocalDecl::named(ty, name.text()));
+            // The return place `%0` precedes the parameters.
+            let local = index
+                .checked_add(1)
+                .and_then(|index| u32::try_from(index).ok())
+                .ok_or(CapacityError::TooManyLocals)?;
+            self.params.insert(param, LocalId::new(local));
+        }
+        let body = ast
             .block(function.body())
             .ok_or_else(|| missing_node(function.body()))?;
-        let mut built = Body::new(name.text(), return_type)?;
+        let mut built = Body::with_params(name.text(), params, return_type)?;
         for &statement in body.statements() {
             match self
                 .db
@@ -730,13 +763,11 @@ impl Builder<'_> {
     ///
     /// A literal, the token-sequence literal included, is assigned in the
     /// current block. A call finishes the current block and continues in
-    /// the next one. The arguments of a function call are never evaluated:
-    /// Milestone 1 functions have no parameters, so no call of an
-    /// error-free file has arguments, and the callee is always a name. The
-    /// arguments of an intrinsic call are evaluated first
-    /// ([`operand`](Self::operand)). A transfer assigns the constant of its
-    /// memoized value. A name assigns the constant of the function or, in a
-    /// compile-time context, of the binding's memoized value.
+    /// the next one; its arguments are evaluated first, from left to right
+    /// ([`operand`](Self::operand)), and its callee is always a name. A
+    /// transfer assigns the constant of its memoized value. A name assigns
+    /// the constant of the function, the copy of a parameter's local or, in
+    /// a compile-time context, the constant of the binding's memoized value.
     fn expr(&self, body: &mut Body, expr: ExprId, destination: Place) -> Result<(), BuildFailure> {
         let node = self
             .db
@@ -748,38 +779,39 @@ impl Builder<'_> {
                 if args.is_malformed() {
                     return Err(artifact(expr).into());
                 }
-                if let Some(intrinsic) = intrinsic_callee(self.db, *callee) {
-                    let args = args
-                        .iter()
-                        .map(|&arg| self.operand(body, arg))
-                        .collect::<Result<Vec<Operand>, BuildFailure>>()?;
-                    let target = body.next_block()?;
-                    body.finish(Terminator {
-                        kind: TerminatorKind::Intrinsic {
-                            intrinsic,
-                            args,
-                            destination,
-                            target,
-                        },
-                        span: self.span(expr),
-                    })?;
-                    return Ok(());
-                }
-                if !args.is_empty() {
-                    return Err(BirBuildError::UnexpectedArguments { expr }.into());
-                }
-                let callee = self.callee(*callee)?;
-                if self.signatures.is_erroneous(callee) {
-                    return Err(BuildFailure::CalleeSignatureErrors);
-                }
+                // The callee of a function call is resolved before the
+                // arguments are built, so that a call of a function whose
+                // signature has errors is reported as such.
+                let callee = if let Some(intrinsic) = intrinsic_callee(self.db, *callee) {
+                    Callee::Intrinsic(intrinsic)
+                } else {
+                    let function = self.callee(*callee)?;
+                    if self.signatures.is_erroneous(function) {
+                        return Err(BuildFailure::CalleeSignatureErrors);
+                    }
+                    Callee::Function(function)
+                };
+                let args = args
+                    .iter()
+                    .map(|&arg| self.operand(body, arg))
+                    .collect::<Result<Vec<Operand>, BuildFailure>>()?;
                 let target = body.next_block()?;
-                body.finish(Terminator {
-                    kind: TerminatorKind::Call {
-                        callee: Operand::Constant(Constant::Function(callee)),
-                        args: Vec::new(),
+                let kind = match callee {
+                    Callee::Intrinsic(intrinsic) => TerminatorKind::Intrinsic {
+                        intrinsic,
+                        args,
                         destination,
                         target,
                     },
+                    Callee::Function(function) => TerminatorKind::Call {
+                        callee: Operand::Constant(Constant::Function(function)),
+                        args,
+                        destination,
+                        target,
+                    },
+                };
+                body.finish(Terminator {
+                    kind,
                     span: self.span(expr),
                 })?;
             }
@@ -791,17 +823,17 @@ impl Builder<'_> {
             | Expr::Unit
             | Expr::TokenSequence(_)
             | Expr::Error => {
-                let value = self.constant(expr, node)?;
+                let value = self.value(expr, node)?;
                 body.assign(destination, value, self.span(expr));
             }
         }
         Ok(())
     }
 
-    /// The operand of the argument `expr` of an intrinsic call: the constant
-    /// that an expression other than a call evaluates to, or a copy of the
-    /// fresh local of its type that a call is evaluated into, appended to
-    /// `body`.
+    /// The operand of the argument `expr` of a call: the operand that an
+    /// expression other than a call evaluates to ([`value`](Self::value)),
+    /// or a copy of the fresh local of its type that a call is evaluated
+    /// into, appended to `body`.
     fn operand(&self, body: &mut Body, expr: ExprId) -> Result<Operand, BuildFailure> {
         let node = self
             .db
@@ -820,21 +852,21 @@ impl Builder<'_> {
             self.expr(body, expr, local.into())?;
             return Ok(Operand::Copy(local.into()));
         }
-        Ok(self.constant(expr, node)?.into())
+        self.value(expr, node)
     }
 
-    /// The constant that the expression `expr` with the node `node`, which
-    /// is not a call, evaluates to: the value of a literal, the constant of
-    /// a name ([`name_value`](Self::name_value)), or the memoized value of a
-    /// transfer.
-    fn constant(&self, expr: ExprId, node: &Expr) -> Result<Constant, BuildFailure> {
+    /// The operand that the expression `expr` with the node `node`, which
+    /// is not a call, evaluates to: the constant value of a literal, the
+    /// operand of a name ([`name_value`](Self::name_value)), or the memoized
+    /// value of a transfer.
+    fn value(&self, expr: ExprId, node: &Expr) -> Result<Operand, BuildFailure> {
         match node {
             Expr::IntLiteral(value) => {
                 let value = value
                     .to_u64()
                     .and_then(|value| i32::try_from(value).ok())
                     .ok_or(BirBuildError::LiteralOutOfRange { expr })?;
-                Ok(Constant::I32(value))
+                Ok(Constant::I32(value).into())
             }
             Expr::Name(_) => self.name_value(expr),
             Expr::Comptime { .. } => {
@@ -847,33 +879,44 @@ impl Builder<'_> {
                     .db
                     .memoized_value(EvaluationSite::Transfer(expr))
                     .ok_or(BuildFailure::MissingValue)?;
-                Ok(value.into())
+                Ok(Constant::from(value).into())
             }
-            Expr::Unit => Ok(Constant::Unit),
+            Expr::Unit => Ok(Constant::Unit.into()),
             Expr::TokenSequence(_) => {
                 let handle = self
                     .db
                     .token_sequence_handle(expr)
                     .ok_or(BirBuildError::MissingTokenSequenceHandle { expr })?;
-                Ok(Constant::TokenSequence(handle))
+                Ok(Constant::TokenSequence(handle).into())
             }
-            // Calls are built by `expr`, which never asks for their constant.
+            // Calls are built by `expr`, which never asks for their value.
             Expr::Call { .. } | Expr::Error => Err(artifact(expr).into()),
             // Interim, until #253: unsafe blocks are not checked.
             Expr::Unsafe { .. } => Err(unsupported(expr).into()),
         }
     }
 
-    /// The constant that the name `expr` denotes as a value: a function, or
-    /// in a compile-time context the memoized value of a binding.
+    /// The operand of the name `expr` as a value: the constant of a
+    /// function, the copy of a parameter's local in a runtime context, or in
+    /// a compile-time context the constant of the memoized value of a
+    /// binding.
     ///
     /// A function is a value in every context, for example the discarded
     /// value of the expression statement `answer;`. A binding is no value in
-    /// a runtime context: type checking reports bindings used at runtime.
-    fn name_value(&self, expr: ExprId) -> Result<Constant, BuildFailure> {
+    /// a runtime context, and a parameter none in a compile-time context or
+    /// outside its function's body: type checking reports both.
+    fn name_value(&self, expr: ExprId) -> Result<Operand, BuildFailure> {
         match self.db.resolve_name_now(expr) {
             Some(Definition::Function(function)) => {
-                Ok(Constant::Function(self.signatures.func_id(function)?))
+                Ok(Constant::Function(self.signatures.func_id(function)?).into())
+            }
+            Some(Definition::Param(param)) => {
+                let local = self
+                    .params
+                    .get(&param)
+                    .filter(|_| self.context(expr) == Context::Runtime)
+                    .ok_or(BirBuildError::NameAsValue { expr })?;
+                Ok(Operand::Copy((*local).into()))
             }
             Some(Definition::Binding(binding)) => {
                 if self.context(expr) != Context::CompileTime {
@@ -887,7 +930,7 @@ impl Builder<'_> {
                     .db
                     .memoized_value(site)
                     .ok_or(BuildFailure::MissingValue)?;
-                Ok(value.into())
+                Ok(Constant::from(value).into())
             }
             Some(Definition::BuiltinType(_) | Definition::Intrinsic(_)) | None => {
                 Err(BirBuildError::NameAsValue { expr }.into())
@@ -910,7 +953,10 @@ impl Builder<'_> {
             Some(Expr::Name(_)) => match self.db.resolve_name_now(expr) {
                 Some(Definition::Function(function)) => self.signatures.func_id(function),
                 Some(
-                    Definition::BuiltinType(_) | Definition::Binding(_) | Definition::Intrinsic(_),
+                    Definition::BuiltinType(_)
+                    | Definition::Binding(_)
+                    | Definition::Param(_)
+                    | Definition::Intrinsic(_),
                 )
                 | None => Err(BirBuildError::IndirectCallee { expr }),
             },
@@ -933,6 +979,15 @@ impl Builder<'_> {
     }
 }
 
+/// What a call calls.
+#[derive(Clone, Copy, Debug)]
+enum Callee {
+    /// A compiler intrinsic.
+    Intrinsic(Intrinsic),
+    /// A function of the program.
+    Function(FuncId),
+}
+
 /// A BIR function under construction.
 ///
 /// Blocks are finished in order: the current block collects statements
@@ -949,15 +1004,25 @@ impl Body {
     /// A function `name` with the return type `return_type` and no
     /// parameters under construction, without blocks.
     fn new(name: &str, return_type: backseat_ir::Type) -> Result<Self, CapacityError> {
+        Self::with_params(name, [], return_type)
+    }
+
+    /// A function `name` with the parameter locals `params` and the return
+    /// type `return_type` under construction, without blocks.
+    fn with_params(
+        name: &str,
+        params: impl IntoIterator<Item = LocalDecl>,
+        return_type: backseat_ir::Type,
+    ) -> Result<Self, CapacityError> {
         Ok(Self {
-            function: Function::new(name, [], return_type)?,
+            function: Function::with_params(name, params, return_type)?,
             statements: Vec::new(),
         })
     }
 
     /// Appends the assignment of `value` to `destination` with `span` to the
     /// current block.
-    fn assign(&mut self, destination: Place, value: Constant, span: Option<Span>) {
+    fn assign(&mut self, destination: Place, value: impl Into<Operand>, span: Option<Span>) {
         self.statements.push(Statement {
             kind: StatementKind::Assign {
                 place: destination,
@@ -1119,12 +1184,39 @@ mod tests {
     }
 
     #[test]
-    fn arguments_are_internal_errors() {
-        let (db, error) = build_error("function main() ~> I32 { main(1) }");
-        let BirBuildError::UnexpectedArguments { expr } = error else {
+    fn wrong_argument_counts_and_types_are_invalid_bir() {
+        // Type checking reports both; the validator rejects the call.
+        let (_, error) = build_error("function main() ~> I32 { main(1) }");
+        assert_eq!(
+            error.to_string(),
+            "the built BIR is invalid: fn0, bb0, terminator: fn0 takes 0 arguments, but 1 were \
+             passed"
+        );
+        let (_, error) =
+            build_error("function main() ~> I32 { f(unit) }\nfunction f(x: I32) ~> I32 { x }");
+        assert_eq!(
+            error.to_string(),
+            "the built BIR is invalid: fn0, bb0, terminator: argument 0 of the call to fn1 has \
+             type Unit, but I32 was expected"
+        );
+    }
+
+    #[test]
+    fn parameters_at_compile_time_are_internal_errors() {
+        // A parameter has no value at compile time (`E0054`), so the unit of
+        // the transfer cannot use it.
+        let db = database(
+            "function main() ~> I32 { 0 }\n\
+             function f(x: I32) ~> I32 { comptime f(x) }",
+        );
+        let f = db.declared_functions().unwrap()[1];
+        let body = db.program_now().function(f).unwrap().body();
+        let transfer = db.program_now().block(body).unwrap().tail().unwrap();
+        let error = unit(&db, EvaluationSite::Transfer(transfer), "unit").unwrap_err();
+        let BuildFailure::Internal(BirBuildError::NameAsValue { expr }) = error else {
             panic!("unexpected error: {error:?}");
         };
-        assert_eq!(text(&db, expr), "main(1)");
+        assert_eq!(text(&db, expr), "x");
     }
 
     #[test]

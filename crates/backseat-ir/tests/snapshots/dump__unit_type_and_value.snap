@@ -4,6 +4,7 @@ expression: program.dump()
 ---
 function fn0 nothing(%1: Unit) ~> Unit {
     local %0: Unit // return place
+    local %1: Unit // parameter
     bb0:
         %0 = const unit
         return

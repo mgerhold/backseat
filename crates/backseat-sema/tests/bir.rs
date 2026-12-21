@@ -39,6 +39,40 @@ function leading_zeros() ~> I32 { 0x0000_0001 }
 function main() ~> I32 { decimal() }
 ";
 
+/// The differential fixture of decision 0017 (Examples): parameters at runtime and at compile
+/// time.
+const PICK: &str = "\
+function pick(first: I32, second: I32) ~> I32 {
+    second
+}
+
+function main() ~> I32 {
+    comptime let chosen = pick(1, 42);
+    pick(7, comptime chosen)
+}
+";
+
+/// Parameters of type `Unit`, parameters passed on as arguments, a parameter as the value of an
+/// expression statement, and arguments that are calls, evaluated from left to right.
+const PARAMETERS: &str = "\
+function second(u: Unit, x: I32) ~> I32 {
+    u;
+    x
+}
+
+function nothing(x: I32) ~> Unit {
+    x;
+}
+
+function forward(u: Unit, x: I32) ~> I32 {
+    second(u, x)
+}
+
+function main() ~> I32 {
+    forward(nothing(1), second(unit, comptime forward(unit, 42)))
+}
+";
+
 /// A parsed and lowered file with its database.
 struct Analyzed {
     /// The source map that holds the file.
@@ -201,8 +235,8 @@ fn files_with_syntax_diagnostics_have_no_bir() {
         "function main() ~> { 1 }",
         // A malformed argument list.
         "function main() ~> I32 { main(,) }",
-        // The parser drops the parameter and leaves no trace in the AST.
-        "function main(x) ~> I32 { 42 }",
+        // A parameter without a type has the error type.
+        "function f(x) ~> I32 { 42 }\nfunction main() ~> I32 { 0 }",
         // The parser reports the empty statement.
         "function main() ~> I32 { ; 42 }",
     ] {
@@ -252,10 +286,10 @@ fn error_nodes_without_syntax_diagnostics_are_internal_errors() {
 }
 
 #[test]
-fn milestone_3a1_syntax_is_an_internal_error_until_252_and_253() {
-    // Semantic analysis does not support parameters (until #252), extern declarations and unsafe
-    // blocks (until #253) yet: checking reports nothing for them, and building BIR fails loudly
-    // instead of compiling the program without them.
+fn extern_declarations_and_unsafe_blocks_are_an_internal_error_until_253() {
+    // Semantic analysis does not support extern declarations and unsafe blocks (until #253) yet:
+    // checking reports nothing for them, and building BIR fails loudly instead of compiling the
+    // program without them.
     for (text, node) in [
         (
             "unsafe extern function putchar(c: I32) ~> I32;\nfunction main() ~> I32 { 0 }",
@@ -264,10 +298,9 @@ fn milestone_3a1_syntax_is_an_internal_error_until_252_and_253() {
         ("function main() ~> I32 { unsafe { 0 } }", "expr1"),
         ("function main() ~> I32 { unsafe { 0 }; 0 }", "expr1"),
         (
-            "function f(x: I32) ~> I32 { 0 }\nfunction main() ~> I32 { 0 }",
-            "params0",
+            "function f(x: I32) ~> I32 { unsafe { x } }\nfunction main() ~> I32 { f(1) }",
+            "expr1",
         ),
-        ("function main(x: I32) ~> I32 { 0 }", "params0"),
     ] {
         let analyzed = Analyzed::new(text);
         assert_eq!(analyzed.syntax_errors, 0, "{text}");
@@ -286,6 +319,47 @@ fn milestone_3a1_syntax_is_an_internal_error_until_252_and_253() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn pick_dump() {
+    insta::assert_snapshot!(dump(PICK));
+}
+
+#[test]
+fn parameters_dump() {
+    insta::assert_snapshot!(dump(PARAMETERS));
+}
+
+#[test]
+fn calls_of_functions_with_erroneous_parameter_types_have_no_bir() {
+    // The signature of `f` has an error, which is reported once; the caller has no BIR, without a
+    // diagnostic of its own.
+    let analyzed = Analyzed::new(
+        "function f(x: Bogus) ~> I32 { 0 }\nfunction g() ~> I32 { f(1) }\n\
+         function main() ~> I32 { 0 }",
+    );
+    let codes: Vec<_> = analyzed
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic.code().unwrap().as_str())
+        .collect();
+    assert_eq!(codes, ["E0006"]);
+    let [f, g, main] = *analyzed.db.declared_functions().unwrap() else {
+        panic!("expected three functions");
+    };
+    for function in [f, g] {
+        assert_eq!(
+            analyzed.db.function_bir(function).unwrap(),
+            backseat_sema::CheckedFunctionBir::HasErrors
+        );
+    }
+    assert!(matches!(
+        analyzed.db.function_bir(main).unwrap(),
+        backseat_sema::CheckedFunctionBir::Built(_)
+    ));
 }
 
 #[test]

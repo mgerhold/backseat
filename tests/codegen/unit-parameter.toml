@@ -1,0 +1,9 @@
+# A `Unit` parameter is an ordinary parameter (decision 0017 §2): it is passed on, used as an
+# expression statement and filled by the result of a unit function. LLVM lowering erases it and
+# its arguments. The run is also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

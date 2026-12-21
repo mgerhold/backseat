@@ -1,0 +1,71 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"pick.bs\", PARAMETERS_PROGRAM, &[\"llvm-ir\"])"
+---
+; ModuleID = 'pick.bs'
+source_filename = "pick.bs"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu"
+
+define internal i32 @pick(i32 %arg1, i32 %arg2) {
+start:
+  %_0 = alloca i32, align 4
+  %_1 = alloca i32, align 4
+  %_2 = alloca i32, align 4
+  store i32 %arg1, ptr %_1, align 4
+  store i32 %arg2, ptr %_2, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %copy = load i32, ptr %_2, align 4
+  store i32 %copy, ptr %_0, align 4
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define internal i32 @ignore(i32 %arg2) {
+start:
+  %_0 = alloca i32, align 4
+  %_2 = alloca i32, align 4
+  store i32 %arg2, ptr %_2, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %copy = load i32, ptr %_2, align 4
+  %copy1 = load i32, ptr %_2, align 4
+  %call = call i32 @pick(i32 %copy, i32 %copy1)
+  store i32 %call, ptr %_0, align 4
+  br label %bb1
+
+bb1:                                              ; preds = %bb0
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define internal i32 @backseat.main() {
+start:
+  %_0 = alloca i32, align 4
+  %_1 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %call = call i32 @pick(i32 7, i32 42)
+  store i32 %call, ptr %_1, align 4
+  br label %bb1
+
+bb1:                                              ; preds = %bb0
+  %copy = load i32, ptr %_1, align 4
+  %call1 = call i32 @ignore(i32 %copy)
+  store i32 %call1, ptr %_0, align 4
+  br label %bb2
+
+bb2:                                              ; preds = %bb1
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define i32 @main() {
+start:
+  %result = call i32 @backseat.main()
+  ret i32 %result
+}
