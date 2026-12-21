@@ -1,0 +1,81 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"outcomes.bs\", BLOCK_OUTCOMES_PROGRAM, &[\"ast\"])"
+---
+file @ file #0 0..224
+  comptime block: comptime0 comptime@1:1 @ 0..63 committed
+    body: block0 @ 9..63
+      statement: stmt0 expression @ 15..61
+        expression: expr2 call @ 15..60
+          callee: expr0 name "inject" @ 15..21
+          arguments: list @ 21..60
+            argument: expr1 tokens @ 22..59
+              token: Whitespace " " @ 24..25
+              token: FunctionKw "function" @ 25..33
+              token: Whitespace " " @ 33..34
+              token: Ident "answer" @ 34..40
+              token: LParen "(" @ 40..41
+              token: RParen ")" @ 41..42
+              token: Whitespace " " @ 42..43
+              token: Arrow "~>" @ 43..45
+              token: Whitespace " " @ 45..46
+              token: Ident "I32" @ 46..49
+              token: Whitespace " " @ 49..50
+              token: LBrace "{" @ 50..51
+              token: Whitespace " " @ 51..52
+              token: IntLiteral "42" @ 52..54
+              token: Whitespace " " @ 54..55
+              token: RBrace "}" @ 55..56
+              token: Whitespace " " @ 56..57
+  function: fn1 @ 25..56 injected by comptime@1:1 at 2:5
+    name: "answer" @ 34..40
+    params: params1 @ 40..42
+    return type: type1 name "I32" @ 46..49
+    body: block4 @ 50..56
+      tail: expr13 int 42 @ 52..54
+  comptime block: comptime1 comptime@5:1 @ 65..153 rolled back
+    body: block1 @ 74..153
+      statement: stmt1 expression @ 80..125
+        expression: expr5 call @ 80..124
+          callee: expr3 name "inject" @ 80..86
+          arguments: list @ 86..124
+            argument: expr4 tokens @ 87..123
+              token: Whitespace " " @ 89..90
+              token: FunctionKw "function" @ 90..98
+              token: Whitespace " " @ 98..99
+              token: Ident "helper" @ 99..105
+              token: LParen "(" @ 105..106
+              token: RParen ")" @ 106..107
+              token: Whitespace " " @ 107..108
+              token: Arrow "~>" @ 108..110
+              token: Whitespace " " @ 110..111
+              token: Ident "I32" @ 111..114
+              token: Whitespace " " @ 114..115
+              token: LBrace "{" @ 115..116
+              token: Whitespace " " @ 116..117
+              token: IntLiteral "1" @ 117..118
+              token: Whitespace " " @ 118..119
+              token: RBrace "}" @ 119..120
+              token: Whitespace " " @ 120..121
+      statement: stmt2 expression @ 130..151
+        expression: expr8 call @ 130..150
+          callee: expr6 name "read_env" @ 130..138
+          arguments: list @ 138..150
+            argument: expr7 tokens @ 139..149
+              token: Whitespace " " @ 141..142
+              token: Ident "PORT" @ 142..146
+              token: Whitespace " " @ 146..147
+  comptime block: comptime2 comptime@10:1 @ 155..182 not performed
+    body: block2 @ 164..182
+      statement: stmt3 expression @ 170..180
+        expression: expr10 call @ 170..179
+          callee: expr9 name "missing" @ 170..177
+          arguments: list @ 177..179
+  function: fn0 @ 184..223
+    name: "main" @ 193..197
+    params: params0 @ 197..199
+    return type: type0 name "I32" @ 203..206
+    body: block3 @ 207..223
+      tail: expr12 call @ 213..221
+        callee: expr11 name "answer" @ 213..219
+        arguments: list @ 219..221

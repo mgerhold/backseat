@@ -141,6 +141,19 @@ pub enum BlockResult {
     NotPerformed,
 }
 
+impl BlockResult {
+    /// The outcome in words, as `backseat dump ast` shows it on the
+    /// block's line: `committed`, `rolled back` or `not performed`.
+    #[must_use]
+    pub const fn description(&self) -> &'static str {
+        match self {
+            Self::Committed => "committed",
+            Self::RolledBack { .. } => "rolled back",
+            Self::NotPerformed => "not performed",
+        }
+    }
+}
+
 /// Why the run of a compile-time block failed.
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]

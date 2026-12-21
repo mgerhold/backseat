@@ -9,8 +9,8 @@
 use std::fmt::Write as _;
 
 use backseat_ast::{
-    Ast, BindingId, DeclId, Expr, ExprId, IntValue, NodeId, Stmt, Token, TokenSequence, TypeExpr,
-    lower,
+    Ast, BindingId, DeclId, DeclPosition, Expr, ExprId, IntValue, NodeId, Stmt, Token,
+    TokenSequence, TypeExpr, lower,
 };
 use backseat_base::{LineIndex, SourceMap};
 use backseat_syntax::{SyntaxKind, parse, parse_structure};
@@ -1026,4 +1026,75 @@ fn injected_compile_time_blocks_are_not_lowered() {
     let functions = backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap();
     assert_eq!(functions.len(), 1);
     assert_eq!(ast.comptime_blocks().count(), blocks);
+}
+
+#[test]
+fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
+    let text = "function main() ~> I32 { answer() }\n\ncomptime {\n    inject(`{ function answer() ~> I32 { 42 } }`);\n}\n";
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let mut ast = lower(&parse(file, text).unwrap()).unwrap();
+    let tokens = injected_tokens(&ast);
+    let injected = backseat_syntax::parse_tokens(
+        file,
+        tokens.tokens()[0].span().range().start(),
+        tokens
+            .tokens()
+            .iter()
+            .map(|token| (token.kind(), token.text())),
+    )
+    .unwrap();
+    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let start = u32::try_from(text.find("inject").unwrap()).unwrap();
+    let end = u32::try_from(text.find(");").unwrap()).unwrap() + 1;
+    let call = backseat_base::Span::new(
+        file,
+        backseat_base::TextRange::new(start.into(), end.into()),
+    );
+    let [answer] = backseat_ast::lower_injected(&injected, &mut ast, block, call)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    ast.begin().unwrap();
+    ast.insert_decl(answer.into(), DeclPosition::After(block.into()))
+        .unwrap();
+    ast.commit().unwrap();
+
+    let lines = LineIndex::new(text).unwrap();
+    let (main, _) = ast.functions().next().unwrap();
+    assert_eq!(ast.injection_origin(main, &lines), None);
+    assert_eq!(
+        ast.injection_origin(answer, &lines).as_deref(),
+        Some("comptime@3:1 at 4:5")
+    );
+    // Positions outside the line index are unknown.
+    assert_eq!(
+        ast.injection_origin(answer, &LineIndex::new("").unwrap())
+            .as_deref(),
+        Some("comptime@?:? at ?:?")
+    );
+
+    let dump = ast.dump(&lines);
+    let marked: Vec<&str> = dump
+        .lines()
+        .filter(|line| line.contains("injected by"))
+        .collect();
+    assert_eq!(
+        marked,
+        ["  function: fn1 @ 62..93 injected by comptime@3:1 at 4:5"]
+    );
+    assert!(
+        dump.contains("  comptime block: comptime0 comptime@3:1 @ 37..100\n"),
+        "{dump}"
+    );
+    // Only the lines of the blocks get notes; the rest of the dump is the same.
+    let noted =
+        ast.dump_with_block_notes(&lines, |id| (id == block).then(|| "committed".to_owned()));
+    assert_eq!(
+        noted,
+        dump.replace(
+            "comptime@3:1 @ 37..100\n",
+            "comptime@3:1 @ 37..100 committed\n"
+        )
+    );
 }
