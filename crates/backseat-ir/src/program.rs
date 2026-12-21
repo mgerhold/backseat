@@ -97,7 +97,8 @@ pub struct Function {
 
 impl Function {
     /// Creates a function with the given parameter and return types, no
-    /// other locals and no basic blocks.
+    /// other locals and no basic blocks. The parameters have no names; see
+    /// [`with_params`](Self::with_params).
     ///
     /// # Errors
     ///
@@ -108,7 +109,24 @@ impl Function {
         params: impl IntoIterator<Item = Type>,
         return_type: Type,
     ) -> Result<Self, CapacityError> {
-        let locals: Vec<LocalDecl> = params.into_iter().map(LocalDecl::new).collect();
+        Self::with_params(name, params.into_iter().map(LocalDecl::new), return_type)
+    }
+
+    /// Creates a function with the given parameter locals and return type,
+    /// no other locals and no basic blocks. A parameter local may carry the
+    /// parameter's source name ([`LocalDecl::named`]), which the
+    /// [dump](Program::dump) shows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CapacityError::TooManyLocals`] if the return place and the
+    /// parameters do not fit into the `u32` local IDs.
+    pub fn with_params(
+        name: impl Into<String>,
+        params: impl IntoIterator<Item = LocalDecl>,
+        return_type: Type,
+    ) -> Result<Self, CapacityError> {
+        let locals: Vec<LocalDecl> = params.into_iter().collect();
         // The last parameter has the ID `param_count`.
         let param_count = next_id(locals.len()).ok_or(CapacityError::TooManyLocals)?;
         Ok(Self {
@@ -255,24 +273,47 @@ impl Signature {
     }
 }
 
-/// Declaration of a local: its type.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Declaration of a local: its type and, for a parameter, optionally the
+/// name of the parameter in the source.
+///
+/// The name is debug information for the [dump](Program::dump) only: BIR
+/// refers to locals by [`LocalId`], and no rule of the validator, the
+/// interpreter or code generation depends on it.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct LocalDecl {
     /// Type of the values the local holds.
     ty: Type,
+    /// The source name of the local, if it has one.
+    name: Option<String>,
 }
 
 impl LocalDecl {
-    /// Declares a local of type `ty`.
+    /// Declares a local of type `ty` without a name.
     #[must_use]
     pub const fn new(ty: Type) -> Self {
-        Self { ty }
+        Self { ty, name: None }
+    }
+
+    /// Declares a local of type `ty` with the source name `name`, such as
+    /// the parameter `c` of `function f(c: I32) ~> I32`.
+    #[must_use]
+    pub fn named(ty: Type, name: impl Into<String>) -> Self {
+        Self {
+            ty,
+            name: Some(name.into()),
+        }
     }
 
     /// Type of the values the local holds.
     #[must_use]
     pub const fn ty(&self) -> Type {
         self.ty
+    }
+
+    /// The source name of the local, or `None` if it has none.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 }
 
@@ -343,6 +384,25 @@ mod tests {
         assert_eq!(function.locals().count(), 4);
         assert_eq!(function.local(other).map(LocalDecl::ty), Some(Type::I32));
         assert!(function.local(LocalId::new(4)).is_none());
+    }
+
+    #[test]
+    fn parameters_can_carry_their_source_names() {
+        let function = Function::with_params(
+            "f",
+            [LocalDecl::named(Type::I32, "c"), LocalDecl::new(Type::Unit)],
+            Type::I32,
+        )
+        .unwrap();
+        let names: Vec<_> = function
+            .params()
+            .map(|param| function.local(param).and_then(LocalDecl::name))
+            .collect();
+        assert_eq!(names, [Some("c"), None]);
+        assert_eq!(
+            function.signature(),
+            Signature::new([Type::I32, Type::Unit], Type::I32)
+        );
     }
 
     #[test]
