@@ -32,3 +32,4 @@
   - [0015 — Capability gate](decisions/0015-capability-gate.md)
   - [0016 — Token sequences and inject](decisions/0016-token-sequences-and-inject.md)
   - [0017 — First output](decisions/0017-first-output-slice.md)
+  - [0018 — Editor integration](decisions/0018-editor-integration.md)

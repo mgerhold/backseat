@@ -17,6 +17,7 @@ The milestone ordering and acceptance criteria below are proposed planning detai
 | 2 | Compile-time execution | Shared BIR semantics and interpreter boundary |
 | 3a | Compile-time injection in one file | Transactional state and the capability gate |
 | 3a.1 | First output | Calls into C and the runtime/compile-time boundary for external code |
+| 3a.2 | Editor integration | Using the language from an editor |
 | 3b | Reflection and type factories | Reflection and nominal identity |
 | 3c | Modules and metaprogramming tooling | Semantic dependencies and declaration scheduling |
 | 4 | Library-defined language extension | Configurable grammar and transformation bootstrap |
@@ -142,7 +143,7 @@ No JIT or separate bytecode format is required. Full virtual memory semantics ne
 
 Milestone 3 is split into three slices, 3a, 3b and 3c ([decision 0012](../decisions/0012-milestone-3-slices.md), amending this section). Every former deliverable and acceptance criterion of this section belongs to exactly one slice, or is split between slices as noted; the criteria keep their texts. The former section is mapped to the slices in decision 0012 §2–§4.
 
-Milestone 3a.1 ([§5.1.1](#511-milestone-3a1--first-output), [decision 0017](../decisions/0017-first-output-slice.md)) is inserted after 3a. It is not part of metaprogramming: it makes the first program with visible output possible, through function parameters and calls of C functions. It is placed here because it needs nothing from 3b and 3c, and Milestones 3b and 3c keep their names and section numbers.
+Milestone 3a.1 ([§5.1.1](#511-milestone-3a1--first-output), [decision 0017](../decisions/0017-first-output-slice.md)) is inserted after 3a. It is not part of metaprogramming: it makes the first program with visible output possible, through function parameters and calls of C functions. It is placed here because it needs nothing from 3b and 3c, and Milestones 3b and 3c keep their names and section numbers. Milestone 3a.2 ([§5.1.2](#512-milestone-3a2--editor-integration), [decision 0018](../decisions/0018-editor-integration.md)) follows 3a.1. It is tooling, not metaprogramming: a VS Code extension that makes the language usable from an editor.
 
 ### 5.1 Milestone 3a — Injection, transactions and the capability gate
 
@@ -221,6 +222,32 @@ echo $?
 #### Explicitly out of scope
 
 Strings, pointers, C types other than `int` and `void`, variadic functions such as `printf`, character literals, user-defined unsafe functions, output at compile time, C header import, and a standard library or prelude.
+
+### 5.1.2 Milestone 3a.2 — Editor integration
+
+**Goal:** Write, format, build and run Backseat programs in VS Code through an extension that starts the language server ([decision 0018](../decisions/0018-editor-integration.md)).
+
+#### Deliverables
+
+- A VS Code extension in `editors/vscode/` that registers the language `backseat` for `*.bs` and starts `backseat lsp`, with the setting `backseat.server.path` (default `backseat` on the `PATH`), packaged as a local `.vsix`.
+- Document formatting through the language server with `backseat-fmt`, on demand.
+- Syntax highlighting with a TextMate grammar, including the contents of token sequences and the built-in types and functions.
+- A command "Backseat: Build and Run" that builds the current file and runs it in a terminal.
+- Node.js in the Nix environment and a CI job that lints, tests, compiles and packages the extension.
+
+#### Acceptance criteria
+
+- The extension is built and packaged as a `.vsix` from `editors/vscode/` inside the Nix environment, installs into VS Code and starts `backseat lsp` when a `*.bs` file is opened.
+- Syntax diagnostics and document symbols of `examples/hi.bs` and of a file with a syntax error appear in VS Code.
+- "Format Document" formats a `*.bs` file through the server with the result of `backseat fmt`, also when the file has syntax errors; a formatted file yields no edit.
+- Keywords, literals, comments, built-in names and the contents of token sequences are highlighted; grammar tests cover every scope of the grammar.
+- The command "Backseat: Build and Run" prints `Hi` for `examples/hi.bs` in a VS Code terminal.
+- A missing or wrong `backseat.server.path` produces an error message in VS Code, not a silent failure.
+- CI lints, tests, compiles and packages the extension on every pull request.
+
+#### Explicitly out of scope
+
+Publishing to the VS Code Marketplace or Open VSX ([#277](https://github.com/mgerhold/backseat/issues/277)), bundled binaries, other editors, semantic tokens, hover and navigation (Milestone 3c), range formatting, format-on-save by default, a debugger, and platforms other than x86-64 Linux.
 
 ### 5.2 Milestone 3b — Types as values, reflection, classes and factories
 
