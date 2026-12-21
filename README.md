@@ -155,3 +155,7 @@ The design documents and the API documentation of the crates (public API and wit
 - [Development guide](docs/architecture/development.md)
 - [Decision records](docs/decisions/README.md)
 - [Instructions for coding agents](AGENTS.md)
+
+## License
+
+Backseat is licensed under the [MIT license](LICENSE).

@@ -18,6 +18,7 @@ The proposed target structure is:
 backseat/
 ├── Cargo.toml
 ├── Cargo.lock
+├── LICENSE
 ├── flake.nix
 ├── flake.lock
 ├── .envrc
