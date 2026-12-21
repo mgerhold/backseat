@@ -1,0 +1,17 @@
+---
+source: crates/backseat-ir/tests/dump.rs
+expression: program.dump()
+---
+extern function fn0 putchar(%1: I32) ~> I32;
+
+extern function fn1 pair(%1: I32, %2: I32) ~> Unit;
+
+function fn2 main() ~> I32 {
+    local %0: I32 // return place
+    local %1: I32
+    bb0:
+        %1 = call const fn0(const 72: I32) on_return bb1
+    bb1:
+        %0 = const 0: I32
+        return
+}

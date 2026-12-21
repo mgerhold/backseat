@@ -1,0 +1,608 @@
+//! Tests of extern declarations and unsafe contexts in semantic analysis (decision
+//! 0017-first-output-slice, §3–§7, §11): extern functions in the namespace of the file
+//! (`E0004`), extern signatures and names without a C counterpart (`E0053`), the entry point,
+//! calls outside an unsafe context (`E0051`), unsafe blocks in type checking, injected extern
+//! declarations, and the interim failures of compile-time extern calls (until #254). The BIR of
+//! extern functions and unsafe blocks is tested in `bir.rs`. ASTs are built by parsing and
+//! lowering source text; rendered diagnostics are compared with reviewed `insta` snapshots in
+//! `tests/snapshots/`.
+#![cfg(test)]
+
+mod common;
+
+use backseat_base::Span;
+use backseat_diagnostics::Diagnostic;
+use backseat_ir::{FuncId, TerminatorKind};
+use backseat_sema::{
+    BirBuildError, BlockResult, CheckedBir, CheckedFunctionBir, Definition, InterpretError, Type,
+};
+use common::Analyzed;
+
+/// A one-based line and column.
+type Position = (u32, u32);
+
+impl Analyzed {
+    /// Parses and lowers the file `text`, which has no syntax errors.
+    fn new(text: &str) -> Self {
+        Self::parse("externs.bs", text)
+    }
+
+    /// The one-based line and column at which `span` starts.
+    fn position(&self, span: Span) -> Position {
+        let line_col = self
+            .sources
+            .line_col(span.file(), span.range().start())
+            .unwrap();
+        (line_col.line() + 1, line_col.column() + 1)
+    }
+
+    /// The source text of `span`.
+    fn text(&self, span: Span) -> &str {
+        self.sources.resolve(span).unwrap()
+    }
+
+    /// The position of the primary label of `diagnostic` and the positions of its secondary
+    /// labels with their messages.
+    fn labels(&self, diagnostic: &Diagnostic) -> (Position, Vec<(Position, String)>) {
+        let primary = self.position(diagnostic.primary_label().unwrap().span());
+        let secondary = diagnostic
+            .secondary_labels()
+            .iter()
+            .map(|label| (self.position(label.span()), label.message().to_owned()))
+            .collect();
+        (primary, secondary)
+    }
+
+    /// The only diagnostic of the file.
+    fn single(&self) -> &Diagnostic {
+        let [diagnostic] = self.db.diagnostics().unwrap() else {
+            panic!("expected one diagnostic:\n{}", self.rendered());
+        };
+        diagnostic
+    }
+
+    /// The positions of the primary labels of all diagnostics with their codes.
+    fn positions(&self) -> Vec<(&str, Position)> {
+        self.db
+            .diagnostics()
+            .unwrap()
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic.code().unwrap().as_str(),
+                    self.position(diagnostic.primary_label().unwrap().span()),
+                )
+            })
+            .collect()
+    }
+
+    /// The program's BIR, which must exist.
+    fn assert_builds(&self) {
+        assert_eq!(self.codes(), Vec::<&str>::new(), "{}", self.rendered());
+        assert!(
+            matches!(self.db.bir().unwrap(), CheckedBir::Built(_)),
+            "{:?}",
+            self.db.bir().unwrap()
+        );
+    }
+
+    /// The function named `name`.
+    fn function(&self, name: &str) -> backseat_ast::FunctionId {
+        let Some(Definition::Function(function)) = self.db.lookup(name).unwrap() else {
+            panic!("`{name}` is not a function");
+        };
+        function
+    }
+}
+
+/// The extern declaration of `putchar`, as in the reference program.
+const PUTCHAR: &str = "unsafe extern function putchar(c: I32) ~> I32;";
+
+/// The example "A call outside an unsafe block" of decision 0017.
+const CALL_OUTSIDE_UNSAFE: &str = "\
+unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    putchar(72)
+}
+";
+
+/// The example "A helper with a parameter" of decision 0017.
+const HELPER: &str = "\
+unsafe extern function putchar(c: I32) ~> I32;
+
+function print(c: I32) ~> Unit {
+    unsafe {
+        putchar(c);
+    }
+}
+
+function main() ~> I32 {
+    print(72);
+    print(105);
+    print(10);
+    0
+}
+";
+
+#[test]
+fn a_call_outside_an_unsafe_block_is_e0051() {
+    let analyzed = Analyzed::new(CALL_OUTSIDE_UNSAFE);
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0051");
+    assert_eq!(
+        diagnostic.message(),
+        "call of the unsafe function `putchar` requires an `unsafe` block"
+    );
+    assert_eq!(
+        analyzed.labels(diagnostic),
+        ((4, 5), vec![((1, 1), "declared unsafe here".to_owned())])
+    );
+    let label = diagnostic.primary_label().unwrap();
+    assert_eq!(analyzed.text(label.span()), "putchar(72)");
+    assert_eq!(label.message(), Some("call of an unsafe function"));
+    assert_eq!(
+        analyzed.text(diagnostic.secondary_labels()[0].span()),
+        "unsafe"
+    );
+    insta::assert_snapshot!(analyzed.rendered());
+    // `E0051` is an error of `main`, so it has no BIR.
+    assert_eq!(
+        analyzed.db.function_bir(analyzed.function("main")).unwrap(),
+        CheckedFunctionBir::HasErrors
+    );
+}
+
+#[test]
+fn calls_in_unsafe_contexts_are_valid() {
+    for body in [
+        // The reference program.
+        "unsafe { putchar(72); putchar(105); putchar(10); 0 }",
+        // A nested unsafe block.
+        "unsafe { unsafe { putchar(72) } }",
+        // An argument of a call in an unsafe block.
+        "unsafe { putchar(putchar(72)) }",
+        // An unsafe block as an argument.
+        "id(unsafe { putchar(72) })",
+        // A transfer in an unsafe block, which does not call the extern function.
+        "unsafe { putchar(comptime id(72)) }",
+    ] {
+        let text = format!(
+            "{PUTCHAR}\nfunction id(x: I32) ~> I32 {{ x }}\nfunction main() ~> I32 {{ {body} }}"
+        );
+        Analyzed::new(&text).assert_builds();
+    }
+    // A function containing an unsafe block is not unsafe itself.
+    Analyzed::new(HELPER).assert_builds();
+}
+
+#[test]
+fn unsafe_contexts_are_lexical() {
+    // The unsafe block of `main` does not extend into `f`, and a compile-time block is no unsafe
+    // context.
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\n\
+         function f() ~> I32 {{ putchar(1) }}\n\
+         function main() ~> I32 {{ unsafe {{ f() }} }}\n\
+         comptime {{ putchar(2); }}"
+    ));
+    assert_eq!(analyzed.codes(), ["E0051", "E0051"]);
+    assert_eq!(
+        analyzed.positions(),
+        [("E0051", (2, 23)), ("E0051", (4, 12))]
+    );
+}
+
+#[test]
+fn naming_an_extern_function_without_calling_it_is_safe() {
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction main() ~> I32 {{ comptime let p = putchar; putchar; 0 }}"
+    ));
+    analyzed.assert_builds();
+    let Some(Definition::ExternFunction(putchar)) = analyzed.db.lookup("putchar").unwrap() else {
+        panic!("`putchar` is no extern function");
+    };
+    let body = analyzed
+        .db
+        .program()
+        .unwrap()
+        .function(analyzed.function("main"))
+        .unwrap()
+        .body();
+    let block = analyzed.db.program().unwrap().block(body).unwrap();
+    let statement = analyzed
+        .db
+        .program()
+        .unwrap()
+        .stmt(block.statements()[1])
+        .unwrap()
+        .expr();
+    assert_eq!(
+        analyzed.db.type_of(statement).unwrap(),
+        Some(Type::ExternFunction(putchar))
+    );
+
+    // A transfer of it is not: only `I32` values can be transferred.
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction main() ~> I32 {{ comptime putchar; 0 }}"
+    ));
+    assert_eq!(analyzed.codes(), ["E0039"]);
+    assert_eq!(
+        analyzed.single().message(),
+        "cannot transfer a value of type function `putchar` to runtime"
+    );
+}
+
+#[test]
+fn a_call_through_a_binding_of_an_extern_function_is_e0040() {
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction main() ~> I32 {{ comptime let p = putchar; comptime p(1) }}"
+    ));
+    assert_eq!(analyzed.codes(), ["E0040"]);
+}
+
+#[test]
+fn the_contents_of_an_unsafe_block_are_checked_like_a_body() {
+    // The type of an unsafe block is its tail's type, or `Unit` without a tail.
+    let analyzed = Analyzed::new(
+        "function main() ~> I32 { unsafe { 1; } }\nfunction f() ~> Unit { unsafe { 1 } }",
+    );
+    assert_eq!(analyzed.codes(), ["E0012", "E0012"]);
+    let messages: Vec<_> = analyzed
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(Diagnostic::message)
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "mismatched types: expected `I32`, found `Unit`",
+            "mismatched types: expected `Unit`, found `I32`"
+        ]
+    );
+    // The rules of compile-time contexts apply unchanged inside an unsafe block, and the names
+    // of the enclosing body are in scope.
+    let analyzed = Analyzed::new(
+        "function f(x: I32) ~> I32 { comptime let b = 1; unsafe { b; comptime x; missing; x } }\n\
+         function main() ~> I32 { 0 }",
+    );
+    assert_eq!(analyzed.codes(), ["E0038", "E0054", "E0005"]);
+    // Calls in an unsafe block are checked against the callee's signature.
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction main() ~> I32 {{ unsafe {{ putchar(); putchar(unit) }} }}"
+    ));
+    assert_eq!(analyzed.codes(), ["E0010", "E0012"]);
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn extern_signatures_without_a_c_counterpart_are_e0053() {
+    // The examples of decision 0017, §11.
+    let analyzed = Analyzed::new(
+        "unsafe extern function main() ~> I32;\nunsafe extern function f(u: Unit) ~> I32;",
+    );
+    assert_eq!(
+        analyzed.positions(),
+        [("E0053", (1, 24)), ("E0053", (2, 29))]
+    );
+    insta::assert_snapshot!(analyzed.rendered());
+
+    // `TokenSequence` as a parameter type or the return type.
+    let analyzed = Analyzed::new(
+        "unsafe extern function f(t: TokenSequence) ~> TokenSequence;\n\
+         function main() ~> I32 { 0 }",
+    );
+    assert_eq!(
+        analyzed.positions(),
+        [("E0053", (1, 29)), ("E0053", (1, 47))]
+    );
+    let [first, _] = analyzed.db.diagnostics().unwrap() else {
+        panic!("unexpected result")
+    };
+    assert_eq!(
+        first.message(),
+        "type `TokenSequence` cannot be used in an extern function"
+    );
+    assert_eq!(
+        first.notes(),
+        ["token sequences exist only at compile time"]
+    );
+
+    // `Unit` as the return type is C `void`, and `I32` is C `int`.
+    Analyzed::new(
+        "unsafe extern function exit(status: I32) ~> Unit;\nfunction main() ~> I32 { 0 }",
+    )
+    .assert_builds();
+}
+
+#[test]
+fn erroneous_extern_signatures_make_their_callers_lack_bir() {
+    // The parameter of `f` has the error type, so `main`'s call of it cannot be checked: `main`
+    // has no BIR, without a diagnostic of its own, and the argument is not reported.
+    let analyzed = Analyzed::new(
+        "unsafe extern function f(u: Unit) ~> I32;\n\
+         function g() ~> I32 { unsafe { f(1) } }\n\
+         function main() ~> I32 { 0 }",
+    );
+    assert_eq!(analyzed.codes(), ["E0053"]);
+    assert_eq!(
+        analyzed.db.function_bir(analyzed.function("g")).unwrap(),
+        CheckedFunctionBir::HasErrors
+    );
+    // Unknown types and names that are no types are reported as for functions.
+    let analyzed = Analyzed::new(
+        "unsafe extern function f(a: Bogus, b: main) ~> putchar;\n\
+         unsafe extern function putchar(c: I32) ~> I32;\n\
+         function main() ~> I32 { 0 }",
+    );
+    assert_eq!(analyzed.codes(), ["E0006", "E0007", "E0007"]);
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    assert_eq!(
+        analyzed.labels(&diagnostics[2]),
+        (
+            (1, 48),
+            vec![(
+                (2, 24),
+                "`putchar` is declared here as a function".to_owned()
+            )]
+        )
+    );
+}
+
+#[test]
+fn extern_functions_share_the_namespace_with_functions() {
+    // An extern function and a function with the same name, in either order, and two extern
+    // functions.
+    for (text, duplicate, first) in [
+        (
+            "unsafe extern function f() ~> I32;\nfunction f() ~> I32 { 0 }",
+            (2, 10),
+            (1, 24),
+        ),
+        (
+            "function f() ~> I32 { 0 }\nunsafe extern function f() ~> I32;",
+            (2, 24),
+            (1, 10),
+        ),
+        (
+            "unsafe extern function f() ~> I32;\nunsafe extern function f() ~> Unit;",
+            (2, 24),
+            (1, 24),
+        ),
+    ] {
+        let analyzed = Analyzed::new(&format!("{text}\nfunction main() ~> I32 {{ 0 }}"));
+        let diagnostic = analyzed.single();
+        assert_eq!(diagnostic.code().unwrap().as_str(), "E0004", "{text}");
+        assert_eq!(
+            diagnostic.message(),
+            "function `f` is defined more than once"
+        );
+        assert_eq!(
+            analyzed.labels(diagnostic),
+            (duplicate, vec![(first, "first defined here".to_owned())]),
+            "{text}"
+        );
+    }
+    // Duplicate parameter names are `E0004` too.
+    let analyzed = Analyzed::new(
+        "unsafe extern function f(a: I32, a: I32) ~> I32;\nfunction main() ~> I32 { 0 }",
+    );
+    assert_eq!(analyzed.positions(), [("E0004", (1, 34))]);
+    // A name resolves to the first declaration, also for a call.
+    let analyzed = Analyzed::new(
+        "unsafe extern function f() ~> I32;\nfunction f() ~> I32 { 0 }\n\
+         function main() ~> I32 { f() }",
+    );
+    assert_eq!(
+        analyzed.positions(),
+        [("E0004", (2, 10)), ("E0051", (3, 26))]
+    );
+}
+
+#[test]
+fn parameters_and_bindings_shadow_extern_functions() {
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction f(putchar: I32) ~> I32 {{ putchar }}\n\
+         function main() ~> I32 {{ comptime let putchar = 1; comptime putchar }}"
+    ));
+    analyzed.assert_builds();
+}
+
+#[test]
+fn an_extern_main_is_no_entry_point_but_reports_no_e0001() {
+    let analyzed = Analyzed::new("unsafe extern function main() ~> I32;");
+    assert_eq!(analyzed.codes(), ["E0053"]);
+    assert_eq!(analyzed.db.entry_point_diagnostics().unwrap(), []);
+    let diagnostic = analyzed.single();
+    assert_eq!(
+        diagnostic.message(),
+        "an extern function cannot be named `main`"
+    );
+    assert_eq!(
+        diagnostic.notes(),
+        ["the symbol `main` is generated by the compiler and calls the Backseat `main`"]
+    );
+
+    // With a function `main` after it, that function is the duplicate.
+    let analyzed =
+        Analyzed::new("unsafe extern function main() ~> I32;\nfunction main() ~> I32 { 0 }");
+    assert_eq!(
+        analyzed.positions(),
+        [("E0053", (1, 24)), ("E0004", (2, 10))]
+    );
+    // With a function `main` before it, the extern declaration is the duplicate as well.
+    let analyzed =
+        Analyzed::new("function main() ~> I32 { 0 }\nunsafe extern function main() ~> I32;");
+    assert_eq!(
+        analyzed.positions(),
+        [("E0004", (2, 24)), ("E0053", (2, 24))]
+    );
+}
+
+#[test]
+fn an_extern_declaration_without_unsafe_is_still_unsafe() {
+    // The example "An extern declaration without `unsafe`" of decision 0017: the declaration is
+    // parsed as if `unsafe` were present, so the call is `E0051`, without the secondary label.
+    let analyzed = Analyzed::parse_allowing_syntax_errors(
+        "externs.bs",
+        "extern function putchar(c: I32) ~> I32;\nfunction main() ~> I32 { putchar(72) }",
+    );
+    assert_eq!(analyzed.codes(), ["E0052", "E0051"]);
+    let diagnostic = &analyzed.db.diagnostics().unwrap()[1];
+    assert_eq!(analyzed.labels(diagnostic), ((2, 26), Vec::new()));
+}
+
+#[test]
+fn compile_time_calls_of_extern_functions_fail_loudly_until_254() {
+    // Interim, until #254 (`E0050`): an extern function called at compile time is an internal
+    // error of the evaluation, not a diagnostic.
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction main() ~> I32 {{ comptime unsafe {{ putchar(33) }} }}"
+    ));
+    let CheckedFunctionBir::InternalError(error) =
+        analyzed.db.function_bir(analyzed.function("main")).unwrap()
+    else {
+        panic!("{:?}", analyzed.db.function_bir(analyzed.function("main")));
+    };
+    assert!(
+        matches!(error, BirBuildError::Evaluation { .. }),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("extern function `putchar` cannot be evaluated yet"),
+        "{error}"
+    );
+    assert!(matches!(
+        analyzed.db.bir().unwrap(),
+        CheckedBir::InternalError(_)
+    ));
+
+    // In a compile-time block, the block's run is an internal error.
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\ncomptime {{ unsafe {{ putchar(33); }}; }}\nfunction main() ~> I32 {{ 0 }}"
+    ));
+    let outcomes = analyzed.db.block_outcomes().unwrap();
+    assert!(
+        matches!(outcomes[0].result(), BlockResult::RolledBack { .. }),
+        "{:?}",
+        outcomes[0].result()
+    );
+    let CheckedBir::InternalError(error) = analyzed.db.bir().unwrap() else {
+        panic!("{:?}", analyzed.db.bir().unwrap());
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("extern function `putchar` cannot be evaluated yet"),
+        "{error}"
+    );
+
+    // While the program is constructed, an extern function keeps its ID when a block injects a
+    // function: the block's unit, built before the injection, still calls `putchar`.
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction main() ~> I32 {{ 0 }}\n\
+         comptime {{ inject(`{{ function g() ~> Unit {{ }} }}`); unsafe {{ putchar(33); }}; }}"
+    ));
+    let CheckedBir::InternalError(error) = analyzed.db.bir().unwrap() else {
+        panic!("{:?}", analyzed.db.bir().unwrap());
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("extern function `putchar` cannot be evaluated yet"),
+        "{error}"
+    );
+
+    // Interpreting a function that calls an extern function stops at the call (#254 reports it
+    // as `InterpretOutcome::ExternCall`).
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction main() ~> I32 {{ unsafe {{ putchar(72); 0 }} }}"
+    ));
+    analyzed.assert_builds();
+    let result = analyzed.db.interpret(analyzed.function("main")).unwrap();
+    let Err(InterpretError::Internal(error)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("extern function `putchar` cannot be evaluated yet"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_injected_extern_declaration_is_checked_like_a_declaration_of_the_file() {
+    let analyzed = Analyzed::new(
+        "comptime { inject(`{ unsafe extern function putchar(c: I32) ~> I32; }`); }\n\
+         function main() ~> I32 { unsafe { putchar(72); 0 } }",
+    );
+    analyzed.assert_builds();
+    let CheckedBir::Built(program) = analyzed.db.bir().unwrap() else {
+        panic!("unexpected result")
+    };
+    let putchar = program.extern_function(FuncId::new(0)).unwrap();
+    assert_eq!(putchar.name(), "putchar");
+    let main = program.function(FuncId::new(1)).unwrap();
+    let callees: Vec<_> = main
+        .blocks()
+        .filter_map(|(_, block)| match &block.terminator.as_ref()?.kind {
+            TerminatorKind::Call { callee, .. } => Some(callee.to_string()),
+            TerminatorKind::Return | TerminatorKind::Intrinsic { .. } => None,
+        })
+        .collect();
+    assert_eq!(callees, ["const fn0"]);
+
+    // Its problems are reported with the injection labels, and a call of it outside an unsafe
+    // block is `E0051`.
+    let analyzed = Analyzed::new(
+        "comptime { inject(`{ unsafe extern function putchar(c: Unit) ~> I32; }`); }\n\
+         function main() ~> I32 { putchar(unit) }",
+    );
+    assert_eq!(analyzed.codes(), ["E0053", "E0051"]);
+    let [unit, _] = analyzed.db.diagnostics().unwrap() else {
+        panic!("unexpected result")
+    };
+    assert_eq!(
+        analyzed.labels(unit),
+        (
+            (1, 56),
+            vec![
+                ((1, 12), "injected here".to_owned()),
+                ((1, 1), "injected by this compile-time block".to_owned())
+            ]
+        )
+    );
+    // A duplicate of an attached function is rejected.
+    let analyzed = Analyzed::new(
+        "function putchar() ~> I32 { 0 }\n\
+         comptime { inject(`{ unsafe extern function putchar(c: I32) ~> I32; }`); }\n\
+         function main() ~> I32 { 0 }",
+    );
+    assert_eq!(analyzed.codes(), ["E0004"]);
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn the_problems_of_an_extern_declaration_injected_by_a_failed_block_are_reported() {
+    // The block injects an extern declaration with an error and a function that calls it, then
+    // calls that function through `run`, which sees the injection: the injected function has no
+    // BIR, so the block is rolled back, and the problem of the detached extern declaration is
+    // reported by the block's outcome. `run` itself cannot find `g` in the program.
+    let analyzed = Analyzed::new(
+        "function run() ~> Unit { g(); }\n\
+         comptime {\n    inject(`{\n        unsafe extern function f(u: Unit) ~> I32;\n        \
+         function g() ~> I32 { unsafe { f(unit) } }\n    }`);\n    run();\n}\n\
+         function main() ~> I32 { 0 }",
+    );
+    insta::assert_snapshot!(analyzed.rendered());
+    assert!(matches!(
+        analyzed.db.block_outcomes().unwrap()[0].result(),
+        BlockResult::RolledBack { .. }
+    ));
+    assert_eq!(analyzed.codes(), ["E0005", "E0053"]);
+}

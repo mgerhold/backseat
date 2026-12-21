@@ -1,0 +1,25 @@
+---
+source: crates/backseat-sema/tests/externs.rs
+expression: analyzed.rendered()
+---
+[E0010] Error: function `putchar` takes 1 argument but 0 arguments were supplied
+   ╭─[ externs.bs:2:42 ]
+   │
+ 1 │ unsafe extern function putchar(c: I32) ~> I32;
+   │                        ───┬───  
+   │                           ╰───── function defined here
+ 2 │ function main() ~> I32 { unsafe { putchar(); putchar(unit) } }
+   │                                          ─┬  
+   │                                           ╰── expected 1 argument
+───╯
+
+[E0012] Error: mismatched types: expected `I32`, found `Unit`
+   ╭─[ externs.bs:2:54 ]
+   │
+ 1 │ unsafe extern function putchar(c: I32) ~> I32;
+   │                                   ─┬─  
+   │                                    ╰─── parameter declared here
+ 2 │ function main() ~> I32 { unsafe { putchar(); putchar(unit) } }
+   │                                                      ──┬─  
+   │                                                        ╰─── expected `I32`
+───╯

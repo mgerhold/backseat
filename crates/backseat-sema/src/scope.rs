@@ -1,51 +1,68 @@
-//! Scopes: the functions a file declares, and the parameters and
-//! compile-time-only bindings of function bodies with the names they resolve
-//! and the contexts of their expressions.
+//! Scopes: the functions and extern functions a file declares, and the
+//! parameters and compile-time-only bindings of function bodies with the
+//! names they resolve, the contexts of their expressions and the unsafe
+//! contexts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
-    Ast, Binding, BindingId, Block, Expr, ExprId, Function, FunctionId, NodeId, Param, ParamId,
-    Stmt,
+    Ast, Binding, BindingId, Block, DeclId, Expr, ExprId, Function, FunctionId, NodeId, Param,
+    ParamId, Stmt,
 };
 
 use crate::database::{Database, Definition};
 use crate::walk::{ExprWalk, WalkEvent};
 
-/// The functions declared in one file, keyed by name.
+/// The functions and extern functions declared in one file, keyed by name.
 ///
 /// Built in one pass over the file's declarations, so name resolution does
-/// not depend on declaration order. There is no overloading: the first
-/// declaration of a name in source order declares it, and every later
-/// declaration with the same name is a duplicate. A function without a name
-/// (from erroneous source) declares nothing.
+/// not depend on declaration order. Functions and extern functions share
+/// the namespace (decision 0017-first-output-slice, §6). There is no
+/// overloading: the first declaration of a name in source order declares
+/// it, a function or an extern function, and every later declaration with
+/// the same name is a duplicate. A declaration without a name (from
+/// erroneous source) declares nothing.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct FileScope {
-    /// The declaring function of each name.
-    by_name: HashMap<String, FunctionId>,
-    /// The declaring functions in source order.
+    /// The declaring function or extern function of each name.
+    by_name: HashMap<String, Definition>,
+    /// The declaring functions in source order, without extern functions.
     declared: Vec<FunctionId>,
 }
 
 impl FileScope {
-    /// Collects the function declarations of `ast`.
+    /// Collects the function and extern declarations of `ast`.
     pub(crate) fn build(ast: &Ast) -> Self {
         let mut scope = Self::default();
-        for (id, function) in ast.functions() {
-            let Some(name) = function.name() else {
+        for decl in ast.decls() {
+            let (name, definition) = match decl {
+                DeclId::Function(id) => (
+                    ast.function(id).and_then(Function::name),
+                    Definition::Function(id),
+                ),
+                DeclId::ExternFunction(id) => (
+                    ast.extern_function(id)
+                        .and_then(backseat_ast::ExternFunction::name),
+                    Definition::ExternFunction(id),
+                ),
+                DeclId::ComptimeBlock(_) => continue,
+            };
+            let Some(name) = name else {
                 continue;
             };
             if !scope.by_name.contains_key(name.text()) {
-                scope.by_name.insert(name.text().to_owned(), id);
-                scope.declared.push(id);
+                if let Definition::Function(id) = definition {
+                    scope.declared.push(id);
+                }
+                scope.by_name.insert(name.text().to_owned(), definition);
             }
         }
         scope
     }
 
-    /// The function that declares `name`, if any.
-    pub(crate) fn function(&self, name: &str) -> Option<FunctionId> {
-        self.by_name.get(name).copied()
+    /// The function or extern function that declares `name`, if any.
+    pub(crate) fn declaration(&self, name: &str) -> Option<Definition> {
+        self.by_name.get(name).cloned()
     }
 
     /// The declaring functions in source order.
@@ -87,6 +104,13 @@ pub(crate) enum Context {
 /// is found. The body of a compile-time block is resolved the same way, but
 /// every expression of it is in a compile-time context; it has neither
 /// parameters nor bindings, since the parser rejects bindings there.
+///
+/// The contents of an unsafe block, the expressions of its statements and
+/// its tail with all their subexpressions, are in an unsafe context
+/// (decision 0017-first-output-slice, §4). The rule is lexical: the context
+/// does not extend into called functions, and a compile-time block is
+/// none. An unsafe block inherits the context of its position and the names
+/// in scope there; it introduces no names.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct BodyScopes {
     /// What each name expression with a declared name denotes, also a
@@ -101,6 +125,10 @@ pub(crate) struct BodyScopes {
     /// outermost `comptime` expression around it, or the `comptime let`
     /// statement whose initializer contains it.
     compile_time_starts: HashMap<ExprId, NodeId>,
+    /// The expressions in an unsafe context (decision
+    /// 0017-first-output-slice, §4): those inside an unsafe block, nested
+    /// ones included.
+    unsafe_exprs: HashSet<ExprId>,
 }
 
 impl BodyScopes {
@@ -201,12 +229,17 @@ impl BodyScopes {
         let ast = db.program_now();
         // The outermost `comptime` expression that the walk is inside of.
         let mut outermost_comptime = None;
+        // The number of unsafe blocks that the walk is inside of.
+        let mut unsafe_depth: usize = 0;
         for event in ExprWalk::new(ast, root) {
             let id = match event {
                 WalkEvent::Enter(id) => id,
                 WalkEvent::Exit(id) => {
                     if outermost_comptime == Some(id) {
                         outermost_comptime = None;
+                    }
+                    if let Some(Expr::Unsafe { .. }) = ast.expr(id) {
+                        unsafe_depth = unsafe_depth.saturating_sub(1);
                     }
                     continue;
                 }
@@ -217,6 +250,9 @@ impl BodyScopes {
                 context
             };
             self.contexts.insert(id, context);
+            if unsafe_depth > 0 {
+                self.unsafe_exprs.insert(id);
+            }
             match ast.expr(id) {
                 Some(Expr::Name(name)) => {
                     let definition = scope.lookup(name).or_else(|| db.lookup_now(name));
@@ -232,9 +268,9 @@ impl BodyScopes {
                 Some(Expr::Comptime { .. }) => {
                     outermost_comptime.get_or_insert(id);
                 }
+                Some(Expr::Unsafe { .. }) => unsafe_depth = unsafe_depth.saturating_add(1),
                 Some(
                     Expr::Call { .. }
-                    | Expr::Unsafe { .. }
                     | Expr::IntLiteral(_)
                     | Expr::Unit
                     | Expr::TokenSequence(_)
@@ -261,6 +297,12 @@ impl BodyScopes {
     /// introduced by a statement of a function body.
     pub(crate) fn initializer(&self, binding: BindingId) -> Option<ExprId> {
         self.initializers.get(&binding).copied()
+    }
+
+    /// Whether the expression `expr` is in an unsafe context: inside an
+    /// unsafe block (decision 0017-first-output-slice, §4).
+    pub(crate) fn is_unsafe(&self, expr: ExprId) -> bool {
+        self.unsafe_exprs.contains(&expr)
     }
 
     /// The node whose `comptime` starts the compile-time context of the

@@ -4,8 +4,8 @@
 
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalDecl, LocalId, Operand,
-    Program, Statement, Terminator, TokenSequenceHandle, Type,
+    BasicBlock, BlockId, Constant, ExternFunction, FuncId, Function, Intrinsic, LocalDecl, LocalId,
+    Operand, Program, Signature, Statement, Terminator, TokenSequenceHandle, Type,
 };
 
 /// The BIR of the Milestone 1 reference program `examples/answer.bs`:
@@ -381,4 +381,81 @@ fn header_notes_end_the_header_lines_as_comments() {
     assert_ne!(dump, program.dump());
     // Without notes, the dump is the plain one.
     assert_eq!(program.dump_with_header_notes(|_| None), program.dump());
+}
+
+/// The BIR of the reference program of decision 0017 (`examples/hi.bs`), shortened to one
+/// call, with a second extern function of several parameters that returns `Unit`:
+///
+/// ```text
+/// unsafe extern function putchar(c: I32) ~> I32;
+///
+/// unsafe extern function pair(a: I32, b: I32) ~> Unit;
+///
+/// function main() ~> I32 {
+///     unsafe {
+///         putchar(72);
+///         0
+///     }
+/// }
+/// ```
+fn extern_program() -> Program {
+    let mut program = Program::new();
+    let putchar = program
+        .add_extern_function(ExternFunction::new(
+            "putchar",
+            Signature::new([Type::I32], Type::I32),
+        ))
+        .unwrap();
+    program
+        .add_extern_function(ExternFunction::new(
+            "pair",
+            Signature::new([Type::I32, Type::I32], Type::Unit),
+        ))
+        .unwrap();
+    let mut main = Function::new("main", [], Type::I32).unwrap();
+    let result = main.add_local(Type::I32).unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(
+            putchar,
+            vec![Constant::I32(72).into()],
+            result.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::I32(0).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(main).unwrap();
+    program
+}
+
+#[test]
+fn extern_functions_and_their_calls() {
+    // Extern functions are single lines in the function table (decision 0017, §3, §6).
+    let program = extern_program();
+    assert_eq!(program.validate(), Ok(()));
+    insta::assert_snapshot!(program.dump());
+}
+
+#[test]
+fn header_notes_end_the_lines_of_extern_functions() {
+    let program = extern_program();
+    let dump = program.dump_with_header_notes(|id| {
+        (id == FuncId::new(0)).then(|| "injected by comptime@5:1 at 6:5".to_owned())
+    });
+    assert_eq!(
+        dump,
+        program.dump().replace(
+            "extern function fn0 putchar(%1: I32) ~> I32;\n",
+            "extern function fn0 putchar(%1: I32) ~> I32; // injected by comptime@5:1 at 6:5\n"
+        )
+    );
+    assert_ne!(dump, program.dump());
 }

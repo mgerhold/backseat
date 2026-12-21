@@ -115,6 +115,17 @@ pub enum LoweringError {
         /// The unsupported parameter or return type.
         ty: Type,
     },
+    /// The program has an extern function (decision 0017-first-output-slice, §6), which
+    /// lowering does not support yet. Interim, until #255, which lowers extern functions to
+    /// LLVM declarations: a program that declares or calls an extern function fails loudly
+    /// instead of being compiled without it.
+    #[error("extern function `{name}` ({function}) is not supported by code generation yet")]
+    ExternFunction {
+        /// The first extern function of the program.
+        function: FuncId,
+        /// Its name.
+        name: String,
+    },
     /// LLVM did not add a function under the requested name, e.g. because two functions have
     /// the same name or the name contains a NUL character. This is an internal error: name
     /// resolution rejects duplicate functions.
@@ -210,6 +221,8 @@ fn internal(message: impl Display) -> LoweringError {
 /// - [`LoweringError::MissingMain`] or [`LoweringError::InvalidMainSignature`] if the entry-point
 ///   wrapper cannot be generated. These cases are normally reported earlier by the entry-point
 ///   check of semantic analysis.
+/// - [`LoweringError::ExternFunction`] if the program has an extern function (interim, until
+///   #255).
 /// - [`LoweringError::UnsupportedSignature`] if a function has a parameter or return value of a
 ///   function reference type.
 /// - [`LoweringError::SymbolRenamed`] if two functions get the same LLVM name.
@@ -225,6 +238,13 @@ pub fn lower_program<'ctx>(
     program
         .validate()
         .map_err(|errors| LoweringError::InvalidProgram { errors })?;
+    // Interim, until #255: extern functions are not lowered yet.
+    if let Some((function, extern_function)) = program.extern_functions().next() {
+        return Err(LoweringError::ExternFunction {
+            function,
+            name: extern_function.name().to_owned(),
+        });
+    }
     let main = find_main(program)?;
     let machine = TargetMachine::new(target)?;
     let module = machine.create_module(&context.context, module_name);
@@ -699,6 +719,47 @@ mod tests {
             }
         );
         assert_eq!(error.to_string(), expected);
+    }
+
+    #[test]
+    fn extern_functions_are_not_supported_yet() {
+        // Interim, until #255: a program with an extern function, called or not, fails loudly.
+        let mut program = Program::new();
+        let putchar = program
+            .add_extern_function(backseat_ir::ExternFunction::new(
+                "putchar",
+                backseat_ir::Signature::new([Type::I32], Type::I32),
+            ))
+            .unwrap();
+        let mut main = Function::new(MAIN_NAME, [], Type::I32).unwrap();
+        main.add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::I32(0).into(),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+        program.add_function(main).unwrap();
+        let context = LlvmContext::default();
+        let error = lower_program(
+            &context,
+            &program,
+            Target::x86_64_unknown_linux_gnu(),
+            "hi.bs",
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            LoweringError::ExternFunction {
+                function: putchar,
+                name: "putchar".to_owned(),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "extern function `putchar` (fn0) is not supported by code generation yet"
+        );
     }
 
     #[test]

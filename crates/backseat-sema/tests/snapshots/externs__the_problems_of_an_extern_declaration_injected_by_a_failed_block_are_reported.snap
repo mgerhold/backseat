@@ -1,0 +1,32 @@
+---
+source: crates/backseat-sema/tests/externs.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `g` in this file
+   ╭─[ externs.bs:1:26 ]
+   │
+ 1 │ function run() ~> Unit { g(); }
+   │                          ┬  
+   │                          ╰── not declared
+───╯
+
+[E0053] Error: type `Unit` cannot be the type of a parameter of an extern function
+   ╭─[ externs.bs:4:37 ]
+   │
+ 2 │     comptime {
+   │     ────┬───  
+   │         ╰───── injected by this compile-time block
+ 3 │ ╭─▶     inject(`{
+   ┆ ┆   
+ 6 │ ├─▶     }`);
+   │ │              
+   │ ╰────────────── injected here
+   │
+   ├─[ externs.bs:4:37 ]
+   │
+ 4 │         unsafe extern function f(u: Unit) ~> I32;
+   │                                     ──┬─  
+   │                                       ╰─── no C parameter type
+   │ 
+   │ Help: remove the parameter
+───╯

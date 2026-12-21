@@ -1,6 +1,6 @@
 //! The semantic representation of types.
 
-use backseat_ast::FunctionId;
+use backseat_ast::{ExternFunctionId, FunctionId};
 
 /// A type, as semantic analysis sees it.
 ///
@@ -38,6 +38,14 @@ pub enum Type {
     /// they are compared structurally, is decided together with that
     /// syntax.
     Function(FunctionId),
+    /// The type of a bare name of an extern function (decision
+    /// 0017-first-output-slice, §3): the extern function itself as a value.
+    ///
+    /// Like [`Type::Function`], each extern function has its own type, and a
+    /// call of a value of this type has the extern function's declared
+    /// return type. Naming an extern function without calling it is safe
+    /// (§4).
+    ExternFunction(ExternFunctionId),
     /// The type of something whose type could not be determined because of
     /// an error that has already been reported, such as an unknown type name
     /// or an error node of the AST.
@@ -54,6 +62,27 @@ impl Type {
     pub const fn is_error(&self) -> bool {
         matches!(self, Self::Error)
     }
+
+    /// The function that a value of this type is, if it is a function or an
+    /// extern function.
+    pub(crate) const fn callable(&self) -> Option<Callable> {
+        match self {
+            Self::Function(function) => Some(Callable::Function(*function)),
+            Self::ExternFunction(function) => Some(Callable::Extern(*function)),
+            Self::I32 | Self::Unit | Self::TokenSequence | Self::Error => None,
+        }
+    }
+}
+
+/// A function that a call can call: a function declared with a body or an
+/// extern function (decision 0017-first-output-slice, §3). Both kinds share
+/// the namespace of the file and are called the same way.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Callable {
+    /// A function with a body.
+    Function(FunctionId),
+    /// An extern function.
+    Extern(ExternFunctionId),
 }
 
 #[cfg(test)]

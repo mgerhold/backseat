@@ -7,7 +7,7 @@
 //! each kind of [`Expr`]; the analyses match on the kinds only for what they
 //! do with an expression.
 
-use backseat_ast::{Ast, Expr, ExprId};
+use backseat_ast::{Ast, Expr, ExprId, Stmt};
 
 /// An event of an [`ExprWalk`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,7 +28,11 @@ pub(crate) enum WalkEvent {
 /// before its children and exited after them. So the `Enter` events alone
 /// are a pre-order walk and the `Exit` events alone a post-order walk. The
 /// children of an expression are visited in source order: the callee of a
-/// call, then its arguments; the operand of a `comptime` expression. An ID
+/// call, then its arguments; the operand of a `comptime` expression; the
+/// expressions of the statements of an unsafe block, then its tail
+/// (decision 0017-first-output-slice, §5). A `comptime let` statement in an
+/// unsafe block, which the parser rejects and lowering never produces, is
+/// not visited. An ID
 /// that does not denote an expression of the AST (from erroneous source) is
 /// visited like an expression without children.
 ///
@@ -88,12 +92,21 @@ impl Iterator for ExprWalk<'_> {
                     self.pending.push(WalkEvent::Enter(*callee));
                 }
                 Some(Expr::Comptime { operand }) => self.pending.push(WalkEvent::Enter(*operand)),
-                // Interim, until #253: the contents of an unsafe block are
-                // statements of a block, which the walk does not visit, so
-                // the analyses do not look into it.
+                Some(Expr::Unsafe { body }) => {
+                    if let Some(block) = self.ast.block(*body) {
+                        let statements = block.statements().iter().filter_map(|&statement| {
+                            match self.ast.stmt(statement) {
+                                Some(Stmt::Expr { expr }) => Some(*expr),
+                                Some(Stmt::ComptimeLet { .. }) | None => None,
+                            }
+                        });
+                        let children: Vec<ExprId> = statements.chain(block.tail()).collect();
+                        self.pending
+                            .extend(children.iter().rev().map(|&child| WalkEvent::Enter(child)));
+                    }
+                }
                 Some(
-                    Expr::Unsafe { .. }
-                    | Expr::IntLiteral(_)
+                    Expr::IntLiteral(_)
                     | Expr::Name(_)
                     | Expr::Unit
                     | Expr::TokenSequence(_)
@@ -185,6 +198,34 @@ mod tests {
                 "< 3",
                 "< f(g(1), comptime h(2), 3)",
             ]
+        );
+    }
+
+    #[test]
+    fn a_walk_visits_the_statements_and_the_tail_of_an_unsafe_block() {
+        assert_eq!(
+            trace("unsafe { f(1); unsafe { 2 }; 3 }", |_| false),
+            [
+                "> unsafe { f(1); unsafe { 2 }; 3 }",
+                "> f(1)",
+                "> f",
+                "< f",
+                "> 1",
+                "< 1",
+                "< f(1)",
+                "> unsafe { 2 }",
+                "> 2",
+                "< 2",
+                "< unsafe { 2 }",
+                "> 3",
+                "< 3",
+                "< unsafe { f(1); unsafe { 2 }; 3 }",
+            ]
+        );
+        // Without a tail, only the statements are visited.
+        assert_eq!(
+            trace("unsafe { 1; }", |_| false),
+            ["> unsafe { 1; }", "> 1", "< 1", "< unsafe { 1; }"]
         );
     }
 

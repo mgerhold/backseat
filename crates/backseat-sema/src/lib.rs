@@ -11,8 +11,9 @@
 //! transactions (decision 0014-transactions-and-compile-time-blocks), the
 //! capability gate (decision 0015-capability-gate) and token sequences
 //! with `inject` (decision 0016-token-sequences-and-inject), and, for
-//! Milestone 3a.1, by function parameters (decision 0017-first-output-slice,
-//! §2).
+//! Milestone 3a.1, by function parameters, extern declarations and unsafe
+//! contexts (decision 0017-first-output-slice, §2–§7; see
+//! [Extern functions](#extern-functions)).
 //!
 //! # Database
 //!
@@ -82,6 +83,8 @@
 //! - [`Database::function_signature`]: a function's [`FunctionSignature`].
 //! - [`Database::function_of`]: the function with a BIR function ID, for
 //!   naming the frames of an [`EvaluationError`].
+//! - [`Database::extern_function_of`]: the extern function with a BIR
+//!   function ID.
 //! - [`Database::type_of`]: the [`Type`] of an expression in a body.
 //! - [`Database::token_sequence`]: the token-sequence literal that a
 //!   [`TokenSequenceHandle`] refers to.
@@ -113,14 +116,14 @@
 //! # Name resolution
 //!
 //! The file has a single namespace (decision 0005-milestone-1-grammar, §5). A
-//! name is looked up first among the functions of the file, then in the
-//! built-in scope. The functions are collected before any name is resolved,
+//! name is looked up first among the functions and extern functions of the
+//! file (decision 0017-first-output-slice, §6), then in the built-in scope. The functions are collected before any name is resolved,
 //! so a call may precede the callee's definition. There is no overloading:
 //! the first declaration of a name declares it, later ones are duplicates,
-//! and a name always resolves to the first declaration (whose duplicates'
-//! signatures and bodies are still resolved). A function without a name
-//! (from erroneous source) declares nothing, but its signature and body are
-//! still resolved.
+//! and a name always resolves to the first declaration, a function or an
+//! extern function (whose duplicates' signatures and bodies are still
+//! resolved). A function without a name (from erroneous source) declares
+//! nothing, but its signature and body are still resolved.
 //!
 //! **Signatures** (decision 0017-first-output-slice, §2): the type of each
 //! parameter and the return type are resolved in the file's namespace, so
@@ -163,6 +166,51 @@
 //! context is an error (`E0054`, decision 0017-first-output-slice, §2),
 //! with a secondary label on the `comptime` that starts the context.
 //!
+//! # Extern functions
+//!
+//! An extern declaration `unsafe extern function putchar(c: I32) ~> I32;`
+//! (decision 0017-first-output-slice, §3–§7) declares a function without a
+//! body, defined outside the program; its name is the C symbol it refers to.
+//!
+//! - **Namespace:** extern functions share the namespace with the other
+//!   functions ([`Definition::ExternFunction`]): a declaration with the name
+//!   of an earlier function or extern function is a duplicate (`E0004`), and
+//!   parameters and bindings shadow them like functions. A name of one has
+//!   the type [`Type::ExternFunction`].
+//! - **Signatures** are resolved like those of functions, and duplicate
+//!   parameter names are `E0004`. `I32` is allowed for parameters and the
+//!   return type, `Unit` only as the return type (C `void`); a `Unit`
+//!   parameter and `TokenSequence` anywhere have no C counterpart (`E0053`,
+//!   at the type), and the type is then the error type, so a call of the
+//!   function makes its caller's BIR unavailable without a further
+//!   diagnostic. An extern function named `main` is `E0053` at the name,
+//!   because the compiler generates the C symbol `main`.
+//! - **Unsafe contexts** (§4): extern functions are unsafe, and a call of one
+//!   outside an unsafe context is `E0051` (type checking), with a secondary
+//!   label on the declaration's `unsafe`. The unsafe context is lexical: the
+//!   contents of an `unsafe { … }` block, with everything nested in them
+//!   (arguments, `comptime` expressions, nested unsafe blocks). A function
+//!   that contains an unsafe block is not unsafe, and a compile-time block
+//!   is no unsafe context. Only calls are unsafe: naming an extern function
+//!   without calling it is valid.
+//! - **Unsafe blocks** (§5) are expressions: their statements and tail are
+//!   resolved and type-checked like those of a body, in the context and with
+//!   the names in scope of the block's position (the rules of compile-time
+//!   contexts apply unchanged), and their type is the tail's type, or `Unit`
+//!   without one. A `comptime let` in an unsafe block is rejected by the
+//!   parser.
+//! - **Injection:** `inject` may generate extern declarations, which are
+//!   checked like declarations of the file (see [Injection](#injection)).
+//! - **Compile time** (interim, until #254): an extern function has a BIR
+//!   function ID like every function, but no BIR; when the interpreter
+//!   requests it, the host refuses with an internal error (``extern function
+//!   `putchar` cannot be evaluated yet``), so a compile-time call of an
+//!   extern function fails loudly as an internal error of the evaluation
+//!   ([`BirBuildError::Evaluation`]), of the block's run
+//!   ([`BirBuildError::Block`]) or of [`Database::interpret`]
+//!   ([`InterpretError::Internal`]). #254 replaces it with the program error
+//!   `E0050`.
+//!
 //! # Built-in scope
 //!
 //! The types `I32`, `Unit` and `TokenSequence` and the intrinsics
@@ -187,7 +235,8 @@
 //! the function
 //! types [`Type::Function`] of bare function names (one per
 //! declared function, displayed as "function `answer`" because there is no
-//! syntax for function types yet), and the error type [`Type::Error`],
+//! syntax for function types yet) and [`Type::ExternFunction`] of bare
+//! extern function names, and the error type [`Type::Error`],
 //! which stands for anything whose type could not be determined because of
 //! an already reported error and suppresses follow-up diagnostics.
 //!
@@ -208,8 +257,8 @@
 //!   type in a compile-time context (reported); a parameter whose type is
 //!   erroneous has the error type, so its uses cause no further diagnostic.
 //!   A name without a value (unresolved, or a type) has the error type.
-//! - A call of a function has the function's declared return type, also
-//!   when its arguments are wrong. A call of anything else (an `I32`
+//! - A call of a function or an extern function has its declared return
+//!   type, also when its arguments are wrong. A call of anything else (an `I32`
 //!   value) is reported as not callable and has the error type, as does a
 //!   call whose callee has the error type. Arguments are type-checked
 //!   like any other expression, and then against the function's parameters
@@ -231,6 +280,9 @@
 //!   the error type.
 //! - The unit literal `unit` has type `Unit`, and a token-sequence literal
 //!   has type `TokenSequence` wherever it appears.
+//! - An unsafe block has the type of its tail expression, or `Unit` without
+//!   one (decision 0017-first-output-slice, §5); its statements may have any
+//!   type.
 //! - An error node of the AST has the error type.
 //! - A **compile-time expression in a runtime context is a transfer**
 //!   (decision 0009-compile-time-expressions, §8): it has the type of its
@@ -345,8 +397,8 @@
 //!
 //! # Injection
 //!
-//! The intrinsic `inject(TokenSequence) ~> Unit` adds function declarations
-//! to the program (decision 0016-token-sequences-and-inject, §5–§8). It is
+//! The intrinsic `inject(TokenSequence) ~> Unit` adds function and extern
+//! declarations to the program (decision 0016-token-sequences-and-inject, §5–§8). It is
 //! compile-time-only like `read_env` (`E0048` when reachable at runtime)
 //! and can only be executed while a compile-time block runs, also from a
 //! function that the block calls; elsewhere, in a `comptime` expression or
@@ -359,15 +411,18 @@
 //!    labeled inside the literal;
 //! 2. refuses an empty sequence (`E0021` at its closing `` }` ``) and a
 //!    compile-time block among the tokens (`E0023`);
-//! 3. refuses a function whose name an attached function of the program or
-//!    an earlier function of the same call already has (`E0004`); built-in
-//!    names are not duplicates, the injected function shadows them;
-//! 4. lowers the functions ([`backseat_ast::lower_injected`]) with
+//! 3. refuses a function or extern function whose name an attached function
+//!    or extern function of the program or an earlier one of the same call
+//!    already has (`E0004`); built-in names are not duplicates, the injected
+//!    declaration shadows them;
+//! 4. lowers the declarations ([`backseat_ast::lower_injected`]) with
 //!    [`Provenance::Injected`](backseat_ast::Provenance::Injected) and
 //!    inserts them after the block, or after the block's latest injection.
 //!
 //! A refused call inserts nothing and fails the block's run, which rolls
-//! back every injection of the block (all or nothing). An injected literal
+//! back every injection of the block (all or nothing). An injected extern
+//! declaration is checked like a declaration of the file (decision
+//! 0017-first-output-slice, §3). An injected literal
 //! gets a handle after those of the input. The diagnostics of the
 //! constructed program that lie in injected code are labeled with the
 //! injecting call ("injected here") and block ("injected by this
@@ -480,7 +535,9 @@
 //! `function main() ~> Unit` is reported (decision 0013-compile-time-blocks,
 //! §4). A
 //! missing `main` is not reported if a function of the file has no name (a
-//! syntax error), because that function may be the intended `main`.
+//! syntax error), because that function may be the intended `main`, nor if
+//! the `main` of the file is an extern function, which is `E0053` (decision
+//! 0017-first-output-slice, §6).
 //!
 //! # Diagnostics
 //!
@@ -511,12 +568,16 @@
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
 //! | `E0004` | Duplicate function | ``function `f` is defined more than once`` | the duplicate's name | the first definition's name |
-//! | `E0004` | Duplicate parameter (decision 0017-first-output-slice, §2) | ``parameter `a` is declared more than once`` | the duplicate's name: "duplicate parameter" | the first parameter's name: "first declared here" |
+//! | `E0004` | Duplicate function or extern function, in any combination (decision 0017-first-output-slice, §6) | ``function `putchar` is defined more than once`` | the duplicate's name | the first declaration's name |
+//! | `E0004` | Duplicate parameter, also of an extern declaration (decision 0017-first-output-slice, §2) | ``parameter `a` is declared more than once`` | the duplicate's name: "duplicate parameter" | the first parameter's name: "first declared here" |
 //! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` | the name | |
 //! | `E0006` | Unknown type name, of a parameter or the return type | ``unknown type `i32` `` | the type name | |
 //! | `E0007` | Type name that denotes a function or an intrinsic | `` `f` is not a type``, `` `read_env` is not a type`` | the type name (for an intrinsic: "expected a type, found an intrinsic") | the function's name |
 //! | `E0008` | Name in an expression that denotes a type, or an intrinsic that is not called | `` `I32` is a type, not a value`` (help for `Unit`: ``the unit value is written `unit` ``), ``intrinsic `read_env` is not a value`` (help: ``call it: `read_env(…)` ``) | the name (for an intrinsic: "intrinsics can only be called") | |
 //! | `E0038` | Compile-time-only binding used in a runtime context | `` `value` is a compile-time-only binding and cannot be used at runtime`` (help: ``transfer its value to runtime with `comptime value` ``) | the name: "used at runtime here" | the binding's name: "bound at compile time here" |
+//! | `E0053` | Extern function named `main` (decision 0017-first-output-slice, §6, §11) | ``an extern function cannot be named `main` `` (note: ``the symbol `main` is generated by the compiler and calls the Backseat `main` ``) | the name: "reserved for the entry point" | |
+//! | `E0053` | `Unit` parameter of an extern function (§3) | ``type `Unit` cannot be the type of a parameter of an extern function`` (help: `remove the parameter`) | the type: "no C parameter type" | |
+//! | `E0053` | `TokenSequence` in the signature of an extern function (§3) | ``type `TokenSequence` cannot be used in an extern function`` (note: `token sequences exist only at compile time`) | the type: "no C type" | |
 //! | `E0054` | Parameter used in a compile-time context (decision 0017-first-output-slice, §2, §11) | ``parameter `x` cannot be used at compile time`` (note: `a parameter has a value only while its function runs`; help: `pass the value as an argument of the function that is called at compile time`) | the name: "a runtime value" | the `comptime` of the `comptime` expression or `comptime let` that starts the context: "compile-time context starts here" |
 //!
 //! Type checking reports:
@@ -531,6 +592,7 @@
 //! | `E0012` | Argument of an intrinsic of the wrong type | ``mismatched types: expected `TokenSequence`, found `I32` `` (note: ``the parameter of `read_env` has type `TokenSequence` ``) | the argument: ``expected `TokenSequence` `` | |
 //! | `E0013` | Body without a tail expression in a function that does not return `Unit` | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type; the `;` of the last statement if it is an expression statement of the return type: "remove this `;` to return the value" |
 //! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime``, ``cannot transfer a value of type `Unit` to runtime``, ``cannot transfer a value of type `TokenSequence` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
+//! | `E0051` | Call of an extern function outside an unsafe context (decision 0017-first-output-slice, §4, §11) | ``call of the unsafe function `putchar` requires an `unsafe` block`` (note: `the compiler cannot check what a C function does`; help: ``wrap the call in `unsafe { … }` ``) | the call: "call of an unsafe function" | the `unsafe` of the extern declaration: "declared unsafe here" (none if it is missing, `E0052`) |
 //! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
 //!
 //! The runtime call graph reports (see [Token sequences](#token-sequences)):
@@ -658,14 +720,6 @@
 //! syntax diagnostics do not belong to the AST; it is the internal error
 //! [`BirBuildError::ErrorRecoveryArtifact`].
 //!
-//! **Milestone 3a.1 syntax (interim):** semantic analysis does not support
-//! extern declarations and unsafe blocks (until #253) yet. Checking ignores
-//! them: an extern declaration declares no name and is not checked, and an
-//! unsafe block has the error type and checking does not look into it.
-//! Building BIR refuses them instead of building the program without them:
-//! a program with an extern declaration and an unsafe block are the
-//! internal error [`BirBuildError::Unsupported`].
-//!
 //! **Compile-time code:** building a function's BIR first evaluates the
 //! evaluation sites of its body (see
 //! [Compile-time evaluation](#compile-time-evaluation)). A function with an
@@ -678,7 +732,7 @@
 //!
 //! - **Functions:** one BIR function per function of the file, in declaration
 //!   order and with the same name, so `FuncId` `fnN` is the `N`-th function
-//!   of the file. The count includes functions without a name and duplicates,
+//!   of the file, extern functions included. The count includes functions without a name and duplicates,
 //!   which have no BIR, so the ID of a function does not depend on errors
 //!   elsewhere in the file. While the program is constructed, the BIR that
 //!   the runs of the compile-time blocks request numbers each function by
@@ -686,7 +740,9 @@
 //!   `N` (decision 0014-transactions-and-compile-time-blocks, §5): an
 //!   injection inserts declarations before others without changing what a
 //!   running frame's `const fnN` names. The units of the blocks, listed by
-//!   [`Database::evaluation_units`], keep this numbering. Since an error-free file has no duplicate names,
+//!   [`Database::evaluation_units`], keep this numbering; an extern function
+//!   is numbered from the top of the ID space then, `u32::MAX` minus its
+//!   arena index, so that no injected function takes its ID. Since an error-free file has no duplicate names,
 //!   the names are unique. Each BIR function has its return place `%0`, one
 //!   local per parameter (`%1` to `%n`, in order, with the parameter's name
 //!   for the dump: `local %1: I32 // parameter c`; decision
@@ -694,6 +750,17 @@
 //!   expression statement and per argument that is a call. `Unit` is the BIR type `Unit` (decision
 //!   0013-compile-time-blocks, §4; representation chosen by #207), and
 //!   `TokenSequence` the BIR type `TokenSequence`.
+//! - **Extern functions** become entries of the program table without a body
+//!   ([`backseat_ir::ExternFunction`]), with their name and signature:
+//!   `extern function fn0 putchar(%1: I32) ~> I32;` (decision
+//!   0017-first-output-slice, §6, §7). [`Database::function_bir`] covers
+//!   only functions with a body; [`Database::extern_function_of`] names the
+//!   extern function of an ID.
+//! - **Unsafe blocks** have no representation in BIR: their statements and
+//!   tail are built in place, like those of a body, into the destination of
+//!   the block, which is assigned `const unit` if the block has no tail
+//!   (decision 0017-first-output-slice, §5). As an argument, an unsafe block
+//!   is evaluated into a fresh local like a call.
 //! - **Integer literals** become `I32` constants. Type checking has
 //!   checked their range; a literal out of range is an internal error.
 //! - **The unit literal** becomes the constant `const unit`.
@@ -718,9 +785,9 @@
 //!   assignment of the constant of their memoized value (`%0 = const 42:
 //!   I32`), with the span of the `comptime` expression; the computation is
 //!   not part of the runtime body.
-//! - **Names** of functions become the function's constant (`%1 = const
-//!   fn0` for the statement `answer;`), names of parameters the copy of the
-//!   parameter's local (`%0 = copy %2`).
+//! - **Names** of functions and extern functions become the function's
+//!   constant (`%1 = const fn0` for the statement `answer;`), names of
+//!   parameters the copy of the parameter's local (`%0 = copy %2`).
 //! - **`comptime let` statements** become nothing.
 //! - **Expression statements** are evaluated, in source order, into a fresh
 //!   temporary local of the type of their expression, which is never read
@@ -731,11 +798,12 @@
 //!   without a tail expression (in a function returning `Unit`) assigns
 //!   `const unit` to the return place and returns.
 //!
-//! Besides a transfer, the only expression that can contain another
-//! expression is a call, whose callee is a name in an error-free file.
-//! Every expression is therefore a literal, a name or a transfer, assigned
-//! to its destination, or a call that stores its result in its destination
-//! directly, and only an argument that is a call needs a further temporary
+//! Besides a transfer and an unsafe block, the only expression that can
+//! contain another expression is a call, whose callee is a name in an
+//! error-free file. Every expression is therefore a literal, a name or a
+//! transfer, assigned to its destination, a call that stores its result in
+//! its destination directly, or an unsafe block built in place, and only an
+//! argument that is a call or an unsafe block needs a further temporary
 //! local. A function name as the tail expression of a function is
 //! rejected by type checking, since no type expression denotes a function
 //! type.
@@ -896,7 +964,8 @@
 //! - [`InterpretError::Internal`]: a violated invariant
 //!   ([`EvaluationInternalError::FunctionBuild`] if the function's BIR is an
 //!   internal error, [`EvaluationInternalError::FunctionInterpretation`] if
-//!   the interpreter stops with one).
+//!   the interpreter stops with one), and, interim until #254, a run that
+//!   calls an extern function (see [Extern functions](#extern-functions)).
 //!
 //! A canceled run is [`Canceled`], the outer error.
 //!
