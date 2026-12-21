@@ -1,0 +1,36 @@
+// SYNTAX TEST "source.backseat" "function declarations, extern declarations and built-in names"
+
+function answer() ~> I32 {
+// <-------- storage.type.function.backseat
+//       ^^^^^^ entity.name.function.backseat
+//                   ^^^ support.type.builtin.backseat
+    42
+}
+
+unsafe extern function putchar(c: I32) ~> I32;
+// <------ keyword.other.backseat
+//     ^^^^^^ keyword.other.backseat
+//            ^^^^^^^^ storage.type.function.backseat
+//                     ^^^^^^^ entity.name.function.backseat
+//                                ^^^ support.type.builtin.backseat
+//                                     ^^ keyword.operator.arrow.backseat
+//                                        ^^^ support.type.builtin.backseat
+
+function emit(tokens: TokenSequence) ~> Unit {
+//       ^^^^ entity.name.function.backseat
+//                    ^^^^^^^^^^^^^ support.type.builtin.backseat
+//                                      ^^^^ support.type.builtin.backseat
+    inject(tokens);
+//  ^^^^^^ support.function.builtin.backseat
+    read_env(answer());
+//  ^^^^^^^^ support.function.builtin.backseat
+//           ^^^^^^ - entity.name.function
+}
+
+// Built-in names are whole tokens, and calls of user functions are not declarations.
+injected(I320, Units, read_environment, answer);
+// <-------- - support.function.builtin.backseat
+//       ^^^^ - support.type.builtin.backseat
+//             ^^^^^ - support.type.builtin.backseat
+//                    ^^^^^^^^^^^^^^^^ - support.function.builtin.backseat
+//                                      ^^^^^^ - entity.name.function.backseat

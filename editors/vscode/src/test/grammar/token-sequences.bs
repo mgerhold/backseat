@@ -1,0 +1,44 @@
+// SYNTAX TEST "source.backseat" "token sequences"
+
+comptime {
+    inject(`{
+//         ^^ punctuation.section.embedded.begin.backseat
+//         ^^ - meta.embedded.token-sequence.backseat
+        function answer() ~> I32 {
+//      ^^^^^^^^^^^^^^^^^^^^^^^^^^ meta.embedded.token-sequence.backseat
+//      ^^^^^^^^ storage.type.function.backseat
+//               ^^^^^^ entity.name.function.backseat
+//                        ^^ keyword.operator.arrow.backseat
+//                           ^^^ support.type.builtin.backseat
+            42 // a comment inside a token sequence: }`
+//          ^^ meta.embedded.token-sequence.backseat constant.numeric.integer.backseat
+//             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ meta.embedded.token-sequence.backseat comment.line.double-slash.backseat
+            /* a block comment: }` */ unit
+//          ^^^^^^^^^^^^^^^^^^^^^^^^^ meta.embedded.token-sequence.backseat comment.block.backseat
+//                                    ^^^^ meta.embedded.token-sequence.backseat constant.language.unit.backseat
+        }
+    }`);
+//  ^^ punctuation.section.embedded.end.backseat
+//  ^^ - meta.embedded.token-sequence.backseat
+//    ^^ - meta.embedded
+}
+
+// Nested token sequences nest; the innermost `}` before a backtick closes it.
+let nested = `{ let inner = `{ 1 }`; 2 }`;
+//           ^^ punctuation.section.embedded.begin.backseat
+//              ^^^ meta.embedded.token-sequence.backseat keyword.other.backseat
+//                          ^^ meta.embedded.token-sequence.backseat punctuation.section.embedded.begin.backseat
+//                             ^ meta.embedded.token-sequence.backseat meta.embedded.token-sequence.backseat constant.numeric.integer.backseat
+//                               ^^ meta.embedded.token-sequence.backseat punctuation.section.embedded.end.backseat
+//                                   ^ meta.embedded.token-sequence.backseat constant.numeric.integer.backseat
+//                                     ^^ punctuation.section.embedded.end.backseat
+//                                     ^^ - meta.embedded
+//                                       ^ - meta.embedded
+
+// A brace inside a token sequence does not close it.
+`{ { 3 } }`
+// <-- punctuation.section.embedded.begin.backseat
+// ^ meta.embedded.token-sequence.backseat
+//   ^ meta.embedded.token-sequence.backseat constant.numeric.integer.backseat
+//     ^ meta.embedded.token-sequence.backseat
+//       ^^ punctuation.section.embedded.end.backseat

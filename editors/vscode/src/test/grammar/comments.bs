@@ -1,0 +1,18 @@
+// SYNTAX TEST "source.backseat" "line and block comments"
+
+let x = 1; // a line comment with function and 42
+//         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.backseat
+//                                ^^^^^^^^ - storage.type.function.backseat
+//                                             ^^ - constant.numeric.integer.backseat
+
+let y = /* a block comment */ 2;
+//      ^^^^^^^^^^^^^^^^^^^^^ comment.block.backseat
+//                            ^ constant.numeric.integer.backseat
+
+/* block comments
+   span lines /* and nest */ unit
+// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.block.backseat
+//                           ^^^^ - constant.language.unit.backseat
+   and end here */ unit
+// ^^^^^^^^^^^^^^^ comment.block.backseat
+//                 ^^^^ constant.language.unit.backseat

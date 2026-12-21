@@ -8,6 +8,15 @@ The extension is distributed only as a local `.vsix` file for now; it is not pub
 
 - The language "Backseat" (ID `backseat`) for files ending in `.bs`, with line comments `//`, block comments `/* */`, the brackets `{}` and `()`, and auto-closing and surrounding pairs for them and for the token-sequence delimiters `` `{ `` and `` }` ``.
 - Syntax diagnostics and document symbols (the outline) from the language server.
+- Syntax highlighting with a TextMate grammar (`syntaxes/backseat.tmLanguage.json`):
+  - the keywords `function`, `comptime`, `let`, `unsafe` and `extern`, the unit value `unit` and the return arrow `~>`;
+  - integer literals such as `42`, `1_000` and `0xff`;
+  - line comments `//` and nesting block comments `/* */`;
+  - the built-in types `I32`, `Unit` and `TokenSequence` and the built-in functions `inject` and `read_env`;
+  - function names in declarations, such as `answer` in `function answer()`, also in extern declarations;
+  - token sequences: the delimiters `` `{ `` and `` }` ``, and their contents as Backseat code, so nested token sequences are highlighted too.
+
+  The grammar does not resolve names: a function that the program itself declares with a built-in name, such as `inject`, is still colored as a built-in.
 - The command **Backseat: Restart Language Server** (`backseat.restartServer`), for example after rebuilding the compiler.
 
 ## Requirements
@@ -38,7 +47,7 @@ The other npm scripts are used during development:
 | --- | --- |
 | `npm run compile` | Compiles the TypeScript sources in `src/` to `out/` |
 | `npm run lint` | Runs ESLint |
-| `npm test` | Compiles the sources and runs the unit tests in `src/test/` with Node's test runner |
+| `npm test` | Compiles the sources, runs the unit tests in `src/test/` with Node's test runner and the grammar tests in `src/test/grammar/` with `vscode-tmgrammar-test` |
 | `npm run package` | Compiles the sources and packages the extension as a `.vsix` |
 
 ## Settings
