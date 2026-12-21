@@ -9,7 +9,7 @@ Backseat is a compiled, statically typed systems programming language with first
 
 ## Status
 
-Milestone 0 (project infrastructure), Milestone 1 ([first native executable](docs/architecture/roadmap.md#3-milestone-1--first-native-executable)), Milestone 2 ([compile-time execution](docs/architecture/roadmap.md#4-milestone-2--compile-time-execution)) and Milestone 3a ([injection, transactions and the capability gate](docs/architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate)) are complete. The compiler translates a single `.bs` file through a lossless CST, an AST, the typed intermediate representation BIR and LLVM IR into a native x86-64 Linux executable. The supported language subset is deliberately minimal: the type `I32`, integer literals, zero-argument functions returning `I32`, calls, implicit tail-expression returns and comments ([decision 0005](docs/decisions/0005-milestone-1-grammar.md)); the entry point is `main()`, whose return value becomes the exit status ([decision 0006](docs/decisions/0006-entry-point-and-linking.md)). Since Milestone 2, `comptime <expression>` and `comptime let <name> = <expression>;` evaluate ordinary functions at compile time ([decision 0009](docs/decisions/0009-compile-time-expressions.md)): an interpreter executes the same checked BIR that the native backend compiles, and the `I32` result enters the program as a constant. Compile-time evaluation is bounded by an execution policy (step budget, call-depth and nesting limits) and reports exceeded limits and evaluation cycles as diagnostics ([decision 0010](docs/decisions/0010-interpreter-and-host-interface.md), [decision 0011](docs/decisions/0011-execution-policy.md)); every fixture that is run natively is also interpreted and compared (differential tests). Since Milestone 3a, the first slice of metaprogramming ([Milestone 3](docs/architecture/roadmap.md#5-milestone-3--metaprogramming-proof-of-concept)), compile-time blocks `comptime { … }` among the declarations of a file run expression statements (of the new unit type `Unit`) and inject declarations from token sequences `` `{ … }` `` with `inject` ([decision 0013](docs/decisions/0013-compile-time-blocks.md), [decision 0016](docs/decisions/0016-token-sequences-and-inject.md)). Each block runs in an AST transaction: a block that fails rolls back everything it injected, and queries never see results of an earlier transaction state ([decision 0014](docs/decisions/0014-transactions-and-compile-time-blocks.md)). Compile-time code reaches host resources only through capabilities that the driver API grants explicitly ([decision 0015](docs/decisions/0015-capability-gate.md)). The `backseat` CLI checks, builds, dumps and formats programs and runs a basic language server (syntax diagnostics and document symbols). Next is a first program with visible output through function parameters and calls of C functions ([Milestone 3a.1](docs/architecture/roadmap.md#511-milestone-3a1--first-output), [decision 0017](docs/decisions/0017-first-output-slice.md)), followed by types as values and reflection ([Milestone 3b](docs/architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)).
+Milestone 0 (project infrastructure), Milestone 1 ([first native executable](docs/architecture/roadmap.md#3-milestone-1--first-native-executable)), Milestone 2 ([compile-time execution](docs/architecture/roadmap.md#4-milestone-2--compile-time-execution)) Milestone 3a ([injection, transactions and the capability gate](docs/architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate)) and Milestone 3a.1 ([first output](docs/architecture/roadmap.md#511-milestone-3a1--first-output)) are complete. The compiler translates a single `.bs` file through a lossless CST, an AST, the typed intermediate representation BIR and LLVM IR into a native x86-64 Linux executable. The supported language subset is deliberately minimal: the type `I32`, integer literals, functions, calls, implicit tail-expression returns and comments ([decision 0005](docs/decisions/0005-milestone-1-grammar.md)); the entry point is `main()`, whose return value becomes the exit status ([decision 0006](docs/decisions/0006-entry-point-and-linking.md)). Since Milestone 2, `comptime <expression>` and `comptime let <name> = <expression>;` evaluate ordinary functions at compile time ([decision 0009](docs/decisions/0009-compile-time-expressions.md)): an interpreter executes the same checked BIR that the native backend compiles, and the `I32` result enters the program as a constant. Compile-time evaluation is bounded by an execution policy (step budget, call-depth and nesting limits) and reports exceeded limits and evaluation cycles as diagnostics ([decision 0010](docs/decisions/0010-interpreter-and-host-interface.md), [decision 0011](docs/decisions/0011-execution-policy.md)); every fixture that is run natively is also interpreted and compared (differential tests). Since Milestone 3a, the first slice of metaprogramming ([Milestone 3](docs/architecture/roadmap.md#5-milestone-3--metaprogramming-proof-of-concept)), compile-time blocks `comptime { … }` among the declarations of a file run expression statements (of the new unit type `Unit`) and inject declarations from token sequences `` `{ … }` `` with `inject` ([decision 0013](docs/decisions/0013-compile-time-blocks.md), [decision 0016](docs/decisions/0016-token-sequences-and-inject.md)). Each block runs in an AST transaction: a block that fails rolls back everything it injected, and queries never see results of an earlier transaction state ([decision 0014](docs/decisions/0014-transactions-and-compile-time-blocks.md)). Compile-time code reaches host resources only through capabilities that the driver API grants explicitly ([decision 0015](docs/decisions/0015-capability-gate.md)). Since Milestone 3a.1, programs can print text ([decision 0017](docs/decisions/0017-first-output-slice.md)): functions take parameters `name: Type`, at runtime and at compile time; `unsafe extern function putchar(c: I32) ~> I32;` declares a function of the C library, which is called inside an `unsafe { … }` block and linked under its own name. The compile-time interpreter cannot call C functions: such a call at compile time is an error (`E0050`), and the differential tests check only the native result, including the standard output, of a program whose interpretation reaches one. The `backseat` CLI checks, builds, dumps and formats programs and runs a basic language server (syntax diagnostics and document symbols). Next are types as values and reflection ([Milestone 3b](docs/architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)).
 
 ## Getting started
 
@@ -86,6 +86,44 @@ cargo run -q -p backseat-cli -- dump ast examples/inject-answer.bs   # also the 
 
 A block that fails, for example because of a duplicate declaration or a denied capability, rolls back everything it injected. Compile-time code reaches host resources only through capabilities granted by the driver API; the command line grants none, so `read_env` fails with `E0045` there. The fixtures in [`tests/inject/`](tests/inject/) show these cases with their diagnostics.
 
+### Printing text
+
+The reference program of Milestone 3a.1, [`examples/hi.bs`](examples/hi.bs), declares the C function `putchar` and calls it in an unsafe block with the character codes of `H`, `i` and a line feed ([roadmap §5.1.1](docs/architecture/roadmap.md#511-milestone-3a1--first-output)):
+
+```text
+unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+```
+
+`build` writes the executable `hi` into the working directory, and `putchar` is resolved against the C library when it is linked:
+
+```sh
+cargo run -q -p backseat-cli -- build examples/hi.bs
+./hi
+# Hi
+echo $?   # 0
+```
+
+A call of `putchar` outside an unsafe block is `E0051`, and a declaration without `unsafe` is `E0052`. A safe function can wrap the unsafe call, so that its callers need no unsafe block:
+
+```text
+function print(c: I32) ~> Unit {
+    unsafe {
+        putchar(c);
+    }
+}
+```
+
+Calling such a function at compile time, for example in a compile-time block `comptime { print(72); }`, is `E0050`, which shows the call chain to `putchar`. The fixtures [`tests/codegen/hi`](tests/codegen/hi.bs), [`tests/codegen/print`](tests/codegen/print.bs) and [`tests/codegen/pick`](tests/codegen/pick.bs) (parameters at runtime and at compile time) and the rejected programs in [`tests/semantics/`](tests/semantics/), [`tests/comptime/`](tests/comptime/) and [`tests/syntax/`](tests/syntax/) show more cases.
+
 ### Using the CLI
 
 In the commands below, `backseat` stands for the built executable `target/debug/backseat` (after `cargo build`) or for `cargo run -q -p backseat-cli --`.
@@ -101,7 +139,7 @@ backseat fmt program.bs...              # format in place (--check: only report)
 backseat lsp                            # language server over stdin and stdout
 ```
 
-The global option `--color auto|always|never` controls colored diagnostics. Exit statuses: 0 success, 1 compile, I/O or link errors (for `fmt` also files with syntax errors and, with `--check`, files that would be reformatted), 2 usage errors. The details of every command are in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling).
+`backseat lsp` speaks the Language Server Protocol over stdin and stdout, so an editor with a generic LSP client can start it for `.bs` files; it reports syntax diagnostics and lists functions and extern declarations as document symbols. The global option `--color auto|always|never` controls colored diagnostics. Exit statuses: 0 success, 1 compile, I/O or link errors (for `fmt` also files with syntax errors and, with `--check`, files that would be reformatted), 2 usage errors. The details of every command are in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling).
 
 ### Contributing
 
