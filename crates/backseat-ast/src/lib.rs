@@ -5,26 +5,34 @@
 //! immutable CST and transformable (architecture document §3.2). This crate
 //! defines the nodes of the Milestone 1 subset (decision
 //! 0005-milestone-1-grammar), of the compile-time syntax of Milestone 2
-//! (decision 0009-compile-time-expressions) and of the syntax of Milestone
-//! 3a (decisions 0013-compile-time-blocks and
-//! 0016-token-sequences-and-inject):
+//! (decision 0009-compile-time-expressions), of the syntax of Milestone 3a
+//! (decisions 0013-compile-time-blocks and 0016-token-sequences-and-inject)
+//! and of Milestone 3a.1 (decision 0017-first-output-slice):
 //!
 //! - the file root, a list of declarations ([`DeclId`]): function
-//!   declarations and compile-time blocks, in source order;
-//! - [`Function`]: name ([`Ident`]), [`ParamList`] (always empty in
-//!   Milestone 1), return type and body;
+//!   declarations, extern declarations and compile-time blocks, in source
+//!   order;
+//! - [`Function`]: name ([`Ident`]), [`ParamList`], return type and body;
+//! - [`ExternFunction`]: an extern declaration
+//!   `unsafe extern function name(parameters) ~> Type;` with its name,
+//!   [`ParamList`], return type and the span of its `unsafe`, without a
+//!   body;
+//! - [`ParamList`]: the [`Param`]s of a function or an extern declaration,
+//!   each a name ([`Ident`]) and a type;
 //! - [`ComptimeBlock`]: a compile-time block `comptime { … }` among the
 //!   declarations, an unnamed declaration with its body;
 //! - [`TypeExpr`]: a type name;
 //! - [`Block`]: statements in source order and an optional tail
-//!   expression, the body of a function or of a compile-time block;
+//!   expression, the body of a function, of a compile-time block or of an
+//!   unsafe block;
 //! - [`Stmt`]: the statement `comptime let` ([`Stmt::ComptimeLet`]) with its
 //!   [`Binding`] and initializer, and the expression statement
 //!   ([`Stmt::Expr`]);
 //! - [`Binding`]: the name ([`Ident`]) that a `comptime let` binds, a node of
 //!   its own so that semantic analysis can refer to it by ID;
 //! - [`Expr`]: integer literal, name reference, call, compile-time
-//!   expression ([`Expr::Comptime`]), the unit literal ([`Expr::Unit`]) and
+//!   expression ([`Expr::Comptime`]), the unsafe block ([`Expr::Unsafe`],
+//!   whose contents are a [`Block`]), the unit literal ([`Expr::Unit`]) and
 //!   the token-sequence literal ([`Expr::TokenSequence`]), whose
 //!   [`TokenSequence`] keeps its tokens unparsed, each a [`Token`] with its
 //!   kind, text and span;
@@ -52,12 +60,13 @@
 //! - Nodes refer to their children by typed ID, never by Rust reference.
 //! - Nodes are allocated bottom-up: [`Ast::alloc_expr`],
 //!   [`Ast::alloc_binding`], [`Ast::alloc_stmt`], [`Ast::alloc_block`],
-//!   [`Ast::alloc_type_expr`], [`Ast::alloc_param_list`],
-//!   [`Ast::alloc_function`] and [`Ast::alloc_comptime_block`] allocate a
-//!   node that is not yet attached to a parent (**detached**), and
-//!   [`Ast::add_function`] and [`Ast::add_comptime_block`], the building
-//!   methods that lowering uses, allocate a declaration and append it to
-//!   the file root. Each allocation checks that the IDs the new node
+//!   [`Ast::alloc_type_expr`], [`Ast::alloc_param`],
+//!   [`Ast::alloc_param_list`], [`Ast::alloc_function`],
+//!   [`Ast::alloc_extern_function`] and [`Ast::alloc_comptime_block`]
+//!   allocate a node that is not yet attached to a parent (**detached**),
+//!   and [`Ast::add_function`], [`Ast::add_extern_function`] and
+//!   [`Ast::add_comptime_block`], the building methods that lowering uses,
+//!   allocate a declaration and append it to the file root. Each allocation checks that the IDs the new node
 //!   refers to exist, so the AST never contains dangling IDs.
 //! - **Every node has at most one parent**, recorded in the parent column
 //!   and returned by [`Ast::parent`]: the file root for an attached
@@ -76,10 +85,13 @@
 //! # Edits
 //!
 //! The store edits **declarations** of the file root (identified by
-//! [`DeclId`]: functions and compile-time blocks) and **expression
-//! subtrees** (decision 0014-transactions-and-compile-time-blocks, §1).
-//! Blocks have no name, so only functions are renamed. Statements, bindings,
-//! blocks, parameter lists and type expressions have no edits of their own.
+//! [`DeclId`]: functions, extern declarations and compile-time blocks) and
+//! **expression subtrees** (decision 0014-transactions-and-compile-time-blocks,
+//! §1). Compile-time blocks have no name, so only functions and extern
+//! declarations are renamed. Statements, bindings, blocks, parameter lists,
+//! parameters and type expressions have no edits of their own; the body of
+//! an unsafe block is a [`Block`] whose tail is a slot like that of any
+//! block, while the unsafe block itself has no expression slots.
 //!
 //! | Method | Effect |
 //! | --- | --- |
@@ -87,6 +99,7 @@
 //! | [`Ast::remove_decl`] | detaches an attached declaration |
 //! | [`Ast::replace_decl`] | puts a detached declaration in the place of an attached one, which is detached |
 //! | [`Ast::rename_function`] | replaces the name of a function |
+//! | [`Ast::rename_extern_function`] | replaces the name of an extern declaration |
 //! | [`Ast::move_decl`] | moves an attached declaration within the file root |
 //! | [`Ast::replace_expr`] | puts a detached expression in the [`ExprSlot`] of an attached one, which is detached with its subtree |
 //! | [`Ast::move_expr`] | moves an expression with its subtree into an open slot: a block's absent tail or a new argument |
@@ -98,8 +111,8 @@
 //! can be inspected through the getters, inserted or moved again (a remove
 //! followed by an insert keeps the identity) or stay detached. A detached
 //! node is not reachable from the file root: [`Ast::decls`],
-//! [`Ast::functions`], [`Ast::comptime_blocks`] and the [dump](Ast::dump)
-//! do not show it. Edits do not change provenance.
+//! [`Ast::functions`], [`Ast::extern_functions`], [`Ast::comptime_blocks`]
+//! and the [dump](Ast::dump) do not show it. Edits do not change provenance.
 //!
 //! **Preconditions.** Each violated precondition is an [`AstError`], and a
 //! rejected edit changes nothing: [`AstError::NoTransaction`] for an edit
@@ -161,7 +174,7 @@
 //! - **What is journaled:** every successful edit, as what is needed to
 //!   invert it: the index of a declaration inserted into, removed from,
 //!   replaced in or moved within the file root, the old name of a renamed
-//!   function, and the slot and old occupant of an expression edit,
+//!   function or extern declaration, and the slot and old occupant of an expression edit,
 //!   together with the parent links involved. A rejected edit changes
 //!   nothing and records nothing.
 //! - **Not journaled:** allocations, which only append to the arenas, and
@@ -184,8 +197,9 @@
 //! - **No nesting:** [`Ast::begin`] while a transaction is active fails
 //!   with [`AstError::TransactionActive`]; an edit, [`Ast::commit`] or
 //!   [`Ast::roll_back`] without one fails with [`AstError::NoTransaction`].
-//!   [`Ast::add_function`] and [`Ast::add_comptime_block`], the building
-//!   methods of lowering, are not edits and fail with
+//!   [`Ast::add_function`], [`Ast::add_extern_function`] and
+//!   [`Ast::add_comptime_block`], the building methods of lowering, are
+//!   not edits and fail with
 //!   [`AstError::TransactionActive`] inside a transaction. These errors
 //!   are misuse of the store: semantic analysis reports them as internal
 //!   errors.
@@ -217,9 +231,9 @@
 //!
 //! # ID scheme
 //!
-//! There is one ID type per node kind ([`FunctionId`], [`ComptimeBlockId`],
-//! [`ParamListId`], [`TypeExprId`], [`BlockId`], [`ExprId`], [`StmtId`],
-//! [`BindingId`]),
+//! There is one ID type per node kind ([`FunctionId`],
+//! [`ExternFunctionId`], [`ComptimeBlockId`], [`ParamListId`], [`ParamId`],
+//! [`TypeExprId`], [`BlockId`], [`ExprId`], [`StmtId`], [`BindingId`]),
 //! plus [`NodeId`], which names a
 //! node of any kind or the file root, and [`DeclId`], which names a
 //! declaration of the file root. An ID is the position of its node in
@@ -251,9 +265,13 @@
 //! [Injected declarations](#injected-declarations)), whose span is that of
 //! their tokens inside the literal. The name
 //! of a function declaration is not a node of its own but an [`Ident`] with
-//! its own provenance, because diagnostics point at it. The name of a
+//! its own provenance, because diagnostics point at it; so are the names of
+//! an extern declaration and of a parameter. The name of a
 //! [`Binding`] is an [`Ident`] as well, and the binding's provenance is the
-//! span of its name. A compile-time block has no name; its provenance is
+//! span of its name. A parameter's provenance is the span from its name to
+//! its type (`c: I32`). The `unsafe` of an extern declaration is not a node
+//! either; the declaration keeps its span ([`ExternFunction::unsafe_span`]),
+//! at which diagnostics about calls of it point ("declared unsafe here"). A compile-time block has no name; its provenance is
 //! the span from `comptime` to `}`, from which
 //! [`Ast::comptime_block_name`] derives the name `comptime@L:C` that
 //! diagnostics and the dump use (decision 0013, §1). The tokens of a
@@ -282,18 +300,21 @@
 //!
 //! ## Injected declarations
 //!
-//! [`lower_injected`] lowers the function declarations of injected tokens,
+//! [`lower_injected`] lowers the function and extern declarations of
+//! injected tokens,
 //! as parsed by [`backseat_syntax::parse_tokens`], into an existing
 //! [`Ast`], inside the transaction of the compile-time block that injects
 //! them (decision 0016-token-sequences-and-inject, §4, §5). It follows the
 //! same rules, with two differences: every node has
 //! [`Provenance::Injected`], which names the originating block, the span of
 //! the `inject` call and the span of the node's tokens inside the literal;
-//! and the functions are allocated **detached** and returned, so that the
-//! caller attaches them with [`Ast::insert_decl`] at the injection site.
-//! Compile-time blocks among the tokens are not lowered; injecting one is
-//! an error that the caller reports. [`Ast::injection_origin`] names the
-//! origin of an injected function for dumps: the block and the position of
+//! and the declarations are allocated **detached** and returned in source
+//! order, so that the caller attaches them with [`Ast::insert_decl`] at the
+//! injection site. Compile-time blocks among the tokens are not lowered;
+//! injecting one is an error that the caller reports. An extern
+//! declaration may be injected (decision 0017, §3) and is lowered like one
+//! of the file. [`Ast::injection_origin`] names the origin of an injected
+//! function or extern declaration for dumps: the block and the position of
 //! the `inject` call (`comptime@5:1 at 6:5`).
 //!
 //! ## Diagnostics
@@ -308,19 +329,33 @@
 //! ## Rules
 //!
 //! - **File root:** its provenance is the whole file. Each function node of
-//!   the CST becomes a [`Function`] and each compile-time block node a
+//!   the CST becomes a [`Function`], each extern declaration node an
+//!   [`ExternFunction`] and each compile-time block node a
 //!   [`ComptimeBlock`], in source order; tokens the parser skipped between
 //!   declarations (such as a `comptime` without `{`) are not lowered.
-//! - **Milestone 3a.1 syntax (interim, until #251):** the AST has no nodes
-//!   for parameters, extern declarations and unsafe blocks yet, so they
-//!   lower to error nodes, which semantic analysis turns into an internal
-//!   error when it builds BIR instead of compiling them silently. A
-//!   function with parameters gets an empty [`ParamList`] and a
-//!   [`TypeExpr::Error`] return type with the span of its return type; an
-//!   extern declaration becomes a [`Function`] with its name, an empty
-//!   [`ParamList`], a [`TypeExpr::Error`] return type and an empty body with
-//!   an [`Expr::Error`] tail; an unsafe block becomes an [`Expr::Error`]
-//!   with its span. These are the only error nodes without a syntax error.
+//! - **Parameters:** each segment of a parameter list between `(`, `,` and
+//!   `)` that is not empty becomes one [`Param`], in source order, so a
+//!   trailing comma adds none. A segment that is exactly one parameter node
+//!   is lowered with its name and its type; a missing type becomes
+//!   [`TypeExpr::Error`] with an empty span after the parameter (`x` in
+//!   `function h(x)`). Any other segment, such as a parameter that the
+//!   parser skipped (`function k(: I32)`), becomes a parameter with the name
+//!   `None` and a [`TypeExpr::Error`] type, both with the span of the
+//!   segment's non-trivia elements, so that the number of parameters stays
+//!   the number of segments.
+//! - **Extern declarations:** an extern declaration becomes an
+//!   [`ExternFunction`] with the span of the whole declaration, its name,
+//!   parameter list and return type, lowered like those of a function, and
+//!   the span of its `unsafe`. Without `unsafe` (reported by the parser),
+//!   the span is `None` and the declaration is otherwise lowered as usual.
+//!   A body after the return type, which the parser reported, is not
+//!   lowered. An `unsafe` before `function` (reported by the parser) is
+//!   ignored: the declaration is an ordinary [`Function`].
+//! - **Unsafe blocks:** `unsafe { … }` becomes an [`Expr::Unsafe`] with the
+//!   span from `unsafe` to `}`, whose body is a [`Block`] with the span of
+//!   the braces, lowered like a function body (see *Statements* and
+//!   *Incomplete expressions*). An `unsafe` without `{` (reported by the
+//!   parser) is an [`Expr::Error`].
 //! - **Compile-time blocks:** a block's provenance is the span from
 //!   `comptime` to `}` (or to its last token), and its body is lowered like
 //!   a function body (see *Statements* and *Incomplete expressions*): an
@@ -332,11 +367,10 @@
 //!   non-trivia token: a function's span excludes the comments above it,
 //!   and a block's span is the `{` up to the `}`. A function name
 //!   ([`Ident`]) has the span of its identifier token.
-//! - **Missing function parts.** A function whose name is missing is
-//!   lowered with the name `None`: it stays in the AST, so that its body is
-//!   still analyzed, but semantic analysis does not declare it. A missing
-//!   parameter list becomes an empty [`ParamList`], and so does every other
-//!   parameter list (see *Milestone 3a.1 syntax*). A
+//! - **Missing function parts.** A function or extern declaration whose
+//!   name is missing is lowered with the name `None`: it stays in the AST,
+//!   so that its body is still analyzed, but semantic analysis does not
+//!   declare it. A missing parameter list becomes an empty [`ParamList`]. A
 //!   missing return type or type name becomes [`TypeExpr::Error`]. A
 //!   missing body becomes a [`Block`] whose tail is an [`Expr::Error`], so
 //!   that type checking does not report a missing tail expression on top of
@@ -364,7 +398,8 @@
 //!   compile-time block (`comptime { … }`) is a compile-time expression
 //!   without an operand next to an error node, so it is a segment that is
 //!   not exactly one expression (see below).
-//! - **Expression segments.** The contents of a body after its statements
+//! - **Expression segments.** The contents of a body (also the body of an
+//!   unsafe block) after its statements
 //!   and each argument of a call (the elements between `(`, `,` and `)`)
 //!   are lowered as a segment: a segment of only trivia has no expression
 //!   (a body without a tail, an empty argument such as in `f(,)`, which is
@@ -413,7 +448,8 @@
 //!
 //! Expressions are lowered with an explicit stack instead of recursion,
 //! so deeply nested calls and compile-time expressions cannot overflow the
-//! call stack.
+//! call stack. The body of an unsafe block is lowered recursively; the
+//! parser limits the nesting depth of unsafe blocks (decision 0017, §5).
 //!
 //! ```
 //! use backseat_ast::{Expr, lower};
@@ -457,11 +493,12 @@
 //! The first line is the file root. Below it, each node of the
 //! declarations is one line, indented by two spaces per level:
 //! `<role>: <id> <details> @ <start>..<end>`. The role is the node's place
-//! in its parent (`function`, `comptime block`, `name`, `params`,
-//! `return type`, `body`, `statement`, `binding`, `initializer`,
-//! `expression`, `tail`, `callee`, `arguments`, `argument`, `operand`,
-//! `token`), the details show the node's kind and data (`int 42`,
-//! `name "answer"`, `call`, `comptime`, `unit`, `tokens`, `comptime let`,
+//! in its parent (`function`, `extern function`, `comptime block`, `name`,
+//! `params`, `param`, `type`, `return type`, `body`, `statement`,
+//! `binding`, `initializer`, `expression`, `tail`, `callee`, `arguments`,
+//! `argument`, `operand`, `token`), the details show the node's kind and
+//! data (`int 42`, `name "answer"`, `call`, `comptime`, `unsafe`, `unit`,
+//! `tokens`, `comptime let`,
 //! `expression` for an expression statement, the quoted name of a binding,
 //! the name `comptime@L:C` of a compile-time block, `list` or
 //! `malformed list` for an argument list, `error`), and the byte range is
@@ -473,8 +510,13 @@
 //! its span, and without an ID. The file ID is shown only on the root line
 //! and for spans in a different file. A block without a tail expression
 //! has no `tail` line; a missing name is shown as `<missing>` (for a
-//! binding, followed by its empty span). The line of an injected function
-//! ends with its origin ([`Ast::injection_note`]), e.g.
+//! binding, followed by its empty span). A parameter list has a `param`
+//! line for each parameter, with its `name` and `type` as children. The
+//! `unsafe` of an extern declaration is the line `unsafe @ <start>..<end>`
+//! before its name, without an ID; a declaration without `unsafe` has no
+//! such line. An unsafe block has its block as the child `body`. The line
+//! of an injected function or extern declaration ends with its origin
+//! ([`Ast::injection_note`]), e.g.
 //! `function: fn1 @ 66..97 injected by comptime@5:1 at 6:5`; its other
 //! lines are as usual, with the spans of their tokens inside the literal.
 //! [`Ast::dump_with_block_notes`] also ends the line of chosen compile-time
@@ -515,6 +557,33 @@
 //!   token: Whitespace " " @ 39..40
 //!   token: Ident "answer" @ 40..46
 //!   token: Whitespace " " @ 46..47
+//! ```
+//!
+//! The reference program of Milestone 3a.1 (decision 0017, Examples),
+//! `unsafe extern function putchar(c: I32) ~> I32;` and a `main` whose
+//! body is `unsafe { putchar(72); putchar(105); putchar(10); 0 }`, is
+//! dumped as (the statements of the unsafe block shortened):
+//!
+//! ```text
+//! extern function: extern0 @ 0..46
+//!   unsafe @ 0..6
+//!   name: "putchar" @ 23..30
+//!   params: params0 @ 30..38
+//!     param: param0 @ 31..37
+//!       name: "c" @ 31..32
+//!       type: type0 name "I32" @ 34..37
+//!   return type: type1 name "I32" @ 42..45
+//! function: fn0 @ 48..167
+//!   name: "main" @ 57..61
+//!   params: params1 @ 61..63
+//!   return type: type2 name "I32" @ 67..70
+//!   body: block1 @ 71..167
+//!     tail: expr10 unsafe @ 77..165
+//!       body: block0 @ 84..165
+//!         statement: stmt0 expression @ 94..106
+//!           expression: expr2 call @ 94..105
+//!         …
+//!         tail: expr9 int 0 @ 158..159
 //! ```
 //!
 //! The reference program
@@ -594,13 +663,13 @@ mod provenance;
 
 pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack, comptime_name};
 pub use id::{
-    BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId,
-    StmtId, TypeExprId,
+    BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FunctionId, NodeId,
+    NodeKind, ParamId, ParamListId, StmtId, TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::{lower, lower_injected};
 pub use node::{
-    ArgumentList, Binding, Block, ComptimeBlock, Expr, Function, Ident, ParamList, Stmt, Token,
-    TokenSequence, TypeExpr,
+    ArgumentList, Binding, Block, ComptimeBlock, Expr, ExternFunction, Function, Ident, Param,
+    ParamList, Stmt, Token, TokenSequence, TypeExpr,
 };
 pub use provenance::Provenance;

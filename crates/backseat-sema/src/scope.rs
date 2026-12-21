@@ -193,6 +193,7 @@ impl BodyScopes {
                 }
                 Some(
                     Expr::Call { .. }
+                    | Expr::Unsafe { .. }
                     | Expr::IntLiteral(_)
                     | Expr::Unit
                     | Expr::TokenSequence(_)

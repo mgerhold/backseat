@@ -1622,6 +1622,7 @@ fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
             }
             Some(
                 Expr::Call { .. }
+                | Expr::Unsafe { .. }
                 | Expr::IntLiteral(_)
                 | Expr::Name(_)
                 | Expr::Unit

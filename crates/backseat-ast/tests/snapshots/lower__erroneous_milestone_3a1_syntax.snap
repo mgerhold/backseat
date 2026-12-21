@@ -1,0 +1,172 @@
+---
+source: crates/backseat-ast/tests/lower.rs
+assertion_line: 1201
+expression: "render_all(&[\"extern function f() ~> I32;\\nunsafe function g() ~> I32 { 0 }\",\n\"function h(x) ~> I32 { 0 }\\nfunction k(: I32) ~> I32 { 0 }\",\n\"function m(a: , b: I32, 3, c d: I32,) ~> I32 { 0 }\\nfunction n(a: I32,,) ~> I32 { 0 }\",\n\"unsafe extern function p(x: I32) ~> I32 { 0 }\\nunsafe extern function q\",\n\"unsafe extern function r() ~> ;\\nunsafe extern function s ~> I32;\",\n\"function main() ~> I32 { unsafe 0 }\\nfunction t() ~> I32 { unsafe { f }() }\",\n\"function u() ~> I32 { unsafe { unsafe { 0 } } }\\nfunction v() ~> I32 { unsafe { 1\",])"
+---
+--- source ---
+extern function f() ~> I32;
+unsafe function g() ~> I32 { 0 }
+--- ast ---
+file @ file #0 0..60
+  extern function: extern0 @ 0..27
+    name: "f" @ 16..17
+    params: params0 @ 17..19
+    return type: type0 name "I32" @ 23..26
+  function: fn0 @ 28..60
+    name: "g" @ 44..45
+    params: params1 @ 45..47
+    return type: type1 name "I32" @ 51..54
+    body: block0 @ 55..60
+      tail: expr0 int 0 @ 57..58
+--- syntax diagnostics ---
+extern functions must be declared `unsafe` @ 0..6
+unsafe functions are not supported yet @ 35..43
+
+--- source ---
+function h(x) ~> I32 { 0 }
+function k(: I32) ~> I32 { 0 }
+--- ast ---
+file @ file #0 0..57
+  function: fn0 @ 0..26
+    name: "h" @ 9..10
+    params: params0 @ 10..13
+      param: param0 @ 11..12
+        name: "x" @ 11..12
+        type: type0 error @ 12..12
+    return type: type1 name "I32" @ 17..20
+    body: block0 @ 21..26
+      tail: expr0 int 0 @ 23..24
+  function: fn1 @ 27..57
+    name: "k" @ 36..37
+    params: params1 @ 37..44
+      param: param1 @ 38..43
+        name: <missing>
+        type: type2 error @ 38..43
+    return type: type3 name "I32" @ 48..51
+    body: block1 @ 52..57
+      tail: expr1 int 0 @ 54..55
+--- syntax diagnostics ---
+expected `:`, found `)` @ 12..13
+expected a parameter or `)`, found `:` @ 38..39
+
+--- source ---
+function m(a: , b: I32, 3, c d: I32,) ~> I32 { 0 }
+function n(a: I32,,) ~> I32 { 0 }
+--- ast ---
+file @ file #0 0..84
+  function: fn0 @ 0..50
+    name: "m" @ 9..10
+    params: params0 @ 10..37
+      param: param0 @ 11..13
+        name: "a" @ 11..12
+        type: type0 error @ 13..13
+      param: param1 @ 16..22
+        name: "b" @ 16..17
+        type: type1 name "I32" @ 19..22
+      param: param2 @ 24..25
+        name: <missing>
+        type: type2 error @ 24..25
+      param: param3 @ 27..35
+        name: <missing>
+        type: type3 error @ 27..35
+    return type: type4 name "I32" @ 41..44
+    body: block0 @ 45..50
+      tail: expr0 int 0 @ 47..48
+  function: fn1 @ 51..84
+    name: "n" @ 60..61
+    params: params1 @ 61..71
+      param: param4 @ 62..68
+        name: "a" @ 62..63
+        type: type5 name "I32" @ 65..68
+    return type: type6 name "I32" @ 75..78
+    body: block1 @ 79..84
+      tail: expr1 int 0 @ 81..82
+--- syntax diagnostics ---
+expected a type name, found `,` @ 14..15
+expected a parameter or `)`, found `,` @ 69..70
+
+--- source ---
+unsafe extern function p(x: I32) ~> I32 { 0 }
+unsafe extern function q
+--- ast ---
+file @ file #0 0..70
+  extern function: extern0 @ 0..45
+    unsafe @ 0..6
+    name: "p" @ 23..24
+    params: params0 @ 24..32
+      param: param0 @ 25..31
+        name: "x" @ 25..26
+        type: type0 name "I32" @ 28..31
+    return type: type1 name "I32" @ 36..39
+  extern function: extern1 @ 46..70
+    unsafe @ 46..52
+    name: "q" @ 69..70
+    params: params1 @ 70..70
+    return type: type2 error @ 70..70
+--- syntax diagnostics ---
+expected `;`, found `{` @ 40..41
+expected `(`, found end of file @ 70..70
+
+--- source ---
+unsafe extern function r() ~> ;
+unsafe extern function s ~> I32;
+--- ast ---
+file @ file #0 0..64
+  extern function: extern0 @ 0..31
+    unsafe @ 0..6
+    name: "r" @ 23..24
+    params: params0 @ 24..26
+    return type: type0 error @ 29..29
+  extern function: extern1 @ 32..64
+    unsafe @ 32..38
+    name: "s" @ 55..56
+    params: params1 @ 56..56
+    return type: type1 name "I32" @ 60..63
+--- syntax diagnostics ---
+expected a type name, found `;` @ 30..31
+expected `(`, found `~>` @ 57..59
+
+--- source ---
+function main() ~> I32 { unsafe 0 }
+function t() ~> I32 { unsafe { f }() }
+--- ast ---
+file @ file #0 0..74
+  function: fn0 @ 0..35
+    name: "main" @ 9..13
+    params: params0 @ 13..15
+    return type: type0 name "I32" @ 19..22
+    body: block0 @ 23..35
+      tail: expr0 error @ 25..33
+  function: fn1 @ 36..74
+    name: "t" @ 45..46
+    params: params1 @ 46..48
+    return type: type1 name "I32" @ 52..55
+    body: block1 @ 56..74
+      tail: expr1 error @ 58..72
+--- syntax diagnostics ---
+expected `{`, found `0` @ 32..33
+expected `;` or `}`, found `(` @ 70..71
+
+--- source ---
+function u() ~> I32 { unsafe { unsafe { 0 } } }
+function v() ~> I32 { unsafe { 1
+--- ast ---
+file @ file #0 0..80
+  function: fn0 @ 0..47
+    name: "u" @ 9..10
+    params: params0 @ 10..12
+    return type: type0 name "I32" @ 16..19
+    body: block2 @ 20..47
+      tail: expr2 unsafe @ 22..45
+        body: block1 @ 29..45
+          tail: expr1 unsafe @ 31..43
+            body: block0 @ 38..43
+              tail: expr0 int 0 @ 40..41
+  function: fn1 @ 48..80
+    name: "v" @ 57..58
+    params: params1 @ 58..60
+    return type: type1 name "I32" @ 64..67
+    body: block3 @ 68..80
+      tail: expr3 error @ 70..80
+--- syntax diagnostics ---
+unclosed `{` @ 68..69

@@ -556,8 +556,14 @@ function main() ~> I32 {
 ";
 
 #[test]
+fn dumps_ast_of_first_output_program() {
+    // Extern declarations, parameters and unsafe blocks in the AST (#251).
+    insta::assert_snapshot!(dump_program("hi.bs", FIRST_OUTPUT_PROGRAM, &["ast"]));
+}
+
+#[test]
 fn syntax_stages_show_the_milestone_3a1_syntax_and_later_stages_fail_loudly() {
-    // The new keywords, the `:` and the new nodes appear in the dumps (#250).
+    // The new keywords, the `:` and the new nodes appear in the dumps (#250, #251).
     let tokens = dump_program("hi.bs", FIRST_OUTPUT_PROGRAM, &["tokens"]);
     for token in [
         "UnsafeKw@0..6 \"unsafe\"",
@@ -574,8 +580,9 @@ fn syntax_stages_show_the_milestone_3a1_syntax_and_later_stages_fail_loudly() {
     ] {
         assert!(cst.contains(node), "{node}:\n{cst}");
     }
-    // Until #251, the AST has no nodes for the new syntax: checking reports nothing, and every
-    // stage that needs BIR stops with an internal error instead of compiling it silently.
+    // Until #253, semantic analysis does not support extern declarations and unsafe blocks:
+    // checking reports nothing, and every stage that needs BIR stops with an internal error
+    // instead of compiling the program without them.
     let workspace = Workspace::with_file("hi.bs", FIRST_OUTPUT_PROGRAM);
     let check = workspace.backseat(&["check", "hi.bs"]);
     assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
@@ -585,7 +592,8 @@ fn syntax_stages_show_the_milestone_3a1_syntax_and_later_stages_fail_loudly() {
         let error = stderr(&output);
         assert!(
             error.contains(
-                "[E0034] Error: internal compiler error: type0 is an error-recovery artifact"
+                "[E0034] Error: internal compiler error: extern0 is not supported by semantic \
+                 analysis yet"
             ),
             "{args:?}:\n{error}"
         );

@@ -13,8 +13,8 @@ use std::collections::HashMap;
 
 use backseat_ast::{
     ArgumentList, Ast, AstError, Block, BlockId, ComptimeBlock, ComptimeBlockId, DeclId,
-    DeclPosition, Expr, ExprId, ExprSlot, FunctionId, Ident, IntValue, NodeId, Stmt, StmtId,
-    TokenSequence, lower,
+    DeclPosition, Expr, ExprId, ExprSlot, ExternFunction, ExternFunctionId, FunctionId, Ident,
+    IntValue, NodeId, Param, ParamList, Stmt, StmtId, TokenSequence, TypeExpr, lower,
 };
 use backseat_base::{LineIndex, SourceMap};
 use common::{alloc_function, call, int, provenance, roots, tail};
@@ -446,6 +446,253 @@ fn unit_and_token_sequence_literals_have_no_slots() {
     let replacement = int(&mut ast, 2);
     ast.replace_expr(unit, replacement).unwrap();
     assert_eq!(ast.parent(unit), None);
+}
+
+// Extern declarations, parameters and unsafe blocks (decision 0017).
+
+/// Allocates a detached extern declaration `unsafe extern function name(c: I32) ~> I32;`.
+fn alloc_extern(ast: &mut Ast, name: &str) -> ExternFunctionId {
+    let ty = ast
+        .alloc_type_expr(TypeExpr::Name("I32".into()), provenance(1))
+        .unwrap();
+    let param = ast
+        .alloc_param(
+            Param::new(Some(Ident::new("c", provenance(1))), ty),
+            provenance(1),
+        )
+        .unwrap();
+    let params = ast
+        .alloc_param_list(ParamList::with_params(vec![param]), provenance(1))
+        .unwrap();
+    let return_type = ast
+        .alloc_type_expr(TypeExpr::Name("I32".into()), provenance(2))
+        .unwrap();
+    let function = ExternFunction::new(
+        Some(Ident::new(name, provenance(3))),
+        params,
+        return_type,
+        provenance(0).span(),
+    );
+    ast.alloc_extern_function(function, provenance(0)).unwrap()
+}
+
+#[test]
+fn extern_declarations_are_declarations_of_the_file_root() {
+    let mut ast = program();
+    let [a, b, c] = roots(&ast)[..] else { panic!() };
+    let putchar = alloc_extern(&mut ast, "putchar");
+    let content = ast.extern_function(putchar).cloned().unwrap();
+    // Allocated detached, with its parameters adopted.
+    assert_eq!(ast.parent(putchar), None);
+    assert_eq!(ast.parent(content.params()), Some(putchar.into()));
+    assert_eq!(ast.parent(content.return_type()), Some(putchar.into()));
+    let [param] = ast.param_list(content.params()).unwrap().params()[..] else {
+        panic!()
+    };
+    assert_eq!(ast.parent(param), Some(content.params().into()));
+    let ty = ast.param(param).unwrap().ty();
+    assert_eq!(ast.parent(ty), Some(param.into()));
+    assert_eq!(ast.extern_functions().count(), 0);
+
+    // Insert, move, remove and replace like any declaration.
+    let decls = |ast: &Ast| ast.decls().collect::<Vec<_>>();
+    ast.insert_decl(putchar.into(), DeclPosition::Before(b.into()))
+        .unwrap();
+    let expected: [DeclId; 4] = [a.into(), putchar.into(), b.into(), c.into()];
+    assert_eq!(decls(&ast), expected);
+    assert_eq!(ast.parent(putchar), Some(NodeId::Root));
+    // `functions` skips extern declarations, and `extern_functions` skips functions.
+    assert_eq!(roots(&ast), [a, b, c]);
+    let externs: Vec<_> = ast.extern_functions().map(|(id, _)| id).collect();
+    assert_eq!(externs, [putchar]);
+    let blocks: Vec<_> = ast.comptime_blocks().map(|(id, _)| id).collect();
+    assert_eq!(blocks, []);
+
+    ast.move_decl(putchar.into(), DeclPosition::End).unwrap();
+    assert_eq!(decls(&ast).last(), Some(&DeclId::from(putchar)));
+    ast.remove_decl(putchar.into()).unwrap();
+    assert_eq!(ast.parent(putchar), None);
+    assert_eq!(ast.extern_function(putchar), Some(&content));
+    ast.replace_decl(a.into(), putchar.into()).unwrap();
+    assert_eq!(decls(&ast)[0], DeclId::from(putchar));
+    assert_eq!(ast.parent(a), None);
+
+    // Renaming keeps the ID, the subtree and the position.
+    let name = Ident::new("puts", provenance(4));
+    ast.rename_extern_function(putchar, Some(name.clone()))
+        .unwrap();
+    let renamed = ast.extern_function(putchar).unwrap();
+    assert_eq!(renamed.name(), Some(&name));
+    assert_eq!(renamed.params(), content.params());
+    assert_eq!(renamed.unsafe_span(), content.unsafe_span());
+    assert_eq!(decls(&ast)[0], DeclId::from(putchar));
+    ast.rename_extern_function(putchar, None).unwrap();
+    assert_eq!(ast.extern_function(putchar).unwrap().name(), None);
+}
+
+#[test]
+fn extern_declaration_and_parameter_edits_reject_violated_preconditions() {
+    let mut ast = program();
+    let putchar = alloc_extern(&mut ast, "putchar");
+    let content = ast.extern_function(putchar).cloned().unwrap();
+    let [param] = ast.param_list(content.params()).unwrap().params()[..] else {
+        panic!()
+    };
+    let ty = ast.param(param).unwrap().ty();
+    // IDs past the end of this store's arenas.
+    let (unknown_extern, unknown_param) = {
+        let mut larger = ast.clone();
+        let unknown_extern = alloc_extern(&mut larger, "unknown");
+        let content = larger.extern_function(unknown_extern).unwrap();
+        let unknown_param = larger.param_list(content.params()).unwrap().params()[0];
+        (unknown_extern, unknown_param)
+    };
+    let before = ast.clone();
+    assert_eq!(
+        ast.rename_extern_function(unknown_extern, None),
+        Err(AstError::UnknownNode {
+            node: unknown_extern.into()
+        })
+    );
+    assert_eq!(
+        ast.insert_decl(unknown_extern.into(), DeclPosition::End),
+        Err(AstError::UnknownNode {
+            node: unknown_extern.into()
+        })
+    );
+    assert_eq!(ast.extern_function(unknown_extern), None);
+    assert_eq!(ast.param(unknown_param), None);
+    assert_eq!(ast.provenance(unknown_param), None);
+    assert_eq!(ast.parent(unknown_param), None);
+    // Children that do not exist, already have a parent or occur twice.
+    assert_eq!(
+        ast.alloc_param_list(ParamList::with_params(vec![unknown_param]), provenance(0)),
+        Err(AstError::UnknownNode {
+            node: unknown_param.into()
+        })
+    );
+    assert_eq!(
+        ast.alloc_param_list(ParamList::with_params(vec![param]), provenance(0)),
+        Err(AstError::Attached { node: param.into() })
+    );
+    assert_eq!(
+        ast.alloc_param(Param::new(None, ty), provenance(0)),
+        Err(AstError::Attached { node: ty.into() })
+    );
+    let new_ty = ast.alloc_type_expr(TypeExpr::Error, provenance(0)).unwrap();
+    let new_param = ast
+        .alloc_param(Param::new(None, new_ty), provenance(0))
+        .unwrap();
+    let before_twice = ast.clone();
+    assert_eq!(
+        ast.alloc_param_list(
+            ParamList::with_params(vec![new_param, new_param]),
+            provenance(0)
+        ),
+        Err(AstError::Attached {
+            node: new_param.into()
+        })
+    );
+    assert_eq!(ast, before_twice);
+    let new_params = ast
+        .alloc_param_list(ParamList::new(), provenance(0))
+        .unwrap();
+    assert_eq!(
+        ast.alloc_extern_function(
+            ExternFunction::new(None, new_params, content.return_type(), None),
+            provenance(0)
+        ),
+        Err(AstError::Attached {
+            node: content.return_type().into()
+        })
+    );
+    assert_eq!(
+        ast.alloc_extern_function(
+            ExternFunction::new(None, content.params(), new_ty, None),
+            provenance(0)
+        ),
+        Err(AstError::Attached {
+            node: content.params().into()
+        })
+    );
+    // The building method is refused inside a transaction.
+    let return_type = ast.alloc_type_expr(TypeExpr::Error, provenance(0)).unwrap();
+    let built = ExternFunction::new(None, new_params, return_type, None);
+    let before_add = ast.clone();
+    assert_eq!(
+        ast.add_extern_function(built.clone(), provenance(0)),
+        Err(AstError::TransactionActive)
+    );
+    assert_eq!(ast, before_add);
+    // Outside the transaction, it appends the declaration to the file root.
+    ast.commit().unwrap();
+    let added = ast.add_extern_function(built, provenance(0)).unwrap();
+    assert_eq!(ast.decls().last(), Some(DeclId::from(added)));
+    assert_eq!(ast.parent(added), Some(NodeId::Root));
+    assert_eq!(
+        ast.rename_extern_function(added, None),
+        Err(AstError::NoTransaction)
+    );
+    assert_ne!(ast, before);
+}
+
+#[test]
+fn the_body_of_an_unsafe_block_is_a_block_with_slots_of_its_own() {
+    let body_of = body;
+    let mut ast = program();
+    let literal = int(&mut ast, 1);
+    let body = ast
+        .alloc_block(Block::new(Some(literal)), provenance(0))
+        .unwrap();
+    let unsafe_block = ast
+        .alloc_expr(Expr::Unsafe { body }, provenance(0))
+        .unwrap();
+    assert_eq!(ast.parent(body), Some(unsafe_block.into()));
+    assert_eq!(ast.parent(literal), Some(body.into()));
+    // The body cannot get a second parent.
+    assert_eq!(
+        ast.alloc_expr(Expr::Unsafe { body }, provenance(0)),
+        Err(AstError::Attached { node: body.into() })
+    );
+
+    // The unsafe block takes the tail of `c`.
+    let c = function(&ast, "c");
+    ast.move_expr(unsafe_block, ExprSlot::Tail(body_of(&ast, c)))
+        .unwrap();
+    assert_eq!(ast.parent(unsafe_block), Some(body_of(&ast, c).into()));
+
+    // It has no expression slots itself; its body has a tail.
+    let other = int(&mut ast, 2);
+    for slot in [
+        ExprSlot::Callee(unsafe_block),
+        ExprSlot::Operand(unsafe_block),
+        ExprSlot::Argument {
+            call: unsafe_block,
+            index: 0,
+        },
+    ] {
+        assert_eq!(ast.move_expr(other, slot), Err(AstError::NoSlot { slot }));
+    }
+    assert_eq!(
+        ast.move_expr(other, ExprSlot::Tail(body)),
+        Err(AstError::SlotOccupied {
+            slot: ExprSlot::Tail(body)
+        })
+    );
+    ast.replace_expr(literal, other).unwrap();
+    assert_eq!(ast.block(body).unwrap().tail(), Some(other));
+    assert_eq!(ast.parent(other), Some(body.into()));
+    assert_eq!(ast.parent(literal), None);
+    // Replaced, the block is detached with its body; it cannot be placed into its own body.
+    ast.replace_expr(unsafe_block, literal).unwrap();
+    assert_eq!(ast.parent(unsafe_block), None);
+    assert_eq!(ast.parent(body), Some(unsafe_block.into()));
+    assert_eq!(
+        ast.replace_expr(other, unsafe_block),
+        Err(AstError::ContainsItself {
+            node: unsafe_block.into()
+        })
+    );
 }
 
 // Insert and remove of declarations.

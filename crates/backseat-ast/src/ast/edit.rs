@@ -11,7 +11,7 @@ use std::fmt;
 
 use super::transaction::Change;
 use super::{Ast, AstError};
-use crate::id::{BlockId, DeclId, ExprId, FunctionId, NodeId, StmtId};
+use crate::id::{BlockId, DeclId, ExprId, ExternFunctionId, FunctionId, NodeId, StmtId};
 use crate::node::{Expr, Ident};
 
 /// A position in the file root, for inserting or moving a declaration.
@@ -194,6 +194,31 @@ impl Ast {
         Ok(())
     }
 
+    /// Replaces the name of an extern declaration (renaming), like
+    /// [`Ast::rename_function`] for a function.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::NoTransaction`] if no transaction is active and
+    /// [`AstError::UnknownNode`] if the extern declaration does not exist.
+    pub fn rename_extern_function(
+        &mut self,
+        function: ExternFunctionId,
+        name: Option<Ident>,
+    ) -> Result<(), AstError> {
+        self.require_transaction()?;
+        let node = self
+            .extern_functions
+            .get_mut(function.index())
+            .ok_or_else(|| AstError::UnknownNode {
+                node: function.into(),
+            })?;
+        let old = node.name().cloned();
+        node.set_name(name);
+        self.record(Change::ExternFunctionRenamed { function, old });
+        Ok(())
+    }
+
     /// Moves an attached declaration to `to` within the file root.
     ///
     /// The declaration keeps its ID and its subtree. `to` is resolved as if
@@ -354,7 +379,8 @@ impl Ast {
                     })
                 }
                 Expr::Comptime { .. } => Some(ExprSlot::Operand(parent)),
-                Expr::IntLiteral(_)
+                Expr::Unsafe { .. }
+                | Expr::IntLiteral(_)
                 | Expr::Name(_)
                 | Expr::Unit
                 | Expr::TokenSequence(_)
@@ -362,8 +388,10 @@ impl Ast {
             },
             NodeId::Root
             | NodeId::Function(_)
+            | NodeId::ExternFunction(_)
             | NodeId::ComptimeBlock(_)
             | NodeId::ParamList(_)
+            | NodeId::Param(_)
             | NodeId::TypeExpr(_)
             | NodeId::Binding(_) => None,
         }
@@ -393,6 +421,7 @@ impl Ast {
                 Expr::IntLiteral(_)
                 | Expr::Name(_)
                 | Expr::Comptime { .. }
+                | Expr::Unsafe { .. }
                 | Expr::Unit
                 | Expr::TokenSequence(_)
                 | Expr::Error => Err(AstError::NoSlot { slot }),
@@ -402,6 +431,7 @@ impl Ast {
                 Expr::IntLiteral(_)
                 | Expr::Name(_)
                 | Expr::Call { .. }
+                | Expr::Unsafe { .. }
                 | Expr::Unit
                 | Expr::TokenSequence(_)
                 | Expr::Error => Err(AstError::NoSlot { slot }),
@@ -417,6 +447,7 @@ impl Ast {
                 Expr::IntLiteral(_)
                 | Expr::Name(_)
                 | Expr::Comptime { .. }
+                | Expr::Unsafe { .. }
                 | Expr::Unit
                 | Expr::TokenSequence(_)
                 | Expr::Error => Err(AstError::NoSlot { slot }),
@@ -536,6 +567,7 @@ impl Ast {
             Expr::IntLiteral(_)
             | Expr::Name(_)
             | Expr::Comptime { .. }
+            | Expr::Unsafe { .. }
             | Expr::Unit
             | Expr::TokenSequence(_)
             | Expr::Error => None,

@@ -38,6 +38,10 @@ impl Analyzed {
         ast.decls()
             .map(|decl| match decl {
                 DeclId::Function(id) => ast.function(id).unwrap().name().unwrap().text().to_owned(),
+                DeclId::ExternFunction(id) => {
+                    let name = ast.extern_function(id).unwrap().name().unwrap().text();
+                    format!("extern {name}")
+                }
                 DeclId::ComptimeBlock(_) => "comptime".to_owned(),
             })
             .collect()

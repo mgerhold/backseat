@@ -1,6 +1,6 @@
 //! The document store: opening, changing and closing documents, version
 //! handling, unknown documents, syntax diagnostics and document symbols,
-//! including every prefix of the reference program.
+//! including every prefix of the reference programs.
 #![cfg(test)]
 
 use backseat_base::{LineCol, Span, TextRange, TextSize};
@@ -11,6 +11,20 @@ use backseat_ide::{
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
+
+/// The reference program of Milestone 3a.1, `examples/hi.bs` (decision
+/// 0017, #244): an extern declaration and a function with an unsafe block.
+const FIRST_OUTPUT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+";
 
 /// A document identifier as the language server would pass it.
 fn id() -> DocumentId {
@@ -279,6 +293,195 @@ fn symbols_of_the_reference_program() {
 }
 
 #[test]
+fn symbols_of_the_first_output_reference_program() {
+    // The extern declaration is a function symbol from `unsafe` to `;`;
+    // its parameter is not a child symbol.
+    let mut store = DocumentStore::new();
+    let document = store.open(id(), FIRST_OUTPUT_PROGRAM, version(1)).unwrap();
+    assert!(document.diagnostics().is_empty());
+
+    let symbols = document.symbols();
+    let actual: Vec<_> = symbols
+        .iter()
+        .map(|symbol| {
+            (
+                symbol.name(),
+                symbol.kind(),
+                symbol.full_span(),
+                symbol.name_span(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (
+                "putchar",
+                SymbolKind::Function,
+                span(document, 0, 46),
+                span(document, 23, 30),
+            ),
+            (
+                "main",
+                SymbolKind::Function,
+                span(document, 48, 167),
+                span(document, 57, 61),
+            ),
+        ]
+    );
+    assert_eq!(
+        resolved_symbols(document),
+        [
+            (
+                "putchar".to_owned(),
+                "unsafe extern function putchar(c: I32) ~> I32;".to_owned(),
+                "putchar".to_owned()
+            ),
+            (
+                "main".to_owned(),
+                FIRST_OUTPUT_PROGRAM
+                    .strip_prefix("unsafe extern function putchar(c: I32) ~> I32;\n\n")
+                    .unwrap()
+                    .trim_end()
+                    .to_owned(),
+                "main".to_owned()
+            ),
+        ]
+    );
+
+    let sources = document.source_map();
+    let putchar = &symbols[0];
+    let full = sources.line_col_range(putchar.full_span()).unwrap();
+    assert_eq!(
+        (full.start(), full.end()),
+        (LineCol::new(0, 0), LineCol::new(0, 46))
+    );
+    let name = sources.line_col_range(putchar.name_span()).unwrap();
+    assert_eq!(
+        (name.start(), name.end()),
+        (LineCol::new(0, 23), LineCol::new(0, 30))
+    );
+}
+
+#[test]
+fn functions_and_extern_declarations_are_interleaved_in_source_order() {
+    let mut store = DocumentStore::new();
+    let text = "function a() ~> I32 { 1 }\n\
+                // A C function.\n\
+                unsafe extern function b() ~> Unit; // trailing\n\
+                comptime { unit }\n\
+                function c(x: I32, y: I32) ~> I32 { x }\n\
+                unsafe extern function d(x: I32) ~> I32;\n";
+    let document = store.open(id(), text, version(1)).unwrap();
+    assert!(document.diagnostics().is_empty());
+    assert_eq!(
+        resolved_symbols(document),
+        [
+            (
+                "a".to_owned(),
+                "function a() ~> I32 { 1 }".to_owned(),
+                "a".to_owned()
+            ),
+            (
+                "b".to_owned(),
+                "unsafe extern function b() ~> Unit;".to_owned(),
+                "b".to_owned()
+            ),
+            (
+                "c".to_owned(),
+                "function c(x: I32, y: I32) ~> I32 { x }".to_owned(),
+                "c".to_owned()
+            ),
+            (
+                "d".to_owned(),
+                "unsafe extern function d(x: I32) ~> I32;".to_owned(),
+                "d".to_owned()
+            ),
+        ]
+    );
+    assert!(
+        document
+            .symbols()
+            .iter()
+            .all(|symbol| symbol.kind() == SymbolKind::Function)
+    );
+}
+
+#[test]
+fn symbols_of_erroneous_extern_declarations() {
+    let mut store = DocumentStore::new();
+    // Without `unsafe`, the range starts at `extern`; a declaration without
+    // a name is skipped; without `;`, the declaration ends at its last
+    // token; a rejected `unsafe function` starts at `unsafe`.
+    let text = "extern function a() ~> I32;\n\
+                unsafe extern function (c: I32) ~> I32;\n\
+                unsafe extern function b() ~> I32\n\
+                unsafe function c() ~> I32 { 1 }\n";
+    let document = store.open(id(), text, version(1)).unwrap();
+    let codes: Vec<_> = document
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code().unwrap().as_str())
+        .collect();
+    assert_eq!(codes, ["E0052", "E0021", "E0021", "E0023"]);
+    assert_eq!(
+        resolved_symbols(document),
+        [
+            (
+                "a".to_owned(),
+                "extern function a() ~> I32;".to_owned(),
+                "a".to_owned()
+            ),
+            (
+                "b".to_owned(),
+                "unsafe extern function b() ~> I32".to_owned(),
+                "b".to_owned()
+            ),
+            (
+                "c".to_owned(),
+                "unsafe function c() ~> I32 { 1 }".to_owned(),
+                "c".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn diagnostics_of_parameters_extern_declarations_and_unsafe_blocks() {
+    // The syntax diagnostics of decision 0017 (a missing `unsafe`, a
+    // parameter without a type, `unsafe` without `{`) are reported like
+    // all others.
+    let mut store = DocumentStore::new();
+    let text = "extern function putchar(c: I32) ~> I32;\n\
+                function f(x) ~> I32 { unsafe 1 }\n";
+    let document = store.open(id(), text, version(0)).unwrap();
+    let messages: Vec<_> = document
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| {
+            let span = diagnostic.primary_label().unwrap().span();
+            (
+                diagnostic.code().unwrap().as_str(),
+                diagnostic.message(),
+                document.source_map().resolve(span).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            (
+                "E0052",
+                "extern functions must be declared `unsafe`",
+                "extern"
+            ),
+            ("E0021", "expected `:`, found `)`", ")"),
+            ("E0021", "expected `{`, found `1`", "1"),
+        ]
+    );
+}
+
+#[test]
 fn full_range_excludes_leading_comments() {
     let mut store = DocumentStore::new();
     let text = "// The answer.\n/* block */ function answer() ~> I32 { 42 } // trailing\n";
@@ -337,10 +540,15 @@ fn symbol_names_with_multi_byte_characters() {
 }
 
 #[test]
-fn every_prefix_of_the_reference_program() {
-    for program in [
-        REFERENCE_PROGRAM.to_owned(),
-        REFERENCE_PROGRAM.replace('\n', "\r\n"),
+fn every_prefix_of_the_reference_programs() {
+    for (program, expected_names) in [
+        (REFERENCE_PROGRAM.to_owned(), ["answer", "main"]),
+        (REFERENCE_PROGRAM.replace('\n', "\r\n"), ["answer", "main"]),
+        (FIRST_OUTPUT_PROGRAM.to_owned(), ["putchar", "main"]),
+        (
+            FIRST_OUTPUT_PROGRAM.replace('\n', "\r\n"),
+            ["putchar", "main"],
+        ),
     ] {
         let mut store = DocumentStore::new();
         store.open(id(), "", version(0)).unwrap();
@@ -377,7 +585,7 @@ fn every_prefix_of_the_reference_program() {
             .iter()
             .map(|symbol| symbol.name().to_owned())
             .collect();
-        assert_eq!(names, ["answer", "main"]);
+        assert_eq!(names, expected_names);
     }
 }
 
