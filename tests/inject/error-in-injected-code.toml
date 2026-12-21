@@ -1,0 +1,14 @@
+# An error in injected code does not roll the block back (decision 0014 §7): the block commits,
+# and the injected `answer` is analyzed with the program. Its unresolved call is an ordinary
+# `E0005` at the call inside the literal, labeled by provenance with the `inject` call and the
+# block. `main`'s call of `answer` resolves.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `missing` in this file"
+line = 4
+column = 13

@@ -1,0 +1,11 @@
+comptime {
+    inject(`{
+        function answer() ~> I32 {
+            missing()
+        }
+    }`);
+}
+
+function main() ~> I32 {
+    answer()
+}

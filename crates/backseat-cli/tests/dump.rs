@@ -29,18 +29,13 @@ const COMPTIME_LET_EXAMPLE: &str = concat!(
     "/../../examples/comptime-let.bs"
 );
 
-/// An equivalent of the Milestone 3a reference program `examples/inject-answer.bs` of #189
+/// The absolute path of the first Milestone 3a reference program `examples/inject-answer.bs`
 /// (decision 0016-token-sequences-and-inject, Examples): a compile-time block injects `answer`,
 /// which `main` calls.
-const INJECT_ANSWER_PROGRAM: &str = "\
-function main() ~> I32 {
-    answer()
-}
-
-comptime {
-    inject(`{ function answer() ~> I32 { 42 } }`);
-}
-";
+const INJECT_ANSWER_EXAMPLE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/inject-answer.bs"
+);
 
 /// A program with a committed block, a block that injects `helper` and is rolled back because
 /// its read of `PORT` is denied (the CLI grants nothing), and a block that is not performed
@@ -249,13 +244,13 @@ fn dumps_bir_with_comptime_units_of_comptime_let_program() {
 
 #[test]
 fn dumps_ast_of_inject_answer_program() {
-    let dump = dump_program("inject-answer.bs", INJECT_ANSWER_PROGRAM, &["ast"]);
+    let dump = dump_example(INJECT_ANSWER_EXAMPLE, &["ast"]);
     insta::assert_snapshot!(dump);
     // The constructed program: `answer` follows the block that injected it.
     assert!(
         dump.contains(
-            "comptime block: comptime0 comptime@5:1 @ 41..104 committed\n\
-             \x20   body: block1 @ 50..104\n"
+            "comptime block: comptime0 comptime@5:1 @ 41..136 committed\n\
+             \x20   body: block1 @ 50..136\n"
         ),
         "{dump}"
     );
@@ -263,7 +258,7 @@ fn dumps_ast_of_inject_answer_program() {
 
 #[test]
 fn dumps_bir_of_inject_answer_program() {
-    let dump = dump_program("inject-answer.bs", INJECT_ANSWER_PROGRAM, &["bir"]);
+    let dump = dump_example(INJECT_ANSWER_EXAMPLE, &["bir"]);
     insta::assert_snapshot!(dump);
     assert!(
         dump.contains("function fn1 answer() ~> I32 { // injected by comptime@5:1 at 6:5\n"),

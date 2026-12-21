@@ -1,0 +1,19 @@
+function emit() ~> Unit {
+    inject(`{
+        function answer() ~> I32 {
+            42
+        }
+    }`);
+}
+
+function outer() ~> Unit {
+    emit();
+}
+
+comptime {
+    outer();
+}
+
+function main() ~> I32 {
+    answer()
+}

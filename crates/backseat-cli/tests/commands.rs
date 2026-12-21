@@ -20,6 +20,15 @@ const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 const INVALID_PROGRAM: &str =
     "function answer() I32 { 42 }\nfunction main() ~> I32 { missing() }\n";
 
+/// The fixture `tests/inject/name-injected-by-later-block.bs`: a block needs a name that only a
+/// later block injects (decision 0016, Examples).
+const NAME_INJECTED_BY_LATER_BLOCK: &str =
+    include_str!("../../../tests/inject/name-injected-by-later-block.bs");
+
+/// The fixture `tests/inject/denied-capability.bs`: a block injects `helper` and then reads an
+/// environment variable, which the command line does not grant (decision 0015).
+const DENIED_CAPABILITY: &str = include_str!("../../../tests/inject/denied-capability.bs");
+
 /// Exit status for compile errors, I/O errors and linker failures.
 const EXIT_FAILURE: i32 = 1;
 
@@ -257,6 +266,36 @@ fn failing_compile_time_blocks_block_the_build() {
     );
     assert!(error.contains("recursion.bs:2:1"), "{error}");
     assert_eq!(workspace.files(), ["recursion.bs"]);
+}
+
+#[test]
+fn check_and_build_report_a_name_injected_by_a_later_block() {
+    // The kept `E0005` of the failed first block, with the label on the later block, the note
+    // and the help (the snapshot is behavior: review every change by hand).
+    let workspace = Workspace::with_file("later.bs", NAME_INJECTED_BY_LATER_BLOCK);
+    let check = workspace.backseat(&["check", "later.bs"]);
+    let error = assert_failure(&check, "E0005", "cannot find `answer` in this file");
+    insta::assert_snapshot!(error);
+    let build = workspace.backseat(&["build", "later.bs"]);
+    assert_eq!(build.status.code(), Some(EXIT_FAILURE));
+    assert_eq!(stdout(&build), "");
+    assert_eq!(stderr(&build), error, "build and check report the same");
+    assert_eq!(workspace.files(), ["later.bs"]);
+}
+
+#[test]
+fn build_reports_a_denied_capability() {
+    // The command line grants no capability, so the read is denied (`E0045`), the block rolls
+    // back its injection of `helper`, and `main`'s call of `helper` is `E0005`.
+    let workspace = Workspace::with_file("denied.bs", DENIED_CAPABILITY);
+    let build = workspace.backseat(&["build", "denied.bs"]);
+    let error = assert_failure(
+        &build,
+        "E0045",
+        "reading the environment variable `PORT` at compile time is not permitted",
+    );
+    insta::assert_snapshot!(error);
+    assert_eq!(workspace.files(), ["denied.bs"]);
 }
 
 #[test]

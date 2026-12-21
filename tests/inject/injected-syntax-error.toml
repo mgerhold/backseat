@@ -1,0 +1,14 @@
+# The injected tokens are parsed as a source file when the block's run calls `inject` through
+# `emit`. The missing `~>` is a syntax error with its primary label inside the literal
+# (decision 0016 §5): the host rejects the call, and the block rolls back with nothing inserted.
+# `emit` itself has no error.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `~>`, found `I32`"
+line = 3
+column = 27

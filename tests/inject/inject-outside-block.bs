@@ -1,0 +1,12 @@
+function emit() ~> Unit {
+    inject(`{
+        function answer() ~> I32 {
+            42
+        }
+    }`);
+}
+
+function main() ~> I32 {
+    comptime let done = emit();
+    0
+}

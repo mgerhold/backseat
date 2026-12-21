@@ -1,0 +1,15 @@
+function forty_two() ~> I32 {
+    42
+}
+
+comptime {
+    inject(`{
+        function answer() ~> I32 {
+            forty_two()
+        }
+    }`);
+}
+
+function main() ~> I32 {
+    answer()
+}

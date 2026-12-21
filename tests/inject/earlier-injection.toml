@@ -1,0 +1,10 @@
+# The second block calls `emit`, which the first block injected: a block sees what earlier
+# blocks injected (decision 0016 §8). The injected `emit` itself contains a token-sequence
+# literal and injects `answer` at the second block. The run is also interpreted (differential
+# check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

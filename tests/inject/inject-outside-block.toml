@@ -1,0 +1,12 @@
+# `inject` called by the initializer of a `comptime let`, which is an evaluation, not a block's
+# run: the host rejects the call with `E0049` (decision 0016 §3).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0049"
+message = "`inject` can only be called while a compile-time block runs"
+line = 2
+column = 5

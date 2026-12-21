@@ -71,6 +71,21 @@ cargo run -q -p backseat-cli -- dump bir examples/comptime-answer.bs
 cargo run -q -p backseat-cli -- dump bir --comptime examples/comptime-let.bs   # also the compile-time evaluation units
 ```
 
+### Injection examples
+
+Two examples generate the function `answer` at compile time ([Milestone 3a](docs/architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate), [decision 0016](docs/decisions/0016-token-sequences-and-inject.md)). In [`examples/inject-answer.bs`](examples/inject-answer.bs), a compile-time block `comptime { … }` among the declarations passes the token sequence `` `{ … }` `` to `inject`, which adds its declarations to the file; `main` calls `answer` although it comes before the block. In [`examples/inject-helper.bs`](examples/inject-helper.bs), the block calls the ordinary function `emit`, which calls `inject`; the declaration is injected at the block that started the call. Both exit with 42, and the dumps show the injected function with its origin:
+
+```sh
+cargo run -q -p backseat-cli -- build examples/inject-answer.bs -o target/inject-answer
+./target/inject-answer
+echo $?   # 42
+cargo run -q -p backseat-cli -- dump bir examples/inject-helper.bs
+# function fn1 answer() ~> I32 { // injected by comptime@9:1 at 2:5
+cargo run -q -p backseat-cli -- dump ast examples/inject-answer.bs   # also the outcome of each block
+```
+
+A block that fails, for example because of a duplicate declaration or a denied capability, rolls back everything it injected. Compile-time code reaches host resources only through capabilities granted by the driver API; the command line grants none, so `read_env` fails with `E0045` there. The fixtures in [`tests/inject/`](tests/inject/) show these cases with their diagnostics.
+
 ### Using the CLI
 
 In the commands below, `backseat` stands for the built executable `target/debug/backseat` (after `cargo build`) or for `cargo run -q -p backseat-cli --`.

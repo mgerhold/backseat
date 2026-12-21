@@ -1,0 +1,10 @@
+# The block injects `answer` and then calls `check`, whose body calls `answer`. `check` is
+# analyzed when the block's run needs it, after the injection, so a query inside the active
+# transaction sees the block's own modification (decision 0014 §5; roadmap §5.1, criterion 5).
+# The run is also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

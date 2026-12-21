@@ -88,8 +88,14 @@ fn example(name: &str) -> PathBuf {
 
 #[test]
 fn compile_time_examples_check_without_diagnostics() {
-    // The reference programs of Milestone 2 (decision 0009). Checking evaluates them.
-    for name in ["comptime-answer.bs", "comptime-let.bs"] {
+    // The reference programs of Milestone 2 (decision 0009) and Milestone 3a (decision 0016).
+    // Checking evaluates them and runs their compile-time blocks.
+    for name in [
+        "comptime-answer.bs",
+        "comptime-let.bs",
+        "inject-answer.bs",
+        "inject-helper.bs",
+    ] {
         let compilation = Compilation::load(example(name)).unwrap();
         assert_eq!(compilation.diagnostics().unwrap(), [], "{name}");
     }

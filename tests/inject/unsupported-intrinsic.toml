@@ -1,0 +1,13 @@
+# Only the intrinsics `inject` and `read_env` exist. Any other name is not resolved, so an
+# unsupported intrinsic is rejected by name resolution before anything runs (roadmap §5.1,
+# criterion 11; decision 0015 §1).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `read_file` in this file"
+line = 2
+column = 5

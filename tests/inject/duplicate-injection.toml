@@ -1,0 +1,21 @@
+# The second call of `inject` injects `answer` again, which the file already declares: `E0004`
+# at the injected name, and the block fails (decision 0016 §6). The block rolls back and also
+# detaches `helper`, which the first call injected (all or nothing, decision 0014 §2), so the
+# final analysis reports a plain `E0005` for `main`'s call of `helper`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "function `answer` is defined more than once"
+line = 12
+column = 18
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `helper`"
+line = 19
+column = 5

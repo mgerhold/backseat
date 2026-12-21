@@ -1,0 +1,22 @@
+# Reading an environment variable needs the capability `ReadEnv`, and the default execution
+# policy grants none (as the command line), so the host refuses the read: `E0045` (decision 0015
+# §2–§4; roadmap §5.1, criterion 11). The refusal fails the block, which rolls back its
+# injection of `helper`, so `main`'s call of `helper` is `E0005`. The granted path is tested
+# through the driver API (`crates/backseat-driver/tests/capabilities.rs`).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0045"
+message = "reading the environment variable `PORT` at compile time is not permitted"
+line = 7
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `helper`"
+line = 11
+column = 5

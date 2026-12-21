@@ -1,0 +1,12 @@
+# `inject` cannot generate a compile-time block (decision 0016 §4, decision 0013 §1): `E0023`
+# at the injected `comptime`, and the block rolls back.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "injecting compile-time blocks is not supported yet"
+line = 3
+column = 9
