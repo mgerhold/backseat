@@ -9,14 +9,16 @@ SourceFile@0..38
     Ident@9..13 "main"
     ParameterList@13..24
       LParen@13..14 "("
-      ErrorNode@14..23
+      Parameter@14..15
         Ident@14..15 "x"
-        Comma@15..16 ","
-        Whitespace@16..17 " "
+      Comma@15..16 ","
+      Whitespace@16..17 " "
+      Parameter@17..23
         Ident@17..18 "y"
         Punct@18..19 ":"
         Whitespace@19..20 " "
-        Ident@20..23 "I32"
+        TypeName@20..23
+          Ident@20..23 "I32"
       RParen@23..24 ")"
     Whitespace@24..25 " "
     ReturnType@25..31
@@ -33,6 +35,5 @@ SourceFile@0..38
         Whitespace@36..37 " "
       RBrace@37..38 "}"
 --- diagnostics ---
-error: parameters are not supported yet @ 14..23 "x, y: I32"
-  label: not supported yet
-  help: Milestone 1 supports only functions without parameters: `()`
+error: expected `:`, found `,` @ 15..16 ","
+  label: expected `:`

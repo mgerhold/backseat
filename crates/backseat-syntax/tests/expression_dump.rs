@@ -28,6 +28,50 @@ const INJECT_ANSWER_PROGRAM: &str = include_str!("../../../examples/inject-answe
 /// (decision 0016, Examples).
 const INJECT_HELPER_PROGRAM: &str = include_str!("../../../examples/inject-helper.bs");
 
+/// The reference program of Milestone 3a.1 (decision 0017, Examples;
+/// `examples/hi.bs` once #255 adds it).
+const FIRST_OUTPUT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+";
+
+/// The example `pick` of decision 0017 (Examples): parameters at runtime
+/// and at compile time.
+const PICK_PROGRAM: &str = "function pick(first: I32, second: I32) ~> I32 {
+    second
+}
+
+function main() ~> I32 {
+    comptime let chosen = pick(1, 42);
+    pick(7, comptime chosen)
+}
+";
+
+/// The example `print` of decision 0017 (Examples): a helper with a
+/// parameter.
+const PRINT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function print(c: I32) ~> Unit {
+    unsafe {
+        putchar(c);
+    }
+}
+
+function main() ~> I32 {
+    print(72);
+    print(105);
+    print(10);
+    0
+}
+";
+
 /// Renders the CST dump of `parse`, the result of parsing `text` in
 /// `sources`, followed by its diagnostics (message, primary label range and
 /// text, label text, secondary labels, help texts).
@@ -437,4 +481,36 @@ fn unclosed_token_sequence_in_a_block() {
 #[test]
 fn token_sequence_after_an_expression() {
     insta::assert_snapshot!(render_body("f() `{ x }`"));
+}
+
+#[test]
+fn first_output_reference_program() {
+    insta::assert_snapshot!(render(FIRST_OUTPUT_PROGRAM));
+}
+
+#[test]
+fn parameters_example() {
+    insta::assert_snapshot!(render(PICK_PROGRAM));
+}
+
+#[test]
+fn helper_with_a_parameter_example() {
+    insta::assert_snapshot!(render(PRINT_PROGRAM));
+}
+
+#[test]
+fn unsafe_blocks_in_every_expression_position() {
+    insta::assert_snapshot!(render(
+        "function main() ~> I32 {\n    unsafe { f(); };\n    comptime let x = unsafe { g() };\n    \
+         f(unsafe { 1 }, comptime unsafe { 2 })\n}\ncomptime { unsafe { h(); } }"
+    ));
+}
+
+#[test]
+fn erroneous_unsafe_blocks() {
+    insta::assert_snapshot!(render(
+        "function a() ~> I32 { unsafe { f }() }\nfunction b() ~> I32 { unsafe putchar(72) }\n\
+         function c() ~> I32 { unsafe { comptime let x = 1; x } 0 }\n\
+         function d() ~> I32 { unsafe { f(); } 0 }\nfunction e() ~> I32 { unsafe }"
+    ));
 }

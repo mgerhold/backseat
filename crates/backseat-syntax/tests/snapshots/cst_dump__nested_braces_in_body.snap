@@ -32,5 +32,6 @@ SourceFile@0..34
   ErrorNode@33..34
     Ident@33..34 "x"
 --- diagnostics ---
-error: expected `function` or `comptime`, found `x` @ 33..34 "x"
-  label: expected `function` or `comptime`
+error: expected a declaration, found `x` @ 33..34 "x"
+  label: expected a declaration
+  help: a declaration starts with `function`, `unsafe extern function` or `comptime`

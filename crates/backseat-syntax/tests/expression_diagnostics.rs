@@ -454,6 +454,12 @@ fn diagnostics_have_the_code_of_their_cause() {
         (diagnostics(&body("comptime { 1 }")), "E0023"),
         (diagnostics("comptime { let x = 1; }"), "E0023"),
         (diagnostics("comptime { comptime let x = 1; }"), "E0023"),
+        (
+            diagnostics(&body("unsafe { comptime let x = 1; }")),
+            "E0023",
+        ),
+        (diagnostics(&body("unsafe putchar(1)")), "E0021"),
+        (diagnostics(&body("unsafe { f }()")), "E0021"),
         // Unsupported operator.
         (diagnostics(&body("1 + 2")), "E0024"),
         (diagnostics(&body("-1")), "E0024"),
@@ -946,4 +952,285 @@ fn unit_literal() {
     for contents in ["unit", "unit;", "f(unit)", "unit()", "comptime unit"] {
         assert_eq!(diagnostics(&body(contents)), [], "{contents:?}");
     }
+}
+
+/// The reference program of Milestone 3a.1 (decision 0017, Examples;
+/// `examples/hi.bs` once #255 adds it).
+const FIRST_OUTPUT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+";
+
+#[test]
+fn valid_unsafe_blocks_have_no_diagnostics() {
+    // Decision 0017, §5: an unsafe block is allowed wherever an expression
+    // is: as the tail, as a statement with `;`, as an argument, as the
+    // operand of `comptime`, as an initializer and inside a compile-time
+    // block.
+    for contents in [
+        "unsafe { }",
+        "unsafe { 0 }",
+        "unsafe { f(); g(); 0 }",
+        "unsafe { f(); }",
+        "unsafe { f(); }; 0",
+        "unsafe { f() }; unsafe { g() }",
+        "f(unsafe { 1 }, unsafe { g(); 2 },)",
+        "comptime unsafe { f() }",
+        "comptime let x = unsafe { f() }; comptime x",
+        "unsafe { unsafe { 1 } }",
+        "unsafe { f(unsafe { 1 }) }",
+        "unsafe /* a */ { /* b */ f() /* c */ }",
+        "unsafe { `{ unsafe { } }` }",
+        "unsafes",
+    ] {
+        assert_eq!(diagnostics(&body(contents)), [], "{contents:?}");
+    }
+    for text in [
+        FIRST_OUTPUT_PROGRAM,
+        "comptime { unsafe { f(); } }",
+        "comptime { unsafe { f() } }",
+        "comptime { f(unsafe { 1 }); }",
+    ] {
+        assert_eq!(diagnostics(text), [], "{text:?}");
+    }
+}
+
+#[test]
+fn unsafe_block_as_a_statement_needs_a_semicolon() {
+    // Decision 0017, §5 (owner, review C, provisional): no exception for
+    // block-like expressions.
+    assert_single(
+        "unsafe { f(); } 0",
+        "expected `;` or `}`, found `0`",
+        16,
+        "0",
+    );
+    assert_eq!(
+        diagnostics(&body("unsafe { f(); } 0"))[0].help(),
+        ["end the statement before it with `;`"]
+    );
+    assert_single(
+        "unsafe { f(); } unsafe { g(); }",
+        "expected `;` or `}`, found `unsafe`",
+        16,
+        "unsafe",
+    );
+    let text = "comptime { unsafe { f(); } g(); }";
+    assert_single_in(
+        text,
+        &diagnostics(text),
+        "expected `;` or `}`, found `g`",
+        27,
+        "g",
+    );
+}
+
+#[test]
+fn unsafe_block_takes_no_call_suffix() {
+    // Decision 0017, §5: an unsafe block is not a primary.
+    assert_single("unsafe { f }()", "expected `;` or `}`, found `(`", 12, "(");
+    assert_single(
+        "g(unsafe { f }())",
+        "expected `,` or `)`, found `(`",
+        14,
+        "(",
+    );
+    assert_single(
+        "comptime unsafe { f }()",
+        "expected `;` or `}`, found `(`",
+        21,
+        "(",
+    );
+    // Without a call operator, a `(` after an expression stays an
+    // unsupported operator.
+    let text = body("f()");
+    let diagnostics = diagnostics_with(&text, &OperatorEnvironment::new());
+    assert_single_in(&text, &diagnostics, "unsupported operator `(`", at(1), "(");
+}
+
+#[test]
+fn unsafe_without_a_block() {
+    // Decision 0017, §5 and §11: `E0021` on the token after `unsafe`.
+    let help = "an unsafe block is written `unsafe { … }`";
+    for (contents, found, offset) in [
+        ("unsafe putchar(72)", "putchar", 7),
+        ("unsafe 0", "0", 7),
+        ("f(unsafe 1)", "1", 9),
+        ("comptime unsafe ;", ";", 16),
+        ("unsafe function f() ~> I32 { 0 }", "function", 7),
+    ] {
+        assert_single(
+            contents,
+            &format!("expected `{{`, found `{found}`"),
+            offset,
+            found,
+        );
+        let text = body(contents);
+        assert_eq!(diagnostics(&text)[0].help(), [help], "{contents:?}");
+        assert_eq!(
+            diagnostics(&text)[0].primary_label().unwrap().message(),
+            Some("expected `{`")
+        );
+    }
+    // At the end of the body, the label is on its `}`.
+    assert_single("unsafe", "expected `{`, found `}`", 7, "}");
+    assert_eq!(diagnostics(&body("unsafe"))[0].help(), [help]);
+    let text = "comptime { unsafe }";
+    assert_single_in(text, &diagnostics(text), "expected `{`, found `}`", 18, "}");
+    // At the end of an unclosed body, the unclosed `{` is reported.
+    let messages: Vec<_> = diagnostics("function main() ~> I32 { unsafe")
+        .iter()
+        .map(|diagnostic| diagnostic.message().to_owned())
+        .collect();
+    assert_eq!(messages, ["unclosed `{`"]);
+}
+
+#[test]
+fn extern_declaration_in_a_body() {
+    // Decision 0017, §3 and §11: in a body, an unsafe block or a
+    // compile-time block.
+    let message = "expected `{`, found `extern`";
+    let help = "extern functions are declared among the declarations of the file";
+    for text in [
+        body("unsafe extern function putchar(c: I32) ~> I32; 0"),
+        body("unsafe { unsafe extern function putchar(c: I32) ~> I32; }"),
+        "comptime { unsafe extern function putchar(c: I32) ~> I32; }".to_owned(),
+    ] {
+        let diagnostics = diagnostics(&text);
+        let start = text.find("extern").unwrap();
+        assert_single_in(&text, &diagnostics, message, start, "extern");
+        assert_eq!(diagnostics[0].help(), [help], "{text:?}");
+    }
+}
+
+#[test]
+fn bindings_in_an_unsafe_block() {
+    // Decision 0017, §5 and §11: `E0023` on `comptime let`, or on `let`.
+    let message = "bindings are not supported in unsafe blocks yet";
+    assert_single(
+        "unsafe { comptime let x = 1; x }",
+        message,
+        9,
+        "comptime let",
+    );
+    assert_single("unsafe { f(); let x = 1; }", message, 14, "let");
+    assert_single("unsafe { f(let) }", message, 11, "let");
+    // The innermost block decides.
+    let text = "comptime { unsafe { comptime let x = 1; } }";
+    assert_single_in(text, &diagnostics(text), message, 20, "comptime let");
+    let diagnostic = &diagnostics(&body("unsafe { comptime let x = 1; }"))[0];
+    assert_eq!(
+        diagnostic.help(),
+        ["compute the value in a function and call it"]
+    );
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("not supported yet")
+    );
+    // After the unsafe block, a function body allows bindings again.
+    assert_eq!(
+        diagnostics(&body("unsafe { f(); }; comptime let x = 1; comptime x")),
+        []
+    );
+}
+
+#[test]
+fn problems_inside_an_unsafe_block() {
+    // The contents are parsed with the rules of a body (decision 0005,
+    // §10): only the first problem of the body is reported.
+    assert_single(
+        "unsafe { 1 2 } 3 4",
+        "expected `;` or `}`, found `2`",
+        11,
+        "2",
+    );
+    // The label at the end of the block's contents is on its `}`.
+    assert_single("unsafe { f(1 }", "expected `,` or `)`, found `}`", 13, "}");
+    assert_single(
+        "unsafe { f( } 2",
+        "expected an expression or `)`, found `}`",
+        12,
+        "}",
+    );
+    assert_single(
+        "unsafe { ; }",
+        "expected an expression or `}`, found `;`",
+        9,
+        ";",
+    );
+    assert_single(
+        "unsafe { { 1 } }",
+        "nested blocks are not supported yet",
+        9,
+        "{",
+    );
+    assert_single("unsafe { 1 + 2 }", "unsupported operator `+`", 11, "+");
+    // The parser continues after the block without reporting more.
+    assert_single(
+        "unsafe { 1 2 }; 3 4",
+        "expected `;` or `}`, found `2`",
+        11,
+        "2",
+    );
+}
+
+#[test]
+fn nested_comptime_inside_an_unsafe_block() {
+    // Decision 0017, §5: the rules of compile-time contexts apply to the
+    // contents of an unsafe block unchanged.
+    let message = "nested `comptime` is not allowed";
+    for text in [
+        body("comptime unsafe { comptime 1 }"),
+        body("comptime let x = unsafe { f(comptime 1) };"),
+        body("comptime f(unsafe { unsafe { comptime 1 } })"),
+        "comptime { unsafe { comptime 1; } }".to_owned(),
+    ] {
+        let diagnostics = diagnostics(&text);
+        let inner = text.rfind("comptime 1").unwrap();
+        assert_single_in(&text, &diagnostics, message, inner, "comptime");
+        let outer = text.find("comptime").unwrap();
+        assert_eq!(
+            secondary_labels(&text, &diagnostics[0]),
+            [(
+                "compile-time context starts here".to_owned(),
+                (outer, outer + "comptime".len()),
+                "comptime".to_owned()
+            )],
+            "{text:?}"
+        );
+    }
+    // An unsafe block is not a compile-time context.
+    assert_eq!(diagnostics(&body("unsafe { comptime f() }")), []);
+}
+
+#[test]
+fn unsafe_block_counts_as_a_level_of_the_depth_limit() {
+    // Decision 0017, Grammar: 127 nested calls leave two levels, one for
+    // the unsafe block and one for its contents.
+    let nested =
+        |depth: usize, inner: &str| format!("{}{inner}{}", "f(".repeat(depth), ")".repeat(depth));
+    assert_eq!(diagnostics(&body(&nested(127, "unsafe { x }"))), []);
+    assert_eq!(diagnostics(&body(&nested(127, "unsafe { x; y }"))), []);
+    assert_single(
+        &nested(127, "unsafe { f() }"),
+        "expression is nested too deeply",
+        127 * 2 + "unsafe { f".len(),
+        "(",
+    );
+    // 256 nested blocks are allowed; the 257th is labeled on its `unsafe`.
+    let blocks = |depth: usize| format!("{}x{}", "unsafe { ".repeat(depth), " }".repeat(depth));
+    assert_eq!(diagnostics(&body(&blocks(256))), []);
+    assert_single(
+        &blocks(257),
+        "expression is nested too deeply",
+        256 * "unsafe { ".len(),
+        "unsafe",
+    );
 }

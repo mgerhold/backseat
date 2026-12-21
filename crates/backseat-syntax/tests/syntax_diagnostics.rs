@@ -6,6 +6,7 @@
 
 use backseat_base::SourceMap;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
+use backseat_syntax::cst::AstNode as _;
 use backseat_syntax::parse_structure;
 
 /// Parses `text` and returns its diagnostics, after checking that every
@@ -64,35 +65,26 @@ fn valid_inputs_have_no_diagnostics() {
 
 #[test]
 fn stray_tokens_outside_functions() {
-    // Decision 0013, §7: the message names both declarations.
+    // Decision 0017, §11: the message names no keyword, the help names
+    // every declaration.
     assert_single(
         "function a() ~> I32 { 1 }\n+ 1 } ) x\nfunction b() ~> I32 { 2 }",
-        "expected `function` or `comptime`, found `+`",
+        "expected a declaration, found `+`",
         26,
         "+",
     );
-    assert_single(
-        "42",
-        "expected `function` or `comptime`, found `42`",
-        0,
-        "42",
-    );
-    assert_single(
-        "`",
-        "expected `function` or `comptime`, found `` ` ``",
-        0,
-        "`",
-    );
+    assert_single("42", "expected a declaration, found `42`", 0, "42");
+    assert_single("`", "expected a declaration, found `` ` ``", 0, "`");
     // The stray tokens end at the next `comptime` keyword.
     assert_single(
         "42 43\ncomptime { }",
-        "expected `function` or `comptime`, found `42`",
+        "expected a declaration, found `42`",
         0,
         "42",
     );
     assert_eq!(
         diagnostics("42")[0].primary_label().unwrap().message(),
-        Some("expected `function` or `comptime`")
+        Some("expected a declaration")
     );
 }
 
@@ -321,12 +313,7 @@ fn token_sequences_are_units_for_recovery() {
     // Decision 0016, §1: a literal at the top level is one run of stray
     // tokens, and no declaration is parsed from it.
     let text = "`{ function f() ~> I32 { 1 } }`\nfunction main() ~> I32 { 0 }";
-    assert_single(
-        text,
-        "expected `function` or `comptime`, found `` `{ ``",
-        0,
-        "`{",
-    );
+    assert_single(text, "expected a declaration, found `` `{ ``", 0, "`{");
     // In a header and a parameter list, too.
     assert_single(
         "function main() `{ function }` ~> I32 { 0 }",
@@ -336,9 +323,9 @@ fn token_sequences_are_units_for_recovery() {
     );
     assert_single(
         "function main(`{ ) function }`) ~> I32 { 0 }",
-        "parameters are not supported yet",
+        "expected a parameter or `)`, found `` `{ ``",
         14,
-        "`{ ) function }`",
+        "`{",
     );
 }
 
@@ -422,16 +409,23 @@ fn missing_closing_parenthesis() {
 
 #[test]
 fn parameters() {
+    // Decision 0017, §11.
     assert_single(
-        "function main(x: I32) ~> I32 { 42 }",
-        "parameters are not supported yet",
-        14,
-        "x: I32",
+        "function f(x) ~> I32 { 0 }",
+        "expected `:`, found `)`",
+        12,
+        ")",
     );
     assert_single(
         "function main(,) ~> I32 { 42 }",
-        "parameters are not supported yet",
+        "expected a parameter or `)`, found `,`",
         14,
+        ",",
+    );
+    assert_single(
+        "function f(a: I32,,) ~> I32 { 0 }",
+        "expected a parameter or `)`, found `,`",
+        18,
         ",",
     );
 }
@@ -569,9 +563,9 @@ fn separate_errors_are_reported_separately() {
         summaries,
         [
             (
-                "parameters are not supported yet".to_owned(),
-                (14, 15),
-                "x".to_owned()
+                "expected `:`, found `)`".to_owned(),
+                (15, 16),
+                ")".to_owned()
             ),
             (
                 "expected `~>`, found `I32`".to_owned(),
@@ -579,7 +573,7 @@ fn separate_errors_are_reported_separately() {
                 "I32".to_owned()
             ),
             (
-                "expected `function` or `comptime`, found `+`".to_owned(),
+                "expected a declaration, found `+`".to_owned(),
                 (24, 25),
                 "+".to_owned()
             ),
@@ -627,7 +621,7 @@ fn diagnostics_are_ordered_by_position() {
     assert_eq!(
         messages,
         [
-            "expected `function` or `comptime`, found `+`",
+            "expected a declaration, found `+`",
             "missing digits after `0x`",
             "unterminated block comment",
         ]
@@ -637,10 +631,6 @@ fn diagnostics_are_ordered_by_position() {
 #[test]
 fn help_texts() {
     let help = |text: &str| diagnostics(text)[0].help().to_vec();
-    assert_eq!(
-        help("function main(x) ~> I32 {}"),
-        ["Milestone 1 supports only functions without parameters: `()`"]
-    );
     assert_eq!(
         help("function main() ~> I32 {"),
         ["add a `}` that closes the body"]
@@ -662,8 +652,12 @@ fn diagnostics_have_the_code_of_their_cause() {
         ("function main() ~> I32 {", "E0022"),
         ("comptime { `{ }", "E0022"),
         ("comptime { `{ { }` }", "E0022"),
+        ("function main(x) ~> I32 {}", "E0021"),
         // Syntax not supported yet.
-        ("function main(x) ~> I32 {}", "E0023"),
+        ("unsafe function f() ~> I32 { 0 }", "E0023"),
+        ("unsafe extern \"C\" function f() ~> I32;", "E0023"),
+        // An extern declaration without `unsafe`.
+        ("extern function putchar(c: I32) ~> I32;", "E0052"),
     ];
     for (text, code) in cases {
         let diagnostics = diagnostics(text);
@@ -677,4 +671,382 @@ fn diagnostics_have_the_code_of_their_cause() {
             diagnostic.message()
         );
     }
+}
+
+/// The reference program of Milestone 3a.1 (decision 0017, Examples;
+/// `examples/hi.bs` once #255 adds it).
+const FIRST_OUTPUT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+";
+
+#[test]
+fn valid_milestone_3a1_declarations_have_no_diagnostics() {
+    // Decision 0017, §2, §3 and Grammar.
+    for text in [
+        FIRST_OUTPUT_PROGRAM,
+        "function f(a: I32) ~> I32 { a }",
+        "function f(a: I32,) ~> I32 { a }",
+        "function f(a: I32, b: Unit, c: TokenSequence,) ~> I32 { a }",
+        "function f(I32: I32) ~> I32 { 0 }",
+        "function f(\n    a: I32, // first\n    b /* c */ : /* d */ I32,\n) ~> I32 { a }",
+        "unsafe extern function exit(status: I32) ~> Unit;",
+        "unsafe extern function f() ~> I32;\nunsafe extern function g(a: I32, b: I32,) ~> Unit;",
+        "comptime { }\nunsafe extern function f() ~> I32;\nfunction main() ~> I32 { 0 }",
+        "unsafe /* a */ extern /* b */ function /* c */ f /* d */ () ~> I32 /* e */ ;",
+        "function unsafes() ~> I32 { 0 }\nfunction extern_() ~> I32 { 0 }",
+    ] {
+        assert_eq!(diagnostics(text), [], "{text:?}");
+    }
+}
+
+#[test]
+fn extern_declaration_without_unsafe() {
+    // Decision 0017, §3 and §11: `E0052` on `extern`, and the declaration
+    // is parsed as if `unsafe` were present.
+    let text = "extern function putchar(c: I32) ~> I32;";
+    assert_single(
+        text,
+        "extern functions must be declared `unsafe`",
+        0,
+        "extern",
+    );
+    let diagnostic = &diagnostics(text)[0];
+    assert_eq!(diagnostic.code().map(DiagnosticCode::as_str), Some("E0052"));
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("not marked `unsafe`")
+    );
+    assert_eq!(
+        diagnostic.help(),
+        ["write `unsafe extern function putchar(…)`"]
+    );
+    // Without a name, the help names none.
+    assert_eq!(
+        diagnostics("extern function (c: I32) ~> I32;")[0].help(),
+        ["write `unsafe extern function …(…)`"]
+    );
+    // The problem is reported separately from the header's first problem.
+    let text = "extern function f(x) ~> I32;";
+    let summaries: Vec<_> = diagnostics(text)
+        .iter()
+        .map(|diagnostic| summary(text, diagnostic))
+        .collect();
+    assert_eq!(
+        summaries,
+        [
+            (
+                "extern functions must be declared `unsafe`".to_owned(),
+                (0, 6),
+                "extern".to_owned()
+            ),
+            (
+                "expected `:`, found `)`".to_owned(),
+                (19, 20),
+                ")".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn unsafe_functions() {
+    // Decision 0017, §4 and §11: `E0023` on `function`, and the function is
+    // parsed as if `unsafe` were absent.
+    let text = "unsafe function f() ~> I32 { 0 }";
+    assert_single(
+        text,
+        "unsafe functions are not supported yet",
+        7,
+        "function",
+    );
+    let diagnostic = &diagnostics(text)[0];
+    assert_eq!(
+        diagnostic.help(),
+        ["only extern functions can be unsafe: `unsafe extern function …;`"]
+    );
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("not supported yet")
+    );
+    // The `unsafe` belongs to the function.
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let parse = parse_structure(file, text).unwrap();
+    let function = parse.source_file().functions().next().unwrap();
+    assert_eq!(function.name().unwrap().text(), "f");
+    assert_eq!(u32::from(function.syntax().text_range().start()), 0);
+    assert!(function.body().is_some());
+}
+
+#[test]
+fn abi_names() {
+    // Decision 0017, §3 and §11: `E0023` on the `"`; the name up to the
+    // next `"` is skipped.
+    let text = "unsafe extern \"C\" function putchar(c: I32) ~> I32;";
+    assert_single(text, "ABI names are not supported yet", 14, "\"");
+    let diagnostic = &diagnostics(text)[0];
+    assert_eq!(diagnostic.help(), ["extern functions use the C ABI"]);
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("not supported yet")
+    );
+    // It is the first problem of the header.
+    assert_single(
+        "unsafe extern \"C\" putchar(c: I32) I32;",
+        "ABI names are not supported yet",
+        14,
+        "\"",
+    );
+    // An unterminated name ends before a `;`, `{`, `}` or declaration.
+    assert_single(
+        "unsafe extern \"C function f() ~> I32;\nfunction main() ~> I32 { 0 }",
+        "ABI names are not supported yet",
+        14,
+        "\"",
+    );
+}
+
+#[test]
+fn unexpected_tokens_after_unsafe_and_extern() {
+    // Decision 0017, Grammar and §11: `unsafe` must be followed by
+    // `extern`, `extern` by `function`.
+    assert_single(
+        "unsafe putchar(c: I32) ~> I32;",
+        "expected `extern`, found `putchar`",
+        7,
+        "putchar",
+    );
+    assert_single(
+        "unsafe 42 function f() ~> I32;",
+        "expected `extern`, found `42`",
+        7,
+        "42",
+    );
+    assert_single(
+        "unsafe extern putchar(c: I32) ~> I32;",
+        "expected `function`, found `putchar`",
+        14,
+        "putchar",
+    );
+    assert_single(
+        "unsafe extern 42 function f() ~> I32;",
+        "expected `function`, found `42`",
+        14,
+        "42",
+    );
+    // `unsafe` or `extern` alone at the end of the file: an empty label
+    // after the keyword.
+    assert_single("unsafe", "expected `extern`, found end of file", 6, "");
+    assert_single(
+        "unsafe extern",
+        "expected `function`, found end of file",
+        13,
+        "",
+    );
+    // A `function` after `unsafe extern` belongs to the extern declaration,
+    // even on the next line; other declarations end it early.
+    assert_single(
+        "unsafe extern\nfunction main() ~> I32 { 0 }",
+        "expected `;`, found `{`",
+        37,
+        "{",
+    );
+    assert_single(
+        "unsafe\ncomptime { }",
+        "expected `extern`, found `comptime`",
+        6,
+        "",
+    );
+}
+
+#[test]
+fn body_after_an_extern_header() {
+    // Decision 0017, §3 and §11: `E0021` on `{`; the braces and their
+    // contents are skipped as one unit, and the next declaration is parsed.
+    let text =
+        "unsafe extern function f() ~> I32 { g(); { } `{ ) }` }\nfunction main() ~> I32 { 0 }";
+    assert_single(text, "expected `;`, found `{`", 34, "{");
+    assert_eq!(
+        diagnostics(text)[0].help(),
+        ["extern functions are declared without a body"]
+    );
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let parse = parse_structure(file, text).unwrap();
+    assert_eq!(parse.source_file().functions().count(), 1);
+    assert_eq!(parse.source_file().extern_decls().count(), 1);
+    // A `{` where an earlier item is expected ends the declaration as well.
+    assert_single(
+        "unsafe extern function f() { 0 }\nfunction main() ~> I32 { 0 }",
+        "expected `~>`, found `{`",
+        27,
+        "{",
+    );
+    // An unclosed `{` extends to the end of the file.
+    assert_single(
+        "unsafe extern function f() ~> I32 {\nfunction main() ~> I32 { 0 }",
+        "expected `;`, found `{`",
+        34,
+        "{",
+    );
+}
+
+#[test]
+fn missing_body_of_a_function() {
+    // Decision 0017, §11.
+    let text = "function f() ~> I32;\nfunction main() ~> I32 { 0 }";
+    assert_single(text, "expected `{`, found `;`", 19, ";");
+    assert_eq!(
+        diagnostics(text)[0].help(),
+        ["only extern functions are declared without a body: `unsafe extern function …;`"]
+    );
+    // A missing `;` of an extern declaration.
+    assert_single(
+        "unsafe extern function f() ~> I32\nfunction main() ~> I32 { 0 }",
+        "expected `;`, found `function`",
+        33,
+        "",
+    );
+}
+
+#[test]
+fn stray_tokens_name_every_declaration() {
+    // Decision 0017, §11: the changed top-level message and its help.
+    let diagnostic = &diagnostics("42")[0];
+    assert_eq!(
+        diagnostic.help(),
+        ["a declaration starts with `function`, `unsafe extern function` or `comptime`"]
+    );
+    // Stray tokens end at `unsafe` and `extern`, which start declarations.
+    assert_single(
+        "42 43\nunsafe extern function f() ~> I32;",
+        "expected a declaration, found `42`",
+        0,
+        "42",
+    );
+    let messages: Vec<_> = diagnostics("42 43\nextern function f() ~> I32;")
+        .iter()
+        .map(|diagnostic| diagnostic.message().to_owned())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "expected a declaration, found `42`",
+            "extern functions must be declared `unsafe`"
+        ]
+    );
+}
+
+#[test]
+fn parameter_lists() {
+    // Decision 0017, §2 and §11: one problem per parameter list, reported
+    // separately from the rest of the header; an erroneous parameter is
+    // skipped up to the next `,` or `)`.
+    assert_single(
+        "function f(x I32) ~> I32 { 0 }",
+        "expected `:`, found `I32`",
+        13,
+        "I32",
+    );
+    assert_single(
+        "function f(x: ) ~> I32 { 0 }",
+        "expected a type name, found `)`",
+        14,
+        ")",
+    );
+    assert_single(
+        "function f(x: 42, y: ) ~> I32 { 0 }",
+        "expected a type name, found `42`",
+        14,
+        "42",
+    );
+    assert_single(
+        "function f(x: I32 y: I32) ~> I32 { 0 }",
+        "expected `,` or `)`, found `y`",
+        18,
+        "y",
+    );
+    assert_single(
+        "function f(42, x: I32) ~> I32 { 0 }",
+        "expected a parameter or `)`, found `42`",
+        11,
+        "42",
+    );
+    assert_single(
+        "function f(x: I32, : I32) ~> I32 { 0 }",
+        "expected a parameter or `)`, found `:`",
+        19,
+        ":",
+    );
+    assert_single(
+        "function f(x: g(a, b), y: I32) ~> I32 { 0 }",
+        "expected `,` or `)`, found `(`",
+        15,
+        "(",
+    );
+    assert_single(
+        "unsafe extern function f(c) ~> I32;",
+        "expected `:`, found `)`",
+        26,
+        ")",
+    );
+    // `unit` is not a type name.
+    let diagnostic = &diagnostics("function f(x: unit) ~> I32 { 0 }")[0];
+    assert_eq!(diagnostic.message(), "expected a type name, found `unit`");
+    assert_eq!(diagnostic.help(), ["the unit type is written `Unit`"]);
+    // Without a `)`, only the missing `)` is reported (decision 0005, §10).
+    assert_single(
+        "function f(x: I32 ~> I32 { 0 }",
+        "expected `)`, found `{`",
+        25,
+        "{",
+    );
+    assert_single(
+        "unsafe extern function f(c: I32 ~> I32;",
+        "expected `)`, found `;`",
+        38,
+        ";",
+    );
+}
+
+#[test]
+fn parameters_have_nodes() {
+    let text = "function f(a: I32, /* c */ b: Unit,) ~> I32 { a }";
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let parse = parse_structure(file, text).unwrap();
+    let function = parse.source_file().functions().next().unwrap();
+    let parameters: Vec<_> = function
+        .parameter_list()
+        .unwrap()
+        .parameters()
+        .map(|parameter| {
+            (
+                parameter.name().unwrap().text().to_owned(),
+                parameter.colon().unwrap().text().to_owned(),
+                parameter
+                    .type_name()
+                    .unwrap()
+                    .ident()
+                    .unwrap()
+                    .text()
+                    .to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        parameters,
+        [
+            ("a".to_owned(), ":".to_owned(), "I32".to_owned()),
+            ("b".to_owned(), ":".to_owned(), "Unit".to_owned()),
+        ]
+    );
 }

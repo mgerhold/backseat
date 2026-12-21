@@ -6,8 +6,8 @@
 use backseat_base::SourceMap;
 use backseat_syntax::cst::{
     ArgumentList, AstNode as _, Block, Call, ComptimeBlock, ComptimeExpr, ComptimeLet, Expr,
-    ExprStmt, Function, Literal, NameRef, ParameterList, ReturnType, SourceFile, Stmt, TokenGroup,
-    TokenSequence, TypeName, UnitLiteral,
+    ExprStmt, ExternDecl, Function, Literal, NameRef, Parameter, ParameterList, ReturnType,
+    SourceFile, Stmt, TokenGroup, TokenSequence, TypeName, UnitLiteral, UnsafeBlock,
 };
 use backseat_syntax::{BackseatLanguage, Parse, SyntaxKind, SyntaxToken, parse, parse_structure};
 use rowan::Language as _;
@@ -246,7 +246,8 @@ fn call(expression: Option<Expr>) -> Call {
 }
 
 /// A short description of `expression` for comparisons: the literal or the
-/// name, `callee(arguments)` for a call, or `comptime operand`.
+/// name, `callee(arguments)` for a call, `comptime operand`, or
+/// `unsafe { statement; tail }`.
 fn describe(expression: &Expr) -> String {
     match expression {
         Expr::Literal(literal) => text(literal.int_literal()).unwrap(),
@@ -266,6 +267,20 @@ fn describe(expression: &Expr) -> String {
         }
         Expr::Comptime(comptime) => {
             format!("comptime {}", describe(&comptime.operand().unwrap()))
+        }
+        Expr::Unsafe(block) => {
+            let body = block.body().unwrap();
+            let mut parts: Vec<String> = body
+                .statements()
+                .map(|statement| match statement {
+                    Stmt::Expr(statement) => {
+                        format!("{};", describe(&statement.expression().unwrap()))
+                    }
+                    Stmt::ComptimeLet(_) => panic!("a binding in an unsafe block"),
+                })
+                .collect();
+            parts.extend(body.tail_expression().map(|tail| describe(&tail)));
+            format!("unsafe {{ {} }}", parts.join(" "))
         }
         Expr::Unit(unit) => text(unit.unit_kw()).unwrap(),
         Expr::TokenSequence(tokens) => tokens.syntax().to_string(),
@@ -739,4 +754,141 @@ fn token_sequence_literals() {
     assert_eq!(contents(&literal).concat(), " `{ x }` );");
     assert_eq!(describe(&Expr::TokenSequence(literal)), "`{ `{ x }` );");
     assert_eq!(TokenSequence::cast(root.syntax().clone()), None);
+}
+
+/// The parameters of `list` as `name: Type`, with `?` for a missing part.
+fn parameters(list: &ParameterList) -> Vec<String> {
+    list.parameters()
+        .map(|parameter| {
+            let type_name = parameter
+                .type_name()
+                .and_then(|type_name| type_name.ident());
+            format!(
+                "{}{} {}",
+                text(parameter.name()).unwrap_or_else(|| "?".to_owned()),
+                text(parameter.colon()).unwrap_or_else(|| "?".to_owned()),
+                text(type_name).unwrap_or_else(|| "?".to_owned()),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn parameter_lists() {
+    let [function] = functions("function f(a: I32, b: Unit,) ~> I32 { a }")
+        .try_into()
+        .unwrap();
+    let list = function.parameter_list().unwrap();
+    assert_eq!(parameters(&list), ["a: I32", "b: Unit"]);
+    assert_eq!(
+        Parameter::cast(list.syntax().clone()).map(|parameter| parameter.syntax().kind()),
+        None
+    );
+    // Missing parts are `None`; skipped parameters are error nodes.
+    let [function] = functions("function f(x, y I32, z: 42, 7) ~> I32 { 0 }")
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        parameters(&function.parameter_list().unwrap()),
+        ["x? ?", "y? I32", "z: ?"]
+    );
+    let [function] = functions("function f() ~> I32 { 0 }").try_into().unwrap();
+    assert_eq!(function.parameter_list().unwrap().parameters().count(), 0);
+}
+
+#[test]
+fn extern_declarations() {
+    let source = "unsafe extern function putchar(c: I32) ~> I32;\n\
+                  function main() ~> I32 { 0 }\n\
+                  extern function exit(status: I32) ~> Unit";
+    let root = parsed(source).source_file();
+    let decls: Vec<ExternDecl> = root.extern_decls().collect();
+    let [putchar, exit] = decls.as_slice() else {
+        panic!("expected two extern declarations, got {decls:?}");
+    };
+    assert_eq!(text(putchar.unsafe_kw()), Some("unsafe".to_owned()));
+    assert_eq!(text(putchar.extern_kw()), Some("extern".to_owned()));
+    assert_eq!(text(putchar.function_kw()), Some("function".to_owned()));
+    assert_eq!(text(putchar.name()), Some("putchar".to_owned()));
+    assert_eq!(parameters(&putchar.parameter_list().unwrap()), ["c: I32"]);
+    let return_type = putchar.return_type().unwrap().type_name().unwrap();
+    assert_eq!(text(return_type.ident()), Some("I32".to_owned()));
+    assert_eq!(text(putchar.semicolon()), Some(";".to_owned()));
+    assert_eq!(
+        putchar.syntax().to_string(),
+        "unsafe extern function putchar(c: I32) ~> I32;"
+    );
+    // A declaration without `unsafe` and `;`.
+    assert_eq!(exit.unsafe_kw(), None);
+    assert_eq!(text(exit.name()), Some("exit".to_owned()));
+    assert_eq!(exit.semicolon(), None);
+    assert_eq!(root.functions().count(), 1);
+    assert_eq!(ExternDecl::cast(root.syntax().clone()), None);
+}
+
+#[test]
+fn unsafe_blocks_in_every_expression_position() {
+    // Decision 0017, §5: a tail, a statement, an argument, the operand of
+    // `comptime` and an initializer.
+    assert_eq!(
+        describe(&tail_of("unsafe { f(); g(1); 0 }").unwrap()),
+        "unsafe { f(); g(1); 0 }"
+    );
+    assert_eq!(describe(&tail_of("unsafe { }").unwrap()), "unsafe {  }");
+    assert_eq!(
+        describe(&tail_of("f(unsafe { 1 }, comptime unsafe { g() })").unwrap()),
+        "f(unsafe { 1 }, comptime unsafe { g() })"
+    );
+    let [function] =
+        functions("function main() ~> I32 { unsafe { f(); }; comptime let x = unsafe { 1 }; x }")
+            .try_into()
+            .unwrap();
+    let statements: Vec<_> = function.body().unwrap().statements().collect();
+    let [Stmt::Expr(statement), Stmt::ComptimeLet(binding)] = statements.as_slice() else {
+        panic!("unexpected statements {statements:?}");
+    };
+    assert_eq!(
+        describe(&statement.expression().unwrap()),
+        "unsafe { f(); }"
+    );
+    assert_eq!(describe(&binding.initializer().unwrap()), "unsafe { 1 }");
+    // Inside a compile-time block.
+    let root = parsed("comptime { unsafe { f(); } }").source_file();
+    let block = root.comptime_blocks().next().unwrap();
+    assert_eq!(
+        describe(&block.body().unwrap().tail_expression().unwrap()),
+        "unsafe { f(); }"
+    );
+}
+
+#[test]
+fn unsafe_block_accessors() {
+    let Some(Expr::Unsafe(block)) = tail_of("unsafe { 1 }") else {
+        panic!("expected an unsafe block");
+    };
+    assert_eq!(text(block.unsafe_kw()), Some("unsafe".to_owned()));
+    let body = block.body().unwrap();
+    assert_eq!(text(body.l_brace()), Some("{".to_owned()));
+    assert_eq!(text(body.r_brace()), Some("}".to_owned()));
+    assert_eq!(group_texts(&body.token_group().unwrap()).concat(), " 1 ");
+    assert!(Expr::can_cast(SyntaxKind::UnsafeBlock));
+    assert_eq!(
+        Expr::cast(block.syntax().clone()).map(|expr| expr.syntax().kind()),
+        Some(SyntaxKind::UnsafeBlock)
+    );
+    assert_eq!(UnsafeBlock::cast(body.syntax().clone()), None);
+    // Without `{`, the block has no body.
+    let block = parsed("function main() ~> I32 { unsafe }")
+        .syntax()
+        .descendants()
+        .find_map(UnsafeBlock::cast)
+        .unwrap();
+    assert_eq!(block.body(), None);
+    // An unclosed block lacks its `}`.
+    let block = parsed("function main() ~> I32 { unsafe { 1")
+        .syntax()
+        .descendants()
+        .find_map(UnsafeBlock::cast)
+        .unwrap();
+    assert_eq!(block.body().unwrap().r_brace(), None);
 }

@@ -46,5 +46,6 @@ SourceFile@0..60
         Whitespace@58..59 " "
       RBrace@59..60 "}"
 --- diagnostics ---
-error: expected `function` or `comptime`, found `` `{ `` @ 0..2 "`{"
-  label: expected `function` or `comptime`
+error: expected a declaration, found `` `{ `` @ 0..2 "`{"
+  label: expected a declaration
+  help: a declaration starts with `function`, `unsafe extern function` or `comptime`

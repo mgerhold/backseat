@@ -31,6 +31,10 @@ pub enum SyntaxKind {
     /// The keyword `unit`, the literal of the unit value (decision 0013,
     /// §6).
     UnitKw,
+    /// The keyword `unsafe` (decision 0017, Grammar).
+    UnsafeKw,
+    /// The keyword `extern` (decision 0017, Grammar).
+    ExternKw,
     /// A lone `_`, which is not an identifier.
     Underscore,
     /// An integer literal, valid or malformed.
@@ -71,8 +75,17 @@ pub enum SyntaxKind {
     /// A compile-time block among the declarations (decision 0013, §1):
     /// the `comptime` keyword followed by a [`Block`](Self::Block).
     ComptimeBlock,
-    /// The parameter list `(` `)` of a function declaration.
+    /// An extern declaration (decision 0017, §3), from its `unsafe` (or
+    /// `extern`, if `unsafe` is missing) to its `;`:
+    /// `unsafe extern function name(parameters) ~> Type;`.
+    ExternDecl,
+    /// The parameter list of a function or extern declaration: `(`, the
+    /// [parameters](Self::Parameter) separated by `,` (with an optional
+    /// trailing `,`), and `)`.
     ParameterList,
+    /// A parameter (decision 0017, §2): its name, `:` (a
+    /// [`Punct`](Self::Punct) token) and its [type](Self::TypeName).
+    Parameter,
     /// The return type of a function declaration: `~>` and the type.
     ReturnType,
     /// A type expression, which is a single identifier in Milestone 1.
@@ -103,6 +116,10 @@ pub enum SyntaxKind {
     ArgumentList,
     /// A compile-time expression: `comptime` followed by its operand.
     ComptimeExpr,
+    /// An unsafe block, an expression (decision 0017, §5): the `unsafe`
+    /// keyword followed by a [`Block`](Self::Block) whose token group holds
+    /// the parsed statements and tail expression.
+    UnsafeBlock,
     /// A token-sequence literal: `` `{ ``, the unparsed tokens (including
     /// trivia) and the matching `` }` `` (decision 0016, §1).
     TokenSequence,
@@ -147,6 +164,8 @@ impl SyntaxKind {
             Self::ComptimeKw => "ComptimeKw",
             Self::LetKw => "LetKw",
             Self::UnitKw => "UnitKw",
+            Self::UnsafeKw => "UnsafeKw",
+            Self::ExternKw => "ExternKw",
             Self::Underscore => "Underscore",
             Self::IntLiteral => "IntLiteral",
             Self::LParen => "LParen",
@@ -163,7 +182,9 @@ impl SyntaxKind {
             Self::SourceFile => "SourceFile",
             Self::Function => "Function",
             Self::ComptimeBlock => "ComptimeBlock",
+            Self::ExternDecl => "ExternDecl",
             Self::ParameterList => "ParameterList",
+            Self::Parameter => "Parameter",
             Self::ReturnType => "ReturnType",
             Self::TypeName => "TypeName",
             Self::Block => "Block",
@@ -176,6 +197,7 @@ impl SyntaxKind {
             Self::Call => "Call",
             Self::ArgumentList => "ArgumentList",
             Self::ComptimeExpr => "ComptimeExpr",
+            Self::UnsafeBlock => "UnsafeBlock",
             Self::TokenSequence => "TokenSequence",
             Self::ErrorNode => "ErrorNode",
         }
@@ -183,7 +205,7 @@ impl SyntaxKind {
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 39] = [
+const ALL: [SyntaxKind; 44] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -192,6 +214,8 @@ const ALL: [SyntaxKind; 39] = [
     SyntaxKind::ComptimeKw,
     SyntaxKind::LetKw,
     SyntaxKind::UnitKw,
+    SyntaxKind::UnsafeKw,
+    SyntaxKind::ExternKw,
     SyntaxKind::Underscore,
     SyntaxKind::IntLiteral,
     SyntaxKind::LParen,
@@ -208,7 +232,9 @@ const ALL: [SyntaxKind; 39] = [
     SyntaxKind::SourceFile,
     SyntaxKind::Function,
     SyntaxKind::ComptimeBlock,
+    SyntaxKind::ExternDecl,
     SyntaxKind::ParameterList,
+    SyntaxKind::Parameter,
     SyntaxKind::ReturnType,
     SyntaxKind::TypeName,
     SyntaxKind::Block,
@@ -221,6 +247,7 @@ const ALL: [SyntaxKind; 39] = [
     SyntaxKind::Call,
     SyntaxKind::ArgumentList,
     SyntaxKind::ComptimeExpr,
+    SyntaxKind::UnsafeBlock,
     SyntaxKind::TokenSequence,
     SyntaxKind::ErrorNode,
 ];
@@ -254,7 +281,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(39), None);
+        assert_eq!(SyntaxKind::from_raw(44), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -267,7 +294,9 @@ mod tests {
                 SyntaxKind::SourceFile,
                 SyntaxKind::Function,
                 SyntaxKind::ComptimeBlock,
+                SyntaxKind::ExternDecl,
                 SyntaxKind::ParameterList,
+                SyntaxKind::Parameter,
                 SyntaxKind::ReturnType,
                 SyntaxKind::TypeName,
                 SyntaxKind::Block,
@@ -280,6 +309,7 @@ mod tests {
                 SyntaxKind::Call,
                 SyntaxKind::ArgumentList,
                 SyntaxKind::ComptimeExpr,
+                SyntaxKind::UnsafeBlock,
                 SyntaxKind::TokenSequence,
                 SyntaxKind::ErrorNode,
             ]

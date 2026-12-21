@@ -821,3 +821,24 @@ fn valid_input_has_no_diagnostics_and_no_verbatim_regions() {
         "function main() ~> I32 {\n    42\n}\n"
     );
 }
+
+#[test]
+fn milestone_3a1_syntax_is_kept_verbatim() {
+    // Until #256, parameters, extern declarations and unsafe blocks have no formatting rules:
+    // the declarations that contain them are kept as written, without a diagnostic, and the
+    // other declarations are formatted (with the gap after a verbatim region kept as written).
+    let input = "unsafe  extern function putchar(c:I32) ~> I32;\nfunction pick(first:I32,second: I32)~>I32{second}\nfunction main()~>I32{\n  unsafe { putchar(72); 0 }\n}\nfunction answer()~>I32{42}\n";
+    let formatted = format(input);
+    assert!(formatted.diagnostics().is_empty());
+    assert_eq!(
+        formatted.text(),
+        "unsafe  extern function putchar(c:I32) ~> I32;\nfunction pick(first:I32,second: I32)~>I32{second}\nfunction main()~>I32{\n  unsafe { putchar(72); 0 }\n}\nfunction answer() ~> I32 {\n    42\n}\n"
+    );
+    assert_eq!(formatted.verbatim_regions().len(), 1);
+    assert_guarantees(input);
+
+    // Literal contents with the new syntax are kept as written as well.
+    let input = "comptime {\n    inject(`{ function f(x: I32) ~> I32 { x } }`);\n}\n";
+    assert_formats(input, input);
+    assert_guarantees(input);
+}

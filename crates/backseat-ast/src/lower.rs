@@ -50,10 +50,13 @@ pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
         ast: &mut ast,
         functions: Vec::new(),
     };
-    // Functions and compile-time blocks, in source order.
+    // Functions, extern declarations and compile-time blocks, in source
+    // order.
     for node in source_file.syntax().children() {
         if let Some(function) = cst::Function::cast(node.clone()) {
             lowerer.function(&function)?;
+        } else if let Some(decl) = cst::ExternDecl::cast(node.clone()) {
+            lowerer.extern_decl(&decl)?;
         } else if let Some(block) = cst::ComptimeBlock::cast(node) {
             lowerer.comptime_block(&block)?;
         }
@@ -95,8 +98,10 @@ pub fn lower_injected(
         functions: Vec::new(),
     };
     for node in parse.source_file().syntax().children() {
-        if let Some(function) = cst::Function::cast(node) {
+        if let Some(function) = cst::Function::cast(node.clone()) {
             lowerer.function(&function)?;
+        } else if let Some(decl) = cst::ExternDecl::cast(node) {
+            lowerer.extern_decl(&decl)?;
         }
     }
     Ok(lowerer.functions)
@@ -210,7 +215,16 @@ impl Lowerer<'_> {
         );
         let params = self.param_list(params_range)?;
 
+        let has_parameters = function
+            .parameter_list()
+            .is_some_and(|list| list.parameters().next().is_some());
         let return_type = match &return_type {
+            // Parameters are not lowered yet (decision 0017, §2; #251): the
+            // erroneous return type keeps the function from being checked
+            // or built as one without parameters.
+            Some(return_type) if has_parameters => {
+                self.alloc_type_expr(TypeExpr::Error, return_type.syntax().text_range())?
+            }
             Some(return_type) => self.return_type(return_type)?,
             None => self.alloc_type_expr(
                 TypeExpr::Error,
@@ -230,7 +244,39 @@ impl Lowerer<'_> {
         };
 
         let function = Function::new(name, params, return_type, body);
-        let provenance = self.source(syntax.text_range());
+        self.add_function(function, syntax.text_range())
+    }
+
+    /// Lowers an extern declaration, which is not lowered as such yet
+    /// (decision 0017, §3; #251): it becomes a function with its name, an
+    /// empty parameter list, an erroneous return type and a body whose tail
+    /// is an error, so that its name is declared, but neither it nor a
+    /// function that calls it is checked further or built.
+    fn extern_decl(&mut self, decl: &cst::ExternDecl) -> Result<(), AstError> {
+        let syntax = decl.syntax();
+        let name = decl
+            .name()
+            .map(|token| Ident::new(token.text(), self.source(token.text_range())));
+        let params_range = decl
+            .parameter_list()
+            .map_or_else(|| gap(syntax, None), |list| list.syntax().text_range());
+        let params = self.param_list(params_range)?;
+        let return_range = decl.return_type().map_or_else(
+            || gap(syntax, None),
+            |return_type| return_type.syntax().text_range(),
+        );
+        let return_type = self.alloc_type_expr(TypeExpr::Error, return_range)?;
+        let range = gap(syntax, None);
+        let tail = self.lower_expr(Operand::Error(range))?;
+        let body = self.alloc_block(Vec::new(), Some(tail), range)?;
+        let function = Function::new(name, params, return_type, body);
+        self.add_function(function, syntax.text_range())
+    }
+
+    /// Adds `function`, lowered from the CST range `range`: to the file
+    /// root for a source file, detached for injected tokens.
+    fn add_function(&mut self, function: Function, range: TextRange) -> Result<(), AstError> {
+        let provenance = self.source(range);
         match self.origin {
             Origin::Source => {
                 self.ast.add_function(function, provenance)?;
@@ -426,6 +472,12 @@ impl Lowerer<'_> {
                     )
                 }
                 Operand::Expr(cst::Expr::Unit(unit)) => (Expr::Unit, unit.syntax().text_range()),
+                // Not lowered yet (decision 0017, §5; #251): an error node,
+                // which semantic analysis does not check and which makes the
+                // BIR of the function an internal error.
+                Operand::Expr(cst::Expr::Unsafe(block)) => {
+                    (Expr::Error, block.syntax().text_range())
+                }
                 Operand::Expr(cst::Expr::TokenSequence(tokens)) => {
                     (self.token_sequence(&tokens), tokens.syntax().text_range())
                 }

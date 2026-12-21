@@ -1,0 +1,193 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render(\"function a() ~> I32 { unsafe { f }() }\\nfunction b() ~> I32 { unsafe putchar(72) }\\n\\\n         function c() ~> I32 { unsafe { comptime let x = 1; x } 0 }\\n\\\n         function d() ~> I32 { unsafe { f(); } 0 }\\nfunction e() ~> I32 { unsafe }\")"
+---
+SourceFile@0..213
+  Function@0..38
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..10 "a"
+    ParameterList@10..12
+      LParen@10..11 "("
+      RParen@11..12 ")"
+    Whitespace@12..13 " "
+    ReturnType@13..19
+      Arrow@13..15 "~>"
+      Whitespace@15..16 " "
+      TypeName@16..19
+        Ident@16..19 "I32"
+    Whitespace@19..20 " "
+    Block@20..38
+      LBrace@20..21 "{"
+      TokenGroup@21..37
+        Whitespace@21..22 " "
+        UnsafeBlock@22..34
+          UnsafeKw@22..28 "unsafe"
+          Whitespace@28..29 " "
+          Block@29..34
+            LBrace@29..30 "{"
+            TokenGroup@30..33
+              Whitespace@30..31 " "
+              NameRef@31..32
+                Ident@31..32 "f"
+              Whitespace@32..33 " "
+            RBrace@33..34 "}"
+        ErrorNode@34..36
+          LParen@34..35 "("
+          RParen@35..36 ")"
+        Whitespace@36..37 " "
+      RBrace@37..38 "}"
+  Whitespace@38..39 "\n"
+  Function@39..81
+    FunctionKw@39..47 "function"
+    Whitespace@47..48 " "
+    Ident@48..49 "b"
+    ParameterList@49..51
+      LParen@49..50 "("
+      RParen@50..51 ")"
+    Whitespace@51..52 " "
+    ReturnType@52..58
+      Arrow@52..54 "~>"
+      Whitespace@54..55 " "
+      TypeName@55..58
+        Ident@55..58 "I32"
+    Whitespace@58..59 " "
+    Block@59..81
+      LBrace@59..60 "{"
+      TokenGroup@60..80
+        Whitespace@60..61 " "
+        UnsafeBlock@61..67
+          UnsafeKw@61..67 "unsafe"
+        Whitespace@67..68 " "
+        ErrorNode@68..79
+          Ident@68..75 "putchar"
+          LParen@75..76 "("
+          IntLiteral@76..78 "72"
+          RParen@78..79 ")"
+        Whitespace@79..80 " "
+      RBrace@80..81 "}"
+  Whitespace@81..82 "\n"
+  Function@82..140
+    FunctionKw@82..90 "function"
+    Whitespace@90..91 " "
+    Ident@91..92 "c"
+    ParameterList@92..94
+      LParen@92..93 "("
+      RParen@93..94 ")"
+    Whitespace@94..95 " "
+    ReturnType@95..101
+      Arrow@95..97 "~>"
+      Whitespace@97..98 " "
+      TypeName@98..101
+        Ident@98..101 "I32"
+    Whitespace@101..102 " "
+    Block@102..140
+      LBrace@102..103 "{"
+      TokenGroup@103..139
+        Whitespace@103..104 " "
+        UnsafeBlock@104..136
+          UnsafeKw@104..110 "unsafe"
+          Whitespace@110..111 " "
+          Block@111..136
+            LBrace@111..112 "{"
+            TokenGroup@112..135
+              Whitespace@112..113 " "
+              ErrorNode@113..134
+                ComptimeKw@113..121 "comptime"
+                Whitespace@121..122 " "
+                LetKw@122..125 "let"
+                Whitespace@125..126 " "
+                Ident@126..127 "x"
+                Whitespace@127..128 " "
+                Punct@128..129 "="
+                Whitespace@129..130 " "
+                IntLiteral@130..131 "1"
+                Semicolon@131..132 ";"
+                Whitespace@132..133 " "
+                Ident@133..134 "x"
+              Whitespace@134..135 " "
+            RBrace@135..136 "}"
+        Whitespace@136..137 " "
+        ErrorNode@137..138
+          IntLiteral@137..138 "0"
+        Whitespace@138..139 " "
+      RBrace@139..140 "}"
+  Whitespace@140..141 "\n"
+  Function@141..182
+    FunctionKw@141..149 "function"
+    Whitespace@149..150 " "
+    Ident@150..151 "d"
+    ParameterList@151..153
+      LParen@151..152 "("
+      RParen@152..153 ")"
+    Whitespace@153..154 " "
+    ReturnType@154..160
+      Arrow@154..156 "~>"
+      Whitespace@156..157 " "
+      TypeName@157..160
+        Ident@157..160 "I32"
+    Whitespace@160..161 " "
+    Block@161..182
+      LBrace@161..162 "{"
+      TokenGroup@162..181
+        Whitespace@162..163 " "
+        UnsafeBlock@163..178
+          UnsafeKw@163..169 "unsafe"
+          Whitespace@169..170 " "
+          Block@170..178
+            LBrace@170..171 "{"
+            TokenGroup@171..177
+              Whitespace@171..172 " "
+              ExprStmt@172..176
+                Call@172..175
+                  NameRef@172..173
+                    Ident@172..173 "f"
+                  ArgumentList@173..175
+                    LParen@173..174 "("
+                    RParen@174..175 ")"
+                Semicolon@175..176 ";"
+              Whitespace@176..177 " "
+            RBrace@177..178 "}"
+        Whitespace@178..179 " "
+        ErrorNode@179..180
+          IntLiteral@179..180 "0"
+        Whitespace@180..181 " "
+      RBrace@181..182 "}"
+  Whitespace@182..183 "\n"
+  Function@183..213
+    FunctionKw@183..191 "function"
+    Whitespace@191..192 " "
+    Ident@192..193 "e"
+    ParameterList@193..195
+      LParen@193..194 "("
+      RParen@194..195 ")"
+    Whitespace@195..196 " "
+    ReturnType@196..202
+      Arrow@196..198 "~>"
+      Whitespace@198..199 " "
+      TypeName@199..202
+        Ident@199..202 "I32"
+    Whitespace@202..203 " "
+    Block@203..213
+      LBrace@203..204 "{"
+      TokenGroup@204..212
+        Whitespace@204..205 " "
+        UnsafeBlock@205..211
+          UnsafeKw@205..211 "unsafe"
+        Whitespace@211..212 " "
+      RBrace@212..213 "}"
+--- diagnostics ---
+error: expected `;` or `}`, found `(` @ 34..35 "("
+  label: expected `;` or `}`
+error: expected `{`, found `putchar` @ 68..75 "putchar"
+  label: expected `{`
+  help: an unsafe block is written `unsafe { … }`
+error: bindings are not supported in unsafe blocks yet @ 113..125 "comptime let"
+  label: not supported yet
+  help: compute the value in a function and call it
+error: expected `;` or `}`, found `0` @ 179..180 "0"
+  label: expected `;` or `}`
+  help: end the statement before it with `;`
+error: expected `{`, found `}` @ 212..213 "}"
+  label: expected `{`
+  help: an unsafe block is written `unsafe { … }`

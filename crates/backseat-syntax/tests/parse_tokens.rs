@@ -101,7 +101,7 @@ fn syntax_errors_are_labeled_at_the_tokens_in_the_file() {
     assert_eq!(
         diagnostics("comptime { inject(`{ 42 }`); }"),
         [(
-            "expected `function` or `comptime`, found `42`".to_owned(),
+            "expected a declaration, found `42`".to_owned(),
             "42".to_owned()
         )]
     );

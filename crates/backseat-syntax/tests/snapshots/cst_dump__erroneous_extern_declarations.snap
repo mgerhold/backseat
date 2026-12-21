@@ -1,0 +1,174 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: "render(\"extern function putchar(c: I32) ~> I32;\\n\\\n         unsafe function f() ~> I32 { 0 }\\n\\\n         unsafe extern \\\"C\\\" function g() ~> I32;\\n\\\n         unsafe extern function h() ~> I32 { 0 }\\n\\\n         unsafe 42 function i() ~> I32;\\n\\\n         function j() ~> I32;\\n\\\n         unsafe extern function k() ~> I32\")"
+---
+SourceFile@0..237
+  ExternDecl@0..39
+    ExternKw@0..6 "extern"
+    Whitespace@6..7 " "
+    FunctionKw@7..15 "function"
+    Whitespace@15..16 " "
+    Ident@16..23 "putchar"
+    ParameterList@23..31
+      LParen@23..24 "("
+      Parameter@24..30
+        Ident@24..25 "c"
+        Punct@25..26 ":"
+        Whitespace@26..27 " "
+        TypeName@27..30
+          Ident@27..30 "I32"
+      RParen@30..31 ")"
+    Whitespace@31..32 " "
+    ReturnType@32..38
+      Arrow@32..34 "~>"
+      Whitespace@34..35 " "
+      TypeName@35..38
+        Ident@35..38 "I32"
+    Semicolon@38..39 ";"
+  Whitespace@39..40 "\n"
+  Function@40..72
+    UnsafeKw@40..46 "unsafe"
+    Whitespace@46..47 " "
+    FunctionKw@47..55 "function"
+    Whitespace@55..56 " "
+    Ident@56..57 "f"
+    ParameterList@57..59
+      LParen@57..58 "("
+      RParen@58..59 ")"
+    Whitespace@59..60 " "
+    ReturnType@60..66
+      Arrow@60..62 "~>"
+      Whitespace@62..63 " "
+      TypeName@63..66
+        Ident@63..66 "I32"
+    Whitespace@66..67 " "
+    Block@67..72
+      LBrace@67..68 "{"
+      TokenGroup@68..71
+        Whitespace@68..69 " "
+        IntLiteral@69..70 "0"
+        Whitespace@70..71 " "
+      RBrace@71..72 "}"
+  Whitespace@72..73 "\n"
+  ExternDecl@73..111
+    UnsafeKw@73..79 "unsafe"
+    Whitespace@79..80 " "
+    ExternKw@80..86 "extern"
+    Whitespace@86..87 " "
+    ErrorNode@87..90
+      Punct@87..88 "\""
+      Ident@88..89 "C"
+      Punct@89..90 "\""
+    Whitespace@90..91 " "
+    FunctionKw@91..99 "function"
+    Whitespace@99..100 " "
+    Ident@100..101 "g"
+    ParameterList@101..103
+      LParen@101..102 "("
+      RParen@102..103 ")"
+    Whitespace@103..104 " "
+    ReturnType@104..110
+      Arrow@104..106 "~>"
+      Whitespace@106..107 " "
+      TypeName@107..110
+        Ident@107..110 "I32"
+    Semicolon@110..111 ";"
+  Whitespace@111..112 "\n"
+  ExternDecl@112..151
+    UnsafeKw@112..118 "unsafe"
+    Whitespace@118..119 " "
+    ExternKw@119..125 "extern"
+    Whitespace@125..126 " "
+    FunctionKw@126..134 "function"
+    Whitespace@134..135 " "
+    Ident@135..136 "h"
+    ParameterList@136..138
+      LParen@136..137 "("
+      RParen@137..138 ")"
+    Whitespace@138..139 " "
+    ReturnType@139..145
+      Arrow@139..141 "~>"
+      Whitespace@141..142 " "
+      TypeName@142..145
+        Ident@142..145 "I32"
+    Whitespace@145..146 " "
+    ErrorNode@146..151
+      LBrace@146..147 "{"
+      Whitespace@147..148 " "
+      IntLiteral@148..149 "0"
+      Whitespace@149..150 " "
+      RBrace@150..151 "}"
+  Whitespace@151..152 "\n"
+  ExternDecl@152..182
+    UnsafeKw@152..158 "unsafe"
+    Whitespace@158..159 " "
+    ErrorNode@159..161
+      IntLiteral@159..161 "42"
+    Whitespace@161..162 " "
+    FunctionKw@162..170 "function"
+    Whitespace@170..171 " "
+    Ident@171..172 "i"
+    ParameterList@172..174
+      LParen@172..173 "("
+      RParen@173..174 ")"
+    Whitespace@174..175 " "
+    ReturnType@175..181
+      Arrow@175..177 "~>"
+      Whitespace@177..178 " "
+      TypeName@178..181
+        Ident@178..181 "I32"
+    Semicolon@181..182 ";"
+  Whitespace@182..183 "\n"
+  Function@183..203
+    FunctionKw@183..191 "function"
+    Whitespace@191..192 " "
+    Ident@192..193 "j"
+    ParameterList@193..195
+      LParen@193..194 "("
+      RParen@194..195 ")"
+    Whitespace@195..196 " "
+    ReturnType@196..202
+      Arrow@196..198 "~>"
+      Whitespace@198..199 " "
+      TypeName@199..202
+        Ident@199..202 "I32"
+    ErrorNode@202..203
+      Semicolon@202..203 ";"
+  Whitespace@203..204 "\n"
+  ExternDecl@204..237
+    UnsafeKw@204..210 "unsafe"
+    Whitespace@210..211 " "
+    ExternKw@211..217 "extern"
+    Whitespace@217..218 " "
+    FunctionKw@218..226 "function"
+    Whitespace@226..227 " "
+    Ident@227..228 "k"
+    ParameterList@228..230
+      LParen@228..229 "("
+      RParen@229..230 ")"
+    Whitespace@230..231 " "
+    ReturnType@231..237
+      Arrow@231..233 "~>"
+      Whitespace@233..234 " "
+      TypeName@234..237
+        Ident@234..237 "I32"
+--- diagnostics ---
+error: extern functions must be declared `unsafe` @ 0..6 "extern"
+  label: not marked `unsafe`
+  help: write `unsafe extern function putchar(…)`
+error: unsafe functions are not supported yet @ 47..55 "function"
+  label: not supported yet
+  help: only extern functions can be unsafe: `unsafe extern function …;`
+error: ABI names are not supported yet @ 87..88 "\""
+  label: not supported yet
+  help: extern functions use the C ABI
+error: expected `;`, found `{` @ 146..147 "{"
+  label: expected `;`
+  help: extern functions are declared without a body
+error: expected `extern`, found `42` @ 159..161 "42"
+  label: expected `extern`
+error: expected `{`, found `;` @ 202..203 ";"
+  label: expected `{`
+  help: only extern functions are declared without a body: `unsafe extern function …;`
+error: expected `;`, found end of file @ 237..237 ""
+  label: expected `;`

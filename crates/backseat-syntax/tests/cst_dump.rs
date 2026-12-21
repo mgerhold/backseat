@@ -20,6 +20,50 @@ const INJECT_ANSWER_PROGRAM: &str = include_str!("../../../examples/inject-answe
 /// (decision 0016, Examples).
 const INJECT_HELPER_PROGRAM: &str = include_str!("../../../examples/inject-helper.bs");
 
+/// The reference program of Milestone 3a.1 (decision 0017, Examples;
+/// `examples/hi.bs` once #255 adds it).
+const FIRST_OUTPUT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+";
+
+/// The example `pick` of decision 0017 (Examples): parameters at runtime
+/// and at compile time.
+const PICK_PROGRAM: &str = "function pick(first: I32, second: I32) ~> I32 {
+    second
+}
+
+function main() ~> I32 {
+    comptime let chosen = pick(1, 42);
+    pick(7, comptime chosen)
+}
+";
+
+/// The example `print` of decision 0017 (Examples): a helper with a
+/// parameter.
+const PRINT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function print(c: I32) ~> Unit {
+    unsafe {
+        putchar(c);
+    }
+}
+
+function main() ~> I32 {
+    print(72);
+    print(105);
+    print(10);
+    0
+}
+";
+
 /// Parses `text` and renders its CST dump, followed by its diagnostics
 /// (message, primary label range and text, label text, help texts).
 fn render(text: &str) -> String {
@@ -238,5 +282,41 @@ fn token_sequence_closer_without_a_literal() {
 fn token_sequence_at_the_top_level() {
     insta::assert_snapshot!(render(
         "`{ function f() ~> I32 { 1 } }`\nfunction main() ~> I32 { 0 }"
+    ));
+}
+
+#[test]
+fn first_output_reference_program() {
+    insta::assert_snapshot!(render(FIRST_OUTPUT_PROGRAM));
+}
+
+#[test]
+fn parameters_example() {
+    insta::assert_snapshot!(render(PICK_PROGRAM));
+}
+
+#[test]
+fn helper_with_a_parameter_example() {
+    insta::assert_snapshot!(render(PRINT_PROGRAM));
+}
+
+#[test]
+fn erroneous_parameter_lists() {
+    insta::assert_snapshot!(render(
+        "function f(,) ~> I32 { 0 }\nfunction g(a: I32,, b) ~> I32 { 0 }\n\
+         function h(x I32, y: 42 z, w: g(1, 2)) ~> I32 { 0 }\nfunction i(a: I32 ~> I32 { 0 }"
+    ));
+}
+
+#[test]
+fn erroneous_extern_declarations() {
+    insta::assert_snapshot!(render(
+        "extern function putchar(c: I32) ~> I32;\n\
+         unsafe function f() ~> I32 { 0 }\n\
+         unsafe extern \"C\" function g() ~> I32;\n\
+         unsafe extern function h() ~> I32 { 0 }\n\
+         unsafe 42 function i() ~> I32;\n\
+         function j() ~> I32;\n\
+         unsafe extern function k() ~> I32"
     ));
 }

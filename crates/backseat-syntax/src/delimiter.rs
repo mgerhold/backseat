@@ -28,6 +28,18 @@ pub(crate) struct LiteralExtent {
     pub(crate) closed: bool,
 }
 
+/// The extent of a `{ … }` in a group, by token indices.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct BraceExtent {
+    /// The index of the token after the last token inside the braces: the
+    /// closing token, or the token that ended an unclosed `{` (a `` }` ``
+    /// that closed an outer literal).
+    pub(crate) end: usize,
+    /// Whether the `{` is closed by a `}` (or by a `` }` `` without an open
+    /// literal, which closes a `{` like a `}`).
+    pub(crate) closed: bool,
+}
+
 /// The result of matching the delimiters of a group.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct GroupMatch {
@@ -48,12 +60,22 @@ pub(crate) struct GroupMatch {
     /// `None` for tokens that do not open a literal. Covers the tokens up to
     /// [`end`](Self::end).
     pub(crate) literals: Vec<Option<LiteralExtent>>,
+    /// The extent of the braces that start at each token index, or `None`
+    /// for tokens that do not open a `{` and for a `{` that is still open at
+    /// the end of the tokens. Covers the tokens up to [`end`](Self::end).
+    pub(crate) braces: Vec<Option<BraceExtent>>,
 }
 
 impl GroupMatch {
     /// The extent of the literal whose `` `{ `` has the token index `index`.
     pub(crate) fn literal(&self, index: usize) -> Option<LiteralExtent> {
         self.literals.get(index).copied().flatten()
+    }
+
+    /// The extent of the braces whose `{` has the token index `index`, or
+    /// `None` if the `{` is still open at the end of the tokens.
+    pub(crate) fn brace(&self, index: usize) -> Option<BraceExtent> {
+        self.braces.get(index).copied().flatten()
     }
 }
 
@@ -77,6 +99,7 @@ pub(crate) fn match_group(kinds: impl IntoIterator<Item = SyntaxKind>) -> GroupM
     let mut open_literals = 0_usize;
     for (index, kind) in kinds.into_iter().enumerate() {
         result.literals.push(None);
+        result.braces.push(None);
         let closing = if kind == SyntaxKind::LBrace {
             open.push((Delimiter::Brace, index));
             continue;
@@ -130,10 +153,19 @@ impl GroupMatch {
         if !closed {
             self.unclosed.push((kind, start));
         }
-        if kind == Delimiter::Tokens
-            && let Some(extent) = self.literals.get_mut(start)
-        {
-            *extent = Some(LiteralExtent { end, closed });
+        match kind {
+            Delimiter::Tokens => {
+                if let Some(extent) = self.literals.get_mut(start) {
+                    *extent = Some(LiteralExtent { end, closed });
+                }
+            }
+            Delimiter::Brace => {
+                if let Some(extent) = self.braces.get_mut(start) {
+                    // A closed `{` ends before its closing token.
+                    let end = if closed { end.saturating_sub(1) } else { end };
+                    *extent = Some(BraceExtent { end, closed });
+                }
+            }
         }
     }
 }
@@ -149,6 +181,14 @@ mod tests {
         assert_eq!(result.end, Some(3));
         assert_eq!(result.unclosed, []);
         assert_eq!(result.stray_closers, Vec::<usize>::new());
+        assert_eq!(
+            result.brace(0),
+            Some(BraceExtent {
+                end: 2,
+                closed: true
+            })
+        );
+        assert_eq!(result.brace(1), None);
     }
 
     #[test]
@@ -172,6 +212,13 @@ mod tests {
         let result = match_group([TokensOpen, LBrace, TokensClose, RBrace]);
         assert_eq!(result.end, Some(3));
         assert_eq!(result.unclosed, [(Delimiter::Brace, 1)]);
+        assert_eq!(
+            result.brace(1),
+            Some(BraceExtent {
+                end: 2,
+                closed: false
+            })
+        );
         // `{ `{ x }`: the body's `}` leaves the literal unclosed.
         let result = match_group([TokensOpen, Ident, RBrace]);
         assert_eq!(result.end, Some(2));
@@ -190,6 +237,13 @@ mod tests {
         let result = match_group([LBrace, TokensClose, TokensClose]);
         assert_eq!(result.stray_closers, [1, 2]);
         assert_eq!(result.end, Some(2));
+        assert_eq!(
+            result.brace(0),
+            Some(BraceExtent {
+                end: 1,
+                closed: true
+            })
+        );
     }
 
     #[test]
@@ -206,5 +260,6 @@ mod tests {
         );
         assert_eq!(result.literal(0), None);
         assert_eq!(result.literal(9), None);
+        assert_eq!(result.brace(0), None);
     }
 }

@@ -1,0 +1,89 @@
+---
+source: crates/backseat-syntax/tests/cst_dump.rs
+expression: render(PICK_PROGRAM)
+---
+SourceFile@0..157
+  Function@0..60
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "pick"
+    ParameterList@13..38
+      LParen@13..14 "("
+      Parameter@14..24
+        Ident@14..19 "first"
+        Punct@19..20 ":"
+        Whitespace@20..21 " "
+        TypeName@21..24
+          Ident@21..24 "I32"
+      Comma@24..25 ","
+      Whitespace@25..26 " "
+      Parameter@26..37
+        Ident@26..32 "second"
+        Punct@32..33 ":"
+        Whitespace@33..34 " "
+        TypeName@34..37
+          Ident@34..37 "I32"
+      RParen@37..38 ")"
+    Whitespace@38..39 " "
+    ReturnType@39..45
+      Arrow@39..41 "~>"
+      Whitespace@41..42 " "
+      TypeName@42..45
+        Ident@42..45 "I32"
+    Whitespace@45..46 " "
+    Block@46..60
+      LBrace@46..47 "{"
+      TokenGroup@47..59
+        Whitespace@47..52 "\n    "
+        Ident@52..58 "second"
+        Whitespace@58..59 "\n"
+      RBrace@59..60 "}"
+  Whitespace@60..62 "\n\n"
+  Function@62..156
+    FunctionKw@62..70 "function"
+    Whitespace@70..71 " "
+    Ident@71..75 "main"
+    ParameterList@75..77
+      LParen@75..76 "("
+      RParen@76..77 ")"
+    Whitespace@77..78 " "
+    ReturnType@78..84
+      Arrow@78..80 "~>"
+      Whitespace@80..81 " "
+      TypeName@81..84
+        Ident@81..84 "I32"
+    Whitespace@84..85 " "
+    Block@85..156
+      LBrace@85..86 "{"
+      TokenGroup@86..155
+        Whitespace@86..91 "\n    "
+        ComptimeKw@91..99 "comptime"
+        Whitespace@99..100 " "
+        LetKw@100..103 "let"
+        Whitespace@103..104 " "
+        Ident@104..110 "chosen"
+        Whitespace@110..111 " "
+        Punct@111..112 "="
+        Whitespace@112..113 " "
+        Ident@113..117 "pick"
+        LParen@117..118 "("
+        IntLiteral@118..119 "1"
+        Comma@119..120 ","
+        Whitespace@120..121 " "
+        IntLiteral@121..123 "42"
+        RParen@123..124 ")"
+        Semicolon@124..125 ";"
+        Whitespace@125..130 "\n    "
+        Ident@130..134 "pick"
+        LParen@134..135 "("
+        IntLiteral@135..136 "7"
+        Comma@136..137 ","
+        Whitespace@137..138 " "
+        ComptimeKw@138..146 "comptime"
+        Whitespace@146..147 " "
+        Ident@147..153 "chosen"
+        RParen@153..154 ")"
+        Whitespace@154..155 "\n"
+      RBrace@155..156 "}"
+  Whitespace@156..157 "\n"
+--- diagnostics ---

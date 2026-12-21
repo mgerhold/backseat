@@ -51,12 +51,16 @@
 //! them, in **verbatim regions** ([`Formatted::verbatim_regions`]), which are exempt from all
 //! rules above.
 //!
+//! Until the formatting rules of decision 0017 exist (#256), a declaration that contains
+//! parameters or an unsafe block, an extern declaration, and literal contents with either are
+//! kept verbatim as well, without a diagnostic.
+//!
 //! # Guarantees
 //!
 //! For every input text `x`, with `fmt` the formatted text of `x`:
 //!
 //! - **Idempotence:** formatting `fmt` gives `fmt` again.
-//! - **Output form** of an input without errors: LF line endings, no trailing whitespace, no
+//! - **Output form** of an input without errors and without the syntax of decision 0017: LF line endings, no trailing whitespace, no
 //!   tab outside comments and outside literal contents kept as written.
 //! - **Tokens:** the non-trivia tokens of `fmt` are those of `x`, except for `,` tokens added
 //!   before the `)` of split argument lists.

@@ -53,19 +53,28 @@ pub(crate) fn parse_expressions(structure: &Parse, environment: &OperatorEnviron
                         .descendants_with_tokens()
                         .filter_map(NodeOrToken::into_token)
                         .collect();
+                    let contents = if block.is_some() {
+                        Contents::ComptimeBlock
+                    } else {
+                        Contents::Body
+                    };
                     GroupParser {
                         file: structure.file(),
                         offset: structure.offset(),
                         environment,
-                        literals: match_group(tokens.iter().map(SyntaxToken::kind)),
+                        delimiters: match_group(tokens.iter().map(SyntaxToken::kind)),
+                        end: tokens.len(),
                         tokens,
                         position: 0,
                         closing,
+                        contents,
                         block,
+                        enclosing: None,
                         builder: &mut builder,
                         diagnostics: &mut diagnostics,
                         reported: false,
                         frames: Vec::new(),
+                        base_levels: 0,
                         statement: None,
                     }
                     .group();
@@ -86,10 +95,26 @@ pub(crate) fn parse_expressions(structure: &Parse, environment: &OperatorEnviron
     )
 }
 
+/// The kind of the contents that the parser is parsing: the contents of a
+/// body, or of an unsafe block inside it. They differ only in the
+/// statements they allow.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Contents {
+    /// A function body: `body_contents = { statement } , [ expression ] ;`.
+    Body,
+    /// The body of a compile-time block: `block_contents = { expr_stmt } ,
+    /// [ expression ] ;` (decision 0013, §1).
+    ComptimeBlock,
+    /// The contents of an unsafe block: `unsafe_contents = { expr_stmt } ,
+    /// [ expression ] ;` (decision 0017, §5).
+    Unsafe,
+}
+
 /// What the expression parser does next.
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    /// Parse an atom or a `comptime` at the start of an expression.
+    /// Parse an atom, a `comptime` or an unsafe block at the start of an
+    /// expression.
     Start,
     /// Apply postfix operators to the expression that starts at `start` and
     /// whose tree has the height `height`.
@@ -213,17 +238,28 @@ struct GroupParser<'parse> {
     /// The tokens of the group, including trivia.
     tokens: Vec<SyntaxToken>,
     /// The delimiters of the group matched by kind, which give the extent of
-    /// each token-sequence literal.
-    literals: GroupMatch,
+    /// each token-sequence literal and of each `{ … }`.
+    delimiters: GroupMatch,
     /// The index of the next token that has not been added to the tree.
     position: usize,
-    /// The `}` that closes the body, or `None` if the file ends before it
-    /// (or a `` }` `` closes it, which the structural parser reported).
+    /// The index of the token after the contents that are being parsed: the
+    /// end of the group, or the closing token of the unsafe block whose
+    /// contents are being parsed.
+    end: usize,
+    /// The `}` that closes the contents being parsed, or `None` if the file
+    /// ends before it (or a `` }` `` closes it, which the structural parser
+    /// reported).
     closing: Option<SyntaxToken>,
+    /// The kind of the contents being parsed.
+    contents: Contents,
     /// The `comptime` keyword of the compile-time block whose body the group
     /// is, or `None` for a function body. The whole body of a block is a
     /// compile-time context (decision 0013, §1).
     block: Option<SyntaxToken>,
+    /// The `comptime` keyword that starts the compile-time context of the
+    /// unsafe block whose contents are being parsed, if it is in one (see
+    /// [`GroupParser::compile_time_context`]); `None` outside unsafe blocks.
+    enclosing: Option<SyntaxToken>,
     /// The builder of the green tree, in which the group node is open.
     builder: &'parse mut GreenNodeBuilder<'static>,
     /// The diagnostics, to which the syntax errors of the group are added.
@@ -232,8 +268,13 @@ struct GroupParser<'parse> {
     /// is reported. Characters that the lexer reported (`Error` tokens) and
     /// the end of an unclosed body count as reported problems.
     reported: bool,
-    /// The open argument lists and compile-time expressions, innermost last.
+    /// The open argument lists and compile-time expressions of the contents
+    /// being parsed, innermost last.
     frames: Vec<Frame>,
+    /// The number of levels that the expressions and unsafe blocks around
+    /// the contents being parsed add above them: zero outside unsafe
+    /// blocks.
+    base_levels: usize,
     /// The `comptime` keyword of the `comptime let` statement whose
     /// initializer is being parsed, which starts a compile-time context.
     statement: Option<SyntaxToken>,
@@ -242,12 +283,21 @@ struct GroupParser<'parse> {
 impl GroupParser<'_> {
     /// Parses the group: `body_contents = { statement } , [ expression ] ;`
     /// for a function body and `block_contents = { expr_stmt } ,
-    /// [ expression ] ;` for a compile-time block (decision 0013, §1). After
-    /// the first problem, the remaining tokens are skipped into one error
-    /// node.
+    /// [ expression ] ;` for a compile-time block (decision 0013, §1).
     fn group(mut self) {
+        self.contents();
+        self.add_trivia();
+    }
+
+    /// Parses the contents being parsed (see [`GroupParser::contents`]) up
+    /// to their [end](GroupParser::end) and returns the height of the
+    /// highest expression tree among them, in nodes. After the first
+    /// problem, the remaining tokens of the contents are skipped into one
+    /// error node.
+    fn contents(&mut self) -> usize {
+        let mut height = 0;
         while let Some(first) = self.peek() {
-            if self.at_statement() && self.block.is_none() {
+            if self.at_statement() && self.contents == Contents::Body {
                 self.statement();
                 continue;
             }
@@ -259,11 +309,12 @@ impl GroupParser<'_> {
             }
             self.add_trivia();
             let start = self.builder.checkpoint();
-            if !self.expression() {
+            let Some(expression) = self.expression() else {
                 self.report_expression_start(Some(&first), Position::Tail);
                 self.skip_rest();
                 break;
-            }
+            };
+            height = height.max(expression);
             match self.peek() {
                 None => break,
                 Some(token) if token.kind() == SyntaxKind::Semicolon => {
@@ -278,7 +329,7 @@ impl GroupParser<'_> {
                 }
             }
         }
-        self.add_trivia();
+        height
     }
 
     /// Whether the next tokens start a statement: `comptime` followed by
@@ -343,10 +394,14 @@ impl GroupParser<'_> {
     }
 
     /// Parses an expression:
-    /// `expression = comptime_expr | postfix_expr ;`. Returns `false`
-    /// without consuming anything if the next token cannot start an
-    /// expression.
-    fn expression(&mut self) -> bool {
+    /// `expression = comptime_expr | unsafe_block | postfix_expr ;`. Returns
+    /// the height of its tree, in nodes, or `None` without consuming
+    /// anything if the next token cannot start an expression.
+    ///
+    /// If the expression would be nested too deeply, the rest of the
+    /// contents is skipped, and the height is the depth limit, so that no
+    /// expression around it can grow.
+    fn expression(&mut self) -> Option<usize> {
         let mut step = Step::Start;
         loop {
             step = match step {
@@ -357,13 +412,22 @@ impl GroupParser<'_> {
                         } else {
                             self.skip_rest();
                             self.close_all();
-                            return true;
+                            return Some(MAX_EXPRESSION_DEPTH);
+                        }
+                    } else if self.peek_kind() == Some(SyntaxKind::UnsafeKw) {
+                        // Not a primary: no postfix operator applies.
+                        if let Some(height) = self.unsafe_block() {
+                            Step::Complete { height }
+                        } else {
+                            self.skip_rest();
+                            self.close_all();
+                            return Some(MAX_EXPRESSION_DEPTH);
                         }
                     } else if let Some(start) = self.atom() {
                         Step::Postfix { start, height: 1 }
                     } else {
                         match self.frames.last() {
-                            None => return false,
+                            None => return None,
                             Some(Frame::Arguments { .. }) => {
                                 let found = self.peek();
                                 self.report_expression_start(found.as_ref(), Position::Argument);
@@ -376,7 +440,7 @@ impl GroupParser<'_> {
                                 self.report_expression_start(found.as_ref(), Position::Operand);
                                 match self.close_comptime() {
                                     Some(step) => step,
-                                    None => return true,
+                                    None => return Some(0),
                                 }
                             }
                         }
@@ -389,26 +453,27 @@ impl GroupParser<'_> {
                         } else {
                             self.skip_rest();
                             self.close_all();
-                            return true;
+                            return Some(MAX_EXPRESSION_DEPTH);
                         }
                     } else {
                         Step::Complete { height }
                     }
                 }
                 Step::Complete { height } => match self.frames.last_mut() {
-                    None => return true,
+                    None => return Some(height),
                     Some(Frame::Arguments { height: frame, .. }) => {
                         *frame = (*frame).max(height + 2);
                         Step::AfterArgument
                     }
                     Some(Frame::Comptime { .. }) => match self.close_comptime_after(height) {
                         Some(step) => step,
-                        None => return true,
+                        None => return Some(0),
                     },
                 },
                 Step::AfterArgument => match self.after_argument() {
                     Some(step) => step,
-                    None => return true,
+                    // The group ended inside an argument list.
+                    None => return Some(0),
                 },
             };
         }
@@ -442,13 +507,111 @@ impl GroupParser<'_> {
         Some(start)
     }
 
+    /// Parses an unsafe block, `unsafe_block = "unsafe" , "{" ,
+    /// unsafe_contents , "}" ;` (decision 0017, §5); the next token is its
+    /// `unsafe`. Returns the height of its tree, in nodes, or `None` after
+    /// reporting that it would be nested too deeply.
+    ///
+    /// The contents are parsed like a body, with the frames of the
+    /// surrounding expression set aside; the block counts as one level of
+    /// the depth limit. Without a `{` after `unsafe`, the block consists of
+    /// the keyword alone, and the token found is reported.
+    fn unsafe_block(&mut self) -> Option<usize> {
+        let keyword = self.peek()?;
+        if 1 + self.open_levels() > MAX_EXPRESSION_DEPTH {
+            self.report_too_deep(&keyword);
+            return None;
+        }
+        self.start_node(SyntaxKind::UnsafeBlock);
+        self.bump();
+        let open = self
+            .peek()
+            .filter(|token| token.kind() == SyntaxKind::LBrace);
+        let Some(open) = open else {
+            self.report_missing_unsafe_brace();
+            self.builder.finish_node();
+            return Some(1);
+        };
+        self.start_node(SyntaxKind::Block);
+        let index = self.index_of(&open);
+        self.bump();
+        let extent = index.and_then(|index| self.delimiters.brace(index));
+        let end = extent.map_or(self.end, |extent| extent.end);
+        let closing = extent
+            .filter(|extent| extent.closed)
+            .and_then(|extent| self.tokens.get(extent.end))
+            .filter(|token| token.kind() == SyntaxKind::RBrace)
+            .cloned();
+        let context = self.compile_time_context();
+        let levels = self.open_levels() + 1;
+        let outer = Outer {
+            end: std::mem::replace(&mut self.end, end),
+            closing: std::mem::replace(&mut self.closing, closing),
+            contents: std::mem::replace(&mut self.contents, Contents::Unsafe),
+            enclosing: std::mem::replace(&mut self.enclosing, context),
+            base_levels: std::mem::replace(&mut self.base_levels, levels),
+            frames: std::mem::take(&mut self.frames),
+        };
+        // The group starts right after `{` and owns all trivia inside the
+        // braces, so do not add pending trivia before starting it.
+        self.builder.start_node(raw(SyntaxKind::TokenGroup));
+        let height = self.contents();
+        self.add_trivia();
+        self.builder.finish_node();
+        self.end = outer.end;
+        self.closing = outer.closing;
+        self.contents = outer.contents;
+        self.enclosing = outer.enclosing;
+        self.base_levels = outer.base_levels;
+        self.frames = outer.frames;
+        if extent.is_some_and(|extent| extent.closed) {
+            // The `}`, or a `` }` `` that the structural parser reported.
+            self.bump();
+        }
+        self.builder.finish_node();
+        self.builder.finish_node();
+        Some(height + 1)
+    }
+
+    /// Reports the token after an `unsafe` that is not `{`, or the end of
+    /// the contents being parsed.
+    fn report_missing_unsafe_brace(&mut self) {
+        let help = "an unsafe block is written `unsafe { … }`";
+        let Some(token) = self.peek() else {
+            self.report_end_with_help("expected `{`", Some(help));
+            return;
+        };
+        if token.kind() == SyntaxKind::Error {
+            // The lexer reported these characters.
+            self.reported = true;
+            return;
+        }
+        let help = if token.kind() == SyntaxKind::ExternKw {
+            "extern functions are declared among the declarations of the file"
+        } else {
+            help
+        };
+        let (diagnostic, label) = unexpected_token(&token, "`{`");
+        self.error(diagnostic.with_help(help), token.text_range(), label);
+    }
+
+    /// The index of `token`, a token of the contents being parsed, among the
+    /// tokens of the group.
+    fn index_of(&self, token: &SyntaxToken) -> Option<usize> {
+        self.tokens
+            .get(self.position..self.end)?
+            .iter()
+            .position(|candidate| candidate == token)
+            .map(|offset| self.position + offset)
+    }
+
     /// Adds the tokens of the token-sequence literal whose `` `{ `` is the
     /// next token, without parsing them: every token up to the matching
     /// `` }` ``, or, if the literal is unclosed, up to its last non-trivia
     /// token (decision 0016, §1). An unclosed literal was reported by the
     /// structural parser and counts as the group's first problem.
     fn literal_contents(&mut self) {
-        let extent = self.literals.literal(self.position);
+        let extent = self.delimiters.literal(self.position);
         let end = extent.map_or(self.tokens.len(), |extent| extent.end);
         if extent.is_none_or(|extent| !extent.closed) {
             self.reported = true;
@@ -526,11 +689,13 @@ impl GroupParser<'_> {
 
     /// The `comptime` keyword that starts the compile-time context of the
     /// next token, if it is in one: the keyword of the compile-time block
-    /// whose body is parsed, of the `comptime let` whose initializer is
+    /// whose body is parsed, the context of the unsafe block whose contents
+    /// are parsed, the keyword of the `comptime let` whose initializer is
     /// being parsed, or of the outermost open compile-time expression.
     fn compile_time_context(&self) -> Option<SyntaxToken> {
         self.block
             .clone()
+            .or_else(|| self.enclosing.clone())
             .or_else(|| self.statement.clone())
             .or_else(|| {
                 self.frames.iter().find_map(|frame| match frame {
@@ -540,10 +705,10 @@ impl GroupParser<'_> {
             })
     }
 
-    /// The number of levels that the open frames add above the next
-    /// expression.
+    /// The number of levels that the open frames and the surrounding
+    /// expressions and unsafe blocks add above the next expression.
     fn open_levels(&self) -> usize {
-        self.frames.iter().map(Frame::levels).sum()
+        self.base_levels + self.frames.iter().map(Frame::levels).sum::<usize>()
     }
 
     /// Whether the next token starts a call that the environment allows.
@@ -735,8 +900,10 @@ impl GroupParser<'_> {
             unsupported_operator(token)
         } else if kind == SyntaxKind::LetKw {
             self.binding()
-        } else if kind == SyntaxKind::LParen {
-            // A `(` here is a call, which the environment lacks.
+        } else if kind == SyntaxKind::LParen && !self.environment.has_postfix(OperatorForm::Call) {
+            // A `(` here is a call, which the environment lacks. With a call
+            // operator, it follows an expression that takes no postfix
+            // operator, an unsafe block, and is an unexpected token.
             (
                 Diagnostic::error("unsupported operator `(`")
                     .with_code(codes::UNSUPPORTED_OPERATOR),
@@ -756,11 +923,17 @@ impl GroupParser<'_> {
     }
 
     /// The diagnostic and its label text for a `let`, or a `comptime let`
-    /// at the start of a statement, where no binding is allowed: in a
-    /// compile-time block (decision 0013, §5) or, in a function body, a
-    /// runtime `let` (decision 0009, §3).
+    /// at the start of a statement, where no binding is allowed: in an
+    /// unsafe block (decision 0017, §5), in a compile-time block (decision
+    /// 0013, §5) or, in a function body, a runtime `let` (decision 0009,
+    /// §3).
     fn binding(&self) -> (Diagnostic, String) {
-        if self.block.is_some() {
+        if self.contents == Contents::Unsafe {
+            not_supported_yet(
+                Diagnostic::error("bindings are not supported in unsafe blocks yet")
+                    .with_help("compute the value in a function and call it"),
+            )
+        } else if self.block.is_some() {
             not_supported_yet(
                 Diagnostic::error("bindings are not supported in compile-time blocks yet")
                     .with_help("compute the value in a function and call it from the block"),
@@ -824,18 +997,25 @@ impl GroupParser<'_> {
         );
     }
 
-    /// Reports the end of the group where `expectation` (e.g. "expected `,`
-    /// or `)`") is expected, with the label on the `}` that closes the body.
-    /// If the file ends before that `}`, the structural parser has reported
-    /// the unclosed `{`, and nothing is reported.
+    /// Reports the end of the contents being parsed where `expectation`
+    /// (e.g. "expected `,` or `)`") is expected, with the label on the `}`
+    /// that closes them. If the file ends before that `}`, the structural
+    /// parser has reported the unclosed `{`, and nothing is reported.
     fn report_end(&mut self, expectation: &str) {
+        self.report_end_with_help(expectation, None);
+    }
+
+    /// Like [`report_end`](Self::report_end), with the help `help`.
+    fn report_end_with_help(&mut self, expectation: &str, help: Option<&str>) {
         match self.closing.clone() {
-            Some(brace) => self.error(
-                Diagnostic::error(format!("{expectation}, found `}}`"))
-                    .with_code(codes::UNEXPECTED_TOKEN),
-                brace.text_range(),
-                expectation.to_owned(),
-            ),
+            Some(brace) => {
+                let mut diagnostic = Diagnostic::error(format!("{expectation}, found `}}`"))
+                    .with_code(codes::UNEXPECTED_TOKEN);
+                if let Some(help) = help {
+                    diagnostic = diagnostic.with_help(help);
+                }
+                self.error(diagnostic, brace.text_range(), expectation.to_owned());
+            }
             None => self.reported = true,
         }
     }
@@ -866,10 +1046,10 @@ impl GroupParser<'_> {
         self.non_trivia().nth(1).map(|token| token.kind())
     }
 
-    /// The remaining non-trivia tokens.
+    /// The remaining non-trivia tokens of the contents being parsed.
     fn non_trivia(&self) -> impl Iterator<Item = SyntaxToken> + '_ {
         self.tokens
-            .get(self.position..)
+            .get(self.position..self.end)
             .unwrap_or_default()
             .iter()
             .filter(|token| !token.kind().is_trivia())
@@ -904,8 +1084,8 @@ impl GroupParser<'_> {
     }
 }
 
-/// Whether a token of kind `kind` starts an expression: an atom or
-/// `comptime`.
+/// Whether a token of kind `kind` starts an expression: an atom, `comptime`
+/// or `unsafe`.
 const fn starts_expression(kind: SyntaxKind) -> bool {
     matches!(
         kind,
@@ -914,7 +1094,25 @@ const fn starts_expression(kind: SyntaxKind) -> bool {
             | SyntaxKind::UnitKw
             | SyntaxKind::TokensOpen
             | SyntaxKind::ComptimeKw
+            | SyntaxKind::UnsafeKw
     )
+}
+
+/// The state of the contents around an unsafe block, set aside while its
+/// contents are parsed.
+struct Outer {
+    /// The [end](GroupParser::end) of the surrounding contents.
+    end: usize,
+    /// The token that closes the surrounding contents.
+    closing: Option<SyntaxToken>,
+    /// The kind of the surrounding contents.
+    contents: Contents,
+    /// The compile-time context of the surrounding unsafe block.
+    enclosing: Option<SyntaxToken>,
+    /// The levels around the surrounding contents.
+    base_levels: usize,
+    /// The open frames of the expression that contains the unsafe block.
+    frames: Vec<Frame>,
 }
 
 /// Whether `token` is the `=` of a `comptime let`, a `Punct` token with the

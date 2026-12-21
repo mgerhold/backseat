@@ -36,11 +36,11 @@ file @ file #0 0..38
   function: fn0 @ 0..38
     name: "main" @ 9..13
     params: params0 @ 13..24
-    return type: type0 name "I32" @ 28..31
+    return type: type0 error @ 25..31
     body: block0 @ 32..38
       tail: expr0 int 42 @ 34..36
 --- syntax diagnostics ---
-parameters are not supported yet @ 14..23
+expected `:`, found `,` @ 15..16
 
 --- source ---
 function main() I32 { 42 }
@@ -131,5 +131,5 @@ file @ file #0 0..34
     body: block0 @ 26..32
       tail: expr0 int 42 @ 28..30
 --- syntax diagnostics ---
-expected `function` or `comptime`, found `42` @ 0..2
-expected `function` or `comptime`, found `+` @ 33..34
+expected a declaration, found `42` @ 0..2
+expected a declaration, found `+` @ 33..34
