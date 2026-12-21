@@ -616,7 +616,12 @@ fn check_function_arguments(
     if args.len() != params.len() {
         let mut diagnostic = wrong_argument_count(&describe(db, &callee_type), params.len(), args);
         if let Some(span) = callable_name_span(db, function) {
-            diagnostic = diagnostic.with_secondary_label(span, "function defined here");
+            // An extern function is only declared (like `E0007` and `E0051`).
+            let label = match function {
+                Callable::Function(_) => "function defined here",
+                Callable::Extern(_) => "function declared here",
+            };
+            diagnostic = diagnostic.with_secondary_label(span, label);
         }
         diagnostics.push(diagnostic);
         return;

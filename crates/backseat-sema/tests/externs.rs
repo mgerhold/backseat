@@ -279,6 +279,34 @@ fn the_contents_of_an_unsafe_block_are_checked_like_a_body() {
 }
 
 #[test]
+fn e0010_labels_an_extern_function_as_declared() {
+    // An extern function is declared, not defined, as in `E0007` and `E0051`; a function with a
+    // body keeps "function defined here".
+    let analyzed = Analyzed::new(&format!(
+        "{PUTCHAR}\nfunction one() ~> I32 {{ 1 }}\n\
+         function main() ~> I32 {{ unsafe {{ putchar(); }}; one(2) }}"
+    ));
+    assert_eq!(analyzed.codes(), ["E0010", "E0010"]);
+    let labels: Vec<_> = analyzed
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| analyzed.labels(diagnostic))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (
+                (3, 42),
+                vec![((1, 24), "function declared here".to_owned())]
+            ),
+            ((3, 52), vec![((2, 10), "function defined here".to_owned())]),
+        ]
+    );
+}
+
+#[test]
 fn extern_signatures_without_a_c_counterpart_are_e0053() {
     // The examples of decision 0017, §11.
     let analyzed = Analyzed::new(
