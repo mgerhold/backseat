@@ -63,6 +63,12 @@ updates:
         update-types:
           - version-update:semver-major
           - version-update:semver-minor
+      # VS Code runs the extension on its built-in Node.js. @types/node must match the
+      # Node.js major version of the minimum engines.vscode (1.91: Node.js 20), or tsc
+      # accepts APIs that fail at runtime. Both are raised together by hand.
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: nix
     directory: /

@@ -528,6 +528,7 @@ Toolchain updates stay coordinated as described in [decision 0001](../decisions/
 
 - Breaking (semver-major) updates of `inkwell` and `llvm-sys` are ignored, because they belong to an LLVM major change. Compatible updates within the current release line are proposed normally.
 - Minor and major updates of `@types/vscode` are ignored: its version must not exceed `engines.vscode` in the extension's `package.json`, or `vsce package` fails. Both are raised together by hand.
+- Major updates of `@types/node` are ignored: VS Code runs the extension on its built-in Node.js, so the types must match the Node.js major version of the minimum `engines.vscode` (VS Code 1.91 runs Node.js 20), not the Node.js of the development shell. Newer types would let `tsc` accept APIs that fail at runtime. The types are raised by hand together with `engines.vscode`.
 - For `nixpkgs`, Dependabot only moves `flake.lock` to a newer revision of the pinned branch (`nixos-26.11`). Proposals to switch `flake.nix` to a newer `nixos-YY.MM` branch are ignored (`versions: [">= 26.12"]`). Switching branches or LLVM majors remains a manual update that follows the procedure in decision 0001.
 - A `nixpkgs` revision bump can still change the `rustc` or LLVM minor version within the branch. Before merging such a pull request, check the versions (step 2 of the procedure) and, if the `rustc` minor version changed, update `rust-version` on the same branch (step 4).
 
