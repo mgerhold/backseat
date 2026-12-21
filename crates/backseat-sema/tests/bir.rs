@@ -252,6 +252,30 @@ fn error_nodes_without_syntax_diagnostics_are_internal_errors() {
 }
 
 #[test]
+fn milestone_3a1_syntax_is_an_internal_error() {
+    // Until #251, parameters, extern declarations and unsafe blocks lower to error-recovery
+    // artifacts (#250): checking reports nothing, and building BIR fails loudly instead of
+    // compiling them silently.
+    for text in [
+        "unsafe extern function putchar(c: I32) ~> I32;\nfunction main() ~> I32 { 0 }",
+        "function main() ~> I32 { unsafe { 0 } }",
+        "function f(x: I32) ~> I32 { 0 }\nfunction main() ~> I32 { 0 }",
+    ] {
+        let analyzed = Analyzed::new(text);
+        assert_eq!(analyzed.syntax_errors, 0, "{text}");
+        assert_eq!(analyzed.db.diagnostics().unwrap(), [], "{text}");
+        assert!(
+            matches!(
+                analyzed.db.bir().unwrap(),
+                CheckedBir::InternalError(BirBuildError::ErrorRecoveryArtifact { .. })
+            ),
+            "{text}: {:?}",
+            analyzed.db.bir().unwrap()
+        );
+    }
+}
+
+#[test]
 fn bir_is_memoized_per_revision() {
     let mut analyzed = Analyzed::new(REFERENCE_PROGRAM);
     let CheckedBir::Built(first) = analyzed.db.bir().unwrap() else {

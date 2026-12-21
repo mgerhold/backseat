@@ -3,7 +3,8 @@
 //! snapshots in `tests/snapshots/`), provenance, integer literal values,
 //! robustness against every prefix of the reference programs and deeply
 //! nested expressions; compile-time blocks, expression statements, the unit
-//! literal and token-sequence literals (#203).
+//! literal and token-sequence literals (#203); the interim lowering of the
+//! Milestone 3a.1 syntax (#250).
 #![cfg(test)]
 
 use std::fmt::Write as _;
@@ -1085,5 +1086,77 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
             "comptime@3:1 @ 37..100\n",
             "comptime@3:1 @ 37..100 committed\n"
         )
+    );
+}
+
+/// Until #251, parameters, extern declarations and unsafe blocks lower to
+/// error-recovery artifacts, so that no later stage accepts them silently:
+/// a function with parameters gets an error return type, an extern
+/// declaration becomes a function with an error return type and an error
+/// tail, and an unsafe block becomes an error expression.
+#[test]
+fn milestone_3a1_syntax_lowers_to_error_artifacts() {
+    insta::assert_snapshot!(render_all(&[
+        "unsafe extern function putchar(c: I32) ~> I32;\nfunction main() ~> I32 { unsafe { putchar(72); 0 } }",
+        "function pick(first: I32, second: I32) ~> I32 { second }",
+        "extern function f() ~> I32;",
+    ]));
+
+    let (_, ast) = lower_text("unsafe extern function putchar(c: I32) ~> I32;");
+    let (_, function) = ast.functions().next().unwrap();
+    assert_eq!(
+        ast.type_expr(function.return_type()),
+        Some(&TypeExpr::Error)
+    );
+    let tail = ast.block(function.body()).unwrap().tail().unwrap();
+    assert_eq!(ast.expr(tail), Some(&Expr::Error));
+
+    assert_eq!(
+        tail_of("function main() ~> I32 { unsafe { 0 } }"),
+        Expr::Error
+    );
+    let (_, ast) = lower_text("function f(x: I32) ~> I32 { 0 }");
+    let (_, function) = ast.functions().next().unwrap();
+    assert_eq!(
+        ast.type_expr(function.return_type()),
+        Some(&TypeExpr::Error)
+    );
+}
+
+#[test]
+fn injected_extern_declarations_lower_to_functions_with_errors() {
+    // Decision 0017 allows `inject` to generate extern declarations; until #251 they lower like
+    // those of the file.
+    let text = "comptime { inject(`{ unsafe extern function putchar(c: I32) ~> I32; }`); }";
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let mut ast = lower(&parse(file, text).unwrap()).unwrap();
+    let tokens = injected_tokens(&ast);
+    let injected = backseat_syntax::parse_tokens(
+        file,
+        tokens.tokens()[0].span().range().start(),
+        tokens
+            .tokens()
+            .iter()
+            .map(|token| (token.kind(), token.text())),
+    )
+    .unwrap();
+    assert!(injected.diagnostics().is_empty());
+    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let call = ast.provenance(block).unwrap().span().unwrap();
+    let [putchar] = backseat_ast::lower_injected(&injected, &mut ast, block, call)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let function = ast.function(putchar).unwrap();
+    assert_eq!(function.name().unwrap().text(), "putchar");
+    assert_eq!(
+        ast.type_expr(function.return_type()),
+        Some(&TypeExpr::Error)
+    );
+    let span = ast.provenance(putchar).unwrap().span().unwrap();
+    assert_eq!(
+        sources.resolve(span).unwrap(),
+        "unsafe extern function putchar(c: I32) ~> I32;"
     );
 }

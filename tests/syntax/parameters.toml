@@ -1,11 +1,11 @@
-# Parameters are a syntax error, so `main` with parameters (E0002) cannot occur.
+# A parameter without a type (decision 0017, §2 and §11): `E0021` at the `)`.
 
 [compile]
 outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
-code = "E0023"
-message = "parameters are not supported yet"
+code = "E0021"
+message = "expected `:`, found `)`"
 line = 1
-column = 15
+column = 16

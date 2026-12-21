@@ -1,7 +1,8 @@
 //! Syntax of the Backseat language. Currently this crate contains the
 //! handwritten, lossless lexer of the Milestone 1 subset with the
 //! compile-time syntax of Milestone 2 and the compile-time blocks,
-//! statements, unit literal and token sequences of Milestone 3a, the
+//! statements, unit literal and token sequences of Milestone 3a and the
+//! parameters, extern declarations and unsafe blocks of Milestone 3a.1, the
 //! structural parser and the
 //! configurable expression parser, which together build the lossless,
 //! error-tolerant concrete syntax tree (CST) with
@@ -25,8 +26,9 @@
 //! those of decision record 0005 (`docs/decisions/0005-milestone-1-grammar.md`),
 //! §1–§8, as amended by decision records 0009
 //! (`docs/decisions/0009-compile-time-expressions.md`), §1 and §2, 0013
-//! (`docs/decisions/0013-compile-time-blocks.md`), §6, and 0016
-//! (`docs/decisions/0016-token-sequences-and-inject.md`), §1, which are
+//! (`docs/decisions/0013-compile-time-blocks.md`), §6, 0016
+//! (`docs/decisions/0016-token-sequences-and-inject.md`), §1, and 0017
+//! (`docs/decisions/0017-first-output-slice.md`), §1, which are
 //! authoritative; in short:
 //!
 //! - **Whitespace** ([`SyntaxKind::Whitespace`]) is a maximal run of space,
@@ -39,9 +41,11 @@
 //!   character or `_` and continue with `XID_Continue` characters (UAX #31);
 //!   they must be in Unicode Normalization Form C. The keywords are
 //!   `function` ([`SyntaxKind::FunctionKw`]), `comptime`
-//!   ([`SyntaxKind::ComptimeKw`]), `let` ([`SyntaxKind::LetKw`]) and `unit`
-//!   ([`SyntaxKind::UnitKw`]); a token is a keyword only if its whole text
-//!   is the keyword (`comptimes`, `let_` and `units` are identifiers). A lone `_` is the separate token
+//!   ([`SyntaxKind::ComptimeKw`]), `let` ([`SyntaxKind::LetKw`]), `unit`
+//!   ([`SyntaxKind::UnitKw`]), `unsafe` ([`SyntaxKind::UnsafeKw`]) and
+//!   `extern` ([`SyntaxKind::ExternKw`]); a token is a keyword only if its
+//!   whole text is the keyword (`comptimes`, `let_` and `units` are
+//!   identifiers). A lone `_` is the separate token
 //!   [`SyntaxKind::Underscore`].
 //! - **Integer literals** ([`SyntaxKind::IntLiteral`]) are maximal sequences
 //!   that start with an ASCII digit and continue with `XID_Continue`
@@ -55,7 +59,8 @@
 //!   first, left to right, without trivia between their two characters:
 //!   `` }`{ `` is `` }` `` followed by `{`. Every other ASCII symbol
 //!   character, including `=` and a backtick that is not part of a
-//!   delimiter, is a single-character [`SyntaxKind::Punct`].
+//!   delimiter, is a single-character [`SyntaxKind::Punct`]; the `:` of a
+//!   parameter is one.
 //! - **Any other character** outside comments is unexpected; a maximal run
 //!   of such characters is one [`SyntaxKind::Error`] token.
 //!   A lone `\r` (not followed by `\n`) and a byte order mark at the start
@@ -123,16 +128,22 @@
 //! functions and compile-time blocks; the contents of a body stay an
 //! unresolved token group for the [expression stage](#expression-parser).
 //! The grammar is that of decision 0005, §8, as amended by decision 0013,
-//! §1:
+//! §1, and decision 0017, Grammar:
 //!
 //! ```text
 //! source_file    = { declaration } ;
-//! declaration    = function_decl | comptime_block ;
-//! function_decl  = "function" , IDENT , "(" , ")" , "~>" , type_expr , block ;
+//! declaration    = function_decl | extern_decl | comptime_block ;
+//! function_decl  = "function" , IDENT , parameters , "~>" , type_expr , block ;
+//! extern_decl    = "unsafe" , "extern" , "function" , IDENT , parameters ,
+//!                  "~>" , type_expr , ";" ;
+//! parameters     = "(" , [ parameter , { "," , parameter } , [ "," ] ] , ")" ;
+//! parameter      = IDENT , ":" , type_expr ;
 //! comptime_block = "comptime" , block ;
 //! type_expr      = IDENT ;
 //! block          = "{" , token_group , "}" ;
 //! ```
+//!
+//! `":"` is a [`SyntaxKind::Punct`] token with the text `:`.
 //!
 //! ## Tree shape
 //!
@@ -162,6 +173,33 @@
 //!
 //! A compile-time block is a [`SyntaxKind::ComptimeBlock`] node with the
 //! `comptime` keyword and a [`SyntaxKind::Block`] node like a function body.
+//! A parameter is a [`SyntaxKind::Parameter`] node in the parameter list
+//! with the name, the `:` and a [`SyntaxKind::TypeName`] node; the `,`
+//! tokens are children of the list. An extern declaration is a
+//! [`SyntaxKind::ExternDecl`] node with the `unsafe`, `extern` and
+//! `function` keywords, the name, the parameter list, the return type and
+//! the `;`:
+//!
+//! ```text
+//! ExternDecl
+//!   UnsafeKw "unsafe"
+//!   ExternKw "extern"
+//!   FunctionKw "function"
+//!   Ident "putchar"
+//!   ParameterList
+//!     LParen "("
+//!     Parameter
+//!       Ident "c"
+//!       Punct ":"
+//!       TypeName
+//!         Ident "I32"
+//!     RParen ")"
+//!   ReturnType
+//!     Arrow "~>"
+//!     TypeName
+//!       Ident "I32"
+//!   Semicolon ";"
+//! ```
 //!
 //! Parts that are missing in erroneous input are absent from the tree; the
 //! typed accessors return `None` for them. Tokens that the parser skips
@@ -204,14 +242,16 @@
 //! One error produces one diagnostic:
 //!
 //! - **Stray tokens** outside declarations: the tokens up to the next
-//!   `function` or `comptime` keyword (or the end of the file) form one
-//!   error node with one diagnostic, "expected `function` or `comptime`,
-//!   found …", labeled on the first stray token.
+//!   `function`, `comptime`, `unsafe` or `extern` keyword (the
+//!   synchronization points; or the end of the file) form one error node
+//!   with one diagnostic, "expected a declaration, found …", labeled on the
+//!   first stray token, with the help that a declaration starts with
+//!   `function`, `unsafe extern function` or `comptime`.
 //! - **Compile-time blocks:** a `comptime` at the top level that is not
 //!   followed by `{` is reported as "expected `{`, found …" on the token
 //!   after it, with the help that compile-time code among the declarations
-//!   is a block; the `comptime` and the tokens up to the next `function` or
-//!   `comptime` keyword form one error node. If that token is the next
+//!   is a block; the `comptime` and the tokens up to the next
+//!   synchronization point form one error node. If that token is the next
 //!   declaration's keyword or the end of the file, the label is empty,
 //!   right after `comptime`.
 //! - **Function headers:** if a header item (name, `(`, `)`, `~>`, type
@@ -220,17 +260,37 @@
 //!   found `I32`" on `I32` and parses `I32` as the return type. Any other
 //!   token is skipped, together with the following tokens up to the next
 //!   expected item, into an error node. The function ends early at the next
-//!   `function` or `comptime` keyword, at a `}` (which becomes part of the
-//!   function's error node) or at the end of the file. Only the first problem of a
+//!   synchronization point, at a `}` (which becomes part of the function's
+//!   error node) or at the end of the file. Only the first problem of a
 //!   header is reported. Its primary label is on the token found; if the
-//!   function ends before that token (`function`, `comptime` or end of
-//!   file), the label is empty and directly after the function's last
-//!   token.
-//! - **Parameters:** tokens between `(` and `)` are skipped into an error
-//!   node with one diagnostic, "parameters are not supported yet", labeled
-//!   on them; parsing resumes at the `)`. The skipped tokens end at a `{`
-//!   or `}` as well; if no `)` follows them, only the missing `)` is
-//!   reported, like any other missing header item.
+//!   function ends before that token (a synchronization point or the end of
+//!   the file), the label is empty and directly after the function's last
+//!   token. A `;` where the `{` is expected gets the help that only extern
+//!   functions are declared without a body. `unsafe function` is reported
+//!   as "unsafe functions are not supported yet" on `function`, separately
+//!   from the header's first problem; the `unsafe` stays in the function.
+//! - **Extern declarations** follow the same recovery with the items
+//!   `extern`, `function`, name, parameter list, `~>`, type name and `;`, so
+//!   `function` and `extern` are items there rather than ends. An `extern`
+//!   without `unsafe` is reported as "extern functions must be declared
+//!   `unsafe`" on `extern`, separately from the header's first problem. A
+//!   `"` after `extern` starts an ABI name, reported as "ABI names are not
+//!   supported yet" (the header's first problem) and skipped up to the next
+//!   `"`. A `{` anywhere in the header is reported as the missing item, with
+//!   the help that extern functions are declared without a body if `;` was
+//!   expected; the braces and their contents are skipped as one unit and
+//!   end the declaration.
+//! - **Parameters:** in a parameter list, the first problem is reported
+//!   separately from the other problems of the header: "expected a
+//!   parameter or `)`, found …", "expected `,` or `)`, found …", "expected
+//!   `:`, found …" or "expected a type name, found …". A parameter part that
+//!   is missing while the next token is a later part is absent (`(x I32)`
+//!   lacks the `:`); otherwise the erroneous parameter is skipped up to the
+//!   next `,` or `)` outside parentheses into an error node. If the list is
+//!   not closed before a `{`, a `}`, a synchronization point or (in an
+//!   extern declaration) a `;`, its tokens are skipped into an error node
+//!   and only the missing `)` is reported, like any other missing header
+//!   item.
 //! - **Bodies:** the token group extends to the `}` that matches the `{`.
 //!   Braces and token-sequence literals are matched by kind with a stack
 //!   (decision 0016, §1): a `}` closes the innermost open `{` and a `` }` ``
@@ -243,7 +303,7 @@
 //!   open as an unclosed token sequence. Without literals, this is counting
 //!   braces.
 //! - **Literals as units:** wherever tokens are skipped (stray tokens, the
-//!   tokens of a header or a parameter list), a token-sequence literal is
+//!   tokens of a header or a parameter), a token-sequence literal is
 //!   skipped as one unit up to its matching `` }` ``, so no declaration is
 //!   parsed from its contents.
 //! - Tokens of kind [`SyntaxKind::Error`] were reported by the lexer and
@@ -261,8 +321,9 @@
 //!
 //! - **Lossless:** the text of the CST equals the input, for every input.
 //! - **No panics and bounded recursion:** the parser does not panic, and it
-//!   does not recurse, so hostile input such as deeply nested braces cannot
-//!   overflow the stack.
+//!   does not recurse, except into unsafe blocks, whose nesting the
+//!   [depth limit](#depth-limit) bounds, so hostile input such as deeply
+//!   nested braces cannot overflow the stack.
 //! - **Deterministic dump:** [`Parse::dump`] renders the CST as text, for
 //!   tests and the `backseat dump cst` command.
 //!
@@ -301,16 +362,18 @@
 //! postfix call. Compile-time syntax is core syntax, not part of the
 //! environment. The stage parses the token group of every body according to
 //! the expression grammar of decision 0005, §8, as amended by decisions
-//! 0009, §3, 0013, §1, and 0016, §1:
+//! 0009, §3, 0013, §1, 0016, §1, and 0017, Grammar:
 //!
 //! ```text
-//! body_contents  = { statement } , [ expression ] ;  (* a function body *)
-//! block_contents = { expr_stmt } , [ expression ] ;  (* a compile-time block *)
+//! body_contents   = { statement } , [ expression ] ;  (* a function body *)
+//! block_contents  = { expr_stmt } , [ expression ] ;  (* a compile-time block *)
+//! unsafe_contents = { expr_stmt } , [ expression ] ;  (* an unsafe block *)
 //! statement      = comptime_let | expr_stmt ;
 //! comptime_let   = "comptime" , "let" , IDENT , "=" , expression , ";" ;
 //! expr_stmt      = expression , ";" ;
-//! expression     = comptime_expr | postfix_expr ;
+//! expression     = comptime_expr | unsafe_block | postfix_expr ;
 //! comptime_expr  = "comptime" , expression ;
+//! unsafe_block   = "unsafe" , "{" , unsafe_contents , "}" ;
 //! postfix_expr   = primary , { call_suffix } ;
 //! primary        = INT | IDENT | "unit" | token_sequence ;
 //! token_sequence = "`{" , token_group , "}`" ;      (* contents unparsed *)
@@ -328,7 +391,10 @@
 //! `comptime f()()` evaluates `f()()`. The whole body of a compile-time
 //! block is a compile-time context (decision 0013, §1), and the contents of
 //! a token-sequence literal are not part of any context: they are not
-//! parsed.
+//! parsed. An unsafe block is an expression but not a primary, so it takes
+//! no call suffix, and like any expression it needs a `;` as a statement.
+//! Its contents are parsed recursively; a compile-time context around it
+//! continues inside it.
 //!
 //! ## Tree shape
 //!
@@ -348,7 +414,10 @@
 //! the callee expression and a [`SyntaxKind::ArgumentList`] node with the
 //! `(`, the argument expressions, the `,` tokens and the `)`, or a
 //! [`SyntaxKind::ComptimeExpr`] node with the `comptime` keyword and the
-//! operand expression. Chained calls nest to the left: in `f()()`, the
+//! operand expression, or a [`SyntaxKind::UnsafeBlock`] node with the
+//! `unsafe` keyword and a [`SyntaxKind::Block`] node (the `{`, a token
+//! group with the parsed contents, and the `}` if it is closed). Chained
+//! calls nest to the left: in `f()()`, the
 //! callee of the outer call is the call `f()`. The token group of `main`
 //! in the reference program, without trivia, is:
 //!
@@ -413,6 +482,10 @@
 //!   the tail expression.
 //! - **Without an operand,** a compile-time expression ends after its
 //!   `comptime`.
+//! - **Unsafe blocks:** an `unsafe` without `{` forms an unsafe block with
+//!   only the keyword. Inside an unsafe block, the tokens after a problem
+//!   up to the block's `}` form one error node, and parsing continues after
+//!   the block without further diagnostics.
 //! - **Inside an argument list,** the tokens of an erroneous argument, up to
 //!   the next `,` or `)` outside parentheses and braces, form one error
 //!   node, and parsing continues after them. If the body ends first, the
@@ -429,7 +502,10 @@
 //!   an operator may stand, and for a `(` after an expression if the
 //!   environment has no call operator;
 //! - "runtime `let` bindings are not supported yet" for a `let` that does
-//!   not follow `comptime`, anywhere in a function body;
+//!   not follow `comptime`, anywhere in a function body outside unsafe
+//!   blocks;
+//! - "bindings are not supported in unsafe blocks yet" for a `let` or a
+//!   `comptime let` in an unsafe block (the innermost block decides);
 //! - "bindings are not supported in compile-time blocks yet" for a `let`,
 //!   or a `comptime let` at the start of a statement (labeled on both
 //!   keywords), in a compile-time block;
@@ -452,22 +528,26 @@
 //!   it with `;`" if the token starts an expression), "expected a name,
 //!   found …", "expected `=`, found …", "expected an expression, found …"
 //!   (an initializer or operand) and "expected `;`, found …" for other
-//!   tokens.
+//!   tokens; "expected `{`, found …" after `unsafe`, with the help that an
+//!   unsafe block is written `unsafe { … }`, or, for `extern`, that extern
+//!   functions are declared among the declarations of the file.
 //!
 //! The primary label is on the token found; at the end of a body, it is on
 //! the `}` that closes the body.
 //!
 //! ## Depth limit
 //!
-//! The expression parser does not recurse either: open argument lists and
-//! compile-time expressions are kept on an explicit stack. Rowan, however,
-//! drops and compares trees recursively, so the height of an expression's
-//! tree is limited to 256 nodes. Each call adds a level to its callee and
-//! two levels to its arguments, so `f(f(…f()…))` can nest 128 calls and
-//! `f()()…` can chain 255 calls; a compile-time expression adds a level to
-//! its operand. A call or compile-time expression beyond the limit is
-//! reported as "expression is nested too deeply" on its `(` or `comptime`,
-//! and the rest of the body forms one error node. The statement node of an
+//! The expression parser keeps open argument lists and compile-time
+//! expressions on an explicit stack; it recurses only into the contents of
+//! unsafe blocks. Rowan, however, drops and compares trees recursively, so
+//! the height of an expression's tree is limited to 256 nodes. Each call
+//! adds a level to its callee and two levels to its arguments, so
+//! `f(f(…f()…))` can nest 128 calls and `f()()…` can chain 255 calls; a
+//! compile-time expression adds a level to its operand, and an unsafe block
+//! counts as one level around its contents, which also bounds the
+//! recursion. A call, compile-time expression or unsafe block beyond the
+//! limit is reported as "expression is nested too deeply" on its `(`,
+//! `comptime` or `unsafe`, and the rest of the body forms one error node. The statement node of an
 //! initializer is not part of the expression's height.
 //!
 //! ## Diagnostics order
@@ -566,12 +646,13 @@
 //! | `E0018` | Byte order mark | "byte order mark is not allowed" |
 //! | `E0019` | Bidirectional formatting character in a comment | "bidirectional formatting character … in a comment" |
 //! | `E0020` | Identifier not in Unicode Normalization Form C | "identifier … is not in Unicode Normalization Form C" |
-//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including a malformed `comptime let`, a top-level `comptime` without `{` and an empty statement), "unexpected `` }` ``" |
+//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, and an empty statement), "unexpected `` }` ``" |
 //! | `E0022` | Unclosed delimiter | "unclosed `{`", "unclosed token sequence" |
-//! | `E0023` | Syntax not supported yet | "parameters are not supported yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported" |
+//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported" |
 //! | `E0024` | Operator not in the operator environment | "unsupported operator …" |
 //! | `E0025` | Expression nested too deeply | "expression is nested too deeply" |
 //! | `E0037` | `comptime` inside a compile-time context | "nested `comptime` is not allowed" |
+//! | `E0052` | `extern` without `unsafe` | "extern functions must be declared `unsafe`" |
 
 mod codes;
 pub mod cst;

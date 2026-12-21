@@ -175,7 +175,7 @@ fn diagnostics_of_all_parsing_stages() {
         messages,
         [
             ("unexpected character `€` (U+20AC)", "€"),
-            ("expected `function` or `comptime`, found `}`", "}"),
+            ("expected a declaration, found `}`", "}"),
             ("unsupported operator `+`", "+"),
         ]
     );

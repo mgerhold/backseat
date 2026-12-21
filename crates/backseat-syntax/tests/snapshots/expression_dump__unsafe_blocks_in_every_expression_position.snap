@@ -1,0 +1,132 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+expression: "render(\"function main() ~> I32 {\\n    unsafe { f(); };\\n    comptime let x = unsafe { g() };\\n    \\\n         f(unsafe { 1 }, comptime unsafe { 2 })\\n}\\ncomptime { unsafe { h(); } }\")"
+---
+SourceFile@0..156
+  Function@0..127
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..22
+      Arrow@16..18 "~>"
+      Whitespace@18..19 " "
+      TypeName@19..22
+        Ident@19..22 "I32"
+    Whitespace@22..23 " "
+    Block@23..127
+      LBrace@23..24 "{"
+      TokenGroup@24..126
+        Whitespace@24..29 "\n    "
+        ExprStmt@29..45
+          UnsafeBlock@29..44
+            UnsafeKw@29..35 "unsafe"
+            Whitespace@35..36 " "
+            Block@36..44
+              LBrace@36..37 "{"
+              TokenGroup@37..43
+                Whitespace@37..38 " "
+                ExprStmt@38..42
+                  Call@38..41
+                    NameRef@38..39
+                      Ident@38..39 "f"
+                    ArgumentList@39..41
+                      LParen@39..40 "("
+                      RParen@40..41 ")"
+                  Semicolon@41..42 ";"
+                Whitespace@42..43 " "
+              RBrace@43..44 "}"
+          Semicolon@44..45 ";"
+        Whitespace@45..50 "\n    "
+        ComptimeLet@50..82
+          ComptimeKw@50..58 "comptime"
+          Whitespace@58..59 " "
+          LetKw@59..62 "let"
+          Whitespace@62..63 " "
+          Ident@63..64 "x"
+          Whitespace@64..65 " "
+          Punct@65..66 "="
+          Whitespace@66..67 " "
+          UnsafeBlock@67..81
+            UnsafeKw@67..73 "unsafe"
+            Whitespace@73..74 " "
+            Block@74..81
+              LBrace@74..75 "{"
+              TokenGroup@75..80
+                Whitespace@75..76 " "
+                Call@76..79
+                  NameRef@76..77
+                    Ident@76..77 "g"
+                  ArgumentList@77..79
+                    LParen@77..78 "("
+                    RParen@78..79 ")"
+                Whitespace@79..80 " "
+              RBrace@80..81 "}"
+          Semicolon@81..82 ";"
+        Whitespace@82..87 "\n    "
+        Call@87..125
+          NameRef@87..88
+            Ident@87..88 "f"
+          ArgumentList@88..125
+            LParen@88..89 "("
+            UnsafeBlock@89..101
+              UnsafeKw@89..95 "unsafe"
+              Whitespace@95..96 " "
+              Block@96..101
+                LBrace@96..97 "{"
+                TokenGroup@97..100
+                  Whitespace@97..98 " "
+                  Literal@98..99
+                    IntLiteral@98..99 "1"
+                  Whitespace@99..100 " "
+                RBrace@100..101 "}"
+            Comma@101..102 ","
+            Whitespace@102..103 " "
+            ComptimeExpr@103..124
+              ComptimeKw@103..111 "comptime"
+              Whitespace@111..112 " "
+              UnsafeBlock@112..124
+                UnsafeKw@112..118 "unsafe"
+                Whitespace@118..119 " "
+                Block@119..124
+                  LBrace@119..120 "{"
+                  TokenGroup@120..123
+                    Whitespace@120..121 " "
+                    Literal@121..122
+                      IntLiteral@121..122 "2"
+                    Whitespace@122..123 " "
+                  RBrace@123..124 "}"
+            RParen@124..125 ")"
+        Whitespace@125..126 "\n"
+      RBrace@126..127 "}"
+  Whitespace@127..128 "\n"
+  ComptimeBlock@128..156
+    ComptimeKw@128..136 "comptime"
+    Whitespace@136..137 " "
+    Block@137..156
+      LBrace@137..138 "{"
+      TokenGroup@138..155
+        Whitespace@138..139 " "
+        UnsafeBlock@139..154
+          UnsafeKw@139..145 "unsafe"
+          Whitespace@145..146 " "
+          Block@146..154
+            LBrace@146..147 "{"
+            TokenGroup@147..153
+              Whitespace@147..148 " "
+              ExprStmt@148..152
+                Call@148..151
+                  NameRef@148..149
+                    Ident@148..149 "h"
+                  ArgumentList@149..151
+                    LParen@149..150 "("
+                    RParen@150..151 ")"
+                Semicolon@151..152 ";"
+              Whitespace@152..153 " "
+            RBrace@153..154 "}"
+        Whitespace@154..155 " "
+      RBrace@155..156 "}"
+--- diagnostics ---

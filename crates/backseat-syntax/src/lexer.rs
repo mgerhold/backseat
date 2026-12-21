@@ -394,6 +394,8 @@ impl Lexer<'_> {
             "comptime" => SyntaxKind::ComptimeKw,
             "let" => SyntaxKind::LetKw,
             "unit" => SyntaxKind::UnitKw,
+            "unsafe" => SyntaxKind::UnsafeKw,
+            "extern" => SyntaxKind::ExternKw,
             "_" => SyntaxKind::Underscore,
             _ => {
                 if !unicode_normalization::is_nfc(text) {

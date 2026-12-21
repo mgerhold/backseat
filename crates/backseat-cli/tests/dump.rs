@@ -541,3 +541,54 @@ fn help_lists_dump_as_internal() {
         assert!(help.contains(expected), "missing `{expected}`:\n{help}");
     }
 }
+
+/// The reference program of Milestone 3a.1 (decision 0017, Examples).
+const FIRST_OUTPUT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+";
+
+#[test]
+fn syntax_stages_show_the_milestone_3a1_syntax_and_later_stages_fail_loudly() {
+    // The new keywords, the `:` and the new nodes appear in the dumps (#250).
+    let tokens = dump_program("hi.bs", FIRST_OUTPUT_PROGRAM, &["tokens"]);
+    for token in [
+        "UnsafeKw@0..6 \"unsafe\"",
+        "ExternKw@7..13 \"extern\"",
+        "Punct@32..33 \":\"",
+    ] {
+        assert!(tokens.contains(token), "{token}:\n{tokens}");
+    }
+    let cst = dump_program("hi.bs", FIRST_OUTPUT_PROGRAM, &["cst"]);
+    for node in [
+        "ExternDecl@0..46",
+        "Parameter@31..37",
+        "UnsafeBlock@77..165",
+    ] {
+        assert!(cst.contains(node), "{node}:\n{cst}");
+    }
+    // Until #251, the AST has no nodes for the new syntax: checking reports nothing, and every
+    // stage that needs BIR stops with an internal error instead of compiling it silently.
+    let workspace = Workspace::with_file("hi.bs", FIRST_OUTPUT_PROGRAM);
+    let check = workspace.backseat(&["check", "hi.bs"]);
+    assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
+    for args in [&["dump", "bir", "hi.bs"][..], &["build", "hi.bs"]] {
+        let output = workspace.backseat(args);
+        assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{args:?}");
+        let error = stderr(&output);
+        assert!(
+            error.contains(
+                "[E0034] Error: internal compiler error: type0 is an error-recovery artifact"
+            ),
+            "{args:?}:\n{error}"
+        );
+    }
+    assert_eq!(workspace.files(), ["hi.bs"]);
+}

@@ -311,6 +311,16 @@
 //!   the CST becomes a [`Function`] and each compile-time block node a
 //!   [`ComptimeBlock`], in source order; tokens the parser skipped between
 //!   declarations (such as a `comptime` without `{`) are not lowered.
+//! - **Milestone 3a.1 syntax (interim, until #251):** the AST has no nodes
+//!   for parameters, extern declarations and unsafe blocks yet, so they
+//!   lower to error nodes, which semantic analysis turns into an internal
+//!   error when it builds BIR instead of compiling them silently. A
+//!   function with parameters gets an empty [`ParamList`] and a
+//!   [`TypeExpr::Error`] return type with the span of its return type; an
+//!   extern declaration becomes a [`Function`] with its name, an empty
+//!   [`ParamList`], a [`TypeExpr::Error`] return type and an empty body with
+//!   an [`Expr::Error`] tail; an unsafe block becomes an [`Expr::Error`]
+//!   with its span. These are the only error nodes without a syntax error.
 //! - **Compile-time blocks:** a block's provenance is the span from
 //!   `comptime` to `}` (or to its last token), and its body is lowered like
 //!   a function body (see *Statements* and *Incomplete expressions*): an
@@ -325,8 +335,8 @@
 //! - **Missing function parts.** A function whose name is missing is
 //!   lowered with the name `None`: it stays in the AST, so that its body is
 //!   still analyzed, but semantic analysis does not declare it. A missing
-//!   parameter list becomes an empty [`ParamList`], and a parameter list
-//!   with (unsupported, already reported) contents is empty as well. A
+//!   parameter list becomes an empty [`ParamList`], and so does every other
+//!   parameter list (see *Milestone 3a.1 syntax*). A
 //!   missing return type or type name becomes [`TypeExpr::Error`]. A
 //!   missing body becomes a [`Block`] whose tail is an [`Expr::Error`], so
 //!   that type checking does not report a missing tail expression on top of

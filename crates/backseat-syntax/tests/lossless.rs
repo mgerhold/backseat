@@ -1,8 +1,9 @@
 //! Losslessness and robustness of the lexer, the structural parser and the
 //! expression stage over a corpus of valid, invalid and generated inputs,
-//! including the compile-time syntax of decision 0009 and the compile-time
+//! including the compile-time syntax of decision 0009, the compile-time
 //! blocks, statements, unit literal and token sequences of decisions 0013
-//! and 0016:
+//! and 0016, and the parameters, extern declarations and unsafe blocks of
+//! decision 0017:
 //! the concatenated token texts and the CST text (of the structural and of
 //! the full CST) equal the input, the tokens and the CSTs are well-formed and
 //! follow the trivia attachment rule, every diagnostic span lies within the
@@ -36,6 +37,50 @@ const INJECT_ANSWER_PROGRAM: &str = include_str!("../../../examples/inject-answe
 /// The second reference program of Milestone 3a, `examples/inject-helper.bs`
 /// (decision 0016, Examples).
 const INJECT_HELPER_PROGRAM: &str = include_str!("../../../examples/inject-helper.bs");
+
+/// The reference program of Milestone 3a.1 (decision 0017, Examples;
+/// `examples/hi.bs` once #255 adds it).
+const FIRST_OUTPUT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105);
+        putchar(10);
+        0
+    }
+}
+";
+
+/// The example `pick` of decision 0017 (Examples): parameters at runtime
+/// and at compile time.
+const PICK_PROGRAM: &str = "function pick(first: I32, second: I32) ~> I32 {
+    second
+}
+
+function main() ~> I32 {
+    comptime let chosen = pick(1, 42);
+    pick(7, comptime chosen)
+}
+";
+
+/// The example `print` of decision 0017 (Examples): a helper with a
+/// parameter.
+const PRINT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
+
+function print(c: I32) ~> Unit {
+    unsafe {
+        putchar(c);
+    }
+}
+
+function main() ~> I32 {
+    print(72);
+    print(105);
+    print(10);
+    0
+}
+";
 
 /// Hand-written valid and invalid inputs.
 const CORPUS: &[&str] = &[
@@ -178,6 +223,65 @@ const CORPUS: &[&str] = &[
     "comptime { `{ `{ }",
     "comptime { `{ { } }`; `{",
     "function main() ~> I32 { comptime let x = `{ y }`; comptime `{ comptime }` }",
+    // Parameters, extern declarations and unsafe blocks (decision 0017).
+    "function f(a: I32, b: Unit,) ~> I32 { b }",
+    "function f(a: I32 , /* c */ b /* d */ : /* e */ TokenSequence) ~> I32 { a }",
+    "function f(x) ~> I32 { 0 }",
+    "function f(,) ~> I32 { 0 }
+function g(a: I32,,) ~> I32 { 0 }",
+    "function f(x I32, y: , z: 42, : I32, w: unit) ~> I32 { 0 }",
+    "function f(a: I32 b: I32) I32 { 0 }",
+    "function f(a: g(x, y), b: I32) ~> I32 { 0 }",
+    "function f(a: I32 ~> I32 { 0 }",
+    "function f(a: `{ ) }`) ~> I32 { 0 }",
+    "unsafe extern function putchar(c: I32) ~> I32;
+unsafe extern function exit(status: I32) ~> Unit;",
+    "extern function putchar(c: I32) ~> I32;",
+    "extern function (c: I32) ~> I32;",
+    "unsafe function f() ~> I32 { 0 }",
+    "unsafe extern \"C\" function f() ~> I32;",
+    "unsafe extern \"C function f() ~> I32;",
+    "extern \" { } function f() ~> I32;",
+    "unsafe extern function f() ~> I32 { 0 }
+function main() ~> I32 { 0 }",
+    "unsafe extern function f() ~> I32 { `{ } }`
+function main() ~> I32 { 0 }",
+    "unsafe extern function f() { 0 }",
+    "unsafe extern function f(c: I32 ~> I32;",
+    "unsafe extern function f() ~> I32",
+    "unsafe extern f() ~> I32;",
+    "unsafe 42 function f() ~> I32;",
+    "unsafe unsafe extern function f() ~> I32;",
+    "extern extern function f() ~> I32;",
+    "unsafe",
+    "extern",
+    "function f() ~> I32;",
+    "function unsafe() ~> I32 { 0 }
+function extern() ~> I32 { 0 }",
+    "function main() ~> I32 { unsafe { } }",
+    "function main() ~> I32 { unsafe { f(); g(); 0 } }",
+    "function main() ~> I32 { unsafe { f(); }; unsafe { 1 } }",
+    "function main() ~> I32 { unsafe { f(); } 0 }",
+    "function main() ~> I32 { f(unsafe { 1 }, comptime unsafe { 2 }) }",
+    "function main() ~> I32 { unsafe { unsafe { unsafe { 1 } } } }",
+    "function main() ~> I32 { unsafe { f }() }",
+    "function main() ~> I32 { unsafe putchar(1) }",
+    "function main() ~> I32 { unsafe extern function f() ~> I32; 0 }",
+    "function main() ~> I32 { unsafe }",
+    "function main() ~> I32 { unsafe { comptime let x = 1; x } }",
+    "function main() ~> I32 { unsafe { let x = 1; } }",
+    "function main() ~> I32 { unsafe { f(1 } }",
+    "function main() ~> I32 { unsafe { 1 2 } 3 }",
+    "function main() ~> I32 { unsafe { comptime 1 } }",
+    "function main() ~> I32 { comptime unsafe { comptime 1 } }",
+    "function main() ~> I32 { comptime let x = unsafe { 1 }; unsafe { x } }",
+    "function main() ~> I32 { unsafe { `{ } }` } }",
+    "function main() ~> I32 { unsafe { { 1 } } }",
+    "function main() ~> I32 { unsafe { 1 }`",
+    "function main() ~> I32 { unsafe {",
+    "function main() ~> I32 { f(unsafe { , 1) }",
+    "comptime { unsafe { f(); } unsafe { comptime let x = 1; } }",
+    "comptime { inject(`{ unsafe extern function f() ~> I32; }`); }",
 ];
 
 /// Lexes `text` in `file` and checks every invariant of the result.
@@ -235,8 +339,9 @@ fn parsers() -> [fn(FileId, &str) -> Parse; 3] {
 
 /// The maximum depth of a CST node below the root: a token group is at depth
 /// 3, a statement in it at depth 4, and the tree of an expression is at most
-/// 256 nodes high.
-const MAX_NODE_DEPTH: usize = 4 + 256;
+/// 256 nodes high. An unsafe block counts as one of these levels; its body,
+/// token group and statement nodes add three more.
+const MAX_NODE_DEPTH: usize = 4 + 4 * 256;
 
 /// Parses `text` in `file` with every entry point and checks every invariant
 /// of the CSTs and the diagnostics.
@@ -309,6 +414,22 @@ fn check_expressions(text: &str, parse: &Parse) {
             );
         } else if kind == SyntaxKind::ComptimeBlock {
             assert_eq!(children, [SyntaxKind::Block], "{text:?}");
+        } else if kind == SyntaxKind::UnsafeBlock {
+            // The body, unless no `{` follows `unsafe`.
+            let valid = matches!(children.as_slice(), [] | [SyntaxKind::Block]);
+            assert!(valid, "unsafe block children {children:?} in {text:?}");
+        } else if kind == SyntaxKind::Block {
+            assert_eq!(children, [SyntaxKind::TokenGroup], "{text:?}");
+        } else if kind == SyntaxKind::ParameterList {
+            assert!(
+                children
+                    .iter()
+                    .all(|&kind| matches!(kind, SyntaxKind::Parameter | SyntaxKind::ErrorNode)),
+                "{text:?}"
+            );
+        } else if kind == SyntaxKind::Parameter {
+            let valid = matches!(children.as_slice(), [] | [SyntaxKind::TypeName]);
+            assert!(valid, "parameter children {children:?} in {text:?}");
         } else if kind == SyntaxKind::Call {
             assert_eq!(children.len(), 2, "{text:?}");
             assert!(Expr::can_cast(children[0]), "{text:?}");
@@ -546,6 +667,18 @@ fn every_prefix_of_the_comptime_let_reference_program() {
 }
 
 #[test]
+fn every_prefix_of_the_milestone_3a1_programs() {
+    let file = file_id();
+    for program in [FIRST_OUTPUT_PROGRAM, PICK_PROGRAM, PRINT_PROGRAM] {
+        check_prefixes(file, program);
+        check_prefixes(file, &program.replace('\n', "\r\n"));
+        for (end, _) in program.char_indices().chain([(program.len(), ' ')]) {
+            check_trivia_independence(file, program.get(..end).unwrap());
+        }
+    }
+}
+
+#[test]
 fn every_prefix_of_the_milestone_3a_reference_programs() {
     let file = file_id();
     for program in [INJECT_ANSWER_PROGRAM, INJECT_HELPER_PROGRAM] {
@@ -652,6 +785,11 @@ const FRAGMENTS: &[&str] = &[
     "`",
     "`{",
     "}`",
+    "unsafe",
+    "extern",
+    "unsafes",
+    ":",
+    "\"",
 ];
 
 #[test]
@@ -702,6 +840,15 @@ const STRUCTURAL_FRAGMENTS: &[&str] = &[
     "}`",
     "`{ function f() ~> I32 { 1 } }`",
     "unit",
+    "unsafe",
+    "extern",
+    "unsafe extern function",
+    ":",
+    "x: I32",
+    "x: I32, ",
+    "\"C\"",
+    "unsafe extern function f(c: I32) ~> I32;",
+    "unsafe { f(); }",
 ];
 
 #[test]
@@ -781,6 +928,10 @@ const EXPRESSION_FRAGMENTS: &[&str] = &[
     " }`",
     "`",
     "f();",
+    "unsafe { ",
+    "unsafe { ",
+    "unsafe ",
+    "extern ",
 ];
 
 #[test]
@@ -866,6 +1017,25 @@ fn deeply_nested_expressions() {
             "comptime let x = 1;".repeat(100_000)
         ),
     );
+    // Unsafe blocks add a level each (decision 0017, Grammar).
+    for depth in [126, 127, 128, 255, 256, 257, 20_000] {
+        let blocks = format!("{}x{}", "unsafe { ".repeat(depth), " }".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {blocks} }}"));
+        check(file, &format!("function main() ~> I32 {{ {blocks}"));
+        let statements = format!("{}x{}", "unsafe { f(); ".repeat(depth), " }".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {statements} }}"));
+        let mixed = format!(
+            "{}x{}",
+            "f(unsafe { comptime ".repeat(depth),
+            " })".repeat(depth)
+        );
+        check(file, &format!("function main() ~> I32 {{ {mixed} }}"));
+        let calls = format!("{}{}", "f(".repeat(depth), ")".repeat(depth));
+        check(
+            file,
+            &format!("function main() ~> I32 {{ unsafe {{ unsafe {{ {calls} }} }} }}"),
+        );
+    }
 }
 
 #[test]
@@ -887,6 +1057,26 @@ fn large_inputs_do_not_overflow_the_stack() {
     );
     check(file, &"}".repeat(100_000));
     check(file, &"function ".repeat(100_000));
+    check(file, &"unsafe ".repeat(20_000));
+    check(file, &"extern ".repeat(20_000));
+    check(
+        file,
+        &format!("function f({}) ~> I32 {{}}", "x: I32, ".repeat(20_000)),
+    );
+    check(
+        file,
+        &format!(
+            "function main() ~> I32 {{ {} }}",
+            "unsafe { ".repeat(100_000)
+        ),
+    );
+    check(
+        file,
+        &format!(
+            "function main() ~> I32 {{ {} }}",
+            "unsafe { f(); } ".repeat(20_000)
+        ),
+    );
     check(file, &format!("function main({}", "(".repeat(100_000)));
     check(file, &"function main() ~> I32 {}\n".repeat(10_000));
     check(file, &"comptime {}\n".repeat(10_000));

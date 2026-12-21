@@ -55,7 +55,7 @@ pub(crate) fn plan(
         members.fill(true);
         let lead = leading_comments_start(input, first);
         let extent = element_range(input, lead, last);
-        if labels.iter().any(|label| overlaps(*label, extent)) {
+        if labels.iter().any(|label| overlaps(*label, extent)) || has_unformatted_syntax(&node) {
             erroneous.push(lead..=last);
         } else {
             valid_declarations.push(first..=last);
@@ -92,6 +92,19 @@ pub(crate) fn plan(
         }
     }
     items
+}
+
+/// Whether the tree rooted at `node` contains syntax of decision 0017 (parameters, extern
+/// declarations and unsafe blocks), for which the formatter has no rules yet (#256). A
+/// declaration that contains it is kept verbatim, like an erroneous one; an extern declaration
+/// is not a declaration for the formatter yet, so its tokens are kept verbatim as well.
+pub(crate) fn has_unformatted_syntax(node: &SyntaxNode) -> bool {
+    node.descendants().any(|node| {
+        matches!(
+            node.kind(),
+            SyntaxKind::Parameter | SyntaxKind::ExternDecl | SyntaxKind::UnsafeBlock
+        )
+    })
 }
 
 /// The ranges of all labels, primary and secondary, of `diagnostics`.

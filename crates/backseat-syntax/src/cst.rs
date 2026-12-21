@@ -78,16 +78,27 @@ macro_rules! typed_node {
 }
 
 typed_node!(
-    /// The root node ([`SyntaxKind::SourceFile`]): the declarations (function
-    /// declarations and compile-time blocks) of a file, the trivia between
-    /// and around them and the skipped tokens between them.
+    /// The root node ([`SyntaxKind::SourceFile`]): the declarations of a file.
+    ///
+    /// The declarations are function declarations, extern declarations and
+    /// compile-time blocks; the trivia between and around them and the
+    /// skipped tokens between them belong to the root as well.
     SourceFile
 );
 
 typed_node!(
     /// A function declaration ([`SyntaxKind::Function`]):
-    /// `function name() ~> Type { … }`.
+    /// `function name(parameters) ~> Type { … }`.
+    ///
+    /// An `unsafe` before `function` is a syntax error (decision 0017, §4);
+    /// the parser keeps it as the first token of the node.
     Function
+);
+
+typed_node!(
+    /// An extern declaration ([`SyntaxKind::ExternDecl`], decision 0017,
+    /// §3): `unsafe extern function name(parameters) ~> Type;`.
+    ExternDecl
 );
 
 typed_node!(
@@ -97,9 +108,16 @@ typed_node!(
 );
 
 typed_node!(
-    /// The parameter list ([`SyntaxKind::ParameterList`]) of a function,
-    /// which must be empty in Milestone 1: `(` `)`.
+    /// The parameter list ([`SyntaxKind::ParameterList`]) of a function or
+    /// an extern declaration: `(`, the parameters separated by `,` (with an
+    /// optional trailing `,`), and `)`.
     ParameterList
+);
+
+typed_node!(
+    /// A parameter ([`SyntaxKind::Parameter`], decision 0017, §2):
+    /// `name: Type`.
+    Parameter
 );
 
 typed_node!(
@@ -115,8 +133,8 @@ typed_node!(
 );
 
 typed_node!(
-    /// The body of a function or of a compile-time block
-    /// ([`SyntaxKind::Block`]): `{`, the unresolved token group and `}`.
+    /// The body of a function, of a compile-time block or of an unsafe
+    /// block ([`SyntaxKind::Block`]): `{`, the token group and `}`.
     Block
 );
 
@@ -187,6 +205,13 @@ typed_node!(
 );
 
 typed_node!(
+    /// An unsafe block ([`SyntaxKind::UnsafeBlock`], decision 0017, §5):
+    /// `unsafe { … }`, an expression whose body holds statements and an
+    /// optional tail expression.
+    UnsafeBlock
+);
+
+typed_node!(
     /// A token-sequence literal ([`SyntaxKind::TokenSequence`], decision
     /// 0016, §1): `` `{ ``, the unparsed tokens including trivia, and the
     /// matching `` }` ``, e.g. `` `{ function answer() ~> I32 { 42 } }` ``.
@@ -233,7 +258,7 @@ impl AstNode for Stmt {
 }
 
 /// An expression: a literal, a name, a call, a compile-time expression,
-/// the unit literal or a token-sequence literal.
+/// an unsafe block, the unit literal or a token-sequence literal.
 ///
 /// Error nodes are not expressions: where the expression stage finds no
 /// valid expression, the tree has an [`SyntaxKind::ErrorNode`] or nothing.
@@ -247,6 +272,8 @@ pub enum Expr {
     Call(Call),
     /// A compile-time expression.
     Comptime(ComptimeExpr),
+    /// An unsafe block.
+    Unsafe(UnsafeBlock),
     /// The unit literal.
     Unit(UnitLiteral),
     /// A token-sequence literal.
@@ -263,6 +290,7 @@ impl AstNode for Expr {
                 | SyntaxKind::NameRef
                 | SyntaxKind::Call
                 | SyntaxKind::ComptimeExpr
+                | SyntaxKind::UnsafeBlock
                 | SyntaxKind::UnitLiteral
                 | SyntaxKind::TokenSequence
         )
@@ -278,6 +306,8 @@ impl AstNode for Expr {
             Some(Self::Call(Call { syntax }))
         } else if kind == SyntaxKind::ComptimeExpr {
             Some(Self::Comptime(ComptimeExpr { syntax }))
+        } else if kind == SyntaxKind::UnsafeBlock {
+            Some(Self::Unsafe(UnsafeBlock { syntax }))
         } else if kind == SyntaxKind::UnitLiteral {
             Some(Self::Unit(UnitLiteral { syntax }))
         } else if kind == SyntaxKind::TokenSequence {
@@ -293,6 +323,7 @@ impl AstNode for Expr {
             Self::NameRef(name) => &name.syntax,
             Self::Call(call) => &call.syntax,
             Self::Comptime(comptime) => &comptime.syntax,
+            Self::Unsafe(block) => &block.syntax,
             Self::Unit(unit) => &unit.syntax,
             Self::TokenSequence(tokens) => &tokens.syntax,
         }
@@ -308,6 +339,56 @@ impl SourceFile {
     /// The compile-time blocks among the declarations, in source order.
     pub fn comptime_blocks(&self) -> impl Iterator<Item = ComptimeBlock> + use<> {
         self.syntax.children().filter_map(ComptimeBlock::cast)
+    }
+
+    /// The extern declarations, in source order.
+    pub fn extern_decls(&self) -> impl Iterator<Item = ExternDecl> + use<> {
+        self.syntax.children().filter_map(ExternDecl::cast)
+    }
+}
+
+impl ExternDecl {
+    /// The `unsafe` keyword, which is missing if the declaration lacks it
+    /// (a syntax error).
+    #[must_use]
+    pub fn unsafe_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::UnsafeKw)
+    }
+
+    /// The `extern` keyword.
+    #[must_use]
+    pub fn extern_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ExternKw)
+    }
+
+    /// The `function` keyword.
+    #[must_use]
+    pub fn function_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::FunctionKw)
+    }
+
+    /// The name of the function, an identifier token.
+    #[must_use]
+    pub fn name(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// The parameter list.
+    #[must_use]
+    pub fn parameter_list(&self) -> Option<ParameterList> {
+        child_node(&self.syntax)
+    }
+
+    /// The return type.
+    #[must_use]
+    pub fn return_type(&self) -> Option<ReturnType> {
+        child_node(&self.syntax)
+    }
+
+    /// The `;` that ends the declaration.
+    #[must_use]
+    pub fn semicolon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Semicolon)
     }
 }
 
@@ -369,6 +450,36 @@ impl ParameterList {
     #[must_use]
     pub fn r_paren(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::RParen)
+    }
+
+    /// The parameters, in source order. Erroneous parameters that the
+    /// parser skipped are error nodes, not parameters.
+    pub fn parameters(&self) -> impl Iterator<Item = Parameter> + use<> {
+        self.syntax.children().filter_map(Parameter::cast)
+    }
+}
+
+impl Parameter {
+    /// The name of the parameter, an identifier token.
+    #[must_use]
+    pub fn name(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// The `:` between the name and the type, a [`SyntaxKind::Punct`]
+    /// token with the text `:`.
+    #[must_use]
+    pub fn colon(&self) -> Option<SyntaxToken> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .find(|token| token.kind() == SyntaxKind::Punct && token.text() == ":")
+    }
+
+    /// The type of the parameter.
+    #[must_use]
+    pub fn type_name(&self) -> Option<TypeName> {
+        child_node(&self.syntax)
     }
 }
 
@@ -589,6 +700,21 @@ impl ComptimeExpr {
     /// `comptime f()()`, it is the call `f()()`.
     #[must_use]
     pub fn operand(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+}
+
+impl UnsafeBlock {
+    /// The `unsafe` keyword.
+    #[must_use]
+    pub fn unsafe_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::UnsafeKw)
+    }
+
+    /// The body: `{`, the statements and the optional tail expression, and
+    /// `}`. It is missing if no `{` follows `unsafe` (a syntax error).
+    #[must_use]
+    pub fn body(&self) -> Option<Block> {
         child_node(&self.syntax)
     }
 }

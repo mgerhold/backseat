@@ -204,8 +204,9 @@ pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeEr
 /// [offset](Parse::offset); the spans of its diagnostics are ranges in
 /// `file`, so they point at the tokens where they were written. The rules
 /// of the stages apply as for a file: what ends the text is "the end of
-/// file" in their messages, a declaration is a function or a compile-time
-/// block, and every other token at the top level is a stray token.
+/// file" in their messages, a declaration is a function, an extern
+/// declaration or a compile-time block, and every other token at the top
+/// level is a stray token.
 ///
 /// # Errors
 ///
@@ -258,7 +259,9 @@ fn structure(file: FileId, offset: TextSize, lexed: &Lexed<'_>) -> Parse {
         builder: GreenNodeBuilder::new(),
         diagnostics: Vec::new(),
         previous_end: TextSize::new(0),
+        header: Header::Function,
         header_reported: false,
+        parameters_reported: false,
     };
     parser.source_file();
     let green = parser.builder.finish();
@@ -268,10 +271,51 @@ fn structure(file: FileId, offset: TextSize, lexed: &Lexed<'_>) -> Parse {
     Parse::new(file, offset, green, diagnostics)
 }
 
-/// An element of a function header, in the order of the grammar
-/// `"function" IDENT "(" ")" "~>" type_expr block` (after the keyword).
+/// The kind of declaration whose header the parser is parsing, which
+/// determines the items of the header.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Header {
+    /// A function declaration: `"function" IDENT parameters "~>" type_expr
+    /// block`.
+    Function,
+    /// An extern declaration: `"unsafe" "extern" "function" IDENT
+    /// parameters "~>" type_expr ";"` (decision 0017, §3).
+    Extern,
+}
+
+impl Header {
+    /// The items of the header after its first keyword, in grammar order.
+    const fn items(self) -> &'static [Item] {
+        match self {
+            Self::Function => &[
+                Item::Name,
+                Item::LParen,
+                Item::RParen,
+                Item::Arrow,
+                Item::TypeName,
+                Item::LBrace,
+            ],
+            Self::Extern => &[
+                Item::Extern,
+                Item::Function,
+                Item::Name,
+                Item::LParen,
+                Item::RParen,
+                Item::Arrow,
+                Item::TypeName,
+                Item::Semicolon,
+            ],
+        }
+    }
+}
+
+/// An element of a declaration header, in the order of the grammar.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Item {
+    /// The `extern` keyword of an extern declaration.
+    Extern,
+    /// The `function` keyword of an extern declaration.
+    Function,
     /// The function name.
     Name,
     /// The `(` of the parameter list.
@@ -282,49 +326,49 @@ enum Item {
     Arrow,
     /// The return type.
     TypeName,
-    /// The `{` of the body.
+    /// The `{` of the body of a function.
     LBrace,
+    /// The `;` that ends an extern declaration.
+    Semicolon,
 }
 
 impl Item {
-    /// All items in grammar order.
-    const ALL: [Self; 6] = [
-        Self::Name,
-        Self::LParen,
-        Self::RParen,
-        Self::Arrow,
-        Self::TypeName,
-        Self::LBrace,
-    ];
-
     /// Whether a token of `kind` is this item.
     fn accepts(self, kind: SyntaxKind) -> bool {
         let expected = match self {
+            Self::Extern => SyntaxKind::ExternKw,
+            Self::Function => SyntaxKind::FunctionKw,
             Self::Name | Self::TypeName => SyntaxKind::Ident,
             Self::LParen => SyntaxKind::LParen,
             Self::RParen => SyntaxKind::RParen,
             Self::Arrow => SyntaxKind::Arrow,
             Self::LBrace => SyntaxKind::LBrace,
+            Self::Semicolon => SyntaxKind::Semicolon,
         };
         kind == expected
     }
 
-    /// Whether a token of `kind` is one of the items after this one.
-    fn later_accepts(self, kind: SyntaxKind) -> bool {
-        Self::ALL
-            .into_iter()
-            .any(|item| item > self && item.accepts(kind))
+    /// Whether a token of `kind` is one of the items of `header` after this
+    /// one.
+    fn later_accepts(self, header: Header, kind: SyntaxKind) -> bool {
+        header
+            .items()
+            .iter()
+            .any(|item| *item > self && item.accepts(kind))
     }
 
     /// The description of the item in "expected …" messages.
     const fn description(self) -> &'static str {
         match self {
+            Self::Extern => "`extern`",
+            Self::Function => "`function`",
             Self::Name => "a function name",
             Self::LParen => "`(`",
             Self::RParen => "`)`",
             Self::Arrow => "`~>`",
             Self::TypeName => "a type name",
             Self::LBrace => "`{`",
+            Self::Semicolon => "`;`",
         }
     }
 }
@@ -336,9 +380,10 @@ enum Expected {
     Found,
     /// The item is missing: the next token is a later item of the header.
     Missing,
-    /// The function ends before the item: the next token is the `function`
-    /// or `comptime` keyword of the next declaration, a `}` or the end of the
-    /// file.
+    /// The declaration ends before the item: the next token starts the next
+    /// declaration, or it is a `}` or the end of the file. In an extern
+    /// declaration, a `{` and the tokens up to its matching `}` have been
+    /// skipped.
     Stop,
 }
 
@@ -347,9 +392,9 @@ enum Expected {
 /// The parser works on the non-trivia tokens. Trivia is added to the tree
 /// lazily, right before the next non-trivia token or node, into the node
 /// that is open at that time; this implements the trivia attachment rule
-/// (see the crate documentation). There is no recursion: the grammar has a
-/// fixed nesting depth, and nested braces and literals in bodies are
-/// matched with an explicit stack.
+/// (see the crate documentation). There is no recursion: the structural
+/// grammar has a fixed nesting depth, and nested braces and literals in
+/// bodies are matched with an explicit stack.
 struct Parser<'lexed, 'src> {
     /// The file of the text, used for diagnostic spans.
     file: FileId,
@@ -366,22 +411,35 @@ struct Parser<'lexed, 'src> {
     diagnostics: Vec<Diagnostic>,
     /// The end offset of the last non-trivia token added to the tree.
     previous_end: TextSize,
+    /// The kind of the declaration whose header is being parsed.
+    header: Header,
     /// Whether a diagnostic has been reported for a missing or unexpected
-    /// token in the header of the current function; further ones are
+    /// token in the header of the current declaration; further ones are
     /// suppressed to avoid cascades.
     header_reported: bool,
+    /// Whether a diagnostic has been reported for the parameters of the
+    /// current parameter list; further ones are suppressed. The parameters
+    /// are reported separately from the rest of the header, because their
+    /// recovery is exact (decision 0005, §10).
+    parameters_reported: bool,
 }
 
 impl Parser<'_, '_> {
     /// Parses the whole text: `source_file = { declaration } ;` with
-    /// `declaration = function_decl | comptime_block ;`.
+    /// `declaration = function_decl | extern_decl | comptime_block ;`.
     fn source_file(&mut self) {
         self.builder.start_node(raw(SyntaxKind::SourceFile));
         while let Some(token) = self.peek() {
-            if token.kind() == SyntaxKind::FunctionKw {
+            let kind = token.kind();
+            if kind == SyntaxKind::FunctionKw
+                || (kind == SyntaxKind::UnsafeKw
+                    && self.peek_second().map(Token::kind) == Some(SyntaxKind::FunctionKw))
+            {
                 self.function();
-            } else if token.kind() == SyntaxKind::ComptimeKw {
+            } else if kind == SyntaxKind::ComptimeKw {
                 self.comptime_block();
+            } else if kind == SyntaxKind::UnsafeKw || kind == SyntaxKind::ExternKw {
+                self.extern_decl();
             } else {
                 self.stray_tokens(token);
             }
@@ -390,8 +448,8 @@ impl Parser<'_, '_> {
         self.builder.finish_node();
     }
 
-    /// Wraps the tokens from `first` up to the next `function` or `comptime`
-    /// keyword or the end of the file in an error node and reports one
+    /// Wraps the tokens from `first` up to the start of the next
+    /// declaration or the end of the file in an error node and reports one
     /// diagnostic for them. A token-sequence literal is skipped as one unit.
     fn stray_tokens(&mut self, first: Token) {
         self.start_node(SyntaxKind::ErrorNode);
@@ -399,19 +457,23 @@ impl Parser<'_, '_> {
         self.finish_node();
         if first.kind() != SyntaxKind::Error {
             let message = format!(
-                "expected `function` or `comptime`, found {}",
+                "expected a declaration, found {}",
                 self.describe(Some(first))
             );
-            self.error(
-                message,
-                first.range(),
-                "expected `function` or `comptime`".to_owned(),
+            self.diagnostics.push(
+                Diagnostic::error(message)
+                    .with_code(codes::UNEXPECTED_TOKEN)
+                    .with_primary_label_message(self.span(first.range()), "expected a declaration")
+                    .with_help(
+                        "a declaration starts with `function`, `unsafe extern function` or \
+                         `comptime`",
+                    ),
             );
         }
     }
 
-    /// Adds the tokens up to the next `function` or `comptime` keyword or
-    /// the end of the file to the open node, each literal as one unit.
+    /// Adds the tokens up to the start of the next declaration or the end of
+    /// the file to the open node, each literal as one unit.
     fn skip_to_declaration(&mut self) {
         while self
             .peek_kind()
@@ -425,19 +487,11 @@ impl Parser<'_, '_> {
     /// `comptime_block = "comptime" , block ;`; the next token is its
     /// `comptime` keyword (decision 0013, §1).
     ///
-    /// If no `{` follows, the `comptime` and the tokens up to the next
-    /// `function` or `comptime` keyword form one error node, and the token
-    /// after `comptime` is reported.
+    /// If no `{` follows, the `comptime` and the tokens up to the start of
+    /// the next declaration form one error node, and the token after
+    /// `comptime` is reported.
     fn comptime_block(&mut self) {
-        let next = self
-            .lexed
-            .tokens()
-            .get(self.position..)
-            .unwrap_or_default()
-            .iter()
-            .copied()
-            .filter(|token| !token.kind().is_trivia())
-            .nth(1);
+        let next = self.peek_second();
         if next.is_some_and(|token| token.kind() == SyntaxKind::LBrace) {
             self.start_node(SyntaxKind::ComptimeBlock);
             self.bump();
@@ -471,14 +525,152 @@ impl Parser<'_, '_> {
     }
 
     /// Parses a function declaration; the next token is its `function`
-    /// keyword.
+    /// keyword, or an `unsafe` followed by `function`.
+    ///
+    /// `unsafe function` is not supported yet (decision 0017, §4): the
+    /// `unsafe` is reported on the `function` keyword and kept in the
+    /// function node, and the declaration is parsed as if it were absent.
     fn function(&mut self) {
         self.start_node(SyntaxKind::Function);
-        self.bump();
+        self.header = Header::Function;
         self.header_reported = false;
-        let complete = self.header();
+        if self.peek_kind() == Some(SyntaxKind::UnsafeKw) {
+            self.bump();
+            if let Some(keyword) = self.peek() {
+                self.diagnostics.push(
+                    codes::not_supported_yet(
+                        "unsafe functions are not supported yet",
+                        self.span(keyword.range()),
+                    )
+                    .with_help("only extern functions can be unsafe: `unsafe extern function …;`"),
+                );
+            }
+        }
+        self.bump();
+        let complete = self.signature() && self.body();
+        self.finish_declaration(complete);
+    }
+
+    /// Parses an extern declaration (decision 0017, §3); the next token is
+    /// its `unsafe` keyword, or its `extern` keyword if `unsafe` is
+    /// missing.
+    ///
+    /// A missing `unsafe` is reported on `extern` (`E0052`), and the
+    /// declaration is parsed as if it were present. An ABI name after
+    /// `extern` is not supported yet: from its `"` up to the next `"` it is
+    /// skipped into an error node. A `{` where an item of the header is
+    /// expected is reported, and the braces and their contents are skipped
+    /// as one unit; the declaration ends there.
+    fn extern_decl(&mut self) {
+        self.start_node(SyntaxKind::ExternDecl);
+        self.header = Header::Extern;
+        self.header_reported = false;
+        if self.peek_kind() == Some(SyntaxKind::UnsafeKw) {
+            self.bump();
+            match self.expect(Item::Extern) {
+                Expected::Found => self.bump(),
+                Expected::Missing => {}
+                Expected::Stop => {
+                    self.finish_declaration(false);
+                    return;
+                }
+            }
+        } else if let Some(keyword) = self.peek() {
+            self.report_missing_unsafe(keyword);
+            self.bump();
+        }
+        if self
+            .peek()
+            .is_some_and(|token| is_punct(self.lexed, token, "\""))
+        {
+            self.abi_name();
+        }
+        let complete = match self.expect(Item::Function) {
+            Expected::Found => {
+                self.bump();
+                true
+            }
+            Expected::Missing => true,
+            Expected::Stop => false,
+        };
+        let complete = complete
+            && self.signature()
+            && match self.expect(Item::Semicolon) {
+                Expected::Found => {
+                    self.bump();
+                    true
+                }
+                // No item follows `;`, so it cannot be missing in favor of one.
+                Expected::Missing => true,
+                Expected::Stop => false,
+            };
+        self.finish_declaration(complete);
+    }
+
+    /// Reports `E0052` for the `extern` keyword `keyword`, which is not
+    /// preceded by `unsafe`. The help names the function if its name follows
+    /// `extern function`.
+    fn report_missing_unsafe(&mut self, keyword: Token) {
+        let following: Vec<Token> = self.non_trivia().skip(1).take(2).collect();
+        let name = match (following.first().copied(), following.get(1).copied()) {
+            (Some(function), Some(name))
+                if function.kind() == SyntaxKind::FunctionKw
+                    && name.kind() == SyntaxKind::Ident =>
+            {
+                self.lexed.token_text(name).to_owned()
+            }
+            _ => "…".to_owned(),
+        };
+        self.diagnostics.push(
+            Diagnostic::error("extern functions must be declared `unsafe`")
+                .with_code(codes::EXTERN_WITHOUT_UNSAFE)
+                .with_primary_label_message(self.span(keyword.range()), "not marked `unsafe`")
+                .with_help(format!("write `unsafe extern function {name}(…)`")),
+        );
+    }
+
+    /// Reports the ABI name that starts with the `"` that is the next token
+    /// (`E0023`, decision 0017, §3) and skips it into an error node: the
+    /// `"` and the tokens up to and including the next `"`, but not beyond
+    /// a `{`, `}`, `;` or the start of a declaration. Counts as the first
+    /// problem of the header.
+    fn abi_name(&mut self) {
+        let Some(quote) = self.peek() else { return };
+        if !std::mem::replace(&mut self.header_reported, true) {
+            self.diagnostics.push(
+                codes::not_supported_yet(
+                    "ABI names are not supported yet",
+                    self.span(quote.range()),
+                )
+                .with_help("extern functions use the C ABI"),
+            );
+        }
+        self.start_node(SyntaxKind::ErrorNode);
+        self.bump();
+        while let Some(token) = self.peek() {
+            let kind = token.kind();
+            if starts_declaration(kind)
+                || matches!(
+                    kind,
+                    SyntaxKind::LBrace | SyntaxKind::RBrace | SyntaxKind::Semicolon
+                )
+            {
+                break;
+            }
+            let closes = is_punct(self.lexed, token, "\"");
+            self.bump_unit();
+            if closes {
+                break;
+            }
+        }
+        self.finish_node();
+    }
+
+    /// Finishes a declaration. If it ended early (`complete` is `false`) at
+    /// a `}`, the `}` becomes an error node of the declaration, so that the
+    /// parser resynchronizes after it.
+    fn finish_declaration(&mut self, complete: bool) {
         if !complete && self.peek_kind() == Some(SyntaxKind::RBrace) {
-            // Resynchronize at the `}`, which ends the function.
             self.start_node(SyntaxKind::ErrorNode);
             self.bump();
             self.finish_node();
@@ -486,9 +678,24 @@ impl Parser<'_, '_> {
         self.finish_node();
     }
 
-    /// Parses the function header after the keyword and the body. Returns
+    /// Parses the body of a function, the last item of its header. Returns
     /// `false` if the function ends early (see [`Expected::Stop`]).
-    fn header(&mut self) -> bool {
+    fn body(&mut self) -> bool {
+        match self.expect(Item::LBrace) {
+            Expected::Found => {
+                self.block();
+                true
+            }
+            // No item follows `{`, so it cannot be missing in favor of one.
+            Expected::Missing => true,
+            Expected::Stop => false,
+        }
+    }
+
+    /// Parses the part of a declaration header from the name to the return
+    /// type. Returns `false` if the declaration ends early (see
+    /// [`Expected::Stop`]).
+    fn signature(&mut self) -> bool {
         match self.expect(Item::Name) {
             Expected::Found => self.bump(),
             Expected::Missing => {}
@@ -530,59 +737,183 @@ impl Parser<'_, '_> {
                     self.type_name();
                 }
                 self.finish_node();
-                if outcome == Expected::Stop {
-                    return false;
-                }
+                outcome != Expected::Stop
             }
             Expected::Missing => match self.expect(Item::TypeName) {
                 Expected::Found => {
                     self.start_node(SyntaxKind::ReturnType);
                     self.type_name();
                     self.finish_node();
+                    true
                 }
-                Expected::Missing => {}
-                Expected::Stop => return false,
+                Expected::Missing => true,
+                Expected::Stop => false,
             },
-            Expected::Stop => return false,
-        }
-
-        match self.expect(Item::LBrace) {
-            Expected::Found => {
-                self.block();
-                true
-            }
-            // No item follows `{`, so it cannot be missing in favor of one.
-            Expected::Missing => true,
             Expected::Stop => false,
         }
     }
 
-    /// Skips the tokens between `(` and `)`, which must be empty in
-    /// Milestone 1, into an error node and reports them if a `)` follows.
-    /// Stops at `)`, at `{` or `}`, at the `function` and `comptime` keywords
-    /// and at the end of the file. A token-sequence literal is skipped as
+    /// Parses the parameters between `(` and `)` (decision 0017, §2):
+    /// `[ parameter , { "," , parameter } , [ "," ] ]`.
+    ///
+    /// If no `)` follows the `(` before a token that ends the list early
+    /// (see [`Parser::ends_parameters`]), the tokens need not be parameters:
+    /// they are skipped into an error node without a diagnostic, and the
+    /// missing `)` is reported instead. Otherwise an erroneous parameter is
+    /// reported and skipped up to the next `,` or `)` outside parentheses,
+    /// as an erroneous argument is. A token-sequence literal is skipped as
     /// one unit.
     fn parameters(&mut self) {
-        let Some(first) = self.peek() else { return };
-        if ends_parameters(first.kind()) {
+        self.parameters_reported = false;
+        if !self.parameters_closed() {
+            if self
+                .peek_kind()
+                .is_some_and(|kind| !self.ends_parameters(kind))
+            {
+                self.start_node(SyntaxKind::ErrorNode);
+                while self
+                    .peek_kind()
+                    .is_some_and(|kind| !self.ends_parameters(kind))
+                {
+                    self.bump_unit();
+                }
+                self.finish_node();
+            }
+            return;
+        }
+        while let Some(token) = self.peek() {
+            let kind = token.kind();
+            if kind == SyntaxKind::RParen {
+                return;
+            }
+            if kind == SyntaxKind::Ident {
+                self.parameter();
+                let next = self.peek();
+                let next_kind = next.map(Token::kind);
+                if next_kind == Some(SyntaxKind::RParen) {
+                    return;
+                }
+                if next_kind != Some(SyntaxKind::Comma) {
+                    self.parameter_error("`,` or `)`", next);
+                    self.skip_parameter();
+                }
+            } else {
+                self.parameter_error("a parameter or `)`", Some(token));
+                self.skip_parameter();
+            }
+            if self.peek_kind() == Some(SyntaxKind::Comma) {
+                self.bump();
+            }
+        }
+    }
+
+    /// Parses a parameter, `parameter = IDENT , ":" , type_expr ;`; the next
+    /// token is its name. If the `:` is missing and a type name follows, the
+    /// type name is parsed; any other problem ends the parameter before the
+    /// unexpected token.
+    fn parameter(&mut self) {
+        self.start_node(SyntaxKind::Parameter);
+        self.bump();
+        let colon = self.peek();
+        if colon.is_some_and(|token| is_punct(self.lexed, token, ":")) {
+            self.bump();
+        } else {
+            self.parameter_error("`:`", colon);
+            if colon.is_none_or(|token| token.kind() != SyntaxKind::Ident) {
+                self.finish_node();
+                return;
+            }
+        }
+        let type_name = self.peek();
+        if type_name.is_some_and(|token| token.kind() == SyntaxKind::Ident) {
+            self.type_name();
+        } else {
+            self.parameter_error("a type name", type_name);
+        }
+        self.finish_node();
+    }
+
+    /// Reports that `expected` was expected in a parameter list where
+    /// `found` was found, unless a problem of the parameter list was
+    /// already reported. Characters that the lexer reported are not reported
+    /// again, but they suppress the list's further diagnostics.
+    fn parameter_error(&mut self, expected: &str, found: Option<Token>) {
+        let Some(token) = found else { return };
+        if std::mem::replace(&mut self.parameters_reported, true)
+            || token.kind() == SyntaxKind::Error
+        {
+            return;
+        }
+        let message = format!("expected {expected}, found {}", self.describe(found));
+        let mut diagnostic = Diagnostic::error(message)
+            .with_code(codes::UNEXPECTED_TOKEN)
+            .with_primary_label_message(self.span(token.range()), format!("expected {expected}"));
+        if expected == "a type name" && token.kind() == SyntaxKind::UnitKw {
+            diagnostic = diagnostic.with_help(UNIT_TYPE_HELP);
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// Skips the tokens of an erroneous parameter into an error node: the
+    /// tokens up to the next `,` or `)` outside parentheses. The parameter
+    /// list is known to be closed (see [`Parser::parameters_closed`]).
+    fn skip_parameter(&mut self) {
+        let ends = |kind: SyntaxKind| matches!(kind, SyntaxKind::Comma | SyntaxKind::RParen);
+        if self.peek_kind().is_none_or(ends) {
             return;
         }
         self.start_node(SyntaxKind::ErrorNode);
-        while self.peek_kind().is_some_and(|kind| !ends_parameters(kind)) {
+        let mut parens = 0_usize;
+        while let Some(kind) = self.peek_kind() {
+            if parens == 0 && ends(kind) {
+                break;
+            }
+            if kind == SyntaxKind::LParen {
+                parens += 1;
+            } else if kind == SyntaxKind::RParen {
+                parens = parens.saturating_sub(1);
+            }
             self.bump_unit();
         }
         self.finish_node();
-        // Without a `)`, the skipped tokens need not be parameters; the
-        // missing `)` is reported instead.
-        if first.kind() != SyntaxKind::Error && self.peek_kind() == Some(SyntaxKind::RParen) {
-            self.diagnostics.push(
-                codes::not_supported_yet(
-                    "parameters are not supported yet",
-                    self.span(TextRange::new(first.range().start(), self.previous_end)),
-                )
-                .with_help("Milestone 1 supports only functions without parameters: `()`"),
-            );
+    }
+
+    /// Whether the `)` of the parameter list follows before a token that
+    /// ends the list early (see [`Parser::ends_parameters`]): a `)` outside
+    /// the parentheses opened in the list, with token-sequence literals
+    /// skipped as units.
+    fn parameters_closed(&self) -> bool {
+        let mut parens = 0_usize;
+        let mut literals = 0_usize;
+        for token in self.non_trivia() {
+            let kind = token.kind();
+            if kind == SyntaxKind::TokensOpen {
+                literals += 1;
+            } else if kind == SyntaxKind::TokensClose && literals > 0 {
+                literals = literals.saturating_sub(1);
+            } else if literals > 0 {
+                // Inside a literal.
+            } else if self.ends_parameters(kind) {
+                return false;
+            } else if kind == SyntaxKind::LParen {
+                parens += 1;
+            } else if kind == SyntaxKind::RParen {
+                if parens == 0 {
+                    return true;
+                }
+                parens = parens.saturating_sub(1);
+            }
         }
+        false
+    }
+
+    /// Whether a token of `kind` ends a parameter list early, when no `)`
+    /// follows: a `{`, a `}`, the start of a declaration and, in an extern
+    /// declaration, a `;`.
+    fn ends_parameters(&self, kind: SyntaxKind) -> bool {
+        matches!(kind, SyntaxKind::LBrace | SyntaxKind::RBrace)
+            || starts_declaration(kind)
+            || (self.header == Header::Extern && kind == SyntaxKind::Semicolon)
     }
 
     /// Parses a type name; the next token is its identifier.
@@ -640,18 +971,20 @@ impl Parser<'_, '_> {
         self.finish_node();
     }
 
-    /// Checks whether the next token is `item` of the current function
+    /// Checks whether the next token is `item` of the current declaration
     /// header and recovers if it is not.
     ///
     /// If the next token is a later item of the header, `item` is missing.
-    /// If it is the `function` or `comptime` keyword, a `}` or the end of the
-    /// file, the function ends. `Error` tokens, which the lexer reported, are
+    /// If it starts the next declaration, or it is a `}` or the end of the
+    /// file, the declaration ends. In an extern declaration, a `{` ends it
+    /// too, after the braces and their contents have been skipped into an
+    /// error node as one unit. `Error` tokens, which the lexer reported, are
     /// skipped into an error node. Any other token is unexpected: it and the
     /// following tokens up to `item`, a later item or one of the tokens that
-    /// end the function are skipped into an error node, a token-sequence
-    /// literal as one unit. After skipping, the
-    /// check is repeated. Only the first problem in a header is reported,
-    /// and none after an `Error` token.
+    /// end the declaration are skipped into an error node, a token-sequence
+    /// literal as one unit. After skipping, the check is repeated. Only the
+    /// first problem in a header is reported, and none after an `Error`
+    /// token.
     fn expect(&mut self, item: Item) -> Expected {
         loop {
             let Some(token) = self.peek() else {
@@ -674,13 +1007,20 @@ impl Parser<'_, '_> {
                 self.finish_node();
                 continue;
             }
+            // In an extern declaration, `extern` and `function` are items as
+            // well as the starts of declarations.
+            if item.later_accepts(self.header, kind) {
+                self.header_error(item, Some(token));
+                return Expected::Missing;
+            }
             if starts_declaration(kind) {
                 self.header_error(item, Some(token));
                 return Expected::Stop;
             }
-            if item.later_accepts(kind) {
+            if self.header == Header::Extern && kind == SyntaxKind::LBrace {
                 self.header_error(item, Some(token));
-                return Expected::Missing;
+                self.skip_braces();
+                return Expected::Stop;
             }
             self.header_error(item, Some(token));
             if kind == SyntaxKind::RBrace {
@@ -690,8 +1030,9 @@ impl Parser<'_, '_> {
             while let Some(next) = self.peek_kind() {
                 if starts_declaration(next)
                     || next == SyntaxKind::RBrace
+                    || (self.header == Header::Extern && next == SyntaxKind::LBrace)
                     || item.accepts(next)
-                    || item.later_accepts(next)
+                    || item.later_accepts(self.header, next)
                 {
                     break;
                 }
@@ -701,15 +1042,42 @@ impl Parser<'_, '_> {
         }
     }
 
+    /// Skips the `{` that is the next token and the tokens up to the
+    /// delimiter that closes it into an error node, or up to the last
+    /// non-trivia token of the file if it is not closed. Braces and
+    /// token-sequence literals are matched by kind, as in a body (decision
+    /// 0016, §1).
+    fn skip_braces(&mut self) {
+        self.start_node(SyntaxKind::ErrorNode);
+        self.bump();
+        let rest = self.lexed.tokens().get(self.position..).unwrap_or_default();
+        let matched = match_group(rest.iter().map(|token| token.kind()));
+        // Without a closing delimiter, the skipped tokens end with the last
+        // non-trivia token, so that the trailing trivia is not part of the
+        // declaration.
+        let end = matched.end.map_or_else(
+            || {
+                rest.iter()
+                    .rposition(|token| !token.kind().is_trivia())
+                    .map_or(0, |last| last + 1)
+            },
+            |end| end + 1,
+        );
+        for &token in rest.get(..end).unwrap_or_default() {
+            self.add_token(token);
+        }
+        self.finish_node();
+    }
+
     /// Reports that `item` was expected but `found` was found (`None` for the
     /// end of the file), unless a problem in the current header was already
     /// reported.
     ///
     /// The primary label is on `found` if it belongs to the current
-    /// function. If the function ends before `found` (the next `function`
-    /// or `comptime` keyword or the end of the file), the label is empty and placed right
-    /// after the last token of the function, so that it lies within the
-    /// function's range.
+    /// declaration. If the declaration ends before `found` (at the start of
+    /// the next declaration or the end of the file), the label is empty and
+    /// placed right after the last token of the declaration, so that it lies
+    /// within the declaration's range.
     fn header_error(&mut self, item: Item, found: Option<Token>) {
         if std::mem::replace(&mut self.header_reported, true) {
             return;
@@ -729,9 +1097,16 @@ impl Parser<'_, '_> {
                 self.span(range),
                 format!("expected {}", item.description()),
             );
-        if item == Item::TypeName && found.is_some_and(|token| token.kind() == SyntaxKind::UnitKw) {
+        let found = found.map(Token::kind);
+        if item == Item::TypeName && found == Some(SyntaxKind::UnitKw) {
             // Decision 0013, §7: the type of `unit` is `Unit`.
-            diagnostic = diagnostic.with_help("the unit type is written `Unit`");
+            diagnostic = diagnostic.with_help(UNIT_TYPE_HELP);
+        } else if item == Item::Semicolon && found == Some(SyntaxKind::LBrace) {
+            diagnostic = diagnostic.with_help("extern functions are declared without a body");
+        } else if item == Item::LBrace && found == Some(SyntaxKind::Semicolon) {
+            diagnostic = diagnostic.with_help(
+                "only extern functions are declared without a body: `unsafe extern function …;`",
+            );
         }
         self.diagnostics.push(diagnostic);
     }
@@ -744,17 +1119,6 @@ impl Parser<'_, '_> {
         )
     }
 
-    /// Reports an unexpected token with `message` ("expected …, found …")
-    /// and its primary label on `range` with the text `label` ("expected
-    /// …").
-    fn error(&mut self, message: String, range: TextRange, label: String) {
-        self.diagnostics.push(
-            Diagnostic::error(message)
-                .with_code(codes::UNEXPECTED_TOKEN)
-                .with_primary_label_message(self.span(range), label),
-        );
-    }
-
     /// The span of `range`, a range of the parsed text, in the parsed file.
     fn span(&self, range: TextRange) -> Span {
         file_span(self.file, self.offset, range)
@@ -762,17 +1126,28 @@ impl Parser<'_, '_> {
 
     /// The next non-trivia token, or `None` at the end of the file.
     fn peek(&self) -> Option<Token> {
-        self.lexed
-            .tokens()
-            .get(self.position..)?
-            .iter()
-            .copied()
-            .find(|token| !token.kind().is_trivia())
+        self.non_trivia().next()
     }
 
     /// The kind of the next non-trivia token.
     fn peek_kind(&self) -> Option<SyntaxKind> {
         self.peek().map(Token::kind)
+    }
+
+    /// The non-trivia token after the next one.
+    fn peek_second(&self) -> Option<Token> {
+        self.non_trivia().nth(1)
+    }
+
+    /// The remaining non-trivia tokens.
+    fn non_trivia(&self) -> impl Iterator<Item = Token> + '_ {
+        self.lexed
+            .tokens()
+            .get(self.position..)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|token| !token.kind().is_trivia())
     }
 
     /// Adds the pending trivia and the next non-trivia token, if any, to the
@@ -836,18 +1211,6 @@ impl Parser<'_, '_> {
     }
 }
 
-/// Whether a token of `kind` ends the skipped contents of a parameter list.
-const fn ends_parameters(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::RParen
-            | SyntaxKind::LBrace
-            | SyntaxKind::RBrace
-            | SyntaxKind::FunctionKw
-            | SyntaxKind::ComptimeKw
-    )
-}
-
 /// The diagnostic for the `delimiter` at `span` that a closing delimiter of
 /// the other kind left unclosed (decision 0016, §10).
 fn unclosed(delimiter: Delimiter, span: Span) -> Diagnostic {
@@ -875,10 +1238,27 @@ fn stray_closer(span: Span) -> Diagnostic {
 }
 
 /// Whether a token of `kind` starts a declaration at the top level, where
-/// the structural parser synchronizes: the `function` or `comptime` keyword.
+/// the structural parser synchronizes: the `function`, `comptime`, `unsafe`
+/// or `extern` keyword (decision 0017, Grammar).
 const fn starts_declaration(kind: SyntaxKind) -> bool {
-    matches!(kind, SyntaxKind::FunctionKw | SyntaxKind::ComptimeKw)
+    matches!(
+        kind,
+        SyntaxKind::FunctionKw
+            | SyntaxKind::ComptimeKw
+            | SyntaxKind::UnsafeKw
+            | SyntaxKind::ExternKw
+    )
 }
+
+/// Whether `token` of `lexed` is the [`SyntaxKind::Punct`] token `text`,
+/// e.g. the `:` of a parameter.
+fn is_punct(lexed: &Lexed<'_>, token: Token, text: &str) -> bool {
+    token.kind() == SyntaxKind::Punct && lexed.token_text(token) == text
+}
+
+/// The help for `unit` where a type name is expected (decision 0013, §7:
+/// the type of `unit` is `Unit`).
+const UNIT_TYPE_HELP: &str = "the unit type is written `Unit`";
 
 /// The token text `text` quoted in backticks for a message, e.g. `` `+` ``,
 /// or in double backticks with spaces if it contains a backtick, e.g.

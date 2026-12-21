@@ -124,3 +124,12 @@ fn errors_and_recovery() {
 fn empty_input() {
     insta::assert_snapshot!(render(""));
 }
+
+#[test]
+fn first_output_keywords_and_colon() {
+    // Decision 0017, Grammar: `unsafe` and `extern` are keywords, `:` stays
+    // a `Punct`.
+    insta::assert_snapshot!(render(
+        "unsafe extern function putchar(c: I32) ~> I32;\nunsafes extern_ Unsafe"
+    ));
+}

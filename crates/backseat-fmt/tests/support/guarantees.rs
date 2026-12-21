@@ -11,6 +11,22 @@ pub(crate) fn format(text: &str) -> Formatted {
     backseat_fmt::format(file, text).unwrap()
 }
 
+/// Whether `text` contains syntax of decision 0017 (parameters, extern declarations, unsafe
+/// blocks), which the formatter keeps verbatim until #256.
+fn has_unformatted_syntax(text: &str) -> bool {
+    let file = SourceMap::new().add("test.bs", text).unwrap();
+    backseat_syntax::parse(file, text)
+        .unwrap()
+        .syntax()
+        .descendants()
+        .any(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::Parameter | SyntaxKind::ExternDecl | SyntaxKind::UnsafeBlock
+            )
+        })
+}
+
 /// The tokens of `text`: kind and text.
 fn tokens(text: &str) -> Vec<(SyntaxKind, String)> {
     let file = SourceMap::new().add("test.bs", text).unwrap();
@@ -199,10 +215,15 @@ pub(crate) fn assert_guarantees(input: &str) -> String {
         "diagnostics changed for input:\n{input:?}"
     );
 
-    // 5. Output form, unless the input has errors.
+    // 5. Output form, unless the input has errors. Until #256, syntax of decision 0017 is kept
+    // verbatim without a diagnostic.
     if first.diagnostics().is_empty() {
-        assert_eq!(first.verbatim_regions(), []);
-        assert_output_form(output);
+        if has_unformatted_syntax(input) {
+            assert_ne!(first.verbatim_regions(), [], "{input:?}");
+        } else {
+            assert_eq!(first.verbatim_regions(), []);
+            assert_output_form(output);
+        }
     }
     output.to_owned()
 }

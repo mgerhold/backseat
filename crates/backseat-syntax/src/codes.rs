@@ -51,6 +51,9 @@ pub(crate) const EXPRESSION_TOO_DEEP: &str = "E0025";
 /// A `comptime` inside a compile-time context (decision 0009, §5).
 pub(crate) const NESTED_COMPTIME: &str = "E0037";
 
+/// An extern declaration without `unsafe` (decision 0017, §3).
+pub(crate) const EXTERN_WITHOUT_UNSAFE: &str = "E0052";
+
 /// The error `E0023` with the message `message`, for syntax that is not
 /// supported yet at `span`, labeled "not supported yet".
 #[must_use]
