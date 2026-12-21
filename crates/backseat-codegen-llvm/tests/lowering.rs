@@ -8,8 +8,8 @@
 use backseat_base::Target;
 use backseat_codegen_llvm::{LlvmContext, LoweringError, lower_program};
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, Program,
-    Statement, Terminator, TokenSequenceHandle, Type,
+    BasicBlock, BlockId, Constant, ExternFunction, FuncId, Function, Intrinsic, LocalId, Operand,
+    Program, Signature, Statement, Terminator, TokenSequenceHandle, Type,
 };
 
 /// Lowers `program` for `x86_64-unknown-linux-gnu` into a module named `test.bs` and returns
@@ -102,6 +102,167 @@ fn reference_program_llvm_ir() {
     .unwrap();
 
     insta::assert_snapshot!(module.llvm_ir());
+}
+
+/// The BIR of the Milestone 3a.1 reference program `examples/hi.bs`, with an unused extern
+/// function `exit` after `main`:
+///
+/// ```text
+/// unsafe extern function putchar(c: I32) ~> I32;
+///
+/// function main() ~> I32 {
+///     unsafe {
+///         putchar(72);
+///         putchar(105);
+///         putchar(10);
+///         0
+///     }
+/// }
+///
+/// unsafe extern function exit(status: I32) ~> Unit;
+/// ```
+fn first_output_program() -> Program {
+    let mut program = Program::new();
+    let putchar = program
+        .add_extern_function(ExternFunction::new(
+            "putchar",
+            Signature::new([Type::I32], Type::I32),
+        ))
+        .unwrap();
+    let mut main = Function::new("main", [], Type::I32).unwrap();
+    let result = main.add_local(Type::I32).unwrap();
+    for (index, character) in [72, 105, 10].into_iter().enumerate() {
+        main.add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::call(
+                putchar,
+                vec![Constant::I32(character).into()],
+                result.into(),
+                BlockId::new(u32::try_from(index).unwrap() + 1),
+            ),
+        ))
+        .unwrap();
+    }
+    main.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::I32(0).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(main).unwrap();
+    program
+        .add_extern_function(ExternFunction::new(
+            "exit",
+            Signature::new([Type::I32], Type::Unit),
+        ))
+        .unwrap();
+    program
+}
+
+#[test]
+fn extern_functions_are_declared_and_called_with_the_c_calling_convention() {
+    // Extern functions are declarations with external linkage under their verbatim names, used
+    // or not; a `Unit` return type is `void` (decision 0017 §6).
+    let ir = lower(&first_output_program()).unwrap();
+
+    assert!(ir.contains("declare i32 @putchar(i32)"), "{ir}");
+    assert!(ir.contains("declare void @exit(i32)"), "{ir}");
+    assert!(ir.contains("call i32 @putchar(i32 72)"), "{ir}");
+    insta::assert_snapshot!(ir);
+}
+
+#[test]
+fn calls_of_void_extern_functions_store_no_result() {
+    // `main` calls `exit(3)`, whose result is unit, into a unit local without storage.
+    let mut program = Program::new();
+    let exit = program
+        .add_extern_function(ExternFunction::new(
+            "exit",
+            Signature::new([Type::I32], Type::Unit),
+        ))
+        .unwrap();
+    let mut main = Function::new("main", [], Type::I32).unwrap();
+    let discarded = main.add_local(Type::Unit).unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(
+            exit,
+            vec![Constant::I32(3).into()],
+            discarded.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    main.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::I32(0).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(main).unwrap();
+
+    let ir = lower(&program).unwrap();
+
+    assert!(ir.contains("declare void @exit(i32)"), "{ir}");
+    assert!(ir.contains("  call void @exit(i32 3)\n"), "{ir}");
+}
+
+#[test]
+fn extern_signatures_without_a_c_counterpart_are_unsupported() {
+    // Semantic analysis rejects these signatures (`E0053`); lowering does not erase them.
+    for (params, return_type, ty) in [
+        (vec![Type::Unit], Type::I32, Type::Unit),
+        (vec![Type::TokenSequence], Type::I32, Type::TokenSequence),
+        (vec![Type::I32], Type::TokenSequence, Type::TokenSequence),
+        (
+            vec![Type::Function(FuncId::new(1))],
+            Type::I32,
+            Type::Function(FuncId::new(1)),
+        ),
+        (
+            Vec::new(),
+            Type::Function(FuncId::new(1)),
+            Type::Function(FuncId::new(1)),
+        ),
+    ] {
+        let mut program = Program::new();
+        let function = program
+            .add_extern_function(ExternFunction::new(
+                "f",
+                Signature::new(params, return_type),
+            ))
+            .unwrap();
+        program.add_function(constant_function("main", 0)).unwrap();
+
+        assert_eq!(
+            lowering_error(&program),
+            LoweringError::UnsupportedSignature { function, ty }
+        );
+    }
+}
+
+#[test]
+fn extern_function_with_the_name_of_a_function_is_rejected() {
+    // Name resolution rejects both (`E0004`, `E0053`); LLVM would rename the later symbol.
+    for (name, actual) in [("answer", "answer.1"), ("main", "main.1")] {
+        let mut program = reference_program();
+        program
+            .add_extern_function(ExternFunction::new(name, Signature::new([], Type::I32)))
+            .unwrap();
+
+        assert_eq!(
+            lowering_error(&program),
+            LoweringError::SymbolRenamed {
+                expected: name.to_owned(),
+                actual: actual.to_owned(),
+            },
+            "{name}"
+        );
+    }
 }
 
 #[test]

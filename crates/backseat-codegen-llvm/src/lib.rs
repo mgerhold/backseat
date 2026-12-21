@@ -7,7 +7,9 @@
 //! - lowering a BIR program ([`backseat_ir::Program`]) to a verified LLVM module for a
 //!   compiler-owned target configuration ([`backseat_base::Target`]) and printing its textual
 //!   LLVM IR (see [`lower_program`]); the symbol names, linkage and entry-point wrapper follow
-//!   `docs/decisions/0006-entry-point-and-linking.md`;
+//!   `docs/decisions/0006-entry-point-and-linking.md`, and extern functions become declarations
+//!   of C functions under their verbatim names (`docs/decisions/0017-first-output-slice.md`,
+//!   §6);
 //! - emitting a lowered module as a relocatable object file, to memory or to a file, with the
 //!   object settings of decision 0006 (see [`LlvmModule::object_code`] and
 //!   [`LlvmModule::write_object`]);
