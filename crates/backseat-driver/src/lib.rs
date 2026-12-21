@@ -23,7 +23,13 @@
 //!   to LLVM IR and produces no file.
 //! - **Dump:** [`Compilation::dump`] returns the dump text of one intermediate representation
 //!   ([`DumpStage`]: tokens, CST, AST, BIR, BIR with the compile-time evaluation units, or LLVM
-//!   IR) as [`DumpOutcome::Text`]. Tokens, CST and AST are dumped also for a file with errors;
+//!   IR) as [`DumpOutcome::Text`]. The AST is that of the constructed program, after the
+//!   compile-time blocks have run: each block's line ends with its outcome (`committed`,
+//!   `rolled back` or `not performed`), and an injected function appears where it was inserted,
+//!   its line ending with its origin (`injected by comptime@1:1 at 1:12`, the block and the
+//!   position of the `inject` call); the BIR marks the header of an injected function with the
+//!   comment `// injected by comptime@1:1 at 1:12`. Tokens, CST and AST are dumped also for a
+//!   file with errors;
 //!   BIR and LLVM IR need a program without errors and are [`DumpOutcome::HasErrors`] otherwise.
 //!   [`Compilation::dump_diagnostics`] selects the diagnostics of a stage: lexical for tokens,
 //!   lexical and syntax for CST and AST, and all (including semantic) for BIR and LLVM IR.
@@ -52,7 +58,8 @@
 //! [`BuildOptions`] holds the [target](backseat_base::Target) (always explicit; the default is
 //! `x86_64-unknown-linux-gnu`, never the host), the [linker driver](LinkerDriver), the output
 //! path and the directory for temporary files. The driver reads no environment variable on its
-//! own, except `TMPDIR` through [`std::env::temp_dir`] for temporary files. The linker override
+//! own, except `TMPDIR` through [`std::env::temp_dir`] for temporary files and the variables
+//! that its caller grants compile-time code (see below). The linker override
 //! `BACKSEAT_LINKER` of decision 0006 is read by [`LinkerDriver::from_environment`], which
 //! applications call to fill [`BuildOptions::linker`]; tests pass the linker driver explicitly.
 //!
@@ -65,6 +72,36 @@
 //! (`E0042`, `E0043`, `E0044`); setting the flag through a clone cancels the analysis. The
 //! driver re-exports both types, so its callers need not depend on `backseat-sema`. The CLI has
 //! no options for the policy and always uses the default.
+//!
+//! **Capabilities** (decision 0015-capability-gate, §9): the policy's grant set
+//! `ExecutionPolicy::capabilities`, empty by default, lists the [`Capability`] values that
+//! compile-time code may use; there is no other way to grant one and no command-line flag, so
+//! the CLI grants nothing. A request without a grant, such as `read_env` of a variable whose
+//! `Capability::ReadEnv` is not granted, is the diagnostic `E0045` in `check`, `build` and
+//! `dump`. Granted reads go to the [`Environment`] provider of the compilation:
+//! [`Compilation::load`] installs the [`ProcessEnvironment`] (`std::env::var_os`), and
+//! [`Compilation::set_environment`] replaces it, e.g. with a fixed map
+//! (`BTreeMap<String, String>`) in tests. Each variable is read at most once per revision;
+//! setting the policy or the environment starts a new revision and discards all results.
+//!
+//! ```no_run
+//! use std::collections::{BTreeMap, BTreeSet};
+//! use std::rc::Rc;
+//!
+//! use backseat_driver::{Capability, Compilation, ExecutionPolicy};
+//!
+//! let mut compilation = Compilation::load("port.bs")?;
+//! compilation.set_execution_policy(ExecutionPolicy {
+//!     capabilities: BTreeSet::from([Capability::ReadEnv("PORT".to_owned())]),
+//!     ..ExecutionPolicy::default()
+//! });
+//! compilation.set_environment(Rc::new(BTreeMap::from([(
+//!     "PORT".to_owned(),
+//!     "8080".to_owned(),
+//! )])));
+//! assert!(!compilation.has_errors()?);
+//! # Ok::<(), backseat_driver::DriverError>(())
+//! ```
 //!
 //! # Linking and output
 //!
@@ -110,14 +147,17 @@
 
 mod compilation;
 mod config;
+mod environment;
 mod error;
 mod interpret;
 mod link;
 
 pub use compilation::{BuildOutcome, Compilation, DumpOutcome, DumpStage, default_output_path};
 pub use config::{BuildOptions, DEFAULT_LINKER_DRIVER, LINKER_OVERRIDE_VARIABLE, LinkerDriver};
+pub use environment::ProcessEnvironment;
 pub use error::{DriverError, InternalError};
 pub use interpret::InterpretOutcome;
 
-// Re-exported so that callers configure the execution policy without depending on sema.
-pub use backseat_sema::{CancellationFlag, ExecutionPolicy};
+// Re-exported so that callers configure the execution policy, its grants and the environment
+// without depending on sema.
+pub use backseat_sema::{CancellationFlag, Capability, Environment, ExecutionPolicy};

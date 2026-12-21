@@ -353,3 +353,22 @@ function f(%1: I32) ~> I32 {
 fn empty_program() {
     assert_eq!(Program::new().dump(), "");
 }
+
+#[test]
+fn header_notes_end_the_header_lines_as_comments() {
+    let program = reference_program();
+    let dump = program.dump_with_header_notes(|id| {
+        (id == FuncId::new(0)).then(|| "injected by comptime@5:1 at 6:5".to_owned())
+    });
+    // Only the header of `answer` changes.
+    assert_eq!(
+        dump,
+        program.dump().replace(
+            "function fn0 answer() ~> I32 {\n",
+            "function fn0 answer() ~> I32 { // injected by comptime@5:1 at 6:5\n"
+        )
+    );
+    assert_ne!(dump, program.dump());
+    // Without notes, the dump is the plain one.
+    assert_eq!(program.dump_with_header_notes(|_| None), program.dump());
+}

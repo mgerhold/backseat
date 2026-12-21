@@ -21,6 +21,34 @@ impl Program {
     pub fn dump(&self) -> String {
         self.to_string()
     }
+
+    /// Returns the [dump](Program::dump) of the program in which the header
+    /// line of each function for which `notes` returns a text ends with
+    /// that text as a comment: `function fn1 answer() ~> I32 { // <note>`.
+    /// The driver uses it to show where an injected function came from.
+    #[must_use]
+    pub fn dump_with_header_notes(&self, notes: impl Fn(FuncId) -> Option<String>) -> String {
+        AnnotatedProgram {
+            program: self,
+            notes: &notes,
+        }
+        .to_string()
+    }
+}
+
+/// A program with the notes of its function headers, formatted as its
+/// [annotated dump](Program::dump_with_header_notes).
+struct AnnotatedProgram<'a> {
+    /// The dumped program.
+    program: &'a Program,
+    /// The note that ends the header line of a function, if any.
+    notes: &'a dyn Fn(FuncId) -> Option<String>,
+}
+
+impl fmt::Display for AnnotatedProgram<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_program(f, self.program, self.notes)
+    }
 }
 
 impl Function {
@@ -44,7 +72,7 @@ struct DumpedFunction<'a>(&'a Function);
 
 impl fmt::Display for DumpedFunction<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_function(f, None, self.0)
+        write_function(f, None, self.0, None)
     }
 }
 
@@ -52,23 +80,35 @@ impl fmt::Display for DumpedFunction<'_> {
 /// order, separated by empty lines.
 impl fmt::Display for Program {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (id, function) in self.functions() {
-            if id != FuncId::new(0) {
-                writeln!(f)?;
-            }
-            write_function(f, Some(id), function)?;
-        }
-        Ok(())
+        write_program(f, self, &|_| None)
     }
 }
 
+/// Writes the program `program`: its functions in ID order, separated by
+/// empty lines, with the note of `notes` at the end of each function's
+/// header line.
+fn write_program(
+    f: &mut fmt::Formatter<'_>,
+    program: &Program,
+    notes: &dyn Fn(FuncId) -> Option<String>,
+) -> fmt::Result {
+    for (id, function) in program.functions() {
+        if id != FuncId::new(0) {
+            writeln!(f)?;
+        }
+        write_function(f, Some(id), function, notes(id).as_deref())?;
+    }
+    Ok(())
+}
+
 /// Writes the function `function` with ID `id`, or with its name alone if it
-/// has no ID: its signature, its locals other than parameters, and its
-/// blocks.
+/// has no ID: its signature, followed by the comment `note` if there is
+/// one, its locals other than parameters, and its blocks.
 fn write_function(
     f: &mut fmt::Formatter<'_>,
     id: Option<FuncId>,
     function: &Function,
+    note: Option<&str>,
 ) -> fmt::Result {
     // The locals are the return place, the parameters and all other locals.
     let param_count = function.params().count();
@@ -83,7 +123,11 @@ fn write_function(
         }
         write!(f, "{local}: {}", decl.ty())?;
     }
-    writeln!(f, ") ~> {} {{", function.return_type())?;
+    write!(f, ") ~> {} {{", function.return_type())?;
+    if let Some(note) = note {
+        write!(f, " // {note}")?;
+    }
+    writeln!(f)?;
     writeln!(
         f,
         "    local {}: {} // return place",

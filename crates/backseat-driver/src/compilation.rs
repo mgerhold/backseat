@@ -3,16 +3,21 @@
 //! ([`Compilation::dump`]).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use backseat_base::{FileId, LineIndex, SourceMap, Target};
 use backseat_codegen_llvm::{LlvmContext, lower_program};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Program;
-use backseat_sema::{CheckedBir, Database, Definition, ExecutionPolicy, InterpretError, Value};
+use backseat_sema::{
+    CheckedBir, Database, Definition, Environment, ExecutionPolicy, InterpretError, Value,
+};
 use backseat_syntax::Parse;
 
 use crate::config::BuildOptions;
+use crate::environment::ProcessEnvironment;
 use crate::error::{DriverError, InternalError};
 use crate::interpret::{InterpretOutcome, failure_message};
 use crate::link::link;
@@ -30,8 +35,9 @@ const OBJECT_FILE_NAME: &str = "program.o";
 ///
 /// [`Compilation::load`] reads, parses and lowers the file and sets up the semantic database
 /// with the default [`ExecutionPolicy`], which
-/// [`set_execution_policy`](Self::set_execution_policy) replaces; semantic analysis runs on
-/// demand (e.g. by [`diagnostics`](Self::diagnostics)). The
+/// [`set_execution_policy`](Self::set_execution_policy) replaces, and with the
+/// [`ProcessEnvironment`], which [`set_environment`](Self::set_environment) replaces; semantic
+/// analysis runs on demand (e.g. by [`diagnostics`](Self::diagnostics)). The
 /// compilation owns the [`SourceMap`] with the file, so that its diagnostics can be rendered
 /// (e.g. with `backseat_diagnostics::Renderer`).
 #[derive(Debug)]
@@ -142,7 +148,8 @@ impl Compilation {
         let file = sources.add(path.display().to_string(), text.as_str())?;
         let parse = backseat_syntax::parse(file, &text).map_err(InternalError::from)?;
         let ast = backseat_ast::lower(&parse).map_err(InternalError::from)?;
-        let database = Database::new(text, ast, parse.diagnostics().clone());
+        let mut database = Database::new(text, ast, parse.diagnostics().clone());
+        database.set_environment(Rc::new(ProcessEnvironment));
         Ok(Self {
             path,
             sources,
@@ -168,8 +175,29 @@ impl Compilation {
     ///
     /// [`CancellationFlag`]: backseat_sema::CancellationFlag
     /// [`CancellationFlag::reset`]: backseat_sema::CancellationFlag::reset
+    ///
+    /// The policy also holds the capabilities granted to compile-time code (decision
+    /// 0015-capability-gate, §1, §9), empty by default: a request for a capability that it does
+    /// not grant, such as reading an environment variable with `read_env`, is the diagnostic
+    /// `E0045`. Granting `Capability::ReadEnv("PORT")` lets compile-time code read `PORT` from
+    /// the [environment](Self::set_environment).
     pub fn set_execution_policy(&mut self, policy: ExecutionPolicy) {
         self.database.set_execution_policy(policy);
+    }
+
+    /// Replaces the provider of the environment variables that compile-time code reads through
+    /// granted capabilities (decision 0015-capability-gate, §3, §9). [`load`](Self::load)
+    /// installs the [`ProcessEnvironment`]; tests pass a fixed map
+    /// (`BTreeMap<String, String>`). The provider sets what the reads see, not what is granted:
+    /// a variable is read only if the [execution policy](Self::set_execution_policy) grants its
+    /// `Capability::ReadEnv`.
+    ///
+    /// The provider is an input of the semantic database
+    /// (`backseat_sema::Database::set_environment`): setting it starts a new revision, which
+    /// discards all results computed so far and the record of the variables read, so the next
+    /// query analyzes the file again and reads anew.
+    pub fn set_environment(&mut self, environment: Rc<dyn Environment>) {
+        self.database.set_environment(environment);
     }
 
     /// The path of the source file, as given to [`load`](Self::load).
@@ -289,6 +317,13 @@ impl Compilation {
     /// `backseat dump`. The formats are those of the crates that own the representations (see
     /// [`DumpStage`]); they are meant for debugging and tests, not as a stable interface.
     ///
+    /// The AST is that of the constructed program (`backseat_sema::Database::program`), after
+    /// every compile-time block has run: the line of each block ends with its outcome
+    /// (`committed`, `rolled back` or `not performed`), and each injected function follows its
+    /// block, its line ending with `injected by comptime@L:C at L:C`, the block and the
+    /// position of the `inject` call. The BIR marks the header of an injected function with the
+    /// comment `// injected by comptime@L:C at L:C`.
+    ///
     /// Tokens, CST and AST are dumped for every file, also if it has errors: they contain the
     /// error nodes that recovery produced. The diagnostics that belong to a dump are returned by
     /// [`dump_diagnostics`](Self::dump_diagnostics). BIR (also with the compile-time evaluation
@@ -299,7 +334,8 @@ impl Compilation {
     /// # Errors
     ///
     /// [`DriverError::Internal`] for a compiler bug in lexing, BIR construction or LLVM
-    /// lowering, and if semantic analysis was canceled ([`InternalError::Canceled`], see
+    /// lowering, and if semantic analysis or the construction of the program was canceled
+    /// ([`InternalError::Canceled`], see
     /// [`set_execution_policy`](Self::set_execution_policy)).
     pub fn dump(&self, stage: DumpStage, target: Target) -> Result<DumpOutcome, DriverError> {
         let text = match stage {
@@ -307,13 +343,7 @@ impl Compilation {
                 .map_err(InternalError::from)?
                 .dump(),
             DumpStage::Cst => self.parse.dump(),
-            DumpStage::Ast => {
-                // The line index names compile-time blocks `comptime@L:C`. The source map
-                // accepted the text, so it is not too large for one.
-                let lines =
-                    LineIndex::new(self.database.source_text()).map_err(InternalError::from)?;
-                self.database.ast().dump(&lines)
-            }
+            DumpStage::Ast => self.dump_ast()?,
             DumpStage::Bir | DumpStage::BirWithComptime | DumpStage::LlvmIr => {
                 let Some(program) = self.checked_bir()? else {
                     return Ok(DumpOutcome::HasErrors);
@@ -324,7 +354,7 @@ impl Compilation {
                         .map_err(InternalError::from)?
                         .llvm_ir()
                 } else {
-                    let mut text = program.dump();
+                    let mut text = self.dump_bir(program)?;
                     if stage == DumpStage::BirWithComptime {
                         self.append_evaluation_units(&mut text)?;
                     }
@@ -341,7 +371,8 @@ impl Compilation {
     ///   `backseat_syntax::lex`.
     /// - [`DumpStage::Cst`] and [`DumpStage::Ast`]: the lexical and syntax diagnostics (of the
     ///   structural parser and the expression stage), i.e. `backseat_syntax::Parse::diagnostics`
-    ///   of [`parse`](Self::parse). Lowering to the AST adds no diagnostics.
+    ///   of [`parse`](Self::parse). Lowering to the AST adds no diagnostics, and neither do the
+    ///   compile-time blocks whose outcomes the AST dump shows.
     /// - [`DumpStage::Bir`], [`DumpStage::BirWithComptime`] and [`DumpStage::LlvmIr`]: all
     ///   diagnostics of the file
     ///   ([`diagnostics`](Self::diagnostics)), including the semantic ones, because these stages
@@ -411,6 +442,59 @@ impl Compilation {
                 Err(InternalError::Interpretation(error).into())
             }
         }
+    }
+
+    /// The dump of the constructed program (`backseat_sema::Database::program`) for
+    /// [`DumpStage::Ast`]: the line of each compile-time block ends with its outcome, and the
+    /// line of each injected function with its origin.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] if the construction was canceled.
+    fn dump_ast(&self) -> Result<String, DriverError> {
+        let program = self.database.program().map_err(InternalError::from)?;
+        let outcomes: HashMap<_, _> = self
+            .database
+            .block_outcomes()
+            .map_err(InternalError::from)?
+            .iter()
+            .map(|outcome| (outcome.block(), outcome.result().description()))
+            .collect();
+        let lines = self.line_index()?;
+        Ok(program.dump_with_block_notes(&lines, |block| {
+            outcomes.get(&block).map(|&outcome| outcome.to_owned())
+        }))
+    }
+
+    /// The dump of the checked BIR `program` for [`DumpStage::Bir`]: the header of each
+    /// function that a compile-time block injected ends with the comment
+    /// `// injected by comptime@L:C at L:C`.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] if the construction was canceled.
+    fn dump_bir(&self, program: &Program) -> Result<String, DriverError> {
+        let constructed = self.database.program().map_err(InternalError::from)?;
+        let lines = self.line_index()?;
+        let mut origins = HashMap::new();
+        for (id, _) in program.functions() {
+            if let Some(function) = self.database.function_of(id).map_err(InternalError::from)?
+                && let Some(origin) = constructed.injection_origin(function, &lines)
+            {
+                origins.insert(id, format!("injected by {origin}"));
+            }
+        }
+        Ok(program.dump_with_header_notes(|id| origins.get(&id).cloned()))
+    }
+
+    /// The line index of the source text, which names compile-time blocks `comptime@L:C`.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] if the text is too large for a line index, which the source
+    /// map, having accepted it, rules out.
+    fn line_index(&self) -> Result<LineIndex, DriverError> {
+        Ok(LineIndex::new(self.database.source_text()).map_err(InternalError::from)?)
     }
 
     /// Appends the compile-time evaluation units of the file to `text`, the dump of its

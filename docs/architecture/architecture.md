@@ -360,7 +360,7 @@ The exact permission/effect taxonomy and enforcement implementation remain open.
 
 Decided for Milestone 3a in [decision 0015](../decisions/0015-capability-gate.md) (#201):
 - **Grants:** the `ExecutionPolicy` holds a set of granted capabilities, empty by default, set through `Compilation::set_execution_policy` only; there is no CLI flag, so the CLI grants nothing. The only capability is reading one named environment variable (`ReadEnv(name)`, provisional).
-- **Environment:** the driver supplies an environment provider (by default the process environment; tests pass a fixed map); changing it starts a new revision. Each granted read is recorded once per revision and never repeated or rolled back.
+- **Environment:** the driver supplies an environment provider (by default the process environment; tests pass a fixed map); changing it starts a new revision. Each granted read is recorded once per revision and never repeated or rolled back. Since [#215](https://github.com/mgerhold/backseat/issues/215), `Compilation::load` installs `ProcessEnvironment` of `backseat-driver`, `Compilation::set_environment` replaces it, and the driver re-exports `Capability` and `Environment`.
 - **Diagnostics:** a denied capability (`E0045`), an unusable variable (`E0046`), a malformed intrinsic argument (`E0047`) and a compile-time-only intrinsic called at runtime (`E0048`). A denied request fails its evaluation or block, and a block rolls back its transaction.
 - **No other path:** a test scans the sources of the interpreter and of the crates linked into it for `std::fs`, `std::net`, `std::process`, `std::env`, `std::time` and further forms, and checks an allowlist of those crates.
 
