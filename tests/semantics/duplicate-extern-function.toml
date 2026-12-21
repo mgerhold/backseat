@@ -1,0 +1,12 @@
+# Extern functions share the namespace of the file with the other functions (decision 0017 §6,
+# §11): a function with the name of an extern function is a duplicate.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "function `putchar` is defined more than once"
+line = 3
+column = 10

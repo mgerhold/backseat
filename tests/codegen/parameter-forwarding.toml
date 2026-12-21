@@ -1,0 +1,10 @@
+# Parameters passed on through calls at runtime and at compile time (decision 0017 §2): the
+# binding calls `swapped`, which calls `first` with its parameters in the opposite order, a
+# `comptime` argument calls `first`, and the parameter of `answer` shadows its function. The run
+# is also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

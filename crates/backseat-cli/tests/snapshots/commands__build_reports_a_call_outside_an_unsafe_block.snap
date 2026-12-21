@@ -1,0 +1,20 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0051] Error: call of the unsafe function `putchar` requires an `unsafe` block
+   ╭─[ outside.bs:4:5 ]
+   │
+ 1 │ unsafe extern function putchar(c: I32) ~> I32;
+   │ ───┬──  
+   │    ╰──── declared unsafe here
+   │ 
+ 4 │     putchar(72)
+   │     ─────┬─────  
+   │          ╰─────── call of an unsafe function
+   │ 
+   │ Help: wrap the call in `unsafe { … }`
+   │ 
+   │ Note: the compiler cannot check what a C function does
+───╯
+Error: could not compile `outside.bs` due to 1 error

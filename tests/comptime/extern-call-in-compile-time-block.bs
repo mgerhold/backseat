@@ -1,0 +1,16 @@
+unsafe extern function putchar(c: I32) ~> I32;
+
+comptime {
+    inject(`{
+        function helper() ~> I32 {
+            42
+        }
+    }`);
+    unsafe {
+        putchar(33);
+    };
+}
+
+function main() ~> I32 {
+    helper()
+}

@@ -1,0 +1,8 @@
+function twice(x: I32) ~> I32 {
+    comptime let y = x;
+    comptime y
+}
+
+function main() ~> I32 {
+    twice(21)
+}

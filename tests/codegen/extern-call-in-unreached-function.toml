@@ -1,0 +1,10 @@
+# An extern function called only by a function that `main` never reaches (decision 0017 §8):
+# interpreting `main` reaches no extern call, so the run is compared with the interpreter as
+# before (differential check). `crates/backseat-driver/tests/build.rs` checks that the
+# interpretation of this fixture returns 42 and is not skipped.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

@@ -1,0 +1,12 @@
+# An extern function with the return type `Unit` is a C `void` function (decision 0017 §3, §6):
+# C's `exit` ends the program with status 3 after `putchar` wrote `OK` and a line feed, which
+# `exit` flushes. The unsafe block is a statement and needs its `;` (decision 0017 §5).
+# Interpreting `main` stops at the first call of `putchar`, so only the native result is checked
+# (decision 0017 §8).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 3
+stdout = "OK\n"

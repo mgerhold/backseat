@@ -1,0 +1,7 @@
+function f(a: I32,,) ~> I32 {
+    a
+}
+
+function main() ~> I32 {
+    0
+}

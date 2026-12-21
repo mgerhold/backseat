@@ -1,0 +1,9 @@
+unsafe extern function putchar(c: I32) ~> I32;
+
+function shout() ~> I32 {
+    unsafe { putchar(33) }
+}
+
+function main() ~> I32 {
+    comptime shout()
+}

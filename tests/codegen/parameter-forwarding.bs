@@ -1,0 +1,20 @@
+function first(a: I32, b: I32) ~> I32 {
+    a
+}
+
+function second(a: I32, b: I32) ~> I32 {
+    b
+}
+
+function swapped(a: I32, b: I32) ~> I32 {
+    first(b, a)
+}
+
+function answer(answer: I32) ~> I32 {
+    answer
+}
+
+function main() ~> I32 {
+    comptime let chosen = swapped(1, swapped(2, 42));
+    second(comptime first(7, 9), answer(comptime chosen))
+}

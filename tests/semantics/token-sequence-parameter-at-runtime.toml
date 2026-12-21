@@ -1,0 +1,13 @@
+# A `TokenSequence` parameter makes the function compile-time-only, so a call of it at runtime is
+# `E0048` (decision 0017 §2, §11; the note that names the parameter is not compared by the
+# harness). Calling it at compile time is valid (`tests/codegen/token-sequence-parameter`).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "`count` can only be called at compile time"
+line = 6
+column = 5

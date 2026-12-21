@@ -1,0 +1,15 @@
+# A call of an extern function at compile time (decision 0017 §7, §11, Examples; roadmap §5.1.1,
+# criterion 4): evaluating the site calls `shout`, whose call of `putchar` the interpreter
+# refuses. `E0050` at the extern call; the harness does not compare the labels of the call chain,
+# which the CLI snapshot `check_reports_an_extern_call_at_compile_time` in
+# `crates/backseat-cli/tests/commands.rs` shows.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0050"
+message = "`putchar` can't be called at compile time"
+line = 4
+column = 14

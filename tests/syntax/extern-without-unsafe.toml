@@ -1,0 +1,20 @@
+# An extern declaration without `unsafe` (decision 0017 §3, §11, Examples): `E0052` at `extern`.
+# The declaration is parsed as if `unsafe` were present, so the call outside an unsafe block is
+# still `E0051`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0052"
+message = "extern functions must be declared `unsafe`"
+line = 1
+column = 1
+
+[[diagnostics]]
+severity = "error"
+code = "E0051"
+message = "call of the unsafe function `putchar` requires an `unsafe` block"
+line = 4
+column = 5

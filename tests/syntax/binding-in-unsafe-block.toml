@@ -1,0 +1,12 @@
+# An unsafe block contains expression statements only; a `comptime let` in it is `E0023`
+# (decision 0017 §5, §11).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "bindings are not supported in unsafe blocks yet"
+line = 3
+column = 9

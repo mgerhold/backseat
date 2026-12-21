@@ -1,0 +1,20 @@
+# A compile-time block that calls an extern function fails and rolls back its transaction
+# (decision 0017 §4, §7): `E0050` at the call; the injection of `helper` is rolled back, so
+# `main`'s call of `helper` is `E0005`. An unsafe block in a compile-time block is valid.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0050"
+message = "`putchar` can't be called at compile time"
+line = 10
+column = 9
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `helper`"
+line = 15
+column = 5

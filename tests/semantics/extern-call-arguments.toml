@@ -1,0 +1,19 @@
+# The arguments of an extern call are checked like those of every call (decision 0017 §2, §11):
+# an argument of the wrong type (`E0012`) and a wrong argument count (`E0010`).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0012"
+message = "mismatched types: expected `I32`, found `Unit`"
+line = 5
+column = 17
+
+[[diagnostics]]
+severity = "error"
+code = "E0010"
+message = "function `putchar` takes 1 argument but 0 arguments were supplied"
+line = 6
+column = 16

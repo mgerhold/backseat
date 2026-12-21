@@ -1,0 +1,11 @@
+# An empty parameter between two commas (decision 0017 §2, §11): `E0021` at the second `,`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a parameter or `)`, found `,`"
+line = 1
+column = 19

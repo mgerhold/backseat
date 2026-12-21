@@ -1,0 +1,12 @@
+# Extern declarations use the C ABI, and an ABI name is not supported yet (decision 0017 §3,
+# §11): `E0023` at the `"`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "ABI names are not supported yet"
+line = 1
+column = 15

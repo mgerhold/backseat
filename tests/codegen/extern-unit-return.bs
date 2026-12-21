@@ -1,0 +1,13 @@
+unsafe extern function putchar(c: I32) ~> I32;
+
+unsafe extern function exit(status: I32) ~> Unit;
+
+function main() ~> I32 {
+    unsafe {
+        putchar(79);
+        putchar(75);
+        putchar(10);
+        exit(3);
+    };
+    0
+}

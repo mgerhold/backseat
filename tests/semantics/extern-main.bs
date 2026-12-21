@@ -1,0 +1,1 @@
+unsafe extern function main() ~> I32;

@@ -1,0 +1,12 @@
+# An extern function cannot be named `main`, whose symbol is the generated C wrapper (decision
+# 0017 §6, §11). The file has no other `main`, but `E0001` is not reported in addition.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0053"
+message = "an extern function cannot be named `main`"
+line = 1
+column = 24

@@ -1,0 +1,26 @@
+# Types without a C counterpart in extern signatures (decision 0017 §3, §11): a `Unit`
+# parameter, and `TokenSequence` as a parameter type and as the return type.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0053"
+message = "type `Unit` cannot be the type of a parameter of an extern function"
+line = 1
+column = 29
+
+[[diagnostics]]
+severity = "error"
+code = "E0053"
+message = "type `TokenSequence` cannot be used in an extern function"
+line = 3
+column = 29
+
+[[diagnostics]]
+severity = "error"
+code = "E0053"
+message = "type `TokenSequence` cannot be used in an extern function"
+line = 5
+column = 31
