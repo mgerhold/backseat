@@ -71,6 +71,12 @@
 //!   not performed or failed is a mismatch. The message names the
 //!   interpreted value, the expected exit status and the native
 //!   termination. Without `[run]`, `main` must not have been interpreted.
+//! - If the interpretation stopped at a call of an extern function, which
+//!   the interpreter cannot call
+//!   ([`ObservedInterpretation::NotApplicable`]), the differential check is
+//!   not applicable and passes; the exit status and `stdout` of the native
+//!   run are still checked (decision record 0017-first-output-slice, §8).
+//!   A fixture needs no key for this.
 //! - The diagnostic list is exhaustive and order-independent: expected and
 //!   observed top-level diagnostics are matched one to one, where a pair
 //!   matches if severity, code (if expected) and position are equal and the

@@ -13,7 +13,8 @@
 //!   despite, a `[run]` table. By default the stub runs the program if and
 //!   only if the fixture has a `[run]` table, like a real outcome function.
 //! - `interpret <value>`, `interpret not-performed`, `interpret failed
-//!   <message>`: how the interpretation of `main` ends. `nointerpret`: `main`
+//!   <message>`, `interpret not-applicable` (stopped at an extern call): how
+//!   the interpretation of `main` ends. `nointerpret`: `main`
 //!   is not interpreted. Default: if the fixture has a `[run]` table, `main`
 //!   returns its expected exit status; otherwise `main` is not interpreted.
 //! - `crash <message>`: the outcome function fails with `<message>`.
@@ -74,6 +75,9 @@ pub(crate) fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, String> {
             ("norun", "") => run = false,
             ("interpret", "not-performed") => {
                 interpretation = Some(ObservedInterpretation::NotPerformed);
+            }
+            ("interpret", "not-applicable") => {
+                interpretation = Some(ObservedInterpretation::NotApplicable);
             }
             ("interpret", argument) => {
                 interpretation = Some(match argument.strip_prefix("failed ") {
