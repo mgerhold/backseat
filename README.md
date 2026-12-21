@@ -139,7 +139,7 @@ backseat fmt program.bs...              # format in place (--check: only report)
 backseat lsp                            # language server over stdin and stdout
 ```
 
-`backseat lsp` speaks the Language Server Protocol over stdin and stdout, so an editor with a generic LSP client can start it for `.bs` files; it reports syntax diagnostics and lists functions and extern declarations as document symbols. The global option `--color auto|always|never` controls colored diagnostics. Exit statuses: 0 success, 1 compile, I/O or link errors (for `fmt` also files with syntax errors and, with `--check`, files that would be reformatted), 2 usage errors. The details of every command are in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling).
+`backseat lsp` speaks the Language Server Protocol over stdin and stdout, so an editor with a generic LSP client can start it for `.bs` files; it reports syntax diagnostics, lists functions and extern declarations as document symbols and formats documents like `backseat fmt`. The global option `--color auto|always|never` controls colored diagnostics. Exit statuses: 0 success, 1 compile, I/O or link errors (for `fmt` also files with syntax errors and, with `--check`, files that would be reformatted), 2 usage errors. The details of every command are in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling).
 
 ### Contributing
 
