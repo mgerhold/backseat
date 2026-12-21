@@ -8,7 +8,7 @@ use std::fmt;
 
 use crate::id::{BlockId, FuncId, LocalId};
 use crate::instruction::{BasicBlock, Operand, StatementKind, TerminatorKind};
-use crate::program::{Function, Program};
+use crate::program::{Entry, ExternFunction, Function, Program};
 
 impl Program {
     /// Returns the textual dump of the program.
@@ -24,8 +24,10 @@ impl Program {
 
     /// Returns the [dump](Program::dump) of the program in which the header
     /// line of each function for which `notes` returns a text ends with
-    /// that text as a comment: `function fn1 answer() ~> I32 { // <note>`.
-    /// The driver uses it to show where an injected function came from.
+    /// that text as a comment: `function fn1 answer() ~> I32 { // <note>`,
+    /// or the line of an extern function: `extern function fn0 putchar(%1:
+    /// I32) ~> I32; // <note>`. The driver uses it to show where an
+    /// injected declaration came from.
     #[must_use]
     pub fn dump_with_header_notes(&self, notes: impl Fn(FuncId) -> Option<String>) -> String {
         AnnotatedProgram {
@@ -77,7 +79,8 @@ impl fmt::Display for DumpedFunction<'_> {
 }
 
 /// Formats the program as its [dump](Program::dump): its functions in ID
-/// order, separated by empty lines.
+/// order, separated by empty lines; an extern function is a single line,
+/// `extern function fn0 putchar(%1: I32) ~> I32;`.
 impl fmt::Display for Program {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_program(f, self, &|_| None)
@@ -86,19 +89,48 @@ impl fmt::Display for Program {
 
 /// Writes the program `program`: its functions in ID order, separated by
 /// empty lines, with the note of `notes` at the end of each function's
-/// header line.
+/// header line or of the line of an extern function.
 fn write_program(
     f: &mut fmt::Formatter<'_>,
     program: &Program,
     notes: &dyn Fn(FuncId) -> Option<String>,
 ) -> fmt::Result {
-    for (id, function) in program.functions() {
+    for (id, entry) in program.entries() {
         if id != FuncId::new(0) {
             writeln!(f)?;
         }
-        write_function(f, Some(id), function, notes(id).as_deref())?;
+        let note = notes(id);
+        match entry {
+            Entry::Function(function) => write_function(f, Some(id), function, note.as_deref())?,
+            Entry::Extern(function) => write_extern_function(f, id, function, note.as_deref())?,
+        }
     }
     Ok(())
+}
+
+/// Writes the extern function `function` with ID `id` as one line, its
+/// signature with the parameters numbered like the parameter locals of a
+/// function: `extern function fn0 putchar(%1: I32) ~> I32;`, followed by
+/// the comment `note` if there is one.
+fn write_extern_function(
+    f: &mut fmt::Formatter<'_>,
+    id: FuncId,
+    function: &ExternFunction,
+    note: Option<&str>,
+) -> fmt::Result {
+    write!(f, "extern function {id} {}(", function.name())?;
+    let signature = function.signature();
+    for (index, (local, ty)) in (1..).map(LocalId::new).zip(signature.params()).enumerate() {
+        if index > 0 {
+            f.write_str(", ")?;
+        }
+        write!(f, "{local}: {ty}")?;
+    }
+    write!(f, ") ~> {};", signature.return_type())?;
+    if let Some(note) = note {
+        write!(f, " // {note}")?;
+    }
+    writeln!(f)
 }
 
 /// Writes the function `function` with ID `id`, or with its name alone if it

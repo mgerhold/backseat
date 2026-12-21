@@ -21,15 +21,40 @@ pub enum CapacityError {
 
 /// A BIR program: a table of functions referenced by [`FuncId`].
 ///
-/// Functions are added with [`Program::add_function`], which returns the
-/// new function's ID in insertion order. A body may refer to functions that
-/// are added later, so callers that need forward references can add all
-/// functions first and fill in their bodies through
-/// [`Program::function_mut`].
+/// The table holds functions with a body ([`Function`]) and extern
+/// functions ([`ExternFunction`]), which are declared with their signature
+/// and defined outside the program (decision 0017-first-output-slice, §3,
+/// §6). Both kinds share one ID space: an extern function is called like
+/// every function, through a function constant.
+///
+/// Entries are added with [`Program::add_function`] and
+/// [`Program::add_extern_function`], which return the new entry's ID in
+/// insertion order. A body may refer to functions that are added later, so
+/// callers that need forward references can add all functions first and
+/// fill in their bodies through [`Program::function_mut`].
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Program {
-    /// All functions, indexed by their [`FuncId`].
-    functions: Vec<Function>,
+    /// All entries, indexed by their [`FuncId`].
+    entries: Vec<Entry>,
+}
+
+/// An entry of the function table of a [`Program`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Entry {
+    /// A function with a body.
+    Function(Function),
+    /// An extern function, without a body.
+    Extern(ExternFunction),
+}
+
+impl Entry {
+    /// The signature of the entry's function.
+    fn signature(&self) -> Signature {
+        match self {
+            Self::Function(function) => function.signature(),
+            Self::Extern(function) => function.signature().clone(),
+        }
+    }
 }
 
 impl Program {
@@ -37,7 +62,7 @@ impl Program {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            functions: Vec::new(),
+            entries: Vec::new(),
         }
     }
 
@@ -48,27 +73,123 @@ impl Program {
     /// Returns [`CapacityError::TooManyFunctions`] if all `u32` IDs are in
     /// use.
     pub fn add_function(&mut self, function: Function) -> Result<FuncId, CapacityError> {
-        let id = next_id(self.functions.len()).ok_or(CapacityError::TooManyFunctions)?;
-        self.functions.push(function);
+        self.add(Entry::Function(function))
+    }
+
+    /// Adds the extern function `function` and returns its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CapacityError::TooManyFunctions`] if all `u32` IDs are in
+    /// use.
+    pub fn add_extern_function(
+        &mut self,
+        function: ExternFunction,
+    ) -> Result<FuncId, CapacityError> {
+        self.add(Entry::Extern(function))
+    }
+
+    /// Adds `entry` and returns its ID.
+    fn add(&mut self, entry: Entry) -> Result<FuncId, CapacityError> {
+        let id = next_id(self.entries.len()).ok_or(CapacityError::TooManyFunctions)?;
+        self.entries.push(entry);
         Ok(FuncId::new(id))
     }
 
-    /// The function with ID `id`, or `None` if it does not exist.
+    /// The function with a body with ID `id`, or `None` if it does not
+    /// exist or is an extern function.
     #[must_use]
     pub fn function(&self, id: FuncId) -> Option<&Function> {
-        self.functions.get(position(id.index())?)
+        match self.entries.get(position(id.index())?)? {
+            Entry::Function(function) => Some(function),
+            Entry::Extern(_) => None,
+        }
     }
 
-    /// Mutable access to the function with ID `id`, or `None` if it does not
-    /// exist.
+    /// Mutable access to the function with a body with ID `id`, or `None`
+    /// if it does not exist or is an extern function.
     #[must_use]
     pub fn function_mut(&mut self, id: FuncId) -> Option<&mut Function> {
-        self.functions.get_mut(position(id.index())?)
+        match self.entries.get_mut(position(id.index())?)? {
+            Entry::Function(function) => Some(function),
+            Entry::Extern(_) => None,
+        }
     }
 
-    /// All functions with their IDs, in ID order.
+    /// All functions with a body with their IDs, in ID order. Extern
+    /// functions are left out ([`extern_functions`](Self::extern_functions)).
     pub fn functions(&self) -> impl Iterator<Item = (FuncId, &Function)> {
-        (0..).map(FuncId::new).zip(&self.functions)
+        self.entries().filter_map(|(id, entry)| match entry {
+            Entry::Function(function) => Some((id, function)),
+            Entry::Extern(_) => None,
+        })
+    }
+
+    /// The extern function with ID `id`, or `None` if it does not exist or
+    /// is a function with a body.
+    #[must_use]
+    pub fn extern_function(&self, id: FuncId) -> Option<&ExternFunction> {
+        match self.entries.get(position(id.index())?)? {
+            Entry::Extern(function) => Some(function),
+            Entry::Function(_) => None,
+        }
+    }
+
+    /// All extern functions with their IDs, in ID order.
+    pub fn extern_functions(&self) -> impl Iterator<Item = (FuncId, &ExternFunction)> {
+        self.entries().filter_map(|(id, entry)| match entry {
+            Entry::Extern(function) => Some((id, function)),
+            Entry::Function(_) => None,
+        })
+    }
+
+    /// The signature of the function with ID `id`, a function with a body
+    /// or an extern function, or `None` if it does not exist.
+    #[must_use]
+    pub fn signature(&self, id: FuncId) -> Option<Signature> {
+        Some(self.entries.get(position(id.index())?)?.signature())
+    }
+
+    /// All entries with their IDs, in ID order.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (FuncId, &Entry)> {
+        (0..).map(FuncId::new).zip(&self.entries)
+    }
+}
+
+/// An extern function: a function declared with its name and signature,
+/// without a body, and defined outside the program, for example in the C
+/// library (decision 0017-first-output-slice, §3, §6).
+///
+/// Its name is the symbol it refers to, verbatim. Calls of it are ordinary
+/// call terminators whose callee is its function constant.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ExternFunction {
+    /// The name, the symbol of the function.
+    name: String,
+    /// The parameter types and the return type.
+    signature: Signature,
+}
+
+impl ExternFunction {
+    /// The extern function `name` with the signature `signature`.
+    #[must_use]
+    pub fn new(name: impl Into<String>, signature: Signature) -> Self {
+        Self {
+            name: name.into(),
+            signature,
+        }
+    }
+
+    /// The name, the symbol of the function.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The parameter types and the return type.
+    #[must_use]
+    pub const fn signature(&self) -> &Signature {
+        &self.signature
     }
 }
 
@@ -364,6 +485,50 @@ mod tests {
         let block = program.function(id).unwrap().block(entry).unwrap();
         assert_eq!(block.terminator, Some(Terminator::return_()));
         assert!(program.function_mut(FuncId::new(1)).is_none());
+    }
+
+    #[test]
+    fn extern_functions_share_the_id_space_with_functions() {
+        let mut program = Program::new();
+        let putchar = program
+            .add_extern_function(ExternFunction::new(
+                "putchar",
+                Signature::new([Type::I32], Type::I32),
+            ))
+            .unwrap();
+        let main = program
+            .add_function(Function::new("main", [], Type::I32).unwrap())
+            .unwrap();
+        assert_eq!((putchar.index(), main.index()), (0, 1));
+        let extern_function = program.extern_function(putchar).unwrap();
+        assert_eq!(extern_function.name(), "putchar");
+        assert_eq!(
+            extern_function.signature(),
+            &Signature::new([Type::I32], Type::I32)
+        );
+        // Each kind is found only by its own accessors.
+        assert!(program.function(putchar).is_none());
+        assert!(program.function_mut(putchar).is_none());
+        assert!(program.extern_function(main).is_none());
+        assert_eq!(
+            program.functions().map(|(id, _)| id).collect::<Vec<_>>(),
+            [main]
+        );
+        assert_eq!(
+            program
+                .extern_functions()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [putchar]
+        );
+        // Both have a signature.
+        assert_eq!(
+            program.signature(putchar),
+            Some(Signature::new([Type::I32], Type::I32))
+        );
+        assert_eq!(program.signature(main), Some(Signature::new([], Type::I32)));
+        assert_eq!(program.signature(FuncId::new(2)), None);
+        assert!(program.extern_function(FuncId::new(2)).is_none());
     }
 
     #[test]

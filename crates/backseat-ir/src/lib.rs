@@ -6,11 +6,15 @@
 //! SSA (architecture document §3.3). This crate defines the Milestone 1
 //! subset (constants, direct calls and returns), extended by the unit type,
 //! the token-sequence type and the calls of compiler intrinsics of
-//! Milestone 3a.
+//! Milestone 3a and by parameters and extern functions of Milestone 3a.1.
 //!
 //! # Structure
 //!
-//! - A [`Program`] is a table of [`Function`]s referenced by [`FuncId`].
+//! - A [`Program`] is a table of functions referenced by [`FuncId`]:
+//!   [`Function`]s with a body and [`ExternFunction`]s, which have a name
+//!   and a [`Signature`] but no body and are defined outside the program,
+//!   for example in the C library (decision 0017-first-output-slice, §3,
+//!   §6). Both kinds share the ID space and are called the same way.
 //! - A [`Function`] has typed locals referenced by [`LocalId`]: the return
 //!   place `%0`, then one local per parameter (`%1` to `%n`), then all other
 //!   locals. Its basic blocks are referenced by [`BlockId`]; execution
@@ -112,7 +116,9 @@
 //! ~> I32`) and, like all other locals, after the return place, each with a
 //! comment that marks it as a parameter and names it if its
 //! [`LocalDecl`] has a source name (`local %1: I32 // parameter c`; decision
-//! 0017-first-output-slice, §10). Source spans are not shown. [`Function::dump`] prints a function outside a program, such as a
+//! 0017-first-output-slice, §10). An extern function is a single line, with
+//! its parameters numbered like parameter locals: `extern function fn0
+//! putchar(%1: I32) ~> I32;`. Source spans are not shown. [`Function::dump`] prints a function outside a program, such as a
 //! compile-time evaluation unit, in the same format with its name in place
 //! of ID and name (`function comptime@6:12() ~> I32 {`).
 //! [`Program::dump_with_header_notes`] ends the header line of chosen
@@ -133,6 +139,6 @@ pub use instruction::{
     BasicBlock, Operand, Place, Statement, StatementKind, Terminator, TerminatorKind,
 };
 pub use intrinsic::Intrinsic;
-pub use program::{CapacityError, Function, LocalDecl, Program, Signature};
+pub use program::{CapacityError, ExternFunction, Function, LocalDecl, Program, Signature};
 pub use ty::{Constant, TokenSequenceHandle, Type};
 pub use validate::{Location, Position, ValidationError};

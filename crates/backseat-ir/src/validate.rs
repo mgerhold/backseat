@@ -179,7 +179,8 @@ impl Program {
     ///
     /// - Every function has an entry block, and every block has a
     ///   terminator.
-    /// - All referenced locals, blocks and functions exist.
+    /// - All referenced locals, blocks and functions exist; a function
+    ///   constant may name a function with a body or an extern function.
     /// - A stored value has the type of its place; this includes the return
     ///   value of a call and its destination.
     /// - The callee of a call is a function reference, and the call passes
@@ -226,6 +227,30 @@ impl Function {
         validator.function(id, self);
         validator.finish()
     }
+
+    /// Checks the structural rules of BIR for this function alone, like
+    /// [`validate`](Self::validate), with the signatures of the functions it
+    /// may refer to given by `signature` instead of a table: `signature`
+    /// returns the signature of the function with an ID, or `None` if no
+    /// function has the ID.
+    ///
+    /// This suits a caller whose function IDs are not dense, such as
+    /// semantic analysis while it constructs a program (decision
+    /// 0014-transactions-and-compile-time-blocks, §5).
+    ///
+    /// # Errors
+    ///
+    /// Returns every violation found, ordered by block and position within
+    /// the block. The list is never empty.
+    pub fn validate_with(
+        &self,
+        id: FuncId,
+        signature: &dyn Fn(FuncId) -> Option<Signature>,
+    ) -> Result<(), Vec<ValidationError>> {
+        let mut validator = Validator::new(Callees::Lookup(signature));
+        validator.function(id, self);
+        validator.finish()
+    }
 }
 
 /// Where a validation run finds the functions that function constants name.
@@ -235,24 +260,28 @@ enum Callees<'a> {
     Program(&'a Program),
     /// A signature table, indexed by [`FuncId`].
     Signatures(&'a [Signature]),
+    /// A function that returns the signature of each function.
+    Lookup(&'a dyn Fn(FuncId) -> Option<Signature>),
 }
 
 impl Callees<'_> {
     /// The signature of the function `id`, or `None` if it does not exist.
     fn signature(self, id: FuncId) -> Option<Signature> {
         match self {
-            Self::Program(program) => program.function(id).map(Function::signature),
+            Self::Program(program) => program.signature(id),
             Self::Signatures(signatures) => signatures.get(position(id.index())?).cloned(),
+            Self::Lookup(signature) => signature(id),
         }
     }
 
     /// Whether the function `id` exists.
     fn contains(self, id: FuncId) -> bool {
         match self {
-            Self::Program(program) => program.function(id).is_some(),
+            Self::Program(program) => program.signature(id).is_some(),
             Self::Signatures(signatures) => {
                 position(id.index()).is_some_and(|index| index < signatures.len())
             }
+            Self::Lookup(signature) => signature(id).is_some(),
         }
     }
 }
@@ -535,6 +564,7 @@ impl<'a> Validator<'a> {
 mod tests {
     use super::*;
     use crate::instruction::{BasicBlock, Statement, Terminator};
+    use crate::program::ExternFunction;
     use crate::ty::TokenSequenceHandle;
 
     /// `place = const 1: I32` as a statement.
@@ -936,6 +966,64 @@ mod tests {
         let program = program_with_call(&[], call);
         let caller = program.function(FuncId::new(1)).unwrap();
         caller.validate(FuncId::new(1), signatures)
+    }
+
+    /// A program of an extern function `fn0` with parameters `params`,
+    /// returning `I32`, and a caller `fn1` whose entry block ends with
+    /// `call`, followed by a returning `bb1`.
+    fn program_with_extern_call(params: &[Type], call: Terminator) -> Program {
+        let mut program = Program::new();
+        program
+            .add_extern_function(ExternFunction::new(
+                "putchar",
+                Signature::new(params.iter().copied(), Type::I32),
+            ))
+            .unwrap();
+        let mut caller = function(&[], Vec::new(), call);
+        caller
+            .add_block(BasicBlock::with_terminator(
+                Vec::new(),
+                Terminator::return_(),
+            ))
+            .unwrap();
+        program.add_function(caller).unwrap();
+        program
+    }
+
+    #[test]
+    fn calls_of_extern_functions_are_checked_against_their_signature() {
+        let call = call_fn0(vec![Constant::I32(72).into()], LocalId::RETURN_PLACE);
+        assert_eq!(
+            program_with_extern_call(&[Type::I32], call.clone()).validate(),
+            Ok(())
+        );
+        assert_eq!(
+            errors(&program_with_extern_call(&[], call)),
+            [ValidationError::ArgumentCountMismatch {
+                location: CALL,
+                callee: FuncId::new(0),
+                expected: 0,
+                found: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn single_function_is_validated_against_a_signature_lookup() {
+        let call = call_fn0(vec![Constant::I32(1).into()], LocalId::RETURN_PLACE);
+        let program = program_with_call(&[], call);
+        let caller = program.function(FuncId::new(1)).unwrap();
+        let lookup =
+            |id: FuncId| (id == FuncId::new(0)).then(|| Signature::new([Type::I32], Type::I32));
+        assert_eq!(caller.validate_with(FuncId::new(1), &lookup), Ok(()));
+        let none = |_: FuncId| None;
+        assert_eq!(
+            caller.validate_with(FuncId::new(1), &none),
+            Err(vec![ValidationError::UnknownFunction {
+                location: CALL,
+                function: FuncId::new(0),
+            }])
+        );
     }
 
     #[test]
