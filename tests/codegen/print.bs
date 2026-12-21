@@ -1,0 +1,14 @@
+unsafe extern function putchar(c: I32) ~> I32;
+
+function print(c: I32) ~> Unit {
+    unsafe {
+        putchar(c);
+    }
+}
+
+function main() ~> I32 {
+    print(72);
+    print(105);
+    print(10);
+    0
+}

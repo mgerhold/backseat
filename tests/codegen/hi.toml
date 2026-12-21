@@ -1,0 +1,12 @@
+# The reference program of Milestone 3a.1, a copy of `examples/hi.bs` (decision 0017, Examples):
+# an extern declaration of the C function `putchar`, called three times in an unsafe block. The
+# native program prints `Hi` and a line feed. Interpreting `main` stops at the first call of
+# `putchar`, so the differential check is not applicable and only the native result is checked
+# (decision 0017 §8).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0
+stdout = "Hi\n"

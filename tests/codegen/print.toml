@@ -1,0 +1,11 @@
+# The helper example `print` of decision 0017 (Examples): a safe function with a parameter wraps
+# the call of the extern function `putchar` in an unsafe block, so `main` calls it without one.
+# The native program prints `Hi` and a line feed. Interpreting `main` stops at the call of
+# `putchar` in `print`, so the differential check is not applicable (decision 0017 §8).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0
+stdout = "Hi\n"

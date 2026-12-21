@@ -16,6 +16,9 @@ use tempfile::TempDir;
 /// The Milestone 1 reference program `examples/answer.bs`.
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
 
+/// The reference program of Milestone 3a.1 `examples/hi.bs`.
+const FIRST_OUTPUT_PROGRAM: &str = include_str!("../../../examples/hi.bs");
+
 /// A program with a syntax error and a semantic error.
 const INVALID_PROGRAM: &str =
     "function answer() I32 { 42 }\nfunction main() ~> I32 { missing() }\n";
@@ -182,6 +185,43 @@ fn build_writes_executable_to_default_output() {
     assert_silent_success(&workspace.backseat(&["build", "answer.bs"]));
     assert_eq!(workspace.files(), ["answer", "answer.bs"]);
     assert_eq!(run(&workspace.path("answer")).code(), Some(42));
+}
+
+#[test]
+fn build_links_extern_functions_against_the_c_library() {
+    // The reference program of Milestone 3a.1: `check` and `build` succeed silently, and the
+    // executable prints `Hi` through `putchar` (decision 0017, Examples).
+    let workspace = Workspace::with_file("hi.bs", FIRST_OUTPUT_PROGRAM);
+    assert_silent_success(&workspace.backseat(&["check", "hi.bs"]));
+    assert_silent_success(&workspace.backseat(&["build", "hi.bs"]));
+    assert_eq!(workspace.files(), ["hi", "hi.bs"]);
+    let output = Command::new(workspace.path("hi"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "Hi\n");
+}
+
+#[test]
+fn build_reports_an_unresolved_extern_function_as_linking_failure() {
+    // `check` does not detect a symbol that no library defines; the linker does (decision 0017
+    // §6).
+    let text = "unsafe extern function backseat_undefined_function() ~> Unit;\n\n\
+                function main() ~> I32 {\n    unsafe {\n        backseat_undefined_function();\n        \
+                0\n    }\n}\n";
+    let workspace = Workspace::with_file("missing.bs", text);
+    assert_silent_success(&workspace.backseat(&["check", "missing.bs"]));
+    let error = assert_failure(
+        &workspace.backseat(&["build", "missing.bs"]),
+        "E0033",
+        "linking failed (",
+    );
+    assert!(
+        error.contains("undefined symbol: backseat_undefined_function"),
+        "{error}"
+    );
+    assert_eq!(workspace.files(), ["missing.bs"]);
 }
 
 #[test]

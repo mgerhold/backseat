@@ -673,19 +673,9 @@ fn diagnostics_have_the_code_of_their_cause() {
     }
 }
 
-/// The reference program of Milestone 3a.1 (decision 0017, Examples;
-/// `examples/hi.bs` once #255 adds it).
-const FIRST_OUTPUT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
-
-function main() ~> I32 {
-    unsafe {
-        putchar(72);
-        putchar(105);
-        putchar(10);
-        0
-    }
-}
-";
+/// The reference program of Milestone 3a.1 `examples/hi.bs` (decision 0017,
+/// Examples).
+const FIRST_OUTPUT_PROGRAM: &str = include_str!("../../../examples/hi.bs");
 
 #[test]
 fn valid_milestone_3a1_declarations_have_no_diagnostics() {

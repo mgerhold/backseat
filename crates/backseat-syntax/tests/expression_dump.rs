@@ -28,19 +28,9 @@ const INJECT_ANSWER_PROGRAM: &str = include_str!("../../../examples/inject-answe
 /// (decision 0016, Examples).
 const INJECT_HELPER_PROGRAM: &str = include_str!("../../../examples/inject-helper.bs");
 
-/// The reference program of Milestone 3a.1 (decision 0017, Examples;
-/// `examples/hi.bs` once #255 adds it).
-const FIRST_OUTPUT_PROGRAM: &str = "unsafe extern function putchar(c: I32) ~> I32;
-
-function main() ~> I32 {
-    unsafe {
-        putchar(72);
-        putchar(105);
-        putchar(10);
-        0
-    }
-}
-";
+/// The reference program of Milestone 3a.1 `examples/hi.bs` (decision 0017,
+/// Examples).
+const FIRST_OUTPUT_PROGRAM: &str = include_str!("../../../examples/hi.bs");
 
 /// The example `pick` of decision 0017 (Examples): parameters at runtime
 /// and at compile time.

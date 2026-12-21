@@ -10,6 +10,7 @@
 //! file (dynamic section only), so no tool such as `readelf` is needed.
 #![cfg(test)]
 
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -110,9 +111,28 @@ fn build_executable(text: &str) -> (Project, PathBuf) {
 /// Runs `executable` without arguments, with closed standard input, and returns its exit
 /// status. Fails the test if it runs longer than [`RUN_TIMEOUT`].
 fn run(executable: &Path) -> ExitStatus {
+    run_with_stdout(executable, Stdio::null())
+}
+
+/// Runs `executable` without arguments, with closed standard input, and returns its exit
+/// status and its standard output, which goes to a temporary file. Fails the test if it runs
+/// longer than [`RUN_TIMEOUT`].
+fn run_capturing_stdout(executable: &Path) -> (ExitStatus, String) {
+    let file = tempfile::tempfile().unwrap();
+    let status = run_with_stdout(executable, Stdio::from(file.try_clone().unwrap()));
+    let mut file = file;
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut stdout = String::new();
+    file.read_to_string(&mut stdout).unwrap();
+    (status, stdout)
+}
+
+/// Runs `executable` without arguments, with closed standard input and `stdout` as standard
+/// output, and returns its exit status. Fails the test if it runs longer than [`RUN_TIMEOUT`].
+fn run_with_stdout(executable: &Path, stdout: Stdio) -> ExitStatus {
     let mut child = Command::new(executable)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(stdout)
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
@@ -241,6 +261,85 @@ fn inject_examples_build_and_exit_with_42() {
         let main = bir_of_main(&compilation);
         assert!(main.contains("%0 = call const fn1()"), "{name}: {main}");
     }
+}
+
+#[test]
+fn first_output_example_prints_hi_and_exits_with_0() {
+    // The reference program of Milestone 3a.1 (roadmap §5.1.1, criterion 1; decision 0017,
+    // Examples): `putchar` is linked against the C library, and its output is flushed when the
+    // program exits.
+    let dir = TempDir::new().unwrap();
+    let output = dir.path().join("hi");
+    let options = BuildOptions {
+        output: Some(output.clone()),
+        temp_root: Some(dir.path().to_owned()),
+        ..BuildOptions::default()
+    };
+    let compilation = Compilation::load(example("hi.bs")).unwrap();
+    assert!(!compilation.has_errors().unwrap());
+
+    let outcome = compilation.build(&options).unwrap();
+
+    assert_eq!(outcome, BuildOutcome::Executable(output.clone()));
+    let (status, stdout) = run_capturing_stdout(&output);
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(stdout, "Hi\n");
+    // The extern function is `fn0` in the program table, and `main` calls it.
+    let bir = bir(&compilation);
+    assert!(
+        bir.starts_with("extern function fn0 putchar(%1: I32) ~> I32;\n"),
+        "{bir}"
+    );
+    assert!(
+        bir_of_main(&compilation).contains("call const fn0(const 72: I32)"),
+        "{bir}"
+    );
+}
+
+/// A program that calls the extern function `backseat_undefined_function`, which no library
+/// defines.
+const UNRESOLVED_EXTERN_CALL: &str = "unsafe extern function backseat_undefined_function() ~> Unit;
+
+function main() ~> I32 {
+    unsafe {
+        backseat_undefined_function();
+        0
+    }
+}
+";
+
+#[test]
+fn unresolved_extern_function_is_a_linker_error() {
+    // `check` does not know the libraries' symbols; the linker reports the missing symbol at
+    // `build` as `E0033` (decision 0017 §6).
+    let project = Project::new("missing.bs", UNRESOLVED_EXTERN_CALL);
+    let output = project.path("missing");
+    let compilation = Compilation::load(&project.source).unwrap();
+    assert!(!compilation.has_errors().unwrap());
+    assert!(compilation.diagnostics().unwrap().is_empty());
+
+    let error = compilation.build(&project.options(&output)).unwrap_err();
+
+    let DriverError::LinkerFailed { stderr, .. } = &error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert!(
+        stderr.contains("undefined symbol: backseat_undefined_function"),
+        "{stderr}"
+    );
+    assert_eq!(error.code().as_str(), "E0033");
+    assert!(error.to_string().starts_with("linking failed ("), "{error}");
+    assert_eq!(project.files(), ["missing.bs"]);
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn unused_extern_function_does_not_need_a_definition() {
+    // An unused extern declaration is lowered as an LLVM declaration without a use, which
+    // references no symbol, so the linker does not look for it (decision 0017 §6).
+    let text = "unsafe extern function backseat_undefined_function() ~> Unit;\n\n\
+                function main() ~> I32 {\n    7\n}\n";
+    assert_eq!(exit_code(text), 7);
 }
 
 #[test]
