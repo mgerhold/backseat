@@ -9,6 +9,17 @@ The extension is distributed only as a local `.vsix` file for now; it is not pub
 - The language "Backseat" (ID `backseat`) for files ending in `.bs`, with line comments `//`, block comments `/* */`, the brackets `{}` and `()`, and auto-closing and surrounding pairs for them and for the token-sequence delimiters `` `{ `` and `` }` ``.
 - Syntax diagnostics and document symbols (the outline) from the language server.
 - The command **Backseat: Restart Language Server** (`backseat.restartServer`), for example after rebuilding the compiler.
+- The command **Backseat: Build and Run** (`backseat.buildAndRun`), which builds the active file and runs the program in a terminal (see below).
+
+## Build and Run
+
+**Backseat: Build and Run** is offered in the command palette and as a play button in the editor title bar while a Backseat file is open. It saves the file, opens the terminal "Backseat" in the file's folder (or reuses it) and sends the commands one would type there, for example for `hi.bs`:
+
+```sh
+backseat build hi.bs && ./hi
+```
+
+The executable is written next to the source file. The terminal shows the compiler's diagnostics, or else the program's output. `backseat` stands for the setting `backseat.server.path`; it and the file name are quoted for the shell when needed (`backseat build 'my program.bs' && './my program'`). A relative path in the setting, such as `target/debug/backseat`, is resolved against the file's folder here, so use an absolute path or a name on the `PATH`. When the terminal is reused, the commands are preceded by `cd <folder> &&`, because the terminal may be in another folder. A file that was never saved cannot be built; the command then shows a message, as it does when no Backseat file is active. The command line is written for a POSIX shell (Linux).
 
 ## Requirements
 
@@ -18,7 +29,7 @@ The extension needs the `backseat` executable. Build and install it from the rep
 cargo install --path crates/backseat-cli
 ```
 
-Alternatively, build it with `cargo build` and point the setting `backseat.server.path` at `target/debug/backseat`.
+Alternatively, build it with `cargo build` and point the setting `backseat.server.path` at the absolute path of `target/debug/backseat`.
 
 ## Building and installing
 
@@ -45,7 +56,7 @@ The other npm scripts are used during development:
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `backseat.server.path` | `backseat` | The `backseat` executable. The extension starts the language server with `<path> lsp`; the default is looked up on the `PATH`. A change restarts the language server. |
+| `backseat.server.path` | `backseat` | The `backseat` executable. The extension starts the language server with `<path> lsp` and builds with `<path> build`; the default is looked up on the `PATH`. A change restarts the language server. |
 
 If the language server cannot be started, for example because the path is wrong, the extension shows an error message with the configured path and an **Open Settings** action.
 

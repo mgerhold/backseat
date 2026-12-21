@@ -38,15 +38,36 @@
         "command": "backseat.restartServer",
         "title": "Restart Language Server",
         "category": "Backseat"
+      },
+      {
+        "command": "backseat.buildAndRun",
+        "title": "Build and Run",
+        "category": "Backseat",
+        "icon": "$(play)"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "backseat.buildAndRun",
+          "when": "editorLangId == backseat"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "backseat.buildAndRun",
+          "when": "resourceLangId == backseat",
+          "group": "navigation"
+        }
+      ]
+    },
     "configuration": {
       "title": "Backseat",
       "properties": {
         "backseat.server.path": {
           "type": "string",
           "default": "backseat",
-          "markdownDescription": "Path of the `backseat` executable. The extension starts the language server with `<path> lsp`. The default `backseat` is looked up on the `PATH`."
+          "markdownDescription": "Path of the `backseat` executable. The extension starts the language server with `<path> lsp`, and **Backseat: Build and Run** builds with `<path> build`. The default `backseat` is looked up on the `PATH`."
         }
       }
     }
