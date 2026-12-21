@@ -1010,6 +1010,14 @@ fn compile_time_blocks_are_named_by_the_position_of_comptime() {
     assert_eq!(empty.comptime_block(block), None);
 }
 
+#[test]
+fn compile_time_names_show_a_one_based_position_or_question_marks() {
+    let lines = LineIndex::new("a\n  b").unwrap();
+    let start = lines.line_col(4.into()).unwrap();
+    assert_eq!(backseat_ast::comptime_name(Some(start)), "comptime@2:3");
+    assert_eq!(backseat_ast::comptime_name(None), "comptime@?:?");
+}
+
 /// The IDs of the reference program's AST.
 fn reference_ids() -> ReferenceIds {
     reference_ast(&Source::new("answer.bs", REFERENCE_SOURCE)).1

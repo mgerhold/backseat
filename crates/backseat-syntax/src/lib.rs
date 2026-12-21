@@ -583,6 +583,7 @@ mod operator;
 mod parser;
 mod syntax_kind;
 
+pub use codes::not_supported_yet;
 pub use cst::{BackseatLanguage, SyntaxElement, SyntaxNode, SyntaxToken};
 pub use lexer::{Lexed, TextTooLargeError, Token, lex};
 pub use literal::IntLiteralDigits;

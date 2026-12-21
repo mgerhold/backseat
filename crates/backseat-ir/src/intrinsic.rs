@@ -29,6 +29,18 @@ pub enum Intrinsic {
 }
 
 impl Intrinsic {
+    /// Every intrinsic, in declaration order.
+    pub const ALL: [Self; 2] = [Self::ReadEnv, Self::Inject];
+
+    /// The intrinsic whose [name](Self::name) is `name`, or `None` if no
+    /// intrinsic has that name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|intrinsic| intrinsic.name() == name)
+    }
+
     /// The name of the intrinsic in source code and in the BIR dump, e.g.
     /// `read_env`.
     #[must_use]
@@ -82,5 +94,17 @@ mod tests {
         assert_eq!(Intrinsic::Inject.to_string(), "inject");
         assert_eq!(Intrinsic::Inject.params(), [Type::TokenSequence]);
         assert_eq!(Intrinsic::Inject.return_type(), Type::Unit);
+    }
+
+    #[test]
+    fn intrinsics_are_found_by_their_exact_name() {
+        for intrinsic in Intrinsic::ALL {
+            assert_eq!(Intrinsic::from_name(intrinsic.name()), Some(intrinsic));
+        }
+        assert_eq!(Intrinsic::from_name("read_env"), Some(Intrinsic::ReadEnv));
+        assert_eq!(Intrinsic::from_name("inject"), Some(Intrinsic::Inject));
+        assert_eq!(Intrinsic::from_name("readEnv"), None);
+        assert_eq!(Intrinsic::from_name("Inject"), None);
+        assert_eq!(Intrinsic::from_name(""), None);
     }
 }

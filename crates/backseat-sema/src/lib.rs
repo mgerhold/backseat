@@ -915,6 +915,7 @@
 
 mod bir;
 mod builtins;
+mod chain;
 mod construct;
 mod database;
 mod entry_point;

@@ -951,7 +951,7 @@ fn unsupported_operator(token: &SyntaxToken) -> (Diagnostic, String) {
 fn not_supported_yet(diagnostic: Diagnostic) -> (Diagnostic, String) {
     (
         diagnostic.with_code(codes::NOT_SUPPORTED_YET),
-        "not supported yet".to_owned(),
+        codes::NOT_SUPPORTED_YET_LABEL.to_owned(),
     )
 }
 

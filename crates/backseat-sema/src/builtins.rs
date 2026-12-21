@@ -27,15 +27,14 @@ pub(crate) enum Builtin {
 }
 
 /// Looks up `name` in the built-in scope and returns its entry, or `None`
-/// if the scope has no entry with that name.
+/// if the scope has no entry with that name. The intrinsics are found by
+/// their [`Intrinsic::name`].
 pub(crate) fn lookup(name: &str) -> Option<Builtin> {
     match name {
         "I32" => Some(Builtin::Type(Type::I32)),
         "Unit" => Some(Builtin::Type(Type::Unit)),
         "TokenSequence" => Some(Builtin::Type(Type::TokenSequence)),
-        "read_env" => Some(Builtin::Intrinsic(Intrinsic::ReadEnv)),
-        "inject" => Some(Builtin::Intrinsic(Intrinsic::Inject)),
-        _ => None,
+        _ => Intrinsic::from_name(name).map(Builtin::Intrinsic),
     }
 }
 

@@ -94,7 +94,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use backseat_ast::{AstError, BindingId, ComptimeBlockId, Expr, ExprId, FunctionId, Stmt, StmtId};
+use backseat_ast::{
+    AstError, BindingId, ComptimeBlockId, Expr, ExprId, FunctionId, Stmt, StmtId, comptime_name,
+};
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{
@@ -104,6 +106,7 @@ use backseat_interpreter::{
 use backseat_ir::{FuncId, Function};
 
 use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
+use crate::chain::chain_note;
 use crate::construct::{block_keyword_span, block_name};
 use crate::database::{Database, span_owns_error};
 use crate::inject;
@@ -122,17 +125,6 @@ const CALL_DEPTH_EXCEEDED: &str = "E0043";
 /// Code of the diagnostic for an evaluation that is nested more deeply than
 /// the nesting limit allows.
 const NESTING_EXCEEDED: &str = "E0044";
-
-/// The largest number of functions that the chain in the note of `E0044`
-/// names in full; a longer chain is shortened to its first
-/// [`SHORTENED_CHAIN_HEAD`] functions ([`chain_note`]). The chain of
-/// nested evaluations then ends with an ellipsis and its last function,
-/// and the chain of a cycle with more evaluations than the nesting limit
-/// ends with the ellipsis that it ends with anyway.
-const MAX_CHAIN_NAMES: usize = 8;
-/// The number of functions at the start of a shortened chain in the note of
-/// `E0044` (see [`MAX_CHAIN_NAMES`]).
-const SHORTENED_CHAIN_HEAD: usize = 3;
 
 /// The largest number of call-stack labels of a diagnostic, counted after
 /// collapsing repeated frames (decision record
@@ -1677,12 +1669,9 @@ fn site_span(db: &Database, site: EvaluationSite) -> Option<Span> {
 /// column of the site's start (decision record
 /// 0010-interpreter-and-host-interface, §5).
 fn unit_name(db: &Database, site: EvaluationSite) -> String {
-    site_span(db, site)
-        .and_then(|span| db.line_index()?.line_col(span.range().start()).ok())
-        .map_or_else(
-            || "comptime@?:?".to_owned(),
-            |line_col| format!("comptime@{line_col}"),
-        )
+    comptime_name(
+        site_span(db, site).and_then(|span| db.line_index()?.line_col(span.range().start()).ok()),
+    )
 }
 
 /// The BIR function ID of `function`.
@@ -1896,29 +1885,6 @@ fn too_deep_note(db: &Database, first: String, served: Option<FunctionId>) -> St
     }
     let chain = chain_note(&names, false);
     format!("nesting: {chain} ({})", levels(depth))
-}
-
-/// The chain of function names `names` in the note of `E0044` (and of the
-/// runtime chain of `E0048`), joined with arrows; an `open` chain, the walk along a cycle, continues with an
-/// ellipsis. A chain of more than [`MAX_CHAIN_NAMES`] names is shortened to
-/// its first [`SHORTENED_CHAIN_HEAD`] names and an ellipsis, followed by
-/// its last name unless it is open: `f6 → f7 → f8 → … → f70`, and
-/// `a → b → c → …` for a cycle.
-pub(crate) fn chain_note(names: &[String], open: bool) -> String {
-    let shortened = names.len() > MAX_CHAIN_NAMES;
-    let shown = if shortened {
-        names.get(..SHORTENED_CHAIN_HEAD).unwrap_or(names)
-    } else {
-        names
-    };
-    let mut chain = shown.join(" → ");
-    if shortened || open {
-        chain.push_str(" → …");
-    }
-    if let Some(last) = names.last().filter(|_| shortened && !open) {
-        chain = format!("{chain} → {last}");
-    }
-    chain
 }
 
 /// `count` levels in the texts of `E0044`, singular for one: `1 level`,
@@ -2579,24 +2545,6 @@ mod tests {
             .map(|site| unit_name(&db, site))
             .collect();
         assert_eq!(names, ["comptime@3:9", "comptime@4:2"]);
-    }
-
-    #[test]
-    fn chain_notes_shorten_long_chains() {
-        let names = |count: usize| -> Vec<String> { (0..count).map(|n| format!("f{n}")).collect() };
-        assert_eq!(chain_note(&names(1), false), "f0");
-        assert_eq!(
-            chain_note(&names(8), false),
-            "f0 → f1 → f2 → f3 → f4 → f5 → f6 → f7"
-        );
-        assert_eq!(chain_note(&names(9), false), "f0 → f1 → f2 → … → f8");
-        // The walk along a cycle continues with an ellipsis.
-        assert_eq!(chain_note(&names(3), true), "f0 → f1 → f2 → …");
-        assert_eq!(
-            chain_note(&names(8), true),
-            "f0 → f1 → f2 → f3 → f4 → f5 → f6 → f7 → …"
-        );
-        assert_eq!(chain_note(&names(9), true), "f0 → f1 → f2 → …");
     }
 
     #[test]

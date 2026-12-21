@@ -7,7 +7,7 @@ mod transaction;
 pub use edit::{DeclPosition, ExprSlot};
 pub use transaction::RolledBack;
 
-use backseat_base::LineIndex;
+use backseat_base::{LineCol, LineIndex};
 
 use crate::id::{
     BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId,
@@ -536,13 +536,11 @@ impl Ast {
     /// is not a position of `lines`, the name is `comptime@?:?`.
     #[must_use]
     pub fn comptime_block_name(&self, id: ComptimeBlockId, lines: &LineIndex) -> String {
-        self.provenance(id)
-            .and_then(Provenance::span)
-            .and_then(|span| lines.line_col(span.range().start()).ok())
-            .map_or_else(
-                || "comptime@?:?".to_owned(),
-                |line_col| format!("comptime@{line_col}"),
-            )
+        comptime_name(
+            self.provenance(id)
+                .and_then(Provenance::span)
+                .and_then(|span| lines.line_col(span.range().start()).ok()),
+        )
     }
 
     /// The origin of an injected function in dumps (decision
@@ -567,6 +565,19 @@ impl Ast {
             "{} at {position}",
             self.comptime_block_name(block, lines)
         ))
+    }
+
+    /// The note that the dumps add to an injected function:
+    /// `injected by comptime@1:1 at 1:12`, the [`injection_origin`] of the
+    /// function after `injected by`.
+    ///
+    /// `None` if the function does not exist or was not injected.
+    ///
+    /// [`injection_origin`]: Self::injection_origin
+    #[must_use]
+    pub fn injection_note(&self, id: FunctionId, lines: &LineIndex) -> Option<String> {
+        self.injection_origin(id, lines)
+            .map(|origin| format!("injected by {origin}"))
     }
 
     /// The parameter list with the ID, or `None` if it does not exist.
@@ -742,4 +753,22 @@ fn alloc<T>(
     arena
         .alloc(node, provenance)
         .ok_or(AstError::TooManyNodes { kind })
+}
+
+/// The name `comptime@L:C` of a compile-time block or evaluation unit
+/// that starts at `start`, or `comptime@?:?` if the position is unknown.
+///
+/// The line and column are shown one-based (decision
+/// 0013-compile-time-blocks, §1; decision 0010-interpreter-and-host-interface,
+/// §5).
+///
+/// [`Ast::comptime_block_name`] names a block with it; the semantic
+/// analysis names the units of `comptime` expressions and `comptime let`
+/// statements with it.
+#[must_use]
+pub fn comptime_name(start: Option<LineCol>) -> String {
+    start.map_or_else(
+        || "comptime@?:?".to_owned(),
+        |line_col| format!("comptime@{line_col}"),
+    )
 }

@@ -41,7 +41,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId, Provenance};
+use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId, Provenance, comptime_name};
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use backseat_ir::Function;
@@ -579,7 +579,7 @@ fn block_has_own_syntax_errors(db: &Database, block: ComptimeBlockId) -> bool {
 /// 0013-compile-time-blocks, §1).
 pub(crate) fn block_name(db: &Database, block: ComptimeBlockId) -> String {
     db.line_index().map_or_else(
-        || "comptime@?:?".to_owned(),
+        || comptime_name(None),
         |lines| db.ast().comptime_block_name(block, lines),
     )
 }

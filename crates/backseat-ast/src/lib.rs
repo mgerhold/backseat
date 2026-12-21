@@ -464,7 +464,7 @@
 //! and for spans in a different file. A block without a tail expression
 //! has no `tail` line; a missing name is shown as `<missing>` (for a
 //! binding, followed by its empty span). The line of an injected function
-//! ends with its origin ([`Ast::injection_origin`]), e.g.
+//! ends with its origin ([`Ast::injection_note`]), e.g.
 //! `function: fn1 @ 66..97 injected by comptime@5:1 at 6:5`; its other
 //! lines are as usual, with the spans of their tokens inside the literal.
 //! [`Ast::dump_with_block_notes`] also ends the line of chosen compile-time
@@ -582,7 +582,7 @@ mod lower;
 mod node;
 mod provenance;
 
-pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack};
+pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack, comptime_name};
 pub use id::{
     BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, FunctionId, NodeId, NodeKind, ParamListId,
     StmtId, TypeExprId,

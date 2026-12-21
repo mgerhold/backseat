@@ -576,13 +576,11 @@ impl Parser<'_, '_> {
         // missing `)` is reported instead.
         if first.kind() != SyntaxKind::Error && self.peek_kind() == Some(SyntaxKind::RParen) {
             self.diagnostics.push(
-                Diagnostic::error("parameters are not supported yet")
-                    .with_code(codes::NOT_SUPPORTED_YET)
-                    .with_primary_label_message(
-                        self.span(TextRange::new(first.range().start(), self.previous_end)),
-                        "not supported yet",
-                    )
-                    .with_help("Milestone 1 supports only functions without parameters: `()`"),
+                codes::not_supported_yet(
+                    "parameters are not supported yet",
+                    self.span(TextRange::new(first.range().start(), self.previous_end)),
+                )
+                .with_help("Milestone 1 supports only functions without parameters: `()`"),
             );
         }
     }

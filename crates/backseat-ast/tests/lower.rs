@@ -1073,6 +1073,12 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
             .as_deref(),
         Some("comptime@?:? at ?:?")
     );
+    // The dumps show the origin after `injected by`.
+    assert_eq!(ast.injection_note(main, &lines), None);
+    assert_eq!(
+        ast.injection_note(answer, &lines).as_deref(),
+        Some("injected by comptime@3:1 at 4:5")
+    );
 
     let dump = ast.dump(&lines);
     let marked: Vec<&str> = dump
