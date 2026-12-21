@@ -268,59 +268,85 @@ impl From<CapacityError> for BuildFailure {
     }
 }
 
-/// The BIR signatures of the functions of an input, by declaration order.
+/// The BIR signatures of the functions of the program as it stands.
+///
+/// The functions of the constructed program are numbered in declaration
+/// order. While the program is constructed, a function's BIR function ID is
+/// its arena index ([`FunctionId::index`]) instead (decision
+/// 0014-transactions-and-compile-time-blocks, §5): an injection inserts a
+/// declaration before others, and the numbering by arena index does not
+/// change then, so a running frame's `const fnN` still names the same
+/// function in the next internal revision.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Signatures {
-    /// The BIR function ID of every function of the input: its position in
-    /// declaration order.
+    /// The BIR function ID of every function of the program.
     ids: HashMap<FunctionId, FuncId>,
-    /// The function of the input with each BIR function ID, indexed by
-    /// [`FuncId`].
-    functions: Vec<FunctionId>,
+    /// The function of the program with each BIR function ID, indexed by
+    /// [`FuncId`]; `None` for an arena index whose function is not attached
+    /// to the file root.
+    functions: Vec<Option<FunctionId>>,
     /// The signature of every function, indexed by [`FuncId`]. A function
-    /// whose signature has errors has a placeholder entry, which is never
-    /// consulted: [`build_function`] returns
-    /// [`BuildFailure::CalleeSignatureErrors`] for a call of such a function
-    /// before validating.
+    /// whose signature has errors, and an arena index without an attached
+    /// function, has a placeholder entry, which is never consulted:
+    /// [`build_function`] returns [`BuildFailure::CalleeSignatureErrors`]
+    /// for a call of such a function before validating.
     table: Vec<Signature>,
     /// Whether the signature of each function, indexed by [`FuncId`], has
-    /// errors.
+    /// errors; `true` for an arena index without an attached function.
     erroneous: Vec<bool>,
 }
 
 impl Signatures {
-    /// Collects the signatures of the functions of the database's input.
+    /// Collects the signatures of the functions of the program as it stands.
     ///
     /// # Errors
     ///
-    /// Returns [`CapacityError::TooManyFunctions`] if the input has more
+    /// Returns [`CapacityError::TooManyFunctions`] if the program has more
     /// functions than `u32` IDs exist.
     pub(crate) fn collect(db: &Database) -> Result<Self, BirBuildError> {
-        // Functions get their IDs in declaration order, so the ID of every
-        // function is known before any signature or body refers to it.
+        // Functions get their IDs first, so the ID of every function is
+        // known before any signature or body refers to it.
+        let by_arena_index = !db.is_constructed();
         let mut ids = HashMap::new();
-        let mut functions = Vec::new();
         for (index, (id, _)) in db.program_now().functions().enumerate() {
-            let index = u32::try_from(index).map_err(|_| CapacityError::TooManyFunctions)?;
+            let index = if by_arena_index {
+                id.index()
+            } else {
+                u32::try_from(index).map_err(|_| CapacityError::TooManyFunctions)?
+            };
             ids.insert(id, FuncId::new(index));
-            functions.push(id);
         }
+        let count = ids
+            .values()
+            .map(|id| usize::try_from(id.index()).map(|index| index.saturating_add(1)))
+            .try_fold(0, |count, end| end.map(|end| count.max(end)))
+            .map_err(|_| CapacityError::TooManyFunctions)?;
+        // Milestone 1 functions have no parameters.
+        let placeholder = Signature::new([], backseat_ir::Type::I32);
         let mut signatures = Self {
             ids,
-            functions,
-            table: Vec::new(),
-            erroneous: Vec::new(),
+            functions: vec![None; count],
+            table: vec![placeholder; count],
+            erroneous: vec![true; count],
         };
         for (id, _) in db.program_now().functions() {
+            let func_id = signatures.func_id(id)?;
             let return_type = db
                 .function_signature_now(id)
                 .and_then(|signature| signatures.lower_type(signature.return_type()));
-            signatures.erroneous.push(return_type.is_none());
-            // Milestone 1 functions have no parameters.
-            let placeholder = backseat_ir::Type::I32;
-            signatures
-                .table
-                .push(Signature::new([], return_type.unwrap_or(placeholder)));
+            let index =
+                usize::try_from(func_id.index()).map_err(|_| CapacityError::TooManyFunctions)?;
+            if let (Some(function), Some(entry), Some(erroneous)) = (
+                signatures.functions.get_mut(index),
+                signatures.table.get_mut(index),
+                signatures.erroneous.get_mut(index),
+            ) {
+                *function = Some(id);
+                *erroneous = return_type.is_none();
+                if let Some(return_type) = return_type {
+                    *entry = Signature::new([], return_type);
+                }
+            }
         }
         Ok(signatures)
     }
@@ -338,7 +364,7 @@ impl Signatures {
     pub(crate) fn function(&self, id: FuncId) -> Option<FunctionId> {
         usize::try_from(id.index())
             .ok()
-            .and_then(|index| self.functions.get(index).copied())
+            .and_then(|index| self.functions.get(index).copied().flatten())
     }
 
     /// The ID under which an evaluation unit is validated: one past the

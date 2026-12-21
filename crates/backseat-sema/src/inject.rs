@@ -19,7 +19,9 @@
 //!    `Provenance::Injected` (the block, the span of the call, the spans of
 //!    the tokens) and inserts them, in their order, after the block and
 //!    after the declarations that the block injected before, inside the
-//!    block's transaction.
+//!    block's transaction, and advances the internal revision of the
+//!    construction, so that the rest of the run sees the new declarations
+//!    (decision 0014-transactions-and-compile-time-blocks, §5).
 //!
 //! A rejected call fails the block's run, which then rolls back its
 //! transaction, so a call inserts all its declarations or none, and a
@@ -129,6 +131,10 @@ pub(crate) fn inject(
         Some(Ok(Err(duplicates))) => Err(rejected(Rejection::Injection(duplicates))),
         Some(Ok(Ok(last))) => {
             construction.set_last_injected(last);
+            // The namespace changed: nothing derived before the injection is
+            // read after it (decision 0014-transactions-and-compile-time-blocks,
+            // §5, §8, step 4).
+            db.advance_internal_revision();
             Ok(())
         }
     }
@@ -145,15 +151,37 @@ pub(crate) fn with_injection_labels(
     db: &Database,
     diagnostics: Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
-    let program = db.program_now();
-    let injected: Vec<(Span, ComptimeBlockId, Span)> = program
-        .functions()
+    let injected = injected_functions(db.program_now(), None);
+    label_injected(db, &injected, diagnostics)
+}
+
+/// An injected function: its span (the tokens inside the literal), the
+/// block that injected it and the span of the `inject` call.
+pub(crate) type Injected = (Span, ComptimeBlockId, Span);
+
+/// The functions attached to the file root of `ast` that were injected, by
+/// the block `by` if it is given, in their order in the root.
+pub(crate) fn injected_functions(ast: &Ast, by: Option<ComptimeBlockId>) -> Vec<Injected> {
+    ast.functions()
         .filter_map(|(id, _)| {
-            let provenance = program.provenance(id)?;
+            let provenance = ast.provenance(id)?;
             let (block, call) = provenance.injection()?;
+            if by.is_some_and(|by| by != block) {
+                return None;
+            }
             Some((provenance.span()?, block, call))
         })
-        .collect();
+        .collect()
+}
+
+/// `diagnostics` with the injection labels of [`with_injection_labels`] on
+/// each diagnostic whose primary label lies within one of the functions
+/// `injected`.
+pub(crate) fn label_injected(
+    db: &Database,
+    injected: &[Injected],
+    diagnostics: Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
     if injected.is_empty() {
         return diagnostics;
     }
@@ -166,10 +194,7 @@ pub(crate) fn with_injection_labels(
             else {
                 return diagnostic;
             };
-            let origin = injected.iter().find(|(span, ..)| {
-                span.file() == label.file() && span.range().contains_range(label.range())
-            });
-            let Some(&(_, block, call)) = origin else {
+            let Some(&(_, block, call)) = injected_at(injected, label) else {
                 return diagnostic;
             };
             let diagnostic = diagnostic.with_secondary_label(call, INJECTED_HERE);
@@ -181,6 +206,13 @@ pub(crate) fn with_injection_labels(
             }
         })
         .collect()
+}
+
+/// The injected function among `injected` whose span contains `label`.
+pub(crate) fn injected_at(injected: &[Injected], label: Span) -> Option<&Injected> {
+    injected.iter().find(|(span, ..)| {
+        span.file() == label.file() && span.range().contains_range(label.range())
+    })
 }
 
 /// The problems of the parsed tokens `parse` other than duplicates, of the

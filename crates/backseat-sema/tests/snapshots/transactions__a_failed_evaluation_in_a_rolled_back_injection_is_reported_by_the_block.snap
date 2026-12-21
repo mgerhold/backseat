@@ -1,0 +1,32 @@
+---
+source: crates/backseat-sema/tests/transactions.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `a` in this file
+   ╭─[ transactions.bs:2:28 ]
+   │
+ 2 │ function call_a() ~> I32 { a() }
+   │                            ┬  
+   │                            ╰── not declared
+───╯
+
+[E0043] Error: compile-time evaluation exceeded the call depth limit of 1024
+   ╭─[ transactions.bs:4:37 ]
+   │
+ 1 │ function down() ~> I32 { down() }
+   │                          ───┬──  
+   │                             ╰──── in `down`, called here (1023 times)
+   │ 
+ 3 │ comptime {
+   │ ────┬───  
+   │     ╰───── injected by this compile-time block
+ 4 │     inject(`{ function a() ~> I32 { comptime down() } }`);
+   │     ──────────────────────────┬────────────┬────┬────────  
+   │                               ╰──────────────────────────── injected here
+   │                                            │    │          
+   │                                            ╰─────────────── evaluated at compile time here
+   │                                                 │          
+   │                                                 ╰────────── in `down`, called here
+   │ 
+   │ Help: this may be endless recursion
+───╯

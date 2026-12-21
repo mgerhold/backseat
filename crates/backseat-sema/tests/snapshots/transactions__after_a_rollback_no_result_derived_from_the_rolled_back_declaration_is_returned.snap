@@ -1,0 +1,27 @@
+---
+source: crates/backseat-sema/tests/transactions.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `helper` in this file
+   ╭─[ transactions.bs:1:26 ]
+   │
+ 1 │ function user() ~> I32 { helper() }
+   │                          ───┬──  
+   │                             ╰──── not declared
+───╯
+
+[E0021] Error: expected `function`, found the end of the token sequence
+   ╭─[ transactions.bs:5:15 ]
+   │
+ 2 │ comptime {
+   │ ────┬───  
+   │     ╰───── evaluated at compile time here
+   │ 
+ 5 │     inject(`{ }`);
+   │     ──────┬────┬─  
+   │           ╰──────── these tokens are injected here
+   │                │   
+   │                ╰─── expected `function`
+   │ 
+   │ Help: inject one or more function declarations
+───╯
