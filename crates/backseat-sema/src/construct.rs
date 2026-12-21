@@ -30,7 +30,7 @@
 //! advance discards all derived results. The active stack, its pending
 //! cycles and this construction record survive. While the program is
 //! constructed, a function's BIR function ID is its arena index, which an
-//! injection does not change (see [`Signatures`](crate::bir::Signatures)).
+//! injection does not change (see [`ProgramTable`](crate::bir::ProgramTable)).
 //!
 //! When a run fails, the diagnostics of the functions that the block itself
 //! injected are taken into its outcome before the rollback detaches them,

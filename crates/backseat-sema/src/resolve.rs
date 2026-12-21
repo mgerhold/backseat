@@ -18,8 +18,10 @@ use crate::database::{Database, Definition};
 use crate::scope::Context;
 use crate::ty::{Callable, Type};
 
-/// Code of the diagnostic for a duplicate function declaration.
-pub(crate) const DUPLICATE_FUNCTION: &str = "E0004";
+/// Code of the diagnostic for a duplicate definition: a function or an
+/// extern function whose name an earlier one declares, or a parameter whose
+/// name an earlier parameter of the same function has.
+pub(crate) const DUPLICATE_DEFINITION: &str = "E0004";
 /// Code of the diagnostic for a name that is not declared.
 pub(crate) const UNRESOLVED_NAME: &str = "E0005";
 /// Code of the diagnostic for a type name that is not declared.
@@ -162,7 +164,7 @@ fn duplicate_param(name: &Ident, first: &Ident) -> Diagnostic {
             "parameter `{}` is declared more than once",
             name.text()
         ))
-        .with_code(DUPLICATE_FUNCTION),
+        .with_code(DUPLICATE_DEFINITION),
         ident_span(name),
         "duplicate parameter",
     );
@@ -197,7 +199,7 @@ fn check_name(
         "function `{}` is defined more than once",
         name.text()
     ))
-    .with_code(DUPLICATE_FUNCTION);
+    .with_code(DUPLICATE_DEFINITION);
     diagnostic = with_primary(diagnostic, ident_span(name), "duplicate definition");
     if let Some(span) = callable_name_span(db, first) {
         diagnostic = diagnostic.with_secondary_label(span, "first defined here");

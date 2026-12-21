@@ -44,7 +44,7 @@ use backseat_syntax::{Parse, not_supported_yet, parse_tokens};
 use crate::construct::block_keyword_span;
 use crate::database::Database;
 use crate::intrinsics::{InjectionProblem, IntrinsicFailure, Rejection};
-use crate::resolve::{DUPLICATE_FUNCTION, node_span};
+use crate::resolve::{DUPLICATE_DEFINITION, node_span};
 
 /// Code of the diagnostic for an unexpected token, here the end of tokens
 /// without a declaration.
@@ -305,7 +305,7 @@ fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
                     "function `{}` is defined more than once",
                     name.text()
                 ))
-                .with_code(DUPLICATE_FUNCTION)
+                .with_code(DUPLICATE_DEFINITION)
                 .with_primary_label_message(span, "injected again here");
                 if let Some(first) = first {
                     diagnostic = diagnostic.with_secondary_label(*first, "first defined here");

@@ -52,7 +52,7 @@
 //! Statements and terminators carry the source span of the expression they
 //! are built from. Each function and each unit is checked with
 //! [`Function::validate_with`] against the signatures of all functions and
-//! extern functions of the file (the program table, [`Signatures`]), without
+//! extern functions of the file (the program table, [`ProgramTable`]), without
 //! their bodies. [`program`] assembles the functions and extern functions in
 //! declaration order and checks the program with [`Program::validate`].
 //!
@@ -102,8 +102,9 @@ pub enum CheckedBir<'db> {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum CheckedFunctionBir {
     /// The function has no errors of its own, and this is its BIR. It has
-    /// passed [`Function::validate`] against the signatures of the file's
-    /// functions. Clones share the function.
+    /// passed [`Function::validate_with`] against the signatures of the
+    /// program table, those of the file's functions and extern functions.
+    /// Clones share the function.
     Built(Rc<Function>),
     /// The function has errors of its own, or it calls a function whose
     /// signature has errors, so there is no BIR; the errors are reported by
@@ -229,7 +230,7 @@ pub enum BirBuildError {
     /// The built BIR violates structural BIR rules.
     #[error("the built BIR is invalid: {}", join(.errors))]
     InvalidBir {
-        /// Every violation reported by [`Function::validate`] or
+        /// Every violation reported by [`Function::validate_with`] or
         /// [`Program::validate`].
         errors: Vec<ValidationError>,
     },
@@ -295,7 +296,7 @@ impl From<CapacityError> for BuildFailure {
 /// ([`ExternFunctionId::index`]), so that no function injected later can
 /// take its ID either.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct Signatures {
+pub(crate) struct ProgramTable {
     /// The BIR function ID of every function and extern function of the
     /// program.
     ids: HashMap<Callable, FuncId>,
@@ -321,7 +322,7 @@ struct Entry {
     erroneous: bool,
 }
 
-impl Signatures {
+impl ProgramTable {
     /// Collects the program table of the program as it stands.
     ///
     /// # Errors
@@ -366,23 +367,23 @@ impl Signatures {
         if ids.values().any(|id| id.index() == unit_index) {
             return Err(CapacityError::TooManyFunctions.into());
         }
-        let mut signatures = Self {
+        let mut table = Self {
             ids,
             entries: HashMap::new(),
             unit_id: FuncId::new(unit_index),
         };
         let mut entries = HashMap::new();
-        for (&callable, &id) in &signatures.ids {
+        for (&callable, &id) in &table.ids {
             // `None` if the return type or a parameter type has errors.
             let signature = db.callable_signature_now(callable).and_then(|signature| {
                 let params = signature
                     .params()
                     .iter()
-                    .map(|param| signatures.lower_type(param))
+                    .map(|param| table.lower_type(param))
                     .collect::<Option<Vec<_>>>()?;
                 Some(Signature::new(
                     params,
-                    signatures.lower_type(signature.return_type())?,
+                    table.lower_type(signature.return_type())?,
                 ))
             });
             entries.insert(
@@ -395,8 +396,8 @@ impl Signatures {
                 },
             );
         }
-        signatures.entries = entries;
-        Ok(signatures)
+        table.entries = entries;
+        Ok(table)
     }
 
     /// The BIR function ID of the function `function` of the input.
@@ -480,12 +481,12 @@ pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
 /// if a transfer in its body has no memoized value. Returns a
 /// [`BuildFailure::Internal`] if the function has a problem that the parser
 /// or semantic analysis reports, if the AST is inconsistent, or if the built
-/// BIR does not pass [`Function::validate`].
+/// BIR does not pass [`Function::validate_with`] against the program table.
 pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, BuildFailure> {
-    let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
-    let builder = Builder::new(db, signatures);
+    let table = db.program_table().as_ref().map_err(Clone::clone)?;
+    let builder = Builder::new(db, table);
     let function = builder.function(id)?;
-    signatures.validate(&function, signatures.func_id(id)?)?;
+    table.validate(&function, table.func_id(id)?)?;
     Ok(function)
 }
 
@@ -503,14 +504,14 @@ pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, 
 /// if it uses a binding without a memoized value. Returns a
 /// [`BuildFailure::Internal`] if the site has a problem that the parser or
 /// semantic analysis reports, if the AST is inconsistent, or if the unit
-/// does not pass [`Function::validate`].
+/// does not pass [`Function::validate_with`] against the program table.
 pub(crate) fn unit(
     db: &Database,
     site: EvaluationSite,
     name: &str,
 ) -> Result<Function, BuildFailure> {
-    let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
-    let builder = Builder::new(db, signatures);
+    let table = db.program_table().as_ref().map_err(Clone::clone)?;
+    let builder = Builder::new(db, table);
     let expr = match site {
         EvaluationSite::Transfer(expr) => match db.program_now().expr(expr) {
             Some(Expr::Comptime { operand }) => *operand,
@@ -522,9 +523,9 @@ pub(crate) fn unit(
         },
     };
     let ty = db.type_of_now(expr).ok_or_else(|| missing_node(expr))?;
-    let return_type = signatures.lower_type(&ty).ok_or_else(|| artifact(expr))?;
+    let return_type = table.lower_type(&ty).ok_or_else(|| artifact(expr))?;
     let unit = builder.body(name, return_type, expr)?;
-    signatures.validate(&unit, signatures.unit_id)?;
+    table.validate(&unit, table.unit_id)?;
     Ok(unit)
 }
 
@@ -545,14 +546,15 @@ pub(crate) fn unit(
 /// function whose signature has errors. Returns a [`BuildFailure::Internal`]
 /// if the block has a problem that the parser or semantic analysis reports,
 /// a `comptime let` statement included, if the AST is inconsistent, or if
-/// the unit does not pass [`Function::validate`].
+/// the unit does not pass [`Function::validate_with`] against the program
+/// table.
 pub(crate) fn block_unit(
     db: &Database,
     block: ComptimeBlockId,
     name: &str,
 ) -> Result<Function, BuildFailure> {
-    let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
-    let builder = Builder::new(db, signatures);
+    let table = db.program_table().as_ref().map_err(Clone::clone)?;
+    let builder = Builder::new(db, table);
     let node = db
         .program_now()
         .comptime_block(block)
@@ -580,7 +582,7 @@ pub(crate) fn block_unit(
         span,
     })?;
     let unit = unit.function;
-    signatures.validate(&unit, signatures.unit_id)?;
+    table.validate(&unit, table.unit_id)?;
     Ok(unit)
 }
 
@@ -657,19 +659,17 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
 /// without a name or with an erroneous signature, and
 /// [`BirBuildError::MissingNode`] if it does not exist.
 fn extern_function(db: &Database, id: ExternFunctionId) -> Result<ExternFunction, BirBuildError> {
-    let signatures = db.bir_signatures().as_ref().map_err(Clone::clone)?;
+    let table = db.program_table().as_ref().map_err(Clone::clone)?;
     let node = db
         .program_now()
         .extern_function(id)
         .ok_or_else(|| missing_node(id))?;
     let name = node.name().ok_or_else(|| artifact(id))?;
-    let func_id = signatures.callable_id(Callable::Extern(id))?;
-    if signatures.is_erroneous(func_id) {
+    let func_id = table.callable_id(Callable::Extern(id))?;
+    if table.is_erroneous(func_id) {
         return Err(artifact(id));
     }
-    let signature = signatures
-        .signature(func_id)
-        .ok_or_else(|| missing_node(id))?;
+    let signature = table.signature(func_id).ok_or_else(|| missing_node(id))?;
     Ok(ExternFunction::new(name.text(), signature))
 }
 
@@ -678,20 +678,21 @@ fn extern_function(db: &Database, id: ExternFunctionId) -> Result<ExternFunction
 struct Builder<'db> {
     /// The database whose input is built.
     db: &'db Database,
-    /// The signatures of the functions of the input.
-    signatures: &'db Signatures,
+    /// The program table of the input: the IDs and signatures of its
+    /// functions and extern functions.
+    table: &'db ProgramTable,
     /// The local of each parameter of the function whose body is built;
     /// empty for a unit, which has no parameters.
     params: HashMap<ParamId, LocalId>,
 }
 
 impl<'db> Builder<'db> {
-    /// A builder of the input of `db` with the program table `signatures`,
+    /// A builder of the input of `db` with the program table `table`,
     /// without parameters.
-    fn new(db: &'db Database, signatures: &'db Signatures) -> Self {
+    fn new(db: &'db Database, table: &'db ProgramTable) -> Self {
         Self {
             db,
-            signatures,
+            table,
             params: HashMap::new(),
         }
     }
@@ -704,7 +705,7 @@ impl<'db> Builder<'db> {
         let name = function.name().ok_or_else(|| artifact(id))?;
         let signature = self.db.function_signature_now(id).ok_or_else(missing)?;
         let return_type = self
-            .signatures
+            .table
             .lower_type(signature.return_type())
             .ok_or_else(|| artifact(function.return_type()))?;
         let list = ast
@@ -714,7 +715,7 @@ impl<'db> Builder<'db> {
         for (index, (&param, ty)) in list.params().iter().zip(signature.params()).enumerate() {
             let node = ast.param(param).ok_or_else(|| missing_node(param))?;
             let ty = self
-                .signatures
+                .table
                 .lower_type(ty)
                 .ok_or_else(|| artifact(node.ty()))?;
             let name = node.name().ok_or_else(|| artifact(param))?;
@@ -790,7 +791,7 @@ impl<'db> Builder<'db> {
         let ty = self
             .db
             .type_of_now(expr)
-            .and_then(|ty| self.signatures.lower_type(&ty));
+            .and_then(|ty| self.table.lower_type(&ty));
         let Some(ty) = ty else {
             return Err(self.untyped(expr));
         };
@@ -842,7 +843,7 @@ impl<'db> Builder<'db> {
                     Callee::Intrinsic(intrinsic)
                 } else {
                     let function = self.callee(*callee)?;
-                    if self.signatures.is_erroneous(function) {
+                    if self.table.is_erroneous(function) {
                         return Err(BuildFailure::CalleeSignatureErrors);
                     }
                     Callee::Function(function)
@@ -924,7 +925,7 @@ impl<'db> Builder<'db> {
             let ty = self
                 .db
                 .type_of_now(expr)
-                .and_then(|ty| self.signatures.lower_type(&ty));
+                .and_then(|ty| self.table.lower_type(&ty));
             let Some(ty) = ty else {
                 return Err(self.untyped(expr));
             };
@@ -987,12 +988,11 @@ impl<'db> Builder<'db> {
     fn name_value(&self, expr: ExprId) -> Result<Operand, BuildFailure> {
         match self.db.resolve_name_now(expr) {
             Some(Definition::Function(function)) => {
-                Ok(Constant::Function(self.signatures.func_id(function)?).into())
+                Ok(Constant::Function(self.table.func_id(function)?).into())
             }
-            Some(Definition::ExternFunction(function)) => Ok(Constant::Function(
-                self.signatures.callable_id(Callable::Extern(function))?,
-            )
-            .into()),
+            Some(Definition::ExternFunction(function)) => {
+                Ok(Constant::Function(self.table.callable_id(Callable::Extern(function))?).into())
+            }
             Some(Definition::Param(param)) => {
                 let local = self
                     .params
@@ -1038,7 +1038,7 @@ impl<'db> Builder<'db> {
                 .resolve_name_now(expr)
                 .and_then(|definition| definition.callable())
                 .map_or(Err(BirBuildError::IndirectCallee { expr }), |function| {
-                    self.signatures.callable_id(function)
+                    self.table.callable_id(function)
                 }),
             Some(Expr::Error) => Err(artifact(expr)),
             Some(

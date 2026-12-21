@@ -15,7 +15,7 @@ use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{ExecutionPolicy, TokenSequenceHandle, Value};
 use backseat_ir::{FuncId, Function, Intrinsic, Program};
 
-use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, Signatures};
+use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, ProgramTable};
 use crate::builtins::{self, Builtin};
 use crate::construct::{self, BlockOutcome, Construction};
 use crate::entry_point;
@@ -240,8 +240,9 @@ struct Analysis {
     /// The memoized evaluations, their diagnostics and the operations in
     /// progress.
     evaluation: EvaluationState,
-    /// The BIR signatures of the functions.
-    bir_signatures: OnceLock<Result<Signatures, BirBuildError>>,
+    /// The program table: the BIR function IDs and signatures of the
+    /// functions and extern functions.
+    program_table: OnceLock<Result<ProgramTable, BirBuildError>>,
     /// The BIR program of the file, or `None` if the file has errors.
     bir: OnceLock<Option<Result<Program, BirBuildError>>>,
     /// The analysis of the next internal revision, once it has advanced.
@@ -789,8 +790,9 @@ impl Database {
     ///
     /// Otherwise the result is [`CheckedFunctionBir::Built`] with the
     /// function's BIR, which has passed
-    /// [`Function::validate`](backseat_ir::Function::validate) against the
-    /// signatures of the file's functions, or
+    /// [`Function::validate_with`](backseat_ir::Function::validate_with)
+    /// against the signatures of the program table, those of the file's
+    /// functions and extern functions, or
     /// [`CheckedFunctionBir::InternalError`] if BIR construction or an
     /// evaluation finds a violated invariant
     /// ([`BirBuildError::Evaluation`] for an evaluation). The function is
@@ -1201,7 +1203,7 @@ impl Database {
     /// The declaration with the BIR function ID `id`, as the program stands
     /// now (see [`declaration_of`](Self::declaration_of)).
     pub(crate) fn declaration_of_now(&self, id: FuncId) -> Option<DeclId> {
-        self.bir_signatures()
+        self.program_table()
             .as_ref()
             .ok()?
             .entry(id)
@@ -1391,11 +1393,12 @@ impl Database {
             .as_ref()
     }
 
-    /// The BIR signatures of the functions of the file (memoized).
-    pub(crate) fn bir_signatures(&self) -> &Result<Signatures, BirBuildError> {
+    /// The program table of the file as it stands (memoized): the BIR
+    /// function IDs and signatures of its functions and extern functions.
+    pub(crate) fn program_table(&self) -> &Result<ProgramTable, BirBuildError> {
         self.analysis()
-            .bir_signatures
-            .get_or_init(|| Signatures::collect(self))
+            .program_table
+            .get_or_init(|| ProgramTable::collect(self))
     }
 
     /// The source text that `span` covers, or `None` if the span is not in

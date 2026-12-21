@@ -1702,10 +1702,10 @@ fn unit_name(db: &Database, site: EvaluationSite) -> String {
 
 /// The BIR function ID of `function`.
 fn func_id(db: &Database, function: FunctionId) -> Option<FuncId> {
-    db.bir_signatures()
+    db.program_table()
         .as_ref()
         .ok()
-        .and_then(|signatures| signatures.func_id(function).ok())
+        .and_then(|table| table.func_id(function).ok())
 }
 
 /// The name of the BIR function `id` for a diagnostic: the name of the
@@ -2068,12 +2068,12 @@ impl<'db> SemaHost<'db> {
 
 impl Host for SemaHost<'_> {
     fn function(&self, id: FuncId) -> Result<Rc<Function>, HostError> {
-        let signatures = self
+        let table = self
             .db
-            .bir_signatures()
+            .program_table()
             .as_ref()
             .map_err(|error| Refusal::Internal(error.to_string()))?;
-        let function = match signatures.entry(id) {
+        let function = match table.entry(id) {
             Some(Callable::Function(function)) => function,
             // An extern function has no BIR and runs only in the native
             // program (decision 0017-first-output-slice, §7, `E0050`).
