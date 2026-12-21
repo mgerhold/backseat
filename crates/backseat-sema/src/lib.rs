@@ -1,12 +1,16 @@
 //! Semantic analysis of Backseat programs: the revision-aware semantic
 //! database, its queries, name resolution, type checking, entry-point
-//! validation, BIR construction and compile-time evaluation.
+//! validation, BIR construction, compile-time evaluation and the
+//! construction of the program by compile-time blocks.
 //!
 //! This crate implements the Milestone 1 skeleton of Decision 4
 //! (architecture document §6) for a single source file, extended by the
-//! compile-time evaluation of Milestone 2 and the unit type and expression
-//! statements (decision 0013-compile-time-blocks) and the token sequences
-//! (decision 0016-token-sequences-and-inject) of Milestone 3a.
+//! compile-time evaluation of Milestone 2 and, for Milestone 3a, by
+//! compile-time blocks, the unit type and expression statements (decision
+//! 0013-compile-time-blocks), the construction of the program in AST
+//! transactions (decision 0014-transactions-and-compile-time-blocks), the
+//! capability gate (decision 0015-capability-gate) and token sequences
+//! with `inject` (decision 0016-token-sequences-and-inject).
 //!
 //! # Database
 //!
