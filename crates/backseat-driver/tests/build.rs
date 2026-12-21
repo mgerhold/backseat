@@ -10,7 +10,6 @@
 //! file (dynamic section only), so no tool such as `readelf` is needed.
 #![cfg(test)]
 
-use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -118,13 +117,9 @@ fn run(executable: &Path) -> ExitStatus {
 /// status and its standard output, which goes to a temporary file. Fails the test if it runs
 /// longer than [`RUN_TIMEOUT`].
 fn run_capturing_stdout(executable: &Path) -> (ExitStatus, String) {
-    let file = tempfile::tempfile().unwrap();
-    let status = run_with_stdout(executable, Stdio::from(file.try_clone().unwrap()));
-    let mut file = file;
-    file.seek(SeekFrom::Start(0)).unwrap();
-    let mut stdout = String::new();
-    file.read_to_string(&mut stdout).unwrap();
-    (status, stdout)
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let status = run_with_stdout(executable, Stdio::from(file.reopen().unwrap()));
+    (status, std::fs::read_to_string(file.path()).unwrap())
 }
 
 /// Runs `executable` without arguments, with closed standard input and `stdout` as standard
@@ -316,7 +311,7 @@ fn unresolved_extern_function_is_a_linker_error() {
     let output = project.path("missing");
     let compilation = Compilation::load(&project.source).unwrap();
     assert!(!compilation.has_errors().unwrap());
-    assert!(compilation.diagnostics().unwrap().is_empty());
+    assert_eq!(compilation.diagnostics().unwrap(), []);
 
     let error = compilation.build(&project.options(&output)).unwrap_err();
 
