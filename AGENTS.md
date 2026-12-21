@@ -46,7 +46,7 @@ Before starting, check the issue's "blocked by" relationships and its *Dependenc
 - The PR description references the task with `Closes #<number>`, lists how each acceptance criterion was verified, and names every new dependency with its justification.
 - Never push directly to `main`.
 - Open every pull request as a draft (`gh pr create --draft`). Mark it ready for review only when CI passes and every review point is applied, so that "ready" means "ready to merge". GitHub cannot merge a draft.
-- The ruleset on `main` requires every CI check to pass before merging: **Rust checks**, **Coverage**, **Build site**, **Conventional commit messages** and **No fixup commits**.
+- The ruleset on `main` requires every CI check to pass before merging: **Rust checks**, **Coverage**, **VS Code extension**, **Build site**, **Conventional commit messages** and **No fixup commits**.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `<type>[(<scope>)][!]: <description>`.
   - Types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`.
   - The optional scope is lowercase kebab-case, e.g. a crate name without the `backseat-` prefix (`fix(syntax): …`) or an area such as `nix` or `decisions`.
@@ -74,6 +74,16 @@ When a change touches `docs/` (including `docs/SUMMARY.md`), also build the docu
 .github/scripts/build-pages.sh
 ```
 
+When a change touches the VS Code extension in `editors/vscode/`, also run the commands of the CI **VS Code extension** job in that directory:
+
+```sh
+npm ci
+npm run lint
+npm test
+npm run compile
+npm run package
+```
+
 - Lints ([decision 0003](docs/decisions/0003-workspace-lints.md)) are strict and enforced in CI:
   - No `unwrap`, `expect`, `panic!`, `unreachable!` or unchecked indexing/slicing outside tests; return errors or use `get()` instead. `clippy.toml` allows them in test code.
   - Every integration test file (`tests/*.rs`) starts with `#![cfg(test)]` (after its `//!` docs), so its helper functions count as test code. Exception: test targets with `harness = false` are compiled without `cfg(test)`, so they omit the attribute and follow the rules for non-test code (no `unwrap`, `expect`, panics, unchecked indexing or printing).
@@ -83,7 +93,7 @@ When a change touches `docs/` (including `docs/SUMMARY.md`), also build the docu
 - Add tests with every change.
 - Coverage ([development §7.2](docs/architecture/development.md#72-test-coverage), [decision 0004](docs/decisions/0004-test-coverage.md)): the CI **Coverage** job (last command above) fails below 90 % total line coverage. Check its job summary for uncovered new code and cover it with tests that check behavior; never add tests that only execute lines to raise the number. Name intentionally uncovered code with a reason in the PR description.
 - Update documentation affected by the change.
-- Commit lockfile changes (`Cargo.lock`, `flake.lock`).
+- Commit lockfile changes (`Cargo.lock`, `flake.lock`, `editors/vscode/package-lock.json`).
 - Review snapshot changes as behavioral changes; never accept them blindly.
 
 ## 8. Uncertainty and conflicts
