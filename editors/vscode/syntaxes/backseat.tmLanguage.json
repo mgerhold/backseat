@@ -1,0 +1,88 @@
+{
+  "name": "Backseat",
+  "scopeName": "source.backseat",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#token-sequence" },
+    { "include": "#function-declaration" },
+    { "include": "#keywords" },
+    { "include": "#unit" },
+    { "include": "#builtin-types" },
+    { "include": "#builtin-functions" },
+    { "include": "#integer-literal" },
+    { "include": "#arrow" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "include": "#line-comment" },
+        { "include": "#block-comment" }
+      ]
+    },
+    "line-comment": {
+      "name": "comment.line.double-slash.backseat",
+      "match": "//.*"
+    },
+    "block-comment": {
+      "comment": "Block comments nest, as in the lexer.",
+      "name": "comment.block.backseat",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [{ "include": "#block-comment" }]
+    },
+    "token-sequence": {
+      "comment": "The contents are Backseat tokens and are highlighted with the rules of the language itself, so nested token sequences nest. Like the lexer, `}` followed by a backtick always closes the sequence.",
+      "begin": "`\\{",
+      "end": "\\}`",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.embedded.begin.backseat" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.embedded.end.backseat" }
+      },
+      "contentName": "meta.embedded.token-sequence.backseat",
+      "patterns": [{ "include": "$self" }]
+    },
+    "function-declaration": {
+      "comment": "The name after `function`, also in extern declarations.",
+      "match": "(?<!\\p{XID_Continue})(function)\\s+([_\\p{XID_Start}]\\p{XID_Continue}*)",
+      "captures": {
+        "1": { "name": "storage.type.function.backseat" },
+        "2": { "name": "entity.name.function.backseat" }
+      }
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "storage.type.function.backseat",
+          "match": "(?<!\\p{XID_Continue})function(?!\\p{XID_Continue})"
+        },
+        {
+          "name": "keyword.other.backseat",
+          "match": "(?<!\\p{XID_Continue})(?:comptime|let|unsafe|extern)(?!\\p{XID_Continue})"
+        }
+      ]
+    },
+    "unit": {
+      "name": "constant.language.unit.backseat",
+      "match": "(?<!\\p{XID_Continue})unit(?!\\p{XID_Continue})"
+    },
+    "builtin-types": {
+      "name": "support.type.builtin.backseat",
+      "match": "(?<!\\p{XID_Continue})(?:I32|Unit|TokenSequence)(?!\\p{XID_Continue})"
+    },
+    "builtin-functions": {
+      "name": "support.function.builtin.backseat",
+      "match": "(?<!\\p{XID_Continue})(?:inject|read_env)(?!\\p{XID_Continue})"
+    },
+    "integer-literal": {
+      "comment": "Like the lexer, an ASCII digit and all following identifier characters, e.g. `42`, `1_000` or `0xff`.",
+      "name": "constant.numeric.integer.backseat",
+      "match": "(?<!\\p{XID_Continue})[0-9]\\p{XID_Continue}*"
+    },
+    "arrow": {
+      "name": "keyword.operator.arrow.backseat",
+      "match": "~>"
+    }
+  }
+}

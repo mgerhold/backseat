@@ -1,0 +1,34 @@
+// SYNTAX TEST "source.backseat" "keywords, the unit value, integer literals and the return arrow"
+
+function main() ~> I32 {
+// <-------- storage.type.function.backseat
+//              ^^ keyword.operator.arrow.backseat
+    comptime let value = unit;
+//  ^^^^^^^^ keyword.other.backseat
+//           ^^^ keyword.other.backseat
+//               ^^^^^ - keyword
+//                       ^^^^ constant.language.unit.backseat
+    unsafe {
+//  ^^^^^^ keyword.other.backseat
+        42;
+//      ^^ constant.numeric.integer.backseat
+        1_000_000;
+//      ^^^^^^^^^ constant.numeric.integer.backseat
+        0xff;
+//      ^^^^ constant.numeric.integer.backseat
+        0b1010 + 0o17;
+//      ^^^^^^ constant.numeric.integer.backseat
+//               ^^^^ constant.numeric.integer.backseat
+        0
+    }
+}
+
+// Keywords and literals are whole tokens: names that contain them are not highlighted.
+functions letter unity units comptime_value x42 _1;
+// <--------- - storage.type.function.backseat
+//        ^^^^^^ - keyword
+//               ^^^^^ - constant
+//                     ^^^^^ - constant
+//                           ^^^^^^^^^^^^^^ - keyword
+//                                          ^^^ - constant
+//                                              ^^ - constant
