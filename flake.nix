@@ -22,6 +22,9 @@
           pkgs.rust-analyzer
           pkgs.cargo-llvm-cov
           pkgs.mdbook
+          # Builds, lints, tests and packages the VS Code extension in editors/vscode/
+          # (decision 0018 §8). The package includes npm.
+          pkgs.nodejs_26
           llvmPackages.llvm
           llvmPackages.clang
           llvmPackages.lld
