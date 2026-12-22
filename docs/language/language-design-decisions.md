@@ -49,7 +49,7 @@
 | Expose module declaration | `export` |
 | Class member access | `public`, `protected`, `private` |
 
-- Type names start with **uppercase** letters; ordinary values and functions start with **lowercase** letters.
+- Type names start with **uppercase** letters; ordinary values and functions start with **lowercase** letters. Enforced as an error since Milestone 3b ([§2.3](#23-lexical-structure)).
 - Compile-time functions or facilities that **produce a type** use uppercase names, e.g. `Array`, `TypeOf`, `ReturnTypeOf`.
 - Enum variants use uppercase names.
 - Boolean operators use **words**: `and`, `or`, `not`.
@@ -84,7 +84,7 @@ class Counter {
 
 - **Source text** is UTF-8. Whitespace is space, tab, `\n` and `\r\n`; a lone `\r`, other Unicode whitespace and a byte order mark are errors (the byte order mark provisionally).
 - **Comments:** `//` line comments up to the end of the line, and `/* */` block comments, which **nest**. Doc comments are not specified yet; `///` and `/** */` are ordinary comments for now.
-- **Identifiers** follow Unicode UAX #31 (XID_Start or `_`, then XID_Continue) and must be in Unicode Normalization Form C; names are compared by their exact text. A lone `_` is not an identifier. The uppercase/lowercase naming convention of [§2.1](#21-core-spellings) is not enforced by the lexer or parser; whether and where it is enforced is decided when types become declarable.
+- **Identifiers** follow Unicode UAX #31 (XID_Start or `_`, then XID_Continue) and must be in Unicode Normalization Form C; names are compared by their exact text. A lone `_` is not an identifier. The uppercase/lowercase naming convention of [§2.1](#21-core-spellings) is not enforced by the lexer or parser. Since Milestone 3b it is enforced as an error by semantic analysis, for both halves (`E0055`; [decision 0019 §12](../decisions/0019-milestone-3b-plan.md#12-naming-convention)): types, type-producing functions and `Type`-valued parameters and bindings are uppercase; other functions, parameters, bindings and fields are lowercase; extern function names are exempt.
 - **Keywords** are reserved only when the feature that uses them is introduced; currently `function`, `comptime` and `let` are reserved ([decision 0009](../decisions/0009-compile-time-expressions.md#1-keywords)), and `unit`, provisionally ([decision 0013](../decisions/0013-compile-time-blocks.md#6-keywords)). `I32` is an ordinary name, not a keyword.
 - **Integer literals** are decimal, hexadecimal (`0x`), octal (`0o`) or binary (`0b`), with lowercase prefixes, `_` allowed only between two digits, and no leading zeros in decimal literals. Malformed literals are lexical errors. Whether a literal's value fits its type is checked by semantic analysis, not by the lexer.
 - **Symbol characters** that are not core punctuation are lexed as single-character tokens, except for the fixed multi-character tokens (`~>`, and `` `{ `` and `` }` `` of [decision 0016](../decisions/0016-token-sequences-and-inject.md#tokens)); how they combine into user-defined operators is decided with operator declarations ([§19](#19-operators-patterns-and-the-prelude)).
@@ -271,6 +271,8 @@ Animal@virtual(std::Sendable, Serializable("to_json"))
 
 ## 10. Type expressions, type factories, and inference
 
+> **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): the built-in type `Type` (provisional spelling); type names are compile-time values of type `Type`; type positions accept names and compile-time calls, each call its own factory invocation; factories are compile-time-only functions that return an anonymous `class { … }`; sharing uses the built-in intrinsic `memoize(F)` (provisional, until `std` exists) keyed by its arguments; the creation of a fresh type is logged per evaluation site and occurrence, so re-analysis keeps its identity.
+
 - **Types are first-class compile-time values**.
 - A type name in compile-time code can denote a reflected type value (e.g. `TypeInfo`).
 - Type positions are **implicitly compile-time contexts**:
@@ -338,6 +340,8 @@ export function consume_token(token: Token) { /* ... */ }
 
 ## 13. Reflection and type inspection
 
+> **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): four intrinsics over `Type` values, `field_count`, `field_type`, `field_name` and `same_type`, instead of the reflection hierarchy below; they inspect and do not edit.
+
 - Reflection returns a general `std::MetaInfo` value or equivalent base reflection abstraction, with **specialized reflected information** such as `TypeInfo`, `ClassInfo`, `FunctionInfo`, `FieldInfo`, and `ModuleInfo`.
 - The caller may need to **pattern-match** the general reflection result to establish that it is a particular kind of entity before accessing kind-specific properties.
 - Reflection has both **read-only semantic inspection** and **authorized AST-editing** facilities.
@@ -378,6 +382,8 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 
 > **Milestone 3a subset** decided in [decision 0016](../decisions/0016-token-sequences-and-inject.md): token-sequence literals `` `{ … }` `` whose contents stay unparsed tokens, of the compile-time-only built-in type `TokenSequence` (both spellings provisional), which functions may return and `comptime let` may bind but which can't be transferred to runtime; `inject(tokens: TokenSequence) ~> Unit` injects one or more function declarations at the originating compile-time block, and only while a block runs; duplicates fail the block; compile-time blocks run first, in source order, and a name injected only by a later block is an unresolved name with a note; ordinary `comptime` expressions are evaluated after all blocks; generated names resolve at the injection site, without hygiene. Rules fixed by decisions [0013](../decisions/0013-compile-time-blocks.md), [0014](../decisions/0014-transactions-and-compile-time-blocks.md) and [0015](../decisions/0015-capability-gate.md) are cited there.
 
+> **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): `$(…)` inside a token-sequence literal splices a compile-time value (`I32`, `TokenSequence` or a named type; provisional spelling); `inject` in a class-level compile-time block inserts fields and static functions into the class.
+
 - Compile-time code can create, inspect, combine, transform, and reuse **token sequences**.
 - `inject(...)` is presented as a compile-time-only **function/intrinsic**, not special statement syntax; it can only be called from within `comptime` execution.
 - When a helper called by compile-time code injects declarations, insertion happens at the **originating compile-time call site**.
@@ -397,6 +403,8 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 - The compiler validates declarations at well-defined **checkpoints/finalization phases**.
 
 ## 16. Classes, modules, and lifecycle hooks
+
+> **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): classes with fields, class-level compile-time blocks and static functions (called `Point::seen()`), without instances; a class is built sequentially, so a block sees the members written before it and earlier injections, while a module-level block sees all written declarations and earlier injections. Hooks follow in Milestone 3c.
 
 - Compile-time hooks may observe and customize **class and module lifecycle events**.
 - Hook registration is **explicit opt-in**, using compile-time library calls and reflected class/module handles rather than magic implicit behavior.

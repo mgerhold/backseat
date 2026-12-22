@@ -14,6 +14,8 @@ Amended 2026-12-21 (note of [#211](https://github.com/mgerhold/backseat/issues/2
 
 Amended 2026-12-21 (note of [#262](https://github.com/mgerhold/backseat/issues/262), approved by the project owner 2026-12-21): the AST dump shows only each block's outcome, not its rolled-back declarations ([§2](#2-journal-commit-and-rollback)).
 
+
+Amended 2026-12-22 (by [decision 0019](0019-milestone-3b-plan.md), [#315](https://github.com/mgerhold/backseat/issues/315), approved by the project owner 2026-12-22): the action "construct the program" also runs the compile-time blocks of classes, together with the module-level blocks in source order ([§3](#3-blocks-as-scheduled-actions), [decision 0019 §7](0019-milestone-3b-plan.md#7-introduced-so-far)). The other rules of this record stay valid.
 ## Context
 
 [Milestone 3a](../architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate) lets a compile-time block among the declarations of a file inject declarations into the same file. Its reference program `examples/inject-helper.bs` ([#189](https://github.com/mgerhold/backseat/issues/189)) is, with the spellings of [#198](https://github.com/mgerhold/backseat/issues/198) and the token-sequence delimiter of [#199](https://github.com/mgerhold/backseat/issues/199) still shown as the placeholder `⟨tokens⟩ … ⟨/tokens⟩`:

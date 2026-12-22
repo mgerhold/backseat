@@ -12,6 +12,8 @@ Rules marked **provisional** apply to Milestone 2 only. They are expected to be 
 
 Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): parameters of Milestone 3a.1 are looked up after the bindings and before the functions, and a parameter used in a compile-time context is `E0054` ([§6](#6-scoping-and-name-resolution)). The other rules of this record stay valid.
 
+
+Amended 2026-12-22 (by [decision 0019](0019-milestone-3b-plan.md), [#315](https://github.com/mgerhold/backseat/issues/315), approved by the project owner 2026-12-22): in a compile-time-only function (its signature involves `Type` or `TokenSequence`), `comptime` expressions and `comptime let` initializers are evaluated as part of each call ([§9](#9-evaluation)), and `E0038` is not reported ([§7](#7-runtime-use-of-a-compile-time-only-binding)), [decision 0019 §8](0019-milestone-3b-plan.md#8-factories); a call through a `comptime let` binding of a memoized factory is not `E0040` ([§8](#8-values-and-transfer-to-runtime), [decision 0019 §9](0019-milestone-3b-plan.md#9-sharing-memoize)). The other rules of this record stay valid.
 ## Context
 
 [Milestone 2](../architecture/roadmap.md#4-milestone-2--compile-time-execution) executes the same ordinary checked BIR function at compile time and at runtime. Its reference programs are:

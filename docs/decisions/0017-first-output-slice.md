@@ -6,6 +6,8 @@
 
 This record amends the roadmap (§1 and §5, a new section [§5.1.1](../architecture/roadmap.md#511-milestone-3a1--first-output)), [decision 0002](0002-test-fixture-conventions.md) (the differential check §4), [decision 0005](0005-milestone-1-grammar.md) (keywords §4, punctuation §7, the grammar §8, the structural stage §10), [decision 0006](0006-entry-point-and-linking.md) (signatures §2, symbols and linkage §3, calling convention §4), [decision 0008](0008-formatting-rules.md) (blank lines §3, declarations §4, calls and width §6), [decision 0009](0009-compile-time-expressions.md) (lookup §6), [decision 0010](0010-interpreter-and-host-interface.md) (execution §3, host refusals §4, program errors §8, differential execution §9) and [decision 0013](0013-compile-time-blocks.md) (rejected forms §5); see [§12](#12-amendments).
 
+Amended 2026-12-22 (by [decision 0019](0019-milestone-3b-plan.md), [#315](https://github.com/mgerhold/backseat/issues/315), approved by the project owner 2026-12-22): `E0054` is not reported for parameters of compile-time-only functions, whose signature involves `Type` or `TokenSequence` ([§2](#2-function-parameters), [§11](#11-diagnostics), [decision 0019 §8](0019-milestone-3b-plan.md#8-factories)). The other rules of this record stay valid.
+
 Rules marked **provisional** apply until the feature that replaces them is decided (a C type system, user-defined unsafe functions, block scopes, a standard library). They must not be read as long-term language semantics.
 
 ## Context

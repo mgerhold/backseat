@@ -143,7 +143,7 @@ No JIT or separate bytecode format is required. Full virtual memory semantics ne
 
 Milestone 3 is split into three slices, 3a, 3b and 3c ([decision 0012](../decisions/0012-milestone-3-slices.md), amending this section). Every former deliverable and acceptance criterion of this section belongs to exactly one slice, or is split between slices as noted; the criteria keep their texts. The former section is mapped to the slices in decision 0012 §2–§4.
 
-Milestone 3a.1 ([§5.1.1](#511-milestone-3a1--first-output), [decision 0017](../decisions/0017-first-output-slice.md)) is inserted after 3a. It is not part of metaprogramming: it makes the first program with visible output possible, through function parameters and calls of C functions. It is placed here because it needs nothing from 3b and 3c, and Milestones 3b and 3c keep their names and section numbers. Milestone 3a.2 ([§5.1.2](#512-milestone-3a2--editor-integration), [decision 0018](../decisions/0018-editor-integration.md)) follows 3a.1. It is tooling, not metaprogramming: a VS Code extension that makes the language usable from an editor.
+Milestone 3a.1 ([§5.1.1](#511-milestone-3a1--first-output), [decision 0017](../decisions/0017-first-output-slice.md)) is inserted after 3a. It is not part of metaprogramming: it makes the first program with visible output possible, through function parameters and calls of C functions. It is placed here because it needs nothing from 3b and 3c, and Milestones 3b and 3c keep their names and section numbers. Milestone 3a.2 ([§5.1.2](#512-milestone-3a2--editor-integration), [decision 0018](../decisions/0018-editor-integration.md)) follows 3a.1. It is tooling, not metaprogramming: a VS Code extension that makes the language usable from an editor. Milestone 3b ([§5.2](#52-milestone-3b--types-as-values-reflection-classes-and-factories)) is planned in [decision 0019](../decisions/0019-milestone-3b-plan.md).
 
 ### 5.1 Milestone 3a — Injection, transactions and the capability gate
 
@@ -166,7 +166,7 @@ Milestone 3a.1 ([§5.1.1](#511-milestone-3a1--first-output), [decision 0017](../
 - Queries after rollback or commit cannot return stale results from the wrong revision or transaction.
 - Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly; a test shows that the interpreter has no path to host resources other than through the host interface (moved from Milestone 2).
 
-The identity criterion (rename, move, replacement) is validated at the level of the AST store's API; a source-level edit API comes with reflection in [Milestone 3b](#52-milestone-3b--types-as-values-reflection-classes-and-factories). The guarantee that injections are not replayed is covered by the transaction criteria above.
+The identity criterion (rename, move, replacement) is validated at the level of the AST store's API. A source-level edit API (rename and replace from compile-time code) was planned with reflection in Milestone 3b; it is deferred to [Milestone 4](#6-milestone-4--library-defined-language-extensions), whose library-defined transformations rewrite ASTs from compile-time code, and does not come before Milestone 3c ([decision 0019 §13](../decisions/0019-milestone-3b-plan.md#13-the-source-level-edit-api)). The guarantee that injections are not replayed is covered by the transaction criteria above.
 
 Define a minimal injection API without treating provisional language spellings as settled.
 
@@ -251,22 +251,67 @@ Publishing to the VS Code Marketplace or Open VSX ([#277](https://github.com/mge
 
 ### 5.2 Milestone 3b — Types as values, reflection, classes and factories
 
-**Goal:** Inspect and generate declarations through compile-time type values and reflection, and create nominal types with type factories.
+**Goal:** Inspect and generate declarations through compile-time type values and reflection, and create nominal types with type factories ([decision 0019](../decisions/0019-milestone-3b-plan.md)).
+
+#### Reference program
+
+`examples/reflect.bs`:
+
+```text
+class Point {
+    x: I32;
+
+    comptime {
+        inject(`{ function seen() ~> I32 { $(field_count(This)) } }`);
+    }
+
+    y: I32;
+}
+
+function main() ~> I32 {
+    Point::seen()
+}
+```
+
+The compile-time block sees the field `x`, which is written before it, but not `y`, so `field_count(This)` is 1. The block splices that value into the static function `seen`, which it injects into `Point`. Expected workflow:
+
+```sh
+backseat build examples/reflect.bs
+./reflect
+echo $?
+# 1
+```
+
+Companion fixtures cover the module half of the first criterion below (a block observes a class injected by an earlier block), fresh identity (`same_type(Box(I32), Box(I32))` is 0), sharing (with `memoize(Box)` it is 1) and identity kept when an evaluation that created a type runs again after an injection ([decision 0019 §14](../decisions/0019-milestone-3b-plan.md#14-reference-program-and-companion-fixtures)).
 
 #### Deliverables
 
-- First-class compile-time type values and basic reflection handles.
-- Minimal type factory support preserving fresh nominal identity; explicit sharing/memoization tested once a minimal facility exists.
-- Partial declaration reflection sufficient to validate the design. Minimal class/module lifecycle hooks follow in Milestone 3c.
+- First-class compile-time type values and basic reflection handles. In 3b: the built-in type `Type`, type names as compile-time values of type `Type`, and a small fixed set of reflection intrinsics (`field_count`, `field_type`, `field_name`, `same_type`) instead of a handle hierarchy.
+- Minimal type factory support preserving fresh nominal identity; explicit sharing/memoization tested once a minimal facility exists. In 3b: compile-time-only functions that return an anonymous `class { … }`, type positions that accept names and compile-time calls (each call its own invocation), the built-in intrinsic `memoize(F)` keyed by its arguments, and the creation of a fresh type as an action logged per evaluation site and occurrence, so that re-analysis reuses the type.
+- Partial declaration reflection sufficient to validate the design. In 3b: classes with fields, class-level compile-time blocks and static functions, but no instances; injection into a class; a class built sequentially (a block sees the members written before it and earlier injections), while a module-level block sees all written declarations and earlier injections. Minimal class/module lifecycle hooks follow in Milestone 3c.
+- Splicing of compile-time values into token sequences with `$(…)` (provisional spelling).
+- Static calls `Point::seen()`; static functions lowered as ordinary functions with generated symbol names; no class values in native code.
+- The naming convention enforced as an error for both halves: types and type-producing functions uppercase, other functions, parameters, bindings and fields lowercase.
+- Formatting, dumps, document symbols and syntax highlighting for the new syntax.
 
 #### Acceptance criteria
 
 - Reflection observes the declarations introduced so far in a partially constructed class or module.
 - Independent factory invocations yield distinct nominal types unless sharing was explicitly requested; invalidation does not accidentally change identity or replay observable actions within the same evaluation.
+- The reference program builds and exits with status 1 on x86-64 Linux; the interpreter gives the same result.
+- A compile-time block in a class does not see the members written after it; a module-level block sees a class injected by an earlier block, and a class injected only by a later block is an unresolved name with a note.
+- Two factory calls with the same arguments yield two types, and two calls of `memoize(F)` with equal arguments yield one type; a type created by an evaluation keeps its identity when the evaluation runs again after an injection, and a memoized result is not recomputed.
+- Static functions are called at runtime and at compile time with the same results; no class value reaches LLVM.
+- An out-of-range field index, a value that cannot be spliced, a class used as a value type, a path to a missing static function, a value that cannot be memoized, a name that violates the naming convention and a compile-time-only operation reachable at runtime produce diagnostics.
+- The formatter, the dumps, the language server's document symbols and the TextMate grammar support the new syntax; formatting stays idempotent.
 
 The criterion on partially constructed declarations covers a class and the single-file module; multi-file modules add nothing new to it.
 
 Define a minimal reflection API without treating provisional language spellings as settled.
+
+#### Explicitly out of scope
+
+Instances and class values (construction, field access, initialization; Milestone 5), methods with receivers, `Bool` and operators, the reflection handle hierarchy (`MetaInfo`, `ClassInfo`, `FieldInfo`), `reflect`, `TypeOf` and `ReturnTypeOf`, the source-level edit API (Milestone 4), `std` paths such as `std::comptime::memoize`, universal function call syntax ([#316](https://github.com/mgerhold/backseat/issues/316)), lifecycle hooks and modules (Milestone 3c), hygiene (Milestone 4), inheritance, concepts and access modifiers.
 
 ### 5.3 Milestone 3c — Modules, imports, hooks, the scheduler and IDE features
 
