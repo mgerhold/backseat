@@ -606,6 +606,17 @@ The following are explicitly **not** settled simply by this document:
 - Comprehensive effect/permission analysis and optimization.
 - A large standard library and robust incremental compilation.
 
+### 25.4 Language features under consideration
+
+- **Universal function call syntax (UFCS).** *Open* ([#316](https://github.com/mgerhold/backseat/issues/316)). `x.f(a)` would mean `f(x, a)` when the type of `x` has no member `f`. No decided rule rules it out: without overloading ([§2.1](#21-core-spellings)) a call never chooses among several `f`s; explicit receivers and the absence of implicit borrowing ([§2.2](#22-receiver-syntax), [§4](#4-references-and-borrowing)) make `person@.greet()` mean `greet(person@)` with the borrow visible in both spellings; and with type values ([§10](#10-type-expressions-type-factories-and-inference), [§13](#13-reflection-and-type-inspection)) `This.field_count()` would read as `field_count(This)`. Open design points:
+  1. **Lookup order:** when both a member and a free function `f` exist, "member wins" is robust; "ambiguity is an error" matches §2.1, but a new free function elsewhere could then break existing calls.
+  2. **Metaprogramming:** an injection can add a member `f` after `x.f()` resolved to a free function, so the resolution depends on the *absence* of that member. Dependency tracking has to record "no member `f`" and diagnose a later change; ordinary name lookup with injections needs the same mechanism.
+  3. **Dynamic dispatch:** concept-provided callable names share the method namespace ([§7.1](#71-concept-constrained-dynamic-references)); a UFCS call never dispatches dynamically.
+  4. **Fields holding callables:** `x.f(a)` when `f` is a field holding a callable needs a rule.
+  5. **Editor completion:** completion after `x.` would also list free functions whose first parameter accepts the type of `x`.
+
+  UFCS is decided together with methods and receivers ([roadmap Milestone 5](../architecture/roadmap.md#7-milestone-5--ownership-and-borrowing-proof)). Until then, the lookup and dependency tracking of [Milestone 3c](../architecture/roadmap.md#53-milestone-3c--modules-imports-hooks-the-scheduler-and-ide-features) keep negative member lookups ("type `T` has no member `f`") trackable as dependencies, so that UFCS stays possible.
+
 ---
 
 ## 26. Suggested first implementation milestones (proposal, not a language decision)
