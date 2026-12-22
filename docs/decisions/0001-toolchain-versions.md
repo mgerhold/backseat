@@ -4,6 +4,8 @@
 
 *Accepted* (approved by the project owner, 2026-11-29). The owner explicitly accepted the beta `nixos-26.11` branch, `rust-version = "1.99"` and the `target-x86` Inkwell feature.
 
+Updated 2026-12-22 ([#309](https://github.com/mgerhold/backseat/issues/309)): the Dependabot nixpkgs update [#305](https://github.com/mgerhold/backseat/pull/305) moved the pin from `113c616` to `d33083e` on the same branch. The [Decision](#decision) table lists the new revision and versions: LLVM, Clang and LLD 23.1.5 → 23.1.6 (also the LLVM of the pinned `rustc`), Node.js 26.13.1 → 26.15.1 and npm 11.20.0 → 11.21.3. Rust, rustfmt, Clippy and rust-analyzer are unchanged. The [Context](#context) section still records the facts as of 2026-11-29.
+
 ## Context
 
 [Development §3–§4](../architecture/development.md#3-technologies) and [architecture §11](../architecture/architecture.md#11-native-backend-and-target-model) (Decision 9) require a single pinned Nix flake that provides Rust, rustfmt, Clippy, rust-analyzer, LLVM, Clang and LLD, with the LLVM major version matching the Inkwell feature selection. No exact versions had been chosen. Constraints: `x86_64-linux` only, no system LLVM, all packages available as substitutes from `cache.nixos.org`, and a Rust version that satisfies the MSRV of Inkwell, `llvm-sys` and the planned Milestone 0 dependencies.
@@ -26,17 +28,17 @@ Relevant upstream facts as of 2026-11-29:
 
 | Item | Choice |
 | --- | --- |
-| nixpkgs | branch `nixos-26.11`, pinned in `flake.lock` to revision `113c61690ba6e41a3ad5d24e97c0e34f87667543` (`lib.version` 26.11.20261129.113c616) |
+| nixpkgs | branch `nixos-26.11`, pinned in `flake.lock` to revision `d33083e70a19ddc785e800fe616d5458c4651efb` (`lib.version` 26.11.20261217.d33083e) |
 | Rust toolchain | nixpkgs `rustc` 1.99.1 and `cargo` 1.99.0 from the pinned revision; no overlay, no `rust-toolchain.toml`, no rustup |
 | rustfmt / Clippy / rust-analyzer | nixpkgs `rustfmt` 1.99.1 (reports `rustfmt 1.10.0`), `clippy` 1.99.1, `rust-analyzer` 2026-11-16 from the same revision. rust-analyzer is built with the same `rustc-wrapper-1.99.1` and its wrapper sets `RUST_SRC_PATH` to the same `rust-lib-src` |
-| LLVM | `llvmPackages_23.llvm` 23.1.5 (the pinned `rustc` also uses LLVM 23.1.5) |
-| Clang | `llvmPackages_23.clang` 23.1.5 |
-| LLD | `llvmPackages_23.lld` 23.1.5 |
+| LLVM | `llvmPackages_23.llvm` 23.1.6 (the pinned `rustc` also uses LLVM 23.1.6) |
+| Clang | `llvmPackages_23.clang` 23.1.6 |
+| LLD | `llvmPackages_23.lld` 23.1.6 |
 | Inkwell | `inkwell = { version = "0.11.0", default-features = false, features = ["llvm23-1-force-dynamic", "target-x86"] }` (pulls in `llvm-sys` 231.0.3) |
 | Direct `llvm-sys` use | not needed for Milestones 0–1; if needed later, use the same `llvm-sys` 231.x that Inkwell selects |
 | Linking mode | dynamic: `force-dynamic` against `libLLVM.so.23.1` from the Nix `llvm` package; no extra native libraries need to be listed (libffi, zlib, libxml2 come in as dependencies of the shared library through its RPATH) |
 | Environment variables | `LLVM_SYS_231_PREFIX = "${llvmPackages_23.llvm.dev}"` (the output that contains `llvm-config`). Nothing else is required. |
-| Node.js and npm | `nodejs_26` 26.13.1 (the current LTS release line, "Lithium") with its bundled npm 11.20.0, from the same revision; added for the VS Code extension ([decision 0018 §8](0018-editor-integration.md#8-environment-and-ci)) |
+| Node.js and npm | `nodejs_26` 26.15.1 (the current LTS release line, "Lithium") with its bundled npm 11.21.3, from the same revision; added for the VS Code extension ([decision 0018 §8](0018-editor-integration.md#8-environment-and-ci)) |
 | Rust edition | 2024 |
 | `rust-version` (MSRV) | `"1.99"`, equal to the pinned compiler, which is the only version that is built and tested |
 
