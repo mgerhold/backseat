@@ -28,7 +28,7 @@ The extension is distributed only as a local `.vsix` file for now; it is not pub
 backseat build hi.bs && ./hi
 ```
 
-The executable is written next to the source file. The terminal shows the compiler's diagnostics, or else the program's output. `backseat` stands for the setting `backseat.server.path` (a relative path is resolved against the file's workspace folder, see [Settings](#settings)); it and the file name are quoted for the shell when needed (`backseat build 'my program.bs' && './my program'`). When the terminal is reused, the commands are preceded by `cd <folder> &&`, because the terminal may be in another folder. A file that was never saved cannot be built; the command then shows a message, as it does when no Backseat file is active. The command line is written for a POSIX shell (Linux).
+The executable is written next to the source file. The terminal shows the compiler's diagnostics, or else the program's output. `backseat` stands for the setting `backseat.server.path` (a relative path is resolved against the file's workspace folder, see [Settings](#settings)); it and the file name are quoted for the shell when needed (`backseat build 'my program.bs' && './my program'`). When the terminal is reused, the commands are preceded by `cd <folder> &&`, because the terminal may be in another folder. A file that was never saved cannot be built; the command then shows a message, as it does when no Backseat file is active. The command line is written for a POSIX shell (Linux). Since `backseat build` links with `clang` and `ld.lld`, the terminal needs them on its `PATH`, for example through the repository's development environment (`nix develop` or direnv).
 
 ## Requirements
 
