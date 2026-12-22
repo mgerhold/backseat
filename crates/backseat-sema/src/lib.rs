@@ -566,7 +566,7 @@
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
 //! | `E0001` | No `main` function | ``no `main` function found`` (help: ``add `function main() ~> I32 { … }` ``) | empty, at the end of the file | |
-//! | `E0002` | `main` has parameters, also erroneous ones (decision 0017-first-output-slice, §2) | `` `main` must not have parameters`` (help: ``remove the parameters: `function main() ~> I32 { … }` ``) | the parameter list, from `(` to `)`: "expected no parameters" | |
+//! | `E0002` | `main` has parameters, also erroneous ones (decision 0017-first-output-slice, §2); not if the parameter list has no `)`, which is only a syntax error (decision 0005, §10, #311) | `` `main` must not have parameters`` (help: ``remove the parameters: `function main() ~> I32 { … }` ``) | the parameter list, from `(` to `)`: "expected no parameters" | |
 //! | `E0003` | `main` does not return `I32` (`Unit`, `TokenSequence`) | `` `main` must return `I32` `` | the return type | |
 //!
 //! A `main` with a `TokenSequence` parameter gets only `E0002`, no

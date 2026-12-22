@@ -20,7 +20,10 @@ const MAIN_RETURN_TYPE: &str = "E0003";
 /// A `main` with parameters is `E0002` (decision 0006-entry-point-and-linking,
 /// §2, reachable since decision 0017-first-output-slice, §2), also if a
 /// parameter is erroneous; a `TokenSequence` parameter adds nothing else
-/// (owner preference on #252).
+/// (owner preference on #252). A parameter list without `)` gets no `E0002`:
+/// the parser reports only the missing `)` (decision 0005, §10), and its
+/// recovery may have turned the rest of the header into an erroneous
+/// parameter (#311).
 ///
 /// An extern function named `main` (`E0053`, reported by name resolution) is
 /// no entry point, but a file whose `main` is extern reports no `E0001`
@@ -32,7 +35,10 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
             let Some(function) = db.program_now().function(main) else {
                 return Vec::new();
             };
-            let has_params = !db.program_now().params(function.params()).is_empty();
+            let has_params = db
+                .program_now()
+                .param_list(function.params())
+                .is_some_and(|list| list.is_closed() && !list.params().is_empty());
             let params = has_params.then(|| {
                 with_primary(
                     Diagnostic::error("`main` must not have parameters").with_code(MAIN_PARAMETERS),
