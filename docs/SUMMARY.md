@@ -34,3 +34,4 @@
   - [0017 — First output](decisions/0017-first-output-slice.md)
   - [0018 — Editor integration](decisions/0018-editor-integration.md)
   - [0019 — Milestone 3b plan](decisions/0019-milestone-3b-plan.md)
+  - [0020 — Classes and type values](decisions/0020-classes-and-type-values.md)
