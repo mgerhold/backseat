@@ -10,6 +10,8 @@ Amended 2026-12-22 (by [decision 0019](0019-milestone-3b-plan.md), [#315](https:
 
 Rules marked **provisional** apply until the feature that replaces them is decided (a C type system, user-defined unsafe functions, block scopes, a standard library). They must not be read as long-term language semantics.
 
+Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](https://github.com/mgerhold/backseat/issues/321), approved by the project owner 2026-12-22): the parameters of a compile-time-only function are also visible in the field types and headers of anonymous classes in its body, and invisible in the bodies of their static functions (`E0005`) ([§2](#2-function-parameters); [decision 0022 §4](0022-factories-and-identity.md#4-what-the-members-of-an-anonymous-class-see)). The other rules of this record stay valid.
+
 ## Context
 
 Today a Backseat program can only report a result through its exit status (`main ~> I32`). Executables are already linked against glibc: decision 0006 links through `clang` with the C runtime and `-lc`. But the language has no way to call a C function, and runtime I/O appears in the roadmap only in Milestone 6 ("runtime integration", "broader standard library"). The language design record lists ABI, linker and interop rules as open ([§25.2](../language/language-design-decisions.md#252-syntax-or-library-api-details-that-can-be-refined-during-development)).

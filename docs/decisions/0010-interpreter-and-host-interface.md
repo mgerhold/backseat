@@ -33,6 +33,8 @@ Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#19
 
 Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): parameters and extern C functions of Milestone 3a.1. A call fills the callee's parameter slots from its arguments ([§3](#3-execution-state-and-steps)); the host refuses a request for an extern function with `Refusal::Extern(FuncId)` ([§4](#4-host-interface)), which is the program error `E0050` ([§8](#8-errors)); `Compilation::interpret_main` reports such a stop as `InterpretOutcome::ExternCall`, for which the differential comparison is not applicable ([§9](#9-differential-execution)). The other rules of this record stay valid.
 
+Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](https://github.com/mgerhold/backseat/issues/321), approved by the project owner 2026-12-22): compile-time-only functions have no evaluation units; colliding unit names in copies of injected code get `#n`, numbered in injection order; the units of sites in static functions of anonymous types are named with their type, `class@3:5#1::comptime@4:20` ([§5](#5-evaluation-unit-and-results); [decision 0022 §9](0022-factories-and-identity.md#9-printing-and-numbering), [§10](0022-factories-and-identity.md#10-dumps)). The other rules of this record stay valid.
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.
