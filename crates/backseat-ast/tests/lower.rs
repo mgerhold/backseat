@@ -10,8 +10,8 @@
 use std::fmt::Write as _;
 
 use backseat_ast::{
-    Ast, BindingId, DeclId, DeclPosition, Expr, ExprId, IntValue, NodeId, ParamListId, Stmt, Token,
-    TokenSequence, TypeExpr, lower,
+    Ast, BindingId, DeclId, DeclPosition, Expr, ExprId, IntValue, NodeId, ParamList, ParamListId,
+    Stmt, Token, TokenSequence, TypeExpr, lower,
 };
 use backseat_base::{LineIndex, SourceMap};
 use backseat_syntax::{SyntaxKind, parse, parse_structure};
@@ -1329,6 +1329,33 @@ fn declarations_have_their_names_and_parameter_lists_their_parameters() {
     // A parameter list that does not exist has no parameters.
     let empty = Ast::new(ast.root_provenance().clone());
     assert_eq!(empty.params(pick.params()), []);
+}
+
+#[test]
+fn a_parameter_list_without_closing_paren_is_unclosed() {
+    let (_, ast) = lower_text(
+        "function closed(x: I32) ~> I32 { x }\n\
+         function empty() ~> I32 { 0 }\n\
+         function missing ~> I32 { 0 }\n\
+         function open(x: I32 ~> I32 { x }\n\
+         function recovered( ~> I32 { 0 }",
+    );
+    let lists: Vec<_> = ast
+        .functions()
+        .map(|(_, function)| {
+            let list = ast.param_list(function.params()).unwrap();
+            (list.params().len(), list.is_closed())
+        })
+        .collect();
+    // A missing parameter list is an empty, closed one. The recovery of the
+    // last list turns `~> I32` into an erroneous parameter (#311).
+    assert_eq!(
+        lists,
+        [(1, true), (0, true), (0, true), (1, false), (1, false)]
+    );
+    // A list created without source is closed.
+    assert!(ParamList::default().is_closed());
+    assert_eq!(ParamList::default(), ParamList::new());
 }
 
 #[test]

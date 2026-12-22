@@ -310,7 +310,8 @@ impl Lowerer<'_> {
     /// possibly next to a parameter) is a parameter without a name and with
     /// an erroneous type, both spanning the segment's non-trivia elements,
     /// so that the number of parameters stays the number of segments. A
-    /// missing parameter list is an empty one with the range `missing`.
+    /// list without `)` is [unclosed](ParamList::unclosed). A missing
+    /// parameter list is an empty one with the range `missing`.
     fn param_list(
         &mut self,
         list: Option<cst::ParameterList>,
@@ -356,9 +357,13 @@ impl Lowerer<'_> {
             };
             params.push(param);
         }
+        let list_node = if list.r_paren().is_some() {
+            ParamList::with_params(params)
+        } else {
+            ParamList::unclosed(params)
+        };
         let provenance = self.source(list.syntax().text_range());
-        self.ast
-            .alloc_param_list(ParamList::with_params(params), provenance)
+        self.ast.alloc_param_list(list_node, provenance)
     }
 
     /// Lowers a parameter: its name and its type, an error if the type is

@@ -220,10 +220,13 @@ impl ComptimeBlock {
 ///
 /// It is a node of its own so that it has an identity and a provenance (the
 /// parentheses).
-#[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct ParamList {
     /// The parameters in source order.
     params: Vec<ParamId>,
+    /// Whether the list ends with `)`; `false` if the `)` is missing in
+    /// erroneous source.
+    closed: bool,
 }
 
 impl ParamList {
@@ -233,16 +236,43 @@ impl ParamList {
         Self::with_params(Vec::new())
     }
 
-    /// Creates a parameter list with the given parameters, in source order.
+    /// Creates a parameter list with the given parameters, in source order,
+    /// that ends with `)`.
     #[must_use]
     pub const fn with_params(params: Vec<ParamId>) -> Self {
-        Self { params }
+        Self {
+            params,
+            closed: true,
+        }
+    }
+
+    /// Creates a parameter list with the given parameters, in source order,
+    /// whose `)` is missing in erroneous source.
+    #[must_use]
+    pub const fn unclosed(params: Vec<ParamId>) -> Self {
+        Self {
+            params,
+            closed: false,
+        }
     }
 
     /// The parameters in source order.
     #[must_use]
     pub fn params(&self) -> &[ParamId] {
         &self.params
+    }
+
+    /// Whether the list ends with `)`. A list whose `)` is missing in
+    /// erroneous source is not closed.
+    #[must_use]
+    pub const fn is_closed(&self) -> bool {
+        self.closed
+    }
+}
+
+impl Default for ParamList {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

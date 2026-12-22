@@ -139,6 +139,7 @@ fn parameters_of_main_are_reported_with_the_other_entry_point_diagnostics() {
         // An erroneous parameter is still a parameter.
         ("function main(x: Bogus) ~> I32 { 0 }", &["E0002", "E0006"]),
         ("function main(x, ) ~> I32 { 0 }", &["E0002"]),
+        ("function main(x) ~> I32 { 0 }", &["E0002"]),
     ] {
         let (_, db, _) = analyze(text);
         assert_eq!(
@@ -146,5 +147,31 @@ fn parameters_of_main_are_reported_with_the_other_entry_point_diagnostics() {
             expected,
             "{text}"
         );
+    }
+}
+
+#[test]
+fn a_parameter_list_of_main_without_closing_paren_is_only_a_syntax_error() {
+    // Regression test for #311: the parser's recovery turns `~> I32` into an
+    // erroneous parameter, but only the missing `)` is reported (decision
+    // 0005, §10), not `E0002`.
+    let (_, db, syntax_errors) =
+        analyze("function answer()~>I32{42}\nfunction main( ~> I32 {answer()}");
+    assert_eq!(syntax_errors, 1);
+    assert_eq!(codes(db.diagnostics().unwrap()), ["E0021"]);
+    assert_eq!(
+        db.diagnostics().unwrap()[0].message(),
+        "expected `)`, found `{`"
+    );
+    // The same with a real parameter before the missing `)`.
+    for text in [
+        "function main(x ~> I32 { 0 }",
+        "function main(x: I32 ~> I32 { 0 }",
+        "function main(x: I32, ~> I32 { 0 }",
+    ] {
+        let (_, db, syntax_errors) = analyze(text);
+        assert_eq!(syntax_errors, 1, "{text}");
+        assert_eq!(db.entry_point_diagnostics().unwrap(), [], "{text}");
+        assert_eq!(codes(db.diagnostics().unwrap()), ["E0021"], "{text}");
     }
 }
