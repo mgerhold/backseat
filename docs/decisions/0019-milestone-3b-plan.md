@@ -2,11 +2,11 @@
 
 ## Status
 
-*Proposed* ([#315](https://github.com/mgerhold/backseat/issues/315)). The project owner answered the planning questions of this record before drafting (2026-12-22, #315, section "Owner decisions (2026-12-22)" of the issue; the answers are numbered 1–15 there). The column "Source" in the overview records where each rule comes from: "owner (n)" is answer n on #315; "proposed" marks a rule that this record proposes and that the owner accepts or changes in the review. All spellings are provisional unless a rule says otherwise (#315).
+*Accepted* (approved by the project owner, 2026-12-22, [#315](https://github.com/mgerhold/backseat/issues/315)). The project owner answered the planning questions of this record before drafting (2026-12-22, #315, section "Owner decisions (2026-12-22)" of the issue; the answers are numbered 1–15 there). In the review of PR [#318](https://github.com/mgerhold/backseat/pull/318) (#315, comment "Owner preferences (review of PR #318, decision 0019)"), the owner decided that the identity after an injection is checked by a `backseat-sema` test and a `dump bir` snapshot (1), accepted the rules for compile-time-only functions of [§8](#8-factories) (2) and the naming details of [§12](#12-naming-convention) (3), decided that a class has no member scope and its members are reached through `This::` (4), and accepted all other proposed rules (5). The column "Source" in the overview records where each rule comes from: "owner (n)" is answer n on #315, "owner (review n)" answer n of the review; "proposed" marks a rule proposed by this record and accepted by the owner with it. All spellings are provisional unless a rule says otherwise (#315).
 
-This record plans the milestone (owner 1). It fixes the scope and the rules that the owner decided and proposes the rules that the plan cannot leave open. The details of each topic are decided by three topic records, written by later tasks ([Consequences](#consequences)): classes and type values, reflection, and factories and identity. Where this record and a topic record differ, the topic record amends this one explicitly.
+This record plans the milestone (owner 1). It fixes the scope and the rules that the plan cannot leave open. The details of each topic are decided by three topic records, written by later tasks ([Consequences](#consequences)): classes and type values, reflection, and factories and identity. Where this record and a topic record differ, the topic record amends this one explicitly.
 
-On acceptance, this record amends the roadmap (§5 and §5.2, and the note of §5.1 on the source-level edit API), [decision 0012](0012-milestone-3-slices.md) (the deliverables of 3b), [decision 0014](0014-transactions-and-compile-time-blocks.md) (blocks as scheduled actions §3), [decision 0016](0016-token-sequences-and-inject.md) (out-of-scope interpolation, the handle per literal §2, what may be injected §4), [decision 0017](0017-first-output-slice.md) (`E0054`, §2 and §11) and the [language design record](../language/language-design-decisions.md) (naming §2.1 and §2.3, §10, §13, §16); see [§16](#16-amendments). The roadmap changes are part of this record's pull request; the notes in the amended records and in the design record are added by the topic records that decide the details.
+This record amends the roadmap (§5 and §5.2, and the note of §5.1 on the source-level edit API), [decision 0012](0012-milestone-3-slices.md) (the deliverables of 3b), [decision 0014](0014-transactions-and-compile-time-blocks.md) (blocks as scheduled actions §3), [decision 0016](0016-token-sequences-and-inject.md) (out-of-scope interpolation, the handle per literal §2, what may be injected §4), [decision 0017](0017-first-output-slice.md) (`E0054`, §2 and §11) and the [language design record](../language/language-design-decisions.md) (naming §2.1 and §2.3, §10, §13, §16); see [§16](#16-amendments). Each amended record has a dated note in its Status; the design record has notes in the amended sections.
 
 ## Context
 
@@ -40,19 +40,19 @@ Guiding principle, as in decisions 0005, 0009, 0013 and 0017: **accept the small
 | # | Question | Rule | Source |
 | --- | --- | --- | --- |
 | 1 | Slicing and records | one milestone 3b (roadmap §5.2); this planning record plus one record per topic: classes and type values, reflection, factories and identity | owner (1) |
-| 2 | Classes | `class Name { … }` among the declarations, with fields, class-level `comptime` blocks and static functions; no instances | owner (2), proposed (syntax details, lookup, injected classes) |
+| 2 | Classes | `class Name { … }` among the declarations, with fields, class-level `comptime` blocks and static functions; no instances | owner (2; review 4: lookup), proposed (syntax details, injected classes) |
 | 3 | Type of types | the built-in type `Type`; a type name in an expression is a value of type `Type`; `Type` values are compile-time-only | owner (3), proposed (values, runtime use) |
 | 4 | Type positions | names (including compile-time names holding a type and factory parameters) and compile-time calls such as `Box(I32)`; each call is its own factory invocation | owner (4), proposed (evaluation sites) |
 | 5 | Reflection | four intrinsics: `field_count`, `field_type`, `field_name`, `same_type`, returning `I32`, `Type` or `TokenSequence`; no `ClassInfo`/`FieldInfo` | owner (5), proposed (signatures, order, errors) |
 | 6 | Splicing | `$(…)` inside a token-sequence literal splices a compile-time value; `I32`, named `Type` and `TokenSequence` values may be spliced | owner (6), proposed (what may be spliced, evaluation) |
 | 7 | "Introduced so far" | a class is built sequentially: a block sees the members written before it and earlier injections; the module keeps decision 0016 §8 | owner (7), proposed (state of a class seen from outside) |
-| 8 | Factories | compile-time-only functions (any `Type` in the signature) returning an anonymous `class { … }`; their parameters are compile-time values (amends `E0054`) | owner (8), proposed (evaluation per call, `E0038`) |
+| 8 | Factories | compile-time-only functions (any `Type` in the signature) returning an anonymous `class { … }`; their parameters are compile-time values (amends `E0054`) | owner (8; review 2: evaluation per call, `E0038`, `TokenSequence`) |
 | 9 | Sharing | the built-in intrinsic `memoize(F)`, keyed by the arguments (type identity or `I32` value) | owner (9), proposed (call forms, scope of the table) |
 | 10 | Identity | creating a fresh type is a logged action per evaluation site and occurrence; re-analysis reuses the logged type | owner (10), proposed (key, lifetime of the log) |
 | 11 | Static calls and code generation | `Point::seen()`; no class values in LLVM; static functions lowered as ordinary functions with generated symbol names | owner (11, 14), proposed (symbol names, paths) |
-| 12 | Naming convention | enforced as an error, both halves | owner (13), proposed (what counts as type-valued, caseless names, extern names) |
+| 12 | Naming convention | enforced as an error, both halves | owner (13; review 3: what counts as type-valued, caseless names, extern names, one code) |
 | 13 | Edit API | deferred; the roadmap §5.1 note is amended | owner (12), proposed (target milestone) |
-| 14 | Reference program | `examples/reflect.bs`, exit status `1`, plus companion fixtures (module half of C3, freshness, `memoize`, identity) | owner (15), proposed (fixture programs) |
+| 14 | Reference program | `examples/reflect.bs`, exit status `1`, plus companion fixtures (module half of C3, freshness, `memoize`, identity) | owner (15; review 1: how identity is checked), proposed (fixture programs) |
 | 15 | Diagnostics | new codes `E0055`–`E0060`; extended meanings of existing codes | owner (13: an error), proposed (codes, stages) |
 | 16 | Amendments | the roadmap and decisions 0009, 0012, 0014, 0016 and 0017; the language design record | proposed |
 | 17 | Out of scope | instances, receivers, `Bool` and operators, the reflection hierarchy, the edit API, `std` paths, UFCS | owner (2, 5, 9, 12; #316), proposed (list) |
@@ -77,7 +77,7 @@ Guiding principle, as in decisions 0005, 0009, 0013 and 0017: **accept the small
   - a **class-level compile-time block** `comptime { … }`, with the rules of module-level blocks (decision 0013 §2: expression statements, no bindings), named `comptime@L:C` like them.
 - **Not members in 3b** (proposed): nested classes, extern declarations and access modifiers (`public`, `private`, `protected`); each is "not supported yet" (`E0023`). Members are private by default in the design (§6), but without instances and without modules there is nothing that access control could protect yet.
 - **Namespace** (proposed): classes share the namespace of the file with functions and extern declarations (decision 0005 §5, decision 0017 §6); a class and a function with the same name are `E0004`. The members of one class share one member namespace: two fields, two static functions or a field and a static function with the same name are `E0004` (design record §2.1: "Member names must resolve unambiguously").
-- **Lookup inside a class** (proposed): a plain name inside a class (in a static function's body, a block or a field type) does **not** find the class's members; it is looked up as in a module-level function (bindings, parameters, the file's declarations, the built-in scope). Members are reached through a path: `This::helper()` or `Point::helper()` ([§11](#11-static-calls-and-code-generation)). One lookup rule avoids a member scope whose fields would be names without values.
+- **Lookup inside a class** (owner, review 4): a plain name inside a class (in a static function's body, a block or a field type) does **not** find the class's members; it is looked up as in a module-level function (bindings, parameters, the file's declarations, the built-in scope). Members are reached through a path, inside the class preferably `This::helper()` ([§11](#11-static-calls-and-code-generation)); `Point::helper()` is valid as well. One lookup rule avoids a member scope whose fields would be names without values. A future linter flags `Point::…` inside `class Point` and suggests `This::…` ([§17](#17-out-of-scope)).
 - **`This`** (design record §2.1; proposed resolution): inside a class, the name `This` denotes the enclosing class, as a value of type `Type` and in type positions. It is a name, not a keyword: outside a class it is an unresolved name (`E0005`, with the note `` `This` is only available inside a class ``). In an anonymous class ([§8](#8-factories)) it denotes the anonymous class.
 - **Injection into a class** (owner 6, 7; proposed scope): `inject` called during the run of a class-level block inserts into that class, after the block and after the members that its run injected before (the originating call site of decision 0016 §7, now a class block). The tokens are parsed as **class members**: fields and static functions. Injected compile-time blocks are rejected as at the module level (`E0023`, decision 0016 §4); nested classes and extern declarations are not members.
 - **Injected classes** (proposed; amends decision 0016 §4): at the module level, `inject` may generate class declarations, as it may generate functions and extern declarations (decision 0017 §3). The reason of decision 0017's review (B) applies: a class has a name and a provenance like a function, and rejecting it needs a reason of its own. A compile-time block inside an injected class is rejected like an injected module-level block (`E0023`). The module-level companion fixture needs it ([§14](#14-reference-program-and-companion-fixtures)).
@@ -164,9 +164,9 @@ Guiding principle, as in decisions 0005, 0009, 0013 and 0017: **accept the small
   ```
 
 - **Anonymous class expression** (proposed): `class { members }` is an expression of type `Type`. Its members are fields and static functions; a compile-time block in it is "not supported yet" (`E0023`). Evaluating it **creates a fresh nominal type** (a host action, architecture [§6](../architecture/architecture.md#6-semantic-state-management): "Create a fresh nominal type"), with the fields' type positions evaluated as part of the creation ([§4](#4-type-positions)). It may stand in any compile-time context, not only in factories; in a runtime context of a function reachable at runtime it is `E0048`.
-- **Compile-time parameters** (owner 8): the parameters of a compile-time-only function are **compile-time values**. They may be used in compile-time contexts of its body, including the type positions of an anonymous class. This **amends `E0054`** of decision 0017 for such functions; it stays for parameters of every other function. Proposed: the amendment covers every compile-time-only function, including those that are compile-time-only through `TokenSequence`.
-- **Evaluation per call** (proposed): the body of a compile-time-only function runs only at compile time, so its `comptime` expressions and `comptime let` initializers are evaluated **as part of each call**, in the running frame, not as evaluation sites at BIR construction. Otherwise a compile-time context that uses a parameter would have no value for it.
-- **Bindings** (proposed): in a compile-time-only function, a `comptime let` binding may also be used in runtime contexts of the body (`E0038` is not reported there): the body never runs natively, so the boundary that `E0038` protects does not exist in it.
+- **Compile-time parameters** (owner 8): the parameters of a compile-time-only function are **compile-time values**. They may be used in compile-time contexts of its body, including the type positions of an anonymous class. This **amends `E0054`** of decision 0017 for such functions; it stays for parameters of every other function. The amendment covers (owner, review 2) every compile-time-only function, including those that are compile-time-only through `TokenSequence`.
+- **Evaluation per call** (owner, review 2): the body of a compile-time-only function runs only at compile time, so its `comptime` expressions and `comptime let` initializers are evaluated **as part of each call**, in the running frame, not as evaluation sites at BIR construction. Otherwise a compile-time context that uses a parameter would have no value for it.
+- **Bindings** (owner, review 2): in a compile-time-only function, a `comptime let` binding may also be used in runtime contexts of the body (`E0038` is not reported there): the body never runs natively, so the boundary that `E0038` protects does not exist in it.
 - **Fresh identity** (design record §10, criterion C7): every evaluation of a class expression creates a new type, so independent invocations of a factory yield distinct nominal types: `same_type(Box(I32), Box(I32))` is `0`.
 
 ### 9. Sharing: `memoize`
@@ -202,15 +202,15 @@ Guiding principle, as in decisions 0005, 0009, 0013 and 0017: **accept the small
 - **Enforced as an error, both halves** (owner 13; design record [§2.1](../language/language-design-decisions.md#21-core-spellings) and [§2.3](../language/language-design-decisions.md#23-lexical-structure)):
   - **uppercase:** names of types (classes) and of **type-producing** functions;
   - **lowercase:** ordinary functions, parameters and bindings, and fields.
-- **Type-valued names** (proposed): the rule follows what a name denotes, not its declaration kind:
+- **Type-valued names** (owner, review 3): the rule follows what a name denotes, not its declaration kind:
   - a **parameter** of type `Type` (`T: Type`) is uppercase; other parameters are lowercase;
   - a **`comptime let` binding** whose value has type `Type` (`comptime let A = Box(I32);`) or is a type-producing function (`comptime let SharedBox = memoize(Box);`) is uppercase; other bindings are lowercase;
   - a **function or static function** whose return type is `Type` is uppercase (it produces a type); other functions are lowercase;
   - a **field** is lowercase, whatever its type.
-- **Case of a name** (proposed): the first character that is not `_` decides. It is uppercase if it has the Unicode property `Uppercase` or is titlecase, lowercase if it has the property `Lowercase`. A name whose deciding character is caseless (a CJK letter, or none, as in `_1`) satisfies both rules.
-- **Exceptions** (proposed): the names of **extern functions** are C symbols, written verbatim (decision 0017 §6), and are not checked. Names whose type has an error are not checked, to avoid cascades.
-- **Code** (proposed): one new code, **`E0055`**, for both halves, because the fix is the same (rename), reported by name resolution at the name in its declaration; for bindings, after the initializer's type is known. Message: ``function `answer` must start with a lowercase letter``, help: ``rename it to `answer` `` with the converted first letter.
-- **Existing programs** (proposed): tests that shadow built-in names with ordinary declarations (`function I32`, `comptime let I32`, `function TokenSequence` in `backseat-sema` tests) become `E0055` errors and are changed by the implementing task. Examples and fixtures follow the convention already.
+- **Case of a name** (owner, review 3): the first character that is not `_` decides. It is uppercase if it has the Unicode property `Uppercase` or is titlecase, lowercase if it has the property `Lowercase`. A name whose deciding character is caseless (a CJK letter, or none, as in `_1`) satisfies both rules.
+- **Exceptions** (owner, review 3): the names of **extern functions** are C symbols, written verbatim (decision 0017 §6), and are not checked. Names whose type has an error are not checked, to avoid cascades.
+- **Code** (owner, review 3): one new code, **`E0055`**, for both halves, because the fix is the same (rename), reported by name resolution at the name in its declaration; for bindings, after the initializer's type is known. Message: ``function `answer` must start with a lowercase letter``, help: ``rename it to `answer` `` with the converted first letter.
+- **Existing programs** (owner, review 3): tests that shadow built-in names with ordinary declarations (`function I32`, `comptime let I32`, `function TokenSequence` in `backseat-sema` tests) become `E0055` errors and are changed by the implementing task. Examples and fixtures follow the convention already.
 
 ### 13. The source-level edit API
 
@@ -314,7 +314,7 @@ function main() ~> I32 {
 }
 ```
 
-The program exits with status 1 whether or not the type is reused: a type value cannot leave the analysis that created it (it cannot be transferred, and a `comptime let` value cannot leave its function), so no program can compare the types of two analyses. Proposed: the fixture checks the run, and a test of `backseat-sema` checks the identity, by comparing the type that both analyses bind to `A` and by counting the created types (one). A `dump bir` snapshot shows a single `get` function.
+The program exits with status 1 whether or not the type is reused: a type value cannot leave the analysis that created it (it cannot be transferred, and a `comptime let` value cannot leave its function), so no program can compare the types of two analyses. Owner (review 1): the fixture checks the run, and a test of `backseat-sema` checks the identity, by comparing the type that both analyses bind to `A` and by counting the created types (one). A `dump bir` snapshot shows a single `get` function.
 
 #### Rejected programs
 
@@ -340,15 +340,15 @@ The program exits with status 1 whether or not the type is reused: a type value 
 
 ### 16. Amendments
 
-On acceptance (the notes in the amended records are added by the topic records, [Consequences](#consequences)):
+Each amended record has a dated note in its Status that links the section of this record:
 
-- **[Roadmap](../architecture/roadmap.md)** (part of this pull request): the §5 note names this record; §5.2 gets the refined deliverables, the reference program, the precise acceptance criteria and the exclusions; the note of §5.1 on the edit API is amended ([§13](#13-the-source-level-edit-api)).
+- **[Roadmap](../architecture/roadmap.md):** the §5 note names this record; §5.2 gets the refined deliverables, the reference program, the precise acceptance criteria and the exclusions; the note of §5.1 on the edit API is amended ([§13](#13-the-source-level-edit-api)).
 - **[Decision 0012](0012-milestone-3-slices.md) §2:** the deliverables of 3b are refined as decision 0012's Consequences anticipated; C3 and C7 keep their texts.
 - **[Decision 0014](0014-transactions-and-compile-time-blocks.md) §3:** the action runs class-level blocks too, in source order with the module-level ones ([§7](#7-introduced-so-far)).
 - **[Decision 0016](0016-token-sequences-and-inject.md):** interpolation, which its Context left to 3b, is splicing ([§6](#6-splicing)); a literal with splices creates a sequence per evaluation (§2); `inject` may generate classes at the module level and fields and static functions in a class (§4).
 - **[Decision 0017](0017-first-output-slice.md) §2 and §11:** `E0054` is not reported for parameters of compile-time-only functions ([§8](#8-factories)).
-- **[Decision 0009](0009-compile-time-expressions.md) §7 and §8** (proposed): `E0038` is not reported in compile-time-only functions; `E0040` does not apply to memoized factories.
-- **[Language design record](../language/language-design-decisions.md):** §2.1 and §2.3 (the naming convention is enforced, `class` is a keyword, `::` a token), §10 (`memoize` as a provisional built-in intrinsic; type positions), §13 (the 3b reflection subset), §15 (splicing), §16 (the sequential class subset). Section §25 is not changed by this record.
+- **[Decision 0009](0009-compile-time-expressions.md) §7, §8 and §9:** compile-time sites in compile-time-only functions are evaluated on each call; `E0038` is not reported in compile-time-only functions; `E0040` does not apply to memoized factories.
+- **[Language design record](../language/language-design-decisions.md):** §2.1 and §2.3 (the naming convention is enforced, `class` is a keyword, `::` a token), §10 (`memoize` as a provisional built-in intrinsic; type positions), §13 (the 3b reflection subset), §15 (splicing), §16 (the sequential class subset). Notes in these sections link here; §25 is not changed by this record.
 - **Development §6.1** lists the new codes when the implementing tasks add them.
 
 ### 17. Out of scope
@@ -360,6 +360,7 @@ On acceptance (the notes in the amended records are added by the topic records, 
 - **The source-level edit API** ([§13](#13-the-source-level-edit-api)).
 - **`std` paths** (`std::comptime::memoize`): no standard library.
 - **Universal function call syntax:** an open question tracked by [#316](https://github.com/mgerhold/backseat/issues/316); not part of 3b.
+- **Lints:** a future linter flags `Point::…` inside `class Point` and suggests `This::…` (owner, review 4). This is future lint work, not a task of 3b.
 - **Lifecycle hooks, modules and multi-file programs** (Milestone 3c), **hygiene** (Milestone 4), inheritance, concepts and access modifiers.
 
 ### Grammar
@@ -416,12 +417,12 @@ The owner chose among options on #315; the alternatives below are the options th
 
 ## Consequences
 
-- **Documents changed with this record:** the roadmap (§5, §5.1, §5.2), the README's "next" sentence and the book's summary. The notes in decisions 0009, 0012, 0014, 0016 and 0017, the language design record (§2.1, §2.3, §10, §13, §15, §16) and development §6.1 follow with the topic records and implementing tasks.
-- **Topic records** (written after this record is accepted; each starts with owner questions, as for 0013–0016):
+- **Documents changed with this record:** the roadmap (§5, §5.1, §5.2), the README's "next" sentence and the book's summary. Notes in decisions 0009, 0012, 0014, 0016 and 0017 and in the language design record (§2.1, §2.3, §10, §13, §15, §16) record the amendments; development §6.1 follows with the implementing tasks.
+- **Topic records** (written next; each starts with owner questions, as for 0013–0016):
   1. **Classes and type values:** class syntax and members, `Type` and type values, type positions as evaluation sites, `This`, `::` and paths, class values (`E0058`), static functions and their symbols, the naming convention (`E0055`, `E0059`), formatting (an amendment of decision 0008), dumps and document symbols.
   2. **Reflection:** the intrinsics (`E0056`), splicing (`E0057`), class-level blocks in the construction order, injection into classes and injected classes, the state of a partially built class. Depends on 1.
   3. **Factories and identity:** anonymous class expressions, compile-time-only functions (the `E0054` and `E0038` amendments, evaluation per call), the creation log, `memoize` (`E0060`, the `E0040` amendment). Depends on 1.
-- **Proposed implementation tasks** (the epic, stories and tasks are created after this record and the topic records are accepted, #315). Every task adds its diagnostics, tests and documentation:
+- **Proposed implementation tasks** (the epic, stories and tasks are created after the topic records are accepted, #315). Every task adds its diagnostics, tests and documentation:
   1. **Syntax:** `class` and `::`; class declarations, fields, members and their recovery; type positions with calls; paths; anonymous class expressions; splices in token sequences; the lossless corpus. Depends on records 1–3.
   2. **AST:** the new nodes with IDs and provenance, lowering, the AST dump. Depends on 1.
   3. **Classes and type values in sema:** `Type` and type handles in the interpreter, type positions as sites, classes in the namespace, `This`, paths, static functions in BIR and LLVM with generated symbols, `E0055`, `E0058`, `E0059` and the extended existing codes. Depends on 2.

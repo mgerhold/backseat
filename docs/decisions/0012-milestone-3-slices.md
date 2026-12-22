@@ -4,6 +4,8 @@
 
 *Accepted* (approved by the project owner, 2026-12-14, [#219](https://github.com/mgerhold/backseat/issues/219)). The project owner decided to split Milestone 3 while planning it ([#189](https://github.com/mgerhold/backseat/issues/189), 2026-12-14) and answered the questions of this record before drafting ([#197](https://github.com/mgerhold/backseat/issues/197), comment "Owner preferences", 2026-12-14).
 
+Amended 2026-12-22 (by [decision 0019](0019-milestone-3b-plan.md), [#315](https://github.com/mgerhold/backseat/issues/315), approved by the project owner 2026-12-22): the deliverables of Milestone 3b are refined in roadmap §5.2, as the [Consequences](#consequences) anticipated ([decision 0019 §1](0019-milestone-3b-plan.md#1-roadmap-and-records)); criteria C3 and C7 keep their texts.
+
 The column "Source" in the overview records where each answer came from.
 
 ## Context
