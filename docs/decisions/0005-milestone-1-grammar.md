@@ -18,6 +18,8 @@ Amended 2026-12-14 (by [decision 0013](0013-compile-time-blocks.md), [#198](http
 
 Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#199](https://github.com/mgerhold/backseat/issues/199), approved by the project owner 2026-12-15): the tokens `` `{ `` and `` }` `` of token-sequence literals ([§7](#7-punctuation-and-symbol-characters), [§8](#8-grammar)), the built-in type `TokenSequence` ([§5](#5-i32)), and the matching of `{ … }` and `` `{ … }` `` by kind in the structural stage ([§10](#10-stage-split-and-core-operator-environment)). The other rules of this record stay valid.
 
+Amended 2026-12-22 (by [decision 0020](0020-classes-and-type-values.md), [#319](https://github.com/mgerhold/backseat/issues/319), approved by the project owner 2026-12-22): classes of Milestone 3b. `class`, `public`, `private` and `protected` become keywords ([§4](#4-keywords)), `::` becomes a two-character token ([§7](#7-punctuation-and-symbol-characters)), the grammar gains class declarations, fields, paths and type positions with calls, paths and anonymous classes ([§8](#8-grammar)), and `class` becomes a synchronization point of the structural parser ([§10](#10-stage-split-and-core-operator-environment)). The other rules of this record stay valid.
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended by the decisions of the features that need them, and they must not be read as long-term language semantics. The other rules are intended to remain valid when the language grows.
 
 Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): parameters `name: Type`, extern declarations `unsafe extern function …;` and `unsafe { … }` blocks of Milestone 3a.1. `unsafe` and `extern` become keywords ([§4](#4-keywords)), `Punct(:)` separates a parameter's name and type ([§7](#7-punctuation-and-symbol-characters)), the grammar gains parameters, extern declarations and unsafe blocks, and "parameters are not supported yet" is removed ([§8](#8-grammar)); `unsafe` and `extern` become synchronization points of the structural parser ([§10](#10-stage-split-and-core-operator-environment)). The other rules of this record stay valid.
@@ -115,6 +117,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §1 reserves `comptime` and `let`.
 - *Milestone 3a:* [decision 0013](0013-compile-time-blocks.md) §6 reserves `unit` (provisional).
 - *Milestone 3a.1:* [decision 0017](0017-first-output-slice.md#grammar) reserves `unsafe` and `extern`.
+- *Milestone 3b:* [decision 0020](0020-classes-and-type-values.md#2-parsing-and-recovery) reserves `class`, `public`, `private` and `protected`.
 
 ### 5. `I32`
 
@@ -188,6 +191,7 @@ The range check is semantic and not lexical because the permitted range depends 
 - *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §2 makes `;` the dedicated token `Semicolon`; `=` stays a `Punct`.
 - *Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §1: a backtick immediately followed by `{` is the token `` `{ ``, and `}` immediately followed by a backtick is the token `` }` ``; they open and close a token-sequence literal. Every other backtick stays a `Punct`. Both join the fixed multi-character symbol tokens named below.
 - *Milestone 3a.1:* [decision 0017 §2](0017-first-output-slice.md#2-function-parameters): `:` stays a `Punct`; the structural parser accepts it between a parameter's name and its type.
+- *Milestone 3b:* [decision 0020 §8](0020-classes-and-type-values.md#8-paths): `::` is a two-character token (longest match), like `~>`.
 - **Every other ASCII graphic character** that is not a letter, digit, `_` or one of the punctuation tokens above becomes a **single-character `Punct` token**, without a lexical diagnostic. Adjacent `Punct` tokens are not combined: `+=` is `Punct(+)` followed by `Punct(=)`. Whether two tokens are adjacent (written without trivia in between) is visible from their ranges.
 - `//` and `/*` start comments and take precedence over `Punct(/)`.
 - `Punct` tokens are rejected by the parser that meets them: by the structural parser outside function bodies, and by the expression stage inside them ("unsupported operator `+`"). The lexer does not decide which symbol characters form operators.
@@ -249,6 +253,7 @@ arguments      = expression , { "," , expression } , [ "," ] ;
 - **Block:** contains at most one expression, the **tail expression**, which is the function's result. There are no statements and **no separators** in Milestone 1: `;` is a `Punct` and therefore rejected, and two expressions in a row (`{ 1 2 }`) are a syntax error ("expected `}`"). *Amendment:* a `;` anywhere in a body (after the tail expression as in `{ 42; }`, alone, or inside an argument list) has the dedicated message "`;` is not supported yet; the last expression of a body is its value", labeled on the `;`; every other `Punct` is an unsupported operator. The meaning of `;`, statements and `{ 42; }` is decided with the features that introduce them. An empty block is syntactically valid ([§9](#9-body-without-a-tail-expression)).
   *Milestone 2:* [decision 0009](0009-compile-time-expressions.md) §3 adds `comptime let` statements before the tail expression; every other `;` keeps the dedicated message above.
   *Milestone 3a:* [decision 0013](0013-compile-time-blocks.md) §1 adds compile-time blocks among the declarations, expression statements and the `unit` literal, and removes the dedicated `;` message.
+  *Milestone 3b:* [decision 0020](0020-classes-and-type-values.md#grammar) adds class declarations with fields, static functions and blocks, paths `Point::seen()`, and type positions with calls, paths and anonymous class expressions.
   *Milestone 3a.1:* [decision 0017](0017-first-output-slice.md#grammar) allows parameters `name: Type` (removing "parameters are not supported yet"), extern declarations without a body and `unsafe { … }` blocks.
 - **Expressions:** an integer literal, a name, or a call.
   - **Bare function names are valid expressions** (owner decision). A name that resolves to a function denotes that function as a value of a function type; it is not called implicitly. `function main() ~> I32 { answer }` is therefore a return type mismatch, not a syntax error.
@@ -289,6 +294,8 @@ The wording says nothing about a unit type or about what an empty block evaluate
 | call | postfix | `expression "(" [ expression { "," expression } ] ")"` | the only operator; repeated postfix application associates to the left (`f()()` is `(f())()`) |
 
 Literals and names are atoms of the Pratt parser, not operators. Without the call entry, `answer()` is rejected ("unsupported operator `(`"), which shows that the call grammar comes from the environment (#69).
+
+*Milestone 3b:* [decision 0020 §2](0020-classes-and-type-values.md#2-parsing-and-recovery): `class` starts a declaration at the top level and is a synchronization point; a class body is parsed structurally, with recovery at `;`, member keywords and `}`.
 
 *Milestone 3a.1:* [decision 0017](0017-first-output-slice.md#grammar): `unsafe` and `extern` start declarations at the top level and are synchronization points like `function` and `comptime`; an erroneous parameter is skipped up to the next `,` or `)`; the expression stage parses the contents of an unsafe block recursively.
 
