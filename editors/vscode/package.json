@@ -16,9 +16,6 @@
   "categories": [
     "Programming Languages"
   ],
-  "activationEvents": [
-    "onLanguage:backseat"
-  ],
   "main": "./out/extension.js",
   "contributes": {
     "languages": [
