@@ -2,9 +2,9 @@
 
 ## Status
 
-*Proposed* ([#320](https://github.com/mgerhold/backseat/issues/320)). This is the second topic record of [decision 0019](0019-milestone-3b-plan.md) ("reflection", [Consequences](0019-milestone-3b-plan.md#consequences), record 2). Decisions 0019 and [0020](0020-classes-and-type-values.md) and the owner's answers on [#315](https://github.com/mgerhold/backseat/issues/315) and [#319](https://github.com/mgerhold/backseat/issues/319) are binding and are not decided again here. The project owner answered the questions of this record before drafting (#320, comment "Owner preferences (before drafting, 2026-12-22)"; the answers are numbered 1–11 there), and decided the spellings `FieldType` and `Memoize` (#320, comment on #319 answer 11). The column "Source" in the overview records where each rule comes from: "0019 §n" and "0020 §n" are rules of those records, restated so that this record is complete; "owner #320 (n)" is answer n before drafting; "proposed" marks a rule proposed by this record. All spellings are provisional unless a rule says otherwise (#315).
+*Accepted* (approved by the project owner, 2026-12-22, [#320](https://github.com/mgerhold/backseat/issues/320)). This is the second topic record of [decision 0019](0019-milestone-3b-plan.md) ("reflection", [Consequences](0019-milestone-3b-plan.md#consequences), record 2). Decisions 0019 and [0020](0020-classes-and-type-values.md) and the owner's answers on [#315](https://github.com/mgerhold/backseat/issues/315) and [#319](https://github.com/mgerhold/backseat/issues/319) are binding and are not decided again here. The project owner answered the questions of this record before drafting (#320, comment "Owner preferences (before drafting, 2026-12-22)"; the answers are numbered 1–11 there), and decided the spellings `FieldType` and `Memoize` (#320, comment on #319 answer 11). In the review of PR [#323](https://github.com/mgerhold/backseat/pull/323) (#320, comment "Owner preferences (review of PR #323, decision 0021)"), the owner accepted that a field type requested before construction reaches the field is fixed at the request (1), extended the formatting of splices to name positions (2), and accepted all other proposed rules (3). The column "Source" in the overview records where each rule comes from: "0019 §n" and "0020 §n" are rules of those records, restated so that this record is complete; "owner #320 (n)" is answer n before drafting, "owner #320 (review n)" answer n of the review; "proposed" marks a rule proposed by this record and accepted by the owner with it. All spellings are provisional unless a rule says otherwise (#315).
 
-This record amends [decision 0008](0008-formatting-rules.md) (§4, literals with splices and with class members), [decision 0016](0016-token-sequences-and-inject.md) (§1, §2, §4, §5, §6, §8), [decision 0019](0019-milestone-3b-plan.md) (§5, §6, §7, §15, Grammar), [decision 0020](0020-classes-and-type-values.md) (§4, §7, §12, §14), and, in smaller points, [decision 0005](0005-milestone-1-grammar.md) (§7), [decision 0014](0014-transactions-and-compile-time-blocks.md) (§3) and the [language design record](../language/language-design-decisions.md) (§13, §15, §16). The amendment texts are in [§17](#17-amendments); they are applied to the amended documents when this record is accepted. The third topic record, **record 3** (factories and identity, [#321](https://github.com/mgerhold/backseat/issues/321)), builds on this one.
+This record amends [decision 0008](0008-formatting-rules.md) (§4, literals with splices and with class members), [decision 0016](0016-token-sequences-and-inject.md) (§1, §2, §4, §5, §6, §8), [decision 0019](0019-milestone-3b-plan.md) (§5, §6, §7, §15, Grammar), [decision 0020](0020-classes-and-type-values.md) (§4, §7, §12, §14), and, in smaller points, [decision 0005](0005-milestone-1-grammar.md) (§7), [decision 0014](0014-transactions-and-compile-time-blocks.md) (§3) and the [language design record](../language/language-design-decisions.md) (§13, §15, §16). The amended documents carry dated notes that link the sections of this record ([§17](#17-amendments)). The third topic record, **record 3** (factories and identity, [#321](https://github.com/mgerhold/backseat/issues/321)), builds on this one.
 
 ## Context
 
@@ -47,20 +47,20 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017, 0019 and 0020: **acce
 | # | Question | Rule | Source |
 | --- | --- | --- | --- |
 | 1 | Intrinsics | `field_count`, `FieldType`, `field_name`, `same_type` in the built-in scope; compile-time-only; intrinsic terminators; host methods for the first three, handle comparison for `same_type` | 0019 §5, 0020 §10; proposed (BIR, host, non-classes) |
-| 2 | Errors of the intrinsics | index out of range is `E0056`; `FieldType` on a field whose type has an error fails without a diagnostic of its own; `field_count` still counts it | 0019 §5; owner #320 (6); proposed (non-classes, cycles, note) |
+| 2 | Errors of the intrinsics | index out of range is `E0056`; `FieldType` on a field whose type has an error fails without a diagnostic of its own; `field_count` still counts it | 0019 §5; owner #320 (6; review 1: cycles); proposed (non-classes, note) |
 | 3 | The splice token | `$(` is one two-character token (longest match); `$ (` is not a splice | owner #320 (7) |
 | 4 | Parsing splices | a splice belongs to the innermost literal; it runs to its matching `)`; its expression is parsed by the expression stage and has the context of its literal | 0019 §6; proposed (matching, recovery, context) |
 | 5 | Evaluating splices | left to right, each time the literal is evaluated; a host method creates a new sequence; tokens are never lexed again | 0019 §6; proposed (host method, no re-lexing) |
 | 6 | What may be spliced | `I32` (not negative), `TokenSequence`, named `Type`; everything else `E0057` | 0019 §6; proposed (messages) |
 | 7 | Host-created sequences | the handle table holds literals, splice results and `field_name` results; it only grows within an input revision | proposed (amends 0016 §2) |
 | 8 | Provenance | tokens created by a splice point to the `$(…)`; tokens taken over from a sequence keep their spans; a token without a span gets the splice's | owner #320 (11); proposed (tokens without a span, node spans) |
-| 9 | Construction order | construction walks the file in source order; it fixes each field's type when it reaches the field and runs each block when it reaches it; a field's type is fixed once | 0019 §7; owner #320 (1); proposed (names too, early requests, transactions) |
+| 9 | Construction order | construction walks the file in source order; it fixes each field's type when it reaches the field and runs each block when it reaches it; a field's type is fixed once | 0019 §7; owner #320 (1; review 1: early requests); proposed (names too, transactions) |
 | 10 | A partially built class | its written members up to its first unfinished block, plus its committed and running injections; a failed block counts as finished | 0019 §7; owner #320 (2, 4); proposed (one state per class) |
 | 11 | Injection into a class | parsed as class members; inserted after the block and its earlier injections; field types fixed at insertion; `FuncId`s in member order; an empty injection is `E0021` | 0019 §2; proposed (details) |
 | 12 | Duplicates in a class | an injection is checked against the members introduced so far; a **written** member after the block that repeats an injected name is the duplicate | owner #320 (3); proposed (exclusion, labels) |
 | 13 | Injected classes | parsed with the member rules; fields fixed at insertion; duplicates among their members reject the injection | 0019 §2; proposed |
 | 14 | Names not introduced yet | `E0059` gets the later-block hint of 0016 §8, and a "written after the block" hint; field types and field sites keep their diagnostics like blocks | owner #320 (2, 5); proposed (texts, field sites, `E0006`) |
-| 15 | Formatting and highlighting | a splice is a unit where an expression or a type may stand; literals with class members are formatted as class bodies; splices are embedded code in the TextMate grammar | owner #320 (8, 9, 10); proposed (details) |
+| 15 | Formatting and highlighting | a splice is a unit where an expression, a type or a name may stand; literals with class members are formatted as class bodies; splices are embedded code in the TextMate grammar | owner #320 (8, 9, 10; review 2: names); proposed (details) |
 | 16 | Open for record 3 | names and provenance of copies of a literal injected more than once | flagged, not decided |
 | 17 | Amendments | decisions 0005, 0008, 0014, 0016, 0019, 0020; the language design record | proposed |
 
@@ -110,7 +110,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017, 0019 and 0020: **acce
   - **Types that are not classes** (proposed): ``field index 0 is out of range for `I32`, which has no fields``, with the note `only classes have fields`.
   - **Fields written later** (proposed): if the class has written fields after its first unfinished block ([§10](#10-the-state-of-a-partially-built-class)), the note ``a class is built in source order; fields written after `comptime@4:5` are not introduced yet`` names that block.
 - **A field whose type has an error** (owner #320 (6)): `FieldType` on a field whose fixed type is the error type (`a: Nope;`, a failed site, a cycle) **fails the evaluation without a diagnostic of its own**, and a block rolls back. Only the field's own error is shown. Proposed mechanism: the host returns `HostError::HasErrors`, which decisions 0010 §8 and 0014 §7 already define as a failure without a diagnostic. `field_count` still counts the field, and `field_name` still returns its name.
-- **Cycles** (proposed): fixing a field's type can request the type of a field that is being fixed (`class P { a: FieldType(This, 0); }`). The active stack of decision 0010 §7 gains the entry *fixing the type of field f*; a request for a field whose entry is on the stack closes a cycle. It is reported once as **`E0041`** ("compile-time evaluation depends on its own result"), with the primary label on the type position of the field that is first in source order and the chain of sites as the note (`cycle: type@1:14 → type@1:14`). The fields on the cycle get the error type.
+- **Cycles** (owner #320 (review 1); mechanism proposed): fixing a field's type can request the type of a field that is being fixed (`class P { a: FieldType(This, 0); }`). The active stack of decision 0010 §7 gains the entry *fixing the type of field f*; a request for a field whose entry is on the stack closes a cycle. It is reported once as **`E0041`** ("compile-time evaluation depends on its own result"), with the primary label on the type position of the field that is first in source order and the chain of sites as the note (`cycle: type@1:14 → type@1:14`). The fields on the cycle get the error type.
 
 ### 3. The splice token
 
@@ -209,7 +209,7 @@ Decision 0014 §3 runs every block of the input in source order; decision 0019 �
   - A type position that is a **name** is resolved at that point (proposed; amends 0020 §7, which resolves names when the declaration is checked). Otherwise a name's meaning could change after a block observed it: a block that sees `x: Type;` as the built-in `Type` would be contradicted by a later block that injects a class named `Type`.
   - The result is the type, or the error type with the diagnostic of the failure (`E0006`, `E0007`, a failed evaluation reported at the site as in 0020 §7). Diagnostics are reported with the constructed program.
 - **Not a block** (proposed): fixing a field's type is an **evaluation**, not a block's run. It has no transaction of its own and cannot inject: `inject` executed by it is `E0049` (decision 0016 §3).
-- **Early requests** (proposed; needed by 0019 §7): a module-level block written before a class, or a function that a run requests, can see fields that construction has not reached yet ([§10](#10-the-state-of-a-partially-built-class)). When `FieldType`, or the check of anything that needs a field's type, requests the type of such a field, it is fixed at that request, in the program as it stands, and construction does not fix it again. A field's type is never fixed while the type of a field before it in the same class is unfixed: the request fixes the earlier fields first, in member order.
+- **Early requests** (owner #320 (review 1); needed by 0019 §7): a module-level block written before a class, or a function that a run requests, can see fields that construction has not reached yet ([§10](#10-the-state-of-a-partially-built-class)). When `FieldType`, or the check of anything that needs a field's type, requests the type of such a field, it is fixed at that request, in the program as it stands, and recorded; construction does not fix it again. A field's type is never fixed while the type of a field before it in the same class is unfixed: the request fixes the earlier fields first, in member order.
 - **Fixing inside a transaction** (proposed): when a field's type is fixed during a block's run (an early request, or a field injected by that run), the record belongs to the block's transaction: it is kept when the block commits and discarded when it rolls back. After a rollback, construction fixes a written field again when it reaches it, in the program without the rolled-back injections. Whether a type that the discarded evaluation created is reused is record 3's question (the creation log and its reuse, #321).
 - **Kept diagnostics** (proposed; as 0016 §8 for blocks): fixing a field's type can request functions whose check fails because a name is not introduced yet. The record keeps the `E0005`, `E0006` and `E0059` diagnostics of those checks, and the hints of [§14](#14-names-that-are-not-introduced-yet) report them after the last block, with the secondary label ``needed when this type is fixed`` on the field's type position.
 - **Static function headers** (0020 §7, unchanged): the sites in the headers of static functions are evaluated when the signature is first needed, as for module-level functions.
@@ -292,7 +292,8 @@ A run that needs a member or declaration that construction has not introduced ye
 
 These rules amend [decision 0008 §4](0008-formatting-rules.md#4-function-declarations-and-bodies) ([§17](#17-amendments)). Decision 0008 parses the contents of a literal on their own and formats them as declarations if they parse as a source file without a diagnostic; it keeps everything else as written, "and later the interpolation of Milestone 3b".
 
-- **Splices are units** (owner #320 (9)): when the formatter parses a literal's contents, each splice of that literal (not of a nested one) is **one unit**, accepted wherever an **expression** or a **type** may stand. A splice in another position, for example in place of a name (`` `{ $(name): I32; }` ``), makes the contents fail to parse, so they are kept as written.
+- **Splices are units** (owner #320 (9; review 2)): when the formatter parses a literal's contents, each splice of that literal (not of a nested one) is **one unit**, accepted wherever an **expression**, a **type** or a **name** may stand. The name positions are the names of fields, functions (also static functions and extern declarations) and classes, as in `` `{ $(field_name(P, 0)): I32; }` `` or `` `{ function $(name)() ~> I32 { 1 } }` `` (owner #320 (review 2)). A splice in any other position (a parameter name, the name after `::`, in place of a keyword or a delimiter) makes the contents fail to parse, so they are kept as written (proposed).
+- **Only the formatter's parse** (proposed): the formatter does not evaluate splices, so it cannot know whether a spliced value gives one token. Accepting a splice as a name is a layout decision; whether the tokens that the splice produces form a valid name is checked when the sequence is injected ([§11](#11-injection-into-a-class), decision 0016 §5).
 - **Order of the attempts** (owner #320 (9, 10)): the contents are
   1. formatted as **declarations** if they parse as a source file without a diagnostic (decision 0008 §4);
   2. otherwise formatted as **class members** if they parse as one or more class members (0020 §2) without a diagnostic (owner #320 (10)), by the class-body rules of 0020 §12: each member on its own line one level deeper than the line that opens the literal, one blank line around static functions and blocks, zero or one kept between two fields;
@@ -324,6 +325,28 @@ These rules amend [decision 0008 §4](0008-formatting-rules.md#4-function-declar
       Point::seen()
   }
   ```
+
+- **A spliced name** (owner #320 (review 2)): before and after.
+
+  ```text
+  function mirror(T: Type) ~> TokenSequence {
+      `{ $(field_name(T, 0)): I32; function $(field_name(T, 0))() ~> I32 { 0 } }`
+  }
+  ```
+
+  ```text
+  function mirror(T: Type) ~> TokenSequence {
+      `{
+          $(field_name(T, 0)): I32;
+
+          function $(field_name(T, 0))() ~> I32 {
+              0
+          }
+      }`
+  }
+  ```
+
+  The contents parse as class members with the splices as names, so they are formatted with the class-body rules. (Injecting them into a class would give a field and a static function with the same name, `E0004`; the formatter does not check this.)
 
 - **Class members** (owner #320 (10)): before and after.
 
@@ -377,11 +400,11 @@ Example: a helper `` function add() ~> Unit { inject(`{ inner: class { }; }`); }
 
 ### 17. Amendments
 
-The amendment texts below are applied to the amended documents when this record is accepted; each amended record gets a dated note in its Status that links the section of this record.
+Each amended record has a dated note in its Status that links the section of this record, and short *Milestone 3b* notes in the amended sections; the texts below summarize them.
 
 - **[Decision 0008](0008-formatting-rules.md):**
-  - Status note: "Amended (by decision 0021, #320): the contents of a token-sequence literal are parsed with each splice `$(…)` as one unit where an expression or a type may stand; contents that are not declarations but class members are formatted with the class-body rules of decision 0020 §12; splices are written `$(expression)` and never split (§4). The detailed rules are in decision 0021 §15."
-  - §4, the bullet "Anything else is kept as written": "fragments that are not declarations or class members (`` `{ PORT }` ``, `` `{ 42 }` ``), contents with lexical or syntax errors, and contents with a splice where neither an expression nor a type may stand"; a new bullet "**Class members** (decision 0021 §15)" and a new bullet "**Splices** (decision 0021 §15)".
+  - Status note: "Amended (by decision 0021, #320): the contents of a token-sequence literal are parsed with each splice `$(…)` as one unit where an expression, a type or a name may stand; contents that are not declarations but class members are formatted with the class-body rules of decision 0020 §12; splices are written `$(expression)` and never split (§4). The detailed rules are in decision 0021 §15."
+  - §4, the bullet "Anything else is kept as written": "fragments that are not declarations or class members (`` `{ PORT }` ``, `` `{ 42 }` ``), contents with lexical or syntax errors, and contents with a splice where no expression, type or name may stand"; a new bullet "**Class members** (decision 0021 §15)" and a new bullet "**Splices** (decision 0021 §15)".
   - Overview row 4: "contents that parse as declarations, or else as class members, with splices as units, are formatted …".
   - §9: the reference program `examples/reflect.bs` joins the prefix tests (0020 §12).
   - Consequences: "The literal rules will be revisited when token sequences gain interpolation (Milestone 3b)" is replaced by a pointer to decision 0021 §15.
@@ -454,6 +477,7 @@ injected_members = member , { member } ;               (* class-level block: fie
 ```
 
 - **Structural stage** (unchanged): a literal's group is still found by matching braces and literals (decision 0016 §1); splices need no structural rule.
+- **Where a splice may stand:** anywhere among a literal's tokens; the file's parser does not parse the rest of the contents (decision 0016 §1). The tokens that a splice produces replace it before the sequence is parsed at an `inject` call ([§5](#5-evaluating-splices)), so a splice may produce a name, an expression, a type or any other tokens (0019 §6: a `TokenSequence` or a named `Type` gives identifier tokens). Only the formatter restricts its own parse to expression, type and name positions ([§15](#15-formatting-and-highlighting)).
 - **Constraints that later checks reject:** a splice whose type cannot be spliced (`E0057`), a compile-time block, nested class, extern declaration or access modifier among injected members (`E0023`).
 
 ### Examples
@@ -568,6 +592,7 @@ The owner chose among options on #320; the alternatives below are the options th
 - **`FieldType` on an erroneous field** (owner 6): **its own diagnostic**, or **returning the error type**. The first repeats the field's error; the second lets an error type escape into injected code.
 - **The splice token** (owner 7): **`$` directly followed by `(`** checked by the parser (0019 §6 as planned). It needs adjacency checks in the expression stage, while a token is how `` `{ `` and `::` work.
 - **Highlighting** (owner 8): **no rule**, so a splice reads like the code around it. A splice runs at a different time than the code it sits in, so it should look different.
+- **Splices in name positions** (owner review 2): **only where an expression or a type may stand** (the draft). Generators that build names with `field_name` would stay unformatted.
 - **Formatting literals with splices** (owner 9): **keeping them as written**, as decision 0008 did in Milestone 3a. The reference program, and every generator that uses splices, would stay unformatted.
 - **Formatting class members** (owner 10): **keeping them as written**. Literals in class-level blocks would never be formatted.
 - **Provenance** (owner 11): **every token of a splice points at the `$(…)`**. Errors in a sequence built elsewhere would point at the splice instead of the token's literal.
@@ -584,7 +609,7 @@ The owner chose among options on #320; the alternatives below are the options th
 
 ## Consequences
 
-- **Documents changed on acceptance:** this record, the book's summary, the notes of [§17](#17-amendments) in decisions 0005, 0008, 0014, 0016, 0019 and 0020, and the language design record (§13, §15, §16). Development §6.1 lists `E0056`, `E0057` and the changed descriptions when the implementing tasks add them.
+- **Documents changed with this record:** this record, the book's summary, the notes of [§17](#17-amendments) in decisions 0005, 0008, 0014, 0016, 0019 and 0020, and the language design record (§13, §15, §16). Development §6.1 lists `E0056`, `E0057` and the changed descriptions when the implementing tasks add them.
 - **Record 3** ([#321](https://github.com/mgerhold/backseat/issues/321)) decides the names and identity of copies of an injected literal ([§16](#16-open-for-record-3)), and whether a type that a discarded field record created is reused ([§9](#9-construction-order)). It uses the intrinsics, splicing and the state of classes of this record; an anonymous class is complete when it is created.
 - **Implementation tasks** (decision 0019, Consequences):
   - **syntax (1):** the token `$(`, splices in literals with their matching and recovery, `E0021` and `E0022` for splices, the entry point that parses injected tokens as class members;

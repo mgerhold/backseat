@@ -16,6 +16,8 @@ Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https
 
 Amended 2026-12-22 (by [decision 0020](0020-classes-and-type-values.md), [#319](https://github.com/mgerhold/backseat/issues/319), approved by the project owner 2026-12-22): the formatting of classes, fields, paths and anonymous class expressions of Milestone 3b: exactly one blank line around static functions and blocks in a class, zero or one kept between two fields, no alignment, `class P { }`, `Point::seen()` without spaces, the same layout for `class { … }`, also in a field's type, and only an erroneous member kept verbatim with its leading comments ([§3](#3-blank-lines), [§4](#4-function-declarations-and-bodies), [§7](#7-syntax-errors)). The detailed rules are in [decision 0020 §12](0020-classes-and-type-values.md#12-formatting).
 
+Amended 2026-12-22 (by [decision 0021](0021-reflection.md), [#320](https://github.com/mgerhold/backseat/issues/320), approved by the project owner 2026-12-22): the formatting of token-sequence literals with splices and with class members ([§4](#4-function-declarations-and-bodies)): the contents are parsed with each splice `$(…)` as one unit where an expression, a type or a name (of a field, function or class) may stand; contents that are not declarations but class members are formatted with the class-body rules of decision 0020 §12; a splice is written `$(expression)` and never split; `examples/reflect.bs` joins the prefix tests ([§9](#9-guarantees-and-how-83-tests-them)). The detailed rules are in [decision 0021 §15](0021-reflection.md#15-formatting-and-highlighting).
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended when the syntax grows (parameters, statements, operators, user-defined syntax), and they must not be read as long-term formatting policy. The other rules are intended to remain valid.
 
 ## Context
@@ -158,6 +160,7 @@ One space after `function`, no space between the name and `(`, nothing between `
 - **Comments in formatted contents** follow [§5](#5-comments) as at the top level of a file, with one addition (owner): nothing follows a `` `{ `` on its line, so a comment after it moves to the first line of the contents, as after `{` ([§5](#5-comments), opening delimiters).
 - **Nested literals** (owner): a literal inside formatted contents follows the same rules, relative to its own opening line. The contents of a literal that is inside 16 other literals are kept as written, which keeps the formatter's work bounded on hostile input.
 - An **unclosed literal** or a literal outside a declaration is a syntax error of the file ([decision 0016 §1](0016-token-sequences-and-inject.md#matching-the-delimiters)); the declaration or the text that contains it is kept byte-for-byte ([§7](#7-syntax-errors)).
+- *Milestone 3b* ([decision 0021 §15](0021-reflection.md#15-formatting-and-highlighting)): when the contents are parsed, each splice `$(…)` of the literal is one unit where an expression, a type or a name may stand; contents that do not parse as declarations but as class members are formatted with the class-body rules of decision 0020 §12; anything else is kept as written. A splice is written `$(expression)`, never split; a syntax error in a splice is a diagnostic of the file.
 
 ### 5. Comments
 
