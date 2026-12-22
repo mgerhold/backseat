@@ -6,6 +6,8 @@
 
 This record amends the roadmap (§1 and a new section §5.1.2), [decision 0007](0007-lsp-library.md) (a new server capability), the [development guide](../architecture/development.md) (§2 repository layout, §3 technologies, §4 environment, §8 CI) and the [architecture](../architecture/architecture.md) (§12 shared tooling); see [§9](#9-amendments).
 
+Amended 2026-12-22 ([#309](https://github.com/mgerhold/backseat/issues/309), approved by the project owner): [§7](#7-binary-and-distribution) names `npm run package` instead of `npx vsce package` as the packaging command of the README. The npm script runs `vsce package`, which compiles the extension first through the `vscode:prepublish` script.
+
 ## Context
 
 Milestone 3a.1 made the first program with visible output possible: `backseat build examples/hi.bs && ./hi` prints `Hi`. The owner wants to write, format, build and run Backseat programs in an editor from now on (2026-12-21, #276).
@@ -107,7 +109,7 @@ What is missing: VS Code starts a language server only through an extension, so 
 
 - **Setting** (owner 4): `backseat.server.path`, a string, default `backseat` (looked up on the `PATH`, e.g. after `cargo install --path crates/backseat-cli` or inside the Nix shell). The same path is used for the language server and for "Build and Run". A change of the setting restarts the client (proposed).
 - **Missing binary** (proposed): if the server cannot be started, the extension shows an error message with the configured path and an "Open Settings" action, instead of failing silently.
-- **Distribution** (owner 3): a local `.vsix` only. The README describes `npm ci`, `npx vsce package` and `code --install-extension backseat-<version>.vsix`. Publishing is [#277](https://github.com/mgerhold/backseat/issues/277).
+- **Distribution** (owner 3): a local `.vsix` only. The README describes `npm ci`, `npm run package` and `code --install-extension backseat-<version>.vsix`. Publishing is [#277](https://github.com/mgerhold/backseat/issues/277).
 
 ### 8. Environment and CI
 
