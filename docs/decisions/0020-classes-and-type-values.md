@@ -2,9 +2,9 @@
 
 ## Status
 
-*Proposed* ([#319](https://github.com/mgerhold/backseat/issues/319)). This is the first topic record of [decision 0019](0019-milestone-3b-plan.md) ("classes and type values", [Consequences](0019-milestone-3b-plan.md#consequences), record 1). Decision 0019 and the owner's answers on [#315](https://github.com/mgerhold/backseat/issues/315) are binding and are not decided again here. The project owner answered the questions of this record before drafting (#319, comment "Owner preferences (before drafting, 2026-12-22)"; the answers are numbered 1–11 there). The column "Source" in the overview records where each rule comes from: "0019 §n" is a rule of decision 0019, restated so that this record is complete; "owner #319 (n)" is answer n on #319; "proposed" marks a rule proposed by this record and open for review. All spellings are provisional unless a rule says otherwise (#315).
+*Accepted* (approved by the project owner, 2026-12-22, [#319](https://github.com/mgerhold/backseat/issues/319)). This is the first topic record of [decision 0019](0019-milestone-3b-plan.md) ("classes and type values", [Consequences](0019-milestone-3b-plan.md#consequences), record 1). Decision 0019 and the owner's answers on [#315](https://github.com/mgerhold/backseat/issues/315) are binding and are not decided again here. The project owner answered the questions of this record before drafting (#319, comment "Owner preferences (before drafting, 2026-12-22)"; the answers are numbered 1–11 there). In the review of PR [#322](https://github.com/mgerhold/backseat/pull/322) (#319, comment "Owner preferences (review of PR #322, decision 0020)"), the owner accepted that the left side of a path in a compile-time-only function must be known in advance (1), allowed an anonymous `class { … }` directly in a type position, as a site of its own (2), asked for the follow-up changes of the roadmap, the language design record and decision 0005 in the same pull request (3), and accepted all other proposed rules (4). The column "Source" in the overview records where each rule comes from: "0019 §n" is a rule of decision 0019, restated so that this record is complete; "owner #319 (n)" is answer n before drafting, "owner #319 (review n)" answer n of the review; "proposed" marks a rule proposed by this record and accepted by the owner with it. All spellings are provisional unless a rule says otherwise (#315).
 
-On acceptance, this record amends [decision 0019](0019-milestone-3b-plan.md) (the spellings of two intrinsics, paths in type positions, the representation of types, the symbols of anonymous classes) and [decision 0008](0008-formatting-rules.md) (the formatting of classes and paths); see [§16](#16-amendments). The other two topic records of Milestone 3b build on it: **record 2**, reflection ([#320](https://github.com/mgerhold/backseat/issues/320)), and **record 3**, factories and identity ([#321](https://github.com/mgerhold/backseat/issues/321)).
+This record amends [decision 0019](0019-milestone-3b-plan.md) (the spellings of two intrinsics, paths and anonymous classes in type positions, `This` in type positions, the representation of types, the symbols of anonymous classes), [decision 0008](0008-formatting-rules.md) (the formatting of classes and paths), [decision 0005](0005-milestone-1-grammar.md) (keywords, the token `::`, the grammar and the synchronization points), the roadmap (§5.2) and the [language design record](../language/language-design-decisions.md) (§2.3, §10, §13); see [§16](#16-amendments). The other two topic records of Milestone 3b build on it: **record 2**, reflection ([#320](https://github.com/mgerhold/backseat/issues/320)), and **record 3**, factories and identity ([#321](https://github.com/mgerhold/backseat/issues/321)).
 
 ## Context
 
@@ -37,8 +37,8 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017 and 0019: **accept the
 | 4 | Static functions | written like module-level functions; no member scope, members reached through `This::` or `Point::`; a static `main` is not the entry point; symbols `Point::seen` | 0019 §2, §11; owner #319 (10: `main`), proposed (symbols of anonymous classes, numbering) |
 | 5 | `This` | the enclosing class, as a name; declaring anything named `This` is an error | 0019 §2; owner #319 (10), proposed (code, type positions) |
 | 6 | `Type` and type values | the built-in type `Type`; a name that denotes a type is a value of type `Type`; compile-time-only; an opaque handle in the interpreter | 0019 §3, proposed (representation, native code) |
-| 7 | Type positions | names, calls and paths (now allowed); each type position that contains a call is one evaluation site `type@L:C` | 0019 §4; owner #319 (8, 9), proposed (sites, order) |
-| 8 | Paths | the token `::`; `type :: name`, called; chains after a call; `I32::x()` is `E0059`; a path that depends on a parameter is `E0023` | 0019 §11; owner #319 (5, 8), proposed (details) |
+| 7 | Type positions | names, calls, paths and anonymous class expressions (both now allowed); each type position that contains a call or an anonymous class expression is one evaluation site `type@L:C` | 0019 §4; owner #319 (8, 9; review 2), proposed (sites, order) |
+| 8 | Paths | the token `::`; `type :: name`, called; chains after a call; `I32::x()` is `E0059`; in a compile-time-only function, a left side that is not known in advance is `E0023` | 0019 §11; owner #319 (5, 8; review 1), proposed (details) |
 | 9 | Class values | a class type as a parameter or return type is `E0058`, reported once the type position's value is known | 0019 §3, proposed (stage) |
 | 10 | Naming convention | `E0055` as in decision 0019 §12; the intrinsics `FieldType` and `Memoize` | 0019 §12; owner #319 (11) |
 | 11 | Printing types | `Point`, `I32`, `class@L:C`, with `#n` when one class expression created several types | owner #319 (6), proposed (numbering) |
@@ -46,7 +46,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017 and 0019: **accept the
 | 13 | Dumps | `class` nodes in the AST dump; static functions with their path and `const Point: Type` in the BIR dump; units `type@L:C` | owner #319 (9), proposed (details) |
 | 14 | Document symbols | nested: Class with Field and Function children; blocks, anonymous classes and injected members are not symbols | owner #319 (7) |
 | 15 | Diagnostics | `E0055`, `E0058`, `E0059` fixed here; extended meanings of existing codes | 0019 §15, proposed (messages, labels) |
-| 16 | Amendments | decisions 0019 and 0008, on acceptance | owner #319 (11), proposed |
+| 16 | Amendments | decisions 0005, 0008 and 0019, the roadmap §5.2 and the language design record §2.3, §10 and §13 | owner #319 (11; review 3), proposed |
 
 ### 1. Class declarations
 
@@ -75,7 +75,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017 and 0019: **accept the
 ### 3. Fields
 
 - **Form** (0019 §2; owner #319 (4)): `name: Type;`. `:` is the `Punct` token `:` as in a parameter (decision 0017 §2); the type is a [type position](#7-type-positions). The `;` is **required** after every field, also after the last one.
-- **Any type** (owner #319 (4)): every type may be the type of a field, including `This`, the class's own name, another class, an anonymous class (through a factory call, record 3) and `Type`. Fields have no values in 3b, so `E0058` ([§9](#9-class-values)) does not apply to them.
+- **Any type** (owner #319 (4)): every type may be the type of a field, including `This`, the class's own name, another class, an anonymous class (written directly, `inner: class { x: I32; };`, or through a factory call; record 3) and `Type`. Fields have no values in 3b, so `E0058` ([§9](#9-class-values)) does not apply to them.
 - **No initializer** (owner #319 (4)): `x: I32 = 0;` is a **plain syntax error**, not "not supported yet": by the current plan, fields never get initializers, because objects are built with `This { field: value }`. The error is `E0021`, ``expected `;`, found `=` ``, labeled on `=` (proposed help: ``fields have no initializers; values are given when an object is built``). Recovery skips to the `;` (owner #319 (1)).
 - **Missing `;`** (proposed): ``expected `;`, found `y` `` (`E0021`), labeled on the token found; if it is a name followed by `:`, the parser treats the `;` as missing and continues with the next field, so `x: I32 y: I32;` reports only the missing `;`.
 - **Duplicates** (0019 §2): two fields with the same name are `E0004`, ``field `x` is declared more than once`` (proposed message), with the secondary label on the first.
@@ -136,22 +136,21 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017 and 0019: **accept the
 - **What may stand there** (0019 §4; owner #319 (8)): a type position is
   - a **name**: a built-in type, a class, `This`, or a compile-time name that holds a type (a `comptime let` binding, a parameter `T: Type` of a compile-time-only function, record 3);
   - a **compile-time call** that returns a type, `Box(I32)`, including calls of calls, `Memoize(Box)(I32)` (record 3);
-  - a **path call** (owner #319 (8), new): `P::Make()`, a static function of a class that returns a type, and **chains** whose left side is a call that returns a type, `Outer(I32)::Make()`.
-
-  An anonymous class expression is not a type position on its own: `x: class { … };` is `E0021`, ``expected a type, found `class` `` (proposed; help ``declare the class, or return it from a factory``). It may appear as an argument of a call in a type position.
+  - a **path call** (owner #319 (8), new): `P::Make()`, a static function of a class that returns a type, and **chains** whose left side is a call that returns a type, `Outer(I32)::Make()`;
+  - an **anonymous class expression** (owner #319 (review 2), new): `inner: class { x: I32; };`. Its semantics (members, `This`, the type positions inside it, the creation of the type) follow record 3. It may also appear as an argument of a call in a type position. As the left side of `::` it is not allowed ([§8](#8-paths)), and as a parameter or return type it is a class value (`E0058`, [§9](#9-class-values)).
 - **Where** (0019 §4): the type of a field, the type of a parameter, the return type, and the left side of `::` ([§8](#8-paths)). There are no type annotations on bindings yet. Parameter names stay invisible in the types of their own header (decision 0017 §2).
 - **Arguments** (proposed): the arguments of a call in a type position are ordinary expressions in a compile-time context: `x: Box(I32);` passes the type value `I32`. A `comptime` keyword inside a type position is nested (`E0037`), with the secondary label "compile-time context starts here" on the type position.
-- **Result** (0019 §4): the value of a type position must have type `Type`. A name that does not denote a type is `E0007`; a call or path whose value is not a `Type` is `E0007` as well, ``expected a type, found a value of type `I32` ``.
+- **Result** (0019 §4): the value of a type position must have type `Type`. A name that does not denote a type is `E0007`; a call or path whose value is not a `Type` is `E0007` as well (an anonymous class expression always gives a `Type`), ``expected a type, found a value of type `I32` ``.
 
 #### Evaluation sites
 
-- **Names** (proposed): a type position that contains no call is not evaluated. Name resolution resolves it when the declaration or body that contains it is checked; a compile-time binding's value is known then (its site was evaluated before, decision 0009 §9).
-- **Each type position that contains a call is one evaluation site** (owner #319 (8, 9); 0019 §4), named `type@L:C`, the one-based line and column of its first token as diagnostics show them. It is evaluated by a synthesized zero-parameter unit, like a `comptime` site (decision 0010 §5), whose return type is `Type`. The whole position is one site: in `x: Box(Box(I32));` both calls run in the one evaluation of `type@L:C`, and in `x: P::Make();` the path and its call are one site. Each call is its own factory invocation (0019 §4).
+- **Names** (proposed): a type position that contains neither a call nor an anonymous class expression is not evaluated. Name resolution resolves it when the declaration or body that contains it is checked; a compile-time binding's value is known then (its site was evaluated before, decision 0009 §9).
+- **Each type position that contains a call or an anonymous class expression is one evaluation site** (owner #319 (8, 9; review 2); 0019 §4), named `type@L:C`, the one-based line and column of its first token as diagnostics show them. It is evaluated by a synthesized zero-parameter unit, like a `comptime` site (decision 0010 §5), whose return type is `Type`. The whole position is one site: in `x: Box(Box(I32));` both calls run in the one evaluation of `type@L:C`, and in `x: P::Make();` the path and its call are one site. Each call is its own factory invocation (0019 §4). An anonymous class expression directly in a type position is evaluated like a call there (owner #319 (review 2)): each occurrence is its own site, and each evaluation creates its own type, so `a: class { };` and `b: class { };` are two types (identity per site and occurrence, record 3).
 - **Which positions are sites** (proposed, precise list):
-  1. the type of each field of a **declared** class (written, or injected into it, record 2) that contains a call;
-  2. each parameter type and the return type that contain a call, in the header of a function, a static function of a declared class or an extern declaration;
+  1. the type of each field of a **declared** class (written, or injected into it, record 2) that contains a call or an anonymous class expression;
+  2. each parameter type and the return type that contain a call or an anonymous class expression, in the header of a function, a static function of a declared class or an extern declaration;
   3. each left side of `::` that contains a call ([§8](#8-paths)), in the body of a function or static function that is not compile-time-only, including inside its `comptime` operands and `comptime let` initializers, in the body of a compile-time block, and inside the arguments of another type position.
-- **Not sites** (0019 §4; record 3): type positions inside an anonymous class expression are evaluated as part of the evaluation that evaluates the class expression. In the body of a compile-time-only function, a left side of `::` that would need an evaluation is `E0023` ([§8](#8-paths)).
+- **Not sites** (0019 §4; record 3): type positions inside an anonymous class expression (also one that is itself a type position) are evaluated as part of the evaluation that evaluates the class expression. In the body of a compile-time-only function, a left side of `::` that would need an evaluation is `E0023` ([§8](#8-paths)).
 - **When** (proposed): a site is evaluated before the code that contains it is type-checked, at most once per internal revision, like a `comptime` site (decision 0010 §5); a site inside another evaluation (rule 3: inside a `comptime` operand or another type position) is evaluated as a nested evaluation when the enclosing unit is built, under the nesting limit of decision 0011. Header sites are evaluated when the signature is first needed (to check the function or a call of it).
 - **Field sites and blocks** (proposed; the order is left to record 2): the sites of a declared class's fields are evaluated at the latest by the analysis of the constructed program, so that `E0007` and other errors in them are reported for every field, whether or not anything reflects on it. Whether and when the run of a class-level or module-level block evaluates them, and in which order relative to the blocks of the class, is decided by **record 2** ([#320](https://github.com/mgerhold/backseat/issues/320)).
 - **Failure** (proposed): an evaluation that fails (a program error, a limit, a refusal) reports its diagnostic at the site, with the site label "evaluated at compile time here" on the type position, as for a `comptime` site; the declaration that contains it has errors, and the type position has the error type, so that no cascade follows (decision 0017 §11, cascades).
@@ -169,7 +168,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017 and 0019: **accept the
   - a type that is not a class has no static functions: `I32::x()` is `E0059`, ``type `I32` has no static functions`` (owner #319 (8)); the same holds for `Unit`, `TokenSequence` and `Type`;
   - a name that is not a static function of the class (missing, or a field) is `E0059`, ``no static function `seen` in class `Point` ``, with the note `` `x` is a field of `Point`; fields have no values `` if a field has that name.
 - **Stage of `E0059`** (proposed): it is reported **once the left side's value is known**: by name resolution for a name, and after the evaluation of the site for a call. It is not a plain name-resolution error.
-- **Paths that depend on a parameter** (owner #319 (5)): in a compile-time-only function, `T::get()` with a parameter `T: Type` is `E0023`, ``paths that depend on a parameter are not supported yet``. Proposed generalization: in the body of a compile-time-only function, the left side of a path must be **statically known**: a name that denotes a built-in type, a declared class or the `This` of a declared class. A parameter, a `comptime let` binding (evaluated per call, 0019 §8) or a call (which would be evaluated per call) on the left is `E0023`, with the message above and the note ``this type is only known when the function is called``. The body is type-checked once, before any call, so these paths cannot be checked.
+- **Paths that depend on a parameter** (owner #319 (5)): in a compile-time-only function, `T::get()` with a parameter `T: Type` is `E0023`, ``paths that depend on a parameter are not supported yet``. Generalization (proposed; accepted by the owner, #319 (review 1)): in the body of a compile-time-only function, the left side of a path must be **statically known**: a name that denotes a built-in type, a declared class or the `This` of a declared class. A parameter, a `comptime let` binding (evaluated per call, 0019 §8) or a call (which would be evaluated per call) on the left is `E0023`, with the message above and the note ``this type is only known when the function is called``. The body is type-checked once, before any call, so these paths cannot be checked.
 - **Runtime parameters** (proposed): in a function that is not compile-time-only, a parameter on the left side of `::` (`x::f()`) is used in a compile-time context: `E0054` (decision 0017 §2), before any type check.
 - **Inside a class** (0019 §2): `This::helper()` and `Point::helper()` both resolve to the static function; there is no member scope.
 
@@ -199,7 +198,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017 and 0019: **accept the
 
 ### 12. Formatting
 
-On acceptance, these rules amend [decision 0008](0008-formatting-rules.md) ([§16](#16-amendments)). They follow the style of decision 0008: whitespace is regenerated, tokens are never changed, and the guarantees of decision 0008 §9 extend to classes.
+These rules amend [decision 0008](0008-formatting-rules.md) ([§16](#16-amendments)). They follow the style of decision 0008: whitespace is regenerated, tokens are never changed, and the guarantees of decision 0008 §9 extend to classes.
 
 - **Class layout** (owner #319 (3); proposed spacing): `class Point {` at column 1, with one space after `class` and before `{`; each member on its own line one level deeper; `}` alone at column 1. A truly empty class (no member, no comment) is `class P { }`. A class with members or comments is always multi-line; a comment-only class has one comment per line, as a comment-only body (decision 0008 §4). A comment after `{` moves into the class, as after the `{` of a body. Comments between `class`, the name and `{` are in continuation positions, as in a function header. The class header is never split.
 - **Blank lines between members** (owner #319 (3)):
@@ -213,6 +212,7 @@ On acceptance, these rules amend [decision 0008](0008-formatting-rules.md) ([§1
 - **Paths** (owner #319 (3)): `Point::seen()`, with no space around `::`. A comment around `::` is in a continuation position (proposed).
 - **Type positions with calls** (proposed): the calls in a type position are written like calls (`Box(I32)`). In a field, the argument lists follow the layout rules of decision 0008 §6, with the field's `;` as the token that must follow on the same line. In a header, the header rule of decision 0017 §9 applies: a header is never split because of the width, so an argument list in a parameter type or the return type is split only when an author's trailing comma or a comment forces it (rules 1 and 2 of decision 0008 §6).
 - **Anonymous classes** (owner #319 (3)): `class { … }` uses the same layout, one level deeper than the line on which `class` stands, with `}` at that line's level; `class { }` when truly empty. As an argument or a tail expression, whatever follows its `}` (`)`, `,`, `;`) follows directly. For the width check, it is measured up to its first line break, like an unsafe block (decision 0017 §9): `class {` is 7 columns, `class { }` 9.
+- **Anonymous classes in type positions** (owner #319 (review 2); proposed layout): the same layout. In a field, `inner: class {` ends the line, the members follow one level deeper than the field, and `}` stands at the field's level, followed directly by the field's `;`: `};`. A truly empty one is `inner: class { };`. For the width check, the field line is measured up to `class {`. In a header (where it is `E0058`, which the formatter does not know), it is laid out the same way, one level deeper than the header's line.
 - **Syntax errors** (owner #319 (2)): only the **erroneous member** stays verbatim, **with its leading comments**; the rest of the class is formatted. Details (proposed), following decision 0008 §7 with members in place of declarations:
   - a member's **leading comments** are the own-line comments directly above it, up to the first blank line, the previous member, or the class's `{`;
   - a member's **extent** runs from its first leading comment (or its first token, including an access keyword) to its `;` or the `}` of its body;
@@ -270,7 +270,7 @@ Spellings are illustrative; the implementing tasks choose them and the snapshots
 | `E0007` | semantic, name resolution or after evaluation | a type position whose value is not a type, including the left of `::` (extended) | ``expected a type, found a value of type `I32` ``; ``expected a type, found function `answer` `` | the type position | for a site: the site label "evaluated at compile time here" | `class P { x: answer(); }` |
 | `E0008` | semantic, name resolution | no longer reported for type names in expressions; stays for intrinsics that are not called | — | — | — | — |
 | `E0011` | semantic, type checking | calling a type (extended) | ``a value of type `Type` is not a function`` | the callee | note: ``classes have no constructors yet`` | `Point()` |
-| `E0021` | syntax | named class outside the top level; field initializer; missing `;`; stray member tokens; missing class name; unexpected `::`; `::` for `:`; class expression as a type (new messages) | ``classes are only declared at the top level``; ``expected `;`, found `=` `` (help: ``fields have no initializers; values are given when an object is built``); ``expected a member, found `42` ``; ``expected a class name, found `{` ``; ``unexpected `::` ``; ``expected a type, found `class` ``; stray top-level tokens with `class` in the help | the token found (for a named class: the name) | as listed in [§2](#2-parsing-and-recovery), [§3](#3-fields), [§7](#7-type-positions), [§8](#8-paths) | `function f() ~> I32 { class P { } 0 }`, label at 1:29 |
+| `E0021` | syntax | named class outside the top level; field initializer; missing `;`; stray member tokens; missing class name; unexpected `::`; `::` for `:` (new messages) | ``classes are only declared at the top level``; ``expected `;`, found `=` `` (help: ``fields have no initializers; values are given when an object is built``); ``expected a member, found `42` ``; ``expected a class name, found `{` ``; ``unexpected `::` ``; stray top-level tokens with `class` in the help | the token found (for a named class: the name) | as listed in [§2](#2-parsing-and-recovery), [§3](#3-fields), [§7](#7-type-positions), [§8](#8-paths) | `function f() ~> I32 { class P { } 0 }`, label at 1:29 |
 | `E0022` | syntax | unclosed class (extended) | ``unclosed `{` `` | the class's `{` | note: ``the class ends before the next `class` or at the end of the file`` (proposed) | `class P { x: I32;` |
 | `E0023` | syntax; semantic for parameter-dependent paths and uncalled paths | access modifiers, nested classes, extern declarations in classes, paths that are not called, paths that depend on a parameter (new messages) | ``access modifiers are not supported yet``; ``nested classes are not supported yet``; ``extern declarations in classes are not supported yet``; ``paths that are not called are not supported yet``; ``paths that depend on a parameter are not supported yet`` | the keyword; `class`; `unsafe`; the path; the left side | helps as listed in [§2](#2-parsing-and-recovery) and [§8](#8-paths) | `class P { public x: I32; }`, label at 1:11 |
 | `E0037` | syntax | `comptime` inside a type position (extended) | ``nested `comptime` is not allowed`` | the inner `comptime` | the type position: "compile-time context starts here" | `class P { x: Box(comptime I32); }` |
@@ -283,15 +283,18 @@ Spellings are illustrative; the implementing tasks choose them and the snapshots
 
 ### 16. Amendments
 
-These notes are written when the owner accepts this record, not before. Each amended record gets a dated note in its Status and short notes in the amended sections.
+Each amended record has a dated note in its Status that links the section of this record; the roadmap and the language design record are updated in place.
 
-- **[Decision 0019](0019-milestone-3b-plan.md)** — Status note (proposed text): "Amended (by decision 0020, #319, approved by the project owner …): the intrinsics that produce types are spelled `FieldType` and `Memoize` (owner #319 (11)), in §5, §9, §14, §15 and the Overview; type positions also accept path calls such as `P::Make()` and chains such as `Outer(I32)::Make()`, each type position that contains a call being one evaluation site `type@L:C` (owner #319 (8, 9)), in §4, §11 and the Grammar; `This` outside a class in a type position is `E0006` (§2); the representation of types is fixed (§3); a static function of an anonymous class has the symbol `class@L:C#n::name` instead of `class.0::name` (§11). The other rules of this record stay valid." Short notes in §3, §4, §5, §9, §11, §14 and the Grammar.
-- **[Decision 0008](0008-formatting-rules.md)** — Status note (proposed text): "Amended (by decision 0020, #319, approved by the project owner …): the formatting of classes, fields, paths and anonymous class expressions of Milestone 3b, decided by the owner on #319 (answers 2 and 3): exactly one blank line around static functions and blocks, zero or one kept between fields, no alignment, `class P { }`, `Point::seen()` without spaces, the same layout for `class { … }`, and only an erroneous member kept verbatim with its leading comments. The detailed rules are in decision 0020 §12." Short notes in the Overview, §3, §4, §5, §6 and §7.
-- **Not amended by this record** (listed for the owner, see the pull request): the roadmap §5.2 and the Milestone 3b notes of the language design record §10 and §13 still spell `field_type` and `memoize`; decision 0005 (§4 keywords, §7 tokens, §8 grammar, §10 synchronization points) and the keyword list of design record §2.3 do not yet name `class`, `::` and the access keywords.
+- **[Decision 0019](0019-milestone-3b-plan.md):** the intrinsics that produce types are spelled `FieldType` and `Memoize` ([§10](#10-naming-convention), owner #319 (11)); type positions also accept path calls and anonymous class expressions, and each type position with a call or an anonymous class expression is a site `type@L:C` ([§7](#7-type-positions), owner #319 (8, 9; review 2)); `This` outside a class in a type position is `E0006` ([§5](#5-this)); the representation of types ([§6](#6-the-type-type-and-type-values)); the symbols of static functions of anonymous classes ([§4](#4-static-functions)). Its body keeps its text; the note says which spellings and rules are replaced.
+- **[Decision 0008](0008-formatting-rules.md):** the formatting of classes, fields, paths and anonymous class expressions ([§12](#12-formatting)).
+- **[Decision 0005](0005-milestone-1-grammar.md):** the keywords `class`, `public`, `private` and `protected` (§4), the token `::` (§7), the grammar (§8) and `class` as a synchronization point of the structural parser (§10) ([§2](#2-parsing-and-recovery), [§8](#8-paths), [Grammar](#grammar)).
+- **[Roadmap](../architecture/roadmap.md) §5.2:** the spellings `FieldType` and `Memoize` (owner #319 (review 3)).
+- **[Language design record](../language/language-design-decisions.md):** the Milestone 3b notes of §10 and §13 use `FieldType` and `Memoize`, and §10's note names paths and anonymous classes in type positions; the keyword list of §2.3 names `class` and the reserved access keywords (owner #319 (review 3)).
+- **Development §6.1** lists the new codes and changed descriptions when the implementing tasks add them.
 
 ### Grammar
 
-The grammar of [decision 0017](0017-first-output-slice.md#grammar), with the class syntax of decision 0019 and the paths in type positions of [§7](#7-type-positions), becomes (splices in token sequences: record 2):
+The grammar of [decision 0017](0017-first-output-slice.md#grammar), with the class syntax of decision 0019 and the paths and anonymous classes in type positions of [§7](#7-type-positions), becomes (splices in token sequences: record 2):
 
 ```ebnf
 (* Structural grammar: stage 1 *)
@@ -306,7 +309,7 @@ extern_decl     = "unsafe" , "extern" , "function" , IDENT , parameters , "~>" ,
 parameters      = "(" , [ parameter , { "," , parameter } , [ "," ] ] , ")" ;
 parameter       = IDENT , ":" , type_expr ;
 comptime_block  = "comptime" , block ;
-type_expr       = IDENT , { type_suffix } ;                  (* names, calls and paths *)
+type_expr       = IDENT , { type_suffix } | class_expr ;     (* names, calls, paths, anonymous classes *)
 type_suffix     = "(" , argument_group , ")" | "::" , IDENT ;
 argument_group  = ? all tokens up to the ")" that matches the opening "(" ? ;
 block           = "{" , token_group , "}" ;
@@ -333,9 +336,9 @@ class_expr      = "class" , class_body ;                     (* members: the rul
 ```
 
 - **Tokens and keywords** (0019; owner #319 (1)): `class`, `public`, `private` and `protected` are keywords; `::` is a two-character token. `Type` and `This` are names.
-- **Structural stage** (proposed): it delimits a type position as a name followed by any number of suffixes: an argument list up to the `)` that matches its `(` (counting only parentheses inside the type position), or `::` and a name. If no matching `)` comes before a `{`, `}`, `;` or a synchronization keyword, the type position ends there with ``expected `)`, found … `` (`E0021`), and the header recovery continues. The expression stage parses each argument group as `type_arguments`.
+- **Structural stage** (proposed): a type position that starts with `class` is an anonymous class expression; its body is matched like a class body and parsed with the member rules of [§2](#2-parsing-and-recovery) (owner #319 (review 2)). Otherwise it delimits a type position as a name followed by any number of suffixes: an argument list up to the `)` that matches its `(` (counting only parentheses inside the type position), or `::` and a name. If no matching `)` comes before a `{`, `}`, `;` or a synchronization keyword, the type position ends there with ``expected `)`, found … `` (`E0021`), and the header recovery continues. The expression stage parses each argument group as `type_arguments`.
 - **Expression stage** (proposed): `::` is a postfix entry of the core operator environment (decision 0005 §10), with the precedence of the call suffix and left associativity, so `Box(I32)::get()` is `((Box(I32))::get)()`. A `path_suffix` is accepted only after a name or a call suffix ([§8](#8-paths)). The contents of a class expression are parsed recursively with the member rules of [§2](#2-parsing-and-recovery); the entry point is the syntax task's choice.
-- **Constraints the grammar admits and later checks reject:** a path that is not called (`E0023`), a named class in a body (`E0021`, by the parser), an anonymous class as a type position (`E0021`), and type positions whose value is not a type (`E0007`).
+- **Constraints the grammar admits and later checks reject:** a path that is not called (`E0023`), a named class in a body (`E0021`, by the parser), an anonymous class as a parameter or return type (`E0058`), and type positions whose value is not a type (`E0007`).
 
 ### Examples
 
@@ -375,6 +378,20 @@ class Q {
 ```
 
 `P::Make` returns `Type`, so it is uppercase and compile-time-only. `value: P::Make();` is one site `type@8:12`, whose unit calls `P::Make` and returns `I32`. `P::Make()` called from `main` would be `E0048`.
+
+**An anonymous class in a type position** (owner #319 (review 2)):
+
+```text
+class Outer {
+    inner: class {
+        x: I32;
+    };
+
+    other: class { };
+}
+```
+
+`inner` and `other` have two distinct anonymous types, created by the sites `type@2:12` and `type@6:12` and printed `class@2:12` and `class@6:12`. `field_count(FieldType(Outer, 0))` is 1 (record 2).
 
 **Lookup inside a class:**
 
@@ -444,6 +461,7 @@ The owner chose among options on #319; the alternatives below are the options th
 - **Blank lines** (owner 3): **exactly one blank line between every two members**, or **fields always without blank lines**. Grouping fields is information that the author gives; the formatter keeps it. **Aligned field types** would change many lines when one name changes.
 - **Field initializers** (owner 4): **"not supported yet" (`E0023`)** would promise a feature that the plan excludes.
 - **Paths in type positions** (owner 8): **rejecting them** (only names and calls, as 0019 §4 planned). Allowed by the owner; a path call is a call and needs no rule of its own.
+- **Anonymous classes in type positions** (owner review 2): **rejecting them** (`E0021`, proposed in the draft), so that an anonymous type comes only from a factory. The owner allowed them: the expression already exists, and evaluating it like a call needs no new rule.
 - **Printing anonymous types** (owner 6): **a generated counter name** (`class.0`), as 0019 §11 suggested for symbols. It says nothing about where the type comes from and changes when unrelated factories are added.
 - **Document symbols** (owner 7): **a flat list** with qualified names (`Point::seen`). The outline would lose the class structure.
 - **Intrinsic spellings** (owner 11): **exempting built-ins from the naming rule**. A built-in that produces a type would read like a value and teach the wrong convention.
@@ -456,7 +474,7 @@ The owner chose among options on #319; the alternatives below are the options th
 
 ## Consequences
 
-- **Documents changed with this record:** this record and the book's summary. On acceptance: the notes of [§16](#16-amendments) in decisions 0019 and 0008. Development §6.1 lists the new codes and changed descriptions when the implementing tasks add them.
+- **Documents changed with this record:** this record, the book's summary, the notes of [§16](#16-amendments) in decisions 0005, 0008 and 0019, the roadmap §5.2 and the language design record (§2.3, §10, §13). Development §6.1 lists the new codes and changed descriptions when the implementing tasks add them.
 - **Records 2 and 3** use the spellings `FieldType` and `Memoize`, the type representation of [§6](#6-the-type-type-and-type-values), the evaluation sites of [§7](#7-type-positions) and the printing of [§11](#11-printing-types). Record 2 decides when the field sites of a declared class are evaluated relative to its blocks, and whether class-member contents of token-sequence literals are formatted. Record 3 decides the semantics of anonymous class expressions, including their `This` and the type positions inside them, and which of their static functions become part of the program.
 - **Implementation tasks** (decision 0019, Consequences): the syntax task (1) implements §2, §3, the grammar and the formatter-relevant CST; the AST task (2) the class nodes and their dump; the sema task (3) §4–§11 and the diagnostics; the formatter task (7) §12; the editor task (8) §14.
 - **Existing tests** that shadow built-in type names change with the sema task ([§10](#10-naming-convention)); the comment of `tests/codegen/keyword-like-names` changes with the syntax task.

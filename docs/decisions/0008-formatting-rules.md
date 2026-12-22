@@ -14,6 +14,8 @@ Amended 2026-12-15 (approved by the project owner, 2026-12-15; owner decisions r
 
 Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): the formatting of the Milestone 3a.1 syntax, decided by the owner on [#241](https://github.com/mgerhold/backseat/issues/241) (answer 10): exactly one blank line between any two declarations, also between consecutive extern declarations ([§3](#3-blank-lines)); parameter lists are formatted like call arguments and `unsafe { … }` like a body ([§4](#4-function-declarations-and-bodies), [§6](#6-line-width-calls-and-trailing-commas)). The detailed rules are in [decision 0017 §9](0017-first-output-slice.md#9-formatting).
 
+Amended 2026-12-22 (by [decision 0020](0020-classes-and-type-values.md), [#319](https://github.com/mgerhold/backseat/issues/319), approved by the project owner 2026-12-22): the formatting of classes, fields, paths and anonymous class expressions of Milestone 3b: exactly one blank line around static functions and blocks in a class, zero or one kept between two fields, no alignment, `class P { }`, `Point::seen()` without spaces, the same layout for `class { … }`, also in a field's type, and only an erroneous member kept verbatim with its leading comments ([§3](#3-blank-lines), [§4](#4-function-declarations-and-bodies), [§7](#7-syntax-errors)). The detailed rules are in [decision 0020 §12](0020-classes-and-type-values.md#12-formatting).
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended when the syntax grows (parameters, statements, operators, user-defined syntax), and they must not be read as long-term formatting policy. The other rules are intended to remain valid.
 
 ## Context
@@ -114,6 +116,8 @@ function name() ~> Type {
 ```
 
 One space after `function`, no space between the name and `(`, nothing between `(` and `)`, one space on both sides of `~>`, one space before `{`. The header is never split because of the width; it contains no list in Milestone 1 (provisional: parameter lists will need a split rule).
+
+*Milestone 3b* ([decision 0020 §12](0020-classes-and-type-values.md#12-formatting)): `class Point {`, members one level deeper, `class P { }` when empty, fields `x: I32;`, `Point::seen()`, and the same layout for `class { … }`.
 
 *Milestone 3a.1* ([decision 0017 §9](0017-first-output-slice.md#9-formatting)): a parameter is written `name: Type`; a parameter list is laid out flat or split like an argument list, with `) ~> Type {` after a split list; an extern declaration is written `unsafe extern function name(…) ~> Type;`; an `unsafe { … }` block is formatted like a body, one level deeper than the line on which `unsafe` stands, and `unsafe { }` when truly empty.
 

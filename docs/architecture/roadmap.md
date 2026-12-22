@@ -282,12 +282,12 @@ echo $?
 # 1
 ```
 
-Companion fixtures cover the module half of the first criterion below (a block observes a class injected by an earlier block), fresh identity (`same_type(Box(I32), Box(I32))` is 0), sharing (with `memoize(Box)` it is 1) and identity kept when an evaluation that created a type runs again after an injection ([decision 0019 §14](../decisions/0019-milestone-3b-plan.md#14-reference-program-and-companion-fixtures)).
+Companion fixtures cover the module half of the first criterion below (a block observes a class injected by an earlier block), fresh identity (`same_type(Box(I32), Box(I32))` is 0), sharing (with `Memoize(Box)` it is 1) and identity kept when an evaluation that created a type runs again after an injection ([decision 0019 §14](../decisions/0019-milestone-3b-plan.md#14-reference-program-and-companion-fixtures)).
 
 #### Deliverables
 
-- First-class compile-time type values and basic reflection handles. In 3b: the built-in type `Type`, type names as compile-time values of type `Type`, and a small fixed set of reflection intrinsics (`field_count`, `field_type`, `field_name`, `same_type`) instead of a handle hierarchy.
-- Minimal type factory support preserving fresh nominal identity; explicit sharing/memoization tested once a minimal facility exists. In 3b: compile-time-only functions that return an anonymous `class { … }`, type positions that accept names and compile-time calls (each call its own invocation), the built-in intrinsic `memoize(F)` keyed by its arguments, and the creation of a fresh type as an action logged per evaluation site and occurrence, so that re-analysis reuses the type.
+- First-class compile-time type values and basic reflection handles. In 3b: the built-in type `Type`, type names as compile-time values of type `Type`, and a small fixed set of reflection intrinsics (`field_count`, `FieldType`, `field_name`, `same_type`) instead of a handle hierarchy.
+- Minimal type factory support preserving fresh nominal identity; explicit sharing/memoization tested once a minimal facility exists. In 3b: compile-time-only functions that return an anonymous `class { … }`, type positions that accept names and compile-time calls (each call its own invocation), the built-in intrinsic `Memoize(F)` keyed by its arguments, and the creation of a fresh type as an action logged per evaluation site and occurrence, so that re-analysis reuses the type.
 - Partial declaration reflection sufficient to validate the design. In 3b: classes with fields, class-level compile-time blocks and static functions, but no instances; injection into a class; a class built sequentially (a block sees the members written before it and earlier injections), while a module-level block sees all written declarations and earlier injections. Minimal class/module lifecycle hooks follow in Milestone 3c.
 - Splicing of compile-time values into token sequences with `$(…)` (provisional spelling).
 - Static calls `Point::seen()`; static functions lowered as ordinary functions with generated symbol names; no class values in native code.
@@ -300,7 +300,7 @@ Companion fixtures cover the module half of the first criterion below (a block o
 - Independent factory invocations yield distinct nominal types unless sharing was explicitly requested; invalidation does not accidentally change identity or replay observable actions within the same evaluation.
 - The reference program builds and exits with status 1 on x86-64 Linux; the interpreter gives the same result.
 - A compile-time block in a class does not see the members written after it; a module-level block sees a class injected by an earlier block, and a class injected only by a later block is an unresolved name with a note.
-- Two factory calls with the same arguments yield two types, and two calls of `memoize(F)` with equal arguments yield one type; a type created by an evaluation keeps its identity when the evaluation runs again after an injection, and a memoized result is not recomputed.
+- Two factory calls with the same arguments yield two types, and two calls of `Memoize(F)` with equal arguments yield one type; a type created by an evaluation keeps its identity when the evaluation runs again after an injection, and a memoized result is not recomputed.
 - Static functions are called at runtime and at compile time with the same results; no class value reaches LLVM.
 - An out-of-range field index, a value that cannot be spliced, a class used as a value type, a path to a missing static function, a value that cannot be memoized, a name that violates the naming convention and a compile-time-only operation reachable at runtime produce diagnostics.
 - The formatter, the dumps, the language server's document symbols and the TextMate grammar support the new syntax; formatting stays idempotent.
