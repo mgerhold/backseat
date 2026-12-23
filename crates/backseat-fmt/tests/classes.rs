@@ -479,6 +479,50 @@ fn call_on_the_left_of_a_path_is_measured_up_to_the_token_after_the_last_call() 
     );
 }
 
+#[test]
+fn call_on_the_left_of_a_path_is_measured_up_to_a_non_empty_argument_list_after_it() {
+    // `    value: Outer(<name>)::Make(` is 25 columns plus the name: the non-empty argument list
+    // of `Make` may be split after its `(`, as the `(` after a call.
+    let class = |name: &str| format!("class P {{ value: Outer({name})::Make(I32); }}");
+    let fits = "a".repeat(75);
+    assert_formats_with_line(
+        &class(&fits),
+        &format!("class P {{\n    value: Outer({fits})::Make(\n        I32,\n    );\n}}\n"),
+        1,
+        100,
+    );
+    let too_long = "a".repeat(76);
+    assert_formats_with_line(
+        &class(&too_long),
+        &format!("class P {{\n    value: Outer(\n        {too_long},\n    )::Make(I32);\n}}\n"),
+        2,
+        85,
+    );
+}
+
+#[test]
+fn anonymous_class_as_a_return_type_is_measured_up_to_class() {
+    // `function <name>(a: I32) ~> class {` is 28 columns plus the name; the header is split
+    // only in its parameter list.
+    let function = |name: &str| format!("function {name}(a: I32) ~> class {{ x: I32; }} {{ 0 }}");
+    let fits = "f".repeat(72);
+    assert_formats_with_line(
+        &function(&fits),
+        &format!("function {fits}(a: I32) ~> class {{\n    x: I32;\n}} {{\n    0\n}}\n"),
+        0,
+        100,
+    );
+    let too_long = "f".repeat(73);
+    assert_formats_with_line(
+        &function(&too_long),
+        &format!(
+            "function {too_long}(\n    a: I32,\n) ~> class {{\n    x: I32;\n}} {{\n    0\n}}\n"
+        ),
+        0,
+        83,
+    );
+}
+
 /// A function whose body is a call of `combine_all_values` with a name of `length` columns and
 /// `class` as its arguments, followed by `;`.
 fn call_with_anonymous_class(length: usize, class: &str) -> String {
