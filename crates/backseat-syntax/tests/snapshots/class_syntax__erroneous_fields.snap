@@ -6,12 +6,12 @@ expression: "report(&format!(\"class A {{\\n    a I32;\\n    b: ;\\n    c: I32\\
   label: expected `:`
 [E0021] expected a type name, found `;` @ 3:8 ";"
   label: expected a type name
-[E0021] expected `;`, found `d` @ 5:5 "d"
+[E0021] expected `;`, found `d` @ 4:11 ""
   label: expected `;`
 [E0021] expected `;`, found `=` @ 6:12 "="
   label: expected `;`
   help: fields have no initializers; values are given when an object is built
-[E0021] expected `;`, found `g` @ 7:12 "g"
+[E0021] expected `;`, found `g` @ 7:11 ""
   label: expected `;`
 [E0021] expected `)`, found `;` @ 8:15 ";"
   label: expected `)`

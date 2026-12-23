@@ -702,7 +702,7 @@ impl Parser<'_, '_> {
             return;
         }
         let range = match next {
-            Some(token) if !self.is_sync(token.kind()) => token.range(),
+            Some(token) if !self.ends_before(token.kind()) => token.range(),
             // The label lies within the error node, right after `comptime`.
             Some(_) | None => TextRange::empty(keyword_end),
         };
@@ -1153,8 +1153,15 @@ impl Parser<'_, '_> {
                     .peek_second()
                     .is_some_and(|token| is_punct(self.lexed, token, ":")) =>
             {
-                // The next field follows: only the `;` is missing.
-                self.report_expected(Flag::Header, "`;`", found, None);
+                // The next field follows: only the `;` is missing. The label is empty and
+                // directly after the field, so that it does not lie on the next field.
+                self.report_expected_at(
+                    Flag::Header,
+                    "`;`",
+                    found,
+                    None,
+                    TextRange::empty(self.previous_end),
+                );
             }
             _ => {
                 let help = found.filter(|token| is_punct(self.lexed, *token, "=")).map(
@@ -1704,14 +1711,26 @@ impl Parser<'_, '_> {
     /// count as the first problem.
     ///
     /// As for a header item, the primary label is on `found`, or empty and
-    /// directly after the last token if `found` is a synchronization point
-    /// or the end of the text.
+    /// directly after the last token (see [`Parser::label_range`]).
     fn report_expected(
         &mut self,
         flag: Flag,
         expected: &str,
         found: Option<Token>,
         help: Option<&str>,
+    ) {
+        let range = self.label_range(found);
+        self.report_expected_at(flag, expected, found, help, range);
+    }
+
+    /// Like [`Parser::report_expected`], with the primary label at `range`.
+    fn report_expected_at(
+        &mut self,
+        flag: Flag,
+        expected: &str,
+        found: Option<Token>,
+        help: Option<&str>,
+        range: TextRange,
     ) {
         let reported = match flag {
             Flag::Header => &mut self.header_reported,
@@ -1722,15 +1741,36 @@ impl Parser<'_, '_> {
         {
             return;
         }
-        let range = match found {
-            Some(token) if !self.is_sync(token.kind()) => token.range(),
-            Some(_) | None => TextRange::empty(self.previous_end),
-        };
         let mut diagnostic = self.unexpected(expected, found, range);
         if let Some(help) = help {
             diagnostic = diagnostic.with_help(help);
         }
         self.diagnostics.push(diagnostic);
+    }
+
+    /// The range of the primary label of a missing part that was expected
+    /// where `found` (`None` for the end of the text) was found: the range
+    /// of `found` if it belongs to the current declaration or member, or an
+    /// empty range directly after the last token if the declaration or
+    /// member ends before it (see [`Parser::ends_before`]).
+    fn label_range(&self, found: Option<Token>) -> TextRange {
+        match found {
+            Some(token) if !self.ends_before(token.kind()) => token.range(),
+            Some(_) | None => TextRange::empty(self.previous_end),
+        }
+    }
+
+    /// Whether the current declaration or member ends before a token of
+    /// `kind` that is found where a part of it is missing: a
+    /// synchronization point or, among the members of a class, the `}` or
+    /// `` }` `` that closes the class (owner, #339). The label of the
+    /// missing part is then empty and lies directly after the declaration
+    /// or member, so that the formatter keeps only that member verbatim
+    /// (decision 0020, §12).
+    fn ends_before(&self, kind: SyntaxKind) -> bool {
+        self.is_sync(kind)
+            || (self.level != Level::Top
+                && matches!(kind, SyntaxKind::RBrace | SyntaxKind::TokensClose))
     }
 
     /// Whether a token of `kind` is a synchronization point of the
@@ -1957,10 +1997,7 @@ impl Parser<'_, '_> {
         if std::mem::replace(&mut self.header_reported, true) {
             return;
         }
-        let range = match found {
-            Some(token) if !self.is_sync(token.kind()) => token.range(),
-            Some(_) | None => TextRange::empty(self.previous_end),
-        };
+        let range = self.label_range(found);
         let mut diagnostic = self.unexpected(item.description(), found, range);
         let found = found.map(Token::kind);
         if item == Item::TypeName && found == Some(SyntaxKind::UnitKw) {

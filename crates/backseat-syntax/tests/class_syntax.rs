@@ -767,3 +767,25 @@ fn deeply_nested_unclosed_anonymous_classes() {
     // member there.
     assert_eq!(parse.source_file().classes().count(), 0);
 }
+
+#[test]
+fn missing_parts_of_the_last_member_are_labeled_after_it() {
+    // A part that is missing before the `}` that closes the class, or
+    // before the next field, is labeled with an empty label directly after
+    // the member's last token, not on the `}` or the next field (owner,
+    // #339), as before a member keyword. The message keeps the token found.
+    insta::assert_snapshot!(report(&format!(
+        "class A {{ x: I32; y: I32 }}\nclass B {{ x }}\nclass C {{ x: }}\n\
+         class D {{ function f() ~> I32 }}\nclass E {{ comptime }}\n\
+         class F {{ x: Box(I32 }}\nclass G {{ x: I32 y: I32; }}\n\
+         class H {{ x: I32 }}` }}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn missing_parts_in_an_anonymous_class_are_labeled_after_the_member() {
+    insta::assert_snapshot!(report(&format!(
+        "class A {{ inner: class {{ x: I32 }}; }}\n\
+         function f() ~> I32 {{ class {{ y: I32 }} }}\n{MAIN}"
+    )));
+}

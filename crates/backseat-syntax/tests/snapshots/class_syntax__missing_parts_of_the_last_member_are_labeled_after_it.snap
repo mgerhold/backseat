@@ -1,0 +1,27 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"class A {{ x: I32; y: I32 }}\\nclass B {{ x }}\\nclass C {{ x: }}\\n\\\n         class D {{ function f() ~> I32 }}\\nclass E {{ comptime }}\\n\\\n         class F {{ x: Box(I32 }}\\nclass G {{ x: I32 y: I32; }}\\n\\\n         class H {{ x: I32 }}` }}\\n{MAIN}\"))"
+---
+[E0021] expected `;`, found `}` @ 1:25 ""
+  label: expected `;`
+[E0021] expected `:`, found `}` @ 2:12 ""
+  label: expected `:`
+[E0021] expected a type name, found `}` @ 3:13 ""
+  label: expected a type name
+[E0021] expected `{`, found `}` @ 4:30 ""
+  label: expected `{`
+[E0021] expected `{`, found `}` @ 5:19 ""
+  label: expected `{`
+  help: compile-time code among the members of a class is a block: `comptime { … }`
+[E0021] expected `)`, found `}` @ 6:21 ""
+  label: expected `)`
+[E0021] expected `;`, found `y` @ 7:17 ""
+  label: expected `;`
+[E0021] expected `;`, found `` }` `` @ 8:17 ""
+  label: expected `;`
+[E0021] unexpected `` }` `` @ 8:18 "}`"
+  label: no token sequence is open here
+  help: to close a block, write `}` without a backtick
+[E0021] expected a declaration, found `}` @ 8:21 "}"
+  label: expected a declaration
+  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`

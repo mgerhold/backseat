@@ -1,5 +1,5 @@
 # A field ends with `;` (decision 0020 §3). Before the next field `name :`, only the missing `;`
-# is reported.
+# is reported, with an empty label directly after the field (#339).
 
 [compile]
 outcome = "failure"
@@ -8,5 +8,5 @@ outcome = "failure"
 severity = "error"
 code = "E0021"
 message = "expected `;`, found `y`"
-line = 3
-column = 5
+line = 2
+column = 11
