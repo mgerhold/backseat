@@ -1,15 +1,22 @@
-//! The layout of a token-sequence literal `` `{ … }` `` (decision 0008, §4, amended for #204).
+//! The layout of a token-sequence literal `` `{ … }` `` (decision 0008, §4, amended for #204 and
+//! by decision 0021, §15).
 //!
 //! The contents of a literal are unparsed tokens (decision 0016, §1). The formatter parses them
-//! on their own with the shared parser, as a source file. If they parse without diagnostics,
-//! they are declarations, and they are formatted by the rules of a file, one level deeper than
-//! the line that opens the literal, with the `` }` `` on its own line at that line's level;
-//! contents without any element give `` `{ }` ``. Anything else (a fragment such as
-//! `` `{ PORT }` ``, contents with syntax errors) is kept as written, except that line endings
-//! become LF and trailing whitespace is removed from its lines (§2). Nothing is executed.
+//! on their own with the shared parser, in the parse mode in which each splice `$(…)` of the
+//! literal is a unit where an expression, a type or a name may stand
+//! ([`backseat_syntax::parse_with_splices`]). If they parse as a source file without
+//! diagnostics, they are declarations, and they are formatted by the rules of a file, one level
+//! deeper than the line that opens the literal, with the `` }` `` on its own line at that
+//! line's level; contents without any element give `` `{ }` ``. Otherwise, if they parse as
+//! class members without diagnostics, they are formatted by the rules of a class body, at the
+//! same level (decision 0020, §12). Anything else (a fragment such as `` `{ PORT }` ``, contents
+//! with syntax errors, a splice in another position) is kept as written, except that line
+//! endings become LF and trailing whitespace is removed from its lines (§2). Nothing is
+//! executed, and the splices are not evaluated.
 
-use backseat_syntax::SyntaxNode;
+use backseat_syntax::{Fragment, SyntaxNode};
 
+use crate::class;
 use crate::input::{Element, Input};
 use crate::plan;
 use crate::writer::Writer;
@@ -30,12 +37,16 @@ const CLOSE: &str = "}`";
 pub(crate) enum Literal<'a> {
     /// Contents that parse without diagnostics and contain no element: `` `{ }` ``.
     Empty,
-    /// Contents that parse as declarations without diagnostics; they are formatted.
+    /// Contents that parse as declarations or as class members without diagnostics; they are
+    /// formatted.
     Formatted {
         /// The text of the contents, between `` `{ `` and `` }` ``.
         text: &'a str,
-        /// The root of the CST of the contents.
+        /// The root of the CST of the contents: a source file, or a class body without braces
+        /// for class members.
         root: SyntaxNode,
+        /// Whether the contents are class members.
+        members: bool,
         /// The column of the input at which the contents start.
         first_column: usize,
     },
@@ -46,24 +57,32 @@ pub(crate) enum Literal<'a> {
 
 impl<'a> Literal<'a> {
     /// Classifies the literal `element` of `input`, inside `depth` enclosing literals.
+    ///
+    /// The contents are tried as declarations, then as class members (decision 0021, §15);
+    /// contents that parse both ways are declarations.
     pub(crate) fn new(input: &Input<'a>, element: &Element<'a>, depth: usize) -> Self {
+        let parse = |text: &str, fragment: Fragment| {
+            let parse = backseat_syntax::parse_with_splices(input.file(), text, fragment).ok()?;
+            parse.diagnostics().is_empty().then(|| parse.syntax())
+        };
         let parsed = element
             .text
             .strip_prefix(OPEN)
             .and_then(|text| text.strip_suffix(CLOSE))
             .filter(|_| depth < MAX_DEPTH)
             .and_then(|text| {
-                let parse = backseat_syntax::parse(input.file(), text).ok()?;
-                parse
-                    .diagnostics()
-                    .is_empty()
-                    .then(|| (text, parse.syntax()))
+                parse(text, Fragment::Declarations)
+                    .map(|root| (text, root, false))
+                    .or_else(|| parse(text, Fragment::Members).map(|root| (text, root, true)))
             });
         match parsed {
-            Some((text, _)) if text.trim_matches([' ', '\t', '\r', '\n']).is_empty() => Self::Empty,
-            Some((text, root)) => Self::Formatted {
+            Some((text, _, _)) if text.trim_matches([' ', '\t', '\r', '\n']).is_empty() => {
+                Self::Empty
+            }
+            Some((text, root, members)) => Self::Formatted {
                 text,
                 root,
+                members,
                 first_column: input.column(element.start()) + OPEN.chars().count(),
             },
             None => Self::Verbatim(normalize_line_ends(element.text)),
@@ -94,15 +113,21 @@ impl<'a> Literal<'a> {
             Self::Formatted {
                 text,
                 root,
+                members,
                 first_column,
             } => {
                 let level = writer.line_level();
                 writer.text(OPEN);
                 writer.line_break(level + 1, false);
                 let input = Input::new(writer.input().file(), text, root, *first_column);
-                let items = plan::plan(&input, root, &[]);
                 let mut nested = Writer::nested(&input, writer);
-                crate::write_items(&mut nested, &items);
+                if *members {
+                    let items = plan::plan_members(&input, root, &[]);
+                    class::write_members(&mut nested, &items, 0, None);
+                } else {
+                    let items = plan::plan(&input, root, &[]);
+                    crate::write_items(&mut nested, &items);
+                }
                 writer.append(&nested);
                 writer.line_break(level, false);
                 writer.text(CLOSE);
