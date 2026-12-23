@@ -569,15 +569,10 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
             }
             let comments = self.comments_after(position);
             width += if comments.is_empty() {
-                // The spaces after `,`, after `:` of a parameter, after `unsafe` and `class`, and
-                // between the braces of `unsafe { }`.
-                usize::from(
-                    matches!(
-                        kind,
-                        Some(SyntaxKind::Comma | SyntaxKind::UnsafeKw | SyntaxKind::ClassKw)
-                    ) || self.is_colon(position)
-                        || empty_block,
-                )
+                // The space that the flat layout puts into the gap, such as after `,`, after `:`
+                // of a parameter, after `comptime`, `unsafe` and `class`, and between the braces
+                // of `unsafe { }` (#270).
+                usize::from(self.flat_space(position, position + 1))
             } else {
                 let count = comments.len();
                 comments
@@ -668,8 +663,8 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
     }
 
     /// Whether the flat layout puts a space between the tokens at `previous` and `position`
-    /// of a header (see [`FunctionLayout::gap`]): everywhere except before `(`, `)`, `,`, `;`,
-    /// `:` and `::` and after `(`, `$(` and `::`.
+    /// of a header or of a flat list (see [`FunctionLayout::gap`]): everywhere except before
+    /// `(`, `)`, `,`, `;`, `:` and `::` and after `(`, `$(` and `::`.
     fn flat_space(&self, previous: usize, position: usize) -> bool {
         let tight_before = matches!(
             self.kind(position),

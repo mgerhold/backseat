@@ -715,6 +715,79 @@ fn following_semicolon_is_counted_in_the_width() {
     assert_guarantees(&input);
 }
 
+/// A function whose body is the statement `{prefix}{a…}{suffix}` with as many `a` as make its
+/// line `width` columns wide, and the `a…`.
+fn body_line(prefix: &str, suffix: &str, width: usize) -> (String, String) {
+    let a = "a".repeat(width - prefix.len() - suffix.len());
+    let input = format!("function main() ~> I32 {{\n{prefix}{a}{suffix}\n    0\n}}\n");
+    assert_eq!(input.lines().nth(1).unwrap().chars().count(), width);
+    (input, a)
+}
+
+#[test]
+fn space_after_comptime_in_an_argument_list_is_counted_in_the_width() {
+    // Regression test for #270: the flat line is measured as it is printed, including the
+    // space after `comptime`. 100 columns: the call stays flat.
+    let (prefix, suffix) = ("    g(comptime ", ", 1);");
+    let (input, _) = body_line(prefix, suffix, 100);
+    assert_formats(&input, &input);
+    assert_guarantees(&input);
+
+    // 101 columns: the call is split.
+    let (input, a) = body_line(prefix, suffix, 101);
+    let expected = format!(
+        "function main() ~> I32 {{\n    g(\n        comptime {a},\n        1,\n    );\n    0\n}}\n"
+    );
+    assert_formats(&input, &expected);
+    assert_guarantees(&input);
+}
+
+#[test]
+fn space_after_comptime_before_a_path_is_counted_in_the_width() {
+    // Regression test for #270 with `comptime` before a call on the right of `::` (decision
+    // 0020). 100 columns: the call stays flat.
+    let (prefix, suffix) = ("    g(comptime Outer::", "(), 1);");
+    let (input, _) = body_line(prefix, suffix, 100);
+    assert_formats(&input, &input);
+    assert_guarantees(&input);
+
+    // 101 columns: the call is split.
+    let (input, a) = body_line(prefix, suffix, 101);
+    let expected = format!(
+        "function main() ~> I32 {{\n    g(\n        comptime Outer::{a}(),\n        1,\n    );\n    0\n}}\n"
+    );
+    assert_formats(&input, &expected);
+    assert_guarantees(&input);
+}
+
+/// A function whose body calls `f(a…, comptime unsafe {` … `});` with as many `a` as make the
+/// line up to the `{` `width` columns wide, and the `a…`.
+fn comptime_unsafe_argument(width: usize) -> (String, String) {
+    let (prefix, suffix) = ("    f(", ", comptime unsafe {");
+    let a = "a".repeat(width - prefix.len() - suffix.len());
+    let input =
+        format!("function main() ~> I32 {{\n{prefix}{a}{suffix}\n        1\n    }});\n    0\n}}\n");
+    assert_eq!(input.lines().nth(1).unwrap().chars().count(), width);
+    (input, a)
+}
+
+#[test]
+fn space_after_comptime_before_an_unsafe_block_is_counted_in_the_width() {
+    // Regression test for #270: only the text up to `{` is measured (decision 0017, §9), with
+    // the space after `comptime`. 100 columns: the list stays flat.
+    let (input, _) = comptime_unsafe_argument(100);
+    assert_formats(&input, &input);
+    assert_guarantees(&input);
+
+    // 101 columns: the list is split.
+    let (input, a) = comptime_unsafe_argument(101);
+    let expected = format!(
+        "function main() ~> I32 {{\n    f(\n        {a},\n        comptime unsafe {{\n            1\n        }},\n    );\n    0\n}}\n"
+    );
+    assert_formats(&input, &expected);
+    assert_guarantees(&input);
+}
+
 #[test]
 fn syntax_errors_in_the_new_syntax_are_reported() {
     for (input, message) in [
