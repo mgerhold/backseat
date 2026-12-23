@@ -79,6 +79,12 @@ jobs:
       - name: cargo build
         run: nix develop --no-update-lock-file --command cargo build --workspace --locked
 
+      # The fixture test target runs every program in new user and network namespaces
+      # (`unshare`, decision record 0002 §3). Ubuntu 24.04 restricts unprivileged user
+      # namespaces through AppArmor, which makes the fixture runs fail.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: cargo test
         run: nix develop --no-update-lock-file --command cargo test --workspace --locked
 
@@ -132,6 +138,12 @@ jobs:
           key: coverage-${{ runner.os }}-${{ hashFiles('flake.lock') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
             coverage-${{ runner.os }}-${{ hashFiles('flake.lock') }}-
+
+      # The fixture test target runs every program in new user and network namespaces
+      # (`unshare`, decision record 0002 §3). Ubuntu 24.04 restricts unprivileged user
+      # namespaces through AppArmor, which makes the fixture runs fail.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       # The same command as in development §7.2. It runs all test targets, prints the
       # per-file table and fails if total line coverage is below the floor.

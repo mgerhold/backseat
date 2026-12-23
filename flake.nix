@@ -28,6 +28,8 @@
           llvmPackages.llvm
           llvmPackages.clang
           llvmPackages.lld
+          # `unshare` runs fixture programs without network access (decision 0002 §3).
+          pkgs.util-linux
         ];
 
         # llvm-sys (used by Inkwell) finds LLVM through the llvm-config in this prefix,

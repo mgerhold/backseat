@@ -138,6 +138,7 @@ dependencies = [
  "backseat-ir",
  "backseat-sema",
  "backseat-syntax",
+ "libtest-mimic",
  "tempfile",
  "thiserror",
 ]
