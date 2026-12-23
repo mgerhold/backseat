@@ -298,7 +298,10 @@ fn the_type_is_a_type_value_only_at_compile_time() {
         diagnostic.message(),
         "a type can only be used as a value at compile time"
     );
-    assert_eq!(diagnostic.help(), Vec::<String>::new());
+    assert_eq!(
+        diagnostic.help(),
+        ["a type can be used in a type position or inside `comptime`"]
+    );
 }
 
 #[test]

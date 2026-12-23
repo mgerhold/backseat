@@ -229,7 +229,19 @@ fn type_values_and_calls_of_type_functions_reachable_at_runtime_are_e0048() {
         )
     );
     assert_eq!(value.notes(), ["runtime call chain: main → helper"]);
-    assert_eq!(value.help(), Vec::<String>::new());
+    // The helps point to type positions and compile-time code (owner review of #352).
+    assert_eq!(
+        value.help(),
+        ["a type can be used in a type position or inside `comptime`"]
+    );
+    assert_eq!(
+        make.help(),
+        ["call it in a type position, e.g. `x: Make()`, or inside `comptime`"]
+    );
+    assert_eq!(
+        take.help(),
+        ["call it in a type position, e.g. `x: Take(…)`, or inside `comptime`"]
+    );
     assert_eq!(
         make.notes(),
         [
@@ -750,4 +762,88 @@ fn header_sites_needed_by_a_signature_are_not_nested() {
             "nesting: type@6:16 (1 level)",
         ]
     );
+}
+
+#[test]
+fn a_function_involving_type_and_token_sequence_keeps_the_token_sequence_help() {
+    let analyzed = Analyzed::parse(
+        "types.bs",
+        "function Make(t: Type) ~> TokenSequence { `{ }` }\n\
+         function main() ~> I32 { Make(I32); 0 }\n",
+    );
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0048");
+    assert_eq!(
+        diagnostic.help(),
+        [
+            "call it from a compile-time block or a `comptime let` initializer, \
+          e.g. `comptime let tokens = Make(…);`"
+        ]
+    );
+}
+
+#[test]
+fn the_type_unit_where_a_unit_value_is_expected_has_a_help() {
+    // Owner review of #352: the help that `E0008` used to give for `Unit` as a value.
+    let analyzed = Analyzed::parse(
+        "types.bs",
+        "function f(u: Unit) ~> Unit { u }\n\
+         function g() ~> Unit { Unit }\n\
+         comptime { f(Unit); f(I32); }\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    let helps: Vec<(&str, Vec<String>)> = analyzed
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.code().unwrap().as_str(),
+                diagnostic.help().to_vec(),
+            )
+        })
+        .collect();
+    let unit_help = || vec!["the unit value is written `unit`".to_owned()];
+    // The tail of `g` and the argument `Unit`; the argument `I32` is another type.
+    assert_eq!(
+        helps,
+        [
+            ("E0012", unit_help()),
+            ("E0012", unit_help()),
+            ("E0012", Vec::new()),
+        ]
+    );
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn an_anonymous_class_with_a_syntax_error_is_reported_only_by_it() {
+    // Regression test: the interim `E0023` of an anonymous class came on top of its syntax
+    // error (owner review of #352).
+    let analyzed = Analyzed::parse_allowing_syntax_errors(
+        "types.bs",
+        "function main() ~> I32 { class { comptime { } }; class { }; 0 }\n\
+         function f(x: class { a: I32;\n",
+    );
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    let reported: Vec<(&str, &str)> = diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.code().unwrap().as_str(), diagnostic.message()))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (
+                "E0023",
+                "compile-time blocks in anonymous classes are not supported yet"
+            ),
+            ("E0023", "anonymous classes are not supported yet"),
+            ("E0022", "unclosed `{`"),
+        ],
+        "{}",
+        analyzed.rendered()
+    );
+    // The class without a syntax error is the last one.
+    assert_eq!(analyzed.labels(&diagnostics[1]).0, (1, 50));
 }

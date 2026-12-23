@@ -17,5 +17,7 @@ expression: analyzed.rendered()
    │                          ─┬─  
    │                           ╰─── used as a value at runtime here
    │ 
+   │ Help: a type can be used in a type position or inside `comptime`
+   │ 
    │ Note: runtime call chain: main
 ───╯

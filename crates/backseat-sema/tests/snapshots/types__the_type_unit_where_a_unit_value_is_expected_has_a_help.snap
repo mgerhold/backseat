@@ -1,0 +1,41 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0012] Error: mismatched types: expected `Unit`, found `Type`
+   ╭─[ types.bs:2:24 ]
+   │
+ 2 │ function g() ~> Unit { Unit }
+   │                 ──┬─   ──┬─  
+   │                   ╰────────── return type declared here
+   │                          │   
+   │                          ╰─── expected `Unit`, found `Type`
+   │ 
+   │ Help: the unit value is written `unit`
+───╯
+
+[E0012] Error: mismatched types: expected `Unit`, found `Type`
+   ╭─[ types.bs:3:14 ]
+   │
+ 1 │ function f(u: Unit) ~> Unit { u }
+   │               ──┬─  
+   │                 ╰─── parameter declared here
+   │ 
+ 3 │ comptime { f(Unit); f(I32); }
+   │              ──┬─  
+   │                ╰─── expected `Unit`
+   │ 
+   │ Help: the unit value is written `unit`
+───╯
+
+[E0012] Error: mismatched types: expected `Unit`, found `Type`
+   ╭─[ types.bs:3:23 ]
+   │
+ 1 │ function f(u: Unit) ~> Unit { u }
+   │               ──┬─  
+   │                 ╰─── parameter declared here
+   │ 
+ 3 │ comptime { f(Unit); f(I32); }
+   │                       ─┬─  
+   │                        ╰─── expected `Unit`
+───╯

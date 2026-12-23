@@ -504,13 +504,17 @@
 //! - **Uses:** a type is not callable (`` `I32` of type `Type` is not
 //!   callable``, `E0011`) and cannot be transferred to runtime (`E0039`); a
 //!   `comptime let` that binds one is compile-time-only like every binding
-//!   (`E0038`).
+//!   (`E0038`). Where a `Unit` value is expected, the type `Unit` itself is
+//!   `E0012` with the help ``the unit value is written `unit` ``.
 //! - **Compile-time-only functions:** a function whose signature involves
 //!   `Type` is compile-time-only. In the runtime call graph, a call of it is
 //!   `E0048` (note: `` `Make` returns a `Type`, which exists only at compile
-//!   time``), as is a type name used as a value (`a type can only be used as
-//!   a value at compile time`, label "used as a value at runtime here").
-//!   Code generation gives such a function a body that traps.
+//!   time``; help: ``call it in a type position, e.g. `x: Make()`, or inside
+//!   `comptime` ``), as is a type name used as a value (`a type can only be
+//!   used as a value at compile time`, label "used as a value at runtime
+//!   here", help: ``a type can be used in a type position or inside
+//!   `comptime` ``). A function whose signature also involves
+//!   `TokenSequence` keeps the help of token sequences. Code generation gives such a function a body that traps.
 //! - **Extern functions:** `Type` in the signature of an extern function,
 //!   written or as the value of a type position, is `E0053` (note: `types
 //!   exist only at compile time`).
@@ -531,7 +535,8 @@
 //!   runs".
 //! - **Not yet:** paths and anonymous classes in expressions are `E0023`
 //!   (`paths are not supported yet`, `anonymous classes are not supported
-//!   yet`) until classes arrive.
+//!   yet`) until classes arrive; an anonymous class with a syntax error of its
+//!   own is reported only by that error.
 //!
 //! **No cascades:** nothing is reported for the error type. A callee with
 //! the error type produces neither "not callable" nor an argument count
@@ -643,13 +648,13 @@
 //! | `E0009` | Integer literal above 2 147 483 647 | ``integer literal `0x8000_0000` is out of range for `I32` `` (note: ``the maximum value is 2147483647``) | the literal | |
 //! | `E0010` | Call with the wrong number of arguments | ``function `pick` takes 2 arguments but 1 argument was supplied``, ``function `answer` takes 0 arguments but 1 argument was supplied``, ``intrinsic `read_env` takes 1 argument but 0 arguments were supplied`` | the argument list, from `(` to `)`: "expected 2 arguments", "expected no arguments" | the called function's name: "function defined here", for an extern function "function declared here"; none for an intrinsic |
 //! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable``, `` `unit` of type `Unit` is not callable``, `` `t` of type `TokenSequence` is not callable``, `` `I32` of type `Type` is not callable`` | the callee | |
-//! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` ``, ``expected `Unit`, found `I32` `` or ``expected `I32`, found `TokenSequence` `` (help: ``call the function: `answer()` `` if the function has no parameters and calling it returns the expected type) | the tail expression | the return type |
-//! | `E0012` | Argument of a function of the wrong type (decision 0017-first-output-slice, §2) | ``mismatched types: expected `I32`, found `Unit` `` | the argument: ``expected `I32` `` | the parameter's type: "parameter declared here" |
+//! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` ``, ``expected `Unit`, found `I32` `` or ``expected `I32`, found `TokenSequence` `` (help: ``call the function: `answer()` `` if the function has no parameters and calling it returns the expected type; ``the unit value is written `unit` `` if the tail expression is the type `Unit` and `Unit` is expected) | the tail expression | the return type |
+//! | `E0012` | Argument of a function of the wrong type (decision 0017-first-output-slice, §2) | ``mismatched types: expected `I32`, found `Unit` `` (help: ``the unit value is written `unit` `` if the argument is the type `Unit` and `Unit` is expected) | the argument: ``expected `I32` `` | the parameter's type: "parameter declared here" |
 //! | `E0012` | Argument of an intrinsic of the wrong type | ``mismatched types: expected `TokenSequence`, found `I32` `` (note: ``the parameter of `read_env` has type `TokenSequence` ``) | the argument: ``expected `TokenSequence` `` | |
 //! | `E0013` | Body without a tail expression in a function that does not return `Unit` | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type; the `;` of the last statement if it is an expression statement of the return type: "remove this `;` to return the value" |
 //! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime``, ``cannot transfer a value of type `Unit` to runtime``, ``cannot transfer a value of type `TokenSequence` to runtime``, ``cannot transfer a value of type `Type` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
 //! | `E0007` | Type position with a call whose value is not a type (see [Type values](#type-values)) | ``expected a type, found a value of type `I32` ``, ``expected a type, found function `f` `` | the type position: "evaluated at compile time here" | |
-//! | `E0023` | Path or anonymous class in an expression (until classes arrive) | `paths are not supported yet`, `anonymous classes are not supported yet` | the path, or the `class` keyword: "not supported yet" | |
+//! | `E0023` | Path or anonymous class in an expression (until classes arrive) | `paths are not supported yet`, `anonymous classes are not supported yet` (not for an anonymous class with a syntax error of its own) | the path, or the `class` keyword: "not supported yet" | |
 //! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
 //! | `E0051` | Call of an extern function outside an unsafe context (decision 0017-first-output-slice, §4, §11) | ``call of the unsafe function `putchar` requires an `unsafe` block`` (note: `the compiler cannot check what a C function does`; help: ``wrap the call in `unsafe { … }` ``) | the call: "call of an unsafe function" | the `unsafe` of the extern declaration: "declared unsafe here" (none if it is missing, `E0052`) |
 //!
@@ -657,8 +662,8 @@
 //!
 //! | Code | Problem | Message | Primary label | Secondary labels |
 //! | --- | --- | --- | --- | --- |
-//! | `E0048` | A call of a compile-time-only function reachable at runtime | `` `make` can only be called at compile time`` (notes: ``runtime call chain: main → emit``, `` `make` returns a `TokenSequence`, which exists only at compile time`` and, for its first `TokenSequence` parameter, `` `make` has the parameter `t` of type `TokenSequence`, which exists only at compile time``; help: ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = make();` ``, with `value` for a function that does not return a token sequence and `make(…)` for a function with parameters) | the call: "called at runtime here" | each call of the runtime chain, innermost first, at most 8: "`emit` is called at runtime here" |
-//! | `E0048` | A type used as a value reachable at runtime (see [Type values](#type-values)) | `a type can only be used as a value at compile time` (note: the runtime call chain) | the name: "used as a value at runtime here" | as above |
+//! | `E0048` | A call of a compile-time-only function reachable at runtime | `` `make` can only be called at compile time`` (notes: ``runtime call chain: main → emit``, `` `make` returns a `TokenSequence`, which exists only at compile time`` and, for its first `TokenSequence` parameter, `` `make` has the parameter `t` of type `TokenSequence`, which exists only at compile time``; help: ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = make();` ``, with `value` for a function that does not return a token sequence and `make(…)` for a function with parameters; for a function whose signature involves `Type` but not `TokenSequence`: ``call it in a type position, e.g. `x: Make()`, or inside `comptime` ``) | the call: "called at runtime here" | each call of the runtime chain, innermost first, at most 8: "`emit` is called at runtime here" |
+//! | `E0048` | A type used as a value reachable at runtime (see [Type values](#type-values)) | `a type can only be used as a value at compile time` (note: the runtime call chain; help: ``a type can be used in a type position or inside `comptime` ``) | the name: "used as a value at runtime here" | as above |
 //! | `E0048` | A token-sequence literal reachable at runtime | `a token sequence can only be created at compile time` (note: the runtime call chain; help: `create it in a function that only compile-time code calls`) | the literal: "created at runtime here" | as above |
 //! | `E0048` | A call of an intrinsic reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is not `main`, has no parameters and returns `I32`, otherwise the call itself) | the call: "called at runtime here" | as above |
 //! | `E0048` | A call of `inject` reachable at runtime | `` `inject` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a `comptime { … }` block``) | the call: "called at runtime here" | as above |

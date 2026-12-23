@@ -13,6 +13,8 @@ expression: analyzed.rendered()
    │                          ────┬───  
    │                              ╰───── `helper` is called at runtime here
    │ 
+   │ Help: a type can be used in a type position or inside `comptime`
+   │ 
    │ Note: runtime call chain: main → helper
 ───╯
 
@@ -27,7 +29,7 @@ expression: analyzed.rendered()
    │                          ────┬───  
    │                              ╰───── `helper` is called at runtime here
    │ 
-   │ Help: call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let value = Make();`
+   │ Help: call it in a type position, e.g. `x: Make()`, or inside `comptime`
    │ 
    │ Note 1: runtime call chain: main → helper
    │ 
@@ -45,7 +47,7 @@ expression: analyzed.rendered()
    │                          ────┬───  
    │                              ╰───── `helper` is called at runtime here
    │ 
-   │ Help: call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let value = Take(…);`
+   │ Help: call it in a type position, e.g. `x: Take(…)`, or inside `comptime`
    │ 
    │ Note 1: runtime call chain: main → helper
    │ 

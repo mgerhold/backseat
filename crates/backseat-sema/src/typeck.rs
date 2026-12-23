@@ -25,7 +25,7 @@ use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
 
-use crate::database::{Database, Definition};
+use crate::database::{Database, Definition, span_owns_error};
 use crate::resolve::{callable_name, callable_name_span, check_name_use, node_span, with_primary};
 use crate::scope::{Context, Owner, site_expr, type_position_expr};
 use crate::ty::{Callable, Type};
@@ -394,7 +394,28 @@ fn mismatched_types(
     {
         diagnostic = diagnostic.with_help(format!("call the function: `{}()`", quote(db, tail)));
     }
-    diagnostic
+    with_unit_value_help(db, diagnostic, tail, expected)
+}
+
+/// The help of the unit value for `E0012` (owner review of #352): if a
+/// `Unit` value is expected and `expr` is exactly the type `Unit`, the value
+/// was probably meant.
+fn with_unit_value_help(
+    db: &Database,
+    diagnostic: Diagnostic,
+    expr: ExprId,
+    expected: &Type,
+) -> Diagnostic {
+    let names_unit = matches!(db.program_now().expr(expr), Some(Expr::Name(_)))
+        && matches!(
+            db.resolve_name_now(expr),
+            Some(Definition::BuiltinType(Type::Unit))
+        );
+    if *expected == Type::Unit && names_unit {
+        diagnostic.with_help("the unit value is written `unit`")
+    } else {
+        diagnostic
+    }
 }
 
 /// The diagnostic for the body `block` of `function` without a tail
@@ -530,7 +551,9 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                 node_span(db, id.into()),
                 "not supported yet",
             )),
-            Some(Expr::Class(_)) => diagnostics.push(with_primary(
+            // An anonymous class with a syntax error of its own is reported
+            // only by that error (owner review of #352).
+            Some(Expr::Class(_)) if !has_syntax_error(db, id) => diagnostics.push(with_primary(
                 Diagnostic::error("anonymous classes are not supported yet")
                     .with_code(NOT_SUPPORTED),
                 keyword_span(db, id.into(), "class"),
@@ -541,11 +564,21 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                 | Expr::Unit
                 | Expr::TokenSequence(_)
                 | Expr::Path { name: None, .. }
+                | Expr::Class(_)
                 | Expr::Error,
             )
             | None => {}
         }
     }
+}
+
+/// Whether a syntax diagnostic lies within the expression `id`.
+fn has_syntax_error(db: &Database, id: ExprId) -> bool {
+    node_span(db, id.into()).is_some_and(|span| {
+        db.syntax_diagnostics()
+            .iter()
+            .any(|diagnostic| span_owns_error(span, diagnostic))
+    })
 }
 
 /// The diagnostic for the compile-time expression `id` with the operand
@@ -821,6 +854,7 @@ fn mismatched_arguments(
             node_span(db, arg.into()),
             &format!("expected {expected_text}"),
         );
+        let diagnostic = with_unit_value_help(db, diagnostic, arg, &expected);
         mismatches.push((index, expected, diagnostic));
     }
     mismatches

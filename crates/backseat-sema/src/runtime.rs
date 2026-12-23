@@ -190,6 +190,18 @@ fn has_params(db: &Database, function: FunctionId) -> bool {
         .is_some_and(|signature| !signature.params().is_empty())
 }
 
+/// Whether the signature of `function` involves `Type` but not
+/// `TokenSequence`, for the help of `E0048`: such a function is called where
+/// a type is needed. A function that involves `TokenSequence` keeps the help
+/// of token sequences.
+fn involves_only_type(db: &Database, function: FunctionId) -> bool {
+    db.function_signature_now(function)
+        .is_some_and(|signature| {
+            let types = || signature.params().iter().chain([signature.return_type()]);
+            types().any(|ty| *ty == Type::Type) && !types().any(|ty| *ty == Type::TokenSequence)
+        })
+}
+
 /// The runtime calls and compile-time-only operations of the runtime
 /// contexts of the body of `function`.
 fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
@@ -375,12 +387,19 @@ fn diagnostic(
                     compile_time_only_type(&ty)
                 ));
             }
+            let args = if has_params(db, callee) { "…" } else { "" };
+            if involves_only_type(db, callee) {
+                // Owner review of #352: a type is used where a type is
+                // expected, or in compile-time code.
+                return diagnostic.with_help(format!(
+                    "call it in a type position, e.g. `x: {name}({args})`, or inside `comptime`"
+                ));
+            }
             let binding = if return_type == Some(Type::TokenSequence) {
                 "tokens"
             } else {
                 "value"
             };
-            let args = if has_params(db, callee) { "…" } else { "" };
             diagnostic.with_help(format!(
                 "call it from a compile-time block or a `comptime let` initializer, \
                  e.g. `comptime let {binding} = {name}({args});`"
@@ -389,8 +408,10 @@ fn diagnostic(
         Operation::Literal(_) => {
             diagnostic.with_help("create it in a function that only compile-time code calls")
         }
-        // Decision 0020-classes-and-type-values, §15 names no help.
-        Operation::TypeValue(_) => diagnostic,
+        // Owner review of #352.
+        Operation::TypeValue(_) => {
+            diagnostic.with_help("a type can be used in a type position or inside `comptime`")
+        }
     }
 }
 
