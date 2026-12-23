@@ -222,11 +222,12 @@
 //!
 //! # Built-in scope
 //!
-//! The types `I32`, `Unit` and `TokenSequence` and the intrinsics
+//! The types `I32`, `Unit`, `TokenSequence` and `Type` and the intrinsics
 //! `read_env` and `inject` come from a **provisional built-in scope**, a bootstrap mechanism
 //! (architecture document §13) isolated in a private module: it contains
-//! only these three types (decision 0013-compile-time-blocks, §4, and
-//! decision 0016-token-sequences-and-inject, §2) and these intrinsics
+//! only these four types (decision 0013-compile-time-blocks, §4,
+//! decision 0016-token-sequences-and-inject, §2, and decision
+//! 0020-classes-and-type-values, §6) and these intrinsics
 //! ([`Definition::Intrinsic`], decision 0015-capability-gate, §5) and will
 //! be replaced by the `core` library and the prelude. Since the file's
 //! functions are looked up first, a function named `I32`, `Unit` or
@@ -241,7 +242,8 @@
 //! [`Type`] is the semantic type representation: [`Type::I32`], the unit
 //! type [`Type::Unit`] (its only value is written `unit`), the
 //! compile-time-only type [`Type::TokenSequence`] of token-sequence literals,
-//! the function
+//! the compile-time-only type [`Type::Type`] of type values (see
+//! [Type values](#type-values)), the function
 //! types [`Type::Function`] of bare function names (one per
 //! declared function, displayed as "function `answer`" because there is no
 //! syntax for function types yet) and [`Type::ExternFunction`] of bare
@@ -265,7 +267,8 @@
 //!   parameter has the parameter's declared type at runtime and the error
 //!   type in a compile-time context (reported); a parameter whose type is
 //!   erroneous has the error type, so its uses cause no further diagnostic.
-//!   A name without a value (unresolved, or a type) has the error type.
+//!   A name that denotes a type is a type value of type `Type` (see
+//!   [Type values](#type-values)). An unresolved name has the error type.
 //! - A call of a function or an extern function has its declared return
 //!   type, also when its arguments are wrong. A call of anything else (an `I32`
 //!   value) is reported as not callable and has the error type, as does a
@@ -486,6 +489,50 @@
 //! - **Native code:** a function that involves `TokenSequence` stays part of
 //!   the program; code generation gives it a body that traps.
 //!
+//! # Type values
+//!
+//! A type is a compile-time value of the compile-time-only type `Type`
+//! (decision 0020-classes-and-type-values, §6): a type name in an expression
+//! (`I32`, `Unit`, `TokenSequence`, `Type`) is a value of type `Type`, not
+//! `E0008`, which is now only an intrinsic that is not called. A type value is
+//! treated like a token sequence:
+//!
+//! - **Values:** BIR builds a type name as the constant of its
+//!   [`TypeHandle`] (`%1 = const I32: Type`), the interpreter's value of it
+//!   is an opaque [`Value::Type`], and [`Database::type_for_handle`] resolves a
+//!   handle to its [`Type`]. The handles of the built-in types are fixed.
+//! - **Uses:** a type is not callable (`` `I32` of type `Type` is not
+//!   callable``, `E0011`) and cannot be transferred to runtime (`E0039`); a
+//!   `comptime let` that binds one is compile-time-only like every binding
+//!   (`E0038`).
+//! - **Compile-time-only functions:** a function whose signature involves
+//!   `Type` is compile-time-only. In the runtime call graph, a call of it is
+//!   `E0048` (note: `` `Make` returns a `Type`, which exists only at compile
+//!   time``), as is a type name used as a value (`a type can only be used as
+//!   a value at compile time`, label "used as a value at runtime here").
+//!   Code generation gives such a function a body that traps.
+//! - **Extern functions:** `Type` in the signature of an extern function,
+//!   written or as the value of a type position, is `E0053` (note: `types
+//!   exist only at compile time`).
+//! - **Header sites** (decision 0020, §7): each parameter or return type of a
+//!   function or extern declaration that contains a call, `function f(x:
+//!   Pick()) ~> I32`, is an evaluation site ([`EvaluationSite::Type`]) whose
+//!   unit `type@L:C` returns `Type`; the whole type position is one site,
+//!   also with nested calls. Its expressions are checked in a compile-time
+//!   context in which the function's parameters are not visible (`E0005`),
+//!   and its value must have type `Type`, otherwise ``expected a type, found
+//!   a value of type `I32` `` (`E0007`, label "evaluated at compile time
+//!   here"). A site is evaluated when the function's signature is first
+//!   needed, to check the function or a call of it, at most once per
+//!   revision. A site that fails is reported there; the type position then
+//!   has the error type, so nothing follows from it. The diagnostics of a
+//!   header site that a compile-time block needed are kept with the block's
+//!   other kept diagnostics, labeled "needed when this compile-time block
+//!   runs".
+//! - **Not yet:** paths and anonymous classes in expressions are `E0023`
+//!   (`paths are not supported yet`, `anonymous classes are not supported
+//!   yet`) until classes arrive.
+//!
 //! **No cascades:** nothing is reported for the error type. A callee with
 //! the error type produces neither "not callable" nor an argument count
 //! error, and an erroneous return type or tail expression produces neither
@@ -581,11 +628,12 @@
 //! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` | the name | |
 //! | `E0006` | Unknown type name, of a parameter or the return type | ``unknown type `i32` `` | the type name | |
 //! | `E0007` | Type name that denotes a function or an intrinsic | `` `f` is not a type``, `` `read_env` is not a type`` | the type name (for an intrinsic: "expected a type, found an intrinsic") | the function's name |
-//! | `E0008` | Name in an expression that denotes a type, or an intrinsic that is not called | `` `I32` is a type, not a value`` (help for `Unit`: ``the unit value is written `unit` ``), ``intrinsic `read_env` is not a value`` (help: ``call it: `read_env(…)` ``) | the name (for an intrinsic: "intrinsics can only be called") | |
+//! | `E0008` | Intrinsic in an expression that is not called | ``intrinsic `read_env` is not a value`` (help: ``call it: `read_env(…)` ``) | the name: "intrinsics can only be called" | |
 //! | `E0038` | Compile-time-only binding used in a runtime context | `` `value` is a compile-time-only binding and cannot be used at runtime`` (help: ``transfer its value to runtime with `comptime value` ``) | the name: "used at runtime here" | the binding's name: "bound at compile time here" |
 //! | `E0053` | Extern function named `main` (decision 0017-first-output-slice, §6, §11) | ``an extern function cannot be named `main` `` (note: ``the symbol `main` is generated by the compiler and calls the Backseat `main` ``) | the name: "reserved for the entry point" | |
 //! | `E0053` | `Unit` parameter of an extern function (§3) | ``type `Unit` cannot be the type of a parameter of an extern function`` (help: `remove the parameter`) | the type: "no C parameter type" | |
 //! | `E0053` | `TokenSequence` in the signature of an extern function (§3) | ``type `TokenSequence` cannot be used in an extern function`` (note: `token sequences exist only at compile time`) | the type: "no C type" | |
+//! | `E0053` | `Type` in the signature of an extern function, also as the value of a type position (decision 0020-classes-and-type-values, §6) | ``type `Type` cannot be used in an extern function`` (note: `types exist only at compile time`) | the type: "no C type" | |
 //! | `E0054` | Parameter used in a compile-time context (decision 0017-first-output-slice, §2, §11) | ``parameter `x` cannot be used at compile time`` (note: `a parameter has a value only while its function runs`; help: `pass the value as an argument of the function that is called at compile time`) | the name: "a runtime value" | the `comptime` of the `comptime` expression or `comptime let` that starts the context: "compile-time context starts here" |
 //!
 //! Type checking reports:
@@ -594,12 +642,14 @@
 //! | --- | --- | --- | --- | --- |
 //! | `E0009` | Integer literal above 2 147 483 647 | ``integer literal `0x8000_0000` is out of range for `I32` `` (note: ``the maximum value is 2147483647``) | the literal | |
 //! | `E0010` | Call with the wrong number of arguments | ``function `pick` takes 2 arguments but 1 argument was supplied``, ``function `answer` takes 0 arguments but 1 argument was supplied``, ``intrinsic `read_env` takes 1 argument but 0 arguments were supplied`` | the argument list, from `(` to `)`: "expected 2 arguments", "expected no arguments" | the called function's name: "function defined here", for an extern function "function declared here"; none for an intrinsic |
-//! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable``, `` `unit` of type `Unit` is not callable``, `` `t` of type `TokenSequence` is not callable`` | the callee | |
+//! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable``, `` `unit` of type `Unit` is not callable``, `` `t` of type `TokenSequence` is not callable``, `` `I32` of type `Type` is not callable`` | the callee | |
 //! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` ``, ``expected `Unit`, found `I32` `` or ``expected `I32`, found `TokenSequence` `` (help: ``call the function: `answer()` `` if the function has no parameters and calling it returns the expected type) | the tail expression | the return type |
 //! | `E0012` | Argument of a function of the wrong type (decision 0017-first-output-slice, §2) | ``mismatched types: expected `I32`, found `Unit` `` | the argument: ``expected `I32` `` | the parameter's type: "parameter declared here" |
 //! | `E0012` | Argument of an intrinsic of the wrong type | ``mismatched types: expected `TokenSequence`, found `I32` `` (note: ``the parameter of `read_env` has type `TokenSequence` ``) | the argument: ``expected `TokenSequence` `` | |
 //! | `E0013` | Body without a tail expression in a function that does not return `Unit` | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type; the `;` of the last statement if it is an expression statement of the return type: "remove this `;` to return the value" |
-//! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime``, ``cannot transfer a value of type `Unit` to runtime``, ``cannot transfer a value of type `TokenSequence` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
+//! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime``, ``cannot transfer a value of type `Unit` to runtime``, ``cannot transfer a value of type `TokenSequence` to runtime``, ``cannot transfer a value of type `Type` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
+//! | `E0007` | Type position with a call whose value is not a type (see [Type values](#type-values)) | ``expected a type, found a value of type `I32` ``, ``expected a type, found function `f` `` | the type position: "evaluated at compile time here" | |
+//! | `E0023` | Path or anonymous class in an expression (until classes arrive) | `paths are not supported yet`, `anonymous classes are not supported yet` | the path, or the `class` keyword: "not supported yet" | |
 //! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
 //! | `E0051` | Call of an extern function outside an unsafe context (decision 0017-first-output-slice, §4, §11) | ``call of the unsafe function `putchar` requires an `unsafe` block`` (note: `the compiler cannot check what a C function does`; help: ``wrap the call in `unsafe { … }` ``) | the call: "call of an unsafe function" | the `unsafe` of the extern declaration: "declared unsafe here" (none if it is missing, `E0052`) |
 //!
@@ -608,6 +658,7 @@
 //! | Code | Problem | Message | Primary label | Secondary labels |
 //! | --- | --- | --- | --- | --- |
 //! | `E0048` | A call of a compile-time-only function reachable at runtime | `` `make` can only be called at compile time`` (notes: ``runtime call chain: main → emit``, `` `make` returns a `TokenSequence`, which exists only at compile time`` and, for its first `TokenSequence` parameter, `` `make` has the parameter `t` of type `TokenSequence`, which exists only at compile time``; help: ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = make();` ``, with `value` for a function that does not return a token sequence and `make(…)` for a function with parameters) | the call: "called at runtime here" | each call of the runtime chain, innermost first, at most 8: "`emit` is called at runtime here" |
+//! | `E0048` | A type used as a value reachable at runtime (see [Type values](#type-values)) | `a type can only be used as a value at compile time` (note: the runtime call chain) | the name: "used as a value at runtime here" | as above |
 //! | `E0048` | A token-sequence literal reachable at runtime | `a token sequence can only be created at compile time` (note: the runtime call chain; help: `create it in a function that only compile-time code calls`) | the literal: "created at runtime here" | as above |
 //! | `E0048` | A call of an intrinsic reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is not `main`, has no parameters and returns `I32`, otherwise the call itself) | the call: "called at runtime here" | as above |
 //! | `E0048` | A call of `inject` reachable at runtime | `` `inject` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a `comptime { … }` block``) | the call: "called at runtime here" | as above |
@@ -620,7 +671,7 @@
 //!
 //! | Code | Problem | Message | Primary label | Secondary labels |
 //! | --- | --- | --- | --- | --- |
-//! | `E0041` | An evaluation depends on its own result (cycle) | `compile-time evaluation depends on its own result` (note: ``cycle: f → g → f``) | the cycle's first evaluation in source order: the text of the first step, ``needs the checked body of `g` `` | each further step on the call that requested the body, the last one ``needs the checked body of `f`, which is still being checked`` |
+//! | `E0041` | An evaluation depends on its own result (cycle) | `compile-time evaluation depends on its own result` (note: ``cycle: f → g → f``) | the cycle's first evaluation in source order: the text of the first step, ``needs the checked body of `g` `` | each further step on the call that requested the body, the last one ``needs the checked body of `f`, which is still being checked``; a step through a header site on the call that needs the signature: ``needs the signature of `f` `` (note: ``cycle: type@2:15 → Pick → type@2:15``) |
 //! | `E0042` | An evaluation or a block's run exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be an endless loop or a very long computation`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0043` | An evaluation or a block's run exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0044` | An evaluation or a block's run is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, from a block `nesting: comptime@7:1 → f0 → f1 (3 levels)`; help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | |
@@ -856,7 +907,9 @@
 //! 0010-interpreter-and-host-interface, §5), a transfer
 //! ([`EvaluationSite::Transfer`], a `comptime` expression in a runtime
 //! context) or the initializer of a `comptime let`
-//! ([`EvaluationSite::Binding`]), is evaluated by the interpreter
+//! ([`EvaluationSite::Binding`]), or a type position with a call in a
+//! function header ([`EvaluationSite::Type`], see
+//! [Type values](#type-values)), is evaluated by the interpreter
 //! (`backseat-interpreter`) during semantic analysis, exactly once per
 //! revision (decision 0009-compile-time-expressions, §9).
 //!
@@ -1071,7 +1124,7 @@ mod walk;
 
 pub use backseat_interpreter::{
     CancellationFlag, Capability, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo,
-    Refusal, TokenSequenceHandle, Value,
+    Refusal, TokenSequenceHandle, TypeHandle, Value,
 };
 pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
 pub use construct::{BlockFailure, BlockOutcome, BlockResult};

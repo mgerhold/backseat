@@ -6,11 +6,12 @@
 use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
-    Ast, Binding, BindingId, Block, DeclId, Expr, ExprId, Function, FunctionId, NodeId, Param,
-    ParamId, Stmt,
+    Ast, Binding, BindingId, Block, ComptimeBlockId, DeclId, Expr, ExprId, Function, FunctionId,
+    NodeId, Param, ParamId, Stmt, TypeExpr, TypeExprId,
 };
 
 use crate::database::{Database, Definition};
+use crate::ty::Callable;
 use crate::walk::{ExprWalk, WalkEvent};
 
 /// The functions and extern functions declared in one file, keyed by name.
@@ -65,6 +66,64 @@ impl FileScope {
     }
 }
 
+/// What an expression belongs to: the body of a function, the body of a
+/// compile-time block, or a type position of a header (decision
+/// 0020-classes-and-type-values, §7). Expressions are type-checked per
+/// owner.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Owner {
+    /// The body of a function.
+    Function(FunctionId),
+    /// The body of a compile-time block.
+    Block(ComptimeBlockId),
+    /// A type position of the header of a function or an extern function
+    /// that is not a single name: a call, a path or an anonymous class
+    /// expression ([`TypeExpr::Expr`]).
+    TypePosition(TypeExprId),
+}
+
+/// The type positions of the header of `callable` in `ast`, in source
+/// order: the parameter types, then the return type.
+pub(crate) fn header_types(ast: &Ast, callable: Callable) -> Vec<TypeExprId> {
+    let (params, return_type) = match callable {
+        Callable::Function(function) => match ast.function(function) {
+            Some(function) => (function.params(), function.return_type()),
+            None => return Vec::new(),
+        },
+        Callable::Extern(function) => match ast.extern_function(function) {
+            Some(function) => (function.params(), function.return_type()),
+            None => return Vec::new(),
+        },
+    };
+    ast.params(params)
+        .iter()
+        .filter_map(|&param| ast.param(param).map(Param::ty))
+        .chain([return_type])
+        .collect()
+}
+
+/// The expression of the type position `type_expr` of `ast` if it is not a
+/// single name ([`TypeExpr::Expr`]).
+pub(crate) fn type_position_expr(ast: &Ast, type_expr: TypeExprId) -> Option<ExprId> {
+    match ast.type_expr(type_expr)? {
+        TypeExpr::Expr(expr) => Some(*expr),
+        TypeExpr::Name(_) | TypeExpr::Error => None,
+    }
+}
+
+/// The expression of the type position `type_expr` of `ast` if the type
+/// position is an evaluation site: an expression that contains a call
+/// (decision 0020-classes-and-type-values, §7). A path that is not called
+/// and an anonymous class expression contain none.
+pub(crate) fn site_expr(ast: &Ast, type_expr: TypeExprId) -> Option<ExprId> {
+    let expr = type_position_expr(ast, type_expr)?;
+    ExprWalk::new(ast, expr)
+        .any(|event| {
+            matches!(event, WalkEvent::Enter(id) if matches!(ast.expr(id), Some(Expr::Call { .. })))
+        })
+        .then_some(expr)
+}
+
 /// Whether an expression of a body is evaluated at runtime or at compile
 /// time (decision 0009-compile-time-expressions, §5).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -74,8 +133,9 @@ pub(crate) enum Context {
     /// every `comptime` expression.
     Runtime,
     /// A compile-time context: the operand of a `comptime` expression, the
-    /// initializer of a `comptime let` or the body of a compile-time block
-    /// (decision 0013-compile-time-blocks, §1), with all their
+    /// initializer of a `comptime let`, the body of a compile-time block
+    /// (decision 0013-compile-time-blocks, §1) or a type position of a
+    /// header (decision 0020-classes-and-type-values, §7), with all their
     /// subexpressions.
     CompileTime,
 }
@@ -105,8 +165,22 @@ pub(crate) enum Context {
 /// does not extend into called functions, and a compile-time block is
 /// none. An unsafe block inherits the context of its position and the names
 /// in scope there; it introduces no names.
+///
+/// The expressions of the type positions of the headers of functions and
+/// extern functions that are not single names are resolved too, in a
+/// compile-time context and with nothing but the file's namespace in scope:
+/// the parameters of a function are not visible in its own header (decision
+/// 0019-milestone-3b-plan, §4).
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct BodyScopes {
+    /// The owner of every expression of every body and header type
+    /// position.
+    owners: HashMap<ExprId, Owner>,
+    /// Every owner with expressions, in the order they were resolved: the
+    /// functions in declaration order, each with its header type positions
+    /// before its body, then the extern functions, then the compile-time
+    /// blocks.
+    owner_list: Vec<Owner>,
     /// What each name expression with a declared name denotes, also a
     /// type. Undeclared names are not included.
     names: HashMap<ExprId, Definition>,
@@ -132,18 +206,50 @@ impl BodyScopes {
     pub(crate) fn build(db: &Database) -> Self {
         let ast = db.program_now();
         let mut scopes = Self::default();
-        for (_, function) in ast.functions() {
+        for (id, function) in ast.functions() {
+            scopes.header(db, Callable::Function(id));
             if let Some(block) = ast.block(function.body()) {
                 let params = params(ast, function);
-                scopes.body(db, block, Context::Runtime, &params);
+                scopes.owner_list.push(Owner::Function(id));
+                scopes.body(db, block, Owner::Function(id), Context::Runtime, &params);
             }
         }
-        for (_, comptime) in ast.comptime_blocks() {
+        for (id, _) in ast.extern_functions() {
+            scopes.header(db, Callable::Extern(id));
+        }
+        for (id, comptime) in ast.comptime_blocks() {
             if let Some(block) = ast.block(comptime.body()) {
-                scopes.body(db, block, Context::CompileTime, &HashMap::new());
+                scopes.owner_list.push(Owner::Block(id));
+                scopes.body(
+                    db,
+                    block,
+                    Owner::Block(id),
+                    Context::CompileTime,
+                    &HashMap::new(),
+                );
             }
         }
         scopes
+    }
+
+    /// Resolves the names of the type positions of the header of
+    /// `callable` that are not single names, each in a compile-time context
+    /// with nothing but the file's namespace in scope.
+    fn header(&mut self, db: &Database, callable: Callable) {
+        let ast = db.program_now();
+        let bindings = HashMap::new();
+        let params = HashMap::new();
+        let scope = Scope {
+            bindings: &bindings,
+            params: &params,
+        };
+        for type_expr in header_types(ast, callable) {
+            if let Some(expr) = type_position_expr(ast, type_expr) {
+                let owner = Owner::TypePosition(type_expr);
+                self.owner_list.push(owner);
+                self.walk(db, expr, owner, (Context::CompileTime, None), &scope);
+            }
+        }
     }
 
     /// Resolves the names of the body `block`, whose expression statements
@@ -155,6 +261,7 @@ impl BodyScopes {
         &mut self,
         db: &Database,
         block: &Block,
+        owner: Owner,
         context: Context,
         params: &HashMap<&str, ParamId>,
     ) {
@@ -176,6 +283,7 @@ impl BodyScopes {
                     self.walk(
                         db,
                         *initializer,
+                        owner,
                         (Context::CompileTime, Some(statement.into())),
                         &scope,
                     );
@@ -189,7 +297,7 @@ impl BodyScopes {
                         bindings: &bindings,
                         params,
                     };
-                    self.walk(db, *expr, (context, None), &scope);
+                    self.walk(db, *expr, owner, (context, None), &scope);
                 }
                 None => {}
             }
@@ -199,13 +307,13 @@ impl BodyScopes {
                 bindings: &bindings,
                 params,
             };
-            self.walk(db, tail, (context, None), &scope);
+            self.walk(db, tail, owner, (context, None), &scope);
         }
     }
 
-    /// Resolves the names of the expression `root` in the context `context`
-    /// with the names of `scope` in scope, and records the context of it
-    /// and its subexpressions. `start` is the node whose `comptime` starts
+    /// Resolves the names of the expression `root` of `owner` in the context
+    /// `context` with the names of `scope` in scope, and records the owner
+    /// and the context of it and its subexpressions. `start` is the node whose `comptime` starts
     /// the context if it is a compile-time context of a function body: the
     /// `comptime let` statement of an initializer, which also starts the
     /// context of every `comptime` nested in it.
@@ -220,6 +328,7 @@ impl BodyScopes {
         &mut self,
         db: &Database,
         root: ExprId,
+        owner: Owner,
         (context, start): (Context, Option<NodeId>),
         scope: &Scope<'_, '_>,
     ) {
@@ -247,6 +356,7 @@ impl BodyScopes {
                 context
             };
             self.contexts.insert(id, context);
+            self.owners.insert(id, owner);
             if unsafe_depth > 0 {
                 self.unsafe_exprs.insert(id);
             }
@@ -279,6 +389,17 @@ impl BodyScopes {
                 | None => {}
             }
         }
+    }
+
+    /// The owner of the expression `expr`, or `None` if it is not part of a
+    /// body or a header type position.
+    pub(crate) fn owner(&self, expr: ExprId) -> Option<Owner> {
+        self.owners.get(&expr).copied()
+    }
+
+    /// Every owner with expressions, in the order they were resolved.
+    pub(crate) fn owners(&self) -> &[Owner] {
+        &self.owner_list
     }
 
     /// What the name expression `expr` of a body denotes, or `None` if the

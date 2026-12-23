@@ -1,0 +1,21 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `Later` in this file
+   ╭─[ types.bs:1:15 ]
+   │
+ 1 │ function f(x: Later()) ~> I32 { x }
+   │               ──┬──  
+   │                 ╰──── not declared
+ 2 │ comptime { f(1); }
+   │ ────┬───  
+   │     ╰───── needed when this compile-time block runs
+ 3 │ comptime { inject(`{ function Later() ~> Type { I32 } }`); }
+   │ ────┬───  
+   │     ╰───── injected by this later compile-time block
+   │ 
+   │ Help: move that block before this one
+   │ 
+   │ Note: injected only by a later compile-time block; blocks run in source order
+───╯

@@ -1,0 +1,53 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0048] Error: a type can only be used as a value at compile time
+   ╭─[ types.bs:4:5 ]
+   │
+ 4 │     I32;
+   │     ─┬─  
+   │      ╰─── used as a value at runtime here
+   │ 
+ 8 │ function main() ~> I32 { helper() }
+   │                          ────┬───  
+   │                              ╰───── `helper` is called at runtime here
+   │ 
+   │ Note: runtime call chain: main → helper
+───╯
+
+[E0048] Error: `Make` can only be called at compile time
+   ╭─[ types.bs:5:5 ]
+   │
+ 5 │     Make();
+   │     ───┬──  
+   │        ╰──── called at runtime here
+   │ 
+ 8 │ function main() ~> I32 { helper() }
+   │                          ────┬───  
+   │                              ╰───── `helper` is called at runtime here
+   │ 
+   │ Help: call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let value = Make();`
+   │ 
+   │ Note 1: runtime call chain: main → helper
+   │ 
+   │ Note 2: `Make` returns a `Type`, which exists only at compile time
+───╯
+
+[E0048] Error: `Take` can only be called at compile time
+   ╭─[ types.bs:6:5 ]
+   │
+ 6 │     Take(Unit)
+   │     ─────┬────  
+   │          ╰────── called at runtime here
+   │ 
+ 8 │ function main() ~> I32 { helper() }
+   │                          ────┬───  
+   │                              ╰───── `helper` is called at runtime here
+   │ 
+   │ Help: call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let value = Take(…);`
+   │ 
+   │ Note 1: runtime call chain: main → helper
+   │ 
+   │ Note 2: `Take` has the parameter `t` of type `Type`, which exists only at compile time
+───╯

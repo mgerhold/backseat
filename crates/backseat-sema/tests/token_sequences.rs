@@ -288,13 +288,15 @@ fn each_literal_has_its_own_handle_in_source_order() {
 // --- Rejected uses -------------------------------------------------------------------------
 
 #[test]
-fn the_type_is_not_a_value() {
+fn the_type_is_a_type_value_only_at_compile_time() {
+    // A type name used as an expression is a value of type `Type` (decision
+    // 0020-classes-and-type-values, §6), which exists only at compile time.
     let analyzed = Analyzed::new("function main() ~> I32 { TokenSequence; 0 }");
     let diagnostic = analyzed.single_diagnostic();
-    assert_eq!(diagnostic.code().unwrap().as_str(), "E0008");
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0048");
     assert_eq!(
         diagnostic.message(),
-        "`TokenSequence` is a type, not a value"
+        "a type can only be used as a value at compile time"
     );
     assert_eq!(diagnostic.help(), Vec::<String>::new());
 }

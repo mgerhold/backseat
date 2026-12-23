@@ -1,13 +1,14 @@
-# The unit type `Unit` is not a value (its value is written `unit`), and the unit value is not
-# callable (decision 0013 §4).
+# The unit type `Unit` used as an expression is a value of type `Type` (decision 0020 §6), not the
+# unit value, which is written `unit` (decision 0013 §4); `nothing` is not reachable at runtime, so
+# there is no `E0048`. The unit value is not callable.
 
 [compile]
 outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
-code = "E0008"
-message = "`Unit` is a type, not a value"
+code = "E0012"
+message = "mismatched types: expected `Unit`, found `Type`"
 line = 2
 column = 5
 

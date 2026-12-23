@@ -1,9 +1,19 @@
+# A type name used as an expression is a value of type `Type` (decision 0020 §6), not `E0008`: here
+# it does not match the return type, and it is used at runtime (`E0048`).
+
 [compile]
 outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
-code = "E0008"
-message = "`I32` is a type, not a value"
+code = "E0012"
+message = "mismatched types: expected `I32`, found `Type`"
+line = 2
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "a type can only be used as a value at compile time"
 line = 2
 column = 5

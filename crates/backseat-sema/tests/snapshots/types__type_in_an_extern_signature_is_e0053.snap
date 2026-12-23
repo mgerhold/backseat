@@ -1,0 +1,23 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0053] Error: type `Type` cannot be used in an extern function
+   ╭─[ types.bs:1:29 ]
+   │
+ 1 │ unsafe extern function e(t: Type) ~> I32;
+   │                             ──┬─  
+   │                               ╰─── no C type
+   │ 
+   │ Note: types exist only at compile time
+───╯
+
+[E0053] Error: type `Type` cannot be used in an extern function
+   ╭─[ types.bs:4:31 ]
+   │
+ 4 │ unsafe extern function k() ~> Kind();
+   │                               ───┬──  
+   │                                  ╰──── no C type
+   │ 
+   │ Note: types exist only at compile time
+───╯

@@ -31,6 +31,9 @@
 //! - A name that denotes a function or an extern function becomes the
 //!   function's constant; a call of an extern function is an ordinary call
 //!   terminator (decision 0017-first-output-slice, §7).
+//! - A name that denotes a type becomes the constant of the type's handle,
+//!   `const I32: Type` in the dump (decision 0020-classes-and-type-values,
+//!   §6, §11).
 //! - An unsafe block has no representation in BIR: its statements and tail
 //!   are built in place, like those of a body, and without a tail it
 //!   assigns `const unit` to its destination (decision
@@ -44,9 +47,10 @@
 //!   `const unit` to the return place and returns.
 //!
 //! [`unit()`] builds the evaluation unit of a site with the same builder: the
-//! operand of the transfer or the initializer of the binding is evaluated
-//! into the return place of a standalone, zero-parameter function named
-//! `comptime@L:C`. In this compile-time context, a name that denotes a
+//! operand of the transfer, the initializer of the binding or the
+//! expression of the header type position is evaluated into the return
+//! place of a standalone, zero-parameter function named `comptime@L:C`, or
+//! `type@L:C` with the return type `Type` for a header site. In this compile-time context, a name that denotes a
 //! binding becomes the constant of the binding's memoized value.
 //!
 //! Statements and terminators carry the source span of the expression they
@@ -78,7 +82,7 @@ use crate::construct::{BlockFailure, BlockResult, block_name};
 use crate::database::{Database, Definition};
 use crate::evaluation::{Canceled, EvaluationInternalError, EvaluationSite};
 use crate::resolve::node_span;
-use crate::scope::Context;
+use crate::scope::{Context, site_expr};
 use crate::ty::{Callable, Type};
 use crate::typeck::intrinsic_callee;
 
@@ -280,9 +284,10 @@ impl From<CapacityError> for BuildFailure {
 }
 
 /// The program table: the BIR function ID of every function and extern
-/// function of the program as it stands, whether each ID is a function or
-/// an extern function, and their BIR signatures (decision
-/// 0017-first-output-slice, §7).
+/// function of the program as it stands, and whether each ID is a function
+/// or an extern function (decision 0017-first-output-slice, §7). Their BIR
+/// signatures are lowered on demand from the memoized signatures, so that
+/// the table does not depend on the evaluation of header sites.
 ///
 /// Functions and extern functions share the ID space. The constructed
 /// program numbers them together in declaration order. While the program is
@@ -300,26 +305,12 @@ pub(crate) struct ProgramTable {
     /// The BIR function ID of every function and extern function of the
     /// program.
     ids: HashMap<Callable, FuncId>,
-    /// The entry of each BIR function ID of the program.
-    entries: HashMap<FuncId, Entry>,
+    /// The function or extern function of each BIR function ID of the
+    /// program.
+    entries: HashMap<FuncId, Callable>,
     /// The ID under which evaluation units are validated, which names no
     /// entry.
     unit_id: FuncId,
-}
-
-/// An entry of the program table.
-#[derive(Clone, PartialEq, Eq, Debug)]
-struct Entry {
-    /// The function or extern function with the entry's ID.
-    callable: Callable,
-    /// The BIR signature, or a placeholder if the signature has errors,
-    /// which is never consulted: [`build_function`] returns
-    /// [`BuildFailure::CalleeSignatureErrors`] for a call of such a
-    /// function before validating.
-    signature: Signature,
-    /// Whether the signature has errors: its return type or a parameter
-    /// type.
-    erroneous: bool,
 }
 
 impl ProgramTable {
@@ -368,37 +359,12 @@ impl ProgramTable {
         if ids.values().any(|id| id.index() == unit_index) {
             return Err(CapacityError::TooManyFunctions.into());
         }
-        let mut table = Self {
+        let entries = ids.iter().map(|(&callable, &id)| (id, callable)).collect();
+        Ok(Self {
             ids,
-            entries: HashMap::new(),
+            entries,
             unit_id: FuncId::new(unit_index),
-        };
-        let mut entries = HashMap::new();
-        for (&callable, &id) in &table.ids {
-            // `None` if the return type or a parameter type has errors.
-            let signature = db.callable_signature_now(callable).and_then(|signature| {
-                let params = signature
-                    .params()
-                    .iter()
-                    .map(|param| table.lower_type(param))
-                    .collect::<Option<Vec<_>>>()?;
-                Some(Signature::new(
-                    params,
-                    table.lower_type(signature.return_type())?,
-                ))
-            });
-            entries.insert(
-                id,
-                Entry {
-                    callable,
-                    erroneous: signature.is_none(),
-                    signature: signature
-                        .unwrap_or_else(|| Signature::new([], backseat_ir::Type::I32)),
-                },
-            );
-        }
-        table.entries = entries;
-        Ok(table)
+        })
     }
 
     /// The BIR function ID of the function `function` of the input.
@@ -421,20 +387,49 @@ impl ProgramTable {
     /// The function or extern function of the input with the BIR function
     /// ID `id`, or `None` if there is none.
     pub(crate) fn entry(&self, id: FuncId) -> Option<Callable> {
-        self.entries.get(&id).map(|entry| entry.callable)
+        self.entries.get(&id).copied()
+    }
+
+    /// The BIR signature of the function or extern function `id` in `db`,
+    /// or `None` if no entry has the ID or its signature has errors: its
+    /// return type or a parameter type.
+    fn lowered_signature(&self, db: &Database, id: FuncId) -> Option<Signature> {
+        let signature = db.callable_signature_now(self.entry(id)?)?;
+        let params = signature
+            .params()
+            .iter()
+            .map(|param| self.lower_type(param))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Signature::new(
+            params,
+            self.lower_type(signature.return_type())?,
+        ))
     }
 
     /// The BIR signature of the function or extern function `id`, a
     /// placeholder if it has errors, or `None` if no entry has the ID.
-    fn signature(&self, id: FuncId) -> Option<Signature> {
-        self.entries.get(&id).map(|entry| entry.signature.clone())
+    ///
+    /// The placeholder is never consulted: [`build_function`] returns
+    /// [`BuildFailure::CalleeSignatureErrors`] for a call of such a function
+    /// before validating.
+    fn signature(&self, db: &Database, id: FuncId) -> Option<Signature> {
+        self.entry(id)?;
+        Some(
+            self.lowered_signature(db, id)
+                .unwrap_or_else(|| Signature::new([], backseat_ir::Type::I32)),
+        )
     }
 
     /// Validates `function`, with the ID `id`, against the signatures of
     /// the program table ([`Function::validate_with`]).
-    fn validate(&self, function: &Function, id: FuncId) -> Result<(), BirBuildError> {
+    fn validate(
+        &self,
+        db: &Database,
+        function: &Function,
+        id: FuncId,
+    ) -> Result<(), BirBuildError> {
         function
-            .validate_with(id, &|callee| self.signature(callee))
+            .validate_with(id, &|callee| self.signature(db, callee))
             .map_err(|errors| BirBuildError::InvalidBir { errors })
     }
 
@@ -444,6 +439,7 @@ impl ProgramTable {
             Type::I32 => Some(backseat_ir::Type::I32),
             Type::Unit => Some(backseat_ir::Type::Unit),
             Type::TokenSequence => Some(backseat_ir::Type::TokenSequence),
+            Type::Type => Some(backseat_ir::Type::Type),
             Type::Function(_) | Type::ExternFunction(_) => self
                 .callable_id(ty.callable()?)
                 .ok()
@@ -454,8 +450,8 @@ impl ProgramTable {
 
     /// Whether the signature of the function or extern function `id` has
     /// errors: its return type or a parameter type.
-    fn is_erroneous(&self, id: FuncId) -> bool {
-        self.entries.get(&id).is_none_or(|entry| entry.erroneous)
+    fn is_erroneous(&self, db: &Database, id: FuncId) -> bool {
+        self.lowered_signature(db, id).is_none()
     }
 }
 
@@ -487,7 +483,7 @@ pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, 
     let table = db.program_table().as_ref().map_err(Clone::clone)?;
     let builder = Builder::new(db, table);
     let function = builder.function(id)?;
-    table.validate(&function, table.func_id(id)?)?;
+    table.validate(db, &function, table.func_id(id)?)?;
     Ok(function)
 }
 
@@ -522,11 +518,14 @@ pub(crate) fn unit(
             Some(Stmt::ComptimeLet { initializer, .. }) => *initializer,
             Some(Stmt::Expr { .. }) | None => return Err(missing_node(stmt).into()),
         },
+        EvaluationSite::Type(type_expr) => {
+            site_expr(db.program_now(), type_expr).ok_or_else(|| missing_node(type_expr))?
+        }
     };
     let ty = db.type_of_now(expr).ok_or_else(|| missing_node(expr))?;
     let return_type = table.lower_type(&ty).ok_or_else(|| artifact(expr))?;
     let unit = builder.body(name, return_type, expr)?;
-    table.validate(&unit, table.unit_id)?;
+    table.validate(db, &unit, table.unit_id)?;
     Ok(unit)
 }
 
@@ -583,7 +582,7 @@ pub(crate) fn block_unit(
         span,
     })?;
     let unit = unit.function;
-    table.validate(&unit, table.unit_id)?;
+    table.validate(db, &unit, table.unit_id)?;
     Ok(unit)
 }
 
@@ -644,6 +643,11 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
             return Ok(Err(error.into()));
         }
     }
+    // The dump prints type constants by name (decision
+    // 0020-classes-and-type-values, §11).
+    for (handle, name) in db.type_names() {
+        program.set_type_name(handle, name);
+    }
     Ok(program
         .validate()
         .map(|()| program)
@@ -667,10 +671,12 @@ fn extern_function(db: &Database, id: ExternFunctionId) -> Result<ExternFunction
         .ok_or_else(|| missing_node(id))?;
     let name = node.name().ok_or_else(|| artifact(id))?;
     let func_id = table.callable_id(Callable::Extern(id))?;
-    if table.is_erroneous(func_id) {
+    if table.is_erroneous(db, func_id) {
         return Err(artifact(id));
     }
-    let signature = table.signature(func_id).ok_or_else(|| missing_node(id))?;
+    let signature = table
+        .signature(db, func_id)
+        .ok_or_else(|| missing_node(id))?;
     Ok(ExternFunction::new(name.text(), signature))
 }
 
@@ -844,7 +850,7 @@ impl<'db> Builder<'db> {
                     Callee::Intrinsic(intrinsic)
                 } else {
                     let function = self.callee(*callee)?;
-                    if self.table.is_erroneous(function) {
+                    if self.table.is_erroneous(self.db, function) {
                         return Err(BuildFailure::CalleeSignatureErrors);
                     }
                     Callee::Function(function)
@@ -1023,7 +1029,17 @@ impl<'db> Builder<'db> {
                     .ok_or(BuildFailure::MissingValue)?;
                 Ok(Constant::from(value).into())
             }
-            Some(Definition::BuiltinType(_) | Definition::Intrinsic(_)) | None => {
+            // A type name is a type value in every context (decision
+            // 0020-classes-and-type-values, §6); its use at runtime is
+            // reported by `E0048`, which is no error of the function.
+            Some(Definition::BuiltinType(ty)) => {
+                let handle = self
+                    .db
+                    .type_handle(&ty)
+                    .ok_or(BirBuildError::NameAsValue { expr })?;
+                Ok(Constant::Type(handle).into())
+            }
+            Some(Definition::Intrinsic(_)) | None => {
                 Err(BirBuildError::NameAsValue { expr }.into())
             }
         }
@@ -1225,7 +1241,7 @@ mod tests {
     fn names_as_values_are_internal_errors() {
         for (source, name) in [
             ("function main() ~> I32 { missing }", "missing"),
-            ("function main() ~> I32 { I32 }", "I32"),
+            ("function main() ~> I32 { read_env }", "read_env"),
             ("function main() ~> I32 { comptime let x = 1; x }", "x"),
             ("function main() ~> I32 { comptime let x = 1; x; 0 }", "x"),
         ] {

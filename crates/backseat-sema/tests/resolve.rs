@@ -303,33 +303,15 @@ fn a_function_named_i32_shadows_the_built_in_type() {
 }
 
 #[test]
-fn a_type_used_as_a_value_is_reported_at_each_use() {
-    // A bare type name and a called type name; neither has a value, and the
-    // call around the second one causes no further diagnostic. (The call of
-    // `f` has too many arguments, which type checking reports.)
+fn a_type_used_as_a_value_resolves_to_the_type() {
+    // A bare type name and a called type name: both are values of type `Type`
+    // (decision 0020-classes-and-type-values, §6), so name resolution reports
+    // neither. (Type checking reports the call of the type, and the uses at
+    // runtime are `E0048`.)
     let text = "function main() ~> I32 { f(I32, I32()) }\nfunction f() ~> I32 { 0 }";
     let analyzed = Analyzed::new(text);
     let db = &analyzed.db;
-    let diagnostics = analyzed.resolution_diagnostics();
-    assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
-    let starts: Vec<_> = diagnostics
-        .iter()
-        .map(|&diagnostic| Analyzed::primary_start(diagnostic))
-        .collect();
-    assert_eq!(starts, [27, 32]);
-    for diagnostic in diagnostics {
-        assert!(
-            diagnostic
-                .message()
-                .contains("`I32` is a type, not a value"),
-            "{diagnostic:?}"
-        );
-        assert_eq!(Analyzed::code(diagnostic), Some("E0008"));
-        assert_eq!(analyzed.primary_text(diagnostic), "I32");
-        assert_eq!(diagnostic.secondary_labels(), []);
-    }
-
-    // The name still denotes the type, but the uses have no value.
+    assert_eq!(analyzed.resolution_diagnostics(), Vec::<&Diagnostic>::new());
     assert_eq!(
         db.lookup("I32").unwrap(),
         Some(Definition::BuiltinType(Type::I32))
@@ -341,7 +323,8 @@ fn a_type_used_as_a_value_is_reported_at_each_use() {
         .map(|name| db.resolve_name(name).unwrap())
         .collect();
     let f = analyzed.function("f");
-    assert_eq!(resolved, [Some(Definition::Function(f)), None, None]);
+    let i32 = Some(Definition::BuiltinType(Type::I32));
+    assert_eq!(resolved, [Some(Definition::Function(f)), i32.clone(), i32]);
 }
 
 #[test]

@@ -7,6 +7,19 @@
 //! interpretation of a function ([`interpret`], decision record
 //! 0010-interpreter-and-host-interface, §9).
 //!
+//! # Header sites
+//!
+//! A type position of a header that contains a call is an evaluation site
+//! too ([`EvaluationSite::Type`], decision 0020-classes-and-type-values,
+//! §7): the signature of its function depends on its value. Type checking
+//! reads signatures as they are memoized, so every operation that type-checks
+//! code first evaluates the header sites it needs, here, where evaluations
+//! can stop and nest ([`ensure_owner`]): the sites of the function's own
+//! header and of the functions that its body or type position calls, in
+//! source order. A request for the signature of a function whose header
+//! site is in progress closes a cycle like a request for a function whose
+//! BIR is being built; its step is labeled "needs the signature of `f`".
+//!
 //! # Active stack and cycles
 //!
 //! The database keeps a stack of the operations in progress: *building the
@@ -95,7 +108,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use backseat_ast::{
-    AstError, BindingId, ComptimeBlockId, Expr, ExprId, FunctionId, Stmt, StmtId, comptime_name,
+    AstError, BindingId, ComptimeBlockId, DeclId, Expr, ExprId, FunctionId, Stmt, StmtId,
+    TypeExprId, comptime_name,
 };
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
@@ -111,9 +125,10 @@ use crate::construct::{block_keyword_span, block_name};
 use crate::database::{Database, span_owns_error};
 use crate::inject;
 use crate::intrinsics::{self, IntrinsicFailure, Rejection};
-use crate::resolve::{node_span, with_primary};
-use crate::scope::Context;
-use crate::ty::Callable;
+use crate::resolve::{callable_name, node_span, with_primary};
+use crate::scope::{Context, Owner, header_types, site_expr};
+use crate::ty::{Callable, Type};
+use crate::typeck::owner_roots;
 use crate::walk::{ExprWalk, WalkEvent};
 
 /// Code of the diagnostic for an evaluation that depends on its own result.
@@ -135,7 +150,8 @@ const EXTERN_CALL: &str = "E0050";
 const MAX_FRAME_LABELS: usize = 8;
 
 /// An evaluation site (decision record 0010-interpreter-and-host-interface,
-/// §5): a transfer, or the initializer of a `comptime let`.
+/// §5): a transfer, the initializer of a `comptime let`, or a header type
+/// position that contains a call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum EvaluationSite {
     /// A transfer: a `comptime` expression in a runtime context, identified
@@ -144,6 +160,12 @@ pub enum EvaluationSite {
     /// The initializer of a binding, identified by its `comptime let`
     /// statement.
     Binding(StmtId),
+    /// A type position of the header of a function or an extern function
+    /// that contains a call (decision 0020-classes-and-type-values, §7): a
+    /// parameter type or a return type, identified by the type expression.
+    /// Its unit `type@L:C` returns a value of type `Type`, the handle of the
+    /// type that the position denotes.
+    Type(TypeExprId),
 }
 
 /// Why an evaluation has no value (see [`Database::comptime_value`]).
@@ -280,7 +302,7 @@ pub enum InterpretError {
     Internal(EvaluationInternalError),
 }
 
-/// The evaluation sites of all function bodies of a file.
+/// The evaluation sites of all function bodies and headers of a file.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Sites {
     /// The sites of each function's body in source order: the binding of
@@ -291,6 +313,12 @@ pub(crate) struct Sites {
     functions: HashMap<EvaluationSite, FunctionId>,
     /// The `comptime let` statement that introduces each binding.
     bindings: HashMap<BindingId, StmtId>,
+    /// The header sites of each function and extern function, in source
+    /// order: the parameter types, then the return type.
+    by_callable: HashMap<Callable, Vec<EvaluationSite>>,
+    /// The function or extern function whose header contains each header
+    /// site.
+    callables: HashMap<TypeExprId, Callable>,
 }
 
 impl Sites {
@@ -298,6 +326,26 @@ impl Sites {
     pub(crate) fn collect(db: &Database) -> Self {
         let ast = db.program_now();
         let mut sites = Self::default();
+        for decl in ast.decls() {
+            let callable = match decl {
+                DeclId::Function(id) => Callable::Function(id),
+                DeclId::ExternFunction(id) => Callable::Extern(id),
+                DeclId::Class(_) | DeclId::ComptimeBlock(_) => continue,
+            };
+            let list: Vec<EvaluationSite> = header_types(ast, callable)
+                .into_iter()
+                .filter(|&type_expr| site_expr(ast, type_expr).is_some())
+                .map(EvaluationSite::Type)
+                .collect();
+            for &site in &list {
+                if let EvaluationSite::Type(type_expr) = site {
+                    sites.callables.insert(type_expr, callable);
+                }
+            }
+            if !list.is_empty() {
+                sites.by_callable.insert(callable, list);
+            }
+        }
         for (function, node) in ast.functions() {
             let Some(block) = ast.block(node.body()) else {
                 continue;
@@ -330,9 +378,29 @@ impl Sites {
     }
 
     /// The function whose body contains `site`, or `None` if `site` is not
-    /// an evaluation site of the input.
+    /// an evaluation site of a body of the input.
     pub(crate) fn function(&self, site: EvaluationSite) -> Option<FunctionId> {
         self.functions.get(&site).copied()
+    }
+
+    /// The header sites of `callable`, in source order.
+    pub(crate) fn header(&self, callable: Callable) -> &[EvaluationSite] {
+        self.by_callable.get(&callable).map_or(&[], Vec::as_slice)
+    }
+
+    /// The function or extern function whose header contains `site`, or
+    /// `None` if `site` is not a header site of the input.
+    pub(crate) fn callable(&self, site: EvaluationSite) -> Option<Callable> {
+        match site {
+            EvaluationSite::Type(type_expr) => self.callables.get(&type_expr).copied(),
+            EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => None,
+        }
+    }
+
+    /// Whether `site` is an evaluation site of the input, of a body or a
+    /// header.
+    pub(crate) fn contains(&self, site: EvaluationSite) -> bool {
+        self.function(site).is_some() || self.callable(site).is_some()
     }
 
     /// The site of the `comptime let` statement that introduces `binding`.
@@ -370,6 +438,19 @@ struct Active {
     activity: Activity,
     /// The length of the journal when the operation started.
     mark: usize,
+}
+
+/// A request for the signature of a function that a call needs, which
+/// evaluates a header site of the function: a step of a cycle through
+/// header sites (see [header sites](self#header-sites)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Step {
+    /// The function or extern function whose signature is needed.
+    callable: Callable,
+    /// The header site of `callable` that the request evaluates.
+    site: EvaluationSite,
+    /// The call that needs the signature.
+    call: Option<Span>,
 }
 
 /// The memoized result of evaluating a site, with its nesting height (see
@@ -468,6 +549,24 @@ struct PendingCycle {
     chain: Vec<FuncId>,
     /// The segments of the member evaluations, innermost first.
     segments: Vec<Segment>,
+    /// The members that a further request for a signature added to the
+    /// cycle after it was detected: they fail with it, but the diagnostic
+    /// describes the cycle as detected, so their segments are left out.
+    merged: Vec<ActivityId>,
+    /// The request for a signature that closed the cycle, if a request for
+    /// a signature closed it rather than a request for a function's BIR.
+    closing: Option<Step>,
+}
+
+/// The request that closes a cycle.
+#[derive(Clone, Copy, Debug)]
+enum Closing {
+    /// A request for the BIR of a function, or the request for a body site
+    /// of the function, with the function's BIR function ID if it is known.
+    Function(Option<FuncId>),
+    /// A request for a signature that evaluates a header site, with the step
+    /// if a call needs the signature.
+    Signature(Option<Step>),
 }
 
 /// The part of a cycle that one member evaluation contributes.
@@ -478,6 +577,9 @@ struct Segment {
     /// The calls of the evaluation, from the call in its unit to the call
     /// that requested the next function of the cycle (outermost first).
     calls: Vec<FrameInfo>,
+    /// The request for a signature that started the evaluation within the
+    /// cycle, if there is one: the step before its calls.
+    via: Option<Step>,
 }
 
 /// The evaluation state of one internal revision (decision
@@ -701,9 +803,12 @@ impl EvaluationState {
     }
 
     /// Records the cycle that starts at the entry at `index` of the active
-    /// stack and is closed by a request for the function `closing`, and
-    /// returns its chain of functions.
-    fn close_cycle(&self, db: &Database, index: usize, closing: Option<FuncId>) -> Vec<FuncId> {
+    /// stack and is closed by `closing`, and returns its chain of functions.
+    ///
+    /// A request for a signature that finds a pending cycle starting at the
+    /// same entry extends that cycle instead: both requests need the same
+    /// result, which is reported once, as the cycle that was detected first.
+    fn close_cycle(&self, db: &Database, index: usize, closing: Closing) -> Vec<FuncId> {
         let entries: Vec<Active> = self
             .stack
             .active
@@ -718,16 +823,37 @@ impl EvaluationState {
                 Activity::Evaluate(_) | Activity::Run(_) => None,
             })
             .collect();
-        chain.extend(closing);
-        if let Some(start) = entries.first() {
-            self.stack.cycles.borrow_mut().push(PendingCycle {
-                start: start.id,
-                mark: start.mark,
-                members: entries.iter().map(|active| active.id).collect(),
-                chain: chain.clone(),
-                segments: Vec::new(),
-            });
+        let step = match closing {
+            Closing::Function(function) => {
+                chain.extend(function);
+                None
+            }
+            Closing::Signature(step) => step,
+        };
+        let Some(start) = entries.first() else {
+            return chain;
+        };
+        let mut cycles = self.stack.cycles.borrow_mut();
+        if let Closing::Signature(_) = closing
+            && let Some(cycle) = cycles.iter_mut().find(|cycle| cycle.start == start.id)
+        {
+            for active in &entries {
+                if !cycle.members.contains(&active.id) {
+                    cycle.members.push(active.id);
+                    cycle.merged.push(active.id);
+                }
+            }
+            return cycle.chain.clone();
         }
+        cycles.push(PendingCycle {
+            start: start.id,
+            mark: start.mark,
+            members: entries.iter().map(|active| active.id).collect(),
+            chain: chain.clone(),
+            segments: Vec::new(),
+            merged: Vec::new(),
+            closing: step,
+        });
         chain
     }
 
@@ -744,12 +870,20 @@ impl EvaluationState {
     }
 
     /// Adds `segment` of the evaluation `id` to every pending cycle that the
-    /// evaluation is a member of; returns whether there is one.
+    /// evaluation is a member of; returns whether there is one. Within a
+    /// cycle that starts at the evaluation, the request that closed the
+    /// cycle precedes its calls.
     fn add_segment(&self, id: ActivityId, segment: &Segment) -> bool {
         let mut found = false;
         for cycle in self.stack.cycles.borrow_mut().iter_mut() {
             if cycle.members.contains(&id) {
-                cycle.segments.push(segment.clone());
+                if !cycle.merged.contains(&id) {
+                    let mut segment = segment.clone();
+                    if cycle.start == id {
+                        segment.via = cycle.closing;
+                    }
+                    cycle.segments.push(segment);
+                }
                 found = true;
             }
         }
@@ -809,6 +943,19 @@ impl EvaluationState {
         }
     }
 
+    /// The type positions of the header sites whose result is memoized, in
+    /// no particular order.
+    pub(crate) fn evaluated_header_sites(&self) -> Vec<TypeExprId> {
+        self.values
+            .borrow()
+            .keys()
+            .filter_map(|site| match site {
+                EvaluationSite::Type(type_expr) => Some(*type_expr),
+                EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => None,
+            })
+            .collect()
+    }
+
     /// The functions whose BIR is memoized, in no particular order.
     pub(crate) fn built_functions(&self) -> Vec<FunctionId> {
         self.bir.borrow().keys().copied().collect()
@@ -853,7 +1000,8 @@ pub(crate) fn function_bir(
 }
 
 /// The memoized checked BIR of the function `function` with its height,
-/// built after evaluating the sites of its body in source order (decision
+/// built after evaluating the header sites it needs (see
+/// [`ensure_owner`]) and the sites of its body in source order (decision
 /// record 0010-interpreter-and-host-interface, §6), together with the chain
 /// of a pending cycle if this call built it as a member of one that it does
 /// not start.
@@ -877,7 +1025,26 @@ fn build(db: &Database, function: FunctionId) -> Result<(BirMemo, Option<Vec<Fun
     let mut stopped = None;
     let mut height = 0;
     let mut deepest = None;
-    if !db.has_own_syntax_errors(function) {
+    // The header sites of the function and of the functions it calls are
+    // evaluated first, so that its signature and body can be type-checked.
+    if let Err(stop) = ensure_owner(db, Owner::Function(function)) {
+        stopped = Some(stop);
+    } else {
+        // A header site that failed, or that is in progress on a cycle,
+        // leaves the signature with errors.
+        for &site in db.sites().header(Callable::Function(function)) {
+            match state.site_memo(site).map(|memo| memo.result) {
+                Some(Ok(_)) => {}
+                Some(Err(EvaluationFailure::Internal(error))) => {
+                    internal.get_or_insert(BirBuildError::Evaluation { site, error });
+                }
+                Some(Err(EvaluationFailure::NotPerformed | EvaluationFailure::Failed)) | None => {
+                    failed = true;
+                }
+            }
+        }
+    }
+    if stopped.is_none() && !db.has_own_syntax_errors(function) {
         for &site in db.sites().of(function) {
             let memo = match evaluate(db, site) {
                 Ok(memo) => memo,
@@ -959,20 +1126,163 @@ pub(crate) fn evaluate_site(
 /// on or one nested in it that is canceled or deferred; nothing about the
 /// site is memoized then.
 fn evaluate(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
+    let closing = match site {
+        EvaluationSite::Type(_) => Closing::Signature(None),
+        EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => Closing::Function(
+            db.sites()
+                .function(site)
+                .and_then(|function| func_id(db, function)),
+        ),
+    };
+    request(db, site, closing)
+}
+
+/// The result of evaluating `site` with its height (see [`evaluate`]),
+/// requested as `closing` says: a request for a header site that a call
+/// needs carries its step, which labels the cycle if the site is in
+/// progress.
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of the site's evaluation, as [`evaluate`] does.
+fn request(db: &Database, site: EvaluationSite, closing: Closing) -> Result<SiteMemo, Stop> {
     let state = db.evaluation_state();
     if let Some(memo) = state.site_memo(site) {
         return Ok(memo);
     }
     if let Some(index) = state.position(Activity::Evaluate(site)) {
-        let closing = db
-            .sites()
-            .function(site)
-            .and_then(|function| func_id(db, function));
         state.close_cycle(db, index, closing);
         return Ok(SiteMemo::failed(EvaluationFailure::Failed));
     }
-    let memo = perform(db, site)?;
+    let via = match closing {
+        Closing::Signature(step) => step,
+        Closing::Function(_) => None,
+    };
+    let memo = perform(db, site, via)?;
     Ok(state.memoize_value(site, memo))
+}
+
+/// Evaluates the header sites of `callable` that are not memoized yet, in
+/// source order (see [header sites](self#header-sites)): the request for its
+/// signature. `call` is the call that needs the signature, or `None` if the
+/// function's own build or check needs it.
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of an evaluation that is canceled or deferred.
+fn ensure_signature(db: &Database, callable: Callable, call: Option<ExprId>) -> Result<(), Stop> {
+    for &site in db.sites().header(callable) {
+        let step = call.map(|call| Step {
+            callable,
+            site,
+            call: node_span(db, call.into()),
+        });
+        request(db, site, Closing::Signature(step))?;
+    }
+    Ok(())
+}
+
+/// Evaluates the header sites that type-checking `owner` needs (see
+/// [header sites](self#header-sites)): those of the function's own header if
+/// `owner` is a function body, then those of every function and extern
+/// function that it calls by name, in the order of their first calls.
+///
+/// Afterwards every header site that the owner's types depend on is
+/// memoized, or in progress on the active stack, on a cycle that fails it.
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of an evaluation that is canceled or deferred.
+fn ensure_owner(db: &Database, owner: Owner) -> Result<(), Stop> {
+    if let Owner::Function(function) = owner {
+        ensure_signature(db, Callable::Function(function), None)?;
+    }
+    let ast = db.program_now();
+    let mut seen = Vec::new();
+    for root in owner_roots(db, owner) {
+        for event in ExprWalk::new(ast, root) {
+            if let WalkEvent::Enter(call) = event
+                && let Some(Expr::Call { callee, .. }) = ast.expr(call)
+                && let Some(callable) = db
+                    .body_scopes()
+                    .name(*callee)
+                    .and_then(crate::database::Definition::callable)
+                && !seen.contains(&callable)
+            {
+                seen.push(callable);
+                ensure_signature(db, callable, Some(call))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Evaluates the header sites that type-checking `owner` needs (see
+/// [`ensure_owner`]), as a root request (see [nesting](self#nesting)).
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if an evaluation is canceled.
+pub(crate) fn ensure_owner_at_root(db: &Database, owner: Owner) -> Result<(), Canceled> {
+    at_root(db, None, || ensure_owner(db, owner))
+}
+
+/// Evaluates the header sites of `callable`, as a root request.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if an evaluation is canceled.
+pub(crate) fn ensure_callable(db: &Database, callable: Callable) -> Result<(), Canceled> {
+    at_root(db, None, || ensure_signature(db, callable, None))
+}
+
+/// Evaluates the type position `type_expr` if it is a header site, as a
+/// root request.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the evaluation is canceled.
+pub(crate) fn ensure_type_position(db: &Database, type_expr: TypeExprId) -> Result<(), Canceled> {
+    let site = EvaluationSite::Type(type_expr);
+    if !db.sites().contains(site) {
+        return Ok(());
+    }
+    evaluate_site(db, site).map(|_| ())
+}
+
+/// Evaluates every header site that the checks of the program need, as a
+/// root request: those that the functions and their bodies need (see
+/// [`ensure_owner`]) and those of the extern functions, in declaration
+/// order.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if an evaluation is canceled.
+pub(crate) fn ensure_all(db: &Database) -> Result<(), Canceled> {
+    let decls: Vec<DeclId> = db.program_now().decls().collect();
+    ensure_decls(db, &decls)
+}
+
+/// Evaluates the header sites of the functions and extern functions
+/// `decls` and of those their bodies call (see [`ensure_owner`]), as a root
+/// request.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if an evaluation is canceled.
+pub(crate) fn ensure_decls(db: &Database, decls: &[DeclId]) -> Result<(), Canceled> {
+    at_root(db, None, || {
+        for &decl in decls {
+            match decl {
+                DeclId::Function(function) => ensure_owner(db, Owner::Function(function))?,
+                DeclId::ExternFunction(function) => {
+                    ensure_signature(db, Callable::Extern(function), None)?;
+                }
+                DeclId::Class(_) | DeclId::ComptimeBlock(_) => {}
+            }
+        }
+        Ok(())
+    })
 }
 
 /// A request that is pending in [`at_root`]: the root request or a deferred
@@ -1106,16 +1416,21 @@ fn source_order(db: &Database, site: EvaluationSite) -> (bool, Option<TextSize>)
 ///
 /// Returns [`Stop::Canceled`] if the flag is set, [`Stop::Deferred`] if the
 /// active stack is full, or the stop of an evaluation it depends on.
-fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
+fn perform(db: &Database, site: EvaluationSite, via: Option<Step>) -> Result<SiteMemo, Stop> {
     let state = db.evaluation_state();
     #[cfg(test)]
     state.reach(db, CancelPoint::Evaluation(site));
     if db.execution_policy().cancellation.is_canceled() {
         return Err(Stop::Canceled);
     }
+    if let EvaluationSite::Type(type_expr) = site {
+        return perform_header(db, site, type_expr, via);
+    }
     let Some(function) = db.sites().function(site) else {
         return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
     };
+    // The site's own errors are found by type-checking the body.
+    ensure_owner(db, Owner::Function(function))?;
     if db.has_own_syntax_errors(function) || site_has_own_errors(db, site) {
         return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
     }
@@ -1140,6 +1455,69 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
     }
     let unit = unit_name(db, site);
     let id = state.push(Activity::Evaluate(site));
+    run_site(db, site, id, unit, None)
+}
+
+/// Evaluates the header site `site` of the type position `type_expr`,
+/// requested by `via` (see [`perform`]).
+///
+/// The evaluation is on the active stack before the header sites that its
+/// type position needs are evaluated ([`ensure_owner`]), so that a request
+/// for the signature of its own function closes a cycle. A site with errors
+/// of its own is not performed.
+///
+/// # Errors
+///
+/// Returns [`Stop::Deferred`] if the active stack is full, or the stop of
+/// an evaluation it depends on.
+fn perform_header(
+    db: &Database,
+    site: EvaluationSite,
+    type_expr: TypeExprId,
+    via: Option<Step>,
+) -> Result<SiteMemo, Stop> {
+    let state = db.evaluation_state();
+    let limit = db.execution_policy().max_evaluation_nesting;
+    if limit != 0 && u32::try_from(state.depth()).map_or(true, |depth| depth >= limit) {
+        let window = state.evaluations();
+        return Err(Stop::Deferred(Deferral { site, window }));
+    }
+    let unit = unit_name(db, site);
+    let id = state.push(Activity::Evaluate(site));
+    if let Err(stop) = ensure_owner(db, Owner::TypePosition(type_expr)) {
+        state.pop(id);
+        state.abandon(id);
+        return Err(stop);
+    }
+    if site_has_own_errors(db, site) {
+        state.pop(id);
+        finish(db, id);
+        return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
+    }
+    if limit == 0 {
+        state.pop(id);
+        finish(db, id);
+        report(db, too_deep_diagnostic(db, site, None));
+        return Ok(SiteMemo::failed(EvaluationFailure::Failed));
+    }
+    run_site(db, site, id, unit, via)
+}
+
+/// Runs the unit `unit` of `site`, whose evaluation `id` is on top of the
+/// active stack, requested by `via`, pops it and returns the memo of the
+/// evaluation.
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of an abandoned run.
+fn run_site(
+    db: &Database,
+    site: EvaluationSite,
+    id: ActivityId,
+    unit: String,
+    via: Option<Step>,
+) -> Result<SiteMemo, Stop> {
+    let state = db.evaluation_state();
     let mut built = None;
     let result = run(db, site, &unit, &mut built);
     state.pop(id);
@@ -1158,8 +1536,20 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
             report(db, too_deep_diagnostic(db, site, Some(served)));
             SiteMemo::failed(EvaluationFailure::Failed)
         }
+        // The unit of a header site that calls a function whose header site
+        // is in progress on a cycle can't be built: it fails as a member of
+        // the cycle, whose step into it is the request for the signature.
         Err(Run::Build(BuildFailure::CalleeSignatureErrors | BuildFailure::MissingValue)) => {
-            SiteMemo::failed(EvaluationFailure::NotPerformed)
+            let segment = Segment {
+                site,
+                calls: Vec::new(),
+                via,
+            };
+            if matches!(site, EvaluationSite::Type(_)) && state.add_segment(id, &segment) {
+                SiteMemo::failed(EvaluationFailure::Failed)
+            } else {
+                SiteMemo::failed(EvaluationFailure::NotPerformed)
+            }
         }
         Err(Run::Build(BuildFailure::Internal(error))) => SiteMemo::failed(
             EvaluationFailure::Internal(EvaluationInternalError::UnitBuild {
@@ -1168,7 +1558,7 @@ fn perform(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
             }),
         ),
         Err(Run::Evaluate(error, rejection)) => {
-            SiteMemo::failed(failure(db, site, id, unit, error, rejection))
+            SiteMemo::failed(failure(db, (site, id, via), unit, error, rejection))
         }
     };
     memo.unit = built;
@@ -1214,6 +1604,7 @@ fn interpret_once(
     db: &Database,
     function: FunctionId,
 ) -> Result<Result<Value, InterpretError>, Stop> {
+    ensure_signature(db, Callable::Function(function), None)?;
     // A function with parameters is no entry of a run: its arguments would
     // have to be guessed (decision 0017-first-output-slice, §2).
     if db
@@ -1507,14 +1898,13 @@ fn run(
     }
 }
 
-/// The failure of the evaluation `id` of `site` (unit `unit`) with the
-/// interpreter's `error`, and the reason `rejection` that the host recorded
-/// if it rejected an intrinsic request; reports budget errors and refused
-/// intrinsic requests and records cycle segments.
+/// The failure of the evaluation `id` of `site` (unit `unit`), requested by
+/// `via`, with the interpreter's `error`, and the reason `rejection` that the
+/// host recorded if it rejected an intrinsic request; reports budget errors
+/// and refused intrinsic requests and records cycle segments.
 fn failure(
     db: &Database,
-    site: EvaluationSite,
-    id: ActivityId,
+    (site, id, via): (EvaluationSite, ActivityId, Option<Step>),
     unit: String,
     error: EvaluationError,
     rejection: Option<Rejection>,
@@ -1527,6 +1917,7 @@ fn failure(
         EvaluationErrorKind::Host(Refusal::Cycle { .. }) => {
             let segment = Segment {
                 site,
+                via,
                 calls: error
                     .stack
                     .iter()
@@ -1663,43 +2054,64 @@ fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
 
 /// Whether `site` has errors of its own that are already reported: it has
 /// the error type (for example a transfer of a function, or a call of a
-/// function whose signature has errors), or the site owns a semantic error
-/// ([`span_owns_error`]).
+/// function whose signature has errors), a header site's value is not a
+/// type, or the site owns an error ([`span_owns_error`]) of the check of the
+/// function whose body contains it, of the check of its type position, or a
+/// syntax error.
 fn site_has_own_errors(db: &Database, site: EvaluationSite) -> bool {
-    let expr = match site {
-        EvaluationSite::Transfer(expr) => Some(expr),
-        EvaluationSite::Binding(stmt) => db.program_now().stmt(stmt).map(Stmt::expr),
+    let (expr, checks) = match site {
+        EvaluationSite::Transfer(expr) => (Some(expr), None),
+        EvaluationSite::Binding(stmt) => (db.program_now().stmt(stmt).map(Stmt::expr), None),
+        EvaluationSite::Type(type_expr) => (
+            site_expr(db.program_now(), type_expr),
+            Some(db.type_position_checks(type_expr)),
+        ),
     };
-    if expr
-        .and_then(|expr| db.type_of_now(expr))
-        .is_none_or(|ty| ty.is_error())
+    let ty = expr.and_then(|expr| db.type_of_now(expr));
+    if ty.as_ref().is_none_or(Type::is_error)
+        || (matches!(site, EvaluationSite::Type(_)) && ty != Some(Type::Type))
     {
         return true;
     }
     let Some(span) = site_span(db, site) else {
         return false;
     };
-    db.check_diagnostics()
+    let checks = match (checks, db.sites().function(site)) {
+        (Some(checks), _) => checks,
+        (None, Some(function)) => db.own_check_diagnostics(function),
+        (None, None) => &[],
+    };
+    checks
         .iter()
+        .chain(db.syntax_diagnostics().iter())
         .any(|diagnostic| span_owns_error(span, diagnostic))
 }
 
-/// The source span of `site`: the whole `comptime` expression of a transfer
-/// or the whole `comptime let` statement of a binding.
+/// The source span of `site`: the whole `comptime` expression of a transfer,
+/// the whole `comptime let` statement of a binding, or the type position of
+/// a header site.
 fn site_span(db: &Database, site: EvaluationSite) -> Option<Span> {
     match site {
         EvaluationSite::Transfer(expr) => node_span(db, expr.into()),
         EvaluationSite::Binding(stmt) => node_span(db, stmt.into()),
+        EvaluationSite::Type(type_expr) => node_span(db, type_expr.into()),
     }
 }
 
-/// The name of the unit of `site`: `comptime@L:C`, the one-based line and
-/// column of the site's start (decision record
-/// 0010-interpreter-and-host-interface, §5).
+/// The name of the unit of `site`: `comptime@L:C` for a site of a body and
+/// `type@L:C` for a header site, with the one-based line and column of the
+/// site's start (decision record 0010-interpreter-and-host-interface, §5;
+/// decision 0020-classes-and-type-values, §7).
 fn unit_name(db: &Database, site: EvaluationSite) -> String {
-    comptime_name(
-        site_span(db, site).and_then(|span| db.line_index()?.line_col(span.range().start()).ok()),
-    )
+    let start =
+        site_span(db, site).and_then(|span| db.line_index()?.line_col(span.range().start()).ok());
+    match site {
+        EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => comptime_name(start),
+        EvaluationSite::Type(_) => start.map_or_else(
+            || "type@?:?".to_owned(),
+            |line_col| format!("type@{line_col}"),
+        ),
+    }
 }
 
 /// The BIR function ID of `function`.
@@ -1868,9 +2280,18 @@ fn collapse(stack: &[FrameInfo]) -> Vec<(FuncId, Option<Span>, usize)> {
 /// source order, whichever operation detected it. The primary label is on
 /// that evaluation and carries the text of the first step, the call in its
 /// unit; every further step of the chain is a secondary label on the call
-/// that requested the body, and the last one closes the cycle. A note
-/// names the chain.
+/// that requested the body or, for a header site, the signature (``needs the
+/// signature of `f` ``), and the last one closes the cycle. A note names the
+/// chain, a header site by its unit `type@L:C`.
 fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnostic> {
+    /// A step of the chain: a call that needs a function's checked body, or
+    /// a request for a signature.
+    enum CycleStep {
+        /// A call in a frame of an evaluation.
+        Call(FrameInfo),
+        /// A call that needs a signature.
+        Signature(Step),
+    }
     let first = segments
         .iter()
         .enumerate()
@@ -1878,23 +2299,40 @@ fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnos
         .map(|(index, _)| index)?;
     segments.rotate_left(first);
     let start = segments.first()?;
-    let steps: Vec<FrameInfo> = segments
-        .iter()
-        .flat_map(|segment| segment.calls.iter().copied())
-        .collect();
+    // Each evaluation's request precedes its calls; the start's request
+    // closes the cycle.
+    let mut steps: Vec<CycleStep> = Vec::new();
+    for (index, segment) in segments.iter().enumerate() {
+        if index > 0 {
+            steps.extend(segment.via.map(CycleStep::Signature));
+        }
+        steps.extend(segment.calls.iter().copied().map(CycleStep::Call));
+    }
+    steps.extend(start.via.map(CycleStep::Signature));
     let mut chain = vec![site_function_name(db, start.site)];
     let mut labels = Vec::new();
     for (index, step) in steps.iter().enumerate() {
-        let name = step
-            .function
-            .map_or_else(|| "?".to_owned(), |id| function_name(db, id));
-        let text = if index.saturating_add(1) == steps.len() {
-            format!("needs the checked body of `{name}`, which is still being checked")
-        } else {
-            format!("needs the checked body of `{name}`")
-        };
-        labels.push((step.call_span, text));
-        chain.push(name);
+        let last = index.saturating_add(1) == steps.len();
+        match step {
+            CycleStep::Call(frame) => {
+                let name = frame
+                    .function
+                    .map_or_else(|| "?".to_owned(), |id| function_name(db, id));
+                let text = if last {
+                    format!("needs the checked body of `{name}`, which is still being checked")
+                } else {
+                    format!("needs the checked body of `{name}`")
+                };
+                labels.push((frame.call_span, text));
+                chain.push(name);
+            }
+            CycleStep::Signature(step) => {
+                let name = callable_name(db, step.callable)
+                    .map_or_else(|| "?".to_owned(), |name| name.text().to_owned());
+                labels.push((step.call, format!("needs the signature of `{name}`")));
+                chain.push(unit_name(db, step.site));
+            }
+        }
     }
     let mut labels = labels.into_iter();
     let primary_text = labels.next().map_or_else(
@@ -1989,8 +2427,12 @@ fn nesting_diagnostic_at(db: &Database, span: Option<Span>, note: String) -> Dia
     .with_help("a function evaluated at compile time evaluates further compile-time code")
 }
 
-/// The name of the function whose body contains `site`, or `?`.
+/// The name of the function whose body contains `site`, or `?`; for a
+/// header site, the name of its unit (`type@L:C`).
 fn site_function_name(db: &Database, site: EvaluationSite) -> String {
+    if let EvaluationSite::Type(_) = site {
+        return unit_name(db, site);
+    }
     db.sites()
         .function(site)
         .and_then(|function| ast_function_name(db, function))
@@ -2086,7 +2528,7 @@ impl Host for SemaHost<'_> {
         };
         let state = self.db.evaluation_state();
         if let Some(index) = state.position(Activity::Build(function)) {
-            let chain = state.close_cycle(self.db, index, Some(id));
+            let chain = state.close_cycle(self.db, index, Closing::Function(Some(id)));
             return Err(Refusal::Cycle { chain }.into());
         }
         let result = match build(self.db, function) {

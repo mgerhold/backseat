@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0007] Error: expected a type, found a value of type `I32`
+   ╭─[ types.bs:3:16 ]
+   │
+ 3 │ function Id(f: Num()) ~> I32 { f }
+   │                ──┬──  
+   │                  ╰──── evaluated at compile time here
+───╯
+
+[E0007] Error: expected a type, found a value of type `I32`
+   ╭─[ types.bs:4:17 ]
+   │
+ 4 │ function h() ~> Id(answer) { 0 }
+   │                 ─────┬────  
+   │                      ╰────── evaluated at compile time here
+───╯

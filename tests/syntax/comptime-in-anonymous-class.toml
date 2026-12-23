@@ -1,8 +1,15 @@
 # A compile-time block among the members of an anonymous class (decision 0022 §2) is `E0023` on
-# `comptime`.
+# `comptime`. Until #337, the anonymous class itself is `E0023` on `class` too.
 
 [compile]
 outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "anonymous classes are not supported yet"
+line = 2
+column = 5
 
 [[diagnostics]]
 severity = "error"

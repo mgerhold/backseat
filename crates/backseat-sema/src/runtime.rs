@@ -16,9 +16,13 @@
 //! - a call of a compile-time-only intrinsic (`read_env`, `inject`;
 //!   decision 0015, §5);
 //! - a call of a compile-time-only function, whose signature involves
-//!   `TokenSequence`: its return type or the type of a parameter (decision
-//!   0017-first-output-slice, §2);
-//! - a token-sequence literal.
+//!   `TokenSequence` or `Type`: its return type or the type of a parameter
+//!   (decision 0017-first-output-slice, §2; decision
+//!   0020-classes-and-type-values, §6);
+//! - a token-sequence literal;
+//! - a type value expression: a name that denotes a type (decision
+//!   0020-classes-and-type-values, §6). Type positions are compile-time
+//!   contexts and no part of a body.
 //!
 //! Each compile-time-only operation in a runtime context of a reachable
 //! function is reported once as `E0048`, unless it lies in the argument
@@ -73,6 +77,8 @@ enum Operation {
     },
     /// The token-sequence literal `literal`.
     Literal(ExprId),
+    /// The name `name`, which denotes a type, used as a value.
+    TypeValue(ExprId),
 }
 
 /// What a runtime context of one body contains: its runtime calls of other
@@ -139,28 +145,43 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
 }
 
 /// Whether `function` is compile-time-only: its signature involves
-/// `TokenSequence`, as its return type (decision 0016, §2) or as the type
-/// of a parameter (decision 0017, §2).
+/// `TokenSequence` or `Type`, as its return type (decision 0016, §2) or as
+/// the type of a parameter (decision 0017, §2; decision 0020, §6).
 fn is_compile_time_only(db: &Database, function: FunctionId) -> bool {
     db.function_signature_now(function)
         .is_some_and(|signature| {
-            *signature.return_type() == Type::TokenSequence
-                || signature.params().contains(&Type::TokenSequence)
+            signature.return_type().is_compile_time_only()
+                || signature.params().iter().any(Type::is_compile_time_only)
         })
 }
 
-/// The name of the first parameter of `function` whose type is
-/// `TokenSequence`, if it has one with a name.
-fn token_sequence_param(db: &Database, function: FunctionId) -> Option<String> {
+/// The name and the type of the first parameter of `function` whose type
+/// is compile-time-only, if it has one with a name.
+fn compile_time_only_param(db: &Database, function: FunctionId) -> Option<(String, Type)> {
     let ast = db.program_now();
     let signature = db.function_signature_now(function)?;
     let index = signature
         .params()
         .iter()
-        .position(|ty| *ty == Type::TokenSequence)?;
+        .position(Type::is_compile_time_only)?;
+    let ty = signature.params().get(index)?.clone();
     let list = ast.param_list(ast.function(function)?.params())?;
     let param = ast.param(*list.params().get(index)?)?;
-    Some(param.name()?.text().to_owned())
+    Some((param.name()?.text().to_owned(), ty))
+}
+
+/// The quoted name of the compile-time-only type `ty` for the notes of
+/// `E0048`: `` `TokenSequence` `` or `` `Type` ``.
+const fn compile_time_only_type(ty: &Type) -> &'static str {
+    match ty {
+        Type::Type => "`Type`",
+        Type::TokenSequence
+        | Type::I32
+        | Type::Unit
+        | Type::Function(_)
+        | Type::ExternFunction(_)
+        | Type::Error => "`TokenSequence`",
+    }
 }
 
 /// Whether `function` has parameters.
@@ -201,6 +222,11 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                 // context.
                 Some(Expr::Comptime { .. }) => walk.skip_children(),
                 Some(Expr::TokenSequence(_)) => body.operations.push(Operation::Literal(id)),
+                Some(Expr::Name(_)) => {
+                    if let Some(Definition::BuiltinType(_)) = db.resolve_name_now(id) {
+                        body.operations.push(Operation::TypeValue(id));
+                    }
+                }
                 Some(Expr::Call { callee, .. }) => {
                     if let Some(intrinsic) = intrinsic_callee(db, *callee) {
                         // Its arguments belong to the reported operation.
@@ -228,7 +254,6 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                 Some(
                     Expr::Unsafe { .. }
                     | Expr::IntLiteral(_)
-                    | Expr::Name(_)
                     | Expr::Unit
                     | Expr::Path { .. }
                     | Expr::Class(_)
@@ -300,6 +325,11 @@ fn diagnostic(
             node_span(db, literal.into()),
             "created at runtime here",
         ),
+        Operation::TypeValue(name) => with_primary(
+            Diagnostic::error("a type can only be used as a value at compile time"),
+            node_span(db, name.into()),
+            "used as a value at runtime here",
+        ),
     }
     .with_code(COMPILE_TIME_ONLY_AT_RUNTIME);
     for &(edge, callee) in chain.iter().rev().take(MAX_CHAIN_LABELS) {
@@ -328,21 +358,28 @@ fn diagnostic(
         )),
         Operation::Call { callee, .. } => {
             let name = function_name(db, callee);
-            let returns_tokens = db
+            let return_type = db
                 .function_signature_now(callee)
-                .is_some_and(|signature| *signature.return_type() == Type::TokenSequence);
-            if returns_tokens {
+                .map(|signature| signature.return_type().clone())
+                .filter(Type::is_compile_time_only);
+            if let Some(ty) = &return_type {
                 diagnostic = diagnostic.with_note(format!(
-                    "`{name}` returns a `TokenSequence`, which exists only at compile time"
+                    "`{name}` returns a {}, which exists only at compile time",
+                    compile_time_only_type(ty)
                 ));
             }
-            if let Some(param) = token_sequence_param(db, callee) {
+            if let Some((param, ty)) = compile_time_only_param(db, callee) {
                 diagnostic = diagnostic.with_note(format!(
-                    "`{name}` has the parameter `{param}` of type `TokenSequence`, which exists \
-                     only at compile time"
+                    "`{name}` has the parameter `{param}` of type {}, which exists only at \
+                     compile time",
+                    compile_time_only_type(&ty)
                 ));
             }
-            let binding = if returns_tokens { "tokens" } else { "value" };
+            let binding = if return_type == Some(Type::TokenSequence) {
+                "tokens"
+            } else {
+                "value"
+            };
             let args = if has_params(db, callee) { "…" } else { "" };
             diagnostic.with_help(format!(
                 "call it from a compile-time block or a `comptime let` initializer, \
@@ -352,6 +389,8 @@ fn diagnostic(
         Operation::Literal(_) => {
             diagnostic.with_help("create it in a function that only compile-time code calls")
         }
+        // Decision 0020-classes-and-type-values, §15 names no help.
+        Operation::TypeValue(_) => diagnostic,
     }
 }
 

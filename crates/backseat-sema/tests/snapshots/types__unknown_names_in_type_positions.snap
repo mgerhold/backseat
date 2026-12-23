@@ -1,0 +1,27 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `Nope` in this file
+   ╭─[ types.bs:1:15 ]
+   │
+ 1 │ function f(x: Nope()) ~> I32 { x }
+   │               ──┬─  
+   │                 ╰─── not declared
+───╯
+
+[E0006] Error: unknown type `Nope`
+   ╭─[ types.bs:2:15 ]
+   │
+ 2 │ function g(x: Nope) ~> I32 { x }
+   │               ──┬─  
+   │                 ╰─── not a declared or built-in type
+───╯
+
+[E0005] Error: cannot find `T` in this file
+   ╭─[ types.bs:3:29 ]
+   │
+ 3 │ function F(T: Type) ~> Pick(T) { 0 }
+   │                             ┬  
+   │                             ╰── not declared
+───╯

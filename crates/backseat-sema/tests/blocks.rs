@@ -168,7 +168,7 @@ fn the_body_of_a_block_is_resolved_and_typed_as_a_compile_time_context() {
 #[test]
 fn a_block_with_errors_of_its_own_is_not_performed() {
     let text = "function answer() ~> I32 { 42 }\n\
-                comptime {\n    missing();\n    I32;\n    0x8000_0000;\n    answer(1);\n    42();\n}\n\
+                comptime {\n    missing();\n    read_env;\n    0x8000_0000;\n    answer(1);\n    42();\n}\n\
                 function main() ~> I32 { 0 }\n";
     let analyzed = Analyzed::new(text);
     let outcome = analyzed.outcome();

@@ -1,0 +1,16 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0041] Error: compile-time evaluation depends on its own result
+   ╭─[ types.bs:2:15 ]
+   │
+ 1 │ function Pick() ~> Type { f(1); I32 }
+   │                           ──┬─  
+   │                             ╰─── needs the signature of `f`
+ 2 │ function f(x: Pick()) ~> I32 { 0 }
+   │               ───┬──  
+   │                  ╰──── needs the checked body of `Pick`
+   │ 
+   │ Note: cycle: type@2:15 → Pick → type@2:15
+───╯

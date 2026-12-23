@@ -34,7 +34,11 @@
 //!
 //! When a run fails, the diagnostics of the functions that the block itself
 //! injected are taken into its outcome before the rollback detaches them,
-//! and its other `E0005` diagnostics are kept for [`report_kept`].
+//! and its other `E0005` diagnostics are kept for [`report_kept`]. So are
+//! the `E0005` diagnostics in the header sites that the block's check or
+//! run requested (owner preference on #332), also when the block is not
+//! performed because a function that it calls has a header site with
+//! errors.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -50,6 +54,7 @@ use crate::database::{Database, span_owns_error};
 use crate::evaluation::{self, BlockRunResult, Canceled, EvaluationInternalError};
 use crate::inject::{injected_at, injected_functions, label_injected};
 use crate::resolve::{UNRESOLVED_NAME, node_span};
+use crate::scope::Owner;
 use crate::typeck;
 
 /// The keyword that starts a compile-time block.
@@ -103,8 +108,10 @@ impl BlockOutcome {
 
     /// The `E0005` diagnostics of the checks of the functions whose BIR the
     /// run of a failed block requested (decision
-    /// 0016-token-sequences-and-inject, §8), except those of the functions
-    /// that the block injected. They are kept, not reported: the analysis
+    /// 0016-token-sequences-and-inject, §8), and of the header sites that
+    /// its check or run evaluated, also for a block that is not performed
+    /// because a function it calls has a header site with errors, except
+    /// those of the functions that the block injected. They are kept, not reported: the analysis
     /// of the constructed program reports them at the same place. If a
     /// later block injects the missing name, the construction reports them
     /// with a note instead (see the [crate documentation](crate#injection)).
@@ -333,6 +340,9 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
         kept: Vec::new(),
         unit: None,
     };
+    // The header sites of the functions that the block calls are evaluated
+    // first, as part of its run (owner preference on #332).
+    evaluation::ensure_owner_at_root(db, Owner::Block(block))?;
     typeck::check_block(db, block, &mut outcome.diagnostics);
     let has_errors = outcome
         .diagnostics
@@ -362,9 +372,18 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
     outcome.unit = run.unit;
     let commit = matches!(run.result, BlockRunResult::Succeeded);
     let mut detached = Vec::new();
+    let mut canceled = false;
     if matches!(run.result, BlockRunResult::Failed(_)) {
         // Taken in the transaction's state, before the rollback discards it.
-        detached = detached_diagnostics(db, block);
+        match detached_diagnostics(db, block) {
+            Ok(diagnostics) => detached = diagnostics,
+            Err(Canceled) => canceled = true,
+        }
+    }
+    if matches!(
+        run.result,
+        BlockRunResult::Failed(_) | BlockRunResult::NotPerformed
+    ) {
         outcome.kept = kept_diagnostics(db, block);
     }
     let finished = if commit {
@@ -379,6 +398,9 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
     // Commit and rollback discard everything derived in the transaction
     // (decision 0014-transactions-and-compile-time-blocks, §5).
     db.advance_internal_revision();
+    if canceled {
+        return Err(Canceled);
+    }
     let failure = match run.result {
         BlockRunResult::Canceled => return Err(Canceled),
         BlockRunResult::Succeeded => None,
@@ -406,30 +428,45 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
 
 /// The `E0005` diagnostics of the checks of the functions whose BIR the
 /// run of the block `block` requested in the current internal revision
-/// (decision 0016-token-sequences-and-inject, §8), except those of the
-/// functions that the block injected, which [`detached_diagnostics`]
-/// reports.
+/// (decision 0016-token-sequences-and-inject, §8), and of the header sites
+/// that its check or run evaluated, except those of the functions that the
+/// block injected, which [`detached_diagnostics`] reports.
 ///
 /// A request for a function with errors fails the run, so the functions
 /// with `E0005` diagnostics that a failed run requested are those built
 /// since its last injection, whose BIR the evaluation state of the current
-/// internal revision holds.
+/// internal revision holds; likewise, a header site with errors is memoized
+/// as not performed.
 fn kept_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic> {
     let program = db.program_now();
-    let mut functions = db.evaluation_state().built_functions();
-    functions.retain(|&function| {
+    let not_injected = |node: NodeId| {
         program
-            .provenance(function)
+            .provenance(node)
             .and_then(Provenance::injection)
             .is_none_or(|(injector, _)| injector != block)
-    });
+    };
+    let state = db.evaluation_state();
+    let mut functions = state.built_functions();
+    functions.retain(|&function| not_injected(function.into()));
     functions.sort_unstable();
-    functions
+    let mut sites = state.evaluated_header_sites();
+    sites.retain(|&type_expr| not_injected(type_expr.into()));
+    sites.sort_unstable();
+    let mut kept: Vec<Diagnostic> = Vec::new();
+    let checks = functions
         .into_iter()
         .flat_map(|function| db.own_check_diagnostics(function))
-        .filter(|diagnostic| is_unresolved(diagnostic))
-        .cloned()
-        .collect()
+        .chain(
+            sites
+                .into_iter()
+                .flat_map(|type_expr| db.type_position_checks(type_expr)),
+        );
+    for diagnostic in checks {
+        if is_unresolved(diagnostic) && !kept.contains(diagnostic) {
+            kept.push(diagnostic.clone());
+        }
+    }
+    kept
 }
 
 /// The diagnostics about the functions and extern functions that the failed
@@ -440,11 +477,19 @@ fn kept_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic> {
 /// Analysis of the program never sees these functions again, so without
 /// them a run that failed because of an error in code that the block itself
 /// injected would have no diagnostic.
-fn detached_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic> {
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if evaluating the header sites that the checks of
+/// these functions need is canceled.
+fn detached_diagnostics(
+    db: &Database,
+    block: ComptimeBlockId,
+) -> Result<Vec<Diagnostic>, Canceled> {
     let program = db.program_now();
     let injected = injected_functions(program, Some(block));
     if injected.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let injected_by_block = |node: NodeId| {
         program
@@ -452,6 +497,11 @@ fn detached_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic
             .and_then(Provenance::injection)
             .is_some_and(|(injector, _)| injector == block)
     };
+    let decls: Vec<DeclId> = program
+        .decls()
+        .filter(|&decl| injected_by_block(decl.into()))
+        .collect();
+    evaluation::ensure_decls(db, &decls)?;
     let mut diagnostics: Vec<Diagnostic> = program
         .functions()
         .filter(|&(function, _)| injected_by_block(function.into()))
@@ -474,7 +524,7 @@ fn detached_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic
                     .is_some_and(|label| injected_at(&injected, label.span()).is_some())
             }),
     );
-    label_injected(db, &injected, diagnostics)
+    Ok(label_injected(db, &injected, diagnostics))
 }
 
 /// The outcomes `outcomes` of all blocks, with their `E0005` diagnostics

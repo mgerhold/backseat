@@ -1,3 +1,7 @@
+function Box(t: Type) ~> Type {
+    t
+}
+
 function f(x: Box(comptime I32)) ~> I32 {
     0
 }
