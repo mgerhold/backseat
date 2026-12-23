@@ -1,12 +1,13 @@
 //! Values of the interpreter and their conversion from and to BIR constants.
 
-use backseat_ir::{Constant, FuncId, TokenSequenceHandle, Type};
+use backseat_ir::{Constant, FuncId, TokenSequenceHandle, Type, TypeHandle};
 
 /// A value held by a local of a frame or returned by an evaluation.
 ///
 /// Values are self-contained: they never refer to host memory (decision
 /// 0010 §2). A compile-time-only value that the host owns, a token
-/// sequence, is a handle that refers to it by ID (decision 0016 §2). The
+/// sequence or a type, is a handle that refers to it by ID (decision 0016
+/// §2, decision 0020 §6). The
 /// conversion from and to [`Constant`] is total in both directions.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Value {
@@ -20,6 +21,12 @@ pub enum Value {
     /// interpreter copies the handle like any other value and never looks
     /// into it.
     TokenSequence(TokenSequenceHandle),
+    /// A type that the host owns, the value of the constant
+    /// [`Constant::Type`] of type [`Type::Type`] (decision 0020 §6). The
+    /// interpreter copies the handle like any other value and never looks
+    /// into it; two handles denote the same type exactly when they are
+    /// equal.
+    Type(TypeHandle),
     /// A reference to a function of the program, the value of the constant
     /// [`Constant::Function`] of type [`Type::Function`]. It carries no
     /// data beyond the ID.
@@ -34,6 +41,7 @@ impl Value {
             Self::I32(_) => Type::I32,
             Self::Unit => Type::Unit,
             Self::TokenSequence(_) => Type::TokenSequence,
+            Self::Type(_) => Type::Type,
             Self::Function(function) => Type::Function(function),
         }
     }
@@ -45,6 +53,7 @@ impl From<Constant> for Value {
             Constant::I32(value) => Self::I32(value),
             Constant::Unit => Self::Unit,
             Constant::TokenSequence(handle) => Self::TokenSequence(handle),
+            Constant::Type(handle) => Self::Type(handle),
             Constant::Function(function) => Self::Function(function),
         }
     }
@@ -56,6 +65,7 @@ impl From<Value> for Constant {
             Value::I32(value) => Self::I32(value),
             Value::Unit => Self::Unit,
             Value::TokenSequence(handle) => Self::TokenSequence(handle),
+            Value::Type(handle) => Self::Type(handle),
             Value::Function(function) => Self::Function(function),
         }
     }
@@ -72,6 +82,7 @@ mod tests {
             Constant::I32(i32::MIN),
             Constant::Unit,
             Constant::TokenSequence(TokenSequenceHandle::new(5)),
+            Constant::Type(TypeHandle::new(2)),
             Constant::Function(FuncId::new(3)),
         ] {
             let value = Value::from(constant);
@@ -83,5 +94,14 @@ mod tests {
             Value::from(Constant::Function(FuncId::new(0))),
             Value::Function(FuncId::new(0))
         );
+        assert_eq!(
+            Value::from(Constant::Type(TypeHandle::new(7))),
+            Value::Type(TypeHandle::new(7))
+        );
+        assert_eq!(
+            Constant::from(Value::Type(TypeHandle::new(7))),
+            Constant::Type(TypeHandle::new(7))
+        );
+        assert_eq!(Value::Type(TypeHandle::new(7)).ty(), Type::Type);
     }
 }

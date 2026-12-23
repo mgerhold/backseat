@@ -1,0 +1,19 @@
+# A type name is a value of type `Type`, which is not callable (`E0011`); reachable at runtime, it
+# is also used as a value at runtime (`E0048`).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0011"
+message = "`I32` of type `Type` is not callable"
+line = 2
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "a type can only be used as a value at compile time"
+line = 2
+column = 5

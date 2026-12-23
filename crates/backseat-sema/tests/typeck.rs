@@ -444,8 +444,9 @@ fn the_error_type_suppresses_follow_up_diagnostics() {
     for (text, codes) in [
         // An unresolved callee with arguments: only the name.
         ("function main() ~> I32 { missing(1, 2) }", &["E0005"][..]),
-        // A type used as a callee: only the type.
-        ("function main() ~> I32 { I32(1)() }", &["E0008"]),
+        // A type used as a callee: the call of a value of type `Type`, which
+        // is used at runtime, and nothing for the outer call.
+        ("function main() ~> I32 { I32(1)() }", &["E0011", "E0048"]),
         // An erroneous return type: no mismatch and no missing tail.
         ("function main() ~> i32 { main }", &["E0006"]),
         ("function main() ~> i32 {}", &["E0006"]),
@@ -489,7 +490,7 @@ fn diagnostics_of_a_body_are_in_source_order() {
     );
     assert_eq!(
         analyzed.codes(),
-        ["E0010", "E0005", "E0009", "E0011", "E0010", "E0008"]
+        ["E0010", "E0005", "E0009", "E0011", "E0010", "E0048"]
     );
 }
 

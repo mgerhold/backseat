@@ -1,0 +1,13 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0041] Error: compile-time evaluation depends on its own result
+   ╭─[ types.bs:3:17 ]
+   │
+ 3 │ function f() ~> Make(f()) { 0 }
+   │                 ────┬────  
+   │                     ╰────── needs the signature of `f`
+   │ 
+   │ Note: cycle: type@3:17 → type@3:17
+───╯

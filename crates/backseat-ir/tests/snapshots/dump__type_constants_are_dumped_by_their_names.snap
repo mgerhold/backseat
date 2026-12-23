@@ -1,0 +1,26 @@
+---
+source: crates/backseat-ir/tests/dump.rs
+expression: program.dump()
+---
+function fn0 Pick() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = const I32: Type
+        return
+}
+
+function fn1 Wrap(%1: Type) ~> Type {
+    local %0: Type // return place
+    local %1: Type // parameter T
+    bb0:
+        %0 = copy %1
+        return
+}
+
+function fn2 Make() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = call const fn1(const Unit: Type) on_return bb1
+    bb1:
+        return
+}

@@ -8,5 +8,5 @@ outcome = "failure"
 severity = "error"
 code = "E0037"
 message = "nested `comptime` is not allowed"
-line = 1
+line = 5
 column = 19

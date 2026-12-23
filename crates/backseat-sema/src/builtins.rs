@@ -3,12 +3,13 @@
 //! **Bootstrap mechanism** (architecture document §13, decision
 //! 0005-milestone-1-grammar §5): Milestone 1 has no `core` library and no
 //! prelude, so the types `I32`, `Unit` (decision 0013-compile-time-blocks,
-//! §4) and `TokenSequence` (decision 0016-token-sequences-and-inject, §2)
-//! and the compiler intrinsics `read_env` (decision 0015-capability-gate,
-//! §5) and `inject` (decision 0016-token-sequences-and-inject, §3) are
-//! provided by this scope, which contains exactly these five entries. It is
-//! consulted only after the functions of the file, so a function named
-//! `I32`, `Unit`, `TokenSequence`, `read_env` or `inject` shadows the
+//! §4), `TokenSequence` (decision 0016-token-sequences-and-inject, §2) and
+//! `Type` (decision 0020-classes-and-type-values, §6) and the compiler
+//! intrinsics `read_env` (decision 0015-capability-gate, §5) and `inject`
+//! (decision 0016-token-sequences-and-inject, §3) are provided by this
+//! scope, which contains exactly these six entries. It is consulted only
+//! after the functions of the file, so a function named `I32`, `Unit`,
+//! `TokenSequence`, `Type`, `read_env` or `inject` shadows the
 //! built-in entry. The scope is not a language rule: it is replaced by the
 //! `core` library and the prelude (language design record §19.1) when these
 //! exist, and nothing outside this module may know which names it contains.
@@ -34,6 +35,7 @@ pub(crate) fn lookup(name: &str) -> Option<Builtin> {
         "I32" => Some(Builtin::Type(Type::I32)),
         "Unit" => Some(Builtin::Type(Type::Unit)),
         "TokenSequence" => Some(Builtin::Type(Type::TokenSequence)),
+        "Type" => Some(Builtin::Type(Type::Type)),
         _ => Intrinsic::from_name(name).map(Builtin::Intrinsic),
     }
 }
@@ -43,13 +45,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_scope_contains_exactly_three_types_and_two_intrinsics() {
+    fn the_scope_contains_exactly_four_types_and_two_intrinsics() {
         assert_eq!(lookup("I32"), Some(Builtin::Type(Type::I32)));
         assert_eq!(lookup("Unit"), Some(Builtin::Type(Type::Unit)));
         assert_eq!(
             lookup("TokenSequence"),
             Some(Builtin::Type(Type::TokenSequence))
         );
+        assert_eq!(lookup("Type"), Some(Builtin::Type(Type::Type)));
+        assert_eq!(lookup("type"), None);
         assert_eq!(
             lookup("read_env"),
             Some(Builtin::Intrinsic(Intrinsic::ReadEnv))

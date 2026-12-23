@@ -264,7 +264,7 @@ fn the_type_of_a_body_is_its_tail_or_unit() {
 fn expressions_in_statements_are_checked_like_tail_expressions() {
     for (body, code) in [
         ("missing(); 0", "E0005"),
-        ("I32; 0", "E0008"),
+        ("read_env; 0", "E0008"),
         ("0x8000_0000; 0", "E0009"),
         ("main(1); 0", "E0010"),
         ("42(); 0", "E0011"),
@@ -295,19 +295,17 @@ fn main_returning_unit_is_rejected() {
 }
 
 #[test]
-fn unit_as_a_value_is_a_type_used_as_a_value() {
+fn unit_as_a_value_is_a_type_value() {
+    // The type name is a value of type `Type` (decision
+    // 0020-classes-and-type-values, §6), not the unit value `unit`.
     let analyzed = Analyzed::new("function f() ~> Unit { Unit }\nfunction main() ~> I32 { 0 }");
     let diagnostic = analyzed.single_diagnostic();
-    assert_eq!(diagnostic.code().unwrap().as_str(), "E0008");
-    assert_eq!(diagnostic.message(), "`Unit` is a type, not a value");
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0012");
+    assert_eq!(
+        diagnostic.message(),
+        "mismatched types: expected `Unit`, found `Type`"
+    );
     assert_eq!(analyzed.primary(diagnostic), ((1, 24), "Unit"));
-    assert_eq!(diagnostic.help(), ["the unit value is written `unit`"]);
-
-    // The help is specific to `Unit`.
-    let analyzed = Analyzed::new("function main() ~> I32 { I32 }");
-    let diagnostic = analyzed.single_diagnostic();
-    assert_eq!(diagnostic.code().unwrap().as_str(), "E0008");
-    assert_eq!(diagnostic.help(), Vec::<String>::new());
 }
 
 #[test]

@@ -327,7 +327,7 @@ fn transfers_of_functions_are_reported() {
 fn transfers_of_erroneous_values_are_not_reported_again() {
     for (body, codes) in [
         ("comptime missing", vec!["E0005"]),
-        ("comptime I32", vec!["E0008"]),
+        ("comptime read_env", vec!["E0008"]),
         ("comptime 0x8000_0000", vec!["E0009"]),
         ("comptime 1()", vec!["E0011"]),
         ("comptime let x = missing;\n    comptime x", vec!["E0005"]),

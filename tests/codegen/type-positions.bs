@@ -1,0 +1,21 @@
+function Pick() ~> Type {
+    I32
+}
+
+function Wrap(T: Type) ~> Type {
+    T
+}
+
+function first(x: Pick()) ~> I32 {
+    x
+}
+
+function second(y: Wrap(Pick())) ~> Wrap(I32) {
+    first(y)
+}
+
+function main() ~> I32 {
+    comptime let Chosen = Wrap(I32);
+    first(1);
+    second(42)
+}

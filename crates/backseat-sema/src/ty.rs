@@ -8,8 +8,8 @@ use backseat_ast::{DeclId, ExternFunctionId, FunctionId};
 /// such as `I32` is only a name, and [`Database::resolve_type`](crate::Database::resolve_type)
 /// determines the type it denotes.
 ///
-/// A type expression can denote [`Type::I32`], [`Type::Unit`] or
-/// [`Type::TokenSequence`]. Bare
+/// A type expression can denote [`Type::I32`], [`Type::Unit`],
+/// [`Type::TokenSequence`] or [`Type::Type`]. Bare
 /// function names used as values have a [function type](Type::Function)
 /// (decision 0005-milestone-1-grammar, §8).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -28,6 +28,13 @@ pub enum Type {
     /// `comptime let`, but not transferred to runtime, and a function whose
     /// signature involves the type is compile-time-only.
     TokenSequence,
+    /// The compile-time-only type `Type` of type values (decision
+    /// 0020-classes-and-type-values, §6), provided by the provisional
+    /// built-in scope. A type name used as an expression, such as `I32`, is
+    /// a value of this type. Like token sequences, its values exist only
+    /// during compile-time execution, and a function whose signature
+    /// involves the type is compile-time-only.
+    Type,
     /// The type of a bare function name: the function itself as a value.
     ///
     /// Each declared function has its own function type, identified by the
@@ -66,12 +73,12 @@ impl Type {
     /// Whether this type has a C counterpart in the signature of an extern
     /// function (decision 0017-first-output-slice, §3), as the type of a
     /// parameter if `is_param`, otherwise as the return type: every type
-    /// but `TokenSequence`, which exists only at compile time, and `Unit`
+    /// but `TokenSequence` and `Type`, which exist only at compile time, and `Unit`
     /// as the type of a parameter. The error type counts as one, since it
     /// is reported elsewhere.
     pub(crate) const fn has_c_counterpart(&self, is_param: bool) -> bool {
         match self {
-            Self::TokenSequence => false,
+            Self::TokenSequence | Self::Type => false,
             Self::Unit => !is_param,
             Self::I32 | Self::Function(_) | Self::ExternFunction(_) | Self::Error => true,
         }
@@ -83,8 +90,16 @@ impl Type {
         match self {
             Self::Function(function) => Some(Callable::Function(*function)),
             Self::ExternFunction(function) => Some(Callable::Extern(*function)),
-            Self::I32 | Self::Unit | Self::TokenSequence | Self::Error => None,
+            Self::I32 | Self::Unit | Self::TokenSequence | Self::Type | Self::Error => None,
         }
+    }
+
+    /// Whether values of this type exist only during compile-time
+    /// execution: `TokenSequence` (decision 0016-token-sequences-and-inject,
+    /// §2) and `Type` (decision 0020-classes-and-type-values, §6). A
+    /// function whose signature involves such a type is compile-time-only.
+    pub(crate) const fn is_compile_time_only(&self) -> bool {
+        matches!(self, Self::TokenSequence | Self::Type)
     }
 }
 
@@ -118,6 +133,16 @@ mod tests {
         assert!(!Type::I32.is_error());
         assert!(!Type::Unit.is_error());
         assert!(!Type::TokenSequence.is_error());
+        assert!(!Type::Type.is_error());
+    }
+
+    #[test]
+    fn token_sequences_and_types_are_compile_time_only() {
+        assert!(Type::TokenSequence.is_compile_time_only());
+        assert!(Type::Type.is_compile_time_only());
+        assert!(!Type::I32.is_compile_time_only());
+        assert!(!Type::Unit.is_compile_time_only());
+        assert!(!Type::Error.is_compile_time_only());
     }
 
     #[test]
@@ -126,6 +151,7 @@ mod tests {
             assert!(Type::I32.has_c_counterpart(is_param));
             assert!(Type::Error.has_c_counterpart(is_param));
             assert!(!Type::TokenSequence.has_c_counterpart(is_param));
+            assert!(!Type::Type.has_c_counterpart(is_param));
         }
         assert!(!Type::Unit.has_c_counterpart(true));
         assert!(Type::Unit.has_c_counterpart(false));

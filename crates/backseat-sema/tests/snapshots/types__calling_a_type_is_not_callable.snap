@@ -1,0 +1,23 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0011] Error: `I32` of type `Type` is not callable
+   ╭─[ types.bs:1:26 ]
+   │
+ 1 │ function main() ~> I32 { I32(); 0 }
+   │                          ─┬─  
+   │                           ╰─── not a function
+───╯
+
+[E0048] Error: a type can only be used as a value at compile time
+   ╭─[ types.bs:1:26 ]
+   │
+ 1 │ function main() ~> I32 { I32(); 0 }
+   │                          ─┬─  
+   │                           ╰─── used as a value at runtime here
+   │ 
+   │ Help: a type can be used in a type position or inside `comptime`
+   │ 
+   │ Note: runtime call chain: main
+───╯

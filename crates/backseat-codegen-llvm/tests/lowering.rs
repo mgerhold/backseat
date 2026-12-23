@@ -9,7 +9,7 @@ use backseat_base::Target;
 use backseat_codegen_llvm::{LlvmContext, LoweringError, lower_program};
 use backseat_ir::{
     BasicBlock, BlockId, Constant, ExternFunction, FuncId, Function, Intrinsic, LocalId, Operand,
-    Program, Signature, Statement, Terminator, TokenSequenceHandle, Type,
+    Program, Signature, Statement, Terminator, TokenSequenceHandle, Type, TypeHandle,
 };
 
 /// Lowers `program` for `x86_64-unknown-linux-gnu` into a module named `test.bs` and returns
@@ -218,6 +218,8 @@ fn extern_signatures_without_a_c_counterpart_are_unsupported() {
         (vec![Type::Unit], Type::I32, Type::Unit),
         (vec![Type::TokenSequence], Type::I32, Type::TokenSequence),
         (vec![Type::I32], Type::TokenSequence, Type::TokenSequence),
+        (vec![Type::Type], Type::I32, Type::Type),
+        (Vec::new(), Type::Type, Type::Type),
         (
             vec![Type::Function(FuncId::new(1))],
             Type::I32,
@@ -501,6 +503,74 @@ fn functions_involving_token_sequences_trap() {
     ))
     .unwrap();
     program.add_function(port).unwrap();
+    program.add_function(constant_function("main", 42)).unwrap();
+
+    insta::assert_snapshot!(lower(&program).unwrap());
+}
+
+#[test]
+fn functions_involving_types_trap() {
+    let i32_type = Constant::Type(TypeHandle::new(0));
+    let mut program = Program::new();
+    // `Pick() ~> Type { I32 }`: its return type becomes `void`.
+    let mut pick = Function::new("Pick", [], Type::Type).unwrap();
+    pick.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            i32_type.into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(pick).unwrap();
+
+    // `size(%1: Type) ~> I32` involves the type through its parameter, which is left out of
+    // the LLVM signature.
+    let mut size = Function::new("size", [Type::Type], Type::I32).unwrap();
+    size.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::I32(4).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let size = program.add_function(size).unwrap();
+
+    // `unused() ~> I32 { I32; 0 }` discards a type value in a local of the type.
+    let mut unused = Function::new("unused", [], Type::I32).unwrap();
+    let discarded = unused.add_local(Type::Type).unwrap();
+    unused
+        .add_block(BasicBlock::with_terminator(
+            vec![
+                Statement::assign(discarded.into(), i32_type.into()),
+                Statement::assign(LocalId::RETURN_PLACE.into(), Constant::I32(0).into()),
+            ],
+            Terminator::return_(),
+        ))
+        .unwrap();
+    program.add_function(unused).unwrap();
+
+    // `measure() ~> I32` involves the type only through the constant of its argument.
+    let mut measure = Function::new("measure", [], Type::I32).unwrap();
+    measure
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::call(
+                size,
+                vec![i32_type.into()],
+                LocalId::RETURN_PLACE.into(),
+                BlockId::new(1),
+            ),
+        ))
+        .unwrap();
+    measure
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::return_(),
+        ))
+        .unwrap();
+    program.add_function(measure).unwrap();
     program.add_function(constant_function("main", 42)).unwrap();
 
     insta::assert_snapshot!(lower(&program).unwrap());

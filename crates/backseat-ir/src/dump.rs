@@ -9,6 +9,11 @@ use std::fmt;
 use crate::id::{BlockId, FuncId, LocalId};
 use crate::instruction::{BasicBlock, Operand, StatementKind, TerminatorKind};
 use crate::program::{Entry, ExternFunction, Function, Program};
+use crate::ty::{Constant, Type, TypeHandle};
+
+/// The names of the types that type constants refer to: the name of a
+/// handle, or `None` to show the handle itself (`type0`).
+type TypeNames<'a> = &'a dyn Fn(TypeHandle) -> Option<String>;
 
 impl Program {
     /// Returns the textual dump of the program.
@@ -63,18 +68,60 @@ impl Function {
     /// name, because a function outside a program has no ID:
     /// `function comptime@6:12() ~> I32 {`. Like the program dump, it also
     /// works for a function that does not pass the validator.
+    ///
+    /// A function outside a program has no names for its type constants, so
+    /// they show their handles (`const type0: Type`);
+    /// [`dump_with_type_names`](Self::dump_with_type_names) names them.
     #[must_use]
     pub fn dump(&self) -> String {
-        DumpedFunction(self).to_string()
+        self.dump_with_type_names(|_| None)
+    }
+
+    /// Returns the [dump](Function::dump) of the function on its own in
+    /// which each type constant whose handle `names` names is shown by that
+    /// name, `const I32: Type` (decision 0020-classes-and-type-values,
+    /// §13); one that `names` does not name shows its handle.
+    #[must_use]
+    pub fn dump_with_type_names(&self, names: impl Fn(TypeHandle) -> Option<String>) -> String {
+        DumpedFunction {
+            function: self,
+            names: &names,
+        }
+        .to_string()
     }
 }
 
 /// Formats a function outside a program as its [dump](Function::dump).
-struct DumpedFunction<'a>(&'a Function);
+struct DumpedFunction<'a> {
+    /// The dumped function.
+    function: &'a Function,
+    /// The names of the types of its type constants.
+    names: TypeNames<'a>,
+}
 
 impl fmt::Display for DumpedFunction<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_function(f, None, self.0, None)
+        write_function(f, None, self.function, None, self.names)
+    }
+}
+
+/// An operand formatted with the names of the types of its type constants:
+/// `const I32: Type` instead of `const type0: Type`.
+struct NamedOperand<'a> {
+    /// The operand.
+    operand: Operand,
+    /// The names of the types.
+    names: TypeNames<'a>,
+}
+
+impl fmt::Display for NamedOperand<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Operand::Constant(Constant::Type(handle)) = self.operand
+            && let Some(name) = (self.names)(handle)
+        {
+            return write!(f, "const {name}: {}", Type::Type);
+        }
+        self.operand.fmt(f)
     }
 }
 
@@ -95,13 +142,16 @@ fn write_program(
     program: &Program,
     notes: &dyn Fn(FuncId) -> Option<String>,
 ) -> fmt::Result {
+    let names = |handle| program.type_name(handle).map(str::to_owned);
     for (id, entry) in program.entries() {
         if id != FuncId::new(0) {
             writeln!(f)?;
         }
         let note = notes(id);
         match entry {
-            Entry::Function(function) => write_function(f, Some(id), function, note.as_deref())?,
+            Entry::Function(function) => {
+                write_function(f, Some(id), function, note.as_deref(), &names)?;
+            }
             Entry::Extern(function) => write_extern_function(f, id, function, note.as_deref())?,
         }
     }
@@ -137,12 +187,13 @@ fn write_extern_function(
 /// has no ID: its signature, followed by the comment `note` if there is
 /// one, its locals, and its blocks. Each parameter local is marked with a
 /// comment and, if it has one, its source name: `local %1: I32 // parameter
-/// c`.
+/// c`. Type constants are shown with the names of `names`.
 fn write_function(
     f: &mut fmt::Formatter<'_>,
     id: Option<FuncId>,
     function: &Function,
     note: Option<&str>,
+    names: TypeNames<'_>,
 ) -> fmt::Result {
     // The locals are the return place, the parameters and all other locals.
     let param_count = function.params().count();
@@ -179,18 +230,29 @@ fn write_function(
         writeln!(f)?;
     }
     for (block_id, block) in function.blocks() {
-        write_block(f, block_id, block)?;
+        write_block(f, block_id, block, names)?;
     }
     writeln!(f, "}}")
 }
 
 /// Writes the block `block` with ID `id`: its label, statements and
-/// terminator.
-fn write_block(f: &mut fmt::Formatter<'_>, id: BlockId, block: &BasicBlock) -> fmt::Result {
+/// terminator, with the type constants named by `names`.
+fn write_block(
+    f: &mut fmt::Formatter<'_>,
+    id: BlockId,
+    block: &BasicBlock,
+    names: TypeNames<'_>,
+) -> fmt::Result {
     writeln!(f, "    {id}:")?;
     for statement in &block.statements {
         match &statement.kind {
-            StatementKind::Assign { place, value } => writeln!(f, "        {place} = {value}")?,
+            StatementKind::Assign { place, value } => {
+                let value = NamedOperand {
+                    operand: *value,
+                    names,
+                };
+                writeln!(f, "        {place} = {value}")?;
+            }
         }
     }
     match block.terminator.as_ref().map(|terminator| &terminator.kind) {
@@ -202,8 +264,12 @@ fn write_block(f: &mut fmt::Formatter<'_>, id: BlockId, block: &BasicBlock) -> f
             destination,
             target,
         }) => {
+            let callee = NamedOperand {
+                operand: *callee,
+                names,
+            };
             write!(f, "        {destination} = call {callee}(")?;
-            write_args(f, args)?;
+            write_args(f, args, names)?;
             writeln!(f, ") on_return {target}")
         }
         Some(TerminatorKind::Intrinsic {
@@ -213,19 +279,20 @@ fn write_block(f: &mut fmt::Formatter<'_>, id: BlockId, block: &BasicBlock) -> f
             target,
         }) => {
             write!(f, "        {destination} = intrinsic {intrinsic}(")?;
-            write_args(f, args)?;
+            write_args(f, args, names)?;
             writeln!(f, ") on_return {target}")
         }
     }
 }
 
-/// Writes the arguments `args` of a call, separated by commas.
-fn write_args(f: &mut fmt::Formatter<'_>, args: &[Operand]) -> fmt::Result {
-    for (index, arg) in args.iter().enumerate() {
+/// Writes the arguments `args` of a call, separated by commas, with the
+/// type constants named by `names`.
+fn write_args(f: &mut fmt::Formatter<'_>, args: &[Operand], names: TypeNames<'_>) -> fmt::Result {
+    for (index, &operand) in args.iter().enumerate() {
         if index > 0 {
             f.write_str(", ")?;
         }
-        write!(f, "{arg}")?;
+        write!(f, "{}", NamedOperand { operand, names })?;
     }
     Ok(())
 }

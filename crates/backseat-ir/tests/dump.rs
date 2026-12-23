@@ -5,7 +5,7 @@
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_ir::{
     BasicBlock, BlockId, Constant, ExternFunction, FuncId, Function, Intrinsic, LocalDecl, LocalId,
-    Operand, Program, Signature, Statement, Terminator, TokenSequenceHandle, Type,
+    Operand, Program, Signature, Statement, Terminator, TokenSequenceHandle, Type, TypeHandle,
 };
 
 /// The BIR of the Milestone 1 reference program `examples/answer.bs`:
@@ -212,6 +212,99 @@ fn token_sequence_type_and_value() {
 
     assert_eq!(program.validate(), Ok(()));
     insta::assert_snapshot!(program.dump());
+}
+
+/// `function Pick() ~> Type { I32 }`, `function Wrap(T: Type) ~> Type { T }`
+/// and `function Make() ~> Type { Wrap(Unit) }`, with the handles `type0`
+/// for `I32` and `type1` for `Unit`.
+fn type_program() -> Program {
+    let mut program = Program::new();
+    let mut pick = Function::new("Pick", [], Type::Type).unwrap();
+    pick.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Constant::Type(TypeHandle::new(0)).into(),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(pick).unwrap();
+
+    let mut wrap =
+        Function::with_params("Wrap", [LocalDecl::named(Type::Type, "T")], Type::Type).unwrap();
+    wrap.add_block(BasicBlock::with_terminator(
+        vec![Statement::assign(
+            LocalId::RETURN_PLACE.into(),
+            Operand::Copy(LocalId::new(1).into()),
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let wrap = program.add_function(wrap).unwrap();
+
+    let mut make = Function::new("Make", [], Type::Type).unwrap();
+    make.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::call(
+            wrap,
+            vec![Constant::Type(TypeHandle::new(1)).into()],
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    make.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(make).unwrap();
+    program
+}
+
+#[test]
+fn type_constants_are_dumped_by_their_names() {
+    let mut program = type_program();
+    assert_eq!(program.validate(), Ok(()));
+    program.set_type_name(TypeHandle::new(0), "I32");
+    program.set_type_name(TypeHandle::new(1), "Unit");
+    assert_eq!(program.type_name(TypeHandle::new(1)), Some("Unit"));
+    assert_eq!(program.type_name(TypeHandle::new(2)), None);
+    insta::assert_snapshot!(program.dump());
+}
+
+#[test]
+fn type_constants_without_names_show_their_handles() {
+    let program = type_program();
+    let pick = program.function(FuncId::new(0)).unwrap();
+    assert_eq!(
+        pick.dump(),
+        "\
+function Pick() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = const type0: Type
+        return
+}
+"
+    );
+    // A function outside a program gets its names from the caller.
+    let make = program.function(FuncId::new(2)).unwrap();
+    assert_eq!(
+        make.dump_with_type_names(
+            |handle| (handle == TypeHandle::new(1)).then(|| "Unit".to_owned())
+        ),
+        "\
+function Make() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = call const fn1(const Unit: Type) on_return bb1
+    bb1:
+        return
+}
+"
+    );
+    assert!(program.dump().contains("%0 = const type0: Type"));
 }
 
 #[test]

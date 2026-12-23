@@ -55,6 +55,18 @@
 //! itself where it receives one back. A handle is never transferred to
 //! native code.
 //!
+//! # Types
+//!
+//! A type value (decision 0020, `docs/decisions/0020-classes-and-type-values.md`,
+//! §6) is a compile-time-only value that the host owns, like a token
+//! sequence. The interpreter sees it only as a [`TypeHandle`]: the constant
+//! of a type name evaluates to [`Value::Type`] with the constant's handle,
+//! which the interpreter copies, passes and returns like any other value
+//! and never looks into. Two handles denote the same type exactly when they
+//! are equal. The conversion between [`Value`] and
+//! [`Constant`](backseat_ir::Constant) stays total. A type value is never
+//! transferred to native code.
+//!
 //! # Execution policy
 //!
 //! Every evaluation runs with an [`ExecutionPolicy`] (decision 0011,
@@ -158,3 +170,8 @@ pub use value::Value;
 /// re-exported from `backseat-ir` so that a host can name it without
 /// depending on BIR's other types.
 pub use backseat_ir::TokenSequenceHandle;
+
+/// The handle of a type that the host owns (decision 0020 §6), re-exported
+/// from `backseat-ir` so that a host can name it without depending on BIR's
+/// other types.
+pub use backseat_ir::TypeHandle;

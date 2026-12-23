@@ -1,6 +1,6 @@
 //! Name resolution diagnostics: duplicate functions, extern functions and
 //! parameters, unresolved names, unknown type names, type names that denote
-//! functions or intrinsics, types and intrinsics used as values,
+//! functions or intrinsics, intrinsics used as values,
 //! compile-time-only bindings used at runtime, parameters used at compile
 //! time and extern declarations without a C counterpart.
 
@@ -28,16 +28,15 @@ pub(crate) const UNRESOLVED_NAME: &str = "E0005";
 const UNKNOWN_TYPE: &str = "E0006";
 /// Code of the diagnostic for a type name that does not denote a type.
 const NOT_A_TYPE: &str = "E0007";
-/// Code of the diagnostic for a type or an intrinsic used where a value is
-/// expected.
-const TYPE_AS_VALUE: &str = "E0008";
+/// Code of the diagnostic for an intrinsic used where a value is expected.
+const INTRINSIC_AS_VALUE: &str = "E0008";
 /// Code of the diagnostic for a compile-time-only binding used at runtime.
 const BINDING_AT_RUNTIME: &str = "E0038";
 /// Code of the diagnostic for a parameter used in a compile-time context.
 const PARAMETER_AT_COMPILE_TIME: &str = "E0054";
 /// Code of the diagnostic for an extern declaration without a C
-/// counterpart: named `main`, a `Unit` parameter or `TokenSequence` in the
-/// signature.
+/// counterpart: named `main`, a `Unit` parameter or `TokenSequence` or
+/// `Type` in the signature.
 const NO_C_COUNTERPART: &str = "E0053";
 
 /// Reports the name resolution problems of the declaration of `function`
@@ -62,7 +61,8 @@ pub(crate) fn check_declaration(
 /// duplicate name (`E0004`) and the name `main` (`E0053`), the unresolved
 /// types and duplicate names of its parameters and its unresolved return
 /// type, as for a function, and the types without a C counterpart
-/// (`E0053`): a `Unit` parameter and `TokenSequence` anywhere.
+/// (`E0053`): a `Unit` parameter and `TokenSequence` or `Type` anywhere,
+/// also as the value of a header site.
 pub(crate) fn check_extern_declaration(
     db: &Database,
     id: ExternFunctionId,
@@ -101,7 +101,8 @@ pub(crate) fn check_extern_declaration(
 /// The diagnostic `E0053` for the type expression `type_expr` of an extern
 /// declaration, a parameter type if `is_param`, otherwise the return type,
 /// if its type has no C counterpart: `Unit` as the type of a parameter, or
-/// `TokenSequence` (decision 0017-first-output-slice, §3).
+/// `TokenSequence` (decision 0017-first-output-slice, §3) or `Type` (owner
+/// preference on #332), which exist only at compile time.
 fn check_c_type(db: &Database, type_expr: TypeExprId, is_param: bool) -> Option<Diagnostic> {
     let span = node_span(db, type_expr.into());
     let ty = db.resolve_type_now(type_expr);
@@ -118,6 +119,14 @@ fn check_c_type(db: &Database, type_expr: TypeExprId, is_param: bool) -> Option<
             "no C parameter type",
         )
         .with_help("remove the parameter")
+    } else if ty == Type::Type {
+        with_primary(
+            Diagnostic::error("type `Type` cannot be used in an extern function")
+                .with_code(NO_C_COUNTERPART),
+            span,
+            "no C type",
+        )
+        .with_note("types exist only at compile time")
     } else {
         // The only other type without a C counterpart.
         with_primary(
@@ -208,8 +217,11 @@ fn check_name(
 }
 
 /// Reports a type name of a signature, a parameter type or a return type,
-/// that is not declared or does not denote a type.
+/// that is not declared or does not denote a type, and the problems of a
+/// type position that is not a single name (see
+/// [`check_type_position`](crate::typeck::check_type_position)).
 fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut Vec<Diagnostic>) {
+    diagnostics.extend_from_slice(db.type_position_checks(type_expr));
     let Some((name, definition)) = db.resolve_type_name(type_expr) else {
         return;
     };
@@ -254,8 +266,7 @@ fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut Vec<Diagno
 }
 
 /// The diagnostic for the name expression `id` with the text `name`, if the
-/// name is not declared, denotes a type, which is not a value, denotes an
-/// intrinsic but is not the callee of a call (`callee` is false; decision
+/// name is not declared, denotes an intrinsic but is not the callee of a call (`callee` is false; decision
 /// 0015-capability-gate, §5), denotes a compile-time-only binding but is
 /// used at runtime (decision 0009-compile-time-expressions, §7), or denotes
 /// a parameter but is used in a compile-time context (`E0054`; decision
@@ -277,25 +288,10 @@ pub(crate) fn check_name_use(
             span,
             "not declared",
         )),
-        Some(definition) if definition.is_type() => {
-            let diagnostic = with_primary(
-                Diagnostic::error(format!("`{name}` is a type, not a value"))
-                    .with_code(TYPE_AS_VALUE),
-                span,
-                "expected a value, found a type",
-            );
-            // The unit type and its value are spelled differently (decision
-            // 0013-compile-time-blocks, §4).
-            Some(if *definition == Definition::BuiltinType(Type::Unit) {
-                diagnostic.with_help("the unit value is written `unit`")
-            } else {
-                diagnostic
-            })
-        }
         Some(Definition::Intrinsic(intrinsic)) if !callee => Some(
             with_primary(
                 Diagnostic::error(format!("intrinsic `{intrinsic}` is not a value"))
-                    .with_code(TYPE_AS_VALUE),
+                    .with_code(INTRINSIC_AS_VALUE),
                 span,
                 "intrinsics can only be called",
             )

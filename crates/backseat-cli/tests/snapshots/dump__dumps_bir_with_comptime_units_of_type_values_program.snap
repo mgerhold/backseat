@@ -1,0 +1,75 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+function fn0 Pick() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = const I32: Type
+        return
+}
+
+function fn1 Wrap(%1: Type) ~> Type {
+    local %0: Type // return place
+    local %1: Type // parameter T
+    bb0:
+        %0 = copy %1
+        return
+}
+
+function fn2 f(%1: I32) ~> I32 {
+    local %0: I32 // return place
+    local %1: I32 // parameter x
+    bb0:
+        %0 = copy %1
+        return
+}
+
+function fn3 g(%1: I32) ~> I32 {
+    local %0: I32 // return place
+    local %1: I32 // parameter y
+    bb0:
+        %0 = call const fn2(copy %1) on_return bb1
+    bb1:
+        return
+}
+
+function fn4 main() ~> I32 {
+    local %0: I32 // return place
+    local %1: I32
+    bb0:
+        %1 = call const fn2(const 1: I32) on_return bb1
+    bb1:
+        %0 = call const fn3(const 41: I32) on_return bb2
+    bb2:
+        return
+}
+
+// compile-time evaluation units
+
+function type@4:15() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = call const fn0() on_return bb1
+    bb1:
+        return
+}
+
+function type@5:15() ~> Type {
+    local %0: Type // return place
+    local %1: Type
+    bb0:
+        %1 = call const fn0() on_return bb1
+    bb1:
+        %0 = call const fn1(copy %1) on_return bb2
+    bb2:
+        return
+}
+
+function type@5:32() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = call const fn1(const I32: Type) on_return bb1
+    bb1:
+        return
+}

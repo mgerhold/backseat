@@ -1,0 +1,12 @@
+# A type position with a call is evaluated at compile time (decision 0020 §6); a value that is not
+# a type there is `E0007` at the type position.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0007"
+message = "expected a type, found a value of type `I32`"
+line = 5
+column = 15

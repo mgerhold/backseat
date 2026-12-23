@@ -1,0 +1,9 @@
+function Make() ~> Type {
+    I32
+}
+
+function main() ~> I32 {
+    I32;
+    Make();
+    0
+}

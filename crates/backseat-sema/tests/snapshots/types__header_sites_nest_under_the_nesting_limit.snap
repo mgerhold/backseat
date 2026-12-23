@@ -1,0 +1,15 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0044] Error: compile-time evaluation is nested more than 1 level deep
+   ╭─[ types.bs:4:15 ]
+   │
+ 4 │ function f(x: Pick()) ~> I32 { x }
+   │               ───┬──  
+   │                  ╰──── evaluated at compile time here
+   │ 
+   │ Help: a function evaluated at compile time evaluates further compile-time code
+   │ 
+   │ Note: nesting: type@4:15 → Pick (2 levels)
+───╯

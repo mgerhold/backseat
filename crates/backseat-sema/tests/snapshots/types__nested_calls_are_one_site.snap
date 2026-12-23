@@ -1,0 +1,14 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: unit.dump_with_type_names(|handle| db.type_name(handle))
+---
+function type@4:15() ~> Type {
+    local %0: Type // return place
+    local %1: Type
+    bb0:
+        %1 = call const fn0() on_return bb1
+    bb1:
+        %0 = call const fn1(copy %1) on_return bb2
+    bb2:
+        return
+}

@@ -1,6 +1,5 @@
 ---
 source: crates/backseat-sema/tests/blocks.rs
-assertion_line: 207
 expression: analyzed.rendered()
 ---
 [E0005] Error: cannot find `missing` in this file
@@ -11,12 +10,14 @@ expression: analyzed.rendered()
    │        ╰───── not declared
 ───╯
 
-[E0008] Error: `I32` is a type, not a value
+[E0008] Error: intrinsic `read_env` is not a value
    ╭─[ blocks.bs:4:5 ]
    │
- 4 │     I32;
-   │     ─┬─  
-   │      ╰─── expected a value, found a type
+ 4 │     read_env;
+   │     ────┬───  
+   │         ╰───── intrinsics can only be called
+   │ 
+   │ Help: call it: `read_env(…)`
 ───╯
 
 [E0009] Error: integer literal `0x8000_0000` is out of range for `I32`
