@@ -47,6 +47,6 @@ nested classes are not supported yet @ 91..96
 unsafe functions are not supported yet @ 114..122
 expected `:`, found `;` @ 145..146
 expected a member, found `:` @ 151..152
-expected `;`, found `}` @ 169..170
+expected `;`, found `}` @ 168..168
 expected a class name, found `{` @ 177..178
 expected `{`, found end of file @ 196..196
