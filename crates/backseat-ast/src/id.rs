@@ -62,6 +62,20 @@ node_id!(
 );
 
 node_id!(
+    /// ID of a [`Class`](crate::Class): a class declaration or an anonymous
+    /// class expression, which share one node kind and one ID space
+    /// (decision 0020, §1; decision 0022, §2).
+    ClassId,
+    "class"
+);
+
+node_id!(
+    /// ID of a [`Field`](crate::Field) of a class.
+    FieldId,
+    "field"
+);
+
+node_id!(
     /// ID of a [`ParamList`](crate::ParamList) of a function declaration.
     ParamListId,
     "params"
@@ -108,13 +122,16 @@ node_id!(
 /// Declarations are the nodes that the file root lists and that
 /// [`Ast::insert_decl`](crate::Ast::insert_decl) and the other declaration
 /// edits operate on: function declarations, extern declarations (decision
-/// 0017, §3) and compile-time blocks (decision 0013, §1).
+/// 0017, §3), class declarations (decision 0020, §1) and compile-time blocks
+/// (decision 0013, §1).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum DeclId {
     /// A function declaration.
     Function(FunctionId),
     /// An extern declaration.
     ExternFunction(ExternFunctionId),
+    /// A class declaration.
+    Class(ClassId),
     /// A compile-time block.
     ComptimeBlock(ComptimeBlockId),
 }
@@ -131,18 +148,71 @@ impl From<ExternFunctionId> for DeclId {
     }
 }
 
+impl From<ClassId> for DeclId {
+    fn from(id: ClassId) -> Self {
+        Self::Class(id)
+    }
+}
+
 impl From<ComptimeBlockId> for DeclId {
     fn from(id: ComptimeBlockId) -> Self {
         Self::ComptimeBlock(id)
     }
 }
 
-/// Formats the ID of the declaration, e.g. `fn0`, `extern2` or `comptime1`.
+/// Formats the ID of the declaration, e.g. `fn0`, `extern2`, `class3` or
+/// `comptime1`.
 impl fmt::Display for DeclId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Function(id) => id.fmt(f),
             Self::ExternFunction(id) => id.fmt(f),
+            Self::Class(id) => id.fmt(f),
+            Self::ComptimeBlock(id) => id.fmt(f),
+        }
+    }
+}
+
+/// A member of a class, in its member order (decision 0020, §1, §2): a
+/// field, a static function or a class-level compile-time block.
+///
+/// A static function is a [`Function`](crate::Function) node and a
+/// class-level block a [`ComptimeBlock`](crate::ComptimeBlock) node, like
+/// their module-level forms, whose parent is the class.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum MemberId {
+    /// A field.
+    Field(FieldId),
+    /// A static function.
+    Function(FunctionId),
+    /// A class-level compile-time block.
+    ComptimeBlock(ComptimeBlockId),
+}
+
+impl From<FieldId> for MemberId {
+    fn from(id: FieldId) -> Self {
+        Self::Field(id)
+    }
+}
+
+impl From<FunctionId> for MemberId {
+    fn from(id: FunctionId) -> Self {
+        Self::Function(id)
+    }
+}
+
+impl From<ComptimeBlockId> for MemberId {
+    fn from(id: ComptimeBlockId) -> Self {
+        Self::ComptimeBlock(id)
+    }
+}
+
+/// Formats the ID of the member, e.g. `field0`, `fn2` or `comptime1`.
+impl fmt::Display for MemberId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(id) => id.fmt(f),
+            Self::Function(id) => id.fmt(f),
             Self::ComptimeBlock(id) => id.fmt(f),
         }
     }
@@ -162,6 +232,10 @@ pub enum NodeId {
     ExternFunction(ExternFunctionId),
     /// A compile-time block.
     ComptimeBlock(ComptimeBlockId),
+    /// A class.
+    Class(ClassId),
+    /// A field.
+    Field(FieldId),
     /// A parameter list.
     ParamList(ParamListId),
     /// A parameter.
@@ -186,6 +260,8 @@ impl fmt::Display for NodeId {
             Self::Function(id) => id.fmt(f),
             Self::ExternFunction(id) => id.fmt(f),
             Self::ComptimeBlock(id) => id.fmt(f),
+            Self::Class(id) => id.fmt(f),
+            Self::Field(id) => id.fmt(f),
             Self::ParamList(id) => id.fmt(f),
             Self::Param(id) => id.fmt(f),
             Self::TypeExpr(id) => id.fmt(f),
@@ -215,12 +291,35 @@ impl From<ComptimeBlockId> for NodeId {
     }
 }
 
+impl From<ClassId> for NodeId {
+    fn from(id: ClassId) -> Self {
+        Self::Class(id)
+    }
+}
+
+impl From<FieldId> for NodeId {
+    fn from(id: FieldId) -> Self {
+        Self::Field(id)
+    }
+}
+
 impl From<DeclId> for NodeId {
     fn from(id: DeclId) -> Self {
         match id {
             DeclId::Function(id) => Self::Function(id),
             DeclId::ExternFunction(id) => Self::ExternFunction(id),
+            DeclId::Class(id) => Self::Class(id),
             DeclId::ComptimeBlock(id) => Self::ComptimeBlock(id),
+        }
+    }
+}
+
+impl From<MemberId> for NodeId {
+    fn from(id: MemberId) -> Self {
+        match id {
+            MemberId::Field(id) => Self::Field(id),
+            MemberId::Function(id) => Self::Function(id),
+            MemberId::ComptimeBlock(id) => Self::ComptimeBlock(id),
         }
     }
 }
@@ -277,6 +376,10 @@ pub enum NodeKind {
     ExternFunction,
     /// Compile-time blocks ([`ComptimeBlockId`]).
     ComptimeBlock,
+    /// Classes ([`ClassId`]).
+    Class,
+    /// Fields ([`FieldId`]).
+    Field,
     /// Parameter lists ([`ParamListId`]).
     ParamList,
     /// Parameters ([`ParamId`]).
@@ -300,6 +403,8 @@ impl fmt::Display for NodeKind {
             Self::Function => "function declarations",
             Self::ExternFunction => "extern declarations",
             Self::ComptimeBlock => "compile-time blocks",
+            Self::Class => "classes",
+            Self::Field => "fields",
             Self::ParamList => "parameter lists",
             Self::Param => "parameters",
             Self::TypeExpr => "type expressions",
@@ -327,15 +432,19 @@ mod tests {
         assert_eq!(ComptimeBlockId::new(8).index(), 8);
         assert_eq!(ExternFunctionId::new(9).index(), 9);
         assert_eq!(ParamId::new(10).index(), 10);
+        assert_eq!(ClassId::new(11).index(), 11);
+        assert_eq!(FieldId::new(12).index(), 12);
     }
 
     #[test]
     fn node_ids_display_with_the_prefix_of_their_kind() {
-        let ids: [NodeId; 11] = [
+        let ids: [NodeId; 13] = [
             NodeId::Root,
             FunctionId::new(0).into(),
             ExternFunctionId::new(8).into(),
             ComptimeBlockId::new(7).into(),
+            ClassId::new(10).into(),
+            FieldId::new(11).into(),
             ParamListId::new(1).into(),
             ParamId::new(9).into(),
             TypeExprId::new(2).into(),
@@ -352,6 +461,8 @@ mod tests {
                 "fn0",
                 "extern8",
                 "comptime7",
+                "class10",
+                "field11",
                 "params1",
                 "param9",
                 "type2",
@@ -385,6 +496,30 @@ mod tests {
             NodeId::ExternFunction(ExternFunctionId::new(4))
         );
         assert_eq!(decl.to_string(), "extern4");
+
+        let decl = DeclId::from(ClassId::new(5));
+        assert_eq!(decl, DeclId::Class(ClassId::new(5)));
+        assert_eq!(NodeId::from(decl), NodeId::Class(ClassId::new(5)));
+        assert_eq!(decl.to_string(), "class5");
+    }
+
+    #[test]
+    fn member_ids_convert_to_node_ids_and_display_as_them() {
+        let members = [
+            MemberId::from(FieldId::new(1)),
+            MemberId::from(FunctionId::new(2)),
+            MemberId::from(ComptimeBlockId::new(3)),
+        ];
+        assert_eq!(
+            members.map(NodeId::from),
+            [
+                NodeId::Field(FieldId::new(1)),
+                NodeId::Function(FunctionId::new(2)),
+                NodeId::ComptimeBlock(ComptimeBlockId::new(3)),
+            ]
+        );
+        let shown: Vec<String> = members.iter().map(ToString::to_string).collect();
+        assert_eq!(shown, ["field1", "fn2", "comptime3"]);
     }
 
     #[test]
@@ -393,6 +528,8 @@ mod tests {
             NodeKind::Function,
             NodeKind::ExternFunction,
             NodeKind::ComptimeBlock,
+            NodeKind::Class,
+            NodeKind::Field,
             NodeKind::ParamList,
             NodeKind::Param,
             NodeKind::TypeExpr,
@@ -408,6 +545,8 @@ mod tests {
                 "function declarations",
                 "extern declarations",
                 "compile-time blocks",
+                "classes",
+                "fields",
                 "parameter lists",
                 "parameters",
                 "type expressions",

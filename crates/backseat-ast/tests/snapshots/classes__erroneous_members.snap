@@ -1,0 +1,52 @@
+---
+source: crates/backseat-ast/tests/classes.rs
+expression: render(text)
+---
+--- source ---
+class A {
+    public z: I32;
+    unsafe extern function h() ~> I32;
+    42;
+    f: 42;
+    class B { }
+    unsafe function u() ~> I32 { 1 }
+    y;
+    : I32;
+    q: I32
+}
+class { a: I32; }
+class C
+
+--- ast ---
+file @ file #0 0..197
+  class: class0 "A" @ 0..170
+    field: field0 "z" @ 14..28
+      type: type0 name "I32" @ 24..27
+    field: field1 "f" @ 80..86
+      type: type1 error @ 85..85
+    function: fn0 @ 107..139
+      name: "u" @ 123..124
+      params: params0 @ 124..126
+      return type: type2 name "I32" @ 130..133
+      body: block0 @ 134..139
+        tail: expr0 int 1 @ 136..137
+    field: field2 "y" @ 144..146
+      type: type3 error @ 145..145
+    field: field3 "q" @ 162..168
+      type: type4 name "I32" @ 165..168
+  class: class1 <missing> @ 171..188
+    field: field4 "a" @ 179..186
+      type: type5 name "I32" @ 182..185
+  class: class2 "C" @ 189..196
+--- syntax diagnostics ---
+access modifiers are not supported yet @ 14..20
+extern declarations in classes are not supported yet @ 33..39
+expected a member, found `42` @ 72..74
+expected a type name, found `42` @ 83..85
+nested classes are not supported yet @ 91..96
+unsafe functions are not supported yet @ 114..122
+expected `:`, found `;` @ 145..146
+expected a member, found `:` @ 151..152
+expected `;`, found `}` @ 168..168
+expected a class name, found `{` @ 177..178
+expected `{`, found end of file @ 196..196

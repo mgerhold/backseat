@@ -10,12 +10,13 @@ use backseat_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken}
 
 use crate::ast::{Ast, AstError};
 use crate::id::{
-    BlockId, ComptimeBlockId, DeclId, ExprId, ParamId, ParamListId, StmtId, TypeExprId,
+    BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, FieldId, MemberId, ParamId, ParamListId,
+    StmtId, TypeExprId,
 };
 use crate::int_value::IntValue;
 use crate::node::{
-    ArgumentList, Binding, Block, ComptimeBlock, Expr, ExternFunction, Function, Ident, Param,
-    ParamList, Stmt, Token, TokenSequence, TypeExpr,
+    ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
+    Ident, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
 use crate::provenance::Provenance;
 
@@ -51,18 +52,23 @@ pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
         origin: Origin::Source,
         ast: &mut ast,
         decls: Vec::new(),
+        classes: Vec::new(),
     };
-    // Functions, extern declarations and compile-time blocks, in source
-    // order.
+    // Functions, extern declarations, classes and compile-time blocks, in
+    // source order.
     for node in source_file.syntax().children() {
         if let Some(function) = cst::Function::cast(node.clone()) {
-            lowerer.function(&function)?;
+            lowerer.decl_function(&function)?;
         } else if let Some(decl) = cst::ExternDecl::cast(node.clone()) {
             lowerer.extern_decl(&decl)?;
+        } else if let Some(class) = cst::Class::cast(node.clone()) {
+            lowerer.decl_class(&class)?;
         } else if let Some(block) = cst::ComptimeBlock::cast(node) {
-            lowerer.comptime_block(&block)?;
+            let (block, provenance) = lowerer.comptime_block(&block)?;
+            lowerer.ast.add_comptime_block(block, provenance)?;
         }
     }
+    lowerer.finish_classes()?;
     Ok(ast)
 }
 
@@ -70,8 +76,10 @@ pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
 /// `ast` and returns their IDs in source order (decision
 /// 0016-token-sequences-and-inject, §4, §5).
 ///
-/// The declarations are function declarations and extern declarations,
-/// which `inject` may generate as well (decision 0017, §3).
+/// The declarations are function declarations, extern declarations, which
+/// `inject` may generate as well (decision 0017, §3), and class
+/// declarations (decision 0021, §13), which are lowered like those of a
+/// file, with their members.
 ///
 /// `parse` is the result of [`backseat_syntax::parse_tokens`]: the
 /// tokens of a token-sequence literal parsed as a source file, whose ranges
@@ -101,15 +109,56 @@ pub fn lower_injected(
         origin: Origin::Injected { block, call },
         ast,
         decls: Vec::new(),
+        classes: Vec::new(),
     };
     for node in parse.source_file().syntax().children() {
         if let Some(function) = cst::Function::cast(node.clone()) {
-            lowerer.function(&function)?;
-        } else if let Some(decl) = cst::ExternDecl::cast(node) {
+            lowerer.decl_function(&function)?;
+        } else if let Some(decl) = cst::ExternDecl::cast(node.clone()) {
             lowerer.extern_decl(&decl)?;
+        } else if let Some(class) = cst::Class::cast(node) {
+            lowerer.decl_class(&class)?;
         }
     }
+    lowerer.finish_classes()?;
     Ok(lowerer.decls)
+}
+
+/// Lowers the class members of `parse`, the CST of tokens injected into a
+/// class, into `ast` and returns their IDs in member order (decision
+/// 0021-reflection, §11).
+///
+/// `parse` is the result of [`backseat_syntax::parse_members`], whose root
+/// is a class body without braces ([`Parse::members`]); for any other
+/// parse, the result is empty. The members are fields and static functions,
+/// lowered with the rules of a class's members, and every node gets
+/// [`Provenance::Injected`] as for [`lower_injected`]. The members are
+/// allocated **detached**: the caller attaches them to the class. As for
+/// [`lower_injected`], compile-time blocks among the members are not
+/// lowered (injecting one is an error that the caller reports), and
+/// neither are the erroneous members that are dropped in every class.
+///
+/// # Errors
+///
+/// Returns [`AstError::TooManyNodes`] if an arena of `ast` is full, as for
+/// [`lower`].
+pub fn lower_members(
+    parse: &Parse,
+    ast: &mut Ast,
+    block: ComptimeBlockId,
+    call: Span,
+) -> Result<Vec<MemberId>, AstError> {
+    let mut lowerer = Lowerer {
+        file: parse.file(),
+        offset: parse.offset(),
+        origin: Origin::Injected { block, call },
+        ast,
+        decls: Vec::new(),
+        classes: Vec::new(),
+    };
+    let members = lowerer.class_members(parse.members().as_ref(), false)?;
+    lowerer.finish_classes()?;
+    Ok(members)
 }
 
 /// Where the lowered nodes come from, which determines their provenance.
@@ -142,6 +191,9 @@ struct Lowerer<'ast> {
     ast: &'ast mut Ast,
     /// The declarations allocated detached, for [`Origin::Injected`].
     decls: Vec<DeclId>,
+    /// The anonymous classes allocated without their members, with their
+    /// bodies, whose members [`Lowerer::finish_classes`] lowers.
+    classes: Vec<(ClassId, cst::ClassBody)>,
 }
 
 /// An expression that remains to be lowered.
@@ -161,6 +213,15 @@ enum Pending {
     Comptime {
         /// The range of the compile-time expression node.
         range: TextRange,
+    },
+    /// A path whose left side, an expression, is being lowered.
+    Path {
+        /// The range of the path node.
+        range: TextRange,
+        /// The range of the left side, the range of its type position.
+        left_range: TextRange,
+        /// The name after `::`.
+        name: Option<Ident>,
     },
 }
 
@@ -201,7 +262,23 @@ impl Lowerer<'_> {
 
     /// Lowers a function declaration and adds it to the file root, or
     /// allocates it detached for injected tokens.
-    fn function(&mut self, function: &cst::Function) -> Result<(), AstError> {
+    fn decl_function(&mut self, function: &cst::Function) -> Result<(), AstError> {
+        let (function, provenance) = self.function(function)?;
+        match self.origin {
+            Origin::Source => {
+                self.ast.add_function(function, provenance)?;
+            }
+            Origin::Injected { .. } => {
+                let id = self.ast.alloc_function(function, provenance)?;
+                self.decls.push(id.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Lowers the parts of a function, a declaration or a static function,
+    /// and returns the function node to allocate with its provenance.
+    fn function(&mut self, function: &cst::Function) -> Result<(Function, Provenance), AstError> {
         let syntax = function.syntax();
         let return_type = function.return_type();
         let body = function.body();
@@ -235,17 +312,7 @@ impl Lowerer<'_> {
         };
 
         let function = Function::new(name, params, return_type, body);
-        let provenance = self.source(syntax.text_range());
-        match self.origin {
-            Origin::Source => {
-                self.ast.add_function(function, provenance)?;
-            }
-            Origin::Injected { .. } => {
-                let id = self.ast.alloc_function(function, provenance)?;
-                self.decls.push(id.into());
-            }
-        }
-        Ok(())
+        Ok((function, self.source(syntax.text_range())))
     }
 
     /// Lowers an extern declaration (decision 0017, §3) and adds it to the
@@ -285,8 +352,12 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    /// Lowers a compile-time block and adds it to the file root.
-    fn comptime_block(&mut self, block: &cst::ComptimeBlock) -> Result<(), AstError> {
+    /// Lowers a compile-time block, at the top level or in a class, and
+    /// returns the block node to allocate with its provenance.
+    fn comptime_block(
+        &mut self,
+        block: &cst::ComptimeBlock,
+    ) -> Result<(ComptimeBlock, Provenance), AstError> {
         let syntax = block.syntax();
         let body = if let Some(body) = block.body() {
             self.block(&body)?
@@ -297,9 +368,113 @@ impl Lowerer<'_> {
             let tail = self.lower_expr(Operand::Error(range))?;
             self.alloc_block(Vec::new(), Some(tail), range)?
         };
-        self.ast
-            .add_comptime_block(ComptimeBlock::new(body), self.source(syntax.text_range()))?;
+        Ok((ComptimeBlock::new(body), self.source(syntax.text_range())))
+    }
+
+    /// Lowers a class declaration with its members and adds it to the file
+    /// root, or allocates it detached for injected tokens.
+    fn decl_class(&mut self, class: &cst::Class) -> Result<(), AstError> {
+        let name = class
+            .name()
+            .map(|token| Ident::new(token.text(), self.source(token.text_range())));
+        let members = self.class_members(class.body().as_ref(), true)?;
+        let node = Class::declared(name, members);
+        let provenance = self.source(class.syntax().text_range());
+        match self.origin {
+            Origin::Source => {
+                self.ast.add_class(node, provenance)?;
+            }
+            Origin::Injected { .. } => {
+                let id = self.ast.alloc_class(node, provenance)?;
+                self.decls.push(id.into());
+            }
+        }
         Ok(())
+    }
+
+    /// Lowers the members of a class body, allocated detached, and returns
+    /// their IDs in member order: each field, each static function and,
+    /// if `blocks` is set, each compile-time block. Everything else in the
+    /// body (stray tokens, nested classes, extern declarations) is dropped;
+    /// the parser reported it. A missing body has no members.
+    fn class_members(
+        &mut self,
+        body: Option<&cst::ClassBody>,
+        blocks: bool,
+    ) -> Result<Vec<MemberId>, AstError> {
+        let mut members = Vec::new();
+        for member in body.into_iter().flat_map(cst::ClassBody::members) {
+            let id = match member {
+                cst::Member::Field(field) => self.field(&field)?.into(),
+                cst::Member::Function(function) => {
+                    let (function, provenance) = self.function(&function)?;
+                    self.ast.alloc_function(function, provenance)?.into()
+                }
+                cst::Member::ComptimeBlock(block) if blocks => {
+                    let (block, provenance) = self.comptime_block(&block)?;
+                    self.ast.alloc_comptime_block(block, provenance)?.into()
+                }
+                cst::Member::ComptimeBlock(_) => continue,
+            };
+            members.push(id);
+        }
+        Ok(members)
+    }
+
+    /// Lowers a field: its name and its type position, an error if the type
+    /// is missing.
+    fn field(&mut self, field: &cst::Field) -> Result<FieldId, AstError> {
+        let syntax = field.syntax();
+        let name = field
+            .name()
+            .map(|token| Ident::new(token.text(), self.source(token.text_range())));
+        let semicolon = field.semicolon().map(|token| token.text_range().start());
+        let ty = self.type_position(field.ty(), gap(syntax, semicolon))?;
+        let provenance = self.source(syntax.text_range());
+        self.ast.alloc_field(Field::new(name, ty), provenance)
+    }
+
+    /// Lowers a type position of the CST: a name, or the expression of a
+    /// type expression node (a call, a path or an anonymous class). A
+    /// missing type position is an error with the range `missing`, and a
+    /// type expression node that is not exactly one expression is an error
+    /// that spans its non-trivia elements.
+    fn type_position(
+        &mut self,
+        ty: Option<cst::Type>,
+        missing: TextRange,
+    ) -> Result<TypeExprId, AstError> {
+        match ty {
+            Some(cst::Type::Name(name)) => match name.ident() {
+                Some(ident) => self.alloc_type_expr(
+                    TypeExpr::Name(ident.text().to_owned()),
+                    name.syntax().text_range(),
+                ),
+                None => self.alloc_type_expr(TypeExpr::Error, missing),
+            },
+            Some(cst::Type::Expr(ty)) => {
+                let elements: Vec<SyntaxElement> = ty.syntax().children_with_tokens().collect();
+                match segment(&elements) {
+                    Some(Operand::Expr(cst::Expr::NameRef(name))) => self.name_type(&name),
+                    Some(Operand::Expr(expr)) => {
+                        let expr = self.lower_expr(Operand::Expr(expr))?;
+                        self.alloc_type_expr(TypeExpr::Expr(expr), ty.syntax().text_range())
+                    }
+                    Some(Operand::Error(range)) => self.alloc_type_expr(TypeExpr::Error, range),
+                    None => self.alloc_type_expr(TypeExpr::Error, missing),
+                }
+            }
+            None => self.alloc_type_expr(TypeExpr::Error, missing),
+        }
+    }
+
+    /// Lowers a name expression in a type position, the left side of a
+    /// path: a type name.
+    fn name_type(&mut self, name: &cst::NameRef) -> Result<TypeExprId, AstError> {
+        let ty = name.ident().map_or(TypeExpr::Error, |ident| {
+            TypeExpr::Name(ident.text().to_owned())
+        });
+        self.alloc_type_expr(ty, name.syntax().text_range())
     }
 
     /// Lowers a parameter list: one [`Param`] for each segment between
@@ -373,15 +548,7 @@ impl Lowerer<'_> {
         let name = param
             .name()
             .map(|token| Ident::new(token.text(), self.source(token.text_range())));
-        let type_name = param
-            .type_name()
-            .and_then(|type_name| Some((type_name.ident()?, type_name.syntax().text_range())));
-        let ty = match type_name {
-            Some((ident, range)) => {
-                self.alloc_type_expr(TypeExpr::Name(ident.text().to_owned()), range)?
-            }
-            None => self.alloc_type_expr(TypeExpr::Error, gap(syntax, None))?,
-        };
+        let ty = self.type_position(param.ty(), gap(syntax, None))?;
         let provenance = self.source(syntax.text_range());
         self.ast.alloc_param(Param::new(name, ty), provenance)
     }
@@ -408,18 +575,10 @@ impl Lowerer<'_> {
             .alloc_block(Block::with_statements(statements, tail), provenance)
     }
 
-    /// Lowers the type of a return type node: a type name, or an error if
-    /// the type name is missing.
+    /// Lowers the type position of a return type node, an error if the
+    /// type is missing.
     fn return_type(&mut self, return_type: &cst::ReturnType) -> Result<TypeExprId, AstError> {
-        let name = return_type
-            .type_name()
-            .and_then(|type_name| Some((type_name.ident()?, type_name.syntax().text_range())));
-        match name {
-            Some((ident, range)) => {
-                self.alloc_type_expr(TypeExpr::Name(ident.text().to_owned()), range)
-            }
-            None => self.alloc_type_expr(TypeExpr::Error, gap(return_type.syntax(), None)),
-        }
+        self.type_position(return_type.ty(), gap(return_type.syntax(), None))
     }
 
     /// Lowers a body of a function, a compile-time block or an unsafe block:
@@ -550,7 +709,7 @@ impl Lowerer<'_> {
                     (self.unsafe_block(&block)?, block.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::TokenSequence(tokens)) => {
-                    (self.token_sequence(&tokens), tokens.syntax().text_range())
+                    (self.token_sequence(&tokens)?, tokens.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::NameRef(name)) => (
                     name.ident()
@@ -568,11 +727,18 @@ impl Lowerer<'_> {
                         .map_or_else(|| Operand::Error(gap(syntax, None)), Operand::Expr);
                     continue;
                 }
-                // Paths and anonymous classes are lowered by the AST task of
-                // Milestone 3b (#331); until then, they are erroneous.
-                Operand::Expr(cst::Expr::Path(path)) => (Expr::Error, path.syntax().text_range()),
+                Operand::Expr(cst::Expr::Path(path)) => match self.path(&path)? {
+                    PathStep::Done(expr) => (expr, path.syntax().text_range()),
+                    PathStep::Left(path, left) => {
+                        // The left side is a call or a path: an expression in
+                        // a type position of its own.
+                        pending.push(path);
+                        next = Operand::Expr(left);
+                        continue;
+                    }
+                },
                 Operand::Expr(cst::Expr::Class(class)) => {
-                    (Expr::Error, class.syntax().text_range())
+                    (self.anonymous_class(&class)?, class.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::Call(call)) => {
                     let range = call.syntax().text_range();
@@ -597,51 +763,98 @@ impl Lowerer<'_> {
                     (Expr::Error, range)
                 }
             };
-            let mut done = self.ast.alloc_expr(expr, self.source(range))?;
-
-            // Ascend: hand the lowered expression to the expression that
-            // waits for it, and allocate every expression whose parts are
-            // complete.
-            loop {
-                let mut call = match pending.pop() {
-                    None => return Ok(done),
-                    Some(Pending::Comptime { range }) => {
-                        let expr = Expr::Comptime { operand: done };
-                        done = self.ast.alloc_expr(expr, self.source(range))?;
-                        continue;
-                    }
-                    Some(Pending::Call(call)) => call,
-                };
-                // The callee comes first, then the arguments.
-                let callee = match call.callee {
-                    None => {
-                        call.callee = Some(done);
-                        done
-                    }
-                    Some(callee) => {
-                        call.args.push(done);
-                        callee
-                    }
-                };
-                if let Some(operand) = call.remaining.next() {
-                    pending.push(Pending::Call(call));
-                    next = operand;
-                    break;
-                }
-                let provenance = self.source(call.args_range);
-                let args = if call.malformed {
-                    ArgumentList::malformed(call.args, provenance)
-                } else {
-                    ArgumentList::new(call.args, provenance)
-                };
-                let expr = Expr::Call { callee, args };
-                done = self.ast.alloc_expr(expr, self.source(call.range))?;
+            let done = self.ast.alloc_expr(expr, self.source(range))?;
+            match self.ascend(&mut pending, done)? {
+                Ascent::Finished(done) => return Ok(done),
+                Ascent::Next(operand) => next = operand,
             }
+        }
+    }
+
+    /// Ascends from the lowered expression `done`: hands it to the
+    /// expression that waits for it, allocates every expression whose parts
+    /// are complete, and returns the next operand that a pending call waits
+    /// for, or the outermost expression when nothing is pending.
+    fn ascend(&mut self, pending: &mut Vec<Pending>, mut done: ExprId) -> Result<Ascent, AstError> {
+        loop {
+            let mut call = match pending.pop() {
+                None => return Ok(Ascent::Finished(done)),
+                Some(Pending::Comptime { range }) => {
+                    let expr = Expr::Comptime { operand: done };
+                    done = self.ast.alloc_expr(expr, self.source(range))?;
+                    continue;
+                }
+                Some(Pending::Path {
+                    range,
+                    left_range,
+                    name,
+                }) => {
+                    let left = self.alloc_type_expr(TypeExpr::Expr(done), left_range)?;
+                    done = self
+                        .ast
+                        .alloc_expr(Expr::Path { left, name }, self.source(range))?;
+                    continue;
+                }
+                Some(Pending::Call(call)) => call,
+            };
+            // The callee comes first, then the arguments.
+            let callee = match call.callee {
+                None => {
+                    call.callee = Some(done);
+                    done
+                }
+                Some(callee) => {
+                    call.args.push(done);
+                    callee
+                }
+            };
+            if let Some(operand) = call.remaining.next() {
+                pending.push(Pending::Call(call));
+                return Ok(Ascent::Next(operand));
+            }
+            let provenance = self.source(call.args_range);
+            let args = if call.malformed {
+                ArgumentList::malformed(call.args, provenance)
+            } else {
+                ArgumentList::new(call.args, provenance)
+            };
+            let expr = Expr::Call { callee, args };
+            done = self.ast.alloc_expr(expr, self.source(call.range))?;
         }
     }
 }
 
 impl Lowerer<'_> {
+    /// Starts lowering a path: its left side is a name, lowered to a type
+    /// name; or an expression, which remains to be lowered in a type
+    /// position of its own; or missing, an error type position (the parser
+    /// makes a `::` without a left side an error node instead, so this is
+    /// only defensive).
+    fn path(&mut self, path: &cst::Path) -> Result<PathStep, AstError> {
+        let syntax = path.syntax();
+        let range = syntax.text_range();
+        let name = path
+            .name()
+            .map(|token| Ident::new(token.text(), self.source(token.text_range())));
+        let left = match path.left() {
+            Some(cst::Expr::NameRef(left)) => self.name_type(&left)?,
+            Some(left) => {
+                let left_range = left.syntax().text_range();
+                let pending = Pending::Path {
+                    range,
+                    left_range,
+                    name,
+                };
+                return Ok(PathStep::Left(pending, left));
+            }
+            None => {
+                let before = path.colon_colon().map(|token| token.text_range().start());
+                self.alloc_type_expr(TypeExpr::Error, gap(syntax, before))?
+            }
+        };
+        Ok(PathStep::Done(Expr::Path { left, name }))
+    }
+
     /// The expression of an unsafe block, whose body is lowered
     /// recursively; the parser limits the nesting depth of unsafe blocks
     /// (decision 0017, §5). Without a body (`unsafe` without `{`), the
@@ -655,19 +868,97 @@ impl Lowerer<'_> {
         })
     }
 
+    /// The expression of an anonymous class expression. Without a body
+    /// (`class` without `{`), the class is incomplete and an error.
+    ///
+    /// The class is allocated without members; its members are lowered
+    /// later, by [`Lowerer::finish_classes`]. Lowering them here would
+    /// recurse through members, bodies and expressions for each nested
+    /// class, and the frames of a level are large enough that the parser's
+    /// nesting limit would not keep the call stack small.
+    fn anonymous_class(&mut self, class: &cst::ClassExpr) -> Result<Expr, AstError> {
+        let Some(body) = class.body() else {
+            return Ok(Expr::Error);
+        };
+        let provenance = self.source(class.syntax().text_range());
+        let id = self
+            .ast
+            .alloc_class(Class::anonymous(Vec::new()), provenance)?;
+        self.classes.push((id, body));
+        Ok(Expr::Class(id))
+    }
+
+    /// Lowers the members of the anonymous classes allocated so far,
+    /// including those of the anonymous classes that the members contain,
+    /// and attaches them to their classes.
+    fn finish_classes(&mut self) -> Result<(), AstError> {
+        while let Some((class, body)) = self.classes.pop() {
+            let members = self.class_members(Some(&body), true)?;
+            self.ast.fill_class(class, members)?;
+        }
+        Ok(())
+    }
+
     /// The expression of a token-sequence literal: its unparsed contents
-    /// with the kind, text and span of each token, or an error if the
-    /// literal is unclosed (incomplete, reported by the parser).
-    fn token_sequence(&self, literal: &cst::TokenSequence) -> Expr {
+    /// with the kind, text and span of each token, and its splices, or an
+    /// error if the literal is unclosed (incomplete, reported by the
+    /// parser).
+    ///
+    /// The expression of each splice is lowered recursively; the parser
+    /// counts each literal and each splice as levels of its nesting limit.
+    /// It is the splice's contents between `$(` and `)` as a segment (see
+    /// [`segment`]); an unclosed splice is incomplete and an error, and an
+    /// empty one is an error with an empty range after `$(`.
+    fn token_sequence(&mut self, literal: &cst::TokenSequence) -> Result<Expr, AstError> {
         if literal.close().is_none() {
-            return Expr::Error;
+            return Ok(Expr::Error);
         }
         let tokens = literal
             .contents()
             .map(|token| Token::new(token.kind(), token.text(), self.span(token.text_range())))
             .collect();
-        Expr::TokenSequence(TokenSequence::new(tokens))
+        let mut splices = Vec::new();
+        for splice in literal.splices() {
+            let syntax = splice.syntax();
+            let r_paren = splice.r_paren();
+            let contents: Vec<SyntaxElement> = syntax
+                .children_with_tokens()
+                .filter(|element| {
+                    element.kind() != SyntaxKind::SpliceOpen && element.kind() != SyntaxKind::RParen
+                })
+                .collect();
+            let operand = match segment(&contents) {
+                Some(Operand::Expr(expr)) if r_paren.is_some() => Operand::Expr(expr),
+                // An unclosed splice is incomplete; the parser reported it.
+                Some(Operand::Expr(expr)) => Operand::Error(expr.syntax().text_range()),
+                Some(Operand::Error(range)) => Operand::Error(range),
+                None => {
+                    Operand::Error(gap(syntax, r_paren.map(|token| token.text_range().start())))
+                }
+            };
+            let expr = self.lower_expr(operand)?;
+            splices.push(Splice::new(expr, self.source(syntax.text_range())));
+        }
+        Ok(Expr::TokenSequence(TokenSequence::with_splices(
+            tokens, splices,
+        )))
     }
+}
+
+/// The result of ascending from a lowered expression.
+enum Ascent {
+    /// The outermost expression is lowered.
+    Finished(ExprId),
+    /// A pending call waits for this operand.
+    Next(Operand),
+}
+
+/// The first step of lowering a path.
+enum PathStep {
+    /// The path is lowered: its left side is a name or missing.
+    Done(Expr),
+    /// The left side, an expression, remains to be lowered before the path.
+    Left(Pending, cst::Expr),
 }
 
 /// The parts of a complete call.

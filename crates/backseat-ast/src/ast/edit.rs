@@ -11,8 +11,10 @@ use std::fmt;
 
 use super::transaction::Change;
 use super::{Ast, AstError};
-use crate::id::{BlockId, DeclId, ExprId, ExternFunctionId, FunctionId, NodeId, StmtId};
-use crate::node::{Expr, Ident};
+use crate::id::{
+    BlockId, DeclId, ExprId, ExternFunctionId, FunctionId, NodeId, StmtId, TypeExprId,
+};
+use crate::node::{Expr, Ident, TypeExpr};
 
 /// A position in the file root, for inserting or moving a declaration.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -27,9 +29,10 @@ pub enum DeclPosition {
 
 /// A place in a parent node that holds an expression.
 ///
-/// The callee, the operand and the expression of a statement are
-/// **mandatory**: they always hold an expression, so a move can neither
-/// leave them empty ([`AstError::SlotRequired`]) nor target them
+/// The callee, the operand, the expression of a statement, the expression
+/// of a splice and the expression of a type position are **mandatory**:
+/// they always hold an expression, so a move can neither leave them empty
+/// ([`AstError::SlotRequired`]) nor target them
 /// ([`AstError::SlotOccupied`]); their expression is edited with
 /// [`Ast::replace_expr`]. A block's tail and the arguments of a call are
 /// **optional**.
@@ -52,6 +55,17 @@ pub enum ExprSlot {
     },
     /// The operand of a compile-time expression.
     Operand(ExprId),
+    /// The expression of the splice at `index` of a token-sequence
+    /// literal.
+    Splice {
+        /// The token-sequence literal.
+        literal: ExprId,
+        /// The position of the splice, counted from 0.
+        index: u32,
+    },
+    /// The expression of a type position that is not a name
+    /// ([`TypeExpr::Expr`]).
+    TypeExpr(TypeExprId),
 }
 
 impl ExprSlot {
@@ -61,17 +75,27 @@ impl ExprSlot {
         match self {
             Self::Tail(block) => NodeId::Block(block),
             Self::Stmt(stmt) => NodeId::Stmt(stmt),
-            Self::Callee(expr) | Self::Argument { call: expr, .. } | Self::Operand(expr) => {
-                NodeId::Expr(expr)
-            }
+            Self::Callee(expr)
+            | Self::Argument { call: expr, .. }
+            | Self::Operand(expr)
+            | Self::Splice { literal: expr, .. } => NodeId::Expr(expr),
+            Self::TypeExpr(ty) => NodeId::TypeExpr(ty),
         }
     }
 
     /// Whether the slot must always hold an expression: a callee, an
-    /// operand or the expression of a statement.
+    /// operand, the expression of a statement, of a splice or of a type
+    /// position.
     #[must_use]
     pub const fn is_mandatory(self) -> bool {
-        matches!(self, Self::Stmt(_) | Self::Callee(_) | Self::Operand(_))
+        matches!(
+            self,
+            Self::Stmt(_)
+                | Self::Callee(_)
+                | Self::Operand(_)
+                | Self::Splice { .. }
+                | Self::TypeExpr(_)
+        )
     }
 }
 
@@ -85,6 +109,8 @@ impl fmt::Display for ExprSlot {
             Self::Callee(call) => write!(f, "the callee of {call}"),
             Self::Argument { call, index } => write!(f, "argument {index} of {call}"),
             Self::Operand(expr) => write!(f, "the operand of {expr}"),
+            Self::Splice { literal, index } => write!(f, "splice {index} of {literal}"),
+            Self::TypeExpr(ty) => write!(f, "the expression of {ty}"),
         }
     }
 }
@@ -379,20 +405,33 @@ impl Ast {
                     })
                 }
                 Expr::Comptime { .. } => Some(ExprSlot::Operand(parent)),
+                Expr::TokenSequence(tokens) => {
+                    let index = tokens
+                        .splices()
+                        .iter()
+                        .position(|splice| splice.expr() == expr)?;
+                    Some(ExprSlot::Splice {
+                        literal: parent,
+                        index: u32::try_from(index).ok()?,
+                    })
+                }
                 Expr::Unsafe { .. }
                 | Expr::IntLiteral(_)
                 | Expr::Name(_)
                 | Expr::Unit
-                | Expr::TokenSequence(_)
+                | Expr::Path { .. }
+                | Expr::Class(_)
                 | Expr::Error => None,
             },
+            NodeId::TypeExpr(ty) => Some(ExprSlot::TypeExpr(ty)),
             NodeId::Root
             | NodeId::Function(_)
             | NodeId::ExternFunction(_)
             | NodeId::ComptimeBlock(_)
+            | NodeId::Class(_)
+            | NodeId::Field(_)
             | NodeId::ParamList(_)
             | NodeId::Param(_)
-            | NodeId::TypeExpr(_)
             | NodeId::Binding(_) => None,
         }
     }
@@ -424,6 +463,8 @@ impl Ast {
                 | Expr::Unsafe { .. }
                 | Expr::Unit
                 | Expr::TokenSequence(_)
+                | Expr::Path { .. }
+                | Expr::Class(_)
                 | Expr::Error => Err(AstError::NoSlot { slot }),
             },
             ExprSlot::Operand(operand) => match self.expr(operand).ok_or(unknown)? {
@@ -434,7 +475,30 @@ impl Ast {
                 | Expr::Unsafe { .. }
                 | Expr::Unit
                 | Expr::TokenSequence(_)
+                | Expr::Path { .. }
+                | Expr::Class(_)
                 | Expr::Error => Err(AstError::NoSlot { slot }),
+            },
+            ExprSlot::Splice { literal, index } => match self.expr(literal).ok_or(unknown)? {
+                Expr::TokenSequence(tokens)
+                    if usize::try_from(index).is_ok_and(|index| index < tokens.splices().len()) =>
+                {
+                    Err(AstError::SlotOccupied { slot })
+                }
+                Expr::IntLiteral(_)
+                | Expr::Name(_)
+                | Expr::Call { .. }
+                | Expr::Comptime { .. }
+                | Expr::Unsafe { .. }
+                | Expr::Unit
+                | Expr::TokenSequence(_)
+                | Expr::Path { .. }
+                | Expr::Class(_)
+                | Expr::Error => Err(AstError::NoSlot { slot }),
+            },
+            ExprSlot::TypeExpr(ty) => match self.type_expr(ty).ok_or(unknown)? {
+                TypeExpr::Expr(_) => Err(AstError::SlotOccupied { slot }),
+                TypeExpr::Name(_) | TypeExpr::Error => Err(AstError::NoSlot { slot }),
             },
             ExprSlot::Argument { call, index } => match self.expr(call).ok_or(unknown)? {
                 Expr::Call { args, .. } => {
@@ -450,6 +514,8 @@ impl Ast {
                 | Expr::Unsafe { .. }
                 | Expr::Unit
                 | Expr::TokenSequence(_)
+                | Expr::Path { .. }
+                | Expr::Class(_)
                 | Expr::Error => Err(AstError::NoSlot { slot }),
             },
         }
@@ -491,6 +557,23 @@ impl Ast {
                     .and_then(|args| args.get_mut(usize::try_from(index).ok()?))
                     .ok_or(missing)? = new;
             }
+            ExprSlot::Splice { literal, index } => {
+                let Some(Expr::TokenSequence(tokens)) = self.exprs.get_mut(literal.index()) else {
+                    return Err(missing);
+                };
+                *tokens
+                    .splices_mut()
+                    .get_mut(usize::try_from(index).map_err(|_| missing)?)
+                    .ok_or(missing)?
+                    .expr_mut() = new;
+            }
+            ExprSlot::TypeExpr(ty) => {
+                *self
+                    .type_exprs
+                    .get_mut(ty.index())
+                    .and_then(TypeExpr::expr_mut)
+                    .ok_or(missing)? = new;
+            }
         }
         Ok(())
     }
@@ -520,7 +603,11 @@ impl Ast {
                 }
                 args.remove(index);
             }
-            ExprSlot::Stmt(_) | ExprSlot::Callee(_) | ExprSlot::Operand(_) => {
+            ExprSlot::Stmt(_)
+            | ExprSlot::Callee(_)
+            | ExprSlot::Operand(_)
+            | ExprSlot::Splice { .. }
+            | ExprSlot::TypeExpr(_) => {
                 return Err(AstError::SlotRequired { slot });
             }
         }
@@ -552,7 +639,11 @@ impl Ast {
                 }
                 args.insert(index, expr);
             }
-            ExprSlot::Stmt(_) | ExprSlot::Callee(_) | ExprSlot::Operand(_) => {
+            ExprSlot::Stmt(_)
+            | ExprSlot::Callee(_)
+            | ExprSlot::Operand(_)
+            | ExprSlot::Splice { .. }
+            | ExprSlot::TypeExpr(_) => {
                 return Err(AstError::SlotOccupied { slot });
             }
         }
@@ -570,6 +661,8 @@ impl Ast {
             | Expr::Unsafe { .. }
             | Expr::Unit
             | Expr::TokenSequence(_)
+            | Expr::Path { .. }
+            | Expr::Class(_)
             | Expr::Error => None,
         }
     }

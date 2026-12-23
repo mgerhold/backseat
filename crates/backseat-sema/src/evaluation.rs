@@ -1652,6 +1652,8 @@ fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
                 | Expr::Name(_)
                 | Expr::Unit
                 | Expr::TokenSequence(_)
+                | Expr::Path { .. }
+                | Expr::Class(_)
                 | Expr::Error,
             )
             | None => {}

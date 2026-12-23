@@ -114,7 +114,13 @@ pub(crate) fn inject(
             return Ok(Err(duplicates));
         }
         let mut anchor = anchor;
-        for decl in lower_injected(&parse, ast, block, call)? {
+        // Injected classes are inserted by #336; until then, they stay
+        // detached.
+        let decls = lower_injected(&parse, ast, block, call)?;
+        for decl in decls
+            .into_iter()
+            .filter(|decl| !matches!(decl, DeclId::Class(_)))
+        {
             ast.insert_decl(decl, DeclPosition::After(anchor))?;
             anchor = decl;
         }
@@ -280,7 +286,12 @@ fn empty(closer: Option<Span>) -> InjectionProblem {
 /// of the same call. Names of the built-in scope are no duplicates.
 fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
     let mut declared: HashMap<String, Option<Span>> = HashMap::new();
-    for name in ast.decls().filter_map(|decl| ast.decl_name(decl)) {
+    // Classes join the namespace with #333.
+    for name in ast
+        .decls()
+        .filter(|decl| !matches!(decl, DeclId::Class(_)))
+        .filter_map(|decl| ast.decl_name(decl))
+    {
         declared
             .entry(name.text().to_owned())
             .or_insert_with(|| name.provenance().span());

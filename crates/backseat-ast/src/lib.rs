@@ -6,12 +6,14 @@
 //! defines the nodes of the Milestone 1 subset (decision
 //! 0005-milestone-1-grammar), of the compile-time syntax of Milestone 2
 //! (decision 0009-compile-time-expressions), of the syntax of Milestone 3a
-//! (decisions 0013-compile-time-blocks and 0016-token-sequences-and-inject)
-//! and of Milestone 3a.1 (decision 0017-first-output-slice):
+//! (decisions 0013-compile-time-blocks and 0016-token-sequences-and-inject),
+//! of Milestone 3a.1 (decision 0017-first-output-slice) and of Milestone 3b
+//! (decisions 0020-classes-and-type-values, 0021-reflection and
+//! 0022-factories-and-identity):
 //!
 //! - the file root, a list of declarations ([`DeclId`]): function
-//!   declarations, extern declarations and compile-time blocks, in source
-//!   order;
+//!   declarations, extern declarations, class declarations and
+//!   compile-time blocks, in source order;
 //! - [`Function`]: name ([`Ident`]), [`ParamList`], return type and body;
 //! - [`ExternFunction`]: an extern declaration
 //!   `unsafe extern function name(parameters) ~> Type;` with its name,
@@ -20,8 +22,17 @@
 //! - [`ParamList`]: the [`Param`]s of a function or an extern declaration,
 //!   each a name ([`Ident`]) and a type;
 //! - [`ComptimeBlock`]: a compile-time block `comptime { … }` among the
-//!   declarations, an unnamed declaration with its body;
-//! - [`TypeExpr`]: a type name;
+//!   declarations or the members of a class, an unnamed declaration with
+//!   its body;
+//! - [`Class`]: a class declaration `class Name { members }` or an anonymous
+//!   class `class { members }`, which share the node kind and the IDs of
+//!   [`ClassId`]; its members ([`MemberId`]) are [`Field`]s, static
+//!   [`Function`]s and [`ComptimeBlock`]s in member order;
+//! - [`Field`]: a field `name: Type;` with its name ([`Ident`]) and its type
+//!   position;
+//! - [`TypeExpr`]: a type position: a type name ([`TypeExpr::Name`]) or an
+//!   expression ([`TypeExpr::Expr`]), a call such as `Box(I32)`, a path
+//!   such as `Outer(I32)::Make()` or an anonymous class;
 //! - [`Block`]: statements in source order and an optional tail
 //!   expression, the body of a function, of a compile-time block or of an
 //!   unsafe block;
@@ -35,7 +46,10 @@
 //!   whose contents are a [`Block`]), the unit literal ([`Expr::Unit`]) and
 //!   the token-sequence literal ([`Expr::TokenSequence`]), whose
 //!   [`TokenSequence`] keeps its tokens unparsed, each a [`Token`] with its
-//!   kind, text and span;
+//!   kind, text and span, and lists its splices `$(expression)`, each a
+//!   [`Splice`] with its expression, the path `left::name`
+//!   ([`Expr::Path`], whose left side is a type position of its own) and
+//!   the anonymous class expression ([`Expr::Class`]);
 //! - error nodes ([`TypeExpr::Error`], [`Expr::Error`]) for parts of
 //!   erroneous source that cannot be lowered, such as a malformed integer
 //!   literal.
@@ -62,12 +76,14 @@
 //!   [`Ast::alloc_binding`], [`Ast::alloc_stmt`], [`Ast::alloc_block`],
 //!   [`Ast::alloc_type_expr`], [`Ast::alloc_param`],
 //!   [`Ast::alloc_param_list`], [`Ast::alloc_function`],
-//!   [`Ast::alloc_extern_function`] and [`Ast::alloc_comptime_block`]
-//!   allocate a node that is not yet attached to a parent (**detached**),
-//!   and [`Ast::add_function`], [`Ast::add_extern_function`] and
-//!   [`Ast::add_comptime_block`], the building methods that lowering uses,
-//!   allocate a declaration and append it to the file root. Each allocation checks that the IDs the new node
-//!   refers to exist, so the AST never contains dangling IDs.
+//!   [`Ast::alloc_extern_function`], [`Ast::alloc_comptime_block`],
+//!   [`Ast::alloc_field`] and [`Ast::alloc_class`] allocate a node that is
+//!   not yet attached to a parent (**detached**), and [`Ast::add_function`],
+//!   [`Ast::add_extern_function`], [`Ast::add_comptime_block`] and
+//!   [`Ast::add_class`], the building methods that lowering uses, allocate a
+//!   declaration and append it to the file root. Each allocation checks
+//!   that the IDs the new node refers to exist, so the AST never contains
+//!   dangling IDs.
 //! - **Every node has at most one parent**, recorded in the parent column
 //!   and returned by [`Ast::parent`]: the file root for an attached
 //!   declaration, the referring node for every other attached node, none
@@ -85,13 +101,19 @@
 //! # Edits
 //!
 //! The store edits **declarations** of the file root (identified by
-//! [`DeclId`]: functions, extern declarations and compile-time blocks) and
+//! [`DeclId`]: functions, extern declarations, classes and compile-time
+//! blocks) and
 //! **expression subtrees** (decision 0014-transactions-and-compile-time-blocks,
 //! §1). Compile-time blocks have no name, so only functions and extern
 //! declarations are renamed. Statements, bindings, blocks, parameter lists,
-//! parameters and type expressions have no edits of their own; the body of
-//! an unsafe block is a [`Block`] whose tail is a slot like that of any
-//! block, while the unsafe block itself has no expression slots.
+//! parameters, type positions, fields and the members of a class have no
+//! edits of their own; the body of an unsafe block is a [`Block`] whose
+//! tail is a slot like that of any block, while the unsafe block itself has
+//! no expression slots. The expression of a type position
+//! ([`ExprSlot::TypeExpr`]) and the expression of a splice
+//! ([`ExprSlot::Splice`]) are mandatory slots: they can be replaced, but
+//! not left or targeted by a move. A path's left side and an anonymous
+//! class expression's class are not expression slots.
 //!
 //! | Method | Effect |
 //! | --- | --- |
@@ -122,8 +144,8 @@
 //! node that must be attached (the argument of a remove or of a
 //! declaration move, an anchor of a position, a replaced node),
 //! [`AstError::SlotRequired`] for a move that would leave a mandatory slot
-//! (callee, operand, the expression of a `comptime let` or an expression
-//! statement) empty,
+//! (callee, operand, the expression of a `comptime let`, an expression
+//! statement, a type position or a splice) empty,
 //! [`AstError::SlotOccupied`] for a target slot that is not open,
 //! [`AstError::NoSlot`] for a slot that its node does not have, and
 //! [`AstError::ContainsItself`] for an edit that would place a node into
@@ -197,9 +219,9 @@
 //! - **No nesting:** [`Ast::begin`] while a transaction is active fails
 //!   with [`AstError::TransactionActive`]; an edit, [`Ast::commit`] or
 //!   [`Ast::roll_back`] without one fails with [`AstError::NoTransaction`].
-//!   [`Ast::add_function`], [`Ast::add_extern_function`] and
-//!   [`Ast::add_comptime_block`], the building methods of lowering, are
-//!   not edits and fail with
+//!   [`Ast::add_function`], [`Ast::add_extern_function`],
+//!   [`Ast::add_comptime_block`] and [`Ast::add_class`], the building
+//!   methods of lowering, are not edits and fail with
 //!   [`AstError::TransactionActive`] inside a transaction. These errors
 //!   are misuse of the store: semantic analysis reports them as internal
 //!   errors.
@@ -232,11 +254,12 @@
 //! # ID scheme
 //!
 //! There is one ID type per node kind ([`FunctionId`],
-//! [`ExternFunctionId`], [`ComptimeBlockId`], [`ParamListId`], [`ParamId`],
-//! [`TypeExprId`], [`BlockId`], [`ExprId`], [`StmtId`], [`BindingId`]),
-//! plus [`NodeId`], which names a
-//! node of any kind or the file root, and [`DeclId`], which names a
-//! declaration of the file root. An ID is the position of its node in
+//! [`ExternFunctionId`], [`ComptimeBlockId`], [`ClassId`], [`FieldId`],
+//! [`ParamListId`], [`ParamId`], [`TypeExprId`], [`BlockId`], [`ExprId`],
+//! [`StmtId`], [`BindingId`]), plus [`NodeId`], which names a node of any
+//! kind or the file root, [`DeclId`], which names a declaration of the file
+//! root, and [`MemberId`], which names a member of a class. Declared and
+//! anonymous classes share the IDs of [`ClassId`]. An ID is the position of its node in
 //! the arena of its kind, allocated densely from 0 in allocation order, so
 //! allocation is deterministic and [`index`](ExprId::index) can key side
 //! tables. Only the store creates IDs.
@@ -275,7 +298,13 @@
 //! the span from `comptime` to `}`, from which
 //! [`Ast::comptime_block_name`] derives the name `comptime@L:C` that
 //! diagnostics and the dump use (decision 0013, §1). The tokens of a
-//! token-sequence literal are not nodes; each keeps its own span.
+//! token-sequence literal are not nodes; each keeps its own span. A
+//! [`Splice`] is not a node either: it keeps the span from `$(` to `)`
+//! ([`Splice::provenance`]), while its expression has the span of its own
+//! source. The names of a class and of a field are [`Ident`]s, like a
+//! function's name. The left side of a path (`Outer(I32)` in
+//! `Outer(I32)::Make`) is a type position with the span of the left
+//! expression.
 //!
 //! # Integer literals
 //!
@@ -300,8 +329,8 @@
 //!
 //! ## Injected declarations
 //!
-//! [`lower_injected`] lowers the function and extern declarations of
-//! injected tokens,
+//! [`lower_injected`] lowers the function, extern and class declarations
+//! of injected tokens,
 //! as parsed by [`backseat_syntax::parse_tokens`], into an existing
 //! [`Ast`], inside the transaction of the compile-time block that injects
 //! them (decision 0016-token-sequences-and-inject, §4, §5). It follows the
@@ -314,8 +343,16 @@
 //! injecting one is an error that the caller reports. An extern
 //! declaration may be injected (decision 0017, §3) and is lowered like one
 //! of the file. [`Ast::injection_origin`] names the origin of an injected
-//! function or extern declaration for dumps: the block and the position of
-//! the `inject` call (`comptime@5:1 at 6:5`).
+//! function, extern declaration, class or field for dumps: the block and
+//! the position of the `inject` call (`comptime@5:1 at 6:5`). An injected
+//! class is lowered with its members; attaching it is the caller's.
+//!
+//! [`lower_members`] lowers tokens injected into a class, as parsed by
+//! [`backseat_syntax::parse_members`] (decision 0021, §11): its fields and
+//! static functions, with the rules of a class's members, the provenance of
+//! [`lower_injected`] and allocated **detached** in member order, for the
+//! caller to attach to the class. Compile-time blocks and the erroneous
+//! members that every class drops are not lowered.
 //!
 //! ## Diagnostics
 //!
@@ -330,9 +367,46 @@
 //!
 //! - **File root:** its provenance is the whole file. Each function node of
 //!   the CST becomes a [`Function`], each extern declaration node an
-//!   [`ExternFunction`] and each compile-time block node a
-//!   [`ComptimeBlock`], in source order; tokens the parser skipped between
-//!   declarations (such as a `comptime` without `{`) are not lowered.
+//!   [`ExternFunction`], each class node a [`Class`] and each compile-time
+//!   block node a [`ComptimeBlock`], in source order; tokens the parser
+//!   skipped between declarations (such as a `comptime` without `{`) are
+//!   not lowered.
+//! - **Classes:** a class declaration becomes a declared [`Class`] with the
+//!   span from `class` to `}` and its name, `None` if it is missing (as in
+//!   `class { … }` among the declarations, reported by the parser); a
+//!   class without a body has no members. Its members follow the
+//!   precedent of the file root: each field node becomes a [`Field`], each
+//!   function node a [`Function`] (an access keyword or an `unsafe` that
+//!   the parser reported is ignored) and each compile-time block a
+//!   [`ComptimeBlock`], in member order. Everything else in the body is
+//!   not lowered, like the tokens skipped between declarations: stray
+//!   tokens, extern declarations and nested classes, all reported by the
+//!   parser.
+//! - **Fields:** a field becomes a [`Field`] with the span from its name
+//!   (or its first token) to `;`, its name and its type position. A
+//!   missing type, or one that is an error node as in `f: 42;`, becomes
+//!   [`TypeExpr::Error`] with an empty span after the field's last part
+//!   before `;`, as for a parameter.
+//! - **Type positions:** the type of a field, a parameter and a return
+//!   type is lowered whole. A name becomes [`TypeExpr::Name`]; a call, a
+//!   path or an anonymous class becomes [`TypeExpr::Expr`] with the span
+//!   of the expression, which is lowered like any other expression (so
+//!   `Box(Box(I32))` is a call whose argument is a call); a type that is
+//!   not exactly one expression is [`TypeExpr::Error`] over its non-trivia
+//!   elements, and an incomplete one (`Box(I32;`) has an error expression.
+//! - **Paths:** `left::name` becomes an [`Expr::Path`] with the span of
+//!   both and the name after `::` (`None` if it is missing). Its left side
+//!   is a type position of its own: [`TypeExpr::Name`] for a name and
+//!   [`TypeExpr::Expr`] for a call or a path, so that each left side of a
+//!   chain such as `Outer(I32)::Make()::get()` is a nested type position.
+//!   A `::` without a left side that can be a type position (`::x`,
+//!   `1::x`) is an error node of the parser, so the segment is an
+//!   [`Expr::Error`].
+//! - **Anonymous classes:** `class { members }` in an expression becomes an
+//!   [`Expr::Class`] and an anonymous [`Class`], both with the span from
+//!   `class` to `}`. Its members are lowered like those of a declared
+//!   class; a compile-time block among them, which the parser reported, is
+//!   a member as well. A `class` without a body is an [`Expr::Error`].
 //! - **Parameters:** each segment of a parameter list between `(`, `,` and
 //!   `)` that is not empty becomes one [`Param`], in source order, so a
 //!   trailing comma adds none. A segment that is exactly one parameter node
@@ -438,6 +512,16 @@
 //!   becomes a [`Token`] with its kind, text and span, in source order. An
 //!   unclosed literal, which the parser reported, is incomplete and becomes
 //!   an [`Expr::Error`].
+//! - **Splices:** each splice `$(expression)` of a literal becomes a
+//!   [`Splice`] of the literal, in source order, whose expression is the
+//!   contents between `$(` and `)` lowered as a segment (see below): an
+//!   empty splice is an error with an empty span after `$(`, contents that
+//!   are not exactly one expression are an error, and an unclosed splice
+//!   is incomplete and an error over its contents. The tokens of the
+//!   splice stay tokens of the literal. A literal nested in the literal
+//!   (outside a splice) stays tokens, and its splices are not splices of
+//!   the outer literal; a literal inside a splice is an expression with
+//!   its own splices.
 //! - **Names and calls:** a name reference becomes [`Expr::Name`] and a
 //!   call [`Expr::Call`] with its callee and its [`ArgumentList`]: the
 //!   arguments in source order and the span from `(` to `)`.
@@ -447,9 +531,14 @@
 //! in `comptime let = 1;`, the missing name is at the end of `let`.
 //!
 //! Expressions are lowered with an explicit stack instead of recursion,
-//! so deeply nested calls and compile-time expressions cannot overflow the
-//! call stack. The body of an unsafe block is lowered recursively; the
-//! parser limits the nesting depth of unsafe blocks (decision 0017, §5).
+//! so deeply nested calls, paths and compile-time expressions cannot
+//! overflow the call stack. The body of an unsafe block and the expression
+//! of a splice are lowered recursively; the parser limits the nesting
+//! depth of unsafe blocks, literals and splices (decision 0017, §5). The
+//! members of an anonymous class are lowered after the declaration that
+//! contains it, from a work list, so nested anonymous classes do not
+//! recurse either; an anonymous class therefore has a smaller ID than the
+//! class whose field type contains it.
 //!
 //! ```
 //! use backseat_ast::{Expr, lower};
@@ -493,12 +582,13 @@
 //! The first line is the file root. Below it, each node of the
 //! declarations is one line, indented by two spaces per level:
 //! `<role>: <id> <details> @ <start>..<end>`. The role is the node's place
-//! in its parent (`function`, `extern function`, `comptime block`, `name`,
-//! `params`, `param`, `type`, `return type`, `body`, `statement`,
-//! `binding`, `initializer`, `expression`, `tail`, `callee`, `arguments`,
-//! `argument`, `operand`, `token`), the details show the node's kind and
-//! data (`int 42`, `name "answer"`, `call`, `comptime`, `unsafe`, `unit`,
-//! `tokens`, `comptime let`,
+//! in its parent (`function`, `extern function`, `comptime block`,
+//! `class`, `field`, `name`, `params`, `param`, `type`, `return type`,
+//! `body`, `statement`, `binding`, `initializer`, `expression`, `tail`,
+//! `callee`, `arguments`, `argument`, `operand`, `left`, `token`), the
+//! details show the node's kind and data (`int 42`, `name "answer"`,
+//! `call`, `comptime`, `unsafe`, `unit`, `tokens`, `path`, `class`,
+//! `comptime let`,
 //! `expression` for an expression statement, the quoted name of a binding,
 //! the name `comptime@L:C` of a compile-time block, `list` or
 //! `malformed list` for an argument list, `error`), and the byte range is
@@ -514,11 +604,25 @@
 //! line for each parameter, with its `name` and `type` as children. The
 //! `unsafe` of an extern declaration is the line `unsafe @ <start>..<end>`
 //! before its name, without an ID; a declaration without `unsafe` has no
-//! such line. An unsafe block has its block as the child `body`. The line
-//! of an injected function or extern declaration ends with its origin
-//! ([`Ast::injection_note`]), e.g.
-//! `function: fn1 @ 66..97 injected by comptime@5:1 at 6:5`; its other
-//! lines are as usual, with the spans of their tokens inside the literal.
+//! such line. An unsafe block has its block as the child `body`.
+//!
+//! A class is the line `class: class0 "Point"` (`<missing>` for a declared
+//! class without a name, `anonymous` for an anonymous class) with its
+//! members as children in member order (`field`, `function`,
+//! `comptime block`); a field is the line `field: field0 "x"` with its
+//! `type`. A type position is `name "I32"`, `error` or `expression` with
+//! its expression as the child `expression`. A path is the expression
+//! line `path` with its left side as the type position `left` and the
+//! line `name: "seen" @ <start>..<end>`; an anonymous class expression is
+//! the line `class` with its class as the child `class`. The splices of a
+//! literal follow its tokens, each the line `splice @ <start>..<end>`
+//! without an ID, with its expression as the child `expression`.
+//!
+//! The line of an injected function, extern declaration, class or field
+//! ends with its origin ([`Ast::injection_note`]), e.g.
+//! `function: fn1 @ 66..97 injected by comptime@5:1 at 6:5`, unless its
+//! parent has the same origin; its other lines are as usual, with the
+//! spans of their tokens inside the literal.
 //! [`Ast::dump_with_block_notes`] also ends the line of chosen compile-time
 //! blocks with a note, which the driver uses for the outcome of each block
 //! (`comptime block: comptime0 comptime@5:1 @ 41..104 committed`). The body
@@ -663,13 +767,13 @@ mod provenance;
 
 pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack, comptime_name};
 pub use id::{
-    BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FunctionId, NodeId,
-    NodeKind, ParamId, ParamListId, StmtId, TypeExprId,
+    BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
+    FunctionId, MemberId, NodeId, NodeKind, ParamId, ParamListId, StmtId, TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
-pub use lower::{lower, lower_injected};
+pub use lower::{lower, lower_injected, lower_members};
 pub use node::{
-    ArgumentList, Binding, Block, ComptimeBlock, Expr, ExternFunction, Function, Ident, Param,
-    ParamList, Stmt, Token, TokenSequence, TypeExpr,
+    ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
+    Ident, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
 pub use provenance::Provenance;

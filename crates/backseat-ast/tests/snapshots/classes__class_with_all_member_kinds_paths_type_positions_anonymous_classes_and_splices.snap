@@ -1,0 +1,170 @@
+---
+source: crates/backseat-ast/tests/classes.rs
+expression: render(CLASS_PROGRAM)
+---
+--- source ---
+class Outer {
+    x: Box(Box(I32));
+
+    comptime {
+        inject(`{ y: $(FieldType(This, 0)); `{ $(nested) }` }`);
+    }
+
+    function get(p: P::Make()) ~> Outer(I32)::Make() {
+        Outer(I32)::Make()::get()
+    }
+
+    inner: class {
+        z: I32;
+
+        function zero() ~> I32 {
+            0
+        }
+    };
+
+    w: I32;
+}
+
+function main() ~> I32 {
+    comptime class { a: I32; };
+    `{ $(`{ $(1) }`) }`;
+    Outer::get()
+}
+
+--- ast ---
+file @ file #0 0..437
+  class: class1 "Outer" @ 0..334
+    field: field0 "x" @ 18..35
+      type: type0 expression @ 21..34
+        expression: expr4 call @ 21..34
+          callee: expr0 name "Box" @ 21..24
+          arguments: list @ 24..34
+            argument: expr3 call @ 25..33
+              callee: expr1 name "Box" @ 25..28
+              arguments: list @ 28..33
+                argument: expr2 name "I32" @ 29..32
+    comptime block: comptime0 comptime@4:5 @ 41..122
+      body: block0 @ 50..122
+        statement: stmt0 expression @ 60..116
+          expression: expr11 call @ 60..115
+            callee: expr5 name "inject" @ 60..66
+            arguments: list @ 66..115
+              argument: expr10 tokens @ 67..114
+                token: Whitespace " " @ 69..70
+                token: Ident "y" @ 70..71
+                token: Punct ":" @ 71..72
+                token: Whitespace " " @ 72..73
+                token: SpliceOpen "$(" @ 73..75
+                token: Ident "FieldType" @ 75..84
+                token: LParen "(" @ 84..85
+                token: Ident "This" @ 85..89
+                token: Comma "," @ 89..90
+                token: Whitespace " " @ 90..91
+                token: IntLiteral "0" @ 91..92
+                token: RParen ")" @ 92..93
+                token: RParen ")" @ 93..94
+                token: Semicolon ";" @ 94..95
+                token: Whitespace " " @ 95..96
+                token: TokensOpen "`{" @ 96..98
+                token: Whitespace " " @ 98..99
+                token: SpliceOpen "$(" @ 99..101
+                token: Ident "nested" @ 101..107
+                token: RParen ")" @ 107..108
+                token: Whitespace " " @ 108..109
+                token: TokensClose "}`" @ 109..111
+                token: Whitespace " " @ 111..112
+                splice @ 73..94
+                  expression: expr9 call @ 75..93
+                    callee: expr6 name "FieldType" @ 75..84
+                    arguments: list @ 84..93
+                      argument: expr7 name "This" @ 85..89
+                      argument: expr8 int 0 @ 91..92
+    function: fn0 @ 128..218
+      name: "get" @ 137..140
+      params: params0 @ 140..154
+        param: param0 @ 141..153
+          name: "p" @ 141..142
+          type: type2 expression @ 144..153
+            expression: expr13 call @ 144..153
+              callee: expr12 path @ 144..151
+                left: type1 name "P" @ 144..145
+                name: "Make" @ 147..151
+              arguments: list @ 151..153
+      return type: type4 expression @ 158..176
+        expression: expr18 call @ 158..176
+          callee: expr17 path @ 158..174
+            left: type3 expression @ 158..168
+              expression: expr16 call @ 158..168
+                callee: expr14 name "Outer" @ 158..163
+                arguments: list @ 163..168
+                  argument: expr15 name "I32" @ 164..167
+            name: "Make" @ 170..174
+          arguments: list @ 174..176
+      body: block1 @ 177..218
+        tail: expr25 call @ 187..212
+          callee: expr24 path @ 187..210
+            left: type6 expression @ 187..205
+              expression: expr23 call @ 187..205
+                callee: expr22 path @ 187..203
+                  left: type5 expression @ 187..197
+                    expression: expr21 call @ 187..197
+                      callee: expr19 name "Outer" @ 187..192
+                      arguments: list @ 192..197
+                        argument: expr20 name "I32" @ 193..196
+                  name: "Make" @ 199..203
+                arguments: list @ 203..205
+            name: "get" @ 207..210
+          arguments: list @ 210..212
+    field: field1 "inner" @ 224..319
+      type: type7 expression @ 231..318
+        expression: expr26 class @ 231..318
+          class: class0 anonymous @ 231..318
+            field: field4 "z" @ 247..254
+              type: type12 name "I32" @ 250..253
+            function: fn2 @ 264..312
+              name: "zero" @ 273..277
+              params: params2 @ 277..279
+              return type: type13 name "I32" @ 283..286
+              body: block3 @ 287..312
+                tail: expr34 int 0 @ 301..302
+    field: field2 "w" @ 325..332
+      type: type8 name "I32" @ 328..331
+  function: fn1 @ 336..436
+    name: "main" @ 345..349
+    params: params1 @ 349..351
+    return type: type9 name "I32" @ 355..358
+    body: block2 @ 359..436
+      statement: stmt1 expression @ 365..392
+        expression: expr28 comptime @ 365..391
+          operand: expr27 class @ 374..391
+            class: class2 anonymous @ 374..391
+              field: field3 "a" @ 382..389
+                type: type11 name "I32" @ 385..388
+      statement: stmt2 expression @ 397..417
+        expression: expr31 tokens @ 397..416
+          token: Whitespace " " @ 399..400
+          token: SpliceOpen "$(" @ 400..402
+          token: TokensOpen "`{" @ 402..404
+          token: Whitespace " " @ 404..405
+          token: SpliceOpen "$(" @ 405..407
+          token: IntLiteral "1" @ 407..408
+          token: RParen ")" @ 408..409
+          token: Whitespace " " @ 409..410
+          token: TokensClose "}`" @ 410..412
+          token: RParen ")" @ 412..413
+          token: Whitespace " " @ 413..414
+          splice @ 400..413
+            expression: expr30 tokens @ 402..412
+              token: Whitespace " " @ 404..405
+              token: SpliceOpen "$(" @ 405..407
+              token: IntLiteral "1" @ 407..408
+              token: RParen ")" @ 408..409
+              token: Whitespace " " @ 409..410
+              splice @ 405..409
+                expression: expr29 int 1 @ 407..408
+      tail: expr33 call @ 422..434
+        callee: expr32 path @ 422..432
+          left: type10 name "Outer" @ 422..427
+          name: "get" @ 429..432
+        arguments: list @ 432..434
+--- syntax diagnostics ---

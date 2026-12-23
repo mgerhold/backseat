@@ -351,7 +351,8 @@ impl ProgramTable {
                         next
                     },
                 ),
-                DeclId::ComptimeBlock(_) => continue,
+                // Classes are checked and lowered by #333.
+                DeclId::Class(_) | DeclId::ComptimeBlock(_) => continue,
             };
             if !by_arena_index || matches!(callable, Callable::Function(_)) {
                 unit_index = unit_index.max(
@@ -637,7 +638,7 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
                 Ok(function) => program.add_extern_function(function),
                 Err(error) => return Ok(Err(error)),
             },
-            DeclId::ComptimeBlock(_) => continue,
+            DeclId::Class(_) | DeclId::ComptimeBlock(_) => continue,
         };
         if let Err(error) = added {
             return Ok(Err(error.into()));
@@ -902,6 +903,8 @@ impl<'db> Builder<'db> {
             | Expr::Comptime { .. }
             | Expr::Unit
             | Expr::TokenSequence(_)
+            | Expr::Path { .. }
+            | Expr::Class(_)
             | Expr::Error => {
                 let value = self.value(expr, node)?;
                 body.assign(destination, value, self.span(expr));
@@ -971,8 +974,13 @@ impl<'db> Builder<'db> {
                 Ok(Constant::TokenSequence(handle).into())
             }
             // Calls and unsafe blocks are built by `expr`, which never asks
-            // for their value.
-            Expr::Call { .. } | Expr::Unsafe { .. } | Expr::Error => Err(artifact(expr).into()),
+            // for their value. Paths and anonymous classes are checked by
+            // #333 and #337; until then, they are treated like errors.
+            Expr::Call { .. }
+            | Expr::Unsafe { .. }
+            | Expr::Path { .. }
+            | Expr::Class(_)
+            | Expr::Error => Err(artifact(expr).into()),
         }
     }
 
@@ -1040,9 +1048,12 @@ impl<'db> Builder<'db> {
                 .map_or(Err(BirBuildError::IndirectCallee { expr }), |function| {
                     self.table.callable_id(function)
                 }),
-            Some(Expr::Error) => Err(artifact(expr)),
+            // Paths are checked by #333; until then, they are treated like
+            // errors.
+            Some(Expr::Path { .. } | Expr::Error) => Err(artifact(expr)),
             Some(
-                Expr::Unsafe { .. }
+                Expr::Class(_)
+                | Expr::Unsafe { .. }
                 | Expr::IntLiteral(_)
                 | Expr::Unit
                 | Expr::TokenSequence(_)

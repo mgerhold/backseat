@@ -10,12 +10,12 @@ pub use transaction::RolledBack;
 use backseat_base::{LineCol, LineIndex};
 
 use crate::id::{
-    BindingId, BlockId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FunctionId, NodeId,
-    NodeKind, ParamId, ParamListId, StmtId, TypeExprId,
+    BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
+    FunctionId, MemberId, NodeId, NodeKind, ParamId, ParamListId, StmtId, TypeExprId,
 };
 use crate::node::{
-    Binding, Block, ComptimeBlock, Expr, ExternFunction, Function, Ident, Param, ParamList, Stmt,
-    TypeExpr,
+    Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident, Param,
+    ParamList, Stmt, TypeExpr,
 };
 use crate::provenance::Provenance;
 
@@ -86,8 +86,8 @@ pub enum AstError {
     NoTransaction,
     /// [`Ast::begin`] while a transaction is active (transactions do not
     /// nest), or a building method ([`Ast::add_function`],
-    /// [`Ast::add_extern_function`], [`Ast::add_comptime_block`]) inside a
-    /// transaction.
+    /// [`Ast::add_extern_function`], [`Ast::add_class`],
+    /// [`Ast::add_comptime_block`]) inside a transaction.
     #[error("an AST transaction is already active")]
     TransactionActive,
     /// An allocation inside a transaction would adopt a node that existed
@@ -179,6 +179,10 @@ pub struct Ast {
     extern_functions: Arena<ExternFunction>,
     /// All compile-time blocks.
     comptime_blocks: Arena<ComptimeBlock>,
+    /// All classes, declared and anonymous.
+    classes: Arena<Class>,
+    /// All fields.
+    fields: Arena<Field>,
     /// All parameter lists.
     param_lists: Arena<ParamList>,
     /// All parameters.
@@ -209,6 +213,8 @@ impl Ast {
             functions: Arena::new(),
             extern_functions: Arena::new(),
             comptime_blocks: Arena::new(),
+            classes: Arena::new(),
+            fields: Arena::new(),
             param_lists: Arena::new(),
             params: Arena::new(),
             type_exprs: Arena::new(),
@@ -405,6 +411,106 @@ impl Ast {
         Ok(id)
     }
 
+    /// Allocates a class declaration, appends it to the declarations of the
+    /// file root and returns its ID.
+    ///
+    /// This is the building method that lowering uses, like
+    /// [`Ast::add_function`]; to create a class without attaching it, use
+    /// [`Ast::alloc_class`]. It is refused inside a transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TransactionActive`] inside a transaction and the
+    /// errors of [`Ast::alloc_class`].
+    pub fn add_class(&mut self, class: Class, provenance: Provenance) -> Result<ClassId, AstError> {
+        if self.in_transaction() {
+            return Err(AstError::TransactionActive);
+        }
+        let id = self.alloc_class(class, provenance)?;
+        self.items.push(id.into());
+        self.set_parent(id.into(), Some(NodeId::Root))?;
+        Ok(id)
+    }
+
+    /// Allocates a detached class, declared or anonymous, and returns its
+    /// ID; its members become its children.
+    ///
+    /// A declared class is not part of the file root until
+    /// [`Ast::insert_decl`] attaches it; an anonymous class becomes part of
+    /// the program when an [`Expr::Class`] refers to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if a member does not exist,
+    /// [`AstError::Attached`] if one already has a parent or occurs twice,
+    /// and [`AstError::TooManyNodes`] if the class arena is full.
+    ///
+    /// Inside a transaction, returns [`AstError::AdoptsOlderNode`] if a
+    /// member existed before the transaction began.
+    pub fn alloc_class(
+        &mut self,
+        class: Class,
+        provenance: Provenance,
+    ) -> Result<ClassId, AstError> {
+        let children: Vec<NodeId> = class
+            .members()
+            .iter()
+            .map(|&member| member.into())
+            .collect();
+        self.check_children(&children)?;
+        let id = alloc(&mut self.classes, class, provenance, NodeKind::Class).map(ClassId::new)?;
+        self.adopt(&children, id.into())?;
+        Ok(id)
+    }
+
+    /// Makes `members` the members of `class`, an anonymous class that
+    /// lowering allocated without members, so that nested anonymous classes
+    /// are lowered without recursion.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if the class or a member does not
+    /// exist, [`AstError::Attached`] if a member already has a parent or
+    /// occurs twice, and, inside a transaction,
+    /// [`AstError::AdoptsOlderNode`] if a member existed before the
+    /// transaction began.
+    pub(crate) fn fill_class(
+        &mut self,
+        class: ClassId,
+        members: Vec<MemberId>,
+    ) -> Result<(), AstError> {
+        let children: Vec<NodeId> = members.iter().map(|&member| member.into()).collect();
+        self.check_children(&children)?;
+        let node = self
+            .classes
+            .get_mut(class.index())
+            .ok_or_else(|| AstError::UnknownNode { node: class.into() })?;
+        node.members_mut().extend(members);
+        self.adopt(&children, class.into())
+    }
+
+    /// Allocates a field and returns its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if the type position does not
+    /// exist, [`AstError::Attached`] if it already has a parent, and
+    /// [`AstError::TooManyNodes`] if the field arena is full.
+    ///
+    /// Inside a transaction, returns [`AstError::AdoptsOlderNode`] if the
+    /// type position existed before the transaction began.
+    pub fn alloc_field(
+        &mut self,
+        field: Field,
+        provenance: Provenance,
+    ) -> Result<FieldId, AstError> {
+        let children = [field.ty().into()];
+        self.check_children(&children)?;
+        let id = alloc(&mut self.fields, field, provenance, NodeKind::Field).map(FieldId::new)?;
+        self.adopt(&children, id.into())?;
+        Ok(id)
+    }
+
     /// Allocates a parameter list and returns its ID.
     ///
     /// # Errors
@@ -459,20 +565,32 @@ impl Ast {
     ///
     /// # Errors
     ///
-    /// Returns [`AstError::TooManyNodes`] if the type expression arena is
-    /// full.
+    /// Returns [`AstError::UnknownNode`] if the expression of a
+    /// [`TypeExpr::Expr`] does not exist, [`AstError::Attached`] if it
+    /// already has a parent, and [`AstError::TooManyNodes`] if the type
+    /// expression arena is full.
+    ///
+    /// Inside a transaction, returns [`AstError::AdoptsOlderNode`] if the
+    /// expression existed before the transaction began.
     pub fn alloc_type_expr(
         &mut self,
         type_expr: TypeExpr,
         provenance: Provenance,
     ) -> Result<TypeExprId, AstError> {
-        alloc(
+        let children: Vec<NodeId> = match &type_expr {
+            TypeExpr::Expr(expr) => vec![(*expr).into()],
+            TypeExpr::Name(_) | TypeExpr::Error => Vec::new(),
+        };
+        self.check_children(&children)?;
+        let id = alloc(
             &mut self.type_exprs,
             type_expr,
             provenance,
             NodeKind::TypeExpr,
         )
-        .map(TypeExprId::new)
+        .map(TypeExprId::new)?;
+        self.adopt(&children, id.into())?;
+        Ok(id)
     }
 
     /// Allocates a block and returns its ID.
@@ -507,10 +625,11 @@ impl Ast {
     ///
     /// # Errors
     ///
-    /// Returns [`AstError::UnknownNode`] if an expression that `expr` refers
-    /// to (the callee or an argument of a call, the operand of a
-    /// compile-time expression) or the body of an unsafe block does not
-    /// exist, [`AstError::Attached`] if
+    /// Returns [`AstError::UnknownNode`] if a node that `expr` refers to (the
+    /// callee or an argument of a call, the operand of a compile-time
+    /// expression, the body of an unsafe block, the expression of a splice,
+    /// the left side of a path or the class of an anonymous class
+    /// expression) does not exist, [`AstError::Attached`] if
     /// one of them already has a parent or occurs twice, and
     /// [`AstError::TooManyNodes`] if the expression arena is full.
     ///
@@ -524,11 +643,14 @@ impl Ast {
                 .collect(),
             Expr::Comptime { operand } => vec![(*operand).into()],
             Expr::Unsafe { body } => vec![(*body).into()],
-            Expr::IntLiteral(_)
-            | Expr::Name(_)
-            | Expr::Unit
-            | Expr::TokenSequence(_)
-            | Expr::Error => Vec::new(),
+            Expr::TokenSequence(tokens) => tokens
+                .splices()
+                .iter()
+                .map(|splice| splice.expr().into())
+                .collect(),
+            Expr::Path { left, .. } => vec![(*left).into()],
+            Expr::Class(class) => vec![(*class).into()],
+            Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error => Vec::new(),
         };
         self.check_children(&children)?;
         let id = alloc(&mut self.exprs, expr, provenance, NodeKind::Expr).map(ExprId::new)?;
@@ -581,9 +703,9 @@ impl Ast {
         &self.root_provenance
     }
 
-    /// The declarations of the file root, functions, extern declarations
-    /// and compile-time blocks, in their order in the root (source order for a lowered
-    /// file).
+    /// The declarations of the file root, functions, extern declarations,
+    /// classes and compile-time blocks, in their order in the root (source
+    /// order for a lowered file).
     ///
     /// Detached declarations are not part of the file root and are not
     /// included.
@@ -600,7 +722,7 @@ impl Ast {
         // Every item is an allocated node, so the lookup succeeds.
         self.items.iter().filter_map(|&decl| match decl {
             DeclId::Function(id) => Some((id, self.functions.get(id.index())?)),
-            DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => None,
+            DeclId::ExternFunction(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_) => None,
         })
     }
 
@@ -613,7 +735,21 @@ impl Ast {
         // Every item is an allocated node, so the lookup succeeds.
         self.items.iter().filter_map(|&decl| match decl {
             DeclId::ExternFunction(id) => Some((id, self.extern_functions.get(id.index())?)),
-            DeclId::Function(_) | DeclId::ComptimeBlock(_) => None,
+            DeclId::Function(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_) => None,
+        })
+    }
+
+    /// The class declarations of the file root with their IDs, in their
+    /// order in the root (source order for a lowered file).
+    ///
+    /// Detached classes and anonymous classes are not part of the file root
+    /// and are not included; they are still available through
+    /// [`Ast::class`].
+    pub fn classes(&self) -> impl Iterator<Item = (ClassId, &Class)> {
+        // Every item is an allocated node, so the lookup succeeds.
+        self.items.iter().filter_map(|&decl| match decl {
+            DeclId::Class(id) => Some((id, self.classes.get(id.index())?)),
+            DeclId::Function(_) | DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => None,
         })
     }
 
@@ -626,7 +762,7 @@ impl Ast {
         // Every item is an allocated node, so the lookup succeeds.
         self.items.iter().filter_map(|&decl| match decl {
             DeclId::ComptimeBlock(id) => Some((id, self.comptime_blocks.get(id.index())?)),
-            DeclId::Function(_) | DeclId::ExternFunction(_) => None,
+            DeclId::Function(_) | DeclId::ExternFunction(_) | DeclId::Class(_) => None,
         })
     }
 
@@ -648,14 +784,28 @@ impl Ast {
         self.comptime_blocks.get(id.index())
     }
 
-    /// The declared name of the function or extern declaration `id`, or
-    /// `None` if the declaration does not exist, has no name (from
+    /// The class, declared or anonymous, with the ID, or `None` if it does
+    /// not exist.
+    #[must_use]
+    pub fn class(&self, id: ClassId) -> Option<&Class> {
+        self.classes.get(id.index())
+    }
+
+    /// The field with the ID, or `None` if it does not exist.
+    #[must_use]
+    pub fn field(&self, id: FieldId) -> Option<&Field> {
+        self.fields.get(id.index())
+    }
+
+    /// The declared name of the function, extern declaration or class
+    /// `id`, or `None` if the declaration does not exist, has no name (from
     /// erroneous source) or is a compile-time block, which has none.
     #[must_use]
     pub fn decl_name(&self, id: DeclId) -> Option<&Ident> {
         match id {
             DeclId::Function(id) => self.function(id)?.name(),
             DeclId::ExternFunction(id) => self.extern_function(id)?.name(),
+            DeclId::Class(id) => self.class(id)?.name(),
             DeclId::ComptimeBlock(_) => None,
         }
     }
@@ -677,22 +827,20 @@ impl Ast {
         )
     }
 
-    /// The origin of an injected declaration, a function or an extern
-    /// declaration, in dumps (decision
-    /// 0014-transactions-and-compile-time-blocks, §1): the name of the
-    /// originating compile-time block ([`comptime_block_name`]) and the
-    /// one-based line and column of the start of the `inject` call, as
-    /// `comptime@1:1 at 1:12`. The dumps show it as
-    /// `injected by comptime@1:1 at 1:12`.
+    /// The origin of an injected node, such as a declaration or a member,
+    /// in dumps (decision 0014-transactions-and-compile-time-blocks, §1):
+    /// the name of the originating compile-time block
+    /// ([`comptime_block_name`]) and the one-based line and column of the
+    /// start of the `inject` call, as `comptime@1:1 at 1:12`. The dumps show
+    /// it as `injected by comptime@1:1 at 1:12`.
     ///
-    /// `None` if the declaration does not exist or was not injected
+    /// `None` if the node does not exist or was not injected
     /// ([`Provenance::injection`]). If the start of the call is not a
     /// position of `lines`, the position is `?:?`.
     ///
     /// [`comptime_block_name`]: Self::comptime_block_name
     #[must_use]
-    pub fn injection_origin(&self, id: impl Into<DeclId>, lines: &LineIndex) -> Option<String> {
-        let id: DeclId = id.into();
+    pub fn injection_origin(&self, id: impl Into<NodeId>, lines: &LineIndex) -> Option<String> {
         let (block, call) = self.provenance(id)?.injection()?;
         let position = lines
             .line_col(call.range().start())
@@ -703,15 +851,15 @@ impl Ast {
         ))
     }
 
-    /// The note that the dumps add to an injected declaration:
+    /// The note that the dumps add to an injected declaration or member:
     /// `injected by comptime@1:1 at 1:12`, the [`injection_origin`] of the
-    /// declaration after `injected by`.
+    /// node after `injected by`.
     ///
-    /// `None` if the declaration does not exist or was not injected.
+    /// `None` if the node does not exist or was not injected.
     ///
     /// [`injection_origin`]: Self::injection_origin
     #[must_use]
-    pub fn injection_note(&self, id: impl Into<DeclId>, lines: &LineIndex) -> Option<String> {
+    pub fn injection_note(&self, id: impl Into<NodeId>, lines: &LineIndex) -> Option<String> {
         self.injection_origin(id, lines)
             .map(|origin| format!("injected by {origin}"))
     }
@@ -773,6 +921,8 @@ impl Ast {
             NodeId::Function(id) => self.functions.provenance(id.index()),
             NodeId::ExternFunction(id) => self.extern_functions.provenance(id.index()),
             NodeId::ComptimeBlock(id) => self.comptime_blocks.provenance(id.index()),
+            NodeId::Class(id) => self.classes.provenance(id.index()),
+            NodeId::Field(id) => self.fields.provenance(id.index()),
             NodeId::ParamList(id) => self.param_lists.provenance(id.index()),
             NodeId::Param(id) => self.params.provenance(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.provenance(id.index()),
@@ -806,6 +956,8 @@ impl Ast {
             NodeId::Function(id) => self.functions.parent(id.index()),
             NodeId::ExternFunction(id) => self.extern_functions.parent(id.index()),
             NodeId::ComptimeBlock(id) => self.comptime_blocks.parent(id.index()),
+            NodeId::Class(id) => self.classes.parent(id.index()),
+            NodeId::Field(id) => self.fields.parent(id.index()),
             NodeId::ParamList(id) => self.param_lists.parent(id.index()),
             NodeId::Param(id) => self.params.parent(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.parent(id.index()),
@@ -829,6 +981,8 @@ impl Ast {
             NodeId::Function(id) => self.functions.parent_mut(id.index()),
             NodeId::ExternFunction(id) => self.extern_functions.parent_mut(id.index()),
             NodeId::ComptimeBlock(id) => self.comptime_blocks.parent_mut(id.index()),
+            NodeId::Class(id) => self.classes.parent_mut(id.index()),
+            NodeId::Field(id) => self.fields.parent_mut(id.index()),
             NodeId::ParamList(id) => self.param_lists.parent_mut(id.index()),
             NodeId::Param(id) => self.params.parent_mut(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.parent_mut(id.index()),

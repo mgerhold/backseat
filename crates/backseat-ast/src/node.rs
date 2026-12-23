@@ -8,7 +8,9 @@
 use backseat_base::Span;
 use backseat_syntax::SyntaxKind;
 
-use crate::id::{BindingId, BlockId, ExprId, ParamId, ParamListId, StmtId, TypeExprId};
+use crate::id::{
+    BindingId, BlockId, ClassId, ExprId, MemberId, ParamId, ParamListId, StmtId, TypeExprId,
+};
 use crate::int_value::IntValue;
 use crate::provenance::Provenance;
 
@@ -215,6 +217,116 @@ impl ComptimeBlock {
     }
 }
 
+/// A class: a class declaration `class Name { members }` (decision 0020,
+/// §1) or an anonymous class expression `class { members }` (decision 0022,
+/// §2).
+///
+/// Both share this node kind and the ID space of [`ClassId`]: an anonymous
+/// class is a class without a name, referenced by the
+/// [expression](Expr::Class) that contains it, also when that expression is
+/// a type position. A class ID therefore does not imply a declared class;
+/// anonymous types get their identity from the creation log (decision
+/// 0022). The members are fields, static functions and compile-time blocks,
+/// in member order, as they stand in the class.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Class {
+    /// The declared name, or `None` for an anonymous class and for a
+    /// declaration whose name is missing in erroneous source.
+    name: Option<Ident>,
+    /// The members in member order.
+    members: Vec<MemberId>,
+    /// Whether the class is an anonymous class expression.
+    anonymous: bool,
+}
+
+impl Class {
+    /// Creates a class declaration with the given name and members, in
+    /// member order.
+    ///
+    /// A missing name (`None`) keeps a declaration from erroneous source
+    /// representable; semantic analysis does not declare such a class.
+    #[must_use]
+    pub const fn declared(name: Option<Ident>, members: Vec<MemberId>) -> Self {
+        Self {
+            name,
+            members,
+            anonymous: false,
+        }
+    }
+
+    /// Creates an anonymous class `class { members }` with the given
+    /// members, in member order.
+    #[must_use]
+    pub const fn anonymous(members: Vec<MemberId>) -> Self {
+        Self {
+            name: None,
+            members,
+            anonymous: true,
+        }
+    }
+
+    /// The declared name, or `None` for an anonymous class or a missing
+    /// name.
+    #[must_use]
+    pub const fn name(&self) -> Option<&Ident> {
+        self.name.as_ref()
+    }
+
+    /// The members in member order.
+    #[must_use]
+    pub fn members(&self) -> &[MemberId] {
+        &self.members
+    }
+
+    /// The members, for lowering, which fills an anonymous class's members
+    /// after the class (`Ast::fill_class`).
+    pub(crate) const fn members_mut(&mut self) -> &mut Vec<MemberId> {
+        &mut self.members
+    }
+
+    /// Whether the class is an anonymous class expression rather than a
+    /// declaration.
+    #[must_use]
+    pub const fn is_anonymous(&self) -> bool {
+        self.anonymous
+    }
+}
+
+/// A field of a class: `name: Type;` (decision 0020, §3).
+///
+/// Its provenance is the span of the whole field, from its first token (an
+/// access keyword, if any) to its `;`.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Field {
+    /// The field name, or `None` if it is missing in erroneous source.
+    name: Option<Ident>,
+    /// The type position.
+    ty: TypeExprId,
+}
+
+impl Field {
+    /// Creates a field with the given name and type position.
+    ///
+    /// A missing name (`None`) keeps a field from erroneous source
+    /// representable.
+    #[must_use]
+    pub const fn new(name: Option<Ident>, ty: TypeExprId) -> Self {
+        Self { name, ty }
+    }
+
+    /// The field name, or `None` if it is missing.
+    #[must_use]
+    pub const fn name(&self) -> Option<&Ident> {
+        self.name.as_ref()
+    }
+
+    /// The type position.
+    #[must_use]
+    pub const fn ty(&self) -> TypeExprId {
+        self.ty
+    }
+}
+
 /// The parameter list of a function or an extern declaration: the
 /// [`Param`]s in source order (decision 0017, §2).
 ///
@@ -311,19 +423,38 @@ impl Param {
     }
 }
 
-/// A type expression.
+/// A type position (decision 0020, §7): the type of a parameter or a field,
+/// a return type, or the left side of `::` in a [path](Expr::Path).
 ///
-/// In Milestone 1 a type expression is a single name (provisional, decision
-/// 0005-milestone-1-grammar, §8). What the name denotes is derived semantic
-/// information and not stored in the AST.
+/// A type position is a name or an expression: a call (`Box(I32)`, with
+/// its argument expressions), a path (`P::Make`, also inside a call,
+/// `P::Make()`) or an anonymous class expression (`class { … }`). Each type
+/// position is a node with its own ID, which later stages use as the key of
+/// its evaluation site `type@L:C`. What a name denotes and what an
+/// expression evaluates to are derived semantic information and not stored
+/// in the AST.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum TypeExpr {
-    /// A type name such as `I32`.
+    /// A type name such as `I32` or `Point`.
     Name(String),
+    /// A type position that is not a single name: a call, a path or an
+    /// anonymous class expression, whose expression tree is the child.
+    Expr(ExprId),
     /// A type expression that could not be lowered from erroneous source,
     /// for example a missing return type. Semantic analysis reports no
     /// further diagnostics for it.
     Error,
+}
+
+impl TypeExpr {
+    /// Mutable access to the expression of an expression type position;
+    /// used by the expression edits of the [`Ast`](crate::Ast).
+    pub(crate) const fn expr_mut(&mut self) -> Option<&mut ExprId> {
+        match self {
+            Self::Expr(expr) => Some(expr),
+            Self::Name(_) | Self::Error => None,
+        }
+    }
 }
 
 /// A block: `{ statements tail }`.
@@ -481,8 +612,21 @@ pub enum Expr {
     /// (decision 0013, §4).
     Unit,
     /// A token-sequence literal `` `{ … }` ``, whose contents stay
-    /// unparsed (decision 0016, §1).
+    /// unparsed (decision 0016, §1), with the expressions of its splices
+    /// (decision 0021, §4).
     TokenSequence(TokenSequence),
+    /// A path `left :: name` (decision 0020, §8), whose left side is a
+    /// type position, e.g. `Point::seen` in `Point::seen()`.
+    Path {
+        /// The left side, a type position: a name, a call or a path.
+        left: TypeExprId,
+        /// The name after `::`, or `None` if it is missing in erroneous
+        /// source.
+        name: Option<Ident>,
+    },
+    /// An anonymous class expression `class { members }` (decision 0022,
+    /// §2): the expression refers to its [`Class`] node.
+    Class(ClassId),
     /// An expression that could not be lowered from erroneous source, for
     /// example a malformed integer literal. It has no value, and semantic
     /// analysis reports no further diagnostics for it.
@@ -490,29 +634,97 @@ pub enum Expr {
 }
 
 /// The contents of a token-sequence literal `` `{ … }` ``: the unparsed
-/// tokens between the delimiters, in source order (decision 0016, §1).
+/// tokens between the delimiters, in source order (decision 0016, §1), and
+/// the [`Splice`]s of the literal (decision 0021, §4).
 ///
-/// The tokens include trivia (whitespace and comments) and the delimiters
-/// of nested literals, so that the literal stays lossless; trivia has no
-/// meaning for any consumer. The delimiters of the literal itself are not
-/// part of its contents.
+/// The tokens include trivia (whitespace and comments), the tokens of the
+/// splices and the delimiters of nested literals, so that the literal stays
+/// lossless; trivia has no meaning for any consumer. The delimiters of the
+/// literal itself are not part of its contents.
 #[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
 pub struct TokenSequence {
     /// The tokens in source order.
     tokens: Vec<Token>,
+    /// The splices of the literal in source order, without those of nested
+    /// literals.
+    splices: Vec<Splice>,
 }
 
 impl TokenSequence {
-    /// Creates a token sequence with the given tokens, in source order.
+    /// Creates a token sequence with the given tokens, in source order, and
+    /// without splices.
     #[must_use]
     pub const fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens }
+        Self::with_splices(tokens, Vec::new())
     }
 
-    /// The tokens in source order.
+    /// Creates a token sequence with the given tokens and splices, each in
+    /// source order.
+    #[must_use]
+    pub const fn with_splices(tokens: Vec<Token>, splices: Vec<Splice>) -> Self {
+        Self { tokens, splices }
+    }
+
+    /// The tokens in source order, the tokens of the splices included.
     #[must_use]
     pub fn tokens(&self) -> &[Token] {
         &self.tokens
+    }
+
+    /// The splices of the literal in source order. A splice inside a nested
+    /// literal belongs to that literal, which stays tokens of this one, so
+    /// it is not among them.
+    #[must_use]
+    pub fn splices(&self) -> &[Splice] {
+        &self.splices
+    }
+
+    /// Mutable access to the splices; used by the expression edits of the
+    /// [`Ast`](crate::Ast).
+    pub(crate) const fn splices_mut(&mut self) -> &mut Vec<Splice> {
+        &mut self.splices
+    }
+}
+
+/// A splice `$( expression )` of a token-sequence literal (decision 0021,
+/// §4): its expression and the span of the whole splice.
+///
+/// Like an [`ArgumentList`], a splice is not a node of its own: it is data
+/// of its literal, whose child is the splice's expression. Its provenance is
+/// the splice from `$(` to `)`, where the spliced tokens point (decision
+/// 0021, §8), while the expression keeps the span of its own text.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Splice {
+    /// The expression of the splice.
+    expr: ExprId,
+    /// Where the splice comes from.
+    provenance: Provenance,
+}
+
+impl Splice {
+    /// Creates a splice with the given expression and provenance.
+    #[must_use]
+    pub const fn new(expr: ExprId, provenance: Provenance) -> Self {
+        Self { expr, provenance }
+    }
+
+    /// The expression of the splice.
+    #[must_use]
+    pub const fn expr(&self) -> ExprId {
+        self.expr
+    }
+
+    /// Where the splice comes from: for a lowered literal, the text from
+    /// `$(` to `)`.
+    #[must_use]
+    pub const fn provenance(&self) -> &Provenance {
+        &self.provenance
+    }
+
+    /// Mutable access to the expression; used by the expression edits of
+    /// the [`Ast`](crate::Ast).
+    pub(crate) const fn expr_mut(&mut self) -> &mut ExprId {
+        &mut self.expr
     }
 }
 
