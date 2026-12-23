@@ -36,3 +36,4 @@
   - [0019 — Milestone 3b plan](decisions/0019-milestone-3b-plan.md)
   - [0020 — Classes and type values](decisions/0020-classes-and-type-values.md)
   - [0021 — Reflection](decisions/0021-reflection.md)
+  - [0022 — Factories and identity](decisions/0022-factories-and-identity.md)

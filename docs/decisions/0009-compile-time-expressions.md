@@ -14,6 +14,9 @@ Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https
 
 
 Amended 2026-12-22 (by [decision 0019](0019-milestone-3b-plan.md), [#315](https://github.com/mgerhold/backseat/issues/315), approved by the project owner 2026-12-22): in a compile-time-only function (its signature involves `Type` or `TokenSequence`), `comptime` expressions and `comptime let` initializers are evaluated as part of each call ([§9](#9-evaluation)), and `E0038` is not reported ([§7](#7-runtime-use-of-a-compile-time-only-binding)), [decision 0019 §8](0019-milestone-3b-plan.md#8-factories); a call through a `comptime let` binding of a memoized factory is not `E0040` ([§8](#8-values-and-transfer-to-runtime), [decision 0019 §9](0019-milestone-3b-plan.md#9-sharing-memoize)). The other rules of this record stay valid.
+
+Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](https://github.com/mgerhold/backseat/issues/321), approved by the project owner 2026-12-22): `E0039` is not reported in compile-time-only functions, where `comptime e` has the type of `e`, and `E0040` is not reported for a call through a binding whose type is a memoized factory `Memoize(F)`, which names the function ([§8](#8-values-and-transfer-to-runtime); [decision 0022 §1](0022-factories-and-identity.md#1-compile-time-only-functions), [§8](0022-factories-and-identity.md#8-memoize)); the `comptime` code of compile-time-only functions is evaluated per call and has no evaluation units ([§9](#9-evaluation)). The other rules of this record stay valid.
+
 ## Context
 
 [Milestone 2](../architecture/roadmap.md#4-milestone-2--compile-time-execution) executes the same ordinary checked BIR function at compile time and at runtime. Its reference programs are:
