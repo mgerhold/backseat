@@ -11,11 +11,12 @@
 //!
 //! It offers four services for an open document. The first three behave as
 //! in Milestone 1; the syntax diagnostics now include those of the
-//! compile-time syntax of Milestones 2 and 3a and of the parameters,
-//! extern declarations and unsafe blocks of Milestone 3a.1 (decision 0017),
-//! and the document symbols list functions and extern declarations, not
-//! compile-time blocks. Formatting was added in Milestone 3a.2 (decision
-//! 0018, §4):
+//! compile-time syntax of Milestones 2 and 3a, of the parameters, extern
+//! declarations and unsafe blocks of Milestone 3a.1 (decision 0017) and of
+//! the classes, paths and splices of Milestone 3b (decision 0020), and the
+//! document symbols list functions, extern declarations and classes with
+//! their fields and static functions as children, not compile-time blocks.
+//! Formatting was added in Milestone 3a.2 (decision 0018, §4):
 //!
 //! - the **document store** ([`DocumentStore`]): open a document with an
 //!   identifier, a text and a version, replace its full text with a newer
@@ -23,9 +24,9 @@
 //! - **syntax diagnostics** ([`Document::diagnostics`]): the lexical,
 //!   structural and expression diagnostics of [`backseat_syntax::parse`], as
 //!   structured [`Diagnostic`](backseat_diagnostics::Diagnostic)s;
-//! - **document symbols** ([`Document::symbols`]): the functions and extern
-//!   declarations of the document with their names, full ranges and name
-//!   ranges;
+//! - **document symbols** ([`Document::symbols`]): the functions, extern
+//!   declarations and classes of the document with their names, full ranges
+//!   and name ranges, and the members of each class as its children;
 //! - **formatting** ([`Document::format`]): the whole text as `backseat fmt`
 //!   formats it, or [`Formatting::Unchanged`] if it is already formatted.
 //!
@@ -80,12 +81,29 @@
 //!
 //! # Document symbols
 //!
-//! Every function and every extern declaration of the CST with a name
-//! becomes a [`DocumentSymbol`] of kind [`SymbolKind::Function`] (decision
-//! 0017, §10), in source order, so functions and extern declarations are
-//! interleaved as in the file. Parameters are not listed as child symbols,
-//! and compile-time blocks are not symbols. The spans of a symbol refer to
-//! the document's file:
+//! Every function, extern declaration and class of the CST with a name
+//! becomes a [`DocumentSymbol`], in source order, so the declarations are
+//! interleaved as in the file. Functions and extern declarations have the
+//! kind [`SymbolKind::Function`] (decision 0017, §10) and no children:
+//! parameters are not symbols. Symbols are **nested** (decision 0020, §14):
+//!
+//! - A class has the kind [`SymbolKind::Class`]. Its **children**
+//!   ([`DocumentSymbol::children`]) are its fields (kind
+//!   [`SymbolKind::Field`]) and its static functions (kind
+//!   [`SymbolKind::Function`]), in member order. Fields and static
+//!   functions have no children themselves.
+//! - **Not symbols** are compile-time blocks (at the top level and in a
+//!   class), anonymous classes and their members (in a type position or a
+//!   body), and the members that a compile-time block injects: symbols come
+//!   from the CST, which has no injected members. The kind *Method* is left
+//!   for methods with receivers, which do not exist yet.
+//! - **Unsupported members** with a name, a nested class and an extern
+//!   declaration in a class (both "not supported yet", `E0023`), are not
+//!   symbols (owner preference on #340); a class's children are exactly its
+//!   fields and static functions. Whether nested classes become symbols is
+//!   decided with them (#343).
+//!
+//! The spans of a symbol refer to the document's file:
 //!
 //! - The **full span** ([`DocumentSymbol::full_span`]) is the range of the
 //!   `Function` or `ExternDecl` node. By the CST trivia attachment rule
@@ -96,17 +114,25 @@
 //!   its body; if the body is not closed, the function extends to the end
 //!   of the file. An extern declaration's range runs from `unsafe` (or from
 //!   `extern` if `unsafe` is missing) to the `;`, or to its last token if
-//!   the `;` is missing.
+//!   the `;` is missing. A class's range runs from `class` to the `}` that
+//!   closes its body; an unclosed class ends with its last token before the
+//!   next `class` keyword at its member level, or at the end of the file
+//!   (decision 0020, §2). A field's range runs from its name (or an access
+//!   keyword before it) to its `;`, a static function's like a function's.
+//!   The children's ranges lie within their class's range.
 //! - The **name span** ([`DocumentSymbol::name_span`]) is the range of the
 //!   name token; it lies within the full span. An editor selects it when the
 //!   symbol is chosen.
 //!
-//! A declaration without a name (e.g. `function () ~> I32 { 0 }` or
-//! `unsafe extern function (c: I32) ~> I32;`) has no symbol: an editor
-//! needs a non-empty name, and a placeholder would show a name that is not
-//! in the source. The syntax diagnostics report the missing name. An
-//! erroneous declaration that has a name, such as an extern declaration
-//! without `unsafe`, is a symbol like a correct one.
+//! A declaration without a name (e.g. `function () ~> I32 { 0 }`,
+//! `unsafe extern function (c: I32) ~> I32;` or `class { x: I32; }`) has no
+//! symbol, and the members of a class without a name have none either: an
+//! editor needs a non-empty name, and a placeholder would show a name that
+//! is not in the source. The syntax diagnostics report the missing name. An
+//! erroneous declaration or member that has a name, such as an extern
+//! declaration without `unsafe`, a field after an access keyword
+//! (`public x: I32;`) or a field without its `;`, is a symbol like a
+//! correct one.
 //!
 //! # Formatting
 //!
