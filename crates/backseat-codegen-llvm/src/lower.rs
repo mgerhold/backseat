@@ -29,8 +29,8 @@ const BACKSEAT_MAIN_SYMBOL: &str = "backseat.main";
 /// The LLVM name of the generated C-ABI entry-point wrapper (decision 0006, §1).
 const ENTRY_POINT_SYMBOL: &str = "main";
 
-/// The LLVM intrinsic that the body of a function involving `TokenSequence` calls (decision
-/// 0016, §2).
+/// The LLVM intrinsic that the body of a function involving `TokenSequence` or `Type` calls
+/// (decision 0016, §2; decision 0020, §6).
 const TRAP_INTRINSIC: &str = "llvm.trap";
 
 /// Owns the LLVM state that lowered modules live in.
@@ -196,6 +196,10 @@ fn internal(message: impl Display) -> LoweringError {
 ///   parameter is left out like a unit parameter. Semantic analysis guarantees that the native
 ///   program never executes such a function (`E0048`); a function that merely calls a function
 ///   returning another type is lowered normally.
+/// - `Type`, the type of types, has no runtime representation either (decision 0020, §6). A
+///   function whose return type, parameter or other local has the type [`Type::Type`], or one
+///   of whose instructions uses a [`Constant::Type`], gets the same trapping body, and a `Type`
+///   return type is lowered as `void` and a `Type` parameter left out, as for `TokenSequence`.
 /// - Every local `%k` of type `I32` (the return place `%0`, the parameters and all other locals)
 ///   gets an `alloca` named `_k` in an extra entry block `start`, which also stores each incoming
 ///   parameter `argk` in its local and then branches to `bb0`. The extra block is needed because
@@ -375,13 +379,17 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
             .iter()
             .map(|&ty| match ty {
                 Type::I32 => Ok(self.i32_type().into()),
-                Type::Unit | Type::TokenSequence | Type::Function(_) => Err(unsupported(ty)),
+                Type::Unit | Type::TokenSequence | Type::Type | Type::Function(_) => {
+                    Err(unsupported(ty))
+                }
             })
             .collect::<Result<Vec<BasicMetadataTypeEnum<'ctx>>, _>>()?;
         let fn_type = match signature.return_type() {
             Type::I32 => self.i32_type().fn_type(&param_types, false),
             Type::Unit => self.context.void_type().fn_type(&param_types, false),
-            ty @ (Type::TokenSequence | Type::Function(_)) => return Err(unsupported(ty)),
+            ty @ (Type::TokenSequence | Type::Type | Type::Function(_)) => {
+                return Err(unsupported(ty));
+            }
         };
         // A new LLVM function has the C calling convention and default visibility.
         let value = self
@@ -391,8 +399,8 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
         Ok(value)
     }
 
-    /// The LLVM type of a parameter or the return value of `function`, or `None` for `Unit` and
-    /// `TokenSequence`, which are erased.
+    /// The LLVM type of a parameter or the return value of `function`, or `None` for `Unit`,
+    /// `TokenSequence` and `Type`, which are erased.
     fn signature_type(
         &self,
         function: FuncId,
@@ -400,7 +408,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
     ) -> Result<Option<IntType<'ctx>>, LoweringError> {
         match ty {
             Type::I32 => Ok(Some(self.i32_type())),
-            Type::Unit | Type::TokenSequence => Ok(None),
+            Type::Unit | Type::TokenSequence | Type::Type => Ok(None),
             Type::Function(_) => Err(LoweringError::UnsupportedSignature { function, ty }),
         }
     }
@@ -412,7 +420,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
         value: FunctionValue<'ctx>,
     ) -> Result<(), LoweringError> {
         let start = self.context.append_basic_block(value, "start");
-        if involves_token_sequence(function) {
+        if is_compile_time_only(function) {
             return self.define_trap(start);
         }
         let blocks: Vec<LlvmBlock<'ctx>> = function
@@ -444,8 +452,8 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
         Ok(())
     }
 
-    /// Fills the block `start`, the only block of a function involving `TokenSequence`, with a
-    /// call of `llvm.trap` followed by `unreachable`.
+    /// Fills the block `start`, the only block of a function involving `TokenSequence` or
+    /// `Type`, with a call of `llvm.trap` followed by `unreachable`.
     fn define_trap(&self, start: LlvmBlock<'ctx>) -> Result<(), LoweringError> {
         let trap = Intrinsic::find(TRAP_INTRINSIC)
             .and_then(|trap| trap.get_declaration(self.module, &[]))
@@ -472,7 +480,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
                     .build_alloca(self.i32_type(), &local_name(local))
                     .map(Some)
                     .map_err(internal),
-                Type::Unit | Type::TokenSequence | Type::Function(_) => Ok(None),
+                Type::Unit | Type::TokenSequence | Type::Type | Type::Function(_) => Ok(None),
             })
             .collect()
     }
@@ -510,16 +518,20 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
     }
 }
 
-/// Whether `function` involves `TokenSequence` (decision 0016, §2): its return type, a
-/// parameter or another local has the type, or a statement or terminator uses a token-sequence
-/// constant; or whether it calls an intrinsic, which is compile-time-only (decision 0015, §5).
-/// Such a function is lowered with a body that traps.
-fn involves_token_sequence(function: &Function) -> bool {
-    let is_tokens =
-        |operand: &Operand| matches!(operand, Operand::Constant(Constant::TokenSequence(_)));
+/// Whether `function` involves a compile-time-only type, `TokenSequence` (decision 0016, §2) or
+/// `Type` (decision 0020, §6): its return type, a parameter or another local has the type, or a
+/// statement or terminator uses a constant of it; or whether it calls an intrinsic, which is
+/// compile-time-only (decision 0015, §5). Such a function is lowered with a body that traps.
+fn is_compile_time_only(function: &Function) -> bool {
+    let is_tokens = |operand: &Operand| {
+        matches!(
+            operand,
+            Operand::Constant(Constant::TokenSequence(_) | Constant::Type(_))
+        )
+    };
     function
         .locals()
-        .any(|(_, decl)| decl.ty() == Type::TokenSequence)
+        .any(|(_, decl)| matches!(decl.ty(), Type::TokenSequence | Type::Type))
         || function.blocks().any(|(_, block)| {
             block
                 .statements
@@ -631,7 +643,10 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
                 .map_err(internal)?
                 .into_int_value()),
             Operand::Constant(
-                Constant::Unit | Constant::TokenSequence(_) | Constant::Function(_),
+                Constant::Unit
+                | Constant::TokenSequence(_)
+                | Constant::Type(_)
+                | Constant::Function(_),
             ) => Err(internal(format!("{operand} is not an I32 value"))),
         }
     }
