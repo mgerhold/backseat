@@ -1,0 +1,74 @@
+---
+source: crates/backseat-ast/tests/classes.rs
+expression: render(text)
+---
+--- source ---
+class A {
+    x: Box(I32;
+    inner: class { comptime { 1 } };
+}
+function f() ~> I32 {
+    g(A::, A::B::c(), 1::x(), class, `{ $() $(1 2) }`, `{ $(z }`)
+}
+
+--- ast ---
+file @ file #0 0..155
+  class: class1 "A" @ 0..64
+    field: field0 "x" @ 14..25
+      type: type0 expression @ 17..24
+        expression: expr0 error @ 17..24
+    field: field1 "inner" @ 30..62
+      type: type1 expression @ 37..61
+        expression: expr1 class @ 37..61
+          class: class0 anonymous @ 37..61
+            comptime block: comptime0 comptime@3:20 @ 45..59
+              body: block1 @ 54..59
+                tail: expr15 int 1 @ 56..57
+  function: fn0 @ 65..154
+    name: "f" @ 74..75
+    params: params0 @ 75..77
+    return type: type2 name "I32" @ 81..84
+    body: block0 @ 85..154
+      tail: expr14 call @ 91..152
+        callee: expr2 name "g" @ 91..92
+        arguments: malformed list @ 92..152
+          argument: expr3 path @ 93..96
+            left: type3 name "A" @ 93..94
+            name: <missing>
+          argument: expr6 call @ 98..107
+            callee: expr5 path @ 98..105
+              left: type5 expression @ 98..102
+                expression: expr4 path @ 98..102
+                  left: type4 name "A" @ 98..99
+                  name: "B" @ 101..102
+              name: "c" @ 104..105
+            arguments: list @ 105..107
+          argument: expr7 error @ 109..115
+          argument: expr8 error @ 117..122
+          argument: expr11 tokens @ 124..140
+            token: Whitespace " " @ 126..127
+            token: SpliceOpen "$(" @ 127..129
+            token: RParen ")" @ 129..130
+            token: Whitespace " " @ 130..131
+            token: SpliceOpen "$(" @ 131..133
+            token: IntLiteral "1" @ 133..134
+            token: Whitespace " " @ 134..135
+            token: IntLiteral "2" @ 135..136
+            token: RParen ")" @ 136..137
+            token: Whitespace " " @ 137..138
+            splice @ 127..130
+              expression: expr9 error @ 129..129
+            splice @ 131..137
+              expression: expr10 error @ 133..136
+          argument: expr13 tokens @ 142..151
+            token: Whitespace " " @ 144..145
+            token: SpliceOpen "$(" @ 145..147
+            token: Ident "z" @ 147..148
+            token: Whitespace " " @ 148..149
+            splice @ 145..148
+              expression: expr12 error @ 147..148
+--- syntax diagnostics ---
+expected `)`, found `;` @ 24..25
+compile-time blocks in anonymous classes are not supported yet @ 45..53
+expected a name, found `,` @ 96..97
+unclosed `$(` @ 145..147

@@ -655,3 +655,10 @@ fn dumps_cst_of_reflect_program() {
     // `main` (#330).
     insta::assert_snapshot!(dump_program("reflect.bs", REFLECT_PROGRAM, &["cst"]));
 }
+
+#[test]
+fn dumps_ast_of_reflect_program() {
+    // The class with its fields and compile-time block, the splice of the literal with its
+    // expression, and the path in `main` with its type position (#331).
+    insta::assert_snapshot!(dump_program("reflect.bs", REFLECT_PROGRAM, &["ast"]));
+}
