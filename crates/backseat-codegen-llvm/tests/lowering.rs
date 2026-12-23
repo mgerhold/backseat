@@ -309,6 +309,38 @@ fn main_may_be_called_and_defined_before_its_callers() {
 }
 
 #[test]
+fn static_functions_are_internal_functions_named_by_their_path() {
+    // Semantic analysis names static functions `Point::seen` (decision
+    // 0020-classes-and-type-values, §13): they are internal functions under that symbol, and
+    // `Point::main` collides neither with `backseat.main` nor with the C `main` wrapper. No
+    // class type reaches LLVM.
+    let mut program = Program::new();
+    let seen = program
+        .add_function(constant_function("Point::seen", 41))
+        .unwrap();
+    program
+        .add_function(constant_function("Point::main", 1))
+        .unwrap();
+    program
+        .add_function(forwarding_function("main", seen))
+        .unwrap();
+
+    let ir = lower(&program).unwrap();
+
+    for expected in [
+        "define internal i32 @\"Point::seen\"()",
+        "define internal i32 @\"Point::main\"()",
+        "call i32 @\"Point::seen\"()",
+        "define internal i32 @backseat.main()",
+        "define i32 @main()",
+    ] {
+        assert!(ir.contains(expected), "{expected}:\n{ir}");
+    }
+    assert!(!ir.contains("type"), "{ir}");
+    insta::assert_snapshot!(ir);
+}
+
+#[test]
 fn parameters_locals_and_arguments() {
     let mut program = Program::new();
     let mut add = Function::new("add", [Type::I32, Type::I32], Type::I32).unwrap();

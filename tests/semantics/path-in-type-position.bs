@@ -1,11 +1,13 @@
-function P() ~> Type {
-    I32
+class P {
+    function Make() ~> Type {
+        I32
+    }
 }
 
 function f(x: P::Make()) ~> I32 {
-    0
+    x
 }
 
 function main() ~> I32 {
-    0
+    f(7)
 }

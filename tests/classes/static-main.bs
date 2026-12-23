@@ -1,0 +1,5 @@
+class P {
+    function main() ~> I32 {
+        0
+    }
+}

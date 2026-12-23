@@ -1,0 +1,13 @@
+---
+source: crates/backseat-sema/tests/paths.rs
+expression: analyzed.rendered()
+---
+[E0059] Error: no static function `x` in class `Point`
+   ╭─[ paths.bs:6:12 ]
+   │
+ 6 │     Point::x()
+   │            ┬  
+   │            ╰── not a static function of `Point`
+   │ 
+   │ Note: `x` is a field of `Point`; fields have no values
+───╯

@@ -1,6 +1,6 @@
 //! The semantic representation of types.
 
-use backseat_ast::{DeclId, ExternFunctionId, FunctionId};
+use backseat_ast::{ClassId, DeclId, ExternFunctionId, FunctionId};
 
 /// A type, as semantic analysis sees it.
 ///
@@ -9,7 +9,8 @@ use backseat_ast::{DeclId, ExternFunctionId, FunctionId};
 /// determines the type it denotes.
 ///
 /// A type expression can denote [`Type::I32`], [`Type::Unit`],
-/// [`Type::TokenSequence`] or [`Type::Type`]. Bare
+/// [`Type::TokenSequence`], [`Type::Type`] or a [declared class](Type::Class).
+/// Bare
 /// function names used as values have a [function type](Type::Function)
 /// (decision 0005-milestone-1-grammar, §8).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -35,6 +36,16 @@ pub enum Type {
     /// during compile-time execution, and a function whose signature
     /// involves the type is compile-time-only.
     Type,
+    /// A class declared in the file (decision 0020-classes-and-type-values,
+    /// §1, §6), identified by its declaration: two classes are the same type
+    /// exactly when they are the same declaration. It is printed by its
+    /// name.
+    ///
+    /// Classes have no values yet (decision 0020-classes-and-type-values,
+    /// §9): a class type as a parameter type or return type is `E0058`, and
+    /// the signature has the error type there. It may be the type of a
+    /// field, and its name used as an expression is a type value.
+    Class(ClassId),
     /// The type of a bare function name: the function itself as a value.
     ///
     /// Each declared function has its own function type, identified by the
@@ -80,7 +91,12 @@ impl Type {
         match self {
             Self::TokenSequence | Self::Type => false,
             Self::Unit => !is_param,
-            Self::I32 | Self::Function(_) | Self::ExternFunction(_) | Self::Error => true,
+            // A class is reported as a class value (`E0058`) instead.
+            Self::I32
+            | Self::Class(_)
+            | Self::Function(_)
+            | Self::ExternFunction(_)
+            | Self::Error => true,
         }
     }
 
@@ -90,7 +106,12 @@ impl Type {
         match self {
             Self::Function(function) => Some(Callable::Function(*function)),
             Self::ExternFunction(function) => Some(Callable::Extern(*function)),
-            Self::I32 | Self::Unit | Self::TokenSequence | Self::Type | Self::Error => None,
+            Self::I32
+            | Self::Unit
+            | Self::TokenSequence
+            | Self::Type
+            | Self::Class(_)
+            | Self::Error => None,
         }
     }
 

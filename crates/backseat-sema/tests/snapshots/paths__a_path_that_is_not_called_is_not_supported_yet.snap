@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/paths.rs
+expression: analyzed.rendered()
+---
+[E0023] Error: paths that are not called are not supported yet
+   ╭─[ paths.bs:5:15 ]
+   │
+ 5 │ function f(x: P::Make) ~> I32 { 0 }
+   │               ───┬───  
+   │                  ╰───── not called
+───╯
+
+[E0023] Error: paths that are not called are not supported yet
+   ╭─[ paths.bs:6:26 ]
+   │
+ 6 │ function main() ~> I32 { P::seen; 0 }
+   │                          ───┬───  
+   │                             ╰───── not called
+───╯

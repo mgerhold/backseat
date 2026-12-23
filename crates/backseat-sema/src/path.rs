@@ -1,0 +1,296 @@
+//! Paths (decision 0020-classes-and-type-values, §8): the type that the
+//! left side of a path denotes, the static function that a path names, and
+//! the problems of paths.
+//!
+//! The left side of a path is a type position in a compile-time context: a
+//! name (`Point`, `This`, a `comptime let` binding), a call or a chain. Its
+//! value is known by name resolution for a name and after the evaluation of
+//! the site for a call (§7, rule 3), so the problems that depend on it
+//! (`E0059`) are reported only then. The name after `::` is looked up among
+//! the static functions of the class; there is no member scope (§4).
+//!
+//! In the body of a compile-time-only function, the left side must be known
+//! before any call (rule 39, owner review 1 on #319): a built-in type, a
+//! declared class or `This`. A parameter, a binding or a call there is
+//! `E0023`, and the path has the error type.
+
+use backseat_ast::{Expr, ExprId, FunctionId, Ident, MemberId, TypeExpr, TypeExprId};
+use backseat_base::Span;
+use backseat_diagnostics::Diagnostic;
+use backseat_interpreter::Value;
+
+use crate::database::{Database, Definition};
+use crate::resolve::{node_span, parameter_at_compile_time, with_primary};
+use crate::runtime::is_compile_time_only;
+use crate::scope::{THIS, is_called, site_expr};
+use crate::ty::Type;
+
+/// Code of the diagnostic for a type name that is not declared.
+const UNKNOWN_TYPE: &str = "E0006";
+/// Code of the diagnostic for a type position whose value is not a type.
+const NOT_A_TYPE: &str = "E0007";
+/// Code of the diagnostic for a construct that is not supported yet.
+const NOT_SUPPORTED: &str = "E0023";
+/// Code of the diagnostic for a path that names no static function.
+const NO_STATIC_FUNCTION: &str = "E0059";
+
+/// The note of the diagnostics for `This` outside every class.
+pub(crate) const THIS_OUTSIDE_CLASS: &str = "`This` is only available inside a class";
+
+/// The type that the left side `left` of a path denotes, or the error type
+/// if it denotes none: if it is erroneous, not a type, not known yet (a
+/// site that failed or is not evaluated), or not statically known in the
+/// body of a compile-time-only function (rule 39).
+pub(crate) fn left_type(db: &Database, left: TypeExprId) -> Type {
+    if requires_static_left(db, left) && !is_statically_known(db, left) {
+        return Type::Error;
+    }
+    match db.program_now().type_expr(left) {
+        Some(TypeExpr::Name(_)) => match db.resolve_type_name(left) {
+            Some((_, Some(Definition::Binding(binding)))) => binding_type(db, binding),
+            Some((_, Some(definition))) => definition.as_type().unwrap_or(Type::Error),
+            Some((_, None)) | None => Type::Error,
+        },
+        Some(TypeExpr::Expr(_)) if site_expr(db.program_now(), left).is_some() => {
+            db.resolve_type_now(left)
+        }
+        Some(TypeExpr::Expr(_) | TypeExpr::Error) | None => Type::Error,
+    }
+}
+
+/// The type that the value of the binding `binding` denotes, if its site
+/// was evaluated and returned a type.
+fn binding_type(db: &Database, binding: backseat_ast::BindingId) -> Type {
+    match db
+        .binding_site(binding)
+        .and_then(|site| db.memoized_value(site))
+    {
+        Some(Value::Type(handle)) => db.type_for_handle(handle).unwrap_or(Type::Error),
+        Some(_) | None => Type::Error,
+    }
+}
+
+/// The static function that the path `path` names, if its left side
+/// denotes a declared class that has a static function with the name after
+/// `::`.
+pub(crate) fn path_function(db: &Database, path: ExprId) -> Option<FunctionId> {
+    let Some(Expr::Path {
+        left,
+        name: Some(name),
+    }) = db.program_now().expr(path)
+    else {
+        return None;
+    };
+    let Type::Class(class) = left_type(db, *left) else {
+        return None;
+    };
+    db.static_function_now(class, name.text())
+}
+
+/// Whether the left side `left` of a path is in the body of a
+/// compile-time-only function, where it must be statically known (rule
+/// 39).
+pub(crate) fn requires_static_left(db: &Database, left: TypeExprId) -> bool {
+    let scopes = db.body_scopes();
+    scopes
+        .left(left)
+        .and_then(|left| scopes.body_function(left.parent))
+        .is_some_and(|function| is_compile_time_only(db, function))
+}
+
+/// Whether the left side `left` of a path is statically known: a name that
+/// denotes a built-in type, a declared class or `This` (rule 39).
+fn is_statically_known(db: &Database, left: TypeExprId) -> bool {
+    matches!(
+        db.resolve_type_name(left),
+        Some((_, Some(Definition::BuiltinType(_) | Definition::Class(_))))
+    )
+}
+
+/// The diagnostic `E0023` for the left side `left` of a path in the body of
+/// a compile-time-only function if it is not statically known (rule 39),
+/// labeled on the left side.
+pub(crate) fn parameter_dependent(db: &Database, left: TypeExprId) -> Option<Diagnostic> {
+    if !requires_static_left(db, left) || is_statically_known(db, left) {
+        return None;
+    }
+    // A name that denotes nothing or no type is reported as such.
+    if let Some(TypeExpr::Name(_)) = db.program_now().type_expr(left)
+        && !matches!(
+            db.resolve_type_name(left),
+            Some((_, Some(Definition::Param(_) | Definition::Binding(_))))
+        )
+    {
+        return None;
+    }
+    Some(
+        with_primary(
+            Diagnostic::error("paths that depend on a parameter are not supported yet")
+                .with_code(NOT_SUPPORTED),
+            node_span(db, left.into()),
+            "not known before the function is called",
+        )
+        .with_note("this type is only known when the function is called"),
+    )
+}
+
+/// Reports the problems of the path `path`: those of its left side, a path
+/// that is not called (`E0023`), and a name after `::` that names no static
+/// function of the left side's type (`E0059`).
+///
+/// The problems of a left side that is an expression are those of its type
+/// position ([`Database::type_position_checks`]). A path without a name
+/// after `::` is an error-recovery artifact, which the parser has reported.
+pub(crate) fn check(db: &Database, path: ExprId, diagnostics: &mut Vec<Diagnostic>) {
+    let Some(Expr::Path {
+        left,
+        name: Some(name),
+    }) = db.program_now().expr(path)
+    else {
+        return;
+    };
+    let left = *left;
+    let left_ok = check_left(db, left, diagnostics);
+    if !is_called(db.program_now(), path) {
+        diagnostics.push(with_primary(
+            Diagnostic::error("paths that are not called are not supported yet")
+                .with_code(NOT_SUPPORTED),
+            node_span(db, path.into()),
+            "not called",
+        ));
+        return;
+    }
+    if left_ok {
+        diagnostics.extend(check_name(db, left, name));
+    }
+}
+
+/// Reports the problems of the left side `left` of a path and returns
+/// whether it has none of its own, so that its value can be looked into.
+fn check_left(db: &Database, left: TypeExprId, diagnostics: &mut Vec<Diagnostic>) -> bool {
+    let before = diagnostics.len();
+    match db.program_now().type_expr(left) {
+        Some(TypeExpr::Name(name)) => {
+            if let Some(diagnostic) = parameter_dependent(db, left) {
+                diagnostics.push(diagnostic);
+            } else if let Some(diagnostic) = check_left_name(db, left, name) {
+                diagnostics.push(diagnostic);
+            }
+        }
+        Some(TypeExpr::Expr(_)) => {
+            diagnostics.extend_from_slice(db.type_position_checks(left));
+        }
+        Some(TypeExpr::Error) | None => return false,
+    }
+    diagnostics.len() == before
+}
+
+/// The diagnostic for the left side `left` of a path, the name `name`, if
+/// it does not denote a type (decision 0020-classes-and-type-values, §8):
+/// an unknown name (`E0006`), a function, an extern function or an
+/// intrinsic (`E0007`), a parameter (`E0054`) or a binding whose value is
+/// not a type (`E0007`).
+fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagnostic> {
+    let span = node_span(db, left.into());
+    let not_a_type = |found: String, label: &str| {
+        with_primary(
+            Diagnostic::error(format!("expected a type, found {found}")).with_code(NOT_A_TYPE),
+            span,
+            label,
+        )
+    };
+    let (_, definition) = db.resolve_type_name(left)?;
+    match definition {
+        None => Some(unknown_type(name, span)),
+        Some(Definition::BuiltinType(_) | Definition::Class(_)) => None,
+        Some(Definition::Function(_) | Definition::ExternFunction(_)) => Some(not_a_type(
+            format!("function `{name}`"),
+            "expected a type, found a function",
+        )),
+        Some(Definition::Intrinsic(intrinsic)) => Some(not_a_type(
+            format!("intrinsic `{intrinsic}`"),
+            "expected a type, found an intrinsic",
+        )),
+        Some(Definition::Param(_)) => {
+            let start = db
+                .body_scopes()
+                .left(left)
+                .and_then(|left| crate::resolve::comptime_keyword_span(db, left.start));
+            Some(parameter_at_compile_time(name, span, start))
+        }
+        Some(Definition::Binding(binding)) => {
+            let ty = db
+                .body_scopes()
+                .initializer(binding)
+                .and_then(|initializer| db.type_of_now(initializer))?;
+            (!matches!(ty, Type::Type | Type::Error)).then(|| {
+                not_a_type(
+                    format!("a value of type {}", crate::typeck::describe(db, &ty)),
+                    "expected a type",
+                )
+            })
+        }
+    }
+}
+
+/// The diagnostic `E0006` for the unknown type name `name` at `span`, with
+/// the note for `This` outside every class.
+pub(crate) fn unknown_type(name: &str, span: Option<Span>) -> Diagnostic {
+    let diagnostic = with_primary(
+        Diagnostic::error(format!("unknown type `{name}`")).with_code(UNKNOWN_TYPE),
+        span,
+        "not a declared or built-in type",
+    );
+    if name == THIS {
+        diagnostic.with_note(THIS_OUTSIDE_CLASS)
+    } else {
+        diagnostic
+    }
+}
+
+/// The diagnostic `E0059` for the name `name` after `::` of a path whose
+/// left side `left` denotes a type, if the type has no static function with
+/// that name: a type that is not a class, or a class without such a static
+/// function.
+fn check_name(db: &Database, left: TypeExprId, name: &Ident) -> Option<Diagnostic> {
+    let ty = left_type(db, left);
+    let type_name = crate::database::type_name(db.program_now(), &ty)?;
+    let span = name.provenance().span();
+    let label = format!("not a static function of `{type_name}`");
+    let Type::Class(class) = ty else {
+        return Some(
+            with_primary(
+                Diagnostic::error(format!("type `{type_name}` has no static functions"))
+                    .with_code(NO_STATIC_FUNCTION),
+                span,
+                &label,
+            )
+            .with_note("only classes have static functions"),
+        );
+    };
+    let member = db.member_now(class, name.text());
+    if let Some(MemberId::Function(_)) = member {
+        return None;
+    }
+    let mut diagnostic = with_primary(
+        Diagnostic::error(format!(
+            "no static function `{}` in class `{type_name}`",
+            name.text()
+        ))
+        .with_code(NO_STATIC_FUNCTION),
+        span,
+        &label,
+    );
+    if let Some(MemberId::Field(_)) = member {
+        diagnostic = diagnostic.with_note(format!(
+            "`{}` is a field of `{type_name}`; fields have no values",
+            name.text()
+        ));
+    }
+    if db.class_has_block_now(class) {
+        diagnostic = diagnostic.with_note(format!(
+            "class `{type_name}` has a compile-time block, which is not supported yet"
+        ));
+    }
+    Some(diagnostic)
+}

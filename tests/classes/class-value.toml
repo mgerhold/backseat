@@ -1,0 +1,12 @@
+# A class used as the type of a value: classes have no values yet, also not in a static
+# function's own signature through `This` (`E0058`, decision 0020-classes-and-type-values, §4).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0058"
+message = "class values are not supported yet"
+line = 4
+column = 26

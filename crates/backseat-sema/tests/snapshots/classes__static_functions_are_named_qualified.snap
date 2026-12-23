@@ -1,0 +1,17 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: analyzed.rendered()
+---
+[E0048] Error: `P::Make` can only be called at compile time
+   ╭─[ classes.bs:5:5 ]
+   │
+ 5 │     P::Make();
+   │     ────┬────  
+   │         ╰────── called at runtime here
+   │ 
+   │ Help: call it in a type position, e.g. `x: P::Make()`, or inside `comptime`
+   │ 
+   │ Note 1: runtime call chain: main
+   │ 
+   │ Note 2: `P::Make` returns a `Type`, which exists only at compile time
+───╯

@@ -1,12 +1,9 @@
-# Paths in type positions arrive with #333; until then they are reported by `check` as well as
-# by `build` (`E0023`), instead of failing only in `build` with an internal error (#332).
+# A path in a type position calls a static function at compile time (decision
+# 0020-classes-and-type-values, §11, §13; #333). Before #333 it was reported as the interim
+# `E0023` (#332).
 
 [compile]
-outcome = "failure"
+outcome = "success"
 
-[[diagnostics]]
-severity = "error"
-code = "E0023"
-message = "paths are not supported yet"
-line = 5
-column = 15
+[run]
+exit-status = 7

@@ -8,7 +8,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use backseat_ast::{
-    Ast, BindingId, DeclId, ExprId, ExternFunctionId, FunctionId, ParamId, TypeExpr, TypeExprId,
+    Ast, BindingId, ClassId, DeclId, ExprId, ExternFunctionId, FunctionId, MemberId, ParamId,
+    TypeExpr, TypeExprId,
 };
 use backseat_base::{LineIndex, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
@@ -17,6 +18,7 @@ use backseat_ir::{FuncId, Function, Intrinsic, Program};
 
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, ProgramTable};
 use crate::builtins::{self, Builtin};
+use crate::class;
 use crate::construct::{self, BlockOutcome, Construction};
 use crate::entry_point;
 use crate::environment::{Environment, EnvironmentInput};
@@ -28,7 +30,9 @@ use crate::evaluation::{
 use crate::inject;
 use crate::resolve::{self, node_span};
 use crate::runtime;
-use crate::scope::{BodyScopes, FileScope, Owner, site_expr};
+use crate::scope::{
+    BodyScopes, FileScope, Owner, THIS, class_of, enclosing_class, program_functions, site_expr,
+};
 use crate::tokens::TokenSequences;
 use crate::ty::{Callable, Type};
 use crate::typeck::{self, ExprTypes};
@@ -66,6 +70,12 @@ pub enum Definition {
     /// [crate documentation](crate#built-in-scope)). Used as an expression,
     /// it is a value of type [`Type::Type`].
     BuiltinType(Type),
+    /// A class declared in the file (decision 0020-classes-and-type-values,
+    /// §1): the class itself, which a name of it or `This` inside it
+    /// denotes (§5). It shares the namespace with the functions and extern
+    /// functions and takes precedence over the built-in scope. Used as an
+    /// expression, it is a value of type [`Type::Type`].
+    Class(ClassId),
     /// A compile-time-only binding introduced by a `comptime let` of the
     /// same body (decision 0009-compile-time-expressions, §6).
     Binding(BindingId),
@@ -84,12 +94,11 @@ impl Definition {
     /// is a value of type [`Type::Type`] (decision
     /// 0020-classes-and-type-values, §6).
     ///
-    /// Only the types of the built-in scope are types; declarations of
-    /// types will be added here.
+    /// The types of the built-in scope and the declared classes are types.
     #[must_use]
     pub const fn is_type(&self) -> bool {
         match self {
-            Self::BuiltinType(_) => true,
+            Self::BuiltinType(_) | Self::Class(_) => true,
             Self::Function(_)
             | Self::ExternFunction(_)
             | Self::Binding(_)
@@ -104,7 +113,25 @@ impl Definition {
         match self {
             Self::Function(function) => Some(Callable::Function(*function)),
             Self::ExternFunction(function) => Some(Callable::Extern(*function)),
-            Self::BuiltinType(_) | Self::Binding(_) | Self::Param(_) | Self::Intrinsic(_) => None,
+            Self::BuiltinType(_)
+            | Self::Class(_)
+            | Self::Binding(_)
+            | Self::Param(_)
+            | Self::Intrinsic(_) => None,
+        }
+    }
+
+    /// The type that the name denotes, if it denotes a type: a built-in
+    /// type or a declared class.
+    pub(crate) fn as_type(&self) -> Option<Type> {
+        match self {
+            Self::BuiltinType(ty) => Some(ty.clone()),
+            Self::Class(class) => Some(Type::Class(*class)),
+            Self::Function(_)
+            | Self::ExternFunction(_)
+            | Self::Binding(_)
+            | Self::Param(_)
+            | Self::Intrinsic(_) => None,
         }
     }
 }
@@ -223,18 +250,28 @@ struct Analysis {
     /// The name resolution of the function bodies and the header type
     /// positions.
     body_scopes: OnceLock<BodyScopes>,
-    /// The types of the expressions of each owner, a body or a header type
-    /// position, each inferred on first use. The map has an entry for every
-    /// owner and never changes, so references into it stay valid.
-    types: OnceLock<HashMap<Owner, OnceLock<ExprTypes>>>,
+    /// The types of the expressions of each root expression of a body or a
+    /// type position, each inferred on first use. The map has an entry for
+    /// every root and never changes, so references into it stay valid.
+    ///
+    /// Types are inferred per root, not per body: the type of a path depends
+    /// on the value of its left side (decision
+    /// 0020-classes-and-type-values, §8), which may be a binding of an
+    /// earlier statement, so a root is inferred only once the evaluations
+    /// before it are done.
+    types: OnceLock<HashMap<ExprId, OnceLock<ExprTypes>>>,
+    /// The diagnostics of the check of each root expression of a body or a
+    /// type position, each computed on first use (see
+    /// [`Database::root_check_diagnostics`]).
+    root_checks: OnceLock<HashMap<ExprId, OnceLock<Vec<Diagnostic>>>>,
     /// The diagnostics of entry-point validation.
     entry_point_diagnostics: OnceLock<Vec<Diagnostic>>,
-    /// The diagnostics of the check of each function and extern
-    /// declaration, each computed on first use (see
+    /// The diagnostics of the check of each function, static function,
+    /// extern declaration and class, each computed on first use (see
     /// [`Database::own_check_diagnostics`]).
     checks: OnceLock<HashMap<DeclId, OnceLock<Vec<Diagnostic>>>>,
-    /// The diagnostics of the check of each header type position that is
-    /// not a single name, each computed on first use.
+    /// The diagnostics of the check of each type position that is not a
+    /// single name, each computed on first use.
     type_position_checks: OnceLock<HashMap<TypeExprId, OnceLock<Vec<Diagnostic>>>>,
     /// The diagnostics of all checks and of entry-point validation, sorted
     /// (see [`Database::check_diagnostics`]).
@@ -281,8 +318,8 @@ impl Analysis {
 ///
 /// The built-in types have the first handles, in a fixed order: `I32`,
 /// `Unit`, `TokenSequence`, `Type`. Two handles denote the same type exactly
-/// when they are equal. The table only grows; #333 adds declared classes and
-/// #337 created types.
+/// when they are equal. The table only grows: a declared class gets its
+/// handle when its type value first needs one, and #337 adds created types.
 #[derive(Debug)]
 struct TypeTable {
     /// The type of each handle, indexed by the handle's number.
@@ -662,6 +699,22 @@ impl Database {
         Ok(self.function_of_now(id))
     }
 
+    /// The name of the function `function` of the program as diagnostics,
+    /// dumps and symbols print it: its name, qualified with its class's name
+    /// for a static function (`Point::seen`; decision
+    /// 0020-classes-and-type-values, §4, §13). The inner result is `None` if
+    /// the function does not exist or it or its class has no name. It never
+    /// evaluates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn function_name(&self, function: FunctionId) -> Result<Option<String>, Canceled> {
+        self.construct()?;
+        Ok(self.function_name_now(function))
+    }
+
     /// The declaration of the program with the BIR function ID `id`, a
     /// function or an extern function (decision 0017-first-output-slice,
     /// §7), as [`function_of`](Self::function_of) and
@@ -721,9 +774,7 @@ impl Database {
     /// evaluating a header site is canceled.
     pub fn type_of(&self, expr: ExprId) -> Result<Option<Type>, Canceled> {
         self.construct()?;
-        if let Some(owner) = self.body_scopes().owner(expr) {
-            evaluation::ensure_owner_at_root(self, owner)?;
-        }
+        evaluation::ensure_expr_at_root(self, expr)?;
         Ok(self.type_of_now(expr))
     }
 
@@ -746,7 +797,7 @@ impl Database {
     /// handle. This query never evaluates or constructs anything.
     #[must_use]
     pub fn type_name(&self, handle: TypeHandle) -> Option<String> {
-        type_name(&self.type_for_handle(handle)?)
+        type_name(&self.ast, &self.type_for_handle(handle)?)
     }
 
     /// The token-sequence literal that `handle` refers to (decision
@@ -824,7 +875,7 @@ impl Database {
         evaluation::ensure_all(self)?;
         let mut diagnostics = self.check_diagnostics().to_vec();
         diagnostics.extend_from_slice(self.runtime_diagnostics());
-        for (id, _) in self.program_now().functions() {
+        for id in program_functions(self.program_now()) {
             self.function_bir(id)?;
         }
         diagnostics.extend(self.analysis().evaluation.diagnostics());
@@ -991,15 +1042,17 @@ impl Database {
         let outcomes = self.block_outcomes()?;
         let state = self.evaluation_state();
         let mut units = Vec::new();
+        let function_units = |function: FunctionId| {
+            self.sites()
+                .header(Callable::Function(function))
+                .iter()
+                .chain(self.sites().of(function))
+                .filter_map(|&site| state.unit(site))
+                .collect::<Vec<_>>()
+        };
         for decl in self.program_now().decls() {
             match decl {
-                DeclId::Function(function) => units.extend(
-                    self.sites()
-                        .header(Callable::Function(function))
-                        .iter()
-                        .chain(self.sites().of(function))
-                        .filter_map(|&site| state.unit(site)),
-                ),
+                DeclId::Function(function) => units.extend(function_units(function)),
                 DeclId::ExternFunction(function) => units.extend(
                     self.sites()
                         .header(Callable::Extern(function))
@@ -1012,8 +1065,27 @@ impl Database {
                         .filter(|outcome| outcome.block() == block)
                         .filter_map(|outcome| outcome.unit().cloned()),
                 ),
-                // Classes are checked by #333.
-                DeclId::Class(_) => {}
+                // The field sites and the static functions in member order.
+                DeclId::Class(class) => {
+                    let members = self
+                        .program_now()
+                        .class(class)
+                        .filter(|class| !class.is_anonymous())
+                        .map_or(&[][..], backseat_ast::Class::members);
+                    for &member in members {
+                        match member {
+                            MemberId::Field(field) => units.extend(
+                                self.program_now()
+                                    .field(field)
+                                    .and_then(|field| state.unit(EvaluationSite::Type(field.ty()))),
+                            ),
+                            MemberId::Function(function) => {
+                                units.extend(function_units(function));
+                            }
+                            MemberId::ComptimeBlock(_) => {}
+                        }
+                    }
+                }
             }
         }
         Ok(units)
@@ -1214,6 +1286,48 @@ impl Database {
         })
     }
 
+    /// The declaration that declares `name` in the program's namespace as it
+    /// stands now: the first function, extern function or class with that
+    /// name, or `None` if none has it.
+    pub(crate) fn declaration_now(&self, name: &str) -> Option<DeclId> {
+        match self.scope().declaration(name)? {
+            Definition::Function(id) => Some(DeclId::Function(id)),
+            Definition::ExternFunction(id) => Some(DeclId::ExternFunction(id)),
+            Definition::Class(id) => Some(DeclId::Class(id)),
+            Definition::BuiltinType(_)
+            | Definition::Binding(_)
+            | Definition::Param(_)
+            | Definition::Intrinsic(_) => None,
+        }
+    }
+
+    /// The first member named `name` of the declared class `class`, as the
+    /// program stands now, or `None` if it has none.
+    pub(crate) fn member_now(&self, class: ClassId, name: &str) -> Option<MemberId> {
+        self.scope().member(class, name)
+    }
+
+    /// The static function named `name` of the declared class `class`, as
+    /// the program stands now, or `None` if the class's first member with
+    /// that name is no static function.
+    pub(crate) fn static_function_now(&self, class: ClassId, name: &str) -> Option<FunctionId> {
+        self.scope().static_function(class, name)
+    }
+
+    /// Whether the declared class `class` has a class-level compile-time
+    /// block, which is not supported yet.
+    pub(crate) fn class_has_block_now(&self, class: ClassId) -> bool {
+        self.scope().has_block(class)
+    }
+
+    /// The name of the function `function` for diagnostics, dumps and
+    /// symbols, as the program stands now: its name, qualified with its
+    /// class's name for a static function (`Point::seen`; owner preference 1
+    /// on #333), or `None` if the function or its class has no name.
+    pub(crate) fn function_name_now(&self, function: FunctionId) -> Option<String> {
+        qualified_name(self.program_now(), function)
+    }
+
     /// The value that the name expression `expr` denotes, as the program
     /// stands now (see [`resolve_name`](Self::resolve_name)).
     pub(crate) fn resolve_name_now(&self, expr: ExprId) -> Option<Definition> {
@@ -1234,20 +1348,21 @@ impl Database {
                 Some(_) | None => Type::Error,
             };
         }
-        match self.resolve_type_name(type_expr) {
-            Some((_, Some(Definition::BuiltinType(ty)))) => ty,
-            Some((
-                _,
-                Some(
-                    Definition::Function(_)
-                    | Definition::ExternFunction(_)
-                    | Definition::Binding(_)
-                    | Definition::Param(_)
-                    | Definition::Intrinsic(_),
-                )
-                | None,
-            ))
-            | None => Type::Error,
+        self.resolve_type_name(type_expr)
+            .and_then(|(_, definition)| definition?.as_type())
+            .unwrap_or(Type::Error)
+    }
+
+    /// The type of the parameter type or return type `type_expr` in a
+    /// signature: the type it denotes, or the error type for a class, which
+    /// has no values yet (`E0058`, decision 0020-classes-and-type-values,
+    /// §9).
+    fn signature_type(&self, type_expr: TypeExprId) -> Type {
+        let ty = self.resolve_type_now(type_expr);
+        if matches!(ty, Type::Class(_)) {
+            Type::Error
+        } else {
+            ty
         }
     }
 
@@ -1262,12 +1377,12 @@ impl Database {
             .map(|&param| {
                 self.program_now()
                     .param(param)
-                    .map_or(Type::Error, |param| self.resolve_type_now(param.ty()))
+                    .map_or(Type::Error, |param| self.signature_type(param.ty()))
             })
             .collect();
         Some(FunctionSignature {
             params,
-            return_type: self.resolve_type_now(function.return_type()),
+            return_type: self.signature_type(function.return_type()),
         })
     }
 
@@ -1277,7 +1392,8 @@ impl Database {
     ///
     /// A type without a C counterpart (`E0053`), a `Unit` parameter or
     /// `TokenSequence` or `Type` anywhere, is [`Type::Error`] like an unknown type
-    /// (§11, cascades), so the signature has errors.
+    /// (§11, cascades), so the signature has errors; so is a class
+    /// (`E0058`).
     pub(crate) fn extern_signature_now(
         &self,
         function: ExternFunctionId,
@@ -1298,13 +1414,13 @@ impl Database {
                 self.program_now()
                     .param(param)
                     .map_or(Type::Error, |param| {
-                        c_type(self.resolve_type_now(param.ty()), true)
+                        c_type(self.signature_type(param.ty()), true)
                     })
             })
             .collect();
         Some(FunctionSignature {
             params,
-            return_type: c_type(self.resolve_type_now(function.return_type()), false),
+            return_type: c_type(self.signature_type(function.return_type()), false),
         })
     }
 
@@ -1339,26 +1455,44 @@ impl Database {
     /// The type of the expression `expr`, as the program stands now (see
     /// [`type_of`](Self::type_of)).
     pub(crate) fn type_of_now(&self, expr: ExprId) -> Option<Type> {
-        let owner = self.body_scopes().owner(expr)?;
-        self.owner_types(owner)?.get(&expr).cloned()
+        let root = self.body_scopes().root(expr)?;
+        self.root_types(root)?.get(&expr).cloned()
     }
 
-    /// The types of the expressions of `owner` (memoized), or `None` if it
-    /// has none. The signatures of the functions it calls are read as they
-    /// are memoized (see [`resolve_type_now`](Self::resolve_type_now)).
-    fn owner_types(&self, owner: Owner) -> Option<&ExprTypes> {
+    /// The types of the expressions of the root expression `root`
+    /// (memoized), or `None` if it is no root. The signatures of the
+    /// functions it calls and the values of the left sides of its paths are
+    /// read as they are memoized (see [`resolve_type_now`](Self::resolve_type_now)).
+    fn root_types(&self, root: ExprId) -> Option<&ExprTypes> {
         let types = self.analysis().types.get_or_init(|| {
             self.body_scopes()
-                .owners()
-                .iter()
-                .map(|&owner| (owner, OnceLock::new()))
+                .all_roots()
+                .map(|root| (root, OnceLock::new()))
                 .collect()
         });
-        Some(
-            types
-                .get(&owner)?
-                .get_or_init(|| typeck::infer(self, owner)),
-        )
+        Some(types.get(&root)?.get_or_init(|| typeck::infer(self, root)))
+    }
+
+    /// The diagnostics of the check of the root expression `root`
+    /// (memoized; see [`typeck::check_root`]): those of its expressions and,
+    /// for the tail expression of a function body, a type other than the
+    /// return type. They are part of the check of the declaration or block
+    /// that contains the root, and an evaluation site in the root owns them
+    /// by its span.
+    pub(crate) fn root_check_diagnostics(&self, root: ExprId) -> &[Diagnostic] {
+        let checks = self.analysis().root_checks.get_or_init(|| {
+            self.body_scopes()
+                .all_roots()
+                .map(|root| (root, OnceLock::new()))
+                .collect()
+        });
+        checks.get(&root).map_or(&[], |checks| {
+            checks.get_or_init(|| {
+                let mut own = Vec::new();
+                typeck::check_root(self, root, &mut own);
+                own
+            })
+        })
     }
 
     /// The handle of the type `ty` for a type value, or `None` if no type
@@ -1374,7 +1508,7 @@ impl Database {
             .types
             .entries()
             .into_iter()
-            .filter_map(|(handle, ty)| Some((handle, type_name(&ty)?)))
+            .filter_map(|(handle, ty)| Some((handle, type_name(&self.ast, &ty)?)))
             .collect()
     }
 
@@ -1429,14 +1563,23 @@ impl Database {
         self.decl_checks(DeclId::ExternFunction(function))
     }
 
-    /// The diagnostics of the check of the function or extern declaration
-    /// `decl` (memoized): its name, its header and, for a function, its
-    /// body, and the entry-point diagnostics about `main`.
+    /// The diagnostics that the check of the class `class` produced, in the
+    /// order they were found (see [`class::check`]):
+    /// its name, its members' names and its fields' types. The static
+    /// functions have checks of their own.
+    pub(crate) fn own_class_check_diagnostics(&self, class: ClassId) -> &[Diagnostic] {
+        self.decl_checks(DeclId::Class(class))
+    }
+
+    /// The diagnostics of the check of the function, static function, extern
+    /// declaration or class `decl` (memoized): its name, its header and, for
+    /// a function, its body, and the entry-point diagnostics about `main`.
     fn decl_checks(&self, decl: DeclId) -> &[Diagnostic] {
         let checks = self.analysis().checks.get_or_init(|| {
-            self.program_now()
-                .decls()
-                .filter(|decl| matches!(decl, DeclId::Function(_) | DeclId::ExternFunction(_)))
+            let ast = self.program_now();
+            ast.decls()
+                .filter(|decl| !matches!(decl, DeclId::ComptimeBlock(_)))
+                .chain(program_functions(ast).into_iter().map(DeclId::Function))
                 .map(|decl| (decl, OnceLock::new()))
                 .collect()
         });
@@ -1447,7 +1590,7 @@ impl Database {
                     DeclId::Function(id) => {
                         if let Some(function) = self.program_now().function(id) {
                             resolve::check_declaration(self, id, function, &mut own);
-                            typeck::check_body(self, function, &mut own);
+                            typeck::check_body(self, id, function, &mut own);
                         }
                         if let Some(Definition::Function(main)) = self.lookup_now("main")
                             && main == id
@@ -1460,7 +1603,8 @@ impl Database {
                             resolve::check_extern_declaration(self, id, function, &mut own);
                         }
                     }
-                    DeclId::Class(_) | DeclId::ComptimeBlock(_) => {}
+                    DeclId::Class(id) => class::check(self, id, &mut own),
+                    DeclId::ComptimeBlock(_) => {}
                 }
                 own
             })
@@ -1513,11 +1657,14 @@ impl Database {
     pub(crate) fn check_diagnostics(&self) -> &[Diagnostic] {
         self.analysis().check_diagnostics.get_or_init(|| {
             let mut diagnostics = Vec::new();
-            for (id, _) in self.program_now().functions() {
+            for id in program_functions(self.program_now()) {
                 diagnostics.extend_from_slice(self.own_check_diagnostics(id));
             }
             for (id, _) in self.program_now().extern_functions() {
                 diagnostics.extend_from_slice(self.own_extern_check_diagnostics(id));
+            }
+            for (id, _) in self.program_now().classes() {
+                diagnostics.extend_from_slice(self.own_class_check_diagnostics(id));
             }
             // The diagnostics about a `main` function are part of its check;
             // the others belong to no declaration.
@@ -1610,15 +1757,31 @@ impl Database {
     }
 
     /// The type expression's name and what it denotes, or `None` if the type
-    /// expression is an error node or does not exist in the input.
+    /// expression is an error node, is not a single name or does not exist in
+    /// the input.
+    ///
+    /// The left side of a path in a body is resolved with the names in scope
+    /// at the path ([`BodyScopes::type_name`]); every other type position
+    /// with the file's namespace and, inside a class, `This` (decision
+    /// 0020-classes-and-type-values, §5), which is looked up first.
     pub(crate) fn resolve_type_name(
         &self,
         type_expr: TypeExprId,
     ) -> Option<(&str, Option<Definition>)> {
         match self.program_now().type_expr(type_expr)? {
-            TypeExpr::Name(name) => Some((name, self.lookup_now(name))),
-            // A type position with a call is a site, and paths and anonymous
-            // class expressions are not supported yet (`E0023`).
+            TypeExpr::Name(name) => {
+                if self.body_scopes().left(type_expr).is_some() {
+                    return Some((name, self.body_scopes().type_name(type_expr).cloned()));
+                }
+                let this = (name == THIS)
+                    .then(|| enclosing_class(self.program_now(), type_expr))
+                    .flatten()
+                    .map(Definition::Class);
+                Some((name, this.or_else(|| self.lookup_now(name))))
+            }
+            // A type position with a call is a site; one with a path that is
+            // not called or an anonymous class expression is not supported
+            // yet (`E0023`).
             TypeExpr::Expr(_) | TypeExpr::Error => None,
         }
     }
@@ -1629,10 +1792,9 @@ impl Database {
         &self,
         diagnostics: impl Iterator<Item = &'a Diagnostic>,
     ) -> HashSet<FunctionId> {
-        let spans: Vec<(FunctionId, Span)> = self
-            .ast
-            .functions()
-            .filter_map(|(id, _)| Some((id, node_span(self, id.into())?)))
+        let spans: Vec<(FunctionId, Span)> = program_functions(&self.ast)
+            .into_iter()
+            .filter_map(|id| Some((id, node_span(self, id.into())?)))
             .collect();
         diagnostics
             .flat_map(|diagnostic| {
@@ -1674,15 +1836,33 @@ pub(crate) fn span_owns_error(span: Span, diagnostic: &Diagnostic) -> bool {
         })
 }
 
-/// The name of the type `ty` as diagnostics and dumps print it, or `None` if
-/// it has none: a function type or the error type.
-fn type_name(ty: &Type) -> Option<String> {
+/// The name of the type `ty` of the program `ast` as diagnostics and dumps
+/// print it (decision 0020-classes-and-type-values, §11), or `None` if it
+/// has none: a function type, the error type, or a class without a name
+/// (from erroneous source).
+pub(crate) fn type_name(ast: &Ast, ty: &Type) -> Option<String> {
     match ty {
         Type::I32 => Some("I32".to_owned()),
         Type::Unit => Some("Unit".to_owned()),
         Type::TokenSequence => Some("TokenSequence".to_owned()),
         Type::Type => Some("Type".to_owned()),
+        Type::Class(class) => Some(ast.decl_name(DeclId::Class(*class))?.text().to_owned()),
         Type::Function(_) | Type::ExternFunction(_) | Type::Error => None,
+    }
+}
+
+/// The name of the function `function` of the program `ast`, qualified
+/// with its class's name for a static function (`Point::seen`; decision
+/// 0020-classes-and-type-values, §4), or `None` if the function or its
+/// class has no name.
+pub(crate) fn qualified_name(ast: &Ast, function: FunctionId) -> Option<String> {
+    let name = ast.function(function)?.name()?.text();
+    match class_of(ast, function) {
+        Some(class) => Some(format!(
+            "{}::{name}",
+            ast.decl_name(DeclId::Class(class))?.text()
+        )),
+        None => Some(name.to_owned()),
     }
 }
 

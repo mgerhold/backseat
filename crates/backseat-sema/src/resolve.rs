@@ -7,25 +7,25 @@
 use std::collections::HashMap;
 
 use backseat_ast::{
-    ExprId, ExternFunction, ExternFunctionId, Function, FunctionId, Ident, NodeId, ParamListId,
-    TypeExprId,
+    ClassId, DeclId, ExprId, ExternFunction, ExternFunctionId, Function, FunctionId, Ident,
+    MemberId, NodeId, ParamListId, TypeExprId,
 };
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 
 use crate::builtins::{self, Builtin};
-use crate::database::{Database, Definition};
-use crate::scope::Context;
+use crate::database::{Database, Definition, type_name};
+use crate::path::{THIS_OUTSIDE_CLASS, unknown_type};
+use crate::scope::{Context, THIS, class_of};
 use crate::ty::{Callable, Type};
 
-/// Code of the diagnostic for a duplicate definition: a function or an
-/// extern function whose name an earlier one declares, or a parameter whose
-/// name an earlier parameter of the same function has.
+/// Code of the diagnostic for a duplicate definition: a function, an extern
+/// function or a class whose name an earlier one declares, a member of a
+/// class whose name an earlier member of the class has, or a parameter
+/// whose name an earlier parameter of the same function has.
 pub(crate) const DUPLICATE_DEFINITION: &str = "E0004";
 /// Code of the diagnostic for a name that is not declared.
 pub(crate) const UNRESOLVED_NAME: &str = "E0005";
-/// Code of the diagnostic for a type name that is not declared.
-const UNKNOWN_TYPE: &str = "E0006";
 /// Code of the diagnostic for a type name that does not denote a type.
 const NOT_A_TYPE: &str = "E0007";
 /// Code of the diagnostic for an intrinsic used where a value is expected.
@@ -38,10 +38,15 @@ const PARAMETER_AT_COMPILE_TIME: &str = "E0054";
 /// counterpart: named `main`, a `Unit` parameter or `TokenSequence` or
 /// `Type` in the signature.
 const NO_C_COUNTERPART: &str = "E0053";
+/// Code of the diagnostic for a class type as a parameter type or return
+/// type.
+const CLASS_VALUE: &str = "E0058";
 
 /// Reports the name resolution problems of the declaration of `function`
-/// (with ID `id`): a duplicate name, the unresolved types and duplicate
-/// names of its parameters, and an unresolved return type.
+/// (with ID `id`): a duplicate name, in the file's namespace or, for a
+/// static function, in its class's member namespace, the unresolved types
+/// and duplicate names of its parameters, an unresolved return type, and
+/// the class types among them (`E0058`).
 ///
 /// The names in the body are checked by type checking, which walks the body
 /// once for both (see [`check_name_use`]).
@@ -51,9 +56,54 @@ pub(crate) fn check_declaration(
     function: &Function,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    check_name(db, Callable::Function(id), function.name(), diagnostics);
+    match class_of(db.program_now(), id) {
+        Some(class) => {
+            if let Some(name) = function.name() {
+                diagnostics.extend(check_member_name(db, class, MemberId::Function(id), name));
+            }
+        }
+        None => check_name(db, DeclId::Function(id), function.name(), diagnostics),
+    }
     check_params(db, function.params(), diagnostics);
     check_type(db, function.return_type(), diagnostics);
+    check_class_values(db, function.params(), function.return_type(), diagnostics);
+}
+
+/// Reports each parameter type of `params` and the return type
+/// `return_type` that denotes a class (`E0058`, decision
+/// 0020-classes-and-type-values, §9): classes have no values yet. The type
+/// positions are known when the check runs: the header sites are evaluated
+/// before.
+fn check_class_values(
+    db: &Database,
+    params: ParamListId,
+    return_type: TypeExprId,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let ast = db.program_now();
+    let types = ast
+        .params(params)
+        .iter()
+        .filter_map(|&param| ast.param(param).map(backseat_ast::Param::ty))
+        .chain([return_type]);
+    for type_expr in types {
+        let ty = db.resolve_type_now(type_expr);
+        let Type::Class(_) = ty else {
+            continue;
+        };
+        let name = type_name(ast, &ty).unwrap_or_else(|| "?".to_owned());
+        diagnostics.push(
+            with_primary(
+                Diagnostic::error("class values are not supported yet").with_code(CLASS_VALUE),
+                node_span(db, type_expr.into()),
+                "a class type",
+            )
+            .with_note(format!(
+                "`{name}` is a class, and classes have no values yet"
+            ))
+            .with_help("pass the class itself as a compile-time parameter `T: Type`"),
+        );
+    }
 }
 
 /// Reports the problems of the extern declaration `function` (with ID
@@ -62,14 +112,14 @@ pub(crate) fn check_declaration(
 /// types and duplicate names of its parameters and its unresolved return
 /// type, as for a function, and the types without a C counterpart
 /// (`E0053`): a `Unit` parameter and `TokenSequence` or `Type` anywhere,
-/// also as the value of a header site.
+/// also as the value of a header site; a class type is `E0058` instead.
 pub(crate) fn check_extern_declaration(
     db: &Database,
     id: ExternFunctionId,
     function: &ExternFunction,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    check_name(db, Callable::Extern(id), function.name(), diagnostics);
+    check_name(db, DeclId::ExternFunction(id), function.name(), diagnostics);
     if let Some(name) = function.name()
         && name.text() == "main"
     {
@@ -96,6 +146,7 @@ pub(crate) fn check_extern_declaration(
     }
     check_type(db, function.return_type(), diagnostics);
     diagnostics.extend(check_c_type(db, function.return_type(), false));
+    check_class_values(db, function.params(), function.return_type(), diagnostics);
 }
 
 /// The diagnostic `E0053` for the type expression `type_expr` of an extern
@@ -183,44 +234,117 @@ fn duplicate_param(name: &Ident, first: &Ident) -> Diagnostic {
     diagnostic
 }
 
-/// Reports the function or extern function `id` with the name `name` if it
-/// is a duplicate declaration of a name: functions and extern functions
-/// share the namespace (decision 0017-first-output-slice, §6).
-fn check_name(
+/// Reports the function, extern function or class `decl` with the name
+/// `name` if it is a duplicate declaration of a name: functions, extern
+/// functions and classes share the namespace (decision
+/// 0017-first-output-slice, §6; decision 0020-classes-and-type-values, §1).
+///
+/// Two functions (or extern functions) are reported as a duplicate
+/// function, two classes as a duplicate class, and a function and a class
+/// with the neutral message of owner preference 3 on #333.
+pub(crate) fn check_name(
     db: &Database,
-    id: Callable,
+    decl: DeclId,
     name: Option<&Ident>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let Some(name) = name else {
         return;
     };
-    let Some(first) = db
-        .lookup_now(name.text())
-        .and_then(|definition| definition.callable())
-    else {
+    let Some(first) = db.declaration_now(name.text()) else {
         return;
     };
-    if first == id {
+    if first == decl {
         return;
     }
-    let mut diagnostic = Diagnostic::error(format!(
-        "function `{}` is defined more than once",
-        name.text()
-    ))
-    .with_code(DUPLICATE_DEFINITION);
-    diagnostic = with_primary(diagnostic, ident_span(name), "duplicate definition");
-    if let Some(span) = callable_name_span(db, first) {
+    let text = name.text();
+    let is_class = |decl: DeclId| matches!(decl, DeclId::Class(_));
+    let (message, help) = match (is_class(first), is_class(decl)) {
+        (false, false) => (
+            format!("function `{text}` is defined more than once"),
+            Some("functions cannot be overloaded; rename one of them"),
+        ),
+        (true, true) => (format!("class `{text}` is defined more than once"), None),
+        _ => (
+            format!("the name `{text}` is defined more than once"),
+            Some("rename one of them"),
+        ),
+    };
+    let mut diagnostic = with_primary(
+        Diagnostic::error(message).with_code(DUPLICATE_DEFINITION),
+        ident_span(name),
+        "duplicate definition",
+    );
+    if let Some(span) = db.program_now().decl_name(first).and_then(ident_span) {
         diagnostic = diagnostic.with_secondary_label(span, "first defined here");
     }
-    diagnostics.push(diagnostic.with_help("functions cannot be overloaded; rename one of them"));
+    if let Some(help) = help {
+        diagnostic = diagnostic.with_help(help);
+    }
+    diagnostics.push(diagnostic);
 }
 
-/// Reports a type name of a signature, a parameter type or a return type,
-/// that is not declared or does not denote a type, and the problems of a
-/// type position that is not a single name (see
+/// The diagnostic `E0004` for the member `member` of the class `class` with
+/// the name `name` if an earlier member of the class has the name (decision
+/// 0020-classes-and-type-values, §1): the later member in member order is
+/// the duplicate. Two fields are a duplicate field, two static functions a
+/// duplicate static function, and a field and a static function are
+/// reported with the neutral message of owner preference 3 on #333.
+pub(crate) fn check_member_name(
+    db: &Database,
+    class: ClassId,
+    member: MemberId,
+    name: &Ident,
+) -> Option<Diagnostic> {
+    let first = db.member_now(class, name.text())?;
+    if first == member {
+        return None;
+    }
+    let text = name.text();
+    let first_name = match first {
+        MemberId::Field(field) => db.program_now().field(field)?.name(),
+        MemberId::Function(function) => db.program_now().function(function)?.name(),
+        MemberId::ComptimeBlock(_) => None,
+    };
+    let (message, label, first_label, help) = match (first, member) {
+        (MemberId::Field(_), MemberId::Field(_)) => (
+            format!("field `{text}` is declared more than once"),
+            "duplicate field",
+            "first declared here",
+            None,
+        ),
+        (MemberId::Function(_), MemberId::Function(_)) => (
+            format!("static function `{text}` is defined more than once"),
+            "duplicate definition",
+            "first defined here",
+            Some("functions cannot be overloaded; rename one of them"),
+        ),
+        _ => (
+            format!("the name `{text}` is defined more than once"),
+            "duplicate definition",
+            "first defined here",
+            Some("rename one of them"),
+        ),
+    };
+    let mut diagnostic = with_primary(
+        Diagnostic::error(message).with_code(DUPLICATE_DEFINITION),
+        ident_span(name),
+        label,
+    );
+    if let Some(span) = first_name.and_then(ident_span) {
+        diagnostic = diagnostic.with_secondary_label(span, first_label);
+    }
+    Some(match help {
+        Some(help) => diagnostic.with_help(help),
+        None => diagnostic,
+    })
+}
+
+/// Reports a type name of a signature (a parameter type or a return type)
+/// or of a field that is not declared or does not denote a type, and the
+/// problems of a type position that is not a single name (see
 /// [`check_type_position`](crate::typeck::check_type_position)).
-fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut Vec<Diagnostic>) {
+pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut Vec<Diagnostic>) {
     diagnostics.extend_from_slice(db.type_position_checks(type_expr));
     let Some((name, definition)) = db.resolve_type_name(type_expr) else {
         return;
@@ -231,7 +355,12 @@ fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut Vec<Diagno
         // namespace, which has neither bindings (decision
         // 0009-compile-time-expressions, §6) nor parameters (decision
         // 0017-first-output-slice, §2).
-        Some(Definition::BuiltinType(_) | Definition::Binding(_) | Definition::Param(_)) => {}
+        Some(
+            Definition::BuiltinType(_)
+            | Definition::Class(_)
+            | Definition::Binding(_)
+            | Definition::Param(_),
+        ) => {}
         Some(definition @ (Definition::Function(_) | Definition::ExternFunction(_))) => {
             let Some(function) = definition.callable() else {
                 return;
@@ -257,11 +386,7 @@ fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut Vec<Diagno
             span,
             "expected a type, found an intrinsic",
         )),
-        None => diagnostics.push(with_primary(
-            Diagnostic::error(format!("unknown type `{name}`")).with_code(UNKNOWN_TYPE),
-            span,
-            "not a declared or built-in type",
-        )),
+        None => diagnostics.push(unknown_type(name, span)),
     }
 }
 
@@ -282,12 +407,7 @@ pub(crate) fn check_name_use(
     // Every expression of a body has a context.
     let context = scopes.context(id)?;
     match scopes.name(id) {
-        None => Some(with_primary(
-            Diagnostic::error(format!("cannot find `{name}` in this file"))
-                .with_code(UNRESOLVED_NAME),
-            span,
-            "not declared",
-        )),
+        None => Some(unresolved_name(db, id, name, span)),
         Some(Definition::Intrinsic(intrinsic)) if !callee => Some(
             with_primary(
                 Diagnostic::error(format!("intrinsic `{intrinsic}` is not a value"))
@@ -314,37 +434,77 @@ pub(crate) fn check_name_use(
             )))
         }
         Some(Definition::Param(_)) if context == Context::CompileTime => {
-            let mut diagnostic = with_primary(
-                Diagnostic::error(format!("parameter `{name}` cannot be used at compile time"))
-                    .with_code(PARAMETER_AT_COMPILE_TIME),
-                span,
-                "a runtime value",
-            );
-            if let Some(span) = scopes
+            let start = scopes
                 .compile_time_start(id)
-                .and_then(|start| comptime_keyword_span(db, start))
-            {
-                diagnostic =
-                    diagnostic.with_secondary_label(span, "compile-time context starts here");
-            }
-            Some(
-                diagnostic
-                    .with_note("a parameter has a value only while its function runs")
-                    .with_help(
-                        "pass the value as an argument of the function that is called at \
-                         compile time",
-                    ),
-            )
+                .and_then(|start| comptime_keyword_span(db, start));
+            Some(parameter_at_compile_time(name, span, start))
         }
         Some(_) => None,
     }
 }
 
+/// The diagnostic `E0005` for the name expression `id` with the text
+/// `name` at `span`, which is not declared: with the note for `This`
+/// outside every class (decision 0020-classes-and-type-values, §5), or,
+/// for the name of a member of the enclosing class, which a plain name does
+/// not find (§4; owner preference 6 on #333), the help to use `This::` for
+/// a static function and the note on fields for a field.
+fn unresolved_name(db: &Database, id: ExprId, name: &str, span: Option<Span>) -> Diagnostic {
+    let diagnostic = with_primary(
+        Diagnostic::error(format!("cannot find `{name}` in this file")).with_code(UNRESOLVED_NAME),
+        span,
+        "not declared",
+    );
+    if name == THIS {
+        return diagnostic.with_note(THIS_OUTSIDE_CLASS);
+    }
+    let scopes = db.body_scopes();
+    let Some(class) = scopes.owner(id).and_then(|owner| scopes.class(owner)) else {
+        return diagnostic;
+    };
+    match db.member_now(class, name) {
+        Some(MemberId::Function(_)) => diagnostic.with_help(format!("use `This::{name}()`")),
+        Some(MemberId::Field(_)) => {
+            let class_name =
+                type_name(db.program_now(), &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
+            diagnostic.with_note(format!(
+                "`{name}` is a field of `{class_name}`; a static function has no object whose \
+                 fields it could read"
+            ))
+        }
+        Some(MemberId::ComptimeBlock(_)) | None => diagnostic,
+    }
+}
+
+/// The diagnostic `E0054` for the parameter `name` at `span` used in a
+/// compile-time context that starts at `start` (decision
+/// 0017-first-output-slice, §2): in a `comptime` operand, a `comptime let`
+/// initializer or the left side of a path (decision
+/// 0020-classes-and-type-values, §8).
+pub(crate) fn parameter_at_compile_time(
+    name: &str,
+    span: Option<Span>,
+    start: Option<Span>,
+) -> Diagnostic {
+    let mut diagnostic = with_primary(
+        Diagnostic::error(format!("parameter `{name}` cannot be used at compile time"))
+            .with_code(PARAMETER_AT_COMPILE_TIME),
+        span,
+        "a runtime value",
+    );
+    if let Some(start) = start {
+        diagnostic = diagnostic.with_secondary_label(start, "compile-time context starts here");
+    }
+    diagnostic
+        .with_note("a parameter has a value only while its function runs")
+        .with_help("pass the value as an argument of the function that is called at compile time")
+}
+
 /// The span of the keyword `comptime` that starts the node `start`, a
 /// `comptime` expression or a `comptime let` statement: the first eight
 /// bytes of its span if its source text starts with the keyword, otherwise
-/// (for a node without source text) its whole span.
-fn comptime_keyword_span(db: &Database, start: NodeId) -> Option<Span> {
+/// (for a node without source text, or a path) its whole span.
+pub(crate) fn comptime_keyword_span(db: &Database, start: NodeId) -> Option<Span> {
     /// The keyword.
     const KEYWORD: &str = "comptime";
     let span = node_span(db, start)?;

@@ -191,25 +191,71 @@ fn injections_follow_the_block_and_its_earlier_injections_in_order() {
 }
 
 #[test]
-fn an_injected_class_stays_detached_until_classes_are_injected() {
-    // Lowering returns an injected class with the other declarations (#331); inserting it into
-    // the program is #336's, so only the function joins the program until then.
+fn an_injected_class_is_not_supported_yet() {
+    // Inserting injected classes is #336's; until then, an injection that contains a class is
+    // refused with `E0023` instead of dropping the class silently (owner preference 5 on #333).
     let analyzed = Analyzed::new(
         "class Point { x: I32; }\n\
          comptime {\n    inject(`{ class Early { a: I32; } function c() ~> I32 { 2 } }`);\n}\n\
-         function main() ~> I32 { c() }\n",
+         function main() ~> I32 { 0 }\n",
     );
-    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
+    assert_eq!(analyzed.codes(), ["E0023"]);
+    let diagnostic = analyzed.single();
     assert_eq!(
-        Analyzed::names(analyzed.db.ast()),
-        ["class Point", "comptime", "main"]
+        diagnostic.message(),
+        "injecting classes is not supported yet"
     );
+    assert_eq!(
+        analyzed.primary(diagnostic),
+        ("class", "not supported yet".to_owned())
+    );
+    assert_eq!(
+        analyzed.secondary(diagnostic),
+        [
+            (
+                "inject(`{ class Early { a: I32; } function c() ~> I32 { 2 } }`)",
+                "these tokens are injected here"
+            ),
+            ("comptime", "evaluated at compile time here"),
+        ]
+    );
+    // The block is rolled back: neither the class nor the function joins the program.
     assert_eq!(
         Analyzed::names(analyzed.program()),
-        ["class Point", "comptime", "c", "main"]
+        ["class Point", "comptime", "main"]
     );
-    let main = analyzed.function("main");
-    assert_eq!(analyzed.db.interpret(main).unwrap(), Ok(Value::I32(2)));
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn an_injected_function_that_collides_with_a_class_is_a_duplicate() {
+    // Classes share the namespace with functions (decision 0020-classes-and-type-values, §1),
+    // also for injected functions (owner preference 3 on #333).
+    let analyzed = Analyzed::new(
+        "class Point { }\n\
+         comptime {\n    inject(`{ function Point() ~> I32 { 2 } }`);\n}\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    assert_eq!(analyzed.codes(), ["E0004"]);
+    let diagnostic = analyzed.single();
+    assert_eq!(
+        diagnostic.message(),
+        "the name `Point` is defined more than once"
+    );
+    assert_eq!(
+        analyzed.primary(diagnostic),
+        ("Point", "injected again here".to_owned())
+    );
+    assert_eq!(
+        analyzed.secondary(diagnostic)[0],
+        ("Point", "first defined here")
+    );
+    assert_eq!(diagnostic.help(), ["rename one of them"]);
+    assert_eq!(
+        Analyzed::names(analyzed.program()),
+        ["class Point", "comptime", "main"]
+    );
+    insta::assert_snapshot!(analyzed.rendered());
 }
 
 #[test]

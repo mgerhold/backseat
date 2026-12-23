@@ -4,7 +4,7 @@
 //! compile-time-only uses (`E0039`, `E0038`, `E0048`), header type positions with calls as
 //! evaluation sites `type@L:C` (their values, `E0007`, `E0005`, failures, cycles, nesting and
 //! kept diagnostics of blocks), `E0053` for `Type` in extern signatures, and the interim `E0023`
-//! for paths and anonymous classes. ASTs are built by parsing and lowering source text;
+//! for anonymous classes. ASTs are built by parsing and lowering source text;
 //! rendered diagnostics are compared with reviewed `insta` snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
@@ -605,17 +605,17 @@ fn type_in_an_extern_signature_is_e0053() {
 }
 
 #[test]
-fn paths_and_anonymous_classes_are_not_supported_yet() {
-    // Before #332, `check` accepted the first function and `build` failed with the internal
-    // error `E0034` (regression test).
+fn anonymous_classes_are_not_supported_yet() {
+    // Before #332, `check` accepted such functions and `build` failed with the internal error
+    // `E0034` (regression test). Anonymous classes are #337's; paths are checked since #333.
     let analyzed = Analyzed::parse(
         "types.bs",
-        "function f(x: P::Make()) ~> I32 { 0 }\n\
-         function g(x: class { }) ~> I32 { 0 }\n\
-         function h() ~> I32 { P::Make(); class { }; 0 }\n\
-         function main() ~> I32 { f(1); g(2) }\n",
+        "function g(x: class { }) ~> I32 { 0 }\n\
+         function h() ~> I32 { class { }; 0 }\n\
+         class Outer { inner: class { x: I32; }; }\n\
+         function main() ~> I32 { g(2) }\n",
     );
-    assert_eq!(analyzed.codes(), ["E0023", "E0023", "E0023", "E0023"]);
+    assert_eq!(analyzed.codes(), ["E0023", "E0023", "E0023"]);
     let messages: Vec<&str> = analyzed
         .db
         .diagnostics()
@@ -623,24 +623,19 @@ fn paths_and_anonymous_classes_are_not_supported_yet() {
         .iter()
         .map(backseat_diagnostics::Diagnostic::message)
         .collect();
-    assert_eq!(
-        messages,
-        [
-            "paths are not supported yet",
-            "anonymous classes are not supported yet",
-            "paths are not supported yet",
-            "anonymous classes are not supported yet",
-        ]
-    );
-    // The path is labeled as a whole, the anonymous class at its keyword.
-    let labeled: Vec<&str> = analyzed
+    assert_eq!(messages, ["anonymous classes are not supported yet"; 3]);
+    // Each anonymous class is labeled at its keyword.
+    let labeled: Vec<(u32, &str)> = analyzed
         .db
         .diagnostics()
         .unwrap()
         .iter()
-        .map(|diagnostic| analyzed.text(diagnostic.primary_label().unwrap().span()))
+        .map(|diagnostic| {
+            let span = diagnostic.primary_label().unwrap().span();
+            (analyzed.position(span).0, analyzed.text(span))
+        })
         .collect();
-    assert_eq!(labeled, ["P::Make", "class", "P::Make", "class"]);
+    assert_eq!(labeled, [(1, "class"), (2, "class"), (3, "class")]);
     assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
     insta::assert_snapshot!(analyzed.rendered());
 }

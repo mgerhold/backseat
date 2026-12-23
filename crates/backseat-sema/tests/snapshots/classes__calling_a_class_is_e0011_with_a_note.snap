@@ -1,0 +1,13 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: analyzed.rendered()
+---
+[E0011] Error: `Point` of type `Type` is not callable
+   ╭─[ classes.bs:3:14 ]
+   │
+ 3 │     comptime Point();
+   │              ──┬──  
+   │                ╰──── not a function
+   │ 
+   │ Note: classes have no constructors yet
+───╯

@@ -1,0 +1,35 @@
+---
+source: crates/backseat-sema/tests/paths.rs
+expression: analyzed.rendered()
+---
+[E0006] Error: unknown type `Pont`
+   ╭─[ paths.bs:3:5 ]
+   │
+ 3 │     Pont::f();
+   │     ──┬─  
+   │       ╰─── not a declared or built-in type
+───╯
+
+[E0007] Error: expected a type, found function `answer`
+   ╭─[ paths.bs:4:5 ]
+   │
+ 4 │     answer::f();
+   │     ───┬──  
+   │        ╰──── expected a type, found a function
+───╯
+
+[E0007] Error: expected a type, found a value of type `I32`
+   ╭─[ paths.bs:6:5 ]
+   │
+ 6 │     n::f();
+   │     ┬  
+   │     ╰── expected a type
+───╯
+
+[E0007] Error: expected a type, found a value of type `I32`
+   ╭─[ paths.bs:7:5 ]
+   │
+ 7 │     answer()::f()
+   │     ────┬───  
+   │         ╰───── evaluated at compile time here
+───╯

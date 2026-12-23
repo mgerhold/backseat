@@ -1,0 +1,27 @@
+---
+source: crates/backseat-sema/tests/paths.rs
+expression: analyzed.rendered()
+---
+[E0010] Error: function `P::f` takes 1 argument but 2 arguments were supplied
+   ╭─[ paths.bs:5:9 ]
+   │
+ 2 │     function f(x: I32) ~> I32 { x }
+   │              ┬  
+   │              ╰── function defined here
+   │ 
+ 5 │     P::f(1, 2);
+   │         ───┬──  
+   │            ╰──── expected 1 argument
+───╯
+
+[E0012] Error: mismatched types: expected `I32`, found `Unit`
+   ╭─[ paths.bs:6:10 ]
+   │
+ 2 │     function f(x: I32) ~> I32 { x }
+   │                   ─┬─  
+   │                    ╰─── parameter declared here
+   │ 
+ 6 │     P::f(unit)
+   │          ──┬─  
+   │            ╰─── expected `I32`
+───╯

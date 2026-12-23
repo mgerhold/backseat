@@ -546,11 +546,7 @@ fn detached_diagnostics(
 fn report_kept(db: &Database, program: &Ast, mut outcomes: Vec<BlockOutcome>) -> Vec<BlockOutcome> {
     let blocks: Vec<ComptimeBlockId> = outcomes.iter().map(BlockOutcome::block).collect();
     let mut injectors: HashMap<&str, Option<ComptimeBlockId>> = HashMap::new();
-    // Classes join the namespace with #333.
-    for decl in program
-        .decls()
-        .filter(|decl| !matches!(decl, DeclId::Class(_)))
-    {
+    for decl in program.decls() {
         if let Some(name) = program.decl_name(decl) {
             injectors.entry(name.text()).or_insert_with(|| {
                 program

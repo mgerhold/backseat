@@ -1,49 +1,75 @@
-//! Scopes: the functions and extern functions a file declares, and the
-//! parameters and compile-time-only bindings of function bodies with the
-//! names they resolve, the contexts of their expressions and the unsafe
-//! contexts.
+//! Scopes: the functions, extern functions and classes a file declares,
+//! the members of its classes, and the parameters and compile-time-only
+//! bindings of function bodies with the names they resolve, the contexts of
+//! their expressions and the unsafe contexts.
 
 use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
-    Ast, Binding, BindingId, Block, ComptimeBlockId, DeclId, Expr, ExprId, Function, FunctionId,
-    NodeId, Param, ParamId, Stmt, TypeExpr, TypeExprId,
+    Ast, Binding, BindingId, Block, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, FieldId,
+    Function, FunctionId, MemberId, NodeId, Param, ParamId, Stmt, TypeExpr, TypeExprId,
 };
 
 use crate::database::{Database, Definition};
+use crate::evaluation::EvaluationSite;
 use crate::ty::Callable;
 use crate::walk::{ExprWalk, WalkEvent};
 
-/// The functions and extern functions declared in one file, keyed by name.
+/// The name that denotes the enclosing class inside a class (decision
+/// 0020-classes-and-type-values, §5).
+pub(crate) const THIS: &str = "This";
+
+/// The functions, extern functions and classes declared in one file, keyed
+/// by name, and the members of each declared class.
 ///
 /// Built in one pass over the file's declarations, so name resolution does
-/// not depend on declaration order. Functions and extern functions share
-/// the namespace (decision 0017-first-output-slice, §6). There is no
-/// overloading: the first declaration of a name in source order declares
-/// it, a function or an extern function, and every later declaration with
-/// the same name is a duplicate. A declaration without a name (from
-/// erroneous source) declares nothing.
+/// not depend on declaration order. Functions, extern functions and classes
+/// share the namespace (decision 0017-first-output-slice, §6; decision
+/// 0020-classes-and-type-values, §1). There is no overloading: the first
+/// declaration of a name in source order declares it, and every later
+/// declaration with the same name is a duplicate. A declaration without a
+/// name (from erroneous source) declares nothing.
+///
+/// The members of a class, its fields and static functions, share one
+/// member namespace of the class in the same way, in member order (decision
+/// 0020-classes-and-type-values, §1). They are not part of the file's
+/// namespace: a member is only found through a path.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct FileScope {
-    /// The declaring function or extern function of each name.
+    /// The declaring function, extern function or class of each name.
     by_name: HashMap<String, Definition>,
     /// The declaring functions in source order, without extern functions.
     declared: Vec<FunctionId>,
+    /// The members of each declared class of the file root.
+    members: HashMap<ClassId, Members>,
+}
+
+/// The member namespace of one declared class.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Members {
+    /// The first member of each name, in member order.
+    by_name: HashMap<String, MemberId>,
+    /// Whether the class has a class-level compile-time block, which is not
+    /// supported yet (`E0023`).
+    has_block: bool,
 }
 
 impl FileScope {
-    /// Collects the function and extern declarations of `ast`.
+    /// Collects the declarations of `ast` and the members of its classes.
     pub(crate) fn build(ast: &Ast) -> Self {
         let mut scope = Self::default();
         for decl in ast.decls() {
+            if let DeclId::Class(id) = decl {
+                scope.members.insert(id, Members::collect(ast, id));
+            }
             let Some(name) = ast.decl_name(decl) else {
                 continue;
             };
             let definition = match decl {
                 DeclId::Function(id) => Definition::Function(id),
                 DeclId::ExternFunction(id) => Definition::ExternFunction(id),
-                // Classes join the namespace with #333.
-                DeclId::Class(_) | DeclId::ComptimeBlock(_) => continue,
+                DeclId::Class(id) => Definition::Class(id),
+                DeclId::ComptimeBlock(_) => continue,
             };
             if !scope.by_name.contains_key(name.text()) {
                 if let Definition::Function(id) = definition {
@@ -55,7 +81,7 @@ impl FileScope {
         scope
     }
 
-    /// The function or extern function that declares `name`, if any.
+    /// The function, extern function or class that declares `name`, if any.
     pub(crate) fn declaration(&self, name: &str) -> Option<Definition> {
         self.by_name.get(name).cloned()
     }
@@ -64,21 +90,158 @@ impl FileScope {
     pub(crate) fn declared(&self) -> &[FunctionId] {
         &self.declared
     }
+
+    /// The first member named `name` of the class `class`, if any.
+    pub(crate) fn member(&self, class: ClassId, name: &str) -> Option<MemberId> {
+        self.members.get(&class)?.by_name.get(name).copied()
+    }
+
+    /// The static function named `name` of the class `class`, if the first
+    /// member with that name is one.
+    pub(crate) fn static_function(&self, class: ClassId, name: &str) -> Option<FunctionId> {
+        match self.member(class, name)? {
+            MemberId::Function(function) => Some(function),
+            MemberId::Field(_) | MemberId::ComptimeBlock(_) => None,
+        }
+    }
+
+    /// Whether the class `class` has a class-level compile-time block.
+    pub(crate) fn has_block(&self, class: ClassId) -> bool {
+        self.members
+            .get(&class)
+            .is_some_and(|members| members.has_block)
+    }
+}
+
+impl Members {
+    /// Collects the member namespace of the class `class` of `ast`.
+    fn collect(ast: &Ast, class: ClassId) -> Self {
+        let mut members = Self::default();
+        let Some(node) = ast.class(class) else {
+            return members;
+        };
+        for &member in node.members() {
+            let name = match member {
+                MemberId::Field(field) => ast.field(field).and_then(backseat_ast::Field::name),
+                MemberId::Function(function) => ast.function(function).and_then(Function::name),
+                MemberId::ComptimeBlock(_) => {
+                    members.has_block = true;
+                    None
+                }
+            };
+            if let Some(name) = name {
+                members
+                    .by_name
+                    .entry(name.text().to_owned())
+                    .or_insert(member);
+            }
+        }
+        members
+    }
+}
+
+/// The functions of the program `ast` with a body, in the order of the
+/// program table (decision 0020-classes-and-type-values, §4): the functions
+/// of the file root in source order, with the static functions of each
+/// declared class at the class's position, in member order.
+pub(crate) fn program_functions(ast: &Ast) -> Vec<FunctionId> {
+    let mut functions = Vec::new();
+    for decl in ast.decls() {
+        match decl {
+            DeclId::Function(id) => functions.push(id),
+            DeclId::Class(id) => functions.extend(static_functions(ast, id)),
+            DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => {}
+        }
+    }
+    functions
+}
+
+/// The static functions of the declared class `class` of `ast`, in member
+/// order; none for an anonymous class.
+pub(crate) fn static_functions(ast: &Ast, class: ClassId) -> Vec<FunctionId> {
+    ast.class(class)
+        .filter(|class| !class.is_anonymous())
+        .map_or_else(Vec::new, |class| {
+            class
+                .members()
+                .iter()
+                .filter_map(|&member| match member {
+                    MemberId::Function(function) => Some(function),
+                    MemberId::Field(_) | MemberId::ComptimeBlock(_) => None,
+                })
+                .collect()
+        })
+}
+
+/// The type positions of the fields of the declared class `class` of
+/// `ast`, in member order, each with its field.
+pub(crate) fn field_types(ast: &Ast, class: ClassId) -> Vec<(FieldId, TypeExprId)> {
+    ast.class(class)
+        .filter(|class| !class.is_anonymous())
+        .map_or_else(Vec::new, |class| {
+            class
+                .members()
+                .iter()
+                .filter_map(|&member| match member {
+                    MemberId::Field(field) => Some((field, ast.field(field)?.ty())),
+                    MemberId::Function(_) | MemberId::ComptimeBlock(_) => None,
+                })
+                .collect()
+        })
+}
+
+/// The declared class whose static function `function` is, or `None` for a
+/// function of the file root.
+pub(crate) fn class_of(ast: &Ast, function: FunctionId) -> Option<ClassId> {
+    let NodeId::Class(class) = ast.parent(function)? else {
+        return None;
+    };
+    ast.class(class)
+        .is_some_and(|class| !class.is_anonymous())
+        .then_some(class)
+}
+
+/// The declared class that encloses the node `node` of `ast`, which `This`
+/// denotes there (decision 0020-classes-and-type-values, §5), or `None`
+/// outside every class. An anonymous class is not supported yet, so `This`
+/// in it denotes nothing.
+pub(crate) fn enclosing_class(ast: &Ast, node: impl Into<NodeId>) -> Option<ClassId> {
+    let mut current = node.into();
+    loop {
+        if let NodeId::Class(class) = current {
+            return ast
+                .class(class)
+                .filter(|class| !class.is_anonymous())
+                .map(|_| class);
+        }
+        current = ast.parent(current)?;
+    }
+}
+
+/// Whether the path `path` of `ast` is the callee of a call.
+pub(crate) fn is_called(ast: &Ast, path: ExprId) -> bool {
+    matches!(
+        ast.parent(path),
+        Some(NodeId::Expr(call))
+            if matches!(ast.expr(call), Some(Expr::Call { callee, .. }) if *callee == path)
+    )
 }
 
 /// What an expression belongs to: the body of a function, the body of a
-/// compile-time block, or a type position of a header (decision
-/// 0020-classes-and-type-values, §7). Expressions are type-checked per
-/// owner.
+/// compile-time block, or a type position that is not a single name
+/// (decision 0020-classes-and-type-values, §7). Expressions are
+/// type-checked per owner.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Owner {
     /// The body of a function.
     Function(FunctionId),
     /// The body of a compile-time block.
     Block(ComptimeBlockId),
-    /// A type position of the header of a function or an extern function
-    /// that is not a single name: a call, a path or an anonymous class
-    /// expression ([`TypeExpr::Expr`]).
+    /// A type position that is not a single name: a call, a path or an
+    /// anonymous class expression ([`TypeExpr::Expr`]). It is a parameter
+    /// type or the return type of a function, a static function or an
+    /// extern function, the type of a field of a declared class, or the left
+    /// side of a path (decision 0020-classes-and-type-values, §7, §8).
     TypePosition(TypeExprId),
 }
 
@@ -150,14 +313,18 @@ pub(crate) enum Context {
 /// its whole body, and a `comptime let` introduces its binding after its own
 /// initializer, for the following statements and the tail expression. The
 /// expressions of expression statements and the tail expression are runtime
-/// contexts. A name is looked up first among the bindings in scope, the most
-/// recent first, then among the parameters, then in the file's namespace
-/// ([`Database::lookup`]). A binding or parameter without a name (from
-/// erroneous source) introduces nothing, but its initializer is still
+/// contexts. A name is looked up first as `This` inside a class (decision
+/// 0020-classes-and-type-values, §5), then among the bindings in scope, the
+/// most recent first, then among the parameters, then in the file's
+/// namespace ([`Database::lookup`]). A binding or parameter without a name
+/// (from erroneous source) introduces nothing, but its initializer is still
 /// resolved; of two parameters with the same name (`E0004`), the first one
 /// is found. The body of a compile-time block is resolved the same way, but
 /// every expression of it is in a compile-time context; it has neither
-/// parameters nor bindings, since the parser rejects bindings there.
+/// parameters nor bindings, since the parser rejects bindings there. The
+/// static functions of the declared classes are resolved like the functions
+/// of the file root, with `This` in scope; a plain name does not find the
+/// members of the class (§4).
 ///
 /// The contents of an unsafe block, the expressions of its statements and
 /// its tail with all their subexpressions, are in an unsafe context
@@ -166,24 +333,39 @@ pub(crate) enum Context {
 /// none. An unsafe block inherits the context of its position and the names
 /// in scope there; it introduces no names.
 ///
-/// The expressions of the type positions of the headers of functions and
-/// extern functions that are not single names are resolved too, in a
-/// compile-time context and with nothing but the file's namespace in scope:
-/// the parameters of a function are not visible in its own header (decision
-/// 0019-milestone-3b-plan, §4).
+/// The expressions of the type positions that are not single names are
+/// resolved too, each as an owner of its own, in a compile-time context:
+/// those of the headers of functions, static functions and extern
+/// functions and of the fields of declared classes with nothing but the
+/// file's namespace (and `This`) in scope, since the parameters of a
+/// function are not visible in its own header (decision 0019-milestone-3b-plan,
+/// §4); and the left side of each path with the names in scope at the path
+/// (decision 0020-classes-and-type-values, §8). A left side that is a single
+/// name is resolved the same way ([`type_name`](Self::type_name)).
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct BodyScopes {
-    /// The owner of every expression of every body and header type
-    /// position.
+    /// The owner of every expression of every body and type position.
     owners: HashMap<ExprId, Owner>,
+    /// The root expression of every expression: the initializer or the
+    /// expression of a statement, the tail expression of a body, or the
+    /// expression of a type position. Types are inferred per root.
+    roots: HashMap<ExprId, ExprId>,
     /// Every owner with expressions, in the order they were resolved: the
-    /// functions in declaration order, each with its header type positions
-    /// before its body, then the extern functions, then the compile-time
-    /// blocks.
+    /// declarations in source order, each function with its header type
+    /// positions before its body and each class with its members in member
+    /// order, then the compile-time blocks; the left sides of the paths of
+    /// an owner follow it.
     owner_list: Vec<Owner>,
     /// What each name expression with a declared name denotes, also a
     /// type. Undeclared names are not included.
     names: HashMap<ExprId, Definition>,
+    /// What the left side of each path denotes if it is a single name with
+    /// a declared name.
+    type_names: HashMap<TypeExprId, Definition>,
+    /// The left side of each path with its path.
+    lefts: HashMap<TypeExprId, Left>,
+    /// The declared class that encloses each owner inside a class.
+    classes: HashMap<Owner, ClassId>,
     /// The context of every expression of every body.
     contexts: HashMap<ExprId, Context>,
     /// The initializer of every binding of every body.
@@ -191,8 +373,9 @@ pub(crate) struct BodyScopes {
     /// For each name that denotes a parameter in a compile-time context
     /// (`E0054`), the node whose `comptime` starts the context: the
     /// `comptime let` statement whose initializer contains it, or else the
-    /// outermost `comptime` expression around it. A `comptime` nested in
-    /// the initializer (`E0037`) does not start the context.
+    /// outermost `comptime` expression around it, or the path whose left
+    /// side contains it. A `comptime` nested in the initializer (`E0037`)
+    /// does not start the context.
     compile_time_starts: HashMap<ExprId, NodeId>,
     /// The expressions in an unsafe context (decision
     /// 0017-first-output-slice, §4): those inside an unsafe block, nested
@@ -200,22 +383,71 @@ pub(crate) struct BodyScopes {
     unsafe_exprs: HashSet<ExprId>,
 }
 
+/// The left side of a path (decision 0020-classes-and-type-values, §8): a
+/// type position in a compile-time context.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Left {
+    /// The path.
+    pub(crate) path: ExprId,
+    /// The owner of the path.
+    pub(crate) parent: Owner,
+    /// The node whose `comptime` starts the compile-time context of the
+    /// left side: the `comptime let` statement or the `comptime` expression
+    /// around the path, or else the path itself.
+    pub(crate) start: NodeId,
+    /// The evaluation that evaluates the left side, if it contains a call,
+    /// as a nested evaluation without a unit of its own (owner preference 2
+    /// on #333), or `None` if the left side is a site of its own: a left
+    /// side in a runtime context of a function body.
+    pub(crate) anchor: Option<Anchor>,
+}
+
+/// The evaluation that a left side of a path inside a compile-time context
+/// belongs to: an evaluation site, or the run of a compile-time block.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Anchor {
+    /// An evaluation site: a transfer, a binding or a type position.
+    Site(EvaluationSite),
+    /// The run of a compile-time block.
+    Block(ComptimeBlockId),
+}
+
+/// One root expression to resolve: the expression, its owner, its context
+/// and the node whose `comptime` starts a compile-time context.
+type Pending = (ExprId, Owner, Context, Option<NodeId>);
+
 impl BodyScopes {
-    /// Resolves the names of all function bodies and compile-time blocks of
-    /// the database's input.
+    /// Resolves the names of all function bodies, static functions, field
+    /// types and compile-time blocks of the database's input.
     pub(crate) fn build(db: &Database) -> Self {
         let ast = db.program_now();
         let mut scopes = Self::default();
-        for (id, function) in ast.functions() {
-            scopes.header(db, Callable::Function(id));
-            if let Some(block) = ast.block(function.body()) {
-                let params = params(ast, function);
-                scopes.owner_list.push(Owner::Function(id));
-                scopes.body(db, block, Owner::Function(id), Context::Runtime, &params);
+        for decl in ast.decls() {
+            match decl {
+                DeclId::Function(id) => scopes.function(db, id, None),
+                DeclId::ExternFunction(id) => scopes.header(db, Callable::Extern(id), None),
+                DeclId::Class(class) => {
+                    let Some(node) = ast.class(class).filter(|class| !class.is_anonymous()) else {
+                        continue;
+                    };
+                    for &member in node.members() {
+                        match member {
+                            MemberId::Field(field) => {
+                                if let Some(field) = ast.field(field) {
+                                    scopes.type_position(db, field.ty(), Some(class));
+                                }
+                            }
+                            MemberId::Function(function) => {
+                                scopes.function(db, function, Some(class));
+                            }
+                            // Class-level blocks are not supported yet
+                            // (`E0023`); their bodies are not resolved.
+                            MemberId::ComptimeBlock(_) => {}
+                        }
+                    }
+                }
+                DeclId::ComptimeBlock(_) => {}
             }
-        }
-        for (id, _) in ast.extern_functions() {
-            scopes.header(db, Callable::Extern(id));
         }
         for (id, comptime) in ast.comptime_blocks() {
             if let Some(block) = ast.block(comptime.body()) {
@@ -223,7 +455,7 @@ impl BodyScopes {
                 scopes.body(
                     db,
                     block,
-                    Owner::Block(id),
+                    (Owner::Block(id), None),
                     Context::CompileTime,
                     &HashMap::new(),
                 );
@@ -232,36 +464,68 @@ impl BodyScopes {
         scopes
     }
 
-    /// Resolves the names of the type positions of the header of
-    /// `callable` that are not single names, each in a compile-time context
-    /// with nothing but the file's namespace in scope.
-    fn header(&mut self, db: &Database, callable: Callable) {
+    /// Resolves the names of the header and the body of the function
+    /// `function`, a static function of `class` if it is given.
+    fn function(&mut self, db: &Database, function: FunctionId, class: Option<ClassId>) {
         let ast = db.program_now();
-        let bindings = HashMap::new();
-        let params = HashMap::new();
-        let scope = Scope {
-            bindings: &bindings,
-            params: &params,
+        self.header(db, Callable::Function(function), class);
+        let Some(node) = ast.function(function) else {
+            return;
         };
-        for type_expr in header_types(ast, callable) {
-            if let Some(expr) = type_position_expr(ast, type_expr) {
-                let owner = Owner::TypePosition(type_expr);
-                self.owner_list.push(owner);
-                self.walk(db, expr, owner, (Context::CompileTime, None), &scope);
+        if let Some(block) = ast.block(node.body()) {
+            let params = params(ast, node);
+            let owner = Owner::Function(function);
+            self.owner_list.push(owner);
+            if let Some(class) = class {
+                self.classes.insert(owner, class);
             }
+            self.body(db, block, (owner, class), Context::Runtime, &params);
         }
     }
 
-    /// Resolves the names of the body `block`, whose expression statements
-    /// and tail expression are in the context `context`: a runtime context
-    /// in a function body (decision 0013-compile-time-blocks, §3), a
+    /// Resolves the names of the type positions of the header of
+    /// `callable` that are not single names, each in a compile-time context
+    /// with nothing but the file's namespace and the `This` of `class` in
+    /// scope.
+    fn header(&mut self, db: &Database, callable: Callable, class: Option<ClassId>) {
+        for type_expr in header_types(db.program_now(), callable) {
+            self.type_position(db, type_expr, class);
+        }
+    }
+
+    /// Resolves the names of the type position `type_expr` of a header or a
+    /// field if it is not a single name, in a compile-time context with
+    /// nothing but the file's namespace and the `This` of `class` in scope.
+    fn type_position(&mut self, db: &Database, type_expr: TypeExprId, class: Option<ClassId>) {
+        let Some(expr) = type_position_expr(db.program_now(), type_expr) else {
+            return;
+        };
+        let bindings = HashMap::new();
+        let params = HashMap::new();
+        let scope = Scope {
+            this: class,
+            bindings: &bindings,
+            params: &params,
+        };
+        let owner = Owner::TypePosition(type_expr);
+        self.owner_list.push(owner);
+        if let Some(class) = class {
+            self.classes.insert(owner, class);
+        }
+        self.walk(db, (expr, owner, Context::CompileTime, None), &scope);
+    }
+
+    /// Resolves the names of the body `block` of `owner`, inside the class
+    /// `class` if it is given, whose expression statements and tail
+    /// expression are in the context `context`: a runtime context in a
+    /// function body (decision 0013-compile-time-blocks, §3), a
     /// compile-time context in a compile-time block (§1). `params` are the
     /// parameters of the function, by name.
     fn body(
         &mut self,
         db: &Database,
         block: &Block,
-        owner: Owner,
+        (owner, class): (Owner, Option<ClassId>),
         context: Context,
         params: &HashMap<&str, ParamId>,
     ) {
@@ -277,14 +541,18 @@ impl BodyScopes {
                     initializer,
                 }) => {
                     let scope = Scope {
+                        this: class,
                         bindings: &bindings,
                         params,
                     };
                     self.walk(
                         db,
-                        *initializer,
-                        owner,
-                        (Context::CompileTime, Some(statement.into())),
+                        (
+                            *initializer,
+                            owner,
+                            Context::CompileTime,
+                            Some(statement.into()),
+                        ),
                         &scope,
                     );
                     self.initializers.insert(*binding, *initializer);
@@ -294,107 +562,176 @@ impl BodyScopes {
                 }
                 Some(Stmt::Expr { expr }) => {
                     let scope = Scope {
+                        this: class,
                         bindings: &bindings,
                         params,
                     };
-                    self.walk(db, *expr, owner, (context, None), &scope);
+                    self.walk(db, (*expr, owner, context, None), &scope);
                 }
                 None => {}
             }
         }
         if let Some(tail) = block.tail() {
             let scope = Scope {
+                this: class,
                 bindings: &bindings,
                 params,
             };
-            self.walk(db, tail, owner, (context, None), &scope);
+            self.walk(db, (tail, owner, context, None), &scope);
         }
     }
 
-    /// Resolves the names of the expression `root` of `owner` in the context
-    /// `context` with the names of `scope` in scope, and records the owner
-    /// and the context of it and its subexpressions. `start` is the node whose `comptime` starts
-    /// the context if it is a compile-time context of a function body: the
-    /// `comptime let` statement of an initializer, which also starts the
-    /// context of every `comptime` nested in it.
+    /// Resolves the names of the root expression `root` of `owner` in the
+    /// context `context` with the names of `scope` in scope, and records the
+    /// owner, the root and the context of it and its subexpressions. `start`
+    /// is the node whose `comptime` starts the context if it is a
+    /// compile-time context of a function body: the `comptime let` statement
+    /// of an initializer, which also starts the context of every `comptime`
+    /// nested in it, or the path whose left side is resolved.
     ///
     /// The operand of a `comptime` expression is a compile-time context, so
     /// the walk tracks the outermost `comptime` expression it is inside of
     /// from its `Enter` to its `Exit` event; a nested `comptime` (reported
-    /// by the parser) stays in the compile-time context. The [`ExprWalk`]
-    /// does not recurse, so deeply nested expressions cannot overflow the
-    /// call stack.
-    fn walk(
-        &mut self,
-        db: &Database,
-        root: ExprId,
-        owner: Owner,
-        (context, start): (Context, Option<NodeId>),
-        scope: &Scope<'_, '_>,
-    ) {
+    /// by the parser) stays in the compile-time context. The left side of a
+    /// path is a type position in a compile-time context: a single name is
+    /// resolved in place, and an expression is resolved afterwards as an
+    /// owner of its own, with the same names in scope. The [`ExprWalk`] does
+    /// not recurse and the left sides wait in a work list, so deeply nested
+    /// expressions cannot overflow the call stack.
+    fn walk(&mut self, db: &Database, root: Pending, scope: &Scope<'_, '_>) {
         let ast = db.program_now();
-        // The outermost `comptime` expression that the walk is inside of.
-        let mut outermost_comptime = None;
-        // The number of unsafe blocks that the walk is inside of.
-        let mut unsafe_depth: usize = 0;
-        for event in ExprWalk::new(ast, root) {
-            let id = match event {
-                WalkEvent::Enter(id) => id,
-                WalkEvent::Exit(id) => {
-                    if outermost_comptime == Some(id) {
-                        outermost_comptime = None;
-                    }
-                    if let Some(Expr::Unsafe { .. }) = ast.expr(id) {
-                        unsafe_depth = unsafe_depth.saturating_sub(1);
-                    }
-                    continue;
-                }
-            };
-            let context = if outermost_comptime.is_some() {
-                Context::CompileTime
-            } else {
-                context
-            };
-            self.contexts.insert(id, context);
-            self.owners.insert(id, owner);
-            if unsafe_depth > 0 {
-                self.unsafe_exprs.insert(id);
-            }
-            match ast.expr(id) {
-                Some(Expr::Name(name)) => {
-                    let definition = scope.lookup(name).or_else(|| db.lookup_now(name));
-                    if let Some(definition) = definition {
-                        if let Definition::Param(_) = definition
-                            && let Some(start) =
-                                start.or_else(|| outermost_comptime.map(NodeId::from))
-                        {
-                            self.compile_time_starts.insert(id, start);
+        let mut work = vec![root];
+        while let Some((root, owner, context, start)) = work.pop() {
+            // The outermost `comptime` expression that the walk is inside of.
+            let mut outermost_comptime = None;
+            // The number of unsafe blocks that the walk is inside of.
+            let mut unsafe_depth: usize = 0;
+            for event in ExprWalk::new(ast, root) {
+                let id = match event {
+                    WalkEvent::Enter(id) => id,
+                    WalkEvent::Exit(id) => {
+                        if outermost_comptime == Some(id) {
+                            outermost_comptime = None;
                         }
-                        self.names.insert(id, definition);
+                        if let Some(Expr::Unsafe { .. }) = ast.expr(id) {
+                            unsafe_depth = unsafe_depth.saturating_sub(1);
+                        }
+                        continue;
                     }
+                };
+                let context = if outermost_comptime.is_some() {
+                    Context::CompileTime
+                } else {
+                    context
+                };
+                self.contexts.insert(id, context);
+                self.owners.insert(id, owner);
+                self.roots.insert(id, root);
+                if unsafe_depth > 0 {
+                    self.unsafe_exprs.insert(id);
                 }
-                Some(Expr::Comptime { .. }) => {
-                    outermost_comptime.get_or_insert(id);
+                let start = start.or_else(|| outermost_comptime.map(NodeId::from));
+                match ast.expr(id) {
+                    Some(Expr::Name(name)) => {
+                        if let Some(definition) = scope.resolve(db, name) {
+                            if let Definition::Param(_) = definition
+                                && let Some(start) = start
+                            {
+                                self.compile_time_starts.insert(id, start);
+                            }
+                            self.names.insert(id, definition);
+                        }
+                    }
+                    Some(Expr::Comptime { .. }) => {
+                        outermost_comptime.get_or_insert(id);
+                    }
+                    Some(Expr::Unsafe { .. }) => unsafe_depth = unsafe_depth.saturating_add(1),
+                    Some(Expr::Path { left, .. }) => {
+                        let anchor = self.anchor(owner, context, start);
+                        let start = start.unwrap_or_else(|| id.into());
+                        self.lefts.insert(
+                            *left,
+                            Left {
+                                path: id,
+                                parent: owner,
+                                start,
+                                anchor,
+                            },
+                        );
+                        match ast.type_expr(*left) {
+                            Some(TypeExpr::Name(name)) => {
+                                if let Some(definition) = scope.resolve(db, name) {
+                                    self.type_names.insert(*left, definition);
+                                }
+                            }
+                            Some(TypeExpr::Expr(expr)) => {
+                                let left_owner = Owner::TypePosition(*left);
+                                self.owner_list.push(left_owner);
+                                if let Some(class) = scope.this {
+                                    self.classes.insert(left_owner, class);
+                                }
+                                work.push((*expr, left_owner, Context::CompileTime, Some(start)));
+                            }
+                            Some(TypeExpr::Error) | None => {}
+                        }
+                    }
+                    Some(
+                        Expr::Call { .. }
+                        | Expr::IntLiteral(_)
+                        | Expr::Unit
+                        | Expr::TokenSequence(_)
+                        | Expr::Class(_)
+                        | Expr::Error,
+                    )
+                    | None => {}
                 }
-                Some(Expr::Unsafe { .. }) => unsafe_depth = unsafe_depth.saturating_add(1),
-                Some(
-                    Expr::Call { .. }
-                    | Expr::IntLiteral(_)
-                    | Expr::Unit
-                    | Expr::TokenSequence(_)
-                    | Expr::Path { .. }
-                    | Expr::Class(_)
-                    | Expr::Error,
-                )
-                | None => {}
             }
         }
     }
 
+    /// The evaluation that evaluates the left side of a path of `owner` in
+    /// the context `context` whose compile-time context `start` starts, or
+    /// `None` if the left side is a site of its own (see [`Left::anchor`]).
+    fn anchor(&self, owner: Owner, context: Context, start: Option<NodeId>) -> Option<Anchor> {
+        match owner {
+            Owner::Function(_) => match (context, start) {
+                (Context::CompileTime, Some(NodeId::Stmt(statement))) => {
+                    Some(Anchor::Site(EvaluationSite::Binding(statement)))
+                }
+                (Context::CompileTime, Some(NodeId::Expr(transfer))) => {
+                    Some(Anchor::Site(EvaluationSite::Transfer(transfer)))
+                }
+                (Context::Runtime | Context::CompileTime, _) => None,
+            },
+            Owner::Block(block) => Some(Anchor::Block(block)),
+            Owner::TypePosition(type_expr) => Some(
+                self.lefts
+                    .get(&type_expr)
+                    .and_then(|left| left.anchor)
+                    .unwrap_or(Anchor::Site(EvaluationSite::Type(type_expr))),
+            ),
+        }
+    }
+
     /// The owner of the expression `expr`, or `None` if it is not part of a
-    /// body or a header type position.
+    /// body or a type position.
     pub(crate) fn owner(&self, expr: ExprId) -> Option<Owner> {
         self.owners.get(&expr).copied()
+    }
+
+    /// The root expression of the expression `expr`, or `None` if it is not
+    /// part of a body or a type position.
+    pub(crate) fn root(&self, expr: ExprId) -> Option<ExprId> {
+        self.roots.get(&expr).copied()
+    }
+
+    /// Every root expression, each once, in no particular order.
+    pub(crate) fn all_roots(&self) -> impl Iterator<Item = ExprId> {
+        self.roots
+            .values()
+            .copied()
+            .collect::<HashSet<ExprId>>()
+            .into_iter()
     }
 
     /// Every owner with expressions, in the order they were resolved.
@@ -406,6 +743,50 @@ impl BodyScopes {
     /// name is not declared or `expr` is not a name expression of a body.
     pub(crate) fn name(&self, expr: ExprId) -> Option<&Definition> {
         self.names.get(&expr)
+    }
+
+    /// What the left side `type_expr` of a path denotes if it is a single
+    /// name, or `None` if the name is not declared or `type_expr` is no such
+    /// left side.
+    pub(crate) fn type_name(&self, type_expr: TypeExprId) -> Option<&Definition> {
+        self.type_names.get(&type_expr)
+    }
+
+    /// The left side `type_expr` of a path, or `None` if it is none.
+    pub(crate) fn left(&self, type_expr: TypeExprId) -> Option<&Left> {
+        self.lefts.get(&type_expr)
+    }
+
+    /// The left sides of all paths with their paths, in no particular
+    /// order.
+    pub(crate) fn lefts(&self) -> impl Iterator<Item = (TypeExprId, &Left)> {
+        self.lefts
+            .iter()
+            .map(|(&type_expr, left)| (type_expr, left))
+    }
+
+    /// The declared class that encloses `owner`, or `None` outside every
+    /// class.
+    pub(crate) fn class(&self, owner: Owner) -> Option<ClassId> {
+        self.classes.get(&owner).copied()
+    }
+
+    /// The function whose body contains `owner`: the function itself for a
+    /// body, the function whose body contains the path for a left side of a
+    /// path, and `None` for a compile-time block and the type positions of
+    /// headers and fields.
+    pub(crate) fn body_function(&self, mut owner: Owner) -> Option<FunctionId> {
+        // Each left side belongs to a path of an owner resolved before it,
+        // so the walk ends; the bound only guards against an inconsistent
+        // map.
+        for _ in 0..=self.lefts.len() {
+            match owner {
+                Owner::Function(function) => return Some(function),
+                Owner::Block(_) => return None,
+                Owner::TypePosition(type_expr) => owner = self.lefts.get(&type_expr)?.parent,
+            }
+        }
+        None
     }
 
     /// The context of the expression `expr`, or `None` if it is not part of
@@ -428,16 +809,19 @@ impl BodyScopes {
 
     /// The node whose `comptime` starts the compile-time context of the
     /// name expression `expr`, which denotes a parameter: a `comptime`
-    /// expression or a `comptime let` statement. `None` if `expr` is not a
-    /// name of a parameter in a compile-time context.
+    /// expression, a `comptime let` statement or a path. `None` if `expr` is
+    /// not a name of a parameter in a compile-time context.
     pub(crate) fn compile_time_start(&self, expr: ExprId) -> Option<NodeId> {
         self.compile_time_starts.get(&expr).copied()
     }
 }
 
 /// The names in scope at an expression of a function body, before the
-/// file's namespace: the bindings and the parameters.
+/// file's namespace: `This` inside a class, the bindings and the
+/// parameters.
 struct Scope<'names, 'ast> {
+    /// The class that `This` denotes, or `None` outside every class.
+    this: Option<ClassId>,
     /// The bindings in scope, by name; a later binding replaces an earlier
     /// one of the same name.
     bindings: &'names HashMap<&'ast str, BindingId>,
@@ -446,13 +830,20 @@ struct Scope<'names, 'ast> {
 }
 
 impl Scope<'_, '_> {
-    /// What `name` denotes among the bindings, then the parameters, or
-    /// `None` if neither declares it.
-    fn lookup(&self, name: &str) -> Option<Definition> {
-        self.bindings
-            .get(name)
-            .map(|&binding| Definition::Binding(binding))
+    /// What `name` denotes: `This` inside a class, then the bindings, then
+    /// the parameters, then the file's namespace and the built-in scope;
+    /// `None` if nothing declares it.
+    fn resolve(&self, db: &Database, name: &str) -> Option<Definition> {
+        self.this
+            .filter(|_| name == THIS)
+            .map(Definition::Class)
+            .or_else(|| {
+                self.bindings
+                    .get(name)
+                    .map(|&binding| Definition::Binding(binding))
+            })
             .or_else(|| self.params.get(name).map(|&param| Definition::Param(param)))
+            .or_else(|| db.lookup_now(name))
     }
 }
 

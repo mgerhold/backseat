@@ -1,0 +1,17 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: analyzed.rendered()
+---
+[E0001] Error: no `main` function found
+   ╭─[ classes.bs:2:42 ]
+   │
+ 2 │ class Q { function main() ~> I32 { 0 } }
+   │                                          │ 
+   │                                          ╰─ expected a `main` function in this file
+   │ 
+   │ Help: add `function main() ~> I32 { … }`
+   │ 
+   │ Note 1: `P::main` is a static function of `P`, not the entry point
+   │ 
+   │ Note 2: `Q::main` is a static function of `Q`, not the entry point
+───╯

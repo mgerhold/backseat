@@ -1,0 +1,8 @@
+# A static `main` beside the entry point: its symbol `P::main` collides neither with the entry
+# point nor with the C `main` wrapper (decision 0020-classes-and-type-values, §13).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 3

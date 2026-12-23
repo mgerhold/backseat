@@ -1,0 +1,16 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: analyzed.rendered()
+---
+[E0023] Error: injecting classes is not supported yet
+   ╭─[ inject.bs:3:15 ]
+   │
+ 2 │ comptime {
+   │ ────┬───  
+   │     ╰───── evaluated at compile time here
+ 3 │     inject(`{ class Early { a: I32; } function c() ~> I32 { 2 } }`);
+   │     ────────────┬──────────────────┬───────────────────────────────  
+   │                 ╰──────────────────────────────────────────────────── not supported yet
+   │                                    │                                 
+   │                                    ╰───────────────────────────────── these tokens are injected here
+───╯

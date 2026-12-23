@@ -113,19 +113,18 @@ fn collapse(stack: &[FrameInfo]) -> Vec<(Option<FuncId>, usize)> {
 }
 
 /// The name of the function of a stack entry: `main` for the entry frame, otherwise the name of
-/// the function of `db` with the BIR function ID ([`Database::function_of`]), or its ID if it has
-/// no name.
+/// the function of `db` with the BIR function ID ([`Database::function_of`]), qualified for a
+/// static function (`Point::seen`), or its ID if it has no name.
 fn function_name(db: &Database, function: Option<FuncId>) -> String {
     let Some(id) = function else {
         return String::from("main");
     };
-    // The run has constructed the program, so the query is not canceled.
+    // The run has constructed the program, so the queries are not canceled.
     db.function_of(id)
         .ok()
         .flatten()
-        .and_then(|function| db.ast().function(function))
-        .and_then(|function| function.name())
-        .map_or_else(|| id.to_string(), |name| name.text().to_owned())
+        .and_then(|function| db.function_name(function).ok().flatten())
+        .unwrap_or_else(|| id.to_string())
 }
 
 #[cfg(test)]
