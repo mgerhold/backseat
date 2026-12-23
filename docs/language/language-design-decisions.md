@@ -340,7 +340,7 @@ export function consume_token(token: Token) { /* ... */ }
 
 ## 13. Reflection and type inspection
 
-> **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): four intrinsics over `Type` values, `field_count`, `FieldType`, `field_name` and `same_type` (`FieldType` uppercase since [decision 0020](../decisions/0020-classes-and-type-values.md#10-naming-convention), because it produces a type), instead of the reflection hierarchy below; they inspect and do not edit.
+> **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): four intrinsics over `Type` values, `field_count`, `FieldType`, `field_name` and `same_type` (`FieldType` uppercase since [decision 0020](../decisions/0020-classes-and-type-values.md#10-naming-convention), because it produces a type), instead of the reflection hierarchy below; they inspect and do not edit. Their details (BIR, host methods, `E0056`) are decided in [decision 0021](../decisions/0021-reflection.md#1-the-reflection-intrinsics).
 
 - Reflection returns a general `std::MetaInfo` value or equivalent base reflection abstraction, with **specialized reflected information** such as `TypeInfo`, `ClassInfo`, `FunctionInfo`, `FieldInfo`, and `ModuleInfo`.
 - The caller may need to **pattern-match** the general reflection result to establish that it is a particular kind of entity before accessing kind-specific properties.
@@ -382,7 +382,7 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 
 > **Milestone 3a subset** decided in [decision 0016](../decisions/0016-token-sequences-and-inject.md): token-sequence literals `` `{ … }` `` whose contents stay unparsed tokens, of the compile-time-only built-in type `TokenSequence` (both spellings provisional), which functions may return and `comptime let` may bind but which can't be transferred to runtime; `inject(tokens: TokenSequence) ~> Unit` injects one or more function declarations at the originating compile-time block, and only while a block runs; duplicates fail the block; compile-time blocks run first, in source order, and a name injected only by a later block is an unresolved name with a note; ordinary `comptime` expressions are evaluated after all blocks; generated names resolve at the injection site, without hygiene. Rules fixed by decisions [0013](../decisions/0013-compile-time-blocks.md), [0014](../decisions/0014-transactions-and-compile-time-blocks.md) and [0015](../decisions/0015-capability-gate.md) are cited there.
 
-> **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): `$(…)` inside a token-sequence literal splices a compile-time value (`I32`, `TokenSequence` or a named type; provisional spelling); `inject` in a class-level compile-time block inserts fields and static functions into the class.
+> **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): `$(…)` inside a token-sequence literal splices a compile-time value (`I32`, `TokenSequence` or a named type; provisional spelling); `inject` in a class-level compile-time block inserts fields and static functions into the class. [Decision 0021](../decisions/0021-reflection.md#3-the-splice-token) fixes the token `$(`, what may be spliced (`E0057`) and the provenance of spliced tokens.
 
 - Compile-time code can create, inspect, combine, transform, and reuse **token sequences**.
 - `inject(...)` is presented as a compile-time-only **function/intrinsic**, not special statement syntax; it can only be called from within `comptime` execution.
@@ -404,7 +404,7 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 
 ## 16. Classes, modules, and lifecycle hooks
 
-> **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): classes with fields, class-level compile-time blocks and static functions (called `Point::seen()`), without instances; a class is built sequentially, so a block sees the members written before it and earlier injections, while a module-level block sees all written declarations and earlier injections. Hooks follow in Milestone 3c.
+> **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): classes with fields, class-level compile-time blocks and static functions (called `Point::seen()`), without instances; a class is built sequentially, so a block sees the members written before it and earlier injections, while a module-level block sees all written declarations and earlier injections. [Decision 0021](../decisions/0021-reflection.md#10-the-state-of-a-partially-built-class) fixes the state of a partially built class: its written members up to its first unfinished block plus its injections, with field types fixed once in source order. Hooks follow in Milestone 3c.
 
 - Compile-time hooks may observe and customize **class and module lifecycle events**.
 - Hook registration is **explicit opt-in**, using compile-time library calls and reflected class/module handles rather than magic implicit behavior.
