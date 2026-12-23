@@ -510,7 +510,8 @@
 //!   `Type` is compile-time-only. In the runtime call graph, a call of it is
 //!   `E0048` (note: `` `Make` returns a `Type`, which exists only at compile
 //!   time``; help: ``call it in a type position, e.g. `x: Make()`, or inside
-//!   `comptime` ``), as is a type name used as a value (`a type can only be
+//!   `comptime` ``, or ``call it inside `comptime` `` for a function that
+//!   takes but does not return a type), as is a type name used as a value (`a type can only be
 //!   used as a value at compile time`, label "used as a value at runtime
 //!   here", help: ``a type can be used in a type position or inside
 //!   `comptime` ``). A function whose signature also involves
@@ -662,7 +663,7 @@
 //!
 //! | Code | Problem | Message | Primary label | Secondary labels |
 //! | --- | --- | --- | --- | --- |
-//! | `E0048` | A call of a compile-time-only function reachable at runtime | `` `make` can only be called at compile time`` (notes: ``runtime call chain: main → emit``, `` `make` returns a `TokenSequence`, which exists only at compile time`` and, for its first `TokenSequence` parameter, `` `make` has the parameter `t` of type `TokenSequence`, which exists only at compile time``; help: ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = make();` ``, with `value` for a function that does not return a token sequence and `make(…)` for a function with parameters; for a function whose signature involves `Type` but not `TokenSequence`: ``call it in a type position, e.g. `x: Make()`, or inside `comptime` ``) | the call: "called at runtime here" | each call of the runtime chain, innermost first, at most 8: "`emit` is called at runtime here" |
+//! | `E0048` | A call of a compile-time-only function reachable at runtime | `` `make` can only be called at compile time`` (notes: ``runtime call chain: main → emit``, `` `make` returns a `TokenSequence`, which exists only at compile time`` and, for its first `TokenSequence` parameter, `` `make` has the parameter `t` of type `TokenSequence`, which exists only at compile time``; help: ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = make();` ``, with `value` for a function that does not return a token sequence and `make(…)` for a function with parameters; for a function whose signature involves `Type` but not `TokenSequence`: ``call it in a type position, e.g. `x: Make()`, or inside `comptime` `` if it returns `Type`, otherwise ``call it inside `comptime` ``) | the call: "called at runtime here" | each call of the runtime chain, innermost first, at most 8: "`emit` is called at runtime here" |
 //! | `E0048` | A type used as a value reachable at runtime (see [Type values](#type-values)) | `a type can only be used as a value at compile time` (note: the runtime call chain; help: ``a type can be used in a type position or inside `comptime` ``) | the name: "used as a value at runtime here" | as above |
 //! | `E0048` | A token-sequence literal reachable at runtime | `a token sequence can only be created at compile time` (note: the runtime call chain; help: `create it in a function that only compile-time code calls`) | the literal: "created at runtime here" | as above |
 //! | `E0048` | A call of an intrinsic reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is not `main`, has no parameters and returns `I32`, otherwise the call itself) | the call: "called at runtime here" | as above |

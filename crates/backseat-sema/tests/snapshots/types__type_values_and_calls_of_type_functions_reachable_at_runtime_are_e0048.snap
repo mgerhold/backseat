@@ -47,7 +47,7 @@ expression: analyzed.rendered()
    │                          ────┬───  
    │                              ╰───── `helper` is called at runtime here
    │ 
-   │ Help: call it in a type position, e.g. `x: take(…)`, or inside `comptime`
+   │ Help: call it inside `comptime`
    │ 
    │ Note 1: runtime call chain: main → helper
    │ 

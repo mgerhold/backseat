@@ -389,11 +389,17 @@ fn diagnostic(
             }
             let args = if has_params(db, callee) { "…" } else { "" };
             if involves_only_type(db, callee) {
-                // Owner review of #352: a type is used where a type is
-                // expected, or in compile-time code.
-                return diagnostic.with_help(format!(
-                    "call it in a type position, e.g. `x: {name}({args})`, or inside `comptime`"
-                ));
+                // Owner review of #352: a function that returns a type is
+                // called where a type is expected, or in compile-time code;
+                // one that only takes types, in compile-time code.
+                return diagnostic.with_help(if return_type == Some(Type::Type) {
+                    format!(
+                        "call it in a type position, e.g. `x: {name}({args})`, or inside \
+                         `comptime`"
+                    )
+                } else {
+                    "call it inside `comptime`".to_owned()
+                });
             }
             let binding = if return_type == Some(Type::TokenSequence) {
                 "tokens"

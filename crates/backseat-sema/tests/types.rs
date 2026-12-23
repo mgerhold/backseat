@@ -238,10 +238,7 @@ fn type_values_and_calls_of_type_functions_reachable_at_runtime_are_e0048() {
         make.help(),
         ["call it in a type position, e.g. `x: Make()`, or inside `comptime`"]
     );
-    assert_eq!(
-        take.help(),
-        ["call it in a type position, e.g. `x: take(…)`, or inside `comptime`"]
-    );
+    assert_eq!(take.help(), ["call it inside `comptime`"]);
     assert_eq!(
         make.notes(),
         [
@@ -846,4 +843,30 @@ fn an_anonymous_class_with_a_syntax_error_is_reported_only_by_it() {
     );
     // The class without a syntax error is the last one.
     assert_eq!(analyzed.labels(&diagnostics[1]).0, (1, 50));
+}
+
+#[test]
+fn the_type_position_help_is_only_for_functions_that_return_a_type() {
+    // Owner clarification on #352: a function that only takes types is called inside
+    // `comptime`; one that returns a type also in a type position.
+    let analyzed = Analyzed::parse(
+        "types.bs",
+        "function Wrap(T: Type) ~> Type { T }\n\
+         function size(T: Type) ~> I32 { 4 }\n\
+         function main() ~> I32 { Wrap(I32); size(I32) }\n",
+    );
+    let helps: Vec<Vec<String>> = analyzed
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic.help().to_vec())
+        .collect();
+    assert_eq!(
+        helps,
+        [
+            vec!["call it in a type position, e.g. `x: Wrap(…)`, or inside `comptime`".to_owned()],
+            vec!["call it inside `comptime`".to_owned()],
+        ]
+    );
 }
