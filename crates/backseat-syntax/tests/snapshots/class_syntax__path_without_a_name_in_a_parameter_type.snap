@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"function f(a: Box::, b: I32) ~> I32 {{ 0 }}\\n{MAIN}\"))"
+---
+[E0021] expected a name, found `,` @ 1:20 ","
+  label: expected a name

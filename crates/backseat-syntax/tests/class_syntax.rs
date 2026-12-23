@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use backseat_base::{FileId, SourceMap, TextSize};
 use backseat_diagnostics::Diagnostic;
-use backseat_syntax::cst::{Expr, Member, Type};
+use backseat_syntax::cst::{ArgumentList, AstNode as _, Expr, Member, TokenSequence, Type};
 use backseat_syntax::{Parse, SyntaxKind, lex, parse, parse_members};
 
 /// The reference program of Milestone 3b, `examples/reflect.bs` (decision
@@ -479,4 +479,115 @@ fn member_entry_point_over_no_tokens() {
     assert_eq!(parse.members().unwrap().members().count(), 0);
     // A file parse has no members root.
     assert!(parsed("").1.members().is_none());
+}
+
+#[test]
+fn typed_views_of_the_new_nodes() {
+    let text = "class A { x: I32; function f() ~> I32 { 0 } comptime { \
+                inject(`{ $(g(1)) `{ $(h) }` }`); } }\n\
+                function main() ~> I32 { pick(class { y: I32; }, unit, `{ }`) }\n";
+    let (_, parse) = parsed(text);
+    assert_eq!(parse.diagnostics().as_slice(), []);
+    let root = parse.syntax();
+
+    // Members and type positions cast only from their own kinds, and their
+    // syntax is the node they were cast from.
+    let class = parse.source_file().classes().next().unwrap();
+    assert_eq!(class.class_kw().unwrap().text(), "class");
+    for member in class.body().unwrap().members() {
+        assert!(Member::can_cast(member.syntax().kind()));
+        assert_eq!(Member::cast(member.syntax().clone()), Some(member.clone()));
+    }
+    assert!(!Member::can_cast(SyntaxKind::Class));
+    assert_eq!(Member::cast(class.syntax().clone()), None);
+    let field_type = root.descendants().find_map(Type::cast).unwrap();
+    assert_eq!(field_type.syntax().to_string(), "I32");
+    assert!(Type::can_cast(SyntaxKind::TypeExpr) && !Type::can_cast(SyntaxKind::Path));
+    assert_eq!(Type::cast(class.syntax().clone()), None);
+
+    // A splice belongs to the innermost literal (decision 0021, §4).
+    let literal = root.descendants().find_map(TokenSequence::cast).unwrap();
+    let splices: Vec<_> = literal.splices().collect();
+    let [splice] = splices.as_slice() else {
+        panic!("{splices:#?}");
+    };
+    assert_eq!(splice.open().unwrap().text(), "$(");
+    assert!(matches!(splice.expression(), Some(Expr::Call(_))));
+    assert_eq!(splice.r_paren().unwrap().text(), ")");
+
+    // The arguments of `pick`: an anonymous class, `unit` and a literal.
+    let arguments: Vec<_> = root
+        .descendants()
+        .filter_map(ArgumentList::cast)
+        .last()
+        .unwrap()
+        .arguments()
+        .collect();
+    let [Expr::Class(anonymous), unit, tokens] = arguments.as_slice() else {
+        panic!("{arguments:#?}");
+    };
+    assert_eq!(anonymous.class_kw().unwrap().text(), "class");
+    assert_eq!(anonymous.body().unwrap().members().count(), 1);
+    for (argument, text) in [
+        (&arguments[0], "class { y: I32; }"),
+        (unit, "unit"),
+        (tokens, "`{ }`"),
+    ] {
+        assert_eq!(argument.syntax().to_string(), text);
+    }
+}
+
+#[test]
+fn unsafe_function_in_a_class() {
+    // As at the top level (decision 0017, §4): reported on `function`, and
+    // the function is a member.
+    let text = format!("class A {{\n    unsafe function f() ~> I32 {{ 0 }}\n}}\n{MAIN}");
+    insta::assert_snapshot!(report(&text));
+    let (_, parse) = parsed(&text);
+    let class = parse.source_file().classes().next().unwrap();
+    let members: Vec<_> = class.body().unwrap().members().collect();
+    assert!(
+        matches!(members.as_slice(), [Member::Function(_)]),
+        "{members:#?}"
+    );
+}
+
+#[test]
+fn path_without_a_name_in_a_parameter_type() {
+    // The parameter's first problem; the rest of the header is fine.
+    insta::assert_snapshot!(report(&format!(
+        "function f(a: Box::, b: I32) ~> I32 {{ 0 }}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn lexical_error_after_colon_colon() {
+    // The lexer reported the character; the path reports nothing more.
+    let (_, parse) = parsed("function main() ~> I32 { a::€ }");
+    let codes: Vec<_> = parse
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code().unwrap().as_str().to_owned())
+        .collect();
+    assert_eq!(codes, ["E0014"]);
+}
+
+#[test]
+fn paths_nested_too_deeply() {
+    // Each path adds a level to its left side (decision 0020, §2, "Depth"):
+    // a name and 255 paths are 256 levels, the 256th path is one too many.
+    let valid = format!("function main() ~> I32 {{ a{} }}", "::b".repeat(255));
+    assert_eq!(parsed(&valid).1.diagnostics().as_slice(), []);
+    let text = format!("function main() ~> I32 {{ a{} }}", "::b".repeat(256));
+    let (sources, parse) = parsed(&text);
+    let [diagnostic] = parse.diagnostics().as_slice() else {
+        panic!("{:#?}", parse.diagnostics());
+    };
+    assert_eq!(diagnostic.message(), "expression is nested too deeply");
+    let span = diagnostic.primary_label().unwrap().span();
+    assert_eq!(sources.resolve(span).unwrap(), "::");
+    assert_eq!(
+        usize::from(span.range().start()),
+        text.rfind("::b").unwrap()
+    );
 }
