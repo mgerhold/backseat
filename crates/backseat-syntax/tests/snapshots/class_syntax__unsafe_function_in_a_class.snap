@@ -4,4 +4,4 @@ expression: report(&text)
 ---
 [E0023] unsafe functions are not supported yet @ 2:12 "function"
   label: not supported yet
-  help: only extern functions can be unsafe: `unsafe extern function …;`
+  help: declare extern functions at the top level

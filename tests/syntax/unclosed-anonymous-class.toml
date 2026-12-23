@@ -1,0 +1,15 @@
+# An unclosed anonymous class follows the rule of a declared class (decision 0020 §2, owner
+# decision on #330): one `E0022` on its `{`. The class ends before the next `class` that starts a
+# member at its member level; the `class` of the field type `a` does not end it. The class is the
+# type of `x`, `f` ends where the class ends, `g` is a member of the class, and `B` and `main` are
+# declarations of the file.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0022"
+message = "unclosed `{`"
+line = 1
+column = 21

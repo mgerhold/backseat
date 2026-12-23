@@ -1,0 +1,8 @@
+function f(x: class { a: class { b: I32; }; c: I32;
+function g() ~> Unit { }
+
+class B { }
+
+function main() ~> I32 {
+    0
+}

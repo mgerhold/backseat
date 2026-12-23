@@ -308,6 +308,14 @@ function extern() ~> I32 { 0 }",
     "comptime { inject(`{ $(1 }`); }",
     "comptime { inject(`{ $(",
     "$(x) class A { $(y) }",
+    // Unclosed anonymous classes end before the next `class` that starts a
+    // member (decision 0020, §2).
+    "function f(x: class { a: class { b: I32; }; c: I32;\nfunction g() ~> Unit { }\nclass B { }",
+    "function f() ~> class { a: class { b: I32; };\nclass B { }",
+    "function f(x: Box(I32, class { a: I32;\nclass B { }",
+    "function f() ~> I32 { pick(class { a: class { b: I32; }; c: I32;\nclass B { }",
+    "comptime { unsafe { f(class { `{ class { }` a: I32;\nclass B { }",
+    "class A { x: class { a: class { b: I32; };\nclass B { }",
 ];
 
 /// Lexes `text` in `file` and checks every invariant of the result.
@@ -643,14 +651,24 @@ fn check_trivia_attachment(node: &SyntaxNode, text: &str) {
         !first.kind().is_trivia(),
         "{node:?} starts with trivia in {text:?}"
     );
-    // `last_token` is `None` if the node ends with an empty token group.
-    if node.last_token().is_none_or(|last| last.kind().is_trivia()) {
+    // `last_token` is `None` if the node ends with an empty token group;
+    // then the last token in preorder decides.
+    let last = node.last_token().or_else(|| {
+        node.descendants_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .last()
+    });
+    if last.is_none_or(|last| last.kind().is_trivia()) {
         let unclosed_body = node
             .descendants()
             .filter_map(Block::cast)
             .any(|block| block.r_brace().is_none());
         assert!(unclosed_body, "{node:?} ends with trivia in {text:?}");
-        assert_eq!(usize::from(node.text_range().end()), text.len());
+        assert_eq!(
+            usize::from(node.text_range().end()),
+            text.len(),
+            "{node:?} in {text:?}"
+        );
     }
 }
 

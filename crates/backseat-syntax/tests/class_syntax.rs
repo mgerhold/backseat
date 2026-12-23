@@ -591,3 +591,149 @@ fn paths_nested_too_deeply() {
         text.rfind("::b").unwrap()
     );
 }
+
+/// The members of the unclosed anonymous classes in the regression tests
+/// of unclosed anonymous classes: a field whose type is a closed anonymous
+/// class, a field and a static function, followed by a top-level class.
+const UNCLOSED_MEMBERS: &str =
+    "a: class { b: I32; }; c: I32;\nfunction g() ~> Unit { }\nclass B { }\n";
+
+/// Asserts that `text`, whose first line ends with the unclosed anonymous
+/// class `class {`, followed by [`UNCLOSED_MEMBERS`],
+/// reports only that `{` (`E0022`, decision 0020, §2), that the class has
+/// the members `a`, `c` and `g`, and that `B` is a top-level class.
+fn assert_unclosed_anonymous_class(text: &str) {
+    let column = text.find(UNCLOSED_MEMBERS).unwrap() - 1;
+    let (sources, parse) = parsed(text);
+    let mut output = String::new();
+    for diagnostic in parse.diagnostics() {
+        render_diagnostic(&sources, &mut output, diagnostic);
+    }
+    assert_eq!(
+        output,
+        format!(
+            "[E0022] unclosed `{{` @ 1:{column} \"{{\"\n  label: this `{{` is never closed\n  \
+             note: the class ends before the next `class` or at the end of the file\n  \
+             help: add a `}}` that closes the class\n"
+        ),
+        "{text:?}"
+    );
+    let root = parse.syntax();
+    let class = root
+        .descendants()
+        .find(|node| node.kind() == SyntaxKind::ClassExpr)
+        .unwrap();
+    let body = class
+        .children()
+        .find_map(backseat_syntax::cst::ClassBody::cast)
+        .unwrap();
+    assert!(body.r_brace().is_none(), "{text:?}");
+    let names: Vec<_> = body
+        .members()
+        .map(|member| match member {
+            Member::Field(field) => field.name().unwrap().text().to_owned(),
+            Member::Function(function) => function.name().unwrap().text().to_owned(),
+            Member::ComptimeBlock(_) => panic!("{text:?}"),
+        })
+        .collect();
+    assert_eq!(names, ["a", "c", "g"], "{text:?}");
+    let classes: Vec<_> = parse.source_file().classes().collect();
+    let [b] = classes.as_slice() else {
+        panic!("{classes:#?}");
+    };
+    assert_eq!(b.name().unwrap().text(), "B");
+    assert!(b.body().unwrap().r_brace().is_some());
+}
+
+#[test]
+fn unclosed_anonymous_class_in_a_parameter_type() {
+    // The class is the parameter's type, and the function ends where the
+    // class ends: no missing `)` or body is reported.
+    let text = format!("function f(x: class {{ {UNCLOSED_MEMBERS}");
+    assert_unclosed_anonymous_class(&text);
+    insta::assert_snapshot!(render(&text));
+}
+
+#[test]
+fn unclosed_anonymous_class_in_a_return_type() {
+    assert_unclosed_anonymous_class(&format!("function f() ~> class {{ {UNCLOSED_MEMBERS}"));
+}
+
+#[test]
+fn unclosed_anonymous_class_in_an_argument_group_of_a_type_position() {
+    assert_unclosed_anonymous_class(&format!(
+        "function f(x: Box(I32, class {{ {UNCLOSED_MEMBERS}"
+    ));
+}
+
+#[test]
+fn unclosed_anonymous_class_in_a_type_position_in_a_body() {
+    // The field type of an anonymous class expression in a body. Both
+    // classes are unclosed, as in a declared class: each is reported, and
+    // both end before `class B`.
+    let text = format!("function f() ~> I32 {{ class {{ x: class {{ {UNCLOSED_MEMBERS}");
+    let (sources, parse) = parsed(&text);
+    let mut output = String::new();
+    for diagnostic in parse.diagnostics() {
+        render_diagnostic(&sources, &mut output, diagnostic);
+    }
+    insta::assert_snapshot!(output);
+    let classes: Vec<_> = parse.source_file().classes().collect();
+    assert!(
+        matches!(classes.as_slice(), [b] if b.name().unwrap().text() == "B"),
+        "{classes:#?}"
+    );
+}
+
+#[test]
+fn unclosed_anonymous_class_in_an_expression() {
+    // The body ends where the class ends, and only the class is reported.
+    assert_unclosed_anonymous_class(&format!(
+        "function f() ~> I32 {{ class {{ {UNCLOSED_MEMBERS}"
+    ));
+    assert_unclosed_anonymous_class(&format!(
+        "function f() ~> I32 {{ pick(1, class {{ {UNCLOSED_MEMBERS}"
+    ));
+    assert_unclosed_anonymous_class(&format!(
+        "comptime {{ unsafe {{ f(class {{ {UNCLOSED_MEMBERS}"
+    ));
+}
+
+#[test]
+fn unclosed_anonymous_class_in_a_declared_class() {
+    // Both classes are unclosed; each ends before `class B`.
+    let text = format!("class A {{ x: class {{ {UNCLOSED_MEMBERS}");
+    insta::assert_snapshot!(report(&text));
+    let (_, parse) = parsed(&text);
+    let names: Vec<_> = parse
+        .source_file()
+        .classes()
+        .map(|class| class.name().unwrap().text().to_owned())
+        .collect();
+    assert_eq!(names, ["A", "B"]);
+}
+
+#[test]
+fn unclosed_anonymous_class_at_the_end_of_the_file() {
+    assert_eq!(
+        report("function f(x: class { a: class { b: I32; }; c: I32;"),
+        "[E0022] unclosed `{` @ 1:21 \"{\"\n  label: this `{` is never closed\n  \
+         note: the class ends before the next `class` or at the end of the file\n  \
+         help: add a `}` that closes the class\n"
+    );
+    assert_eq!(
+        report("function f() ~> I32 { f(class { a: I32;")
+            .lines()
+            .next(),
+        Some("[E0022] unclosed `{` @ 1:31 \"{\"")
+    );
+}
+
+#[test]
+fn comptime_without_a_block_in_an_anonymous_class() {
+    // As in a declared class (owner decision on #330): `E0021`, not
+    // `E0023`.
+    insta::assert_snapshot!(report(
+        "function f() ~> I32 { class { comptime f(); x: I32; } }"
+    ));
+}

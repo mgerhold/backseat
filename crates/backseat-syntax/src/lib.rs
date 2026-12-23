@@ -246,7 +246,9 @@
 //!   before `}`. The nodes that the expression stage adds inside it follow
 //!   the next rule. If the body is not closed, the group, and with it the
 //!   block and the function, extends to the end of the file, including the
-//!   trailing trivia.
+//!   trailing trivia, unless an unclosed class ends it (see
+//!   [Error recovery](#error-recovery)); then it ends with the class's last
+//!   non-trivia token.
 //! - **Every other node starts with its first non-trivia token and ends
 //!   with its last non-trivia token.** Trivia between two tokens belongs to
 //!   the innermost node that contains both of them. In particular, trivia
@@ -295,7 +297,11 @@
 //!   with braces and literals matched by kind. If it is not closed, "unclosed
 //!   `{`" is reported on the `{` with the note that the class ends before the
 //!   next `class` or at the end of the file, and the class ends before the
-//!   next `class` keyword at its member level. Among the members:
+//!   next `class` keyword that starts a member at its member level; a
+//!   `class` in a type position, such as the field type `a: class { … }`,
+//!   does not end it. An unclosed anonymous class follows the same rule
+//!   wherever it stands, see the type positions and bodies below. Among the
+//!   members:
 //!   - a token that cannot start a member is "expected a member, found …",
 //!     with the help that names the kinds of members; it and the tokens up
 //!     to the next `;` (included), member keyword or `}` form one error
@@ -321,7 +327,12 @@
 //!   that is not followed by a name is "expected a name, found …". In a
 //!   parameter, `x::I32` is "expected `:`, found `::`". An argument group
 //!   skips literals, `$( … )` and the braces of `class { … }` and
-//!   `unsafe { … }` as units.
+//!   `unsafe { … }` as units. An unclosed anonymous class in a type
+//!   position, directly or in an argument group, is "unclosed `{`" with the
+//!   note of a class; it ends like a declared class, and it is the only
+//!   problem of its declaration: the argument groups and the parameter list
+//!   around it and the declaration end where it ends, without further
+//!   diagnostics.
 //! - **Function headers:** if a header item (name, `(`, `)`, `~>`, type
 //!   name, `{`) is not found and the next token is a later item, the item is
 //!   missing, e.g. `function main() I32 { 42 }` reports "expected `~>`,
@@ -369,7 +380,10 @@
 //!   a `{` like a `}`, possibly the body's own. If the file ends first,
 //!   "unclosed `{`" is reported on the body's `{`, and every literal still
 //!   open as an unclosed token sequence. Without literals, this is counting
-//!   braces.
+//!   braces. If an anonymous class `class {` in the body (outside literals)
+//!   is still open at the end of the file, the first one is reported
+//!   instead of the body's `{`, as an unclosed class, and the body ends
+//!   where that class ends (decision 0020, §2).
 //! - **Literals as units:** wherever tokens are skipped (stray tokens, the
 //!   tokens of a header, a parameter or a member), a token-sequence literal
 //!   is skipped as one unit up to its matching `` }` ``, with its splices,

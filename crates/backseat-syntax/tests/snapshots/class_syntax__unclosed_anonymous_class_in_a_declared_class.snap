@@ -1,0 +1,12 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: report(&text)
+---
+[E0022] unclosed `{` @ 1:9 "{"
+  label: this `{` is never closed
+  note: the class ends before the next `class` or at the end of the file
+  help: add a `}` that closes the class
+[E0022] unclosed `{` @ 1:20 "{"
+  label: this `{` is never closed
+  note: the class ends before the next `class` or at the end of the file
+  help: add a `}` that closes the class

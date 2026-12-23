@@ -7,8 +7,8 @@ use rowan::{GreenNode, GreenNodeBuilder, Language as _};
 
 use crate::codes;
 use crate::cst::{self, AstNode as _, BackseatLanguage, ClassBody, SourceFile, SyntaxNode};
-use crate::delimiter::{Delimiter, match_group};
-use crate::expression::parse_expressions;
+use crate::delimiter::{Delimiter, GroupMatch, match_group};
+use crate::expression::{MAX_EXPRESSION_DEPTH, parse_expressions};
 use crate::lexer::{Lexed, TextTooLargeError, Token, lex};
 use crate::{OperatorEnvironment, SyntaxKind};
 
@@ -323,6 +323,7 @@ pub(crate) fn structure(file: FileId, offset: TextSize, lexed: &Lexed<'_>, level
         header_reported: false,
         parameters_reported: false,
         level,
+        depth: 0,
     };
     if level == Level::Top {
         parser.source_file();
@@ -527,6 +528,9 @@ struct Parser<'lexed, 'src> {
     /// Whether the parser parses the declarations of a file or the members
     /// of a class, which determines the synchronization points.
     level: Level,
+    /// The number of unclosed anonymous classes whose members this parser
+    /// scans to find their end (see [`Parser::class_end`]).
+    depth: usize,
 }
 
 /// Where the structural parser is: among the declarations of a file or
@@ -540,6 +544,24 @@ pub(crate) enum Level {
         /// Whether the class is an anonymous class, in which a compile-time
         /// block is not supported yet (decision 0022, §2).
         anonymous: bool,
+    },
+}
+
+/// Why the search for the `)` of an argument group or a parameter list
+/// failed (see [`Parser::scan_parens`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Unclosed {
+    /// A token that ends the search, by index, or `None` for the end of
+    /// the text.
+    At(Option<usize>),
+    /// An unclosed anonymous class (decision 0020, §2): the index of its
+    /// `{` and the end of the class (see [`Parser::class_end`]).
+    Class {
+        /// The index of the class's `{`.
+        open: usize,
+        /// The index of the `class` keyword that ends the class, or `None`
+        /// for the end of the text.
+        end: Option<usize>,
     },
 }
 
@@ -721,7 +743,11 @@ impl Parser<'_, '_> {
                         "unsafe functions are not supported yet",
                         self.span(keyword.range()),
                     )
-                    .with_help("only extern functions can be unsafe: `unsafe extern function …;`"),
+                    .with_help(if self.level == Level::Top {
+                        "only extern functions can be unsafe: `unsafe extern function …;`"
+                    } else {
+                        "declare extern functions at the top level"
+                    }),
                 );
             }
         }
@@ -929,15 +955,88 @@ impl Parser<'_, '_> {
         }
         self.level = outer;
         if let (false, Some(open)) = (closed_here, open) {
-            self.diagnostics.push(
-                Diagnostic::error("unclosed `{`")
-                    .with_code(codes::UNCLOSED_DELIMITER)
-                    .with_primary_label_message(self.span(open.range()), "this `{` is never closed")
-                    .with_note("the class ends before the next `class` or at the end of the file")
-                    .with_help("add a `}` that closes the class"),
-            );
+            self.diagnostics
+                .push(unclosed_class(self.span(open.range())));
         }
         self.finish_node();
+    }
+
+    /// The end of the class whose `{` has the token index `open` (decision
+    /// 0020, §2): `Ok` with the index after the delimiter that closes it,
+    /// or, if it is not closed, `Err` with the index of the `class` keyword
+    /// that starts a member at its member level, or `None` for the end of
+    /// the text.
+    ///
+    /// The members of an unclosed class are parsed by a separate parser,
+    /// whose tree and diagnostics are dropped, so that a `class` in a type
+    /// position does not end the class. Beyond the depth limit of
+    /// expressions, which the expression stage reports, an unclosed class
+    /// extends to the end of the text.
+    fn class_end(&self, open: usize) -> Result<usize, Option<usize>> {
+        if let Some(close) = self.brace_end(open) {
+            return Ok(close + 1);
+        }
+        if self.depth >= MAX_EXPRESSION_DEPTH {
+            return Err(None);
+        }
+        let mut members = Parser {
+            file: self.file,
+            offset: self.offset,
+            lexed: self.lexed,
+            position: open + 1,
+            builder: GreenNodeBuilder::new(),
+            diagnostics: Vec::new(),
+            previous_end: TextSize::new(0),
+            header: Header::Function,
+            header_reported: false,
+            parameters_reported: false,
+            level: Level::Class { anonymous: true },
+            depth: self.depth + 1,
+        };
+        members.start_node(SyntaxKind::ClassBody);
+        Err(members.unclosed_members())
+    }
+
+    /// Parses the members of an unclosed class up to the next `class`
+    /// keyword that starts a member, and returns its index, or `None` if
+    /// the text ends first. A closing delimiter ends the members as well,
+    /// although it cannot follow the members of an unclosed class.
+    fn unclosed_members(&mut self) -> Option<usize> {
+        while let Some(token) = self.peek() {
+            if matches!(
+                token.kind(),
+                SyntaxKind::ClassKw | SyntaxKind::RBrace | SyntaxKind::TokensClose
+            ) {
+                return self.next_index();
+            }
+            self.member();
+        }
+        None
+    }
+
+    /// Adds the anonymous class whose `{` is the next token, with the index
+    /// `index`, to the open node, up to its end (see
+    /// [`Parser::class_end`]). An unclosed class is reported (`E0022`), and
+    /// it is the first problem of the header and of the parameter list:
+    /// the declaration ends where the class ends.
+    fn bump_class_braces(&mut self, open: Token, index: usize) {
+        match self.class_end(index) {
+            Ok(end) => self.bump_before(Some(end)),
+            Err(stop) => {
+                self.bump_before(stop);
+                self.report_unclosed_class(open);
+            }
+        }
+    }
+
+    /// Reports the unclosed `{` of an anonymous class (decision 0020, §2)
+    /// and suppresses the further problems of the header and the parameter
+    /// list.
+    fn report_unclosed_class(&mut self, open: Token) {
+        self.diagnostics
+            .push(unclosed_class(self.span(open.range())));
+        self.header_reported = true;
+        self.parameters_reported = true;
     }
 
     /// Parses a member of a class (decision 0020, §2–§3): a field, a static
@@ -1256,24 +1355,37 @@ impl Parser<'_, '_> {
     fn parameters(&mut self) {
         self.parameters_reported = false;
         let semicolon_ends = self.header == Header::Extern;
-        let scan = self
-            .next_index()
-            .map_or(Err(None), |index| self.scan_parens(index, semicolon_ends));
-        if let Err(stop) = scan {
-            if self.next_index().is_some_and(|index| Some(index) != stop) {
-                self.start_node(SyntaxKind::ErrorNode);
-                self.bump_before(stop);
-                self.finish_node();
+        let scan = self.next_index().map_or(Err(Unclosed::At(None)), |index| {
+            self.scan_parens(index, semicolon_ends)
+        });
+        // An unclosed anonymous class in a parameter ends the list where the
+        // class ends (decision 0020, §2).
+        let limit = match scan {
+            Ok(_) => None,
+            Err(Unclosed::At(stop)) => {
+                if self.next_index().is_some_and(|index| Some(index) != stop) {
+                    self.start_node(SyntaxKind::ErrorNode);
+                    self.bump_before(stop);
+                    self.finish_node();
+                }
+                return;
             }
-            return;
-        }
-        while let Some(token) = self.peek() {
+            Err(Unclosed::Class { end, .. }) => end,
+        };
+        let before_limit =
+            |parser: &Self| limit.is_none_or(|limit| parser.next_index() < Some(limit));
+        while let Some(token) = self.peek()
+            && before_limit(self)
+        {
             let kind = token.kind();
             if kind == SyntaxKind::RParen {
                 return;
             }
             if kind == SyntaxKind::Ident {
                 self.parameter();
+                if !before_limit(self) {
+                    return;
+                }
                 let next = self.peek();
                 let next_kind = next.map(Token::kind);
                 if next_kind == Some(SyntaxKind::RParen) {
@@ -1392,19 +1504,8 @@ impl Parser<'_, '_> {
         if self.peek_kind() == Some(SyntaxKind::ClassKw) {
             self.start_node(SyntaxKind::TypeExpr);
             self.bump();
-            let open = self.peek();
-            if !self.bump_braces()
-                && let Some(open) = open
-            {
-                self.diagnostics.push(
-                    Diagnostic::error("unclosed `{`")
-                        .with_code(codes::UNCLOSED_DELIMITER)
-                        .with_primary_label_message(
-                            self.span(open.range()),
-                            "this `{` is never closed",
-                        )
-                        .with_help("add a `}` that closes the class"),
-                );
+            if let Some((open, index)) = self.peek().zip(self.next_index()) {
+                self.bump_class_braces(open, index);
             }
             self.finish_node();
             return;
@@ -1423,15 +1524,24 @@ impl Parser<'_, '_> {
         loop {
             let kind = self.peek_kind();
             if kind == Some(SyntaxKind::LParen) {
-                let scan = self
-                    .next_index()
-                    .map_or(Err(None), |index| self.scan_parens(index + 1, true));
+                let scan = self.next_index().map_or(Err(Unclosed::At(None)), |index| {
+                    self.scan_parens(index + 1, true)
+                });
                 match scan {
                     Ok(close) => self.bump_through(close),
-                    Err(stop) => {
+                    Err(Unclosed::At(stop)) => {
                         self.bump_before(stop);
                         let found = stop.and_then(|index| self.lexed.tokens().get(index));
                         self.report_expected(flag, "`)`", found.copied(), None);
+                        break;
+                    }
+                    Err(Unclosed::Class { open, end }) => {
+                        // The unclosed class is the first problem; the
+                        // argument group ends where the class ends.
+                        self.bump_before(end);
+                        if let Some(open) = self.lexed.tokens().get(open) {
+                            self.report_unclosed_class(*open);
+                        }
                         break;
                     }
                 }
@@ -1461,7 +1571,7 @@ impl Parser<'_, '_> {
     /// `unsafe`, which belong to an anonymous class or an unsafe block in an
     /// argument; a `comptime` that is not followed by `{` belongs to an
     /// argument as well (decision 0020, §7).
-    fn scan_parens(&self, from: usize, semicolon_ends: bool) -> Result<usize, Option<usize>> {
+    fn scan_parens(&self, from: usize, semicolon_ends: bool) -> Result<usize, Unclosed> {
         let tokens = self.lexed.tokens();
         let mut depth = 0_usize;
         let mut index = from;
@@ -1476,13 +1586,17 @@ impl Parser<'_, '_> {
             if kind == SyntaxKind::TokensOpen {
                 index = self.literal_end(index);
                 continue;
-            } else if brace_unit {
-                match next.and_then(|open| self.brace_end(open)) {
+            } else if brace_unit && let Some(open) = next {
+                match self.brace_end(open) {
                     Some(close) => {
                         index = close + 1;
                         continue;
                     }
-                    None => return Err(Some(index)),
+                    None if kind == SyntaxKind::ClassKw => {
+                        let end = self.class_end(open).err().flatten();
+                        return Err(Unclosed::Class { open, end });
+                    }
+                    None => return Err(Unclosed::At(Some(index))),
                 }
             } else if matches!(kind, SyntaxKind::LParen | SyntaxKind::SpliceOpen) {
                 depth += 1;
@@ -1497,11 +1611,11 @@ impl Parser<'_, '_> {
                 || (kind == SyntaxKind::Semicolon && semicolon_ends)
                 || self.is_sync(kind)
             {
-                return Err(Some(index));
+                return Err(Unclosed::At(Some(index)));
             }
             index += 1;
         }
-        Err(None)
+        Err(Unclosed::At(None))
     }
 
     /// The index of the token after the token-sequence literal whose
@@ -1637,10 +1751,30 @@ impl Parser<'_, '_> {
         let open = self.peek();
         self.bump();
         let rest = self.lexed.tokens().get(self.position..).unwrap_or_default();
-        let matched = match_group(rest.iter().map(|token| token.kind()));
-        let group = rest
-            .get(..matched.end.unwrap_or(rest.len()))
-            .unwrap_or_default();
+        let mut matched = match_group(rest.iter().map(|token| token.kind()));
+        // If the body is not closed because an anonymous class in it is not
+        // closed, the body ends where the class ends (decision 0020, §2).
+        let class = if matched.end.is_none() {
+            self.unclosed_class_in(rest, &matched)
+        } else {
+            None
+        };
+        let mut group_end = matched.end.unwrap_or(rest.len());
+        if let Some((_, end)) = class {
+            group_end = rest
+                .get(..end)
+                .unwrap_or_default()
+                .iter()
+                .rposition(|token| !token.kind().is_trivia())
+                .map_or(0, |last| last + 1);
+            matched = match_group(
+                rest.get(..group_end)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|token| token.kind()),
+            );
+        }
+        let group = rest.get(..group_end).unwrap_or_default();
         for (delimiter, index) in &matched.unclosed {
             if let Some(token) = rest.get(*index) {
                 self.diagnostics
@@ -1663,6 +1797,9 @@ impl Parser<'_, '_> {
         if matched.end.is_some() {
             // The `}`, or a `` }` `` without an open literal, closes the body.
             self.bump();
+        } else if let Some((open, _)) = class {
+            self.diagnostics
+                .push(unclosed_class(self.span(open.range())));
         } else if let Some(open) = open {
             self.diagnostics.push(
                 Diagnostic::error("unclosed `{`")
@@ -1672,6 +1809,39 @@ impl Parser<'_, '_> {
             );
         }
         self.finish_node();
+    }
+
+    /// The first anonymous class among `rest`, the tokens after the `{` of
+    /// an unclosed body with the delimiters `matched`, whose `{` is still
+    /// open at the end of the text, outside token-sequence literals: its
+    /// `{` and the index in `rest` where it ends (see
+    /// [`Parser::class_end`]).
+    fn unclosed_class_in(&self, rest: &[Token], matched: &GroupMatch) -> Option<(Token, usize)> {
+        let mut index = 0;
+        let mut previous = None;
+        while let Some(&token) = rest.get(index) {
+            let kind = token.kind();
+            if let Some(literal) = matched.literal(index) {
+                index = literal.end.max(index + 1);
+                previous = None;
+                continue;
+            }
+            if kind == SyntaxKind::LBrace
+                && previous == Some(SyntaxKind::ClassKw)
+                && matched.brace(index).is_none()
+            {
+                let end = match self.class_end(self.position + index) {
+                    Ok(end) | Err(Some(end)) => end.saturating_sub(self.position),
+                    Err(None) => rest.len(),
+                };
+                return Some((token, end));
+            }
+            if !kind.is_trivia() {
+                previous = Some(kind);
+            }
+            index += 1;
+        }
+        None
     }
 
     /// Checks whether the next token is `item` of the current declaration
@@ -1936,6 +2106,16 @@ fn unclosed(delimiter: Delimiter, span: Span) -> Diagnostic {
             .with_help("add `` }` `` to close the token sequence"),
     };
     diagnostic.with_code(codes::UNCLOSED_DELIMITER)
+}
+
+/// The diagnostic of the unclosed `{` at `span` of a class (decision 0020,
+/// §2), declared or anonymous.
+fn unclosed_class(span: Span) -> Diagnostic {
+    Diagnostic::error("unclosed `{`")
+        .with_code(codes::UNCLOSED_DELIMITER)
+        .with_primary_label_message(span, "this `{` is never closed")
+        .with_note("the class ends before the next `class` or at the end of the file")
+        .with_help("add a `}` that closes the class")
 }
 
 /// The diagnostic for a `` }` `` at `span` without an open token-sequence
