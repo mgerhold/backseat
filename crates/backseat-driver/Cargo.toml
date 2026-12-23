@@ -21,6 +21,9 @@ thiserror.workspace = true
 
 [dev-dependencies]
 backseat-fixtures = { path = "../backseat-fixtures" }
+# The `fixtures` target adds a trial of its own (no network access in the run step) to the
+# fixture trials of `backseat-fixtures`. The same version as there.
+libtest-mimic = "0.8.2"
 
 # The program-level fixtures under the repository's `tests/` directory (decision record 0002),
 # compiled and run through the driver API. `backseat-fixtures` provides the test harness.

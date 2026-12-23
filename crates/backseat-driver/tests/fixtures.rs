@@ -12,7 +12,13 @@
 //!   which the harness computes the one-based line and column of each primary label.
 //! - If the fixture has a `[run]` table and the build succeeded, the executable is run without
 //!   arguments, with empty standard input and the fixture's timeout; its exit status and
-//!   standard output are captured, standard error is discarded.
+//!   standard output are captured, standard error is not compared.
+//! - The program runs without network access, in new user and network namespaces
+//!   (`unshare --user --map-root-user --net`, decision record 0002, §3). If they cannot be
+//!   created, the program is not run and the fixture fails with [`OutcomeError::Isolation`],
+//!   which names the cause and the requirements. The trial `run-step/no-network` runs a probe
+//!   through the same run step and checks that it sees only the loopback interface and no
+//!   route ([`no_network`]).
 //! - If the fixture has a `[run]` table, `main` is also interpreted with
 //!   [`Compilation::interpret_main`] and the default execution policy, whether or not the build
 //!   succeeded. The harness compares the low 8 bits of its result with the expected exit status
@@ -39,10 +45,14 @@
 //! This target uses `harness = false`, so it is not compiled with `cfg(test)` and follows the
 //! lint rules for non-test code (decision record 0003).
 
-use std::io::{self, Read as _};
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Read, Write as _};
+use std::net::{Ipv4Addr, UdpSocket};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use backseat_diagnostics::Diagnostics;
@@ -52,10 +62,30 @@ use backseat_driver::{
 use backseat_fixtures::{
     CompileOutcome, Fixture, ObservedInterpretation, ObservedOutcome, ObservedRun, Termination,
 };
+use libtest_mimic::{Arguments, Trial};
 use tempfile::TempDir;
 
 /// The file name of the executable in a fixture's temporary directory.
 const EXECUTABLE_NAME: &str = "program";
+
+/// The program that runs fixture programs in new user and network namespaces ([`isolated`]).
+const UNSHARE: &str = "unshare";
+
+/// The prefix of every error message of `unshare`.
+const UNSHARE_MESSAGE_PREFIX: &str = "unshare: ";
+
+/// The name of the trial that checks that fixture programs have no network access.
+const NO_NETWORK_TRIAL: &str = "run-step/no-network";
+
+/// The command-line argument that makes this executable run the [`network_probe`].
+const NETWORK_PROBE_ARGUMENT: &str = "--backseat-network-probe";
+
+/// The standard output of the [`network_probe`] without network access: only the loopback
+/// interface exists, and no route leads anywhere.
+const NETWORK_PROBE_ISOLATED: &str = "interfaces: lo\nudp-connect: NetworkUnreachable\n";
+
+/// The timeout of the [`network_probe`].
+const NETWORK_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How often a running program is checked for termination.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -79,7 +109,7 @@ enum OutcomeError {
     /// The temporary directory for the build could not be created.
     #[error("cannot create a temporary directory: {0}")]
     TempDir(#[source] io::Error),
-    /// The built program could not be started, waited for or stopped.
+    /// The running program could not be waited for or stopped.
     #[error("cannot run the program {path}: {source}")]
     Run {
         /// The path of the executable.
@@ -87,17 +117,51 @@ enum OutcomeError {
         /// The underlying I/O error.
         source: io::Error,
     },
+    /// The program could not be started without network access, so it was not run.
+    #[error(
+        "cannot run the program {path} without network access: {cause}\n\
+         Fixture programs run in new user and network namespaces \
+         (`unshare --user --map-root-user --net`, decision record 0002, §3). This needs \
+         `unshare` (util-linux, part of the Nix dev shell) on `PATH` and unprivileged user \
+         namespaces. Ubuntu 23.10 and later restrict them through AppArmor; allow them with \
+         `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. Elsewhere, check \
+         `user.max_user_namespaces` and `kernel.unprivileged_userns_clone`."
+    )]
+    Isolation {
+        /// The path of the executable.
+        path: String,
+        /// Why the namespaces could not be created, e.g. the message of `unshare`.
+        cause: String,
+    },
     /// The standard output of the program could not be read.
     #[error("cannot read the standard output of the program: {0}")]
     Stdout(#[source] io::Error),
-    /// The thread that reads the standard output of the program panicked.
-    #[error("the thread reading the standard output of the program panicked")]
-    StdoutReader,
+    /// The standard error of the program could not be read.
+    #[error("cannot read the standard error of the program: {0}")]
+    Stderr(#[source] io::Error),
+    /// A thread that reads the standard output or standard error of the program panicked.
+    #[error("a thread reading the output of the program panicked")]
+    OutputReader,
 }
 
 fn main() -> ExitCode {
+    // The [`no_network`] trial starts this executable again as its probe.
+    if env::args_os().nth(1).as_deref() == Some(OsStr::new(NETWORK_PROBE_ARGUMENT)) {
+        return network_probe();
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
-    backseat_fixtures::run(&root, outcome)
+    let mut trials = match backseat_fixtures::trials(&root, outcome) {
+        Ok(trials) => trials,
+        Err(error) => {
+            // Nothing sensible remains to be done if standard error is closed.
+            let _ = writeln!(io::stderr(), "error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    trials.push(Trial::test(NO_NETWORK_TRIAL, || {
+        no_network().map_err(Into::into)
+    }));
+    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
 
 /// Compiles `fixture` through the driver API and, if its expectations have a `[run]` table,
@@ -152,32 +216,60 @@ fn interpret(compilation: &Compilation) -> Result<ObservedInterpretation, Outcom
 /// Runs `executable` without arguments and with empty standard input, and captures how it
 /// terminated and its standard output. A program that runs longer than `timeout` is killed and
 /// reported as [`Termination::TimedOut`].
+///
+/// The program runs without network access ([`isolated`]); if that cannot be ensured, the
+/// program is not run and the result is [`OutcomeError::Isolation`].
 fn execute(executable: &Path, timeout: Duration) -> Result<ObservedRun, OutcomeError> {
-    let run_error = |source| OutcomeError::Run {
-        path: executable.display().to_string(),
-        source,
-    };
-    let mut child = Command::new(executable)
+    execute_with_args(executable, &[], timeout)
+}
+
+/// Runs `program` with `args` like [`execute`]. Used by [`execute`] and by the [`no_network`]
+/// trial, which runs the [`network_probe`] through the same code.
+fn execute_with_args(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<ObservedRun, OutcomeError> {
+    let path = program.display().to_string();
+    let mut child = isolated(program, args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-        .map_err(run_error)?;
-    // Standard output is read on a separate thread, so a program that fills the pipe cannot
-    // block while it is waited for.
-    let mut stdout = child.stdout.take();
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(stdout) = &mut stdout {
-            stdout.read_to_end(&mut bytes)?;
-        }
-        Ok::<_, io::Error>(bytes)
-    });
-    let status = wait(&mut child, timeout).map_err(run_error)?;
-    let stdout = reader
+        .map_err(|source| OutcomeError::Isolation {
+            path: path.clone(),
+            cause: format!("cannot start `{UNSHARE}`: {source}"),
+        })?;
+    // Standard output and standard error are read on separate threads, so a program that fills
+    // a pipe cannot block while it is waited for.
+    let stdout = read_on_thread(child.stdout.take());
+    let stderr = read_on_thread(child.stderr.take());
+    let status = wait(&mut child, timeout).map_err(|source| OutcomeError::Run {
+        path: path.clone(),
+        source,
+    })?;
+    let stdout = stdout
         .join()
-        .map_err(|_| OutcomeError::StdoutReader)?
+        .map_err(|_| OutcomeError::OutputReader)?
         .map_err(OutcomeError::Stdout)?;
+    let stderr = stderr
+        .join()
+        .map_err(|_| OutcomeError::OutputReader)?
+        .map_err(OutcomeError::Stderr)?;
+
+    // `unshare` reports every failure, before or instead of starting the program, on standard
+    // error with its name as prefix (and then exits). The program's own standard error is
+    // otherwise not compared.
+    let stderr = String::from_utf8_lossy(&stderr);
+    if let Some(message) = stderr.lines().next()
+        && message.starts_with(UNSHARE_MESSAGE_PREFIX)
+        && status.is_some_and(|status| !status.success())
+    {
+        return Err(OutcomeError::Isolation {
+            path,
+            cause: message.to_owned(),
+        });
+    }
 
     let termination = status.map_or(Termination::TimedOut, |status| {
         status.code().map_or_else(
@@ -189,6 +281,34 @@ fn execute(executable: &Path, timeout: Duration) -> Result<ObservedRun, OutcomeE
         termination,
         String::from_utf8_lossy(&stdout),
     ))
+}
+
+/// The command that runs `program` with `args` in new user and network namespaces (decision
+/// record 0002, §3): `unshare --user --map-root-user --net -- <program> <args>`.
+///
+/// The new network namespace has only a loopback interface, which is down, so the program can
+/// reach no network, not even the host's loopback. The user namespace lets an unprivileged user
+/// create the network namespace; the program runs as `root` inside it, mapped to the calling
+/// user. `unshare` does not fork: it replaces itself with the program, so the child process is
+/// the program itself, and killing it on a timeout leaves no process behind.
+fn isolated(program: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(UNSHARE);
+    command
+        .args(["--user", "--map-root-user", "--net", "--"])
+        .arg(program)
+        .args(args);
+    command
+}
+
+/// Reads everything from `pipe` on a new thread.
+fn read_on_thread(mut pipe: Option<impl Read + Send + 'static>) -> JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(pipe) = &mut pipe {
+            pipe.read_to_end(&mut bytes)?;
+        }
+        Ok(bytes)
+    })
 }
 
 /// Waits for `child` to exit and returns its exit status, or kills it and returns `None` if it
@@ -205,5 +325,66 @@ fn wait(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> 
             return Ok(None);
         }
         thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Checks that a program run through [`execute_with_args`], the run step of every fixture, has
+/// no network access: it runs this executable as the [`network_probe`] and expects to see only
+/// the loopback interface and an unreachable network.
+fn no_network() -> Result<(), String> {
+    let probe = env::current_exe().map_err(|error| format!("cannot locate the probe: {error}"))?;
+    let run = execute_with_args(&probe, &[NETWORK_PROBE_ARGUMENT], NETWORK_PROBE_TIMEOUT)
+        .map_err(|error| error.to_string())?;
+    let expected = ObservedRun::new(Termination::Exited(0), NETWORK_PROBE_ISOLATED);
+    if run == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "the probe has network access: expected {} and standard output {:?}, observed {} \
+             and standard output {:?}",
+            expected.termination(),
+            expected.stdout(),
+            run.termination(),
+            run.stdout(),
+        ))
+    }
+}
+
+/// The probe of the [`no_network`] trial, run when this executable is started with
+/// [`NETWORK_PROBE_ARGUMENT`]. It writes two lines to standard output:
+///
+/// - `interfaces: …`: the comma-separated names of the network interfaces in
+///   `/proc/net/dev`, which lists those of the process's network namespace;
+/// - `udp-connect: …`: the result of connecting a UDP socket to `192.0.2.1:9`, an address of
+///   TEST-NET-1 (RFC 5737), which is never assigned. Connecting a UDP socket only looks up a
+///   route and sends no packet, so the result does not depend on whether the internet is
+///   reachable, and nothing leaves the machine. Without any route it fails with
+///   [`io::ErrorKind::NetworkUnreachable`].
+fn network_probe() -> ExitCode {
+    let interfaces = fs::read_to_string("/proc/net/dev").map_or_else(
+        |error| format!("error ({error})"),
+        |table| {
+            // Two header lines, then one line `<name>: <counters>` per interface.
+            table
+                .lines()
+                .skip(2)
+                .filter_map(|line| line.split_once(':'))
+                .map(|(name, _)| name.trim())
+                .collect::<Vec<_>>()
+                .join(",")
+        },
+    );
+    let connect = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .and_then(|socket| socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)));
+    let connect = match connect {
+        Ok(()) => "connected".to_owned(),
+        Err(error) => format!("{:?}", error.kind()),
+    };
+    match writeln!(
+        io::stdout(),
+        "interfaces: {interfaces}\nudp-connect: {connect}"
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
     }
 }
