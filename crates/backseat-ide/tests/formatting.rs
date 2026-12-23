@@ -75,6 +75,24 @@ fn verbatim_regions_of_a_document_with_a_syntax_error_are_kept() {
 }
 
 #[test]
+fn a_class_is_formatted() {
+    // A class with an anonymous class, a path and a literal whose contents are class members
+    // with a splice (decisions 0020, §12 and 0021, §15).
+    let text = "class Pair{a:class{x:I32;};comptime{inject(`{ b: $(T); function size() ~> I32 { 2 } }`);}}\nfunction main()~>I32{Pair::size()}";
+    assert_eq!(
+        format(text),
+        Formatting::Changed(
+            "class Pair {\n    a: class {\n        x: I32;\n    };\n\n    comptime {\n        inject(`{\n            b: $(T);\n\n            function size() ~> I32 {\n                2\n            }\n        }`);\n    }\n}\n\nfunction main() ~> I32 {\n    Pair::size()\n}\n"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        format(include_str!("../../../examples/reflect.bs")),
+        Formatting::Unchanged
+    );
+}
+
+#[test]
 fn the_current_version_is_formatted() {
     let mut store = DocumentStore::new();
     let id = DocumentId::new("file:///home/user/hi.bs");

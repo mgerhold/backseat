@@ -8,10 +8,10 @@
 
 use std::fmt::Write as _;
 
-use backseat_base::{FileId, SourceMap, TextSize};
+use backseat_base::{FileId, SourceMap, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_syntax::cst::{ArgumentList, AstNode as _, Expr, Member, TokenSequence, Type};
-use backseat_syntax::{Parse, SyntaxKind, lex, parse, parse_members};
+use backseat_syntax::{Fragment, Parse, SyntaxKind, lex, parse, parse_members, parse_with_splices};
 
 /// The reference program of Milestone 3b, `examples/reflect.bs` (decision
 /// 0021 §15).
@@ -766,4 +766,162 @@ fn deeply_nested_unclosed_anonymous_classes() {
     // The innermost classes extend to the end of the file, so `B` is a
     // member there.
     assert_eq!(parse.source_file().classes().count(), 0);
+}
+
+#[test]
+fn missing_parts_of_the_last_member_are_labeled_after_it() {
+    // A part that is missing before the `}` that closes the class, or
+    // before the next field, is labeled with an empty label directly after
+    // the member's last token, not on the `}` or the next field (owner,
+    // #339), as before a member keyword. The message keeps the token found.
+    insta::assert_snapshot!(report(&format!(
+        "class A {{ x: I32; y: I32 }}\nclass B {{ x }}\nclass C {{ x: }}\n\
+         class D {{ function f() ~> I32 }}\nclass E {{ comptime }}\n\
+         class F {{ x: Box(I32 }}\nclass G {{ x: I32 y: I32; }}\n\
+         class H {{ x: I32 }}` }}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn missing_parts_in_an_anonymous_class_are_labeled_after_the_member() {
+    insta::assert_snapshot!(report(&format!(
+        "class A {{ inner: class {{ x: I32 }}; }}\n\
+         function f() ~> I32 {{ class {{ y: I32 }} }}\n{MAIN}"
+    )));
+}
+
+/// Parses `text` as `fragment` in the parse mode with splices, checks the
+/// round trip and renders the CST dump and the diagnostics.
+fn render_spliced(text: &str, fragment: Fragment) -> String {
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let parse = parse_with_splices(file, text, fragment).unwrap();
+    assert_eq!(parse.syntax().to_string(), text, "not lossless");
+    render_parse(&sources, &parse)
+}
+
+/// The messages of the diagnostics of `text` parsed as `fragment` in the
+/// parse mode with splices.
+fn spliced_messages(text: &str, fragment: Fragment) -> Vec<String> {
+    let file = SourceMap::new().add("test.bs", text).unwrap();
+    let parse = parse_with_splices(file, text, fragment).unwrap();
+    assert_eq!(parse.syntax().to_string(), text, "not lossless");
+    parse
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.message().to_owned())
+        .collect()
+}
+
+#[test]
+fn splices_as_names_of_members() {
+    // The example "A spliced name" of decision 0021, §15: the splices are
+    // the names of a field and a static function (owner, #339).
+    insta::assert_snapshot!(render_spliced(
+        "$(field_name(T, 0)): I32; function $(field_name(T, 0))() ~> I32 { 0 }",
+        Fragment::Members
+    ));
+}
+
+#[test]
+fn splices_as_names_types_and_expressions_of_declarations() {
+    insta::assert_snapshot!(render_spliced(
+        "class $(name) { x: $(T); y: Box($(T))::Make(); }
+         unsafe extern function $(name)(c: $(T)) ~> $(T);
+         function seen() ~> I32 { comptime let x = $(v); f($(a), `{ $(b) }`)($(c)::d()) }",
+        Fragment::Declarations
+    ));
+}
+
+#[test]
+fn splices_in_anonymous_classes_and_unsafe_blocks() {
+    insta::assert_snapshot!(render_spliced(
+        "inner: class { $(n): $(T); }; function f() ~> I32 { unsafe { $(x) } }",
+        Fragment::Members
+    ));
+}
+
+#[test]
+fn splices_elsewhere_are_errors_in_the_parse_mode_with_splices() {
+    let declarations = |text: &str| spliced_messages(text, Fragment::Declarations);
+    // A parameter name, the name after `::`, a keyword and a delimiter.
+    assert_eq!(
+        declarations("function f($(n): I32) ~> I32 { 0 }"),
+        ["unexpected `$(`"]
+    );
+    assert_eq!(
+        declarations("function f() ~> I32 { A::$(n)() }"),
+        ["unexpected `$(`"]
+    );
+    assert_eq!(declarations("$(k) f() ~> I32 { 0 }"), ["unexpected `$(`"]);
+    assert_eq!(
+        declarations("function f$(x) ~> I32 { 0 }"),
+        ["unexpected `$(`"]
+    );
+    // Two names in a row, and a splice as a statement keyword.
+    assert_eq!(
+        spliced_messages("x $(y): I32;", Fragment::Members),
+        ["unexpected `$(`"]
+    );
+    // An empty and an unclosed splice in a name position.
+    assert_eq!(
+        declarations("function $()() ~> I32 { 0 }"),
+        ["expected an expression, found `)`"]
+    );
+    assert_eq!(
+        declarations("function $(f( ~> I32 { 0 }")
+            .first()
+            .map(String::as_str),
+        Some("unclosed `$(`")
+    );
+    // A missing `;` before a field with a spliced name is its only problem,
+    // labeled directly after the field. In this parse mode, every
+    // diagnostic about a `$(` is ``unexpected `$(` ``.
+    let text = "x: I32 $(y): I32;";
+    let file = SourceMap::new().add("test.bs", text).unwrap();
+    let parse = parse_with_splices(file, text, Fragment::Members).unwrap();
+    let [diagnostic] = parse.diagnostics().as_slice() else {
+        panic!("expected one diagnostic: {:?}", parse.diagnostics());
+    };
+    assert_eq!(diagnostic.message(), "unexpected `$(`");
+    let range = diagnostic.primary_label().unwrap().span().range();
+    assert_eq!(range, TextRange::empty(TextSize::new(6)));
+    assert_eq!(parse.members().unwrap().members().count(), 2);
+}
+
+#[test]
+fn outside_the_parse_mode_with_splices_a_splice_is_unexpected() {
+    let (_, parse) = parsed("function $(n)() ~> I32 { $(x) }");
+    let messages: Vec<_> = parse
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.message().to_owned())
+        .collect();
+    assert_eq!(messages, ["unexpected `$(`", "unexpected `$(`"]);
+    let mut sources = SourceMap::new();
+    let (_, parse) = members_of(&mut sources, "$(n): I32;");
+    assert_eq!(
+        parse.diagnostics().as_slice()[0].message(),
+        "unexpected `$(`"
+    );
+}
+
+#[test]
+fn deeply_nested_splices_in_the_parse_mode_with_splices() {
+    // Splices in a name, a type and an expression count toward the depth
+    // limit, so hostile input cannot overflow the stack.
+    let nested = format!("{}x{}", "$(".repeat(300), ")".repeat(300));
+    for text in [
+        format!("function {nested}() ~> I32 {{ 0 }}"),
+        format!("function f() ~> {nested} {{ 0 }}"),
+        format!("function f() ~> I32 {{ {nested} }}"),
+    ] {
+        let messages = spliced_messages(&text, Fragment::Declarations);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message == "expression is nested too deeply"),
+            "{messages:?}"
+        );
+    }
 }

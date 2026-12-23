@@ -1,6 +1,7 @@
-//! The top-level plan of a file: which declarations (functions, extern declarations and
+//! The plan of a file or of the members of a class: which declarations (functions, extern
+//! declarations, classes and compile-time blocks) or members (fields, static functions and
 //! compile-time blocks) are formatted, which parts are kept byte-for-byte, and the comments
-//! between them (decision 0008, §7).
+//! between them (decision 0008, §7; decision 0020, §12).
 
 use std::ops::RangeInclusive;
 
@@ -10,88 +11,221 @@ use backseat_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::input::{Element, Input};
 
-/// An item at the top level of a file, in source order.
+/// An item of a file or of the members of a class, in source order.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum TopItem {
+pub(crate) enum Item {
     /// A comment outside every declaration and verbatim region, by element index.
     Comment(usize),
     /// A verbatim region, copied unchanged.
     Verbatim(TextRange),
-    /// A declaration (a function, an extern declaration or a compile-time block) without
-    /// lexical or syntax diagnostics, by the element indices of its first and last token.
-    Declaration(RangeInclusive<usize>),
+    /// A declaration or member without lexical or syntax diagnostics, or a class whose
+    /// diagnostics all lie in its members.
+    Declaration(Declaration),
+}
+
+/// A declaration or member that is formatted.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Declaration {
+    /// The node of the declaration or member: a [`SyntaxKind::Function`],
+    /// [`SyntaxKind::ExternDecl`], [`SyntaxKind::ComptimeBlock`], [`SyntaxKind::Class`] or
+    /// [`SyntaxKind::Field`].
+    pub(crate) node: SyntaxNode,
+    /// The element indices of its first and last token.
+    pub(crate) elements: RangeInclusive<usize>,
+    /// The plan of the members of a declared class, whose erroneous members are kept verbatim
+    /// (decision 0020, §12); empty for other declarations.
+    pub(crate) members: Vec<Item>,
 }
 
 /// Plans the top level of `input`, whose CST is rooted at `root`, given its lexical and syntax
 /// diagnostics.
-pub(crate) fn plan(
-    input: &Input<'_>,
-    root: &SyntaxNode,
-    diagnostics: &[Diagnostic],
-) -> Vec<TopItem> {
+pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnostic]) -> Vec<Item> {
     let labels = label_ranges(diagnostics);
+    let nodes: Vec<SyntaxNode> = root
+        .children()
+        .filter(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::Function
+                    | SyntaxKind::ExternDecl
+                    | SyntaxKind::ComptimeBlock
+                    | SyntaxKind::Class
+            )
+        })
+        .collect();
+    plan_level(input, 0..input.elements().len(), &nodes, &labels).items
+}
+
+/// Plans the members of the class body `body` of `input` (a [`SyntaxKind::ClassBody`], with or
+/// without braces), given the ranges of the labels of the diagnostics of the input.
+pub(crate) fn plan_members(
+    input: &Input<'_>,
+    body: &SyntaxNode,
+    labels: &[TextRange],
+) -> Vec<Item> {
+    member_plan(input, body, labels).map_or_else(Vec::new, |plan| plan.items)
+}
+
+/// The plan of the members of `body`, or `None` if `body` has braces and is not closed by a
+/// `}`.
+fn member_plan(input: &Input<'_>, body: &SyntaxNode, labels: &[TextRange]) -> Option<Plan> {
+    let Some(elements) = input.elements_in(body.text_range()) else {
+        return Some(Plan::default());
+    };
+    let braces = input
+        .element(*elements.start())
+        .is_some_and(|element| element.kind == SyntaxKind::LBrace);
+    let span = if braces {
+        let closed = input
+            .element(*elements.end())
+            .is_some_and(|element| element.kind == SyntaxKind::RBrace);
+        if !closed || elements.start() == elements.end() {
+            return None;
+        }
+        elements.start() + 1..*elements.end()
+    } else {
+        *elements.start()..elements.end() + 1
+    };
+    let nodes: Vec<SyntaxNode> = body
+        .children()
+        .filter(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::Field
+                    | SyntaxKind::Function
+                    | SyntaxKind::ComptimeBlock
+                    | SyntaxKind::ExternDecl
+            )
+        })
+        .collect();
+    Some(plan_level(input, span, &nodes, labels))
+}
+
+/// The items of a level and which labels overlap its erroneous parts.
+#[derive(Default, Debug)]
+struct Plan {
+    /// The items in source order.
+    items: Vec<Item>,
+    /// The labels that overlap a declaration or member, or erroneous text, of the level.
+    claimed: Vec<TextRange>,
+}
+
+/// Plans the elements `span` of `input`, which contain the declarations or members `nodes`,
+/// given the label ranges `labels` (decision 0008, §7; decision 0020, §12).
+fn plan_level(
+    input: &Input<'_>,
+    span: std::ops::Range<usize>,
+    nodes: &[SyntaxNode],
+    labels: &[TextRange],
+) -> Plan {
     let elements = input.elements();
     let mut in_declaration = vec![false; elements.len()];
-    let mut valid_declarations = Vec::new();
+    let mut valid = Vec::new();
     let mut erroneous = Vec::new();
+    let mut claimed = Vec::new();
 
-    for node in root.children().filter(|node| {
-        matches!(
-            node.kind(),
-            SyntaxKind::Function | SyntaxKind::ExternDecl | SyntaxKind::ComptimeBlock
-        )
-    }) {
-        let range = node.text_range();
-        let first = elements.partition_point(|element| element.range.start() < range.start());
-        let Some(last) = elements
-            .partition_point(|element| element.range.end() <= range.end())
-            .checked_sub(1)
-        else {
+    for node in nodes {
+        let Some(range) = input.elements_in(node.text_range()) else {
             continue;
         };
+        let (first, last) = (*range.start(), *range.end());
         let Some(members) = in_declaration.get_mut(first..=last) else {
             continue;
         };
         members.fill(true);
-        let lead = leading_comments_start(input, first);
+        let lead = leading_comments_start(input, first, span.start);
         let extent = element_range(input, lead, last);
-        if labels.iter().any(|label| overlaps(*label, extent)) {
-            erroneous.push(lead..=last);
+        let overlapping: Vec<TextRange> = labels
+            .iter()
+            .copied()
+            .filter(|label| overlaps(*label, extent))
+            .collect();
+        let members = if node.kind() == SyntaxKind::Class {
+            class_members(input, node, &overlapping)
         } else {
-            valid_declarations.push(first..=last);
+            None
+        };
+        claimed.extend_from_slice(&overlapping);
+        match members {
+            Some(members) => valid.push(Declaration {
+                node: node.clone(),
+                elements: first..=last,
+                members,
+            }),
+            None if overlapping.is_empty() && node.kind() != SyntaxKind::Class => {
+                valid.push(Declaration {
+                    node: node.clone(),
+                    elements: first..=last,
+                    members: Vec::new(),
+                });
+            }
+            None => erroneous.push(lead..=last),
         }
     }
 
     // Erroneous text outside declarations: stray tokens and comments with a diagnostic.
-    for (index, element) in elements.iter().enumerate() {
+    for index in span.clone() {
+        let Some(element) = elements.get(index) else {
+            continue;
+        };
         let outside = in_declaration.get(index).is_some_and(|inside| !inside);
-        if outside
-            && (!element.is_comment() || labels.iter().any(|label| overlaps(*label, element.range)))
-        {
+        let element_labels: Vec<TextRange> = labels
+            .iter()
+            .copied()
+            .filter(|label| overlaps(*label, element.range))
+            .collect();
+        if outside && (!element.is_comment() || !element_labels.is_empty()) {
             erroneous.push(index..=index);
+            claimed.extend(element_labels);
         }
     }
 
     let regions = merge(input, erroneous);
     let mut items = Vec::new();
     let mut regions = regions.into_iter().peekable();
-    let mut declarations = valid_declarations.into_iter().peekable();
-    let mut index = 0;
-    while index < elements.len() {
+    let mut declarations = valid.into_iter().peekable();
+    let mut index = span.start;
+    while index < span.end {
         if let Some(region) = regions.next_if(|region| *region.start() == index) {
-            items.push(TopItem::Verbatim(verbatim_range(input, &region)));
+            items.push(Item::Verbatim(verbatim_range(input, &region)));
             index = region.end() + 1;
         } else if let Some(declaration) =
-            declarations.next_if(|declaration| *declaration.start() == index)
+            declarations.next_if(|declaration| *declaration.elements.start() == index)
         {
-            index = declaration.end() + 1;
-            items.push(TopItem::Declaration(declaration));
+            index = declaration.elements.end() + 1;
+            items.push(Item::Declaration(declaration));
         } else {
-            items.push(TopItem::Comment(index));
+            items.push(Item::Comment(index));
             index += 1;
         }
     }
-    items
+    Plan { items, claimed }
+}
+
+/// The plan of the members of the class `class`, given the labels `labels` that overlap it, or
+/// `None` if the whole class is erroneous (decision 0020, §12): it has no closed body, or a
+/// label overlaps it but none of its erroneous members or erroneous text between them (the
+/// header from `class` to `{`, its leading comments or its `}`).
+fn class_members(input: &Input<'_>, class: &SyntaxNode, labels: &[TextRange]) -> Option<Vec<Item>> {
+    let body = class
+        .children()
+        .find(|node| node.kind() == SyntaxKind::ClassBody)?;
+    let plan = member_plan(input, &body, labels)?;
+    labels
+        .iter()
+        .all(|label| plan.claimed.contains(label))
+        .then_some(plan.items)
+}
+
+/// All member verbatim regions of `items` and of the classes among them, in order.
+pub(crate) fn verbatim_regions(items: &[Item], regions: &mut Vec<TextRange>) {
+    for item in items {
+        match item {
+            Item::Verbatim(range) => regions.push(*range),
+            Item::Declaration(declaration) => verbatim_regions(&declaration.members, regions),
+            Item::Comment(_) => {}
+        }
+    }
 }
 
 /// The ranges of all labels, primary and secondary, of `diagnostics`.
@@ -119,13 +253,14 @@ fn overlaps(label: TextRange, extent: TextRange) -> bool {
     }
 }
 
-/// The element index where the leading comments of the declaration whose first token
-/// (`function`, `unsafe` or `comptime`) has element index `first` start (decision 0008, §7):
-/// the own-line comments directly above it, walking backwards up to the first blank line, the
-/// first non-trivia token or the start of the file. Returns `first` if there are none.
-fn leading_comments_start(input: &Input<'_>, first: usize) -> usize {
+/// The element index where the leading comments of the declaration or member whose first token
+/// has element index `first` start (decision 0008, §7; decision 0020, §12): the own-line
+/// comments directly above it, walking backwards up to the first blank line, the first
+/// non-trivia token (such as the previous member or the `{` of a class) or the element index
+/// `lower`. Returns `first` if there are none.
+fn leading_comments_start(input: &Input<'_>, first: usize, lower: usize) -> usize {
     let mut lead = first;
-    while let Some(previous) = lead.checked_sub(1) {
+    while let Some(previous) = lead.checked_sub(1).filter(|previous| *previous >= lower) {
         let separated_by_one_line_break = input.newlines_before(lead) == Some(1);
         let own_line = input.element(previous).is_some_and(|element| {
             element.is_comment() && (previous == 0 || element.newlines_before > 0)
@@ -216,13 +351,11 @@ mod tests {
             .with_primary_span(backseat_base::Span::new(file, range(26, 26)))
             .with_secondary_label(backseat_base::Span::new(file, range(49, 50)), "here");
         let items = plan(&input, &root, &[diagnostic]);
-        assert_eq!(
-            items,
-            [
-                TopItem::Declaration(0..=8),
-                TopItem::Verbatim(range(25, u32::try_from(text.len()).unwrap())),
-            ]
-        );
+        let [Item::Declaration(declaration), Item::Verbatim(verbatim)] = items.as_slice() else {
+            panic!("unexpected plan: {items:?}");
+        };
+        assert_eq!(declaration.elements, 0..=8);
+        assert_eq!(*verbatim, range(25, u32::try_from(text.len()).unwrap()));
     }
 
     #[test]

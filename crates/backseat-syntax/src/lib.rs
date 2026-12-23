@@ -19,7 +19,9 @@
 //! `docs/decisions/0016-token-sequences-and-inject.md`, §5), see
 //! [Injected tokens](#injected-tokens). [`parse_members`] parses such tokens
 //! as the members of a class (decision 0021,
-//! `docs/decisions/0021-reflection.md`, §11).
+//! `docs/decisions/0021-reflection.md`, §11). [`parse_with_splices`] is the
+//! formatter's parse mode for the contents of a literal, with splices as
+//! units, see [The parse mode with splices](#the-parse-mode-with-splices).
 //!
 //! # Lexer
 //!
@@ -320,6 +322,13 @@
 //!     or `}`; a `=` where the `;` is expected gets the help that fields have
 //!     no initializers, and a missing `;` before the next `name :` is the
 //!     field's only problem;
+//!   - the label of a missing part of a member that is found to be missing
+//!     at the `}` (or `` }` ``) that closes the class, or at the next field,
+//!     is empty and lies directly after the member's last token, as before
+//!     a member keyword; the message names the token found, as in
+//!     ``expected `;`, found `}` `` (owner, #339). So the label lies on the
+//!     member, not on the class's `}` or the next member, and the formatter
+//!     keeps only that member verbatim (decision 0020, §12);
 //!   - function headers use the header recovery above, and the access
 //!     keywords are synchronization points as well.
 //! - **Type positions:** an argument group that is not closed before a `{`,
@@ -770,6 +779,54 @@
 //! `}` or `` }` `` among the tokens is reported as "expected a member,
 //! found …".
 //!
+//! # The parse mode with splices
+//!
+//! [`parse_with_splices`] lexes and parses a text as declarations or as
+//! class members ([`Fragment`]) with each splice `$(…)` accepted as one
+//! unit where an expression, a type or a name may stand (decision 0021,
+//! §15; owner, #339). The formatter parses the contents of a token-sequence
+//! literal with it to decide whether they are formatted. Outside this mode,
+//! `$(` outside a literal stays ``unexpected `$(` `` (`E0021`).
+//!
+//! - **Names:** the name of a field, a function (also a static function and
+//!   an extern declaration) or a class may be a splice. It is a
+//!   [`SyntaxKind::Splice`] node in place of the [`SyntaxKind::Ident`]
+//!   token, with the `$(`, the expression and the `)`, so the typed views
+//!   return no name for it. A splice followed by `:` starts a field, also
+//!   for the rule of a missing `;` before the next field.
+//! - **Types:** a type position may start with a splice; it is a
+//!   [`SyntaxKind::TypeExpr`], and calls and paths may follow the splice.
+//! - **Expressions:** a splice is an atom, like a name: calls and `::` may
+//!   follow it, and it may start a statement or an initializer.
+//! - The splice runs to the `)` that matches its `$(`, as in a literal
+//!   (decision 0021, §4); an unclosed or empty splice and the problems of
+//!   its expression are reported as in a literal. The splices of a
+//!   token-sequence literal in the text belong to that literal, as in
+//!   [`parse`].
+//! - A splice in any other position (a parameter name, the name after
+//!   `::`, in place of a keyword or a delimiter) is a syntax error, reported
+//!   as ``unexpected `$(` `` wherever the parser reports the token found.
+//!   The formatter only needs to know that there is one.
+//! - The depth limit counts each splice as two levels around its
+//!   expression, as in a literal.
+//!
+//! ```
+//! use backseat_base::SourceMap;
+//! use backseat_syntax::{Fragment, parse_with_splices};
+//!
+//! let mut sources = SourceMap::new();
+//! let text = "$(field_name(T, 0)): I32; function $(field_name(T, 0))() ~> I32 { 0 }";
+//! let file = sources.add("mirror.bs", text)?;
+//!
+//! let parse = parse_with_splices(file, text, Fragment::Members)?;
+//! assert!(parse.diagnostics().is_empty());
+//! assert_eq!(parse.members().ok_or("no members")?.members().count(), 2);
+//! // As declarations, the field is a stray token.
+//! let parse = parse_with_splices(file, text, Fragment::Declarations)?;
+//! assert!(!parse.diagnostics().is_empty());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
 //! # Diagnostic codes
 //!
 //! Every lexical and syntax diagnostic has a code (development guide §6.1).
@@ -811,6 +868,7 @@ pub use operator::{
     Associativity, Fixity, Operator, OperatorEnvironment, OperatorForm, Precedence,
 };
 pub use parser::{
-    Parse, parse, parse_members, parse_structure, parse_tokens, parse_with_environment,
+    Fragment, Parse, parse, parse_members, parse_structure, parse_tokens, parse_with_environment,
+    parse_with_splices,
 };
 pub use syntax_kind::SyntaxKind;
