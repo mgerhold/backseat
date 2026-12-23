@@ -29,12 +29,30 @@
 //! - `comptime {` with contents laid out like a body (`comptime { }` if truly empty) and
 //!   expression statements `expression;` (decision 0013, §8): whatever follows a `;` starts a
 //!   new line.
+//! - Classes (decision 0020, §12): `class Point {` with each member on its own line one level
+//!   deeper and `}` alone at the class's level (`class P { }` if truly empty); the header is
+//!   never split. Exactly one blank line around static functions and blocks in a class; between
+//!   two fields, zero or one blank line as written. Fields `x: I32;`, never aligned; static
+//!   functions and blocks are formatted like their module-level forms, one level deeper.
+//! - Paths `Point::seen()` and `Outer(I32)::Make()::get()`, without spaces around `::`; the
+//!   width of a call on the left of `::` counts everything up to the token after the path's
+//!   last call. Calls in type positions are written like calls; in a field they are split by
+//!   the width with the field's `;` following, in a header only when a trailing comma or a
+//!   comment forces it.
+//! - Anonymous classes `class { … }` have the class layout, one level deeper than the line on
+//!   which `class` stands (also in a header and in a split parameter list), with `}` at that
+//!   line's level followed directly by `)`, `,` or `;`. In the width check they are measured
+//!   up to `class {` (`class { }` if truly empty), like an unsafe block.
 //! - A token-sequence literal `` `{ … }` `` (decision 0016) whose contents parse as
 //!   declarations without errors has them formatted by these rules, one level deeper than the
 //!   line that opens it, with `` }` `` on its own line at that line's level (`` `{ }` `` if
-//!   there are none). Other contents are kept as written, apart from LF line endings and
-//!   trailing whitespace. A literal is measured up to its first line break in the width check.
-//!   The contents are parsed, never executed.
+//!   there are none); contents that parse as class members instead are formatted by the
+//!   class-body rules (decision 0021, §15). The contents are parsed with each splice `$(…)` as
+//!   one unit where an expression, a type or a name may stand; a splice is written
+//!   `$(expression)` and never split. Other contents are kept as written, apart from LF line
+//!   endings and trailing whitespace. A literal is measured up to its first line break in the
+//!   width check. The contents are parsed, never executed; at most 16 nested literals are
+//!   formatted.
 //! - `comptime expression` and `comptime let name = initializer;` (decision 0009): each
 //!   statement on its own line at the body's indentation, the tail expression on its own line;
 //!   a blank line after a statement is kept as exactly one. Comments inside these constructs
@@ -56,13 +74,18 @@
 //!
 //! # Syntax errors
 //!
-//! Only declarations (functions, extern declarations and compile-time blocks) without lexical
-//! or syntax diagnostics are formatted. A declaration is erroneous if a label of a diagnostic
-//! overlaps it or its leading comments (the own-line comments directly above it, up to a blank
-//! line). Erroneous declarations, stray tokens and comments with a diagnostic outside
+//! Only declarations (functions, extern declarations, compile-time blocks and classes) without
+//! lexical or syntax diagnostics are formatted. A declaration is erroneous if a label of a
+//! diagnostic overlaps it or its leading comments (the own-line comments directly above it, up
+//! to a blank line). Erroneous declarations, stray tokens and comments with a diagnostic outside
 //! declarations are kept byte-for-byte together with the whitespace around them, in **verbatim
 //! regions** ([`Formatted::verbatim_regions`]), which are exempt from all
 //! rules above.
+//!
+//! In a class, only the erroneous members stay verbatim, with their leading comments, and the
+//! rest of the class is formatted (decision 0020, §12); a stray-token run between members is
+//! erroneous text. A diagnostic that overlaps only the class header (from `class` to `{`) or its
+//! closing `}`, and an unclosed class, keep the whole class verbatim.
 //!
 //! # Guarantees
 //!
@@ -97,6 +120,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod class;
 mod function;
 mod input;
 mod literal;
@@ -108,7 +132,7 @@ use backseat_diagnostics::Diagnostics;
 pub use backseat_syntax::TextTooLargeError;
 
 use crate::input::Input;
-use crate::plan::TopItem;
+use crate::plan::Item;
 use crate::writer::{Gap, GapItem, Writer};
 
 /// The result of formatting a source text: the formatted text, the lexical and syntax
@@ -164,13 +188,8 @@ pub fn format(file: FileId, text: &str) -> Result<Formatted, TextTooLargeError> 
     let root = parse.syntax();
     let input = Input::new(file, text, &root, 0);
     let items = plan::plan(&input, &root, parse.diagnostics().as_slice());
-    let verbatim_regions = items
-        .iter()
-        .filter_map(|item| match item {
-            TopItem::Verbatim(range) => Some(*range),
-            TopItem::Comment(_) | TopItem::Declaration(_) => None,
-        })
-        .collect();
+    let mut verbatim_regions = Vec::new();
+    plan::verbatim_regions(&items, &mut verbatim_regions);
     Ok(Formatted {
         text: write_file(&input, &items),
         diagnostics: parse.diagnostics().clone(),
@@ -179,9 +198,9 @@ pub fn format(file: FileId, text: &str) -> Result<Formatted, TextTooLargeError> 
 }
 
 /// Writes the top-level items of a file (decision 0008, §2, §3 and §7).
-fn write_file(input: &Input<'_>, items: &[TopItem]) -> String {
+fn write_file(input: &Input<'_>, items: &[Item]) -> String {
     let mut writer = Writer::new(input);
-    let ends_verbatim = matches!(items.last(), Some(TopItem::Verbatim(_)));
+    let ends_verbatim = matches!(items.last(), Some(Item::Verbatim(_)));
     write_items(&mut writer, items);
     if writer.is_empty() || !ends_verbatim {
         writer.final_newline();
@@ -191,7 +210,7 @@ fn write_file(input: &Input<'_>, items: &[TopItem]) -> String {
 
 /// Writes the top-level items of a file or of the contents of a token-sequence literal, without
 /// a final newline (decision 0008, §3 and §7).
-pub(crate) fn write_items(writer: &mut Writer<'_, '_>, items: &[TopItem]) {
+pub(crate) fn write_items(writer: &mut Writer<'_, '_>, items: &[Item]) {
     let input = writer.input();
     // The comments and verbatim regions since the last declaration or the start of the file.
     let mut pending: Vec<GapItem> = Vec::new();
@@ -199,24 +218,24 @@ pub(crate) fn write_items(writer: &mut Writer<'_, '_>, items: &[TopItem]) {
     let mut after_declaration = false;
     for item in items {
         match item {
-            TopItem::Comment(index) => pending.push(GapItem::Comment(*index)),
-            TopItem::Verbatim(range) => pending.push(GapItem::Verbatim(*range)),
-            TopItem::Declaration(elements) => {
+            Item::Comment(index) => pending.push(GapItem::Comment(*index)),
+            Item::Verbatim(range) => pending.push(GapItem::Verbatim(*range)),
+            Item::Declaration(declaration) => {
                 let has_verbatim = pending
                     .iter()
                     .any(|item| matches!(item, GapItem::Verbatim(_)));
                 let gap = if after_declaration && !has_verbatim {
-                    Gap::between_declarations()
+                    Gap::between_declarations(0)
                 } else {
-                    Gap::free()
+                    Gap::free(0, 0)
                 };
-                let y_newlines = input.newlines_before(*elements.start());
+                let y_newlines = input.newlines_before(*declaration.elements.start());
                 writer.gap(&pending, y_newlines, !after_declaration, &gap);
                 pending.clear();
-                function::write_declaration(writer, *elements.start(), *elements.end());
+                function::write_declaration(writer, declaration);
                 after_declaration = true;
             }
         }
     }
-    writer.gap(&pending, None, !after_declaration, &Gap::free());
+    writer.gap(&pending, None, !after_declaration, &Gap::free(0, 0));
 }

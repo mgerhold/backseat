@@ -8,5 +8,5 @@ expression: "report(&format!(\"function f(a: Box(I32 {{ 0 }}\\nfunction g() ~> B
   label: expected `)`
 [E0021] expected `)`, found `class` @ 3:21 ""
   label: expected `)`
-[E0021] expected `)`, found `}` @ 4:22 "}"
+[E0021] expected `)`, found `}` @ 4:21 ""
   label: expected `)`

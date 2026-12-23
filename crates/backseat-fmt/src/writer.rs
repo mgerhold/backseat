@@ -29,8 +29,12 @@ pub(crate) enum Layout {
         comment_lines: bool,
     },
     /// No layout element on one side (start or end of the file, verbatim text): only the
-    /// comments' own line breaks and blank lines, at level 0.
-    Free,
+    /// comments' own line breaks and blank lines. The second token, if it starts a line, is at
+    /// indentation level `level`.
+    Free {
+        /// The indentation level of the second token's line.
+        level: usize,
+    },
 }
 
 /// How to lay out a gap: the layout between its two tokens and the rules for the comments in
@@ -116,25 +120,27 @@ impl Gap {
         }
     }
 
-    /// The gap between two top-level declarations: a line break with at least one blank line
-    /// (decision 0008, §3).
-    pub(crate) const fn between_declarations() -> Self {
+    /// The gap between two declarations, or between two members of a class of which one is a
+    /// static function or a compile-time block, at indentation level `level`: a line break with
+    /// at least one blank line (decision 0008, §3; decision 0020, §12).
+    pub(crate) const fn between_declarations(level: usize) -> Self {
         Self {
             layout: Layout::Break {
-                level: 0,
+                level,
                 blank: true,
                 comment_lines: false,
             },
-            ..Self::free()
+            ..Self::free(level, level)
         }
     }
 
-    /// A top-level gap next to the start or end of the file or to verbatim text: the comments
-    /// keep their line breaks and (single) blank lines, at level 0.
-    pub(crate) const fn free() -> Self {
+    /// A gap next to the start or end of the file or to verbatim text: the comments keep their
+    /// line breaks and (single) blank lines, at `level`; the second token, if it starts a line,
+    /// is at `y_level`.
+    pub(crate) const fn free(level: usize, y_level: usize) -> Self {
         Self {
-            layout: Layout::Free,
-            comment_level: 0,
+            layout: Layout::Free { level: y_level },
+            comment_level: level,
             x_opening: false,
             y_closing: false,
             keep_blank_lines: true,
@@ -144,8 +150,8 @@ impl Gap {
     /// The indentation level of the second token if it starts a line.
     const fn y_level(&self) -> usize {
         match self.layout {
-            Layout::Break { level, .. } => level,
-            Layout::Tight | Layout::Space | Layout::Free => self.comment_level,
+            Layout::Break { level, .. } | Layout::Free { level } => level,
+            Layout::Tight | Layout::Space => self.comment_level,
         }
     }
 }
@@ -232,6 +238,16 @@ impl<'i, 'a> Writer<'i, 'a> {
             base: outer.base + outer.line_level,
             depth: outer.depth + 1,
         }
+    }
+
+    /// Runs `write` with every indentation level `levels` deeper: level `0` of `write` is level
+    /// `levels` of this writer, as for the members of a class (decision 0020, §12).
+    pub(crate) fn indented(&mut self, levels: usize, write: impl FnOnce(&mut Self)) {
+        self.base += levels;
+        self.line_level = self.line_level.saturating_sub(levels);
+        write(self);
+        self.base = self.base.saturating_sub(levels);
+        self.line_level += levels;
     }
 
     /// Appends the output of `nested`, a writer created by [`Writer::nested`] for this one.
@@ -370,7 +386,7 @@ impl<'i, 'a> Writer<'i, 'a> {
     ) {
         if items.is_empty() {
             match gap.layout {
-                Layout::Tight | Layout::Free => {}
+                Layout::Tight | Layout::Free { .. } => {}
                 Layout::Space => self.text(" "),
                 Layout::Break { level, blank, .. } => self.line_break(level, blank),
             }

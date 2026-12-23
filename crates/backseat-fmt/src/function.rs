@@ -1,25 +1,26 @@
-//! The layout of a declaration without errors: a function, an extern declaration or a
-//! compile-time block (decision 0008, §4–§6, amended by decision 0017, §9).
+//! The layout of a declaration or member without errors: a function, an extern declaration, a
+//! compile-time block, a class or a field (decision 0008, §4–§6, amended by decision 0017, §9,
+//! and decision 0020, §12).
 //!
 //! The declaration is processed as its sequence of non-trivia tokens. Between two consecutive
 //! tokens the layout chooses a separator from the token kinds and from the innermost open
-//! **context**, a block or a parenthesized list; the comments between them are placed by
-//! [`Writer::gap`]. In a declaration without errors, the tokens are its header (`function`,
-//! the name, the parameter list, `~>` and the type; `unsafe extern function` followed by the
-//! same and `;`; or `comptime`), then, except for an extern declaration, `{`, the statements
-//! (`comptime let name = initializer;` and expression statements `expression;`), at most one
-//! tail expression and the closing `}`. Expressions are made of literals, names, `unit`,
-//! `comptime`, unsafe blocks `unsafe { … }`, `(`, `,` and `)`, and token-sequence literals, each
-//! of which is a single element ([`Literal`]). So the `(` in the header opens the parameter
-//! list, every `(` after the body's `{` opens an argument list, every other `{` opens an unsafe
-//! block, and every `;` in a block ends a statement.
+//! **context**, a block, a parenthesized list or a splice; the comments between them are placed
+//! by [`Writer::gap`]. A token-sequence literal is a single element ([`Literal`]), and the body
+//! of a class, from its `{` to its `}`, is a single **unit** whose members are laid out by
+//! [`class`], one level deeper than the line on which its `class` stands. The
+//! roles of the other delimiters come from the CST: the `(` of the parameter list, the `(` of a
+//! call in a type position of the header, the `(` of any other call, the `{` of the body, the
+//! `{` of an unsafe block and the `$(` of a splice (decision 0021, §15); every `;` in a block
+//! ends a statement.
 
 use std::ops::Range;
 
-use backseat_syntax::SyntaxKind;
+use backseat_syntax::{SyntaxKind, SyntaxNode};
 
+use crate::class::{self, Braces};
 use crate::input::{Element, Input};
 use crate::literal::Literal;
+use crate::plan::{self, Declaration, Item};
 use crate::writer::{Gap, GapItem, Layout, Writer};
 
 /// The maximum line width in columns (decision 0008, §6).
@@ -53,6 +54,13 @@ struct Block {
     level: usize,
 }
 
+/// An open splice `$(…)` (decision 0021, §15): never split, and a call inside it may split.
+#[derive(Clone, Copy, Debug)]
+struct Splice {
+    /// The level of continuation lines inside the splice.
+    continuation: usize,
+}
+
 /// An open context of the layout.
 #[derive(Clone, Copy, Debug)]
 enum Context {
@@ -60,92 +68,172 @@ enum Context {
     Block(Block),
     /// A parenthesized list.
     List(List),
+    /// A splice.
+    Splice(Splice),
 }
 
-/// Writes the declaration whose tokens and comments are the elements `first..=last` of the
-/// input.
-pub(crate) fn write_declaration(writer: &mut Writer<'_, '_>, first: usize, last: usize) {
-    let input = writer.input();
-    let tokens: Vec<usize> = (first..=last)
-        .filter(|&index| {
-            input
-                .element(index)
-                .is_some_and(|element| !element.is_comment())
-        })
-        .collect();
-    let layout = FunctionLayout::new(input, tokens, writer.depth());
+impl Context {
+    /// The level of continuation lines in the context.
+    const fn continuation(self) -> usize {
+        match self {
+            Self::Block(block) => block.level + 1,
+            Self::List(list) => list.continuation,
+            Self::Splice(splice) => splice.continuation,
+        }
+    }
+}
+
+/// The role of a parenthesized list, from the CST.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ListRole {
+    /// The parameter list of a header: split by the width of the header line (decision 0017,
+    /// §9).
+    Parameters,
+    /// The argument list of a call in a type position of a header: split only when a trailing
+    /// comma or a comment forces it (decision 0020, §12).
+    HeaderType,
+    /// Any other argument list: split by the width (decision 0008, §6).
+    Arguments,
+}
+
+/// A position of the layout: a non-trivia token, a token-sequence literal or the body of a
+/// class, from its `{` to its `}`.
+#[derive(Clone, Debug)]
+struct Unit {
+    /// The element index of the first token.
+    first: usize,
+    /// The element index of the last token.
+    last: usize,
+    /// The kind of the token, [`SyntaxKind::TokenSequence`] for a literal or
+    /// [`SyntaxKind::ClassBody`] for the body of a class.
+    kind: SyntaxKind,
+    /// The class body node of a class body.
+    body: Option<SyntaxNode>,
+}
+
+/// Writes the declaration or member `declaration`.
+pub(crate) fn write_declaration(writer: &mut Writer<'_, '_>, declaration: &Declaration) {
+    let layout = FunctionLayout::new(writer.input(), declaration, writer.depth());
     layout.write(writer);
 }
 
 /// The non-trivia tokens of a declaration and the structure derived from them.
 #[derive(Debug)]
-struct FunctionLayout<'i, 'a> {
+struct FunctionLayout<'i, 'a, 'd> {
     /// The input.
     input: &'i Input<'a>,
-    /// The element indices of the non-trivia tokens, in order.
-    tokens: Vec<usize>,
-    /// For each token position: the position of the matching `)` or `}` if the token is a `(`
-    /// or a `{`.
+    /// The declaration.
+    declaration: &'d Declaration,
+    /// The positions of the declaration, in order.
+    tokens: Vec<Unit>,
+    /// For each position: the position of the matching `)` or `}` if the token is a `(`, a
+    /// `$(` or a `{`.
     closing: Vec<Option<usize>>,
-    /// For each token position: the layout of the token-sequence literal at it, if any.
+    /// For each position: the layout of the token-sequence literal at it, if any.
     literals: Vec<Option<Literal<'a>>>,
-    /// The position of the `{` that opens the body, or the number of tokens for an extern
-    /// declaration, which has no body.
+    /// For each position: the role of the list whose `(` it is, if any.
+    lists: Vec<Option<ListRole>>,
+    /// The position of the `{` that opens the body of a function or compile-time block, or the
+    /// number of positions for a declaration without one.
     body_open: usize,
 }
 
-impl<'i, 'a> FunctionLayout<'i, 'a> {
-    /// Derives the structure of the declaration with the non-trivia tokens `tokens`, inside
-    /// `depth` token-sequence literals.
-    fn new(input: &'i Input<'a>, tokens: Vec<usize>, depth: usize) -> Self {
+impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
+    /// Derives the structure of `declaration`, inside `depth` token-sequence literals.
+    fn new(input: &'i Input<'a>, declaration: &'d Declaration, depth: usize) -> Self {
+        let node = &declaration.node;
+        // The bodies of classes in the declaration, outside other class bodies and literals.
+        let bodies: Vec<(usize, usize, SyntaxNode)> = node
+            .descendants()
+            .filter(|body| body.kind() == SyntaxKind::ClassBody)
+            .filter(|body| {
+                !body
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|ancestor| ancestor != node)
+                    .any(|ancestor| {
+                        matches!(
+                            ancestor.kind(),
+                            SyntaxKind::ClassBody | SyntaxKind::TokenSequence
+                        )
+                    })
+            })
+            .filter_map(|body| {
+                let range = input.elements_in(body.text_range())?;
+                Some((*range.start(), *range.end(), body))
+            })
+            .collect();
+        let mut tokens = Vec::new();
+        let mut index = *declaration.elements.start();
+        while index <= *declaration.elements.end() {
+            let Some(element) = input.element(index) else {
+                break;
+            };
+            if let Some((first, last, body)) = bodies.iter().find(|(first, ..)| *first == index) {
+                tokens.push(Unit {
+                    first: *first,
+                    last: *last,
+                    kind: SyntaxKind::ClassBody,
+                    body: Some(body.clone()),
+                });
+                index = last + 1;
+                continue;
+            }
+            if !element.is_comment() {
+                tokens.push(Unit {
+                    first: index,
+                    last: index,
+                    kind: element.kind,
+                    body: None,
+                });
+            }
+            index += 1;
+        }
         let literals = tokens
             .iter()
-            .map(|&index| {
+            .map(|unit| {
                 input
-                    .element(index)
-                    .filter(|element| element.kind == SyntaxKind::TokenSequence)
+                    .element(unit.first)
+                    .filter(|_| unit.kind == SyntaxKind::TokenSequence)
                     .map(|element| Literal::new(input, element, depth))
             })
             .collect();
         let mut closing = vec![None; tokens.len()];
         let mut open = Vec::new();
-        for (position, &index) in tokens.iter().enumerate() {
-            let kind = input.element(index).map(|element| element.kind);
-            if matches!(kind, Some(SyntaxKind::LParen | SyntaxKind::LBrace)) {
+        for (position, unit) in tokens.iter().enumerate() {
+            if matches!(
+                unit.kind,
+                SyntaxKind::LParen | SyntaxKind::LBrace | SyntaxKind::SpliceOpen
+            ) {
                 open.push(position);
-            } else if matches!(kind, Some(SyntaxKind::RParen | SyntaxKind::RBrace))
+            } else if matches!(unit.kind, SyntaxKind::RParen | SyntaxKind::RBrace)
                 && let Some(slot) = open.pop().and_then(|start| closing.get_mut(start))
             {
                 *slot = Some(position);
             }
         }
-        let body_open = tokens
-            .iter()
-            .position(|&index| {
-                input
-                    .element(index)
-                    .is_some_and(|element| element.kind == SyntaxKind::LBrace)
-            })
-            .unwrap_or(tokens.len());
+        let (lists, body_open) = roles(input, node, &tokens);
         Self {
             input,
+            declaration,
             tokens,
             closing,
             literals,
+            lists,
             body_open,
         }
     }
 
-    /// The element of the token at `position`.
+    /// The element of the token at `position` (the first token of a unit).
     fn element(&self, position: usize) -> Option<&Element<'a>> {
         self.tokens
             .get(position)
-            .and_then(|&index| self.input.element(index))
+            .and_then(|unit| self.input.element(unit.first))
     }
 
     /// The kind of the token at `position`.
     fn kind(&self, position: usize) -> Option<SyntaxKind> {
-        self.element(position).map(|element| element.kind)
+        self.tokens.get(position).map(|unit| unit.kind)
     }
 
     /// Whether the token at `position` is the `:` of a parameter.
@@ -157,9 +245,35 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
     /// The comments between the tokens at `position` and `position + 1`.
     fn comments_after(&self, position: usize) -> Range<usize> {
         match (self.tokens.get(position), self.tokens.get(position + 1)) {
-            (Some(&from), Some(&to)) => from + 1..to,
+            (Some(from), Some(to)) => from.last + 1..to.first,
             (Some(_) | None, _) => 0..0,
         }
+    }
+
+    /// Whether the class body at `position` is truly empty: no member and no comment between
+    /// its braces.
+    fn is_empty_class(&self, position: usize) -> bool {
+        self.tokens
+            .get(position)
+            .is_some_and(|unit| unit.last == unit.first + 1)
+    }
+
+    /// The width of the first output line of the unit at `position` that is a token-sequence
+    /// literal or a class body, and whether a line break follows it inside the unit; `None` for
+    /// other positions.
+    fn unit_first_line(&self, position: usize) -> Option<(usize, bool)> {
+        if let Some(Some(literal)) = self.literals.get(position) {
+            return Some(literal.first_line());
+        }
+        (self.kind(position) == Some(SyntaxKind::ClassBody)).then(|| {
+            if self.is_empty_class(position) {
+                // `{ }`.
+                (3, false)
+            } else {
+                // `{`.
+                (1, true)
+            }
+        })
     }
 
     /// Whether the unsafe block whose `{` is at `open` is truly empty: no token and no comment
@@ -174,8 +288,10 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
         let mut contexts: Vec<Context> = Vec::new();
         // The indentation level of the line with the last `unsafe` of an unsafe block.
         let mut unsafe_level = 0;
-        for (position, &index) in self.tokens.iter().enumerate() {
-            let Some(element) = self.input.element(index) else {
+        // The indentation level of the line with the last `class` of a class body.
+        let mut class_level = 0;
+        for (position, unit) in self.tokens.iter().enumerate() {
+            let Some(element) = self.input.element(unit.first) else {
                 continue;
             };
             if let Some(previous) = position.checked_sub(1) {
@@ -186,10 +302,15 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
                 let gap = self.gap(previous, position, comments.is_empty(), contexts.last());
                 writer.gap(&comments, Some(element.newlines_before), false, &gap);
             }
-            if element.kind == SyntaxKind::LParen {
-                let list = self.open_list(writer, position, contexts.last());
+            if unit.kind == SyntaxKind::LParen {
+                let list = self.open_list(writer, position, &contexts);
                 contexts.push(Context::List(list));
-            } else if element.kind == SyntaxKind::LBrace {
+            } else if unit.kind == SyntaxKind::SpliceOpen {
+                let continuation = contexts
+                    .last()
+                    .map_or(BODY_LEVEL, |context| context.continuation());
+                contexts.push(Context::Splice(Splice { continuation }));
+            } else if unit.kind == SyntaxKind::LBrace {
                 // The body is one level deeper than the declaration, also when the header
                 // has continuation lines; an unsafe block is one level deeper than the line
                 // on which its `unsafe` stands (decision 0017, §9).
@@ -202,23 +323,48 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
                     outer,
                     level: outer + 1,
                 }));
-            } else if element.kind == SyntaxKind::UnsafeKw {
+            } else if unit.kind == SyntaxKind::UnsafeKw {
                 unsafe_level = writer.line_level();
+            } else if unit.kind == SyntaxKind::ClassKw {
+                class_level = writer.line_level();
             }
-            match self.literals.get(position) {
-                Some(Some(literal)) => literal.write(writer),
-                Some(None) | None => writer.text(element.text),
+            match (self.literals.get(position), &unit.body) {
+                (Some(Some(literal)), _) => literal.write(writer),
+                (_, Some(body)) => self.write_class_body(writer, unit, body, class_level),
+                _ => writer.text(element.text),
             }
-            if matches!(element.kind, SyntaxKind::RParen | SyntaxKind::RBrace) {
+            if matches!(unit.kind, SyntaxKind::RParen | SyntaxKind::RBrace) {
                 contexts.pop();
             }
             // The trailing comma of a split list is added directly after its last item.
             let closes_split_list = self.kind(position + 1) == Some(SyntaxKind::RParen)
                 && matches!(contexts.last(), Some(Context::List(list)) if list.split);
-            if closes_split_list && !matches!(element.kind, SyntaxKind::Comma | SyntaxKind::LParen)
-            {
+            if closes_split_list && !matches!(unit.kind, SyntaxKind::Comma | SyntaxKind::LParen) {
                 writer.text(",");
             }
+        }
+    }
+
+    /// Writes the class body `body`, the unit `unit`, whose `class` stands on a line at
+    /// indentation level `class_level`. The members of the declaration's own class were planned
+    /// with the diagnostics of the file; those of an anonymous class, inside a declaration
+    /// without errors, are planned here.
+    fn write_class_body(
+        &self,
+        writer: &mut Writer<'_, '_>,
+        unit: &Unit,
+        body: &SyntaxNode,
+        class_level: usize,
+    ) {
+        let braces = Braces {
+            close: unit.last,
+            level: class_level,
+        };
+        if body.parent().as_ref() == Some(&self.declaration.node) {
+            class::write_body(writer, unit.first, &self.declaration.members, braces);
+        } else {
+            let items: Vec<Item> = plan::plan_members(self.input, body, &[]);
+            class::write_body(writer, unit.first, &items, braces);
         }
     }
 
@@ -261,16 +407,22 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
         // Inside the header, a statement or the tail expression (decision 0008, §4 and §6):
         // one space between `function`, the name, `~>`, the type and `{`, and between
         // `comptime`, `let`, the name, `=` and the initializer; nothing around `(` and `)` of a
-        // flat list and before `:`, `,` and `;`.
-        let (continuation, split) = match context {
-            None => (BODY_LEVEL, None),
-            Some(Context::Block(block)) => (block.level + 1, None),
-            Some(Context::List(list)) => (list.continuation, Some(list).filter(|list| list.split)),
+        // flat list and before `:`, `,` and `;`; nothing around `::` (decision 0020, §12) and
+        // inside the `$(` and `)` of a splice (decision 0021, §15).
+        let continuation = context.map_or(BODY_LEVEL, |context| context.continuation());
+        let split = match context {
+            Some(Context::List(list)) if list.split => Some(list),
+            Some(Context::List(_) | Context::Block(_) | Context::Splice(_)) | None => None,
         };
+        let closes_splice =
+            y == Some(SyntaxKind::RParen) && matches!(context, Some(Context::Splice(_)));
         if matches!(
             y,
             Some(SyntaxKind::LParen | SyntaxKind::Comma | SyntaxKind::Semicolon)
         ) || self.is_colon(position)
+            || matches!(x, Some(SyntaxKind::SpliceOpen | SyntaxKind::ColonColon))
+            || y == Some(SyntaxKind::ColonColon)
+            || closes_splice
         {
             Gap::continuation(Layout::Tight, continuation)
         } else if x == Some(SyntaxKind::LParen) {
@@ -297,47 +449,54 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
     }
 
     /// Chooses the layout of the list whose `(` is at `position` (decision 0008, §6, amended by
-    /// decision 0017, §9), with the writer positioned where the `(` goes and `parent` the
-    /// innermost open context.
-    fn open_list(
-        &self,
-        writer: &Writer<'_, '_>,
-        position: usize,
-        parent: Option<&Context>,
-    ) -> List {
-        let continuation = match parent {
-            None => BODY_LEVEL,
-            Some(Context::Block(block)) => block.level + 1,
-            Some(Context::List(list)) => list.continuation,
-        };
+    /// decision 0017, §9, and decision 0020, §12), with the writer positioned where the `(`
+    /// goes and `contexts` the open contexts.
+    fn open_list(&self, writer: &Writer<'_, '_>, position: usize, contexts: &[Context]) -> List {
+        let continuation = contexts
+            .last()
+            .map_or(BODY_LEVEL, |context| context.continuation());
         let flat = List {
             split: false,
             level: writer.line_level(),
             continuation,
         };
-        if matches!(parent, Some(Context::List(list)) if !list.split) {
-            // A flat list cannot contain a line break.
+        // A flat list cannot contain a line break, also not inside a splice in it.
+        let enclosing = contexts
+            .iter()
+            .rev()
+            .find(|context| !matches!(context, Context::Splice(_)));
+        if matches!(enclosing, Some(Context::List(list)) if !list.split) {
             return flat;
         }
         let Some(close) = self.closing.get(position).copied().flatten() else {
             return flat;
         };
         let empty = close == position + 1;
-        if empty && position < self.body_open {
+        let role = self
+            .lists
+            .get(position)
+            .copied()
+            .flatten()
+            .unwrap_or(ListRole::Arguments);
+        let split = match role {
             // An empty parameter list is never split; comments in it stay in continuation
             // positions, as in the header of decision 0008, §4 (decision 0017, §9).
-            return flat;
-        }
-        let (width, broken) = self.flat_width(position, close);
-        let following = if broken {
-            0
-        } else if position < self.body_open {
-            self.header_rest_width(close)
-        } else {
-            self.following_width(close)
+            ListRole::Parameters if empty => false,
+            // A header is never split because of the width (decision 0020, §12).
+            ListRole::HeaderType => self.forces_split(position, close),
+            ListRole::Parameters | ListRole::Arguments => {
+                let (width, broken) = self.flat_width(position, close);
+                let following = if broken {
+                    0
+                } else if role == ListRole::Parameters {
+                    self.header_rest_width(close)
+                } else {
+                    self.following_width(close)
+                };
+                self.forces_split(position, close)
+                    || (!empty && writer.column() + width + following > MAX_WIDTH)
+            }
         };
-        let split = self.forces_split(position, close)
-            || (!empty && writer.column() + width + following > MAX_WIDTH);
         if split {
             List {
                 split: true,
@@ -391,8 +550,7 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
     fn flat_width(&self, open: usize, close: usize) -> (usize, bool) {
         let mut width = 0;
         for position in open..=close {
-            if let Some(Some(literal)) = self.literals.get(position) {
-                let (first_line, broken) = literal.first_line();
+            if let Some((first_line, broken)) = self.unit_first_line(position) {
                 width += first_line;
                 if broken {
                     return (width, true);
@@ -411,11 +569,13 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
             }
             let comments = self.comments_after(position);
             width += if comments.is_empty() {
-                // The spaces after `,`, after `:` of a parameter, after `unsafe` and between the
-                // braces of `unsafe { }`.
+                // The spaces after `,`, after `:` of a parameter, after `unsafe` and `class`, and
+                // between the braces of `unsafe { }`.
                 usize::from(
-                    matches!(kind, Some(SyntaxKind::Comma | SyntaxKind::UnsafeKw))
-                        || self.is_colon(position)
+                    matches!(
+                        kind,
+                        Some(SyntaxKind::Comma | SyntaxKind::UnsafeKw | SyntaxKind::ClassKw)
+                    ) || self.is_colon(position)
                         || empty_block,
                 )
             } else {
@@ -431,22 +591,51 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
         (width, false)
     }
 
-    /// The width of the token that must follow the call whose argument list ends with the `)`
-    /// at `close` on the same line: `,`, `(` or the `;` of a statement (or the `,` added before
-    /// the `)` of a split enclosing list); nothing before a closing `}`.
+    /// The width of the text that must follow the call whose argument list ends with the `)`
+    /// at `close` on the same line: `,`, `(` or the `;` of a statement or field (or the `,`
+    /// added before the `)` of a split enclosing list, or the `)` of a splice); nothing before
+    /// a closing `}`. After a call on the left of `::`, the path up to and including the token
+    /// after its last call must follow as well, such as `::Make();` (owner, #339): each `::`
+    /// and name, each empty argument list after them, and then the `(` of a non-empty argument
+    /// list or the token that must follow the last call.
     fn following_width(&self, close: usize) -> usize {
-        usize::from(matches!(
-            self.kind(close + 1),
-            Some(
-                SyntaxKind::Comma | SyntaxKind::LParen | SyntaxKind::RParen | SyntaxKind::Semicolon
-            )
-        ))
+        let mut width = 0;
+        let mut position = close + 1;
+        loop {
+            match self.kind(position) {
+                Some(SyntaxKind::ColonColon) => {
+                    width += self.element(position).map_or(0, Element::width);
+                    position += 1;
+                    if self.kind(position) == Some(SyntaxKind::Ident) {
+                        width += self.element(position).map_or(0, Element::width);
+                        position += 1;
+                    }
+                    if self.kind(position) == Some(SyntaxKind::LParen) {
+                        let list_close = self.closing.get(position).copied().flatten();
+                        if list_close != Some(position + 1) {
+                            // A non-empty argument list may be split after its `(`.
+                            return width + 1;
+                        }
+                        width += 2;
+                        position += 2;
+                    }
+                }
+                Some(
+                    SyntaxKind::Comma
+                    | SyntaxKind::LParen
+                    | SyntaxKind::RParen
+                    | SyntaxKind::Semicolon,
+                ) => return width + 1,
+                Some(_) | None => return width,
+            }
+        }
     }
 
     /// The width of the rest of a header after the `)` of its parameter list at `close`, up to
     /// and including its `{` or `;`: ` ~> Type {` or ` ~> Type;` (decision 0017, §9), with the
     /// comments in it, each with one space before it. A comment that forces a line break ends
-    /// the header's first line, so the measured text ends before it.
+    /// the header's first line, so the measured text ends before it, and so does a line break
+    /// inside an anonymous class in the return type.
     fn header_rest_width(&self, close: usize) -> usize {
         let end = self.body_open.min(self.tokens.len().saturating_sub(1));
         let mut width = 0;
@@ -463,11 +652,86 @@ impl<'i, 'a> FunctionLayout<'i, 'a> {
                 .filter_map(|index| self.input.element(index))
                 .map(|comment| comment.width() + 1)
                 .sum::<usize>();
-            if let Some(element) = self.element(position + 1) {
-                let space = !no_comments || element.kind != SyntaxKind::Semicolon;
-                width += element.width() + usize::from(space);
+            let next = position + 1;
+            let space = !no_comments || self.flat_space(position, next);
+            width += usize::from(space);
+            if let Some((first_line, broken)) = self.unit_first_line(next) {
+                width += first_line;
+                if broken {
+                    break;
+                }
+            } else {
+                width += self.element(next).map_or(0, Element::width);
             }
         }
         width
     }
+
+    /// Whether the flat layout puts a space between the tokens at `previous` and `position`
+    /// of a header (see [`FunctionLayout::gap`]): everywhere except before `(`, `)`, `,`, `;`,
+    /// `:` and `::` and after `(`, `$(` and `::`.
+    fn flat_space(&self, previous: usize, position: usize) -> bool {
+        let tight_before = matches!(
+            self.kind(position),
+            Some(
+                SyntaxKind::LParen
+                    | SyntaxKind::RParen
+                    | SyntaxKind::Comma
+                    | SyntaxKind::Semicolon
+                    | SyntaxKind::ColonColon
+            )
+        ) || self.is_colon(position);
+        let tight_after = matches!(
+            self.kind(previous),
+            Some(SyntaxKind::LParen | SyntaxKind::SpliceOpen | SyntaxKind::ColonColon)
+        );
+        !(tight_before || tight_after)
+    }
+}
+
+/// The roles of the lists of the declaration `node` whose positions are `tokens`, and the
+/// position of the `{` of its body (or the number of positions if it has none), from the CST.
+fn roles(input: &Input<'_>, node: &SyntaxNode, tokens: &[Unit]) -> (Vec<Option<ListRole>>, usize) {
+    let mut lists = vec![None; tokens.len()];
+    let mut body_open = tokens.len();
+    for (position, unit) in tokens.iter().enumerate() {
+        if !matches!(unit.kind, SyntaxKind::LParen | SyntaxKind::LBrace) {
+            continue;
+        }
+        let Some(parent) = input
+            .element(unit.first)
+            .and_then(|element| node.token_at_offset(element.range.start()).right_biased())
+            .and_then(|token| token.parent())
+        else {
+            continue;
+        };
+        let role = if unit.kind == SyntaxKind::LBrace {
+            if parent.kind() == SyntaxKind::Block
+                && parent.parent().as_ref() == Some(node)
+                && body_open == tokens.len()
+            {
+                body_open = position;
+            }
+            continue;
+        } else if parent.kind() == SyntaxKind::ParameterList {
+            ListRole::Parameters
+        } else if parent
+            .ancestors()
+            .take_while(|ancestor| ancestor != node)
+            .any(|ancestor| {
+                matches!(
+                    ancestor.kind(),
+                    SyntaxKind::ParameterList | SyntaxKind::ReturnType
+                )
+            })
+        {
+            ListRole::HeaderType
+        } else {
+            ListRole::Arguments
+        };
+        if let Some(slot) = lists.get_mut(position) {
+            *slot = Some(role);
+        }
+    }
+    (lists, body_open)
 }

@@ -8,6 +8,8 @@
 //! [`SyntaxKind::TokenSequence`], from its `` `{ `` to its `` }` ``: its contents are not
 //! elements of the enclosing code, and the formatter lays them out separately (`literal.rs`).
 
+use std::ops::RangeInclusive;
+
 use backseat_base::{FileId, TextRange, TextSize};
 use backseat_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
 
@@ -68,19 +70,25 @@ impl<'a> Input<'a> {
     pub(crate) fn new(file: FileId, text: &'a str, root: &SyntaxNode, first_column: usize) -> Self {
         let mut elements = Vec::new();
         let mut newlines = 0;
+        // The tokens of a literal, the tokens of its splices included, are not elements of the
+        // code around it.
+        let in_literal = |node: Option<SyntaxNode>| {
+            node.is_some_and(|node| {
+                std::iter::successors(Some(node), SyntaxNode::parent)
+                    .any(|ancestor| ancestor.kind() == SyntaxKind::TokenSequence)
+            })
+        };
         for element in root.descendants_with_tokens() {
             let (kind, range) = match &element {
-                SyntaxElement::Node(node) if node.kind() == SyntaxKind::TokenSequence => {
+                SyntaxElement::Node(node)
+                    if node.kind() == SyntaxKind::TokenSequence && !in_literal(node.parent()) =>
+                {
                     (node.kind(), node.text_range())
                 }
-                SyntaxElement::Token(token)
-                    if token
-                        .parent()
-                        .is_none_or(|parent| parent.kind() != SyntaxKind::TokenSequence) =>
-                {
+                SyntaxElement::Token(token) if !in_literal(token.parent()) => {
                     (token.kind(), token.text_range())
                 }
-                // Other nodes, and the tokens of literals.
+                // Other nodes, and the tokens and nested literals of literals.
                 SyntaxElement::Node(_) | SyntaxElement::Token(_) => continue,
             };
             let token_text = text
@@ -125,6 +133,19 @@ impl<'a> Input<'a> {
     /// The element with index `index`, if there is one.
     pub(crate) fn element(&self, index: usize) -> Option<&Element<'a>> {
         self.elements.get(index)
+    }
+
+    /// The element indices of the first and last element inside `range`, or `None` if it
+    /// contains none.
+    pub(crate) fn elements_in(&self, range: TextRange) -> Option<RangeInclusive<usize>> {
+        let first = self
+            .elements
+            .partition_point(|element| element.range.start() < range.start());
+        let last = self
+            .elements
+            .partition_point(|element| element.range.end() <= range.end())
+            .checked_sub(1)?;
+        (first <= last).then_some(first..=last)
     }
 
     /// The number of line breaks before the element with index `index`; `None` at the end of

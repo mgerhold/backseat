@@ -1,0 +1,64 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "render_spliced(\"$(field_name(T, 0)): I32; function $(field_name(T, 0))() ~> I32 { 0 }\",\nFragment::Members)"
+---
+ClassBody@0..69
+  Field@0..25
+    Splice@0..19
+      SpliceOpen@0..2 "$("
+      Call@2..18
+        NameRef@2..12
+          Ident@2..12 "field_name"
+        ArgumentList@12..18
+          LParen@12..13 "("
+          NameRef@13..14
+            Ident@13..14 "T"
+          Comma@14..15 ","
+          Whitespace@15..16 " "
+          Literal@16..17
+            IntLiteral@16..17 "0"
+          RParen@17..18 ")"
+      RParen@18..19 ")"
+    Punct@19..20 ":"
+    Whitespace@20..21 " "
+    TypeName@21..24
+      Ident@21..24 "I32"
+    Semicolon@24..25 ";"
+  Whitespace@25..26 " "
+  Function@26..69
+    FunctionKw@26..34 "function"
+    Whitespace@34..35 " "
+    Splice@35..54
+      SpliceOpen@35..37 "$("
+      Call@37..53
+        NameRef@37..47
+          Ident@37..47 "field_name"
+        ArgumentList@47..53
+          LParen@47..48 "("
+          NameRef@48..49
+            Ident@48..49 "T"
+          Comma@49..50 ","
+          Whitespace@50..51 " "
+          Literal@51..52
+            IntLiteral@51..52 "0"
+          RParen@52..53 ")"
+      RParen@53..54 ")"
+    ParameterList@54..56
+      LParen@54..55 "("
+      RParen@55..56 ")"
+    Whitespace@56..57 " "
+    ReturnType@57..63
+      Arrow@57..59 "~>"
+      Whitespace@59..60 " "
+      TypeName@60..63
+        Ident@60..63 "I32"
+    Whitespace@63..64 " "
+    Block@64..69
+      LBrace@64..65 "{"
+      TokenGroup@65..68
+        Whitespace@65..66 " "
+        Literal@66..67
+          IntLiteral@66..67 "0"
+        Whitespace@67..68 " "
+      RBrace@68..69 "}"
+--- diagnostics ---

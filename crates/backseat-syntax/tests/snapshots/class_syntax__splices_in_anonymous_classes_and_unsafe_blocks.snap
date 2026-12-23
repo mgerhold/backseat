@@ -1,0 +1,70 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "render_spliced(\"inner: class { $(n): $(T); }; function f() ~> I32 { unsafe { $(x) } }\",\nFragment::Members)"
+---
+ClassBody@0..69
+  Field@0..29
+    Ident@0..5 "inner"
+    Punct@5..6 ":"
+    Whitespace@6..7 " "
+    TypeExpr@7..28
+      ClassExpr@7..28
+        ClassKw@7..12 "class"
+        Whitespace@12..13 " "
+        ClassBody@13..28
+          LBrace@13..14 "{"
+          Whitespace@14..15 " "
+          Field@15..26
+            Splice@15..19
+              SpliceOpen@15..17 "$("
+              NameRef@17..18
+                Ident@17..18 "n"
+              RParen@18..19 ")"
+            Punct@19..20 ":"
+            Whitespace@20..21 " "
+            TypeExpr@21..25
+              Splice@21..25
+                SpliceOpen@21..23 "$("
+                NameRef@23..24
+                  Ident@23..24 "T"
+                RParen@24..25 ")"
+            Semicolon@25..26 ";"
+          Whitespace@26..27 " "
+          RBrace@27..28 "}"
+    Semicolon@28..29 ";"
+  Whitespace@29..30 " "
+  Function@30..69
+    FunctionKw@30..38 "function"
+    Whitespace@38..39 " "
+    Ident@39..40 "f"
+    ParameterList@40..42
+      LParen@40..41 "("
+      RParen@41..42 ")"
+    Whitespace@42..43 " "
+    ReturnType@43..49
+      Arrow@43..45 "~>"
+      Whitespace@45..46 " "
+      TypeName@46..49
+        Ident@46..49 "I32"
+    Whitespace@49..50 " "
+    Block@50..69
+      LBrace@50..51 "{"
+      TokenGroup@51..68
+        Whitespace@51..52 " "
+        UnsafeBlock@52..67
+          UnsafeKw@52..58 "unsafe"
+          Whitespace@58..59 " "
+          Block@59..67
+            LBrace@59..60 "{"
+            TokenGroup@60..66
+              Whitespace@60..61 " "
+              Splice@61..65
+                SpliceOpen@61..63 "$("
+                NameRef@63..64
+                  Ident@63..64 "x"
+                RParen@64..65 ")"
+              Whitespace@65..66 " "
+            RBrace@66..67 "}"
+        Whitespace@67..68 " "
+      RBrace@68..69 "}"
+--- diagnostics ---
