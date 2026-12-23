@@ -1,0 +1,10 @@
+# Type positions in function headers that call compile-time functions returning a `Type`
+# (decision 0020 §6): each site is evaluated once at compile time and stands for `I32`. The
+# functions involving `Type` stay part of the program, and code generation lowers each with a
+# body that traps. The run is also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

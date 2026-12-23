@@ -1,0 +1,11 @@
+function P() ~> Type {
+    I32
+}
+
+function f(x: P::Make()) ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    0
+}

@@ -1,0 +1,11 @@
+function answer() ~> I32 {
+    42
+}
+
+function f(x: answer()) ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    0
+}

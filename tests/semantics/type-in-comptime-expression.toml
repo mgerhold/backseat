@@ -1,0 +1,11 @@
+# A `comptime` expression whose value is a type cannot transfer it to runtime (decision 0020 §6).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0039"
+message = "cannot transfer a value of type `Type` to runtime"
+line = 2
+column = 5
