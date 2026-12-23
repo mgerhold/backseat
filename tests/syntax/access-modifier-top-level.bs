@@ -1,0 +1,7 @@
+public function f() ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    0
+}

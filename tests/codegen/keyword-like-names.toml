@@ -1,6 +1,7 @@
-# `function`, `comptime`, `let` and `unit` are the only keywords; other spellings of the language
-# design, such as `mutable`, are ordinary identifiers (decision 0005 §4, decision 0009 §1,
-# decision 0013 §6).
+# `function`, `comptime`, `let`, `unit`, `unsafe`, `extern`, `class`, `public`, `private` and
+# `protected` are the only keywords; other spellings of the language design, such as `mutable`,
+# are ordinary identifiers (decision 0005 §4, decision 0009 §1, decision 0013 §6, decision 0017,
+# Grammar, decision 0020 §2).
 
 [compile]
 outcome = "success"

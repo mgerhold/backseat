@@ -48,4 +48,4 @@ SourceFile@0..60
 --- diagnostics ---
 error: expected a declaration, found `` `{ `` @ 0..2 "`{"
   label: expected a declaration
-  help: a declaration starts with `function`, `unsafe extern function` or `comptime`
+  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`

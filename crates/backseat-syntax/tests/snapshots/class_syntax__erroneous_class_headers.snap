@@ -1,0 +1,10 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"class {{ x: I32; }}\\nclass B\\nfunction f() ~> I32 {{ 0 }}\\nclass C x: I32; }}\\n{MAIN}\"))"
+---
+[E0021] expected a class name, found `{` @ 1:7 "{"
+  label: expected a class name
+[E0021] expected `{`, found `function` @ 2:8 ""
+  label: expected `{`
+[E0021] expected `{`, found `x` @ 4:9 "x"
+  label: expected `{`

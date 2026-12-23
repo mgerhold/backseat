@@ -1,0 +1,12 @@
+# A class without a name (decision 0020 §1): `E0021` on the `{`; the body is parsed as if the name
+# were present.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a class name, found `{`"
+line = 1
+column = 7

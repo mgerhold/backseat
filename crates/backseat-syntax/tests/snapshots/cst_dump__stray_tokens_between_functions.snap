@@ -57,4 +57,4 @@ SourceFile@0..58
 --- diagnostics ---
 error: expected a declaration, found `+` @ 26..27 "+"
   label: expected a declaration
-  help: a declaration starts with `function`, `unsafe extern function` or `comptime`
+  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`

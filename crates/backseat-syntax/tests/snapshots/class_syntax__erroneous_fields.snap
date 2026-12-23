@@ -1,0 +1,19 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"class A {{\\n    a I32;\\n    b: ;\\n    c: I32\\n    d: I32;\\n    e: I32 = {{ ; }};\\n    \\\n         f: I32 g: I32;\\n    h: Box(I32;\\n    i: Box::;\\n}}\\n{MAIN}\"))"
+---
+[E0021] expected `:`, found `I32` @ 2:7 "I32"
+  label: expected `:`
+[E0021] expected a type name, found `;` @ 3:8 ";"
+  label: expected a type name
+[E0021] expected `;`, found `d` @ 5:5 "d"
+  label: expected `;`
+[E0021] expected `;`, found `=` @ 6:12 "="
+  label: expected `;`
+  help: fields have no initializers; values are given when an object is built
+[E0021] expected `;`, found `g` @ 7:12 "g"
+  label: expected `;`
+[E0021] expected `)`, found `;` @ 8:15 ";"
+  label: expected `)`
+[E0021] expected a name, found `;` @ 9:13 ";"
+  label: expected a name

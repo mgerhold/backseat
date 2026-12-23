@@ -639,3 +639,19 @@ fn dumps_bir_of_an_injected_extern_declaration_with_its_origin() {
         "{dump}"
     );
 }
+
+/// The reference program of Milestone 3b, `examples/reflect.bs` (decision 0021 §15).
+const REFLECT_PROGRAM: &str = include_str!("../../../examples/reflect.bs");
+
+#[test]
+fn dumps_tokens_of_reflect_program() {
+    // The keyword `class`, the `::` of the path and the `$(` of the splice (#330).
+    insta::assert_snapshot!(dump_program("reflect.bs", REFLECT_PROGRAM, &["tokens"]));
+}
+
+#[test]
+fn dumps_cst_of_reflect_program() {
+    // The class with its fields and compile-time block, the splice in the literal and the path in
+    // `main` (#330).
+    insta::assert_snapshot!(dump_program("reflect.bs", REFLECT_PROGRAM, &["cst"]));
+}

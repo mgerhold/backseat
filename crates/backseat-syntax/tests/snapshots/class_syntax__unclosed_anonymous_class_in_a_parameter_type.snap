@@ -1,0 +1,87 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: render(&text)
+---
+SourceFile@0..89
+  Function@0..76
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..10 "f"
+    ParameterList@10..76
+      LParen@10..11 "("
+      Parameter@11..76
+        Ident@11..12 "x"
+        Punct@12..13 ":"
+        Whitespace@13..14 " "
+        TypeExpr@14..76
+          ClassExpr@14..76
+            ClassKw@14..19 "class"
+            Whitespace@19..20 " "
+            ClassBody@20..76
+              LBrace@20..21 "{"
+              Whitespace@21..22 " "
+              Field@22..43
+                Ident@22..23 "a"
+                Punct@23..24 ":"
+                Whitespace@24..25 " "
+                TypeExpr@25..42
+                  ClassExpr@25..42
+                    ClassKw@25..30 "class"
+                    Whitespace@30..31 " "
+                    ClassBody@31..42
+                      LBrace@31..32 "{"
+                      Whitespace@32..33 " "
+                      Field@33..40
+                        Ident@33..34 "b"
+                        Punct@34..35 ":"
+                        Whitespace@35..36 " "
+                        TypeName@36..39
+                          Ident@36..39 "I32"
+                        Semicolon@39..40 ";"
+                      Whitespace@40..41 " "
+                      RBrace@41..42 "}"
+                Semicolon@42..43 ";"
+              Whitespace@43..44 " "
+              Field@44..51
+                Ident@44..45 "c"
+                Punct@45..46 ":"
+                Whitespace@46..47 " "
+                TypeName@47..50
+                  Ident@47..50 "I32"
+                Semicolon@50..51 ";"
+              Whitespace@51..52 "\n"
+              Function@52..76
+                FunctionKw@52..60 "function"
+                Whitespace@60..61 " "
+                Ident@61..62 "g"
+                ParameterList@62..64
+                  LParen@62..63 "("
+                  RParen@63..64 ")"
+                Whitespace@64..65 " "
+                ReturnType@65..72
+                  Arrow@65..67 "~>"
+                  Whitespace@67..68 " "
+                  TypeName@68..72
+                    Ident@68..72 "Unit"
+                Whitespace@72..73 " "
+                Block@73..76
+                  LBrace@73..74 "{"
+                  TokenGroup@74..75
+                    Whitespace@74..75 " "
+                  RBrace@75..76 "}"
+  Whitespace@76..77 "\n"
+  Class@77..88
+    ClassKw@77..82 "class"
+    Whitespace@82..83 " "
+    Ident@83..84 "B"
+    Whitespace@84..85 " "
+    ClassBody@85..88
+      LBrace@85..86 "{"
+      Whitespace@86..87 " "
+      RBrace@87..88 "}"
+  Whitespace@88..89 "\n"
+--- diagnostics ---
+[E0022] unclosed `{` @ 1:21 "{"
+  label: this `{` is never closed
+  note: the class ends before the next `class` or at the end of the file
+  help: add a `}` that closes the class

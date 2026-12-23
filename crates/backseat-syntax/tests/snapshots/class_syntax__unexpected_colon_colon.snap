@@ -1,0 +1,25 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&bodies(&[\"1::a\", \"unit::a\", \"`{ }`::a\", \"class { }::a\",\n\"unsafe { f() }::a\", \"a::\", \"a::1\", \"::a\",]))"
+---
+[E0021] unexpected `::` @ 1:25 "::"
+  label: not after a type name or a call
+  help: the left side of `::` is a type name or a call that returns a type
+[E0021] unexpected `::` @ 2:28 "::"
+  label: not after a type name or a call
+  help: the left side of `::` is a type name or a call that returns a type
+[E0021] unexpected `::` @ 3:29 "::"
+  label: not after a type name or a call
+  help: the left side of `::` is a type name or a call that returns a type
+[E0021] unexpected `::` @ 4:33 "::"
+  label: not after a type name or a call
+  help: the left side of `::` is a type name or a call that returns a type
+[E0021] unexpected `::` @ 5:38 "::"
+  label: not after a type name or a call
+  help: the left side of `::` is a type name or a call that returns a type
+[E0021] expected a name, found `}` @ 6:28 "}"
+  label: expected a name
+[E0021] expected a name, found `1` @ 7:27 "1"
+  label: expected a name
+[E0021] expected an expression or `}`, found `::` @ 8:24 "::"
+  label: expected an expression or `}`

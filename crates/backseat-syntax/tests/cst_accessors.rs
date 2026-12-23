@@ -246,8 +246,9 @@ fn call(expression: Option<Expr>) -> Call {
 }
 
 /// A short description of `expression` for comparisons: the literal or the
-/// name, `callee(arguments)` for a call, `comptime operand`, or
-/// `unsafe { statement; tail }`.
+/// name, `callee(arguments)` for a call, `comptime operand`,
+/// `unsafe { statement; tail }`, `left::name` for a path, or
+/// `class { n members }` for an anonymous class.
 fn describe(expression: &Expr) -> String {
     match expression {
         Expr::Literal(literal) => text(literal.int_literal()).unwrap(),
@@ -284,6 +285,15 @@ fn describe(expression: &Expr) -> String {
         }
         Expr::Unit(unit) => text(unit.unit_kw()).unwrap(),
         Expr::TokenSequence(tokens) => tokens.syntax().to_string(),
+        Expr::Path(path) => format!(
+            "{}::{}",
+            describe(&path.left().unwrap()),
+            text(path.name()).unwrap()
+        ),
+        Expr::Class(class) => {
+            let members = class.body().unwrap().members().count();
+            format!("class {{ {members} members }}")
+        }
     }
 }
 

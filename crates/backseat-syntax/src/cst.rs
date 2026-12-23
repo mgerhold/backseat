@@ -80,10 +80,38 @@ macro_rules! typed_node {
 typed_node!(
     /// The root node ([`SyntaxKind::SourceFile`]): the declarations of a file.
     ///
-    /// The declarations are function declarations, extern declarations and
-    /// compile-time blocks; the trivia between and around them and the
-    /// skipped tokens between them belong to the root as well.
+    /// The declarations are function declarations, extern declarations,
+    /// classes and compile-time blocks; the trivia between and around them
+    /// and the skipped tokens between them belong to the root as well.
     SourceFile
+);
+
+typed_node!(
+    /// A class declaration ([`SyntaxKind::Class`], decision 0020, §1):
+    /// `class Name { members }`.
+    Class
+);
+
+typed_node!(
+    /// The body of a class or of an anonymous class
+    /// ([`SyntaxKind::ClassBody`], decision 0020, §2): `{`, the members and
+    /// `}`. The root of the CST of injected members
+    /// ([`parse_members`](crate::parse_members)) is a class body without
+    /// braces.
+    ///
+    /// Tokens that cannot start a member, nested classes and the access
+    /// keywords before them are in error nodes between the members; an
+    /// extern declaration, which is not supported in a class, is an
+    /// [`ExternDecl`] node among them.
+    ClassBody
+);
+
+typed_node!(
+    /// A field ([`SyntaxKind::Field`], decision 0020, §3): `name: Type;`.
+    ///
+    /// Access keywords before the name (not supported yet) are its first
+    /// tokens.
+    Field
 );
 
 typed_node!(
@@ -127,9 +155,18 @@ typed_node!(
 );
 
 typed_node!(
-    /// A type expression ([`SyntaxKind::TypeName`]), which is a single
-    /// identifier in Milestone 1.
+    /// A type position that is a single name ([`SyntaxKind::TypeName`]).
     TypeName
+);
+
+typed_node!(
+    /// A type position that is not a single name ([`SyntaxKind::TypeExpr`],
+    /// decision 0020, §7): a name followed by calls and `::` suffixes, such
+    /// as `Box(I32)` or `P::Make()`, or an anonymous class.
+    ///
+    /// In the structural CST, its children are the unresolved tokens of the
+    /// type position; in the full CST, they are one expression.
+    TypeExpr
 );
 
 typed_node!(
@@ -198,6 +235,25 @@ typed_node!(
 );
 
 typed_node!(
+    /// A path ([`SyntaxKind::Path`], decision 0020, §8): the expression on
+    /// the left, `::` and a name, e.g. `Point::seen` in `Point::seen()`.
+    Path
+);
+
+typed_node!(
+    /// An anonymous class expression ([`SyntaxKind::ClassExpr`], decision
+    /// 0020, Grammar): `class { members }`.
+    ClassExpr
+);
+
+typed_node!(
+    /// A splice ([`SyntaxKind::Splice`], decision 0021, §4) in a
+    /// token-sequence literal: `$(`, an expression and `)`, e.g.
+    /// `$(field_count(This))`.
+    Splice
+);
+
+typed_node!(
     /// A compile-time expression ([`SyntaxKind::ComptimeExpr`]): `comptime`
     /// followed by its operand, the whole expression to its right, e.g.
     /// `comptime answer()`.
@@ -217,9 +273,90 @@ typed_node!(
     /// matching `` }` ``, e.g. `` `{ function answer() ~> I32 { 42 } }` ``.
     ///
     /// The contents are tokens of this node; nested literals among them are
-    /// tokens too.
+    /// tokens too. The [splices](Splice) of the literal, but not those of
+    /// nested literals, are child nodes.
     TokenSequence
 );
+
+/// A member of a class: a [field](Field), a static [function](Function) or
+/// a [compile-time block](ComptimeBlock) (decision 0020, §2).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Member {
+    /// A field.
+    Field(Field),
+    /// A static function.
+    Function(Function),
+    /// A class-level compile-time block.
+    ComptimeBlock(ComptimeBlock),
+}
+
+impl AstNode for Member {
+    type Language = BackseatLanguage;
+
+    fn can_cast(kind: SyntaxKind) -> bool {
+        matches!(
+            kind,
+            SyntaxKind::Field | SyntaxKind::Function | SyntaxKind::ComptimeBlock
+        )
+    }
+
+    fn cast(syntax: SyntaxNode) -> Option<Self> {
+        let kind = syntax.kind();
+        if kind == SyntaxKind::Field {
+            Some(Self::Field(Field { syntax }))
+        } else if kind == SyntaxKind::Function {
+            Some(Self::Function(Function { syntax }))
+        } else if kind == SyntaxKind::ComptimeBlock {
+            Some(Self::ComptimeBlock(ComptimeBlock { syntax }))
+        } else {
+            None
+        }
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        match self {
+            Self::Field(field) => &field.syntax,
+            Self::Function(function) => &function.syntax,
+            Self::ComptimeBlock(block) => &block.syntax,
+        }
+    }
+}
+
+/// A type position (decision 0020, §7): a single [name](TypeName) or a
+/// [type expression](TypeExpr).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Type {
+    /// A single name.
+    Name(TypeName),
+    /// A name with calls or paths, or an anonymous class.
+    Expr(TypeExpr),
+}
+
+impl AstNode for Type {
+    type Language = BackseatLanguage;
+
+    fn can_cast(kind: SyntaxKind) -> bool {
+        matches!(kind, SyntaxKind::TypeName | SyntaxKind::TypeExpr)
+    }
+
+    fn cast(syntax: SyntaxNode) -> Option<Self> {
+        let kind = syntax.kind();
+        if kind == SyntaxKind::TypeName {
+            Some(Self::Name(TypeName { syntax }))
+        } else if kind == SyntaxKind::TypeExpr {
+            Some(Self::Expr(TypeExpr { syntax }))
+        } else {
+            None
+        }
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        match self {
+            Self::Name(name) => &name.syntax,
+            Self::Expr(expr) => &expr.syntax,
+        }
+    }
+}
 
 /// A statement of a body: a [`comptime let`](ComptimeLet) or an
 /// [expression statement](ExprStmt).
@@ -257,8 +394,9 @@ impl AstNode for Stmt {
     }
 }
 
-/// An expression: a literal, a name, a call, a compile-time expression,
-/// an unsafe block, the unit literal or a token-sequence literal.
+/// An expression: a literal, a name, a call, a path, a compile-time
+/// expression, an unsafe block, the unit literal, a token-sequence literal
+/// or an anonymous class.
 ///
 /// Error nodes are not expressions: where the expression stage finds no
 /// valid expression, the tree has an [`SyntaxKind::ErrorNode`] or nothing.
@@ -278,6 +416,10 @@ pub enum Expr {
     Unit(UnitLiteral),
     /// A token-sequence literal.
     TokenSequence(TokenSequence),
+    /// A path.
+    Path(Path),
+    /// An anonymous class.
+    Class(ClassExpr),
 }
 
 impl AstNode for Expr {
@@ -293,6 +435,8 @@ impl AstNode for Expr {
                 | SyntaxKind::UnsafeBlock
                 | SyntaxKind::UnitLiteral
                 | SyntaxKind::TokenSequence
+                | SyntaxKind::Path
+                | SyntaxKind::ClassExpr
         )
     }
 
@@ -312,6 +456,10 @@ impl AstNode for Expr {
             Some(Self::Unit(UnitLiteral { syntax }))
         } else if kind == SyntaxKind::TokenSequence {
             Some(Self::TokenSequence(TokenSequence { syntax }))
+        } else if kind == SyntaxKind::Path {
+            Some(Self::Path(Path { syntax }))
+        } else if kind == SyntaxKind::ClassExpr {
+            Some(Self::Class(ClassExpr { syntax }))
         } else {
             None
         }
@@ -326,6 +474,8 @@ impl AstNode for Expr {
             Self::Unsafe(block) => &block.syntax,
             Self::Unit(unit) => &unit.syntax,
             Self::TokenSequence(tokens) => &tokens.syntax,
+            Self::Path(path) => &path.syntax,
+            Self::Class(class) => &class.syntax,
         }
     }
 }
@@ -344,6 +494,80 @@ impl SourceFile {
     /// The extern declarations, in source order.
     pub fn extern_decls(&self) -> impl Iterator<Item = ExternDecl> + use<> {
         self.syntax.children().filter_map(ExternDecl::cast)
+    }
+
+    /// The class declarations, in source order.
+    pub fn classes(&self) -> impl Iterator<Item = Class> + use<> {
+        self.syntax.children().filter_map(Class::cast)
+    }
+}
+
+impl Class {
+    /// The `class` keyword.
+    #[must_use]
+    pub fn class_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ClassKw)
+    }
+
+    /// The name of the class, an identifier token.
+    #[must_use]
+    pub fn name(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// The body, which is missing if no `{` follows the header (a syntax
+    /// error).
+    #[must_use]
+    pub fn body(&self) -> Option<ClassBody> {
+        child_node(&self.syntax)
+    }
+}
+
+impl ClassBody {
+    /// The opening `{`, which is missing at the root of injected members.
+    #[must_use]
+    pub fn l_brace(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::LBrace)
+    }
+
+    /// The members in member order: fields, static functions and
+    /// compile-time blocks.
+    pub fn members(&self) -> impl Iterator<Item = Member> + use<> {
+        self.syntax.children().filter_map(Member::cast)
+    }
+
+    /// The closing `}`, which is missing if the class is unclosed (a syntax
+    /// error) and at the root of injected members.
+    #[must_use]
+    pub fn r_brace(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::RBrace)
+    }
+}
+
+impl Field {
+    /// The name of the field, an identifier token.
+    #[must_use]
+    pub fn name(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// The `:` between the name and the type, a [`SyntaxKind::Punct`]
+    /// token with the text `:`.
+    #[must_use]
+    pub fn colon(&self) -> Option<SyntaxToken> {
+        punct(&self.syntax, ":")
+    }
+
+    /// The type of the field.
+    #[must_use]
+    pub fn ty(&self) -> Option<Type> {
+        child_node(&self.syntax)
+    }
+
+    /// The `;` that ends the field.
+    #[must_use]
+    pub fn semicolon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Semicolon)
     }
 }
 
@@ -476,9 +700,15 @@ impl Parameter {
             .find(|token| token.kind() == SyntaxKind::Punct && token.text() == ":")
     }
 
-    /// The type of the parameter.
+    /// The type of the parameter if it is a single name.
     #[must_use]
     pub fn type_name(&self) -> Option<TypeName> {
+        child_node(&self.syntax)
+    }
+
+    /// The type of the parameter: a name or a type expression.
+    #[must_use]
+    pub fn ty(&self) -> Option<Type> {
         child_node(&self.syntax)
     }
 }
@@ -490,9 +720,15 @@ impl ReturnType {
         child_token(&self.syntax, SyntaxKind::Arrow)
     }
 
-    /// The type.
+    /// The type if it is a single name.
     #[must_use]
     pub fn type_name(&self) -> Option<TypeName> {
+        child_node(&self.syntax)
+    }
+
+    /// The type: a name or a type expression.
+    #[must_use]
+    pub fn ty(&self) -> Option<Type> {
         child_node(&self.syntax)
     }
 }
@@ -502,6 +738,74 @@ impl TypeName {
     #[must_use]
     pub fn ident(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::Ident)
+    }
+}
+
+impl TypeExpr {
+    /// The expression of the type position, in the full CST: a name with
+    /// calls and paths, or an anonymous class.
+    #[must_use]
+    pub fn expression(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+}
+
+impl Path {
+    /// The left side, the expression before `::`. For `Box(I32)::get`, it
+    /// is the call `Box(I32)`.
+    #[must_use]
+    pub fn left(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+
+    /// The `::`.
+    #[must_use]
+    pub fn colon_colon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ColonColon)
+    }
+
+    /// The name after `::`, an identifier token, which is missing in
+    /// erroneous input.
+    #[must_use]
+    pub fn name(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+}
+
+impl ClassExpr {
+    /// The `class` keyword.
+    #[must_use]
+    pub fn class_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ClassKw)
+    }
+
+    /// The body, which is missing if no `{` follows `class` (a syntax
+    /// error).
+    #[must_use]
+    pub fn body(&self) -> Option<ClassBody> {
+        child_node(&self.syntax)
+    }
+}
+
+impl Splice {
+    /// The opening `$(`.
+    #[must_use]
+    pub fn open(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::SpliceOpen)
+    }
+
+    /// The expression, which is missing if the splice is empty or does not
+    /// start with an expression (a syntax error).
+    #[must_use]
+    pub fn expression(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+
+    /// The closing `)`, which is missing if the splice is unclosed (a syntax
+    /// error).
+    #[must_use]
+    pub fn r_paren(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::RParen)
     }
 }
 
@@ -751,21 +1055,38 @@ impl TokenSequence {
     }
 
     /// The contents: the tokens between `` `{ `` and `` }` `` (or the end of
-    /// an unclosed literal) in source order, including trivia and the
-    /// delimiters of nested literals.
+    /// an unclosed literal) in source order, including trivia, the tokens
+    /// of splices and the delimiters of nested literals.
     pub fn contents(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
         let close = self.close();
-        self.all_tokens()
+        self.syntax
+            .descendants_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
             .skip(1)
             .take_while(move |token| close.as_ref() != Some(token))
     }
 
-    /// Every token of the node, the delimiters included.
+    /// The splices of the literal, in source order; splices of nested
+    /// literals are tokens of their literal, not splices of this one.
+    pub fn splices(&self) -> impl Iterator<Item = Splice> + use<> {
+        self.syntax.children().filter_map(Splice::cast)
+    }
+
+    /// Every token of the node that is not inside a splice, the delimiters
+    /// included.
     fn all_tokens(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
         self.syntax
             .children_with_tokens()
             .filter_map(rowan::NodeOrToken::into_token)
     }
+}
+
+/// The first child token of `node` that is the [`SyntaxKind::Punct`]
+/// token `text`.
+fn punct(node: &SyntaxNode, text: &str) -> Option<SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token)
+        .find(|token| token.kind() == SyntaxKind::Punct && token.text() == text)
 }
 
 /// The first child token of `node` that has the kind `kind`.

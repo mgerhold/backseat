@@ -252,6 +252,20 @@ impl Lexer<'_> {
                 self.bump();
                 SyntaxKind::TokensClose
             }
+            // Longest match (decision 0020, §8): `:::` is `::` followed by
+            // `:`.
+            (':', Some(':')) => {
+                self.bump();
+                self.bump();
+                SyntaxKind::ColonColon
+            }
+            // Longest match without trivia inside (decision 0021, §3): `$ (`
+            // is a `$` and a `(`, not a splice.
+            ('$', Some('(')) => {
+                self.bump();
+                self.bump();
+                SyntaxKind::SpliceOpen
+            }
             ('\r', _) => {
                 self.bump();
                 self.lone_carriage_return(self.position - 1);
@@ -396,6 +410,10 @@ impl Lexer<'_> {
             "unit" => SyntaxKind::UnitKw,
             "unsafe" => SyntaxKind::UnsafeKw,
             "extern" => SyntaxKind::ExternKw,
+            "class" => SyntaxKind::ClassKw,
+            "public" => SyntaxKind::PublicKw,
+            "private" => SyntaxKind::PrivateKw,
+            "protected" => SyntaxKind::ProtectedKw,
             "_" => SyntaxKind::Underscore,
             _ => {
                 if !unicode_normalization::is_nfc(text) {

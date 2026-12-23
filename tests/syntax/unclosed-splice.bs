@@ -1,0 +1,7 @@
+comptime {
+    inject(`{ $(1 }`);
+}
+
+function main() ~> I32 {
+    0
+}

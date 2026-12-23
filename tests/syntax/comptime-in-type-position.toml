@@ -1,0 +1,12 @@
+# A type position is a compile-time context (decision 0020 §7): `comptime` in it is nested,
+# `E0037`, with the type position as the start of the context.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0037"
+message = "nested `comptime` is not allowed"
+line = 1
+column = 19

@@ -1,0 +1,12 @@
+# A splice is only allowed inside a token-sequence literal (decision 0021 §3): elsewhere, `$(` is
+# `E0021`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "unexpected `$(`"
+line = 2
+column = 5

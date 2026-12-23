@@ -1,0 +1,7 @@
+class Point {
+    comptime f();
+}
+
+function main() ~> I32 {
+    0
+}

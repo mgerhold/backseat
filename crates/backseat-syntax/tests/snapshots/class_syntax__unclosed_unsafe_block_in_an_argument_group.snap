@@ -1,0 +1,8 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"function f(x: Box(unsafe {{ 1 ) ~> I32 {{ 0 }}\\n{MAIN}\"))"
+---
+[E0021] expected `)`, found `unsafe` @ 1:19 ""
+  label: expected `)`
+[E0021] expected `extern`, found `{` @ 1:26 "{"
+  label: expected `extern`

@@ -1,0 +1,17 @@
+class Point {
+    x: I32;
+
+    comptime {
+        inject(`{
+            function seen() ~> I32 {
+                $(field_count(This))
+            }
+        }`);
+    }
+
+    y: I32;
+}
+
+function main() ~> I32 {
+    Point::seen()
+}

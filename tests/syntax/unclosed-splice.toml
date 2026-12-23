@@ -1,0 +1,12 @@
+# A splice runs to its matching `)` (decision 0021 §4): if the literal ends first, it is `E0022`
+# on the `$(`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0022"
+message = "unclosed `$(`"
+line = 2
+column = 15

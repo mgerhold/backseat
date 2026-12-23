@@ -1,0 +1,12 @@
+# A compile-time block among the members of an anonymous class (decision 0022 §2) is `E0023` on
+# `comptime`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "compile-time blocks in anonymous classes are not supported yet"
+line = 3
+column = 9

@@ -1,0 +1,12 @@
+# A field ends with `;` (decision 0020 §3). Before the next field `name :`, only the missing `;`
+# is reported.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `;`, found `y`"
+line = 3
+column = 5

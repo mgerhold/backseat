@@ -909,11 +909,12 @@ fn missing_body_of_a_function() {
 
 #[test]
 fn stray_tokens_name_every_declaration() {
-    // Decision 0017, §11: the changed top-level message and its help.
+    // Decision 0017, §11: the changed top-level message and its help, which
+    // names `class` since Milestone 3b (decision 0020, §1).
     let diagnostic = &diagnostics("42")[0];
     assert_eq!(
         diagnostic.help(),
-        ["a declaration starts with `function`, `unsafe extern function` or `comptime`"]
+        ["a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`"]
     );
     // Stray tokens end at `unsafe` and `extern`, which start declarations.
     assert_single(
@@ -976,11 +977,17 @@ fn parameter_lists() {
         19,
         ":",
     );
+    // A type position with an argument group is no error since Milestone 3b
+    // (decision 0020, Grammar); a `::` where `:` is expected is (§8).
+    assert_eq!(
+        diagnostics("function f(x: g(a, b), y: I32) ~> I32 { 0 }"),
+        []
+    );
     assert_single(
-        "function f(x: g(a, b), y: I32) ~> I32 { 0 }",
-        "expected `,` or `)`, found `(`",
-        15,
-        "(",
+        "function f(x::I32) ~> I32 { 0 }",
+        "expected `:`, found `::`",
+        12,
+        "::",
     );
     assert_single(
         "unsafe extern function f(c) ~> I32;",

@@ -1,0 +1,103 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "render(&format!(\"class A {{\\n    class B {{ x: I32; }}\\n    unsafe extern function putchar(c: I32) ~> I32;\\n    \\\n         comptime f();\\n    x: I32;\\n}}\\n{MAIN}\"))"
+---
+SourceFile@0..146
+  Class@0..116
+    ClassKw@0..5 "class"
+    Whitespace@5..6 " "
+    Ident@6..7 "A"
+    Whitespace@7..8 " "
+    ClassBody@8..116
+      LBrace@8..9 "{"
+      Whitespace@9..14 "\n    "
+      ErrorNode@14..33
+        ClassKw@14..19 "class"
+        Whitespace@19..20 " "
+        Ident@20..21 "B"
+        Whitespace@21..22 " "
+        LBrace@22..23 "{"
+        Whitespace@23..24 " "
+        Ident@24..25 "x"
+        Punct@25..26 ":"
+        Whitespace@26..27 " "
+        Ident@27..30 "I32"
+        Semicolon@30..31 ";"
+        Whitespace@31..32 " "
+        RBrace@32..33 "}"
+      Whitespace@33..38 "\n    "
+      ExternDecl@38..84
+        UnsafeKw@38..44 "unsafe"
+        Whitespace@44..45 " "
+        ExternKw@45..51 "extern"
+        Whitespace@51..52 " "
+        FunctionKw@52..60 "function"
+        Whitespace@60..61 " "
+        Ident@61..68 "putchar"
+        ParameterList@68..76
+          LParen@68..69 "("
+          Parameter@69..75
+            Ident@69..70 "c"
+            Punct@70..71 ":"
+            Whitespace@71..72 " "
+            TypeName@72..75
+              Ident@72..75 "I32"
+          RParen@75..76 ")"
+        Whitespace@76..77 " "
+        ReturnType@77..83
+          Arrow@77..79 "~>"
+          Whitespace@79..80 " "
+          TypeName@80..83
+            Ident@80..83 "I32"
+        Semicolon@83..84 ";"
+      Whitespace@84..89 "\n    "
+      ErrorNode@89..102
+        ComptimeKw@89..97 "comptime"
+        Whitespace@97..98 " "
+        Ident@98..99 "f"
+        LParen@99..100 "("
+        RParen@100..101 ")"
+        Semicolon@101..102 ";"
+      Whitespace@102..107 "\n    "
+      Field@107..114
+        Ident@107..108 "x"
+        Punct@108..109 ":"
+        Whitespace@109..110 " "
+        TypeName@110..113
+          Ident@110..113 "I32"
+        Semicolon@113..114 ";"
+      Whitespace@114..115 "\n"
+      RBrace@115..116 "}"
+  Whitespace@116..117 "\n"
+  Function@117..145
+    FunctionKw@117..125 "function"
+    Whitespace@125..126 " "
+    Ident@126..130 "main"
+    ParameterList@130..132
+      LParen@130..131 "("
+      RParen@131..132 ")"
+    Whitespace@132..133 " "
+    ReturnType@133..139
+      Arrow@133..135 "~>"
+      Whitespace@135..136 " "
+      TypeName@136..139
+        Ident@136..139 "I32"
+    Whitespace@139..140 " "
+    Block@140..145
+      LBrace@140..141 "{"
+      TokenGroup@141..144
+        Whitespace@141..142 " "
+        Literal@142..143
+          IntLiteral@142..143 "0"
+        Whitespace@143..144 " "
+      RBrace@144..145 "}"
+  Whitespace@145..146 "\n"
+--- diagnostics ---
+[E0023] nested classes are not supported yet @ 2:5 "class"
+  label: not supported yet
+[E0023] extern declarations in classes are not supported yet @ 3:5 "unsafe"
+  label: not supported yet
+  help: declare it among the declarations of the file
+[E0021] expected `{`, found `f` @ 4:14 "f"
+  label: expected `{`
+  help: compile-time code among the members of a class is a block: `comptime { … }`

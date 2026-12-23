@@ -568,6 +568,12 @@ impl Lowerer<'_> {
                         .map_or_else(|| Operand::Error(gap(syntax, None)), Operand::Expr);
                     continue;
                 }
+                // Paths and anonymous classes are lowered by the AST task of
+                // Milestone 3b (#331); until then, they are erroneous.
+                Operand::Expr(cst::Expr::Path(path)) => (Expr::Error, path.syntax().text_range()),
+                Operand::Expr(cst::Expr::Class(class)) => {
+                    (Expr::Error, class.syntax().text_range())
+                }
                 Operand::Expr(cst::Expr::Call(call)) => {
                     let range = call.syntax().text_range();
                     if let Some(parts) = call_parts(&call) {

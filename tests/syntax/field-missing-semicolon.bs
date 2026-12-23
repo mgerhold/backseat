@@ -1,0 +1,8 @@
+class Point {
+    x: I32
+    y: I32;
+}
+
+function main() ~> I32 {
+    0
+}

@@ -1,0 +1,13 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"function f(a: Box(comptime I32)) ~> Box(comptime 1) {{ 0 }}\\n\\\n         class A {{ x: Box(comptime I32); }}\\n{MAIN}\"))"
+---
+[E0037] nested `comptime` is not allowed @ 1:19 "comptime"
+  label: already in a compile-time context
+  secondary: compile-time context starts here "Box(comptime I32)"
+[E0037] nested `comptime` is not allowed @ 1:41 "comptime"
+  label: already in a compile-time context
+  secondary: compile-time context starts here "Box(comptime 1)"
+[E0037] nested `comptime` is not allowed @ 2:18 "comptime"
+  label: already in a compile-time context
+  secondary: compile-time context starts here "Box(comptime I32)"

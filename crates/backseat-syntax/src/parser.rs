@@ -6,9 +6,9 @@ use backseat_diagnostics::{Diagnostic, Diagnostics};
 use rowan::{GreenNode, GreenNodeBuilder, Language as _};
 
 use crate::codes;
-use crate::cst::{self, BackseatLanguage, SourceFile, SyntaxNode};
-use crate::delimiter::{Delimiter, match_group};
-use crate::expression::parse_expressions;
+use crate::cst::{self, AstNode as _, BackseatLanguage, ClassBody, SourceFile, SyntaxNode};
+use crate::delimiter::{Delimiter, GroupMatch, match_group};
+use crate::expression::{MAX_EXPRESSION_DEPTH, parse_expressions};
 use crate::lexer::{Lexed, TextTooLargeError, Token, lex};
 use crate::{OperatorEnvironment, SyntaxKind};
 
@@ -18,8 +18,9 @@ use crate::{OperatorEnvironment, SyntaxKind};
 /// [`parse`] and [`parse_with_environment`] return the full CST, in which the
 /// expression stage has parsed the bodies; [`parse_structure`] returns the
 /// structural CST, in which they are unresolved token groups.
-/// [`parse_tokens`] returns the full CST of a run of tokens from inside a
-/// file, whose text starts at an [offset](Parse::offset) in the file.
+/// [`parse_tokens`] and [`parse_members`] return the full CST of a run of
+/// tokens from inside a file, whose text starts at an [offset](Parse::offset)
+/// in the file.
 #[derive(Clone, Debug)]
 pub struct Parse {
     /// The parsed file, which the diagnostic spans refer to.
@@ -90,12 +91,22 @@ impl Parse {
         SyntaxNode::new_root(self.green.clone())
     }
 
-    /// The root node of the CST as a typed [`SourceFile`].
+    /// The root node of the CST as a typed [`SourceFile`]. For the result
+    /// of [`parse_members`], whose root is not a source file, use
+    /// [`members`](Self::members).
     #[must_use]
     pub fn source_file(&self) -> SourceFile {
         SourceFile {
             syntax: self.syntax(),
         }
+    }
+
+    /// The root node of the CST as the [`ClassBody`] of injected members, or
+    /// `None` if the root is not a class body: for every result except that
+    /// of [`parse_members`].
+    #[must_use]
+    pub fn members(&self) -> Option<ClassBody> {
+        ClassBody::cast(self.syntax())
     }
 
     /// The lexical and syntax diagnostics. All of them are errors with a
@@ -181,7 +192,7 @@ pub fn parse_with_environment(
 /// bytes, the maximum size of a source file.
 pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeError> {
     let lexed = lex(file, text)?;
-    Ok(structure(file, TextSize::new(0), &lexed))
+    Ok(structure(file, TextSize::new(0), &lexed, Level::Top))
 }
 
 /// Parses a run of tokens from inside the file `file` as a source file.
@@ -205,8 +216,9 @@ pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeEr
 /// `file`, so they point at the tokens where they were written. The rules
 /// of the stages apply as for a file: what ends the text is "the end of
 /// file" in their messages, a declaration is a function, an extern
-/// declaration or a compile-time block, and every other token at the top
-/// level is a stray token.
+/// declaration, a class or a compile-time block, and every other token at
+/// the top level is a stray token. [`parse_members`] parses class members
+/// instead.
 ///
 /// # Errors
 ///
@@ -217,6 +229,56 @@ pub fn parse_tokens<'text>(
     start: TextSize,
     tokens: impl IntoIterator<Item = (SyntaxKind, &'text str)>,
 ) -> Result<Parse, TextTooLargeError> {
+    let (text, relative) = token_text(start, tokens)?;
+    let lexed = Lexed::from_tokens(&text, relative);
+    Ok(parse_expressions(
+        &structure(file, start, &lexed, Level::Top),
+        &OperatorEnvironment::core(),
+    ))
+}
+
+/// Parses a run of tokens from inside the file `file` as one or more class
+/// members (decision 0021, §11, "Parsing"): the injected members of a
+/// class.
+///
+/// It works like [`parse_tokens`], with the member rules of decision 0020,
+/// §2, instead of the declarations of a file: the root of the CST is a
+/// [`SyntaxKind::ClassBody`] node without braces (see [`Parse::members`]),
+/// the members are fields, static functions and compile-time blocks, and
+/// every other token is reported as a member that is not supported yet
+/// (access modifiers, nested classes, extern declarations, `E0023`) or as a
+/// stray token (`E0021`, ``expected a member, found `42` ``). Tokens without
+/// a member (empty, or only trivia) give an empty root without diagnostics;
+/// the caller reports them.
+///
+/// # Errors
+///
+/// Returns a [`TextTooLargeError`] if the tokens would end after
+/// `u32::MAX`, the maximum size of a source file.
+pub fn parse_members<'text>(
+    file: FileId,
+    start: TextSize,
+    tokens: impl IntoIterator<Item = (SyntaxKind, &'text str)>,
+) -> Result<Parse, TextTooLargeError> {
+    let (text, relative) = token_text(start, tokens)?;
+    let lexed = Lexed::from_tokens(&text, relative);
+    Ok(parse_expressions(
+        &structure(file, start, &lexed, Level::Class { anonymous: false }),
+        &OperatorEnvironment::core(),
+    ))
+}
+
+/// The text of `tokens`, which start at `start` in their file, and the
+/// tokens with their ranges in that text.
+///
+/// # Errors
+///
+/// Returns a [`TextTooLargeError`] if the tokens would end after
+/// `u32::MAX`.
+pub(crate) fn token_text<'text>(
+    start: TextSize,
+    tokens: impl IntoIterator<Item = (SyntaxKind, &'text str)>,
+) -> Result<(String, Vec<Token>), TextTooLargeError> {
     let mut text = String::new();
     let mut relative = Vec::new();
     for (kind, token) in tokens {
@@ -240,17 +302,15 @@ pub fn parse_tokens<'text>(
             text.len().saturating_add(usize::from(start)),
         ));
     }
-    let lexed = Lexed::from_tokens(&text, relative);
-    Ok(parse_expressions(
-        &structure(file, start, &lexed),
-        &OperatorEnvironment::core(),
-    ))
+    Ok((text, relative))
 }
 
 /// Runs the structural parser on `lexed`, the tokens of a text of the file
 /// `file` that starts at `offset` in it, and returns the structural CST
-/// with the lexical and structural diagnostics.
-fn structure(file: FileId, offset: TextSize, lexed: &Lexed<'_>) -> Parse {
+/// with the lexical and structural diagnostics. At [`Level::Top`], the text
+/// is a source file; otherwise it is a run of class members, the root a
+/// [`SyntaxKind::ClassBody`] node without braces.
+pub(crate) fn structure(file: FileId, offset: TextSize, lexed: &Lexed<'_>, level: Level) -> Parse {
     let mut parser = Parser {
         file,
         offset,
@@ -262,8 +322,14 @@ fn structure(file: FileId, offset: TextSize, lexed: &Lexed<'_>) -> Parse {
         header: Header::Function,
         header_reported: false,
         parameters_reported: false,
+        level,
+        depth: 0,
     };
-    parser.source_file();
+    if level == Level::Top {
+        parser.source_file();
+    } else {
+        parser.members_root();
+    }
     let green = parser.builder.finish();
 
     let mut diagnostics: Vec<Diagnostic> = lexed.diagnostics().iter().cloned().collect();
@@ -281,6 +347,8 @@ enum Header {
     /// An extern declaration: `"unsafe" "extern" "function" IDENT
     /// parameters "~>" type_expr ";"` (decision 0017, §3).
     Extern,
+    /// A class declaration: `"class" IDENT class_body` (decision 0020, §1).
+    Class,
 }
 
 impl Header {
@@ -305,6 +373,7 @@ impl Header {
                 Item::TypeName,
                 Item::Semicolon,
             ],
+            Self::Class => &[Item::ClassName, Item::LBrace],
         }
     }
 }
@@ -318,6 +387,8 @@ enum Item {
     Function,
     /// The function name.
     Name,
+    /// The name of a class.
+    ClassName,
     /// The `(` of the parameter list.
     LParen,
     /// The `)` of the parameter list.
@@ -333,12 +404,17 @@ enum Item {
 }
 
 impl Item {
-    /// Whether a token of `kind` is this item.
-    fn accepts(self, kind: SyntaxKind) -> bool {
+    /// Whether a token of `kind` is this item. `anonymous_class` says
+    /// whether the token is a `class` followed by `{`, which starts a type
+    /// (decision 0020, §7).
+    fn accepts(self, kind: SyntaxKind, anonymous_class: bool) -> bool {
+        if self == Self::TypeName && anonymous_class {
+            return true;
+        }
         let expected = match self {
             Self::Extern => SyntaxKind::ExternKw,
             Self::Function => SyntaxKind::FunctionKw,
-            Self::Name | Self::TypeName => SyntaxKind::Ident,
+            Self::Name | Self::ClassName | Self::TypeName => SyntaxKind::Ident,
             Self::LParen => SyntaxKind::LParen,
             Self::RParen => SyntaxKind::RParen,
             Self::Arrow => SyntaxKind::Arrow,
@@ -349,12 +425,12 @@ impl Item {
     }
 
     /// Whether a token of `kind` is one of the items of `header` after this
-    /// one.
-    fn later_accepts(self, header: Header, kind: SyntaxKind) -> bool {
+    /// one; `anonymous_class` as for [`Item::accepts`].
+    fn later_accepts(self, header: Header, kind: SyntaxKind, anonymous_class: bool) -> bool {
         header
             .items()
             .iter()
-            .any(|item| *item > self && item.accepts(kind))
+            .any(|item| *item > self && item.accepts(kind, anonymous_class))
     }
 
     /// The description of the item in "expected …" messages.
@@ -363,6 +439,7 @@ impl Item {
             Self::Extern => "`extern`",
             Self::Function => "`function`",
             Self::Name => "a function name",
+            Self::ClassName => "a class name",
             Self::LParen => "`(`",
             Self::RParen => "`)`",
             Self::Arrow => "`~>`",
@@ -448,11 +525,61 @@ struct Parser<'lexed, 'src> {
     /// are reported separately from the rest of the header, because their
     /// recovery is exact (decision 0005, §10).
     parameters_reported: bool,
+    /// Whether the parser parses the declarations of a file or the members
+    /// of a class, which determines the synchronization points.
+    level: Level,
+    /// The number of unclosed anonymous classes whose members this parser
+    /// scans to find their end (see [`Parser::class_end`]).
+    depth: usize,
+}
+
+/// Where the structural parser is: among the declarations of a file or
+/// among the members of a class (decision 0020, §2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Level {
+    /// Among the declarations of a file.
+    Top,
+    /// Among the members of a class.
+    Class {
+        /// Whether the class is an anonymous class, in which a compile-time
+        /// block is not supported yet (decision 0022, §2).
+        anonymous: bool,
+    },
+}
+
+/// Why the search for the `)` of an argument group or a parameter list
+/// failed (see [`Parser::scan_parens`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Unclosed {
+    /// A token that ends the search, by index, or `None` for the end of
+    /// the text.
+    At(Option<usize>),
+    /// An unclosed anonymous class (decision 0020, §2): the index of its
+    /// `{` and the end of the class (see [`Parser::class_end`]).
+    Class {
+        /// The index of the class's `{`.
+        open: usize,
+        /// The index of the `class` keyword that ends the class, or `None`
+        /// for the end of the text.
+        end: Option<usize>,
+    },
+}
+
+/// Which "first problem" of a declaration a diagnostic in a type position
+/// counts as: a problem of the header (or of the field) or of the parameter
+/// list (decision 0005, §10).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Flag {
+    /// A problem of the header of a declaration or of a field.
+    Header,
+    /// A problem of the parameter list.
+    Parameters,
 }
 
 impl Parser<'_, '_> {
     /// Parses the whole text: `source_file = { declaration } ;` with
-    /// `declaration = function_decl | extern_decl | comptime_block ;`.
+    /// `declaration = function_decl | extern_decl | class_decl |
+    /// comptime_block ;`.
     fn source_file(&mut self) {
         self.builder.start_node(raw(SyntaxKind::SourceFile));
         while let Some(token) = self.peek() {
@@ -466,8 +593,28 @@ impl Parser<'_, '_> {
                 self.comptime_block();
             } else if kind == SyntaxKind::UnsafeKw || kind == SyntaxKind::ExternKw {
                 self.extern_decl();
+            } else if kind == SyntaxKind::ClassKw {
+                self.class_decl();
             } else {
                 self.stray_tokens(token);
+            }
+        }
+        self.add_trivia();
+        self.builder.finish_node();
+    }
+
+    /// Parses a run of class members as the root of the tree, a
+    /// [`SyntaxKind::ClassBody`] node without braces: the contents of an
+    /// anonymous class, or injected members (decision 0021, §11). A `}` or
+    /// `` }` `` among them is a stray token, and a `class` keyword starts a
+    /// nested class.
+    fn members_root(&mut self) {
+        self.builder.start_node(raw(SyntaxKind::ClassBody));
+        while let Some(token) = self.peek() {
+            if matches!(token.kind(), SyntaxKind::RBrace | SyntaxKind::TokensClose) {
+                self.stray_member(true);
+            } else {
+                self.member();
             }
         }
         self.add_trivia();
@@ -481,83 +628,111 @@ impl Parser<'_, '_> {
         self.start_node(SyntaxKind::ErrorNode);
         self.skip_to_declaration();
         self.finish_node();
-        if first.kind() != SyntaxKind::Error {
-            let message = format!(
+        if first.kind() == SyntaxKind::Error {
+            return;
+        }
+        let span = self.span(first.range());
+        let diagnostic = if first.kind() == SyntaxKind::SpliceOpen {
+            unexpected_splice(span)
+        } else {
+            let help = if is_access_keyword(first.kind()) {
+                // Decision 0020, §2.
+                "access modifiers apply to class members"
+            } else {
+                "a declaration starts with `function`, `unsafe extern function`, `class` or \
+                 `comptime`"
+            };
+            Diagnostic::error(format!(
                 "expected a declaration, found {}",
                 self.describe(Some(first))
-            );
-            self.diagnostics.push(
-                Diagnostic::error(message)
-                    .with_code(codes::UNEXPECTED_TOKEN)
-                    .with_primary_label_message(self.span(first.range()), "expected a declaration")
-                    .with_help(
-                        "a declaration starts with `function`, `unsafe extern function` or \
-                         `comptime`",
-                    ),
-            );
-        }
+            ))
+            .with_code(codes::UNEXPECTED_TOKEN)
+            .with_primary_label_message(span, "expected a declaration")
+            .with_help(help)
+        };
+        self.diagnostics.push(diagnostic);
     }
 
     /// Adds the tokens up to the start of the next declaration or the end of
     /// the file to the open node, each literal as one unit.
     fn skip_to_declaration(&mut self) {
-        while self
-            .peek_kind()
-            .is_some_and(|kind| !starts_declaration(kind))
-        {
+        while self.peek_kind().is_some_and(|kind| !self.is_sync(kind)) {
             self.bump_unit();
         }
     }
 
-    /// Parses a compile-time block among the declarations,
-    /// `comptime_block = "comptime" , block ;`; the next token is its
-    /// `comptime` keyword (decision 0013, §1).
+    /// Parses a compile-time block among the declarations or the members of
+    /// a class, `comptime_block = "comptime" , block ;`; the next token is
+    /// its `comptime` keyword, or an access keyword before it (decision
+    /// 0013, §1; decision 0020, §2).
     ///
     /// If no `{` follows, the `comptime` and the tokens up to the start of
-    /// the next declaration form one error node, and the token after
-    /// `comptime` is reported.
+    /// the next declaration (in a class: up to the next `;`, which is
+    /// included, member keyword or `}`) form one error node, and the token
+    /// after `comptime` is reported. In an anonymous class, a block is not
+    /// supported yet (decision 0022, §2).
     fn comptime_block(&mut self) {
-        let next = self.peek_second();
+        let [keyword, next] = self.after_access();
         if next.is_some_and(|token| token.kind() == SyntaxKind::LBrace) {
             self.start_node(SyntaxKind::ComptimeBlock);
+            self.bump_access();
+            if let (Level::Class { anonymous: true }, Some(keyword)) = (self.level, keyword) {
+                self.diagnostics.push(codes::not_supported_yet(
+                    "compile-time blocks in anonymous classes are not supported yet",
+                    self.span(keyword.range()),
+                ));
+            }
             self.bump();
             self.block();
             self.finish_node();
             return;
         }
-        let keyword_end = self
-            .peek()
-            .map_or(self.previous_end, |keyword| keyword.range().end());
+        let keyword_end = keyword.map_or(self.previous_end, |keyword| keyword.range().end());
         self.start_node(SyntaxKind::ErrorNode);
+        self.bump_access();
         self.bump();
-        self.skip_to_declaration();
+        if self.level == Level::Top {
+            self.skip_to_declaration();
+        } else {
+            self.skip_member_rest(false);
+        }
         self.finish_node();
         if next.is_some_and(|token| token.kind() == SyntaxKind::Error) {
             // The lexer reported these characters.
             return;
         }
         let range = match next {
-            Some(token) if !starts_declaration(token.kind()) => token.range(),
+            Some(token) if !self.is_sync(token.kind()) => token.range(),
             // The label lies within the error node, right after `comptime`.
             Some(_) | None => TextRange::empty(keyword_end),
         };
+        let help = if self.level == Level::Top {
+            "compile-time code among the declarations is a block: `comptime { … }`"
+        } else {
+            "compile-time code among the members of a class is a block: `comptime { … }`"
+        };
         let message = format!("expected `{{`, found {}", self.describe(next));
-        self.diagnostics.push(
+        let diagnostic = if next.is_some_and(|token| token.kind() == SyntaxKind::SpliceOpen) {
+            unexpected_splice(self.span(range))
+        } else {
             Diagnostic::error(message)
                 .with_code(codes::UNEXPECTED_TOKEN)
                 .with_primary_label_message(self.span(range), "expected `{`")
-                .with_help("compile-time code among the declarations is a block: `comptime { … }`"),
-        );
+                .with_help(help)
+        };
+        self.diagnostics.push(diagnostic);
     }
 
     /// Parses a function declaration; the next token is its `function`
-    /// keyword, or an `unsafe` followed by `function`.
+    /// keyword, or an `unsafe` followed by `function`, or in a class an
+    /// access keyword before them.
     ///
     /// `unsafe function` is not supported yet (decision 0017, §4): the
     /// `unsafe` is reported on the `function` keyword and kept in the
     /// function node, and the declaration is parsed as if it were absent.
     fn function(&mut self) {
         self.start_node(SyntaxKind::Function);
+        self.bump_access();
         self.header = Header::Function;
         self.header_reported = false;
         if self.peek_kind() == Some(SyntaxKind::UnsafeKw) {
@@ -568,7 +743,11 @@ impl Parser<'_, '_> {
                         "unsafe functions are not supported yet",
                         self.span(keyword.range()),
                     )
-                    .with_help("only extern functions can be unsafe: `unsafe extern function …;`"),
+                    .with_help(if self.level == Level::Top {
+                        "only extern functions can be unsafe: `unsafe extern function …;`"
+                    } else {
+                        "declare extern functions at the top level"
+                    }),
                 );
             }
         }
@@ -579,7 +758,7 @@ impl Parser<'_, '_> {
 
     /// Parses an extern declaration (decision 0017, §3); the next token is
     /// its `unsafe` keyword, or its `extern` keyword if `unsafe` is
-    /// missing.
+    /// missing, or in a class an access keyword before them.
     ///
     /// A missing `unsafe` is reported on `extern` (`E0052`), and the
     /// declaration is parsed as if it were present. An ABI name after
@@ -589,6 +768,7 @@ impl Parser<'_, '_> {
     /// as one unit; the declaration ends there.
     fn extern_decl(&mut self) {
         self.start_node(SyntaxKind::ExternDecl);
+        self.bump_access();
         self.header = Header::Extern;
         self.header_reported = false;
         if self.peek_kind() == Some(SyntaxKind::UnsafeKw) {
@@ -675,7 +855,7 @@ impl Parser<'_, '_> {
         self.bump();
         while let Some(token) = self.peek() {
             let kind = token.kind();
-            if starts_declaration(kind)
+            if self.is_sync(kind)
                 || matches!(
                     kind,
                     SyntaxKind::LBrace | SyntaxKind::RBrace | SyntaxKind::Semicolon
@@ -693,15 +873,398 @@ impl Parser<'_, '_> {
     }
 
     /// Finishes a declaration. If it ended early (`complete` is `false`) at
-    /// a `}`, the `}` becomes an error node of the declaration, so that the
-    /// parser resynchronizes after it.
+    /// a `}` among the declarations of a file, the `}` becomes an error node
+    /// of the declaration, so that the parser resynchronizes after it; in a
+    /// class, the `}` closes the class.
     fn finish_declaration(&mut self, complete: bool) {
-        if !complete && self.peek_kind() == Some(SyntaxKind::RBrace) {
+        if !complete && self.level == Level::Top && self.peek_kind() == Some(SyntaxKind::RBrace) {
             self.start_node(SyntaxKind::ErrorNode);
             self.bump();
             self.finish_node();
         }
         self.finish_node();
+    }
+
+    /// Parses a class declaration (decision 0020, §1), `class_decl =
+    /// "class" , IDENT , class_body ;`; the next token is its `class`
+    /// keyword.
+    ///
+    /// The header follows the recovery of a function header: a missing name
+    /// before `{` is reported as ``expected a class name, found `{` ``, and
+    /// the body is parsed as if the name were present.
+    fn class_decl(&mut self) {
+        self.start_node(SyntaxKind::Class);
+        self.header = Header::Class;
+        self.header_reported = false;
+        self.bump();
+        match self.expect(Item::ClassName) {
+            Expected::Found => self.bump(),
+            Expected::Missing => {}
+            Expected::Stop => {
+                self.finish_declaration(false);
+                return;
+            }
+        }
+        match self.expect(Item::LBrace) {
+            Expected::Found => self.class_body(),
+            // No item follows `{`, so it cannot be missing in favor of one.
+            Expected::Missing => {}
+            Expected::Stop => {
+                self.finish_declaration(false);
+                return;
+            }
+        }
+        self.finish_node();
+    }
+
+    /// Parses the body of a declared class; the next token is its `{`
+    /// (decision 0020, §2).
+    ///
+    /// The body runs to the `}` that matches the `{`, with braces and
+    /// token-sequence literals matched by kind (decision 0016, §1); between
+    /// them, every member is parsed by [`Parser::member`]. If the `{` is not
+    /// closed, it is reported, and the class ends before the next `class`
+    /// keyword at its member level or at the end of the file.
+    fn class_body(&mut self) {
+        self.start_node(SyntaxKind::ClassBody);
+        let open = self.peek();
+        let closed = self
+            .next_index()
+            .is_some_and(|index| self.brace_end(index).is_some());
+        self.bump();
+        let outer = std::mem::replace(&mut self.level, Level::Class { anonymous: false });
+        let mut closed_here = false;
+        while let Some(token) = self.peek() {
+            let kind = token.kind();
+            if kind == SyntaxKind::RBrace {
+                self.bump();
+                closed_here = true;
+                break;
+            } else if kind == SyntaxKind::TokensClose {
+                // A `` }` `` without an open literal closes a `{` like a `}`
+                // (decision 0016, §1).
+                self.diagnostics
+                    .push(stray_closer(self.span(token.range())));
+                self.bump();
+                closed_here = true;
+                break;
+            } else if kind == SyntaxKind::ClassKw && !closed {
+                break;
+            }
+            self.member();
+        }
+        self.level = outer;
+        if let (false, Some(open)) = (closed_here, open) {
+            self.diagnostics
+                .push(unclosed_class(self.span(open.range())));
+        }
+        self.finish_node();
+    }
+
+    /// The end of the class whose `{` has the token index `open` (decision
+    /// 0020, §2): `Ok` with the index after the delimiter that closes it,
+    /// or, if it is not closed, `Err` with the index of the `class` keyword
+    /// that starts a member at its member level, or `None` for the end of
+    /// the text.
+    ///
+    /// The members of an unclosed class are parsed by a separate parser,
+    /// whose tree and diagnostics are dropped, so that a `class` in a type
+    /// position does not end the class. Beyond the depth limit of
+    /// expressions, which the expression stage reports, an unclosed class
+    /// extends to the end of the text.
+    fn class_end(&self, open: usize) -> Result<usize, Option<usize>> {
+        if let Some(close) = self.brace_end(open) {
+            return Ok(close + 1);
+        }
+        if self.depth >= MAX_EXPRESSION_DEPTH {
+            return Err(None);
+        }
+        let mut members = Parser {
+            file: self.file,
+            offset: self.offset,
+            lexed: self.lexed,
+            position: open + 1,
+            builder: GreenNodeBuilder::new(),
+            diagnostics: Vec::new(),
+            previous_end: TextSize::new(0),
+            header: Header::Function,
+            header_reported: false,
+            parameters_reported: false,
+            level: Level::Class { anonymous: true },
+            depth: self.depth + 1,
+        };
+        members.start_node(SyntaxKind::ClassBody);
+        Err(members.unclosed_members())
+    }
+
+    /// Parses the members of an unclosed class up to the next `class`
+    /// keyword that starts a member, and returns its index, or `None` if
+    /// the text ends first. A closing delimiter ends the members as well,
+    /// although it cannot follow the members of an unclosed class.
+    fn unclosed_members(&mut self) -> Option<usize> {
+        while let Some(token) = self.peek() {
+            if matches!(
+                token.kind(),
+                SyntaxKind::ClassKw | SyntaxKind::RBrace | SyntaxKind::TokensClose
+            ) {
+                return self.next_index();
+            }
+            self.member();
+        }
+        None
+    }
+
+    /// Adds the anonymous class whose `{` is the next token, with the index
+    /// `index`, to the open node, up to its end (see
+    /// [`Parser::class_end`]). An unclosed class is reported (`E0022`), and
+    /// it is the first problem of the header and of the parameter list:
+    /// the declaration ends where the class ends.
+    fn bump_class_braces(&mut self, open: Token, index: usize) {
+        match self.class_end(index) {
+            Ok(end) => self.bump_before(Some(end)),
+            Err(stop) => {
+                self.bump_before(stop);
+                self.report_unclosed_class(open);
+            }
+        }
+    }
+
+    /// Reports the unclosed `{` of an anonymous class (decision 0020, §2)
+    /// and suppresses the further problems of the header and the parameter
+    /// list.
+    fn report_unclosed_class(&mut self, open: Token) {
+        self.diagnostics
+            .push(unclosed_class(self.span(open.range())));
+        self.header_reported = true;
+        self.parameters_reported = true;
+    }
+
+    /// Parses a member of a class (decision 0020, §2–§3): a field, a static
+    /// function or a compile-time block, or reports a member that is not
+    /// supported yet or a token that cannot start a member.
+    ///
+    /// Access keywords before a member are reported once, on the first one
+    /// (`E0023`), and the member is parsed as if they were absent; they
+    /// stay its first tokens.
+    fn member(&mut self) {
+        if let Some(first) = self.peek()
+            && is_access_keyword(first.kind())
+        {
+            self.diagnostics.push(
+                codes::not_supported_yet(
+                    "access modifiers are not supported yet",
+                    self.span(first.range()),
+                )
+                .with_help(format!(
+                    "members are private by default once classes have instances; remove {}",
+                    self.describe(Some(first))
+                )),
+            );
+        }
+        let [first, second] = self.after_access();
+        let second = second.map(Token::kind);
+        match first.map(Token::kind) {
+            Some(SyntaxKind::FunctionKw) => self.function(),
+            Some(SyntaxKind::UnsafeKw) if second == Some(SyntaxKind::FunctionKw) => {
+                self.function();
+            }
+            Some(SyntaxKind::UnsafeKw | SyntaxKind::ExternKw) => {
+                if let Some(keyword) = first {
+                    self.diagnostics.push(
+                        codes::not_supported_yet(
+                            "extern declarations in classes are not supported yet",
+                            self.span(keyword.range()),
+                        )
+                        .with_help("declare it among the declarations of the file"),
+                    );
+                }
+                self.extern_decl();
+            }
+            Some(SyntaxKind::ComptimeKw) => self.comptime_block(),
+            Some(SyntaxKind::ClassKw) => self.nested_class(),
+            Some(SyntaxKind::Ident) => self.field(),
+            _ => self.stray_member(false),
+        }
+    }
+
+    /// Reports a nested class (`E0023`, decision 0020, §2) and skips it
+    /// into an error node: the access keywords before it, `class`, its name
+    /// and its body as one unit.
+    fn nested_class(&mut self) {
+        self.start_node(SyntaxKind::ErrorNode);
+        self.bump_access();
+        if let Some(keyword) = self.peek() {
+            self.diagnostics.push(codes::not_supported_yet(
+                "nested classes are not supported yet",
+                self.span(keyword.range()),
+            ));
+        }
+        self.bump();
+        if self.peek_kind() == Some(SyntaxKind::Ident) {
+            self.bump();
+        }
+        if self.peek_kind() == Some(SyntaxKind::LBrace) {
+            self.bump_braces();
+        }
+        self.finish_node();
+    }
+
+    /// Parses a field, `field = IDENT , ":" , type_expr , ";" ;`
+    /// (decision 0020, §3); the next token is its name, or an access
+    /// keyword before it.
+    ///
+    /// Only the first problem of a field is reported. After it, the tokens
+    /// up to the next `;` (which ends the field), member keyword or `}` are
+    /// skipped into an error node, except that a missing `;` before a name
+    /// followed by `:` ends the field without skipping anything.
+    fn field(&mut self) {
+        self.start_node(SyntaxKind::Field);
+        self.bump_access();
+        self.header_reported = false;
+        self.bump();
+        let colon = self.peek();
+        if colon.is_some_and(|token| is_punct(self.lexed, token, ":")) {
+            self.bump();
+        } else {
+            self.report_expected(Flag::Header, "`:`", colon, None);
+            if !self.at_type() {
+                self.skip_member_rest(true);
+                self.finish_node();
+                return;
+            }
+        }
+        if self.at_type() {
+            self.type_position(Flag::Header);
+        } else {
+            let found = self.peek();
+            let help = found
+                .filter(|token| token.kind() == SyntaxKind::UnitKw)
+                .map(|_| UNIT_TYPE_HELP);
+            self.report_expected(Flag::Header, "a type name", found, help);
+            self.skip_member_rest(true);
+            self.finish_node();
+            return;
+        }
+        let found = self.peek();
+        match found.map(Token::kind) {
+            Some(SyntaxKind::Semicolon) => self.bump(),
+            Some(SyntaxKind::Ident)
+                if self
+                    .peek_second()
+                    .is_some_and(|token| is_punct(self.lexed, token, ":")) =>
+            {
+                // The next field follows: only the `;` is missing.
+                self.report_expected(Flag::Header, "`;`", found, None);
+            }
+            _ => {
+                let help = found.filter(|token| is_punct(self.lexed, *token, "=")).map(
+                    |_| "fields have no initializers; values are given when an object is built",
+                );
+                self.report_expected(Flag::Header, "`;`", found, help);
+                self.skip_member_rest(true);
+            }
+        }
+        self.finish_node();
+    }
+
+    /// Wraps a token that cannot start a member, and the tokens after it up
+    /// to the next `;` (which is included), member keyword or `}`, in an
+    /// error node, together with the access keywords before them, and
+    /// reports it (decision 0020, §2). Braces and literals are skipped as
+    /// units. With `force`, the first token is skipped even if it is a `}`.
+    fn stray_member(&mut self, force: bool) {
+        self.start_node(SyntaxKind::ErrorNode);
+        self.bump_access();
+        let first = self.peek();
+        if let Some(first) = first
+            && (force || !self.ends_member(first.kind()))
+        {
+            let kind = first.kind();
+            self.bump_member_unit();
+            if kind != SyntaxKind::Semicolon {
+                self.skip_member_rest(false);
+            }
+            if kind != SyntaxKind::Error {
+                let span = self.span(first.range());
+                let diagnostic = if kind == SyntaxKind::SpliceOpen {
+                    unexpected_splice(span)
+                } else {
+                    Diagnostic::error(format!(
+                        "expected a member, found {}",
+                        self.describe(Some(first))
+                    ))
+                    .with_code(codes::UNEXPECTED_TOKEN)
+                    .with_primary_label_message(span, "expected a member")
+                    .with_help(
+                        "a member is a field `name: Type;`, a `function` or a `comptime { … }` \
+                         block",
+                    )
+                };
+                self.diagnostics.push(diagnostic);
+            }
+        }
+        self.finish_node();
+    }
+
+    /// Skips the rest of an erroneous member (decision 0020, §2): the tokens
+    /// up to the next `;`, member keyword or `}` go into an error node, each
+    /// brace pair and literal as one unit; a `;` is added after them as the
+    /// end of the member. Without `node`, the tokens are added to the open
+    /// node instead.
+    fn skip_member_rest(&mut self, node: bool) {
+        let skipped = self
+            .peek_kind()
+            .is_some_and(|kind| kind != SyntaxKind::Semicolon && !self.ends_member(kind));
+        if skipped {
+            if node {
+                self.start_node(SyntaxKind::ErrorNode);
+            }
+            while self
+                .peek_kind()
+                .is_some_and(|kind| kind != SyntaxKind::Semicolon && !self.ends_member(kind))
+            {
+                self.bump_member_unit();
+            }
+            if node {
+                self.finish_node();
+            }
+        }
+        if self.peek_kind() == Some(SyntaxKind::Semicolon) {
+            self.bump();
+        }
+    }
+
+    /// Whether a token of `kind` ends the tokens of an erroneous member
+    /// other than a `;`: a member keyword, a `}` or a `` }` `` (decision
+    /// 0020, §2).
+    fn ends_member(&self, kind: SyntaxKind) -> bool {
+        self.is_sync(kind) || matches!(kind, SyntaxKind::RBrace | SyntaxKind::TokensClose)
+    }
+
+    /// Adds the next token to the open node, a `{` with the tokens up to the
+    /// delimiter that closes it and a token-sequence literal as one unit.
+    fn bump_member_unit(&mut self) {
+        if self.peek_kind() == Some(SyntaxKind::LBrace) {
+            self.bump_braces();
+        } else {
+            self.bump_unit();
+        }
+    }
+
+    /// The first two non-trivia tokens after the access keywords at the
+    /// current position.
+    fn after_access(&self) -> [Option<Token>; 2] {
+        let mut tokens = self
+            .non_trivia()
+            .skip_while(|token| is_access_keyword(token.kind()));
+        [tokens.next(), tokens.next()]
+    }
+
+    /// Adds the access keywords at the current position to the open node.
+    fn bump_access(&mut self) {
+        while self.peek_kind().is_some_and(is_access_keyword) {
+            self.bump();
+        }
     }
 
     /// Parses the body of a function, the last item of its header. Returns
@@ -760,7 +1323,7 @@ impl Parser<'_, '_> {
                 self.bump();
                 let outcome = self.expect(Item::TypeName);
                 if outcome == Expected::Found {
-                    self.type_name();
+                    self.type_position(Flag::Header);
                 }
                 self.finish_node();
                 outcome != Expected::Stop
@@ -768,7 +1331,7 @@ impl Parser<'_, '_> {
             Expected::Missing => match self.expect(Item::TypeName) {
                 Expected::Found => {
                     self.start_node(SyntaxKind::ReturnType);
-                    self.type_name();
+                    self.type_position(Flag::Header);
                     self.finish_node();
                     true
                 }
@@ -783,7 +1346,7 @@ impl Parser<'_, '_> {
     /// `[ parameter , { "," , parameter } , [ "," ] ]`.
     ///
     /// If no `)` follows the `(` before a token that ends the list early
-    /// (see [`Parser::ends_parameters`]), the tokens need not be parameters:
+    /// (see [`Parser::scan_parens`]), the tokens need not be parameters:
     /// they are skipped into an error node without a diagnostic, and the
     /// missing `)` is reported instead. Otherwise an erroneous parameter is
     /// reported and skipped up to the next `,` or `)` outside parentheses,
@@ -791,29 +1354,38 @@ impl Parser<'_, '_> {
     /// one unit.
     fn parameters(&mut self) {
         self.parameters_reported = false;
-        if !self.parameters_closed() {
-            if self
-                .peek_kind()
-                .is_some_and(|kind| !self.ends_parameters(kind))
-            {
-                self.start_node(SyntaxKind::ErrorNode);
-                while self
-                    .peek_kind()
-                    .is_some_and(|kind| !self.ends_parameters(kind))
-                {
-                    self.bump_unit();
+        let semicolon_ends = self.header == Header::Extern;
+        let scan = self.next_index().map_or(Err(Unclosed::At(None)), |index| {
+            self.scan_parens(index, semicolon_ends)
+        });
+        // An unclosed anonymous class in a parameter ends the list where the
+        // class ends (decision 0020, §2).
+        let limit = match scan {
+            Ok(_) => None,
+            Err(Unclosed::At(stop)) => {
+                if self.next_index().is_some_and(|index| Some(index) != stop) {
+                    self.start_node(SyntaxKind::ErrorNode);
+                    self.bump_before(stop);
+                    self.finish_node();
                 }
-                self.finish_node();
+                return;
             }
-            return;
-        }
-        while let Some(token) = self.peek() {
+            Err(Unclosed::Class { end, .. }) => end,
+        };
+        let before_limit =
+            |parser: &Self| limit.is_none_or(|limit| parser.next_index() < Some(limit));
+        while let Some(token) = self.peek()
+            && before_limit(self)
+        {
             let kind = token.kind();
             if kind == SyntaxKind::RParen {
                 return;
             }
             if kind == SyntaxKind::Ident {
                 self.parameter();
+                if !before_limit(self) {
+                    return;
+                }
                 let next = self.peek();
                 let next_kind = next.map(Token::kind);
                 if next_kind == Some(SyntaxKind::RParen) {
@@ -834,8 +1406,8 @@ impl Parser<'_, '_> {
     }
 
     /// Parses a parameter, `parameter = IDENT , ":" , type_expr ;`; the next
-    /// token is its name. If the `:` is missing and a type name follows, the
-    /// type name is parsed; any other problem ends the parameter before the
+    /// token is its name. If the `:` is missing and a type follows, the type
+    /// is parsed; any other problem ends the parameter before the
     /// unexpected token.
     fn parameter(&mut self) {
         self.start_node(SyntaxKind::Parameter);
@@ -845,16 +1417,16 @@ impl Parser<'_, '_> {
             self.bump();
         } else {
             self.parameter_error(ParamItem::Colon, colon);
-            if colon.is_none_or(|token| token.kind() != SyntaxKind::Ident) {
+            if !self.at_type() {
                 self.finish_node();
                 return;
             }
         }
-        let type_name = self.peek();
-        if type_name.is_some_and(|token| token.kind() == SyntaxKind::Ident) {
-            self.type_name();
+        if self.at_type() {
+            self.type_position(Flag::Parameters);
         } else {
-            self.parameter_error(ParamItem::TypeName, type_name);
+            let found = self.peek();
+            self.parameter_error(ParamItem::TypeName, found);
         }
         self.finish_node();
     }
@@ -879,8 +1451,9 @@ impl Parser<'_, '_> {
     }
 
     /// Skips the tokens of an erroneous parameter into an error node: the
-    /// tokens up to the next `,` or `)` outside parentheses. The parameter
-    /// list is known to be closed (see [`Parser::parameters_closed`]).
+    /// tokens up to the next `,` or `)` outside parentheses, each brace pair
+    /// and literal as one unit. The parameter list is known to be closed
+    /// (see [`Parser::scan_parens`]).
     fn skip_parameter(&mut self) {
         let ends = |kind: SyntaxKind| matches!(kind, SyntaxKind::Comma | SyntaxKind::RParen);
         if self.peek_kind().is_none_or(ends) {
@@ -892,61 +1465,281 @@ impl Parser<'_, '_> {
             if parens == 0 && ends(kind) {
                 break;
             }
-            if kind == SyntaxKind::LParen {
+            if matches!(kind, SyntaxKind::LParen | SyntaxKind::SpliceOpen) {
                 parens += 1;
             } else if kind == SyntaxKind::RParen {
                 parens = parens.saturating_sub(1);
             }
-            self.bump_unit();
+            self.bump_member_unit();
         }
         self.finish_node();
     }
 
-    /// Whether the `)` of the parameter list follows before a token that
-    /// ends the list early (see [`Parser::ends_parameters`]): a `)` outside
-    /// the parentheses opened in the list, with token-sequence literals
-    /// skipped as units.
-    fn parameters_closed(&self) -> bool {
-        let mut parens = 0_usize;
-        let mut literals = 0_usize;
-        for token in self.non_trivia() {
-            let kind = token.kind();
-            if kind == SyntaxKind::TokensOpen {
-                literals += 1;
-            } else if kind == SyntaxKind::TokensClose && literals > 0 {
-                literals = literals.saturating_sub(1);
-            } else if literals > 0 {
-                // Inside a literal.
-            } else if self.ends_parameters(kind) {
-                return false;
-            } else if kind == SyntaxKind::LParen {
-                parens += 1;
-            } else if kind == SyntaxKind::RParen {
-                if parens == 0 {
-                    return true;
-                }
-                parens = parens.saturating_sub(1);
+    /// Whether the next tokens start a type (decision 0020, §7): a name, or
+    /// `class` followed by `{`.
+    fn at_type(&self) -> bool {
+        self.peek_kind() == Some(SyntaxKind::Ident) || self.at_anonymous_class()
+    }
+
+    /// Whether the next tokens are `class` followed by `{`, which starts an
+    /// anonymous class.
+    fn at_anonymous_class(&self) -> bool {
+        self.peek_kind() == Some(SyntaxKind::ClassKw)
+            && self.peek_second().map(Token::kind) == Some(SyntaxKind::LBrace)
+    }
+
+    /// Parses a type position (decision 0020, Grammar, "Structural stage");
+    /// the next tokens start a type (see [`Parser::at_type`]).
+    ///
+    /// A single name is a [`SyntaxKind::TypeName`]. Anything else is a
+    /// [`SyntaxKind::TypeExpr`] with the unresolved tokens of the type
+    /// position, which the expression stage parses: `class` and its braces
+    /// as one unit, or a name followed by any number of argument lists up to
+    /// the `)` that matches their `(` and `::` suffixes with a name. An
+    /// argument list without its `)` before a `{`, `}`, `;` or a
+    /// synchronization point (see [`Parser::scan_parens`]), and a `::`
+    /// without a name, end the type position and are reported as a problem
+    /// of `flag`.
+    fn type_position(&mut self, flag: Flag) {
+        if self.peek_kind() == Some(SyntaxKind::ClassKw) {
+            self.start_node(SyntaxKind::TypeExpr);
+            self.bump();
+            if let Some((open, index)) = self.peek().zip(self.next_index()) {
+                self.bump_class_braces(open, index);
             }
+            self.finish_node();
+            return;
         }
-        false
-    }
-
-    /// Whether a token of `kind` ends a parameter list early, when no `)`
-    /// follows: a `{`, a `}`, the start of a declaration and, in an extern
-    /// declaration, a `;`.
-    fn ends_parameters(&self, kind: SyntaxKind) -> bool {
-        matches!(kind, SyntaxKind::LBrace | SyntaxKind::RBrace)
-            || starts_declaration(kind)
-            || (self.header == Header::Extern && kind == SyntaxKind::Semicolon)
-    }
-
-    /// Parses a type name; the next token is its identifier.
-    fn type_name(&mut self) {
-        self.start_node(SyntaxKind::TypeName);
+        let suffix = matches!(
+            self.peek_second().map(Token::kind),
+            Some(SyntaxKind::LParen | SyntaxKind::ColonColon)
+        );
+        self.start_node(if suffix {
+            SyntaxKind::TypeExpr
+        } else {
+            SyntaxKind::TypeName
+        });
         self.bump();
+        // Without a suffix, the next token is neither `(` nor `::`.
+        loop {
+            let kind = self.peek_kind();
+            if kind == Some(SyntaxKind::LParen) {
+                let scan = self.next_index().map_or(Err(Unclosed::At(None)), |index| {
+                    self.scan_parens(index + 1, true)
+                });
+                match scan {
+                    Ok(close) => self.bump_through(close),
+                    Err(Unclosed::At(stop)) => {
+                        self.bump_before(stop);
+                        let found = stop.and_then(|index| self.lexed.tokens().get(index));
+                        self.report_expected(flag, "`)`", found.copied(), None);
+                        break;
+                    }
+                    Err(Unclosed::Class { open, end }) => {
+                        // The unclosed class is the first problem; the
+                        // argument group ends where the class ends.
+                        self.bump_before(end);
+                        if let Some(open) = self.lexed.tokens().get(open) {
+                            self.report_unclosed_class(*open);
+                        }
+                        break;
+                    }
+                }
+            } else if kind == Some(SyntaxKind::ColonColon) {
+                self.bump();
+                if self.peek_kind() == Some(SyntaxKind::Ident) {
+                    self.bump();
+                } else {
+                    let found = self.peek();
+                    self.report_expected(flag, "a name", found, None);
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
         self.finish_node();
     }
 
+    /// Searches the `)` that closes an open `(`, starting at the token index
+    /// `from` after it. Returns its index, or the index of the token that
+    /// ends the search first (`None` for the end of the text): a `{`, a `}`,
+    /// a synchronization point or, with `semicolon_ends`, a `;`.
+    ///
+    /// `(` and `$(` open nested parentheses. A token-sequence literal is
+    /// skipped as one unit, and so are the braces after `class` and
+    /// `unsafe`, which belong to an anonymous class or an unsafe block in an
+    /// argument; a `comptime` that is not followed by `{` belongs to an
+    /// argument as well (decision 0020, §7).
+    fn scan_parens(&self, from: usize, semicolon_ends: bool) -> Result<usize, Unclosed> {
+        let tokens = self.lexed.tokens();
+        let mut depth = 0_usize;
+        let mut index = from;
+        while let Some(token) = tokens.get(index) {
+            let kind = token.kind();
+            let next = self.next_index_from(index + 1);
+            let next_kind = next
+                .and_then(|next| tokens.get(next))
+                .map(|token| token.kind());
+            let brace_unit = matches!(kind, SyntaxKind::ClassKw | SyntaxKind::UnsafeKw)
+                && next_kind == Some(SyntaxKind::LBrace);
+            if kind == SyntaxKind::TokensOpen {
+                index = self.literal_end(index);
+                continue;
+            } else if brace_unit && let Some(open) = next {
+                match self.brace_end(open) {
+                    Some(close) => {
+                        index = close + 1;
+                        continue;
+                    }
+                    None if kind == SyntaxKind::ClassKw => {
+                        let end = self.class_end(open).err().flatten();
+                        return Err(Unclosed::Class { open, end });
+                    }
+                    None => return Err(Unclosed::At(Some(index))),
+                }
+            } else if matches!(kind, SyntaxKind::LParen | SyntaxKind::SpliceOpen) {
+                depth += 1;
+            } else if kind == SyntaxKind::RParen {
+                if depth == 0 {
+                    return Ok(index);
+                }
+                depth -= 1;
+            } else if kind == SyntaxKind::ComptimeKw && next_kind != Some(SyntaxKind::LBrace) {
+                // A `comptime` operand continues the group.
+            } else if matches!(kind, SyntaxKind::LBrace | SyntaxKind::RBrace)
+                || (kind == SyntaxKind::Semicolon && semicolon_ends)
+                || self.is_sync(kind)
+            {
+                return Err(Unclosed::At(Some(index)));
+            }
+            index += 1;
+        }
+        Err(Unclosed::At(None))
+    }
+
+    /// The index of the token after the token-sequence literal whose
+    /// `` `{ `` has the index `open`, counted as [`Parser::bump_unit`]
+    /// counts it, or the number of tokens if it is not closed.
+    fn literal_end(&self, open: usize) -> usize {
+        let tokens = self.lexed.tokens();
+        let mut depth = 0_usize;
+        let mut index = open;
+        while let Some(token) = tokens.get(index) {
+            if token.kind() == SyntaxKind::TokensOpen {
+                depth += 1;
+            } else if token.kind() == SyntaxKind::TokensClose {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return index + 1;
+                }
+            }
+            index += 1;
+        }
+        tokens.len()
+    }
+
+    /// The index of the delimiter that closes the `{` with the token index
+    /// `open`, with braces and literals matched by kind (decision 0016,
+    /// §1), or `None` if the text ends first.
+    fn brace_end(&self, open: usize) -> Option<usize> {
+        let rest = self.lexed.tokens().get(open + 1..)?;
+        match_group(rest.iter().map(|token| token.kind()))
+            .end
+            .map(|end| open + 1 + end)
+    }
+
+    /// Adds the `{` that is the next token and the tokens up to the
+    /// delimiter that closes it to the open node, or up to the last
+    /// non-trivia token of the text if it is not closed. Returns whether it
+    /// is closed.
+    fn bump_braces(&mut self) -> bool {
+        let close = self.next_index().and_then(|open| self.brace_end(open));
+        match close {
+            Some(close) => self.bump_through(close),
+            None => self.bump_before(None),
+        }
+        close.is_some()
+    }
+
+    /// The index of the next non-trivia token.
+    fn next_index(&self) -> Option<usize> {
+        self.next_index_from(self.position)
+    }
+
+    /// The index of the first non-trivia token at or after `from`.
+    fn next_index_from(&self, from: usize) -> Option<usize> {
+        self.lexed
+            .tokens()
+            .get(from..)?
+            .iter()
+            .position(|token| !token.kind().is_trivia())
+            .map(|offset| from + offset)
+    }
+
+    /// Adds the tokens up to and including the one with the index `last`
+    /// to the open node.
+    fn bump_through(&mut self, last: usize) {
+        while self.position <= last && self.peek().is_some() {
+            self.bump();
+        }
+    }
+
+    /// Adds the non-trivia tokens before the one with the index `stop`
+    /// (with the trivia between them) to the open node, or all of them for
+    /// `None`; the trivia after the last one stays pending.
+    fn bump_before(&mut self, stop: Option<usize>) {
+        while self
+            .next_index()
+            .is_some_and(|index| stop.is_none_or(|stop| index < stop))
+        {
+            self.bump();
+        }
+    }
+
+    /// Reports that `expected` was expected where `found` (`None` for the
+    /// end of the text) was found, with the help `help`, as the first
+    /// problem of `flag`; nothing is reported if one was reported already.
+    /// Characters that the lexer reported are not reported again, but they
+    /// count as the first problem.
+    ///
+    /// As for a header item, the primary label is on `found`, or empty and
+    /// directly after the last token if `found` is a synchronization point
+    /// or the end of the text.
+    fn report_expected(
+        &mut self,
+        flag: Flag,
+        expected: &str,
+        found: Option<Token>,
+        help: Option<&str>,
+    ) {
+        let reported = match flag {
+            Flag::Header => &mut self.header_reported,
+            Flag::Parameters => &mut self.parameters_reported,
+        };
+        if std::mem::replace(reported, true)
+            || found.is_some_and(|token| token.kind() == SyntaxKind::Error)
+        {
+            return;
+        }
+        let range = match found {
+            Some(token) if !self.is_sync(token.kind()) => token.range(),
+            Some(_) | None => TextRange::empty(self.previous_end),
+        };
+        let mut diagnostic = self.unexpected(expected, found, range);
+        if let Some(help) = help {
+            diagnostic = diagnostic.with_help(help);
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// Whether a token of `kind` is a synchronization point of the
+    /// structural parser: the start of a declaration (see
+    /// [`starts_declaration`]) and, among the members of a class, an
+    /// access keyword (decision 0020, §2).
+    fn is_sync(&self, kind: SyntaxKind) -> bool {
+        starts_declaration(kind) || (self.level != Level::Top && is_access_keyword(kind))
+    }
     /// Parses a body of a function or a compile-time block; the next token
     /// is its `{`. The token group extends to the `}` that closes the body
     /// or to the end of the file. Braces and token-sequence literals are
@@ -958,10 +1751,30 @@ impl Parser<'_, '_> {
         let open = self.peek();
         self.bump();
         let rest = self.lexed.tokens().get(self.position..).unwrap_or_default();
-        let matched = match_group(rest.iter().map(|token| token.kind()));
-        let group = rest
-            .get(..matched.end.unwrap_or(rest.len()))
-            .unwrap_or_default();
+        let mut matched = match_group(rest.iter().map(|token| token.kind()));
+        // If the body is not closed because an anonymous class in it is not
+        // closed, the body ends where the class ends (decision 0020, §2).
+        let class = if matched.end.is_none() {
+            self.unclosed_class_in(rest, &matched)
+        } else {
+            None
+        };
+        let mut group_end = matched.end.unwrap_or(rest.len());
+        if let Some((_, end)) = class {
+            group_end = rest
+                .get(..end)
+                .unwrap_or_default()
+                .iter()
+                .rposition(|token| !token.kind().is_trivia())
+                .map_or(0, |last| last + 1);
+            matched = match_group(
+                rest.get(..group_end)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|token| token.kind()),
+            );
+        }
+        let group = rest.get(..group_end).unwrap_or_default();
         for (delimiter, index) in &matched.unclosed {
             if let Some(token) = rest.get(*index) {
                 self.diagnostics
@@ -984,6 +1797,9 @@ impl Parser<'_, '_> {
         if matched.end.is_some() {
             // The `}`, or a `` }` `` without an open literal, closes the body.
             self.bump();
+        } else if let Some((open, _)) = class {
+            self.diagnostics
+                .push(unclosed_class(self.span(open.range())));
         } else if let Some(open) = open {
             self.diagnostics.push(
                 Diagnostic::error("unclosed `{`")
@@ -993,6 +1809,39 @@ impl Parser<'_, '_> {
             );
         }
         self.finish_node();
+    }
+
+    /// The first anonymous class among `rest`, the tokens after the `{` of
+    /// an unclosed body with the delimiters `matched`, whose `{` is still
+    /// open at the end of the text, outside token-sequence literals: its
+    /// `{` and the index in `rest` where it ends (see
+    /// [`Parser::class_end`]).
+    fn unclosed_class_in(&self, rest: &[Token], matched: &GroupMatch) -> Option<(Token, usize)> {
+        let mut index = 0;
+        let mut previous = None;
+        while let Some(&token) = rest.get(index) {
+            let kind = token.kind();
+            if let Some(literal) = matched.literal(index) {
+                index = literal.end.max(index + 1);
+                previous = None;
+                continue;
+            }
+            if kind == SyntaxKind::LBrace
+                && previous == Some(SyntaxKind::ClassKw)
+                && matched.brace(index).is_none()
+            {
+                let end = match self.class_end(self.position + index) {
+                    Ok(end) | Err(Some(end)) => end.saturating_sub(self.position),
+                    Err(None) => rest.len(),
+                };
+                return Some((token, end));
+            }
+            if !kind.is_trivia() {
+                previous = Some(kind);
+            }
+            index += 1;
+        }
+        None
     }
 
     /// Checks whether the next token is `item` of the current declaration
@@ -1016,7 +1865,8 @@ impl Parser<'_, '_> {
                 return Expected::Stop;
             };
             let kind = token.kind();
-            if item.accepts(kind) {
+            let anonymous_class = self.at_anonymous_class();
+            if item.accepts(kind, anonymous_class) {
                 return Expected::Found;
             }
             if kind == SyntaxKind::Error {
@@ -1033,11 +1883,11 @@ impl Parser<'_, '_> {
             }
             // In an extern declaration, `extern` and `function` are items as
             // well as the starts of declarations.
-            if item.later_accepts(self.header, kind) {
+            if item.later_accepts(self.header, kind, anonymous_class) {
                 self.header_error(item, Some(token));
                 return Expected::Missing;
             }
-            if starts_declaration(kind) {
+            if self.is_sync(kind) {
                 self.header_error(item, Some(token));
                 return Expected::Stop;
             }
@@ -1052,11 +1902,12 @@ impl Parser<'_, '_> {
             }
             self.start_node(SyntaxKind::ErrorNode);
             while let Some(next) = self.peek_kind() {
-                if starts_declaration(next)
+                let anonymous_class = self.at_anonymous_class();
+                if self.is_sync(next)
                     || next == SyntaxKind::RBrace
                     || (self.header == Header::Extern && next == SyntaxKind::LBrace)
-                    || item.accepts(next)
-                    || item.later_accepts(self.header, next)
+                    || item.accepts(next, anonymous_class)
+                    || item.later_accepts(self.header, next, anonymous_class)
                 {
                     break;
                 }
@@ -1107,7 +1958,7 @@ impl Parser<'_, '_> {
             return;
         }
         let range = match found {
-            Some(token) if !starts_declaration(token.kind()) => token.range(),
+            Some(token) if !self.is_sync(token.kind()) => token.range(),
             Some(_) | None => TextRange::empty(self.previous_end),
         };
         let mut diagnostic = self.unexpected(item.description(), found, range);
@@ -1129,6 +1980,9 @@ impl Parser<'_, '_> {
     /// name", was expected where `found` (`None` for the end of the file)
     /// was found, with the primary label "expected …" at `range`.
     fn unexpected(&self, expected: &str, found: Option<Token>, range: TextRange) -> Diagnostic {
+        if found.is_some_and(|token| token.kind() == SyntaxKind::SpliceOpen) {
+            return unexpected_splice(self.span(range));
+        }
         Diagnostic::error(format!(
             "expected {expected}, found {}",
             self.describe(found)
@@ -1254,6 +2108,16 @@ fn unclosed(delimiter: Delimiter, span: Span) -> Diagnostic {
     diagnostic.with_code(codes::UNCLOSED_DELIMITER)
 }
 
+/// The diagnostic of the unclosed `{` at `span` of a class (decision 0020,
+/// §2), declared or anonymous.
+fn unclosed_class(span: Span) -> Diagnostic {
+    Diagnostic::error("unclosed `{`")
+        .with_code(codes::UNCLOSED_DELIMITER)
+        .with_primary_label_message(span, "this `{` is never closed")
+        .with_note("the class ends before the next `class` or at the end of the file")
+        .with_help("add a `}` that closes the class")
+}
+
 /// The diagnostic for a `` }` `` at `span` without an open token-sequence
 /// literal (decision 0016, §10).
 fn stray_closer(span: Span) -> Diagnostic {
@@ -1264,8 +2128,8 @@ fn stray_closer(span: Span) -> Diagnostic {
 }
 
 /// Whether a token of `kind` starts a declaration at the top level, where
-/// the structural parser synchronizes: the `function`, `comptime`, `unsafe`
-/// or `extern` keyword (decision 0017, Grammar).
+/// the structural parser synchronizes: the `function`, `comptime`, `unsafe`,
+/// `extern` or `class` keyword (decision 0017, Grammar; decision 0020, §2).
 const fn starts_declaration(kind: SyntaxKind) -> bool {
     matches!(
         kind,
@@ -1273,8 +2137,36 @@ const fn starts_declaration(kind: SyntaxKind) -> bool {
             | SyntaxKind::ComptimeKw
             | SyntaxKind::UnsafeKw
             | SyntaxKind::ExternKw
+            | SyntaxKind::ClassKw
     )
 }
+
+/// Whether a token of `kind` is one of the reserved access keywords
+/// `public`, `private` and `protected` (decision 0020, §2).
+const fn is_access_keyword(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::PublicKw | SyntaxKind::PrivateKw | SyntaxKind::ProtectedKw
+    )
+}
+
+/// The diagnostic `E0021` for a `$(` at `span` outside a token-sequence
+/// literal (decision 0021, §3).
+fn unexpected_splice(span: Span) -> Diagnostic {
+    unexpected_splice_unlabeled().with_primary_label_message(span, UNEXPECTED_SPLICE_LABEL)
+}
+
+/// The diagnostic `E0021` for a `$(` outside a token-sequence literal
+/// (decision 0021, §3), without its primary label.
+pub(crate) fn unexpected_splice_unlabeled() -> Diagnostic {
+    Diagnostic::error("unexpected `$(`")
+        .with_code(codes::UNEXPECTED_TOKEN)
+        .with_help("a splice `$(…)` is only allowed inside a token-sequence literal")
+}
+
+/// The primary label text of the diagnostic for a `$(` outside a
+/// token-sequence literal.
+pub(crate) const UNEXPECTED_SPLICE_LABEL: &str = "not inside a token sequence";
 
 /// Whether `token` of `lexed` is the [`SyntaxKind::Punct`] token `text`,
 /// e.g. the `:` of a parameter.

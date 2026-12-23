@@ -1,0 +1,12 @@
+# A field has no initializer (decision 0020 §3): `E0021` on the `=`, with a help; recovery skips to
+# the `;`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `;`, found `=`"
+line = 2
+column = 12

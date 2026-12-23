@@ -1,0 +1,78 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "render_members(\"42 } public y: I32 = 1;\\nclass B { }\\n}` function f() ~> I32 { 0 }\")"
+---
+ClassBody@0..64
+  ErrorNode@0..2
+    IntLiteral@0..2 "42"
+  Whitespace@2..3 " "
+  ErrorNode@3..4
+    RBrace@3..4 "}"
+  Whitespace@4..5 " "
+  Field@5..23
+    PublicKw@5..11 "public"
+    Whitespace@11..12 " "
+    Ident@12..13 "y"
+    Punct@13..14 ":"
+    Whitespace@14..15 " "
+    TypeName@15..18
+      Ident@15..18 "I32"
+    Whitespace@18..19 " "
+    ErrorNode@19..22
+      Punct@19..20 "="
+      Whitespace@20..21 " "
+      IntLiteral@21..22 "1"
+    Semicolon@22..23 ";"
+  Whitespace@23..24 "\n"
+  ErrorNode@24..35
+    ClassKw@24..29 "class"
+    Whitespace@29..30 " "
+    Ident@30..31 "B"
+    Whitespace@31..32 " "
+    LBrace@32..33 "{"
+    Whitespace@33..34 " "
+    RBrace@34..35 "}"
+  Whitespace@35..36 "\n"
+  ErrorNode@36..38
+    TokensClose@36..38 "}`"
+  Whitespace@38..39 " "
+  Function@39..64
+    FunctionKw@39..47 "function"
+    Whitespace@47..48 " "
+    Ident@48..49 "f"
+    ParameterList@49..51
+      LParen@49..50 "("
+      RParen@50..51 ")"
+    Whitespace@51..52 " "
+    ReturnType@52..58
+      Arrow@52..54 "~>"
+      Whitespace@54..55 " "
+      TypeName@55..58
+        Ident@55..58 "I32"
+    Whitespace@58..59 " "
+    Block@59..64
+      LBrace@59..60 "{"
+      TokenGroup@60..63
+        Whitespace@60..61 " "
+        Literal@61..62
+          IntLiteral@61..62 "0"
+        Whitespace@62..63 " "
+      RBrace@63..64 "}"
+--- diagnostics ---
+[E0021] expected a member, found `42` @ 1:1 "42"
+  label: expected a member
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+[E0021] expected a member, found `}` @ 1:4 "}"
+  label: expected a member
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+[E0023] access modifiers are not supported yet @ 1:6 "public"
+  label: not supported yet
+  help: members are private by default once classes have instances; remove `public`
+[E0021] expected `;`, found `=` @ 1:20 "="
+  label: expected `;`
+  help: fields have no initializers; values are given when an object is built
+[E0023] nested classes are not supported yet @ 2:1 "class"
+  label: not supported yet
+[E0021] expected a member, found `` }` `` @ 3:1 "}`"
+  label: expected a member
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block

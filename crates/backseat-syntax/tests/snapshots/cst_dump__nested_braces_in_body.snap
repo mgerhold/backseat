@@ -34,4 +34,4 @@ SourceFile@0..34
 --- diagnostics ---
 error: expected a declaration, found `x` @ 33..34 "x"
   label: expected a declaration
-  help: a declaration starts with `function`, `unsafe extern function` or `comptime`
+  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`

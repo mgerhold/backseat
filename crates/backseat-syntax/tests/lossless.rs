@@ -42,6 +42,10 @@ const INJECT_HELPER_PROGRAM: &str = include_str!("../../../examples/inject-helpe
 /// Examples).
 const FIRST_OUTPUT_PROGRAM: &str = include_str!("../../../examples/hi.bs");
 
+/// The reference program of Milestone 3b, `examples/reflect.bs` (decision
+/// 0021 §15).
+const REFLECT_PROGRAM: &str = include_str!("../../../examples/reflect.bs");
+
 /// The example `pick` of decision 0017 (Examples): parameters at runtime
 /// and at compile time.
 const PICK_PROGRAM: &str = "function pick(first: I32, second: I32) ~> I32 {
@@ -272,6 +276,46 @@ function extern() ~> I32 { 0 }",
     "function main() ~> I32 { f(unsafe { , 1) }",
     "comptime { unsafe { f(); } unsafe { comptime let x = 1; } }",
     "comptime { inject(`{ unsafe extern function f() ~> I32; }`); }",
+    // Milestone 3b: classes, members, type positions, paths, anonymous
+    // classes and splices (decisions 0020, 0021 and 0022).
+    "class Point { x: I32; y: I32; }",
+    "class A { function f() ~> I32 { 1 } comptime { } x: Box(I32); }",
+    "class A { x: I32 = 0; public function f() ~> I32 { 1 } y: I32; }",
+    "class A { public private x: I32; protected }",
+    "class A { 42 + { ; } `{ ; }`; x: I32; }",
+    "class A { class B { x: I32; } unsafe extern function f() ~> I32; }",
+    "class A { comptime f(); x I32; y: ; z: I32 w: I32; }",
+    "class A { x: I32;\n\nclass B { }",
+    "class { x: I32; }",
+    "class A",
+    "class A x: I32; }",
+    "class A { }`",
+    "class A { ) }` y: I32; }",
+    "public function f() ~> I32 { 0 }",
+    "function f(x::I32, y: Box(I32)::T, z: class { a: I32; }) ~> P::Make() { 0 }",
+    "function f(a: Box(I32 { 0 }",
+    "function f(a: class { x: I32;",
+    "function f(a: Box(comptime I32)) ~> Box(class { }) { 0 }",
+    "function f(\nclass A { }",
+    "function main() ~> I32 { Box(I32)::get() }",
+    "function main() ~> I32 { a::b::c(); f()::g; a::; ::a; 1::a }",
+    "function main() ~> I32 { class { x: I32; }; class A { }; class; class { comptime { } } }",
+    "function main() ~> I32 { pick(class { }, class { y: I32; }) }",
+    "function main() ~> I32 { unsafe { class B { } } }",
+    "comptime { inject(`{ x: $(f(g(1), `{ ) }`)); y: $(g()); }`); }",
+    "comptime { inject(`{ `{ $(nested) }` $(outer) $ (x) }`); }",
+    "comptime { inject(`{ $() $( /* c */ ) $(1 2) $(comptime x) }`); }",
+    "comptime { inject(`{ $(1 }`); }",
+    "comptime { inject(`{ $(",
+    "$(x) class A { $(y) }",
+    // Unclosed anonymous classes end before the next `class` that starts a
+    // member (decision 0020, §2).
+    "function f(x: class { a: class { b: I32; }; c: I32;\nfunction g() ~> Unit { }\nclass B { }",
+    "function f() ~> class { a: class { b: I32; };\nclass B { }",
+    "function f(x: Box(I32, class { a: I32;\nclass B { }",
+    "function f() ~> I32 { pick(class { a: class { b: I32; }; c: I32;\nclass B { }",
+    "comptime { unsafe { f(class { `{ class { }` a: I32;\nclass B { }",
+    "class A { x: class { a: class { b: I32; };\nclass B { }",
 ];
 
 /// Lexes `text` in `file` and checks every invariant of the result.
@@ -330,8 +374,10 @@ fn parsers() -> [fn(FileId, &str) -> Parse; 3] {
 /// The maximum depth of a CST node below the root: a token group is at depth
 /// 3, a statement in it at depth 4, and the tree of an expression is at most
 /// 256 nodes high. An unsafe block counts as one of these levels; its body,
-/// token group and statement nodes add three more.
-const MAX_NODE_DEPTH: usize = 4 + 4 * 256;
+/// token group and statement nodes add three more. An anonymous class counts
+/// as one level as well (decision 0020, §2); its body, a static function in
+/// it, the function's body, token group and statement add five more.
+const MAX_NODE_DEPTH: usize = 4 + 6 * 256;
 
 /// Parses `text` in `file` with every entry point and checks every invariant
 /// of the CSTs and the diagnostics.
@@ -388,12 +434,11 @@ fn check_expressions(text: &str, parse: &Parse) {
         let kind = node.kind();
         if matches!(
             kind,
-            SyntaxKind::Literal
-                | SyntaxKind::NameRef
-                | SyntaxKind::UnitLiteral
-                | SyntaxKind::TokenSequence
+            SyntaxKind::Literal | SyntaxKind::NameRef | SyntaxKind::UnitLiteral
         ) {
             assert_eq!(children, [], "{text:?}");
+        } else if check_milestone_3b_node(text, kind, &children) {
+            // Checked there.
         } else if kind == SyntaxKind::ExprStmt {
             assert_eq!(children.len(), 1, "{text:?}");
             assert!(Expr::can_cast(children[0]), "{text:?}");
@@ -418,7 +463,10 @@ fn check_expressions(text: &str, parse: &Parse) {
                 "{text:?}"
             );
         } else if kind == SyntaxKind::Parameter {
-            let valid = matches!(children.as_slice(), [] | [SyntaxKind::TypeName]);
+            let valid = matches!(
+                children.as_slice(),
+                [] | [SyntaxKind::TypeName | SyntaxKind::TypeExpr]
+            );
             assert!(valid, "parameter children {children:?} in {text:?}");
         } else if kind == SyntaxKind::Call {
             assert_eq!(children.len(), 2, "{text:?}");
@@ -446,6 +494,78 @@ fn check_expressions(text: &str, parse: &Parse) {
         let depth = node.ancestors().count() - 1;
         assert!(depth <= MAX_NODE_DEPTH, "node too deep in {text:?}");
     }
+}
+
+/// Checks the children `children` of a node of `kind` in the full CST of
+/// `text` if it is a node of the syntax of Milestone 3b (decisions 0020,
+/// 0021 and 0022), and returns whether it is one.
+fn check_milestone_3b_node(text: &str, kind: SyntaxKind, children: &[SyntaxKind]) -> bool {
+    // One expression, and the error node of the rest of a splice or of an
+    // expression that is too deep.
+    let expression = |children: &[SyntaxKind]| match children {
+        [SyntaxKind::ErrorNode] => true,
+        [expression] | [expression, SyntaxKind::ErrorNode] => Expr::can_cast(*expression),
+        _ => false,
+    };
+    if kind == SyntaxKind::TokenSequence {
+        // Only the splices of the literal are nodes (decision 0021, §4).
+        assert!(
+            children.iter().all(|&kind| kind == SyntaxKind::Splice),
+            "{text:?}"
+        );
+    } else if kind == SyntaxKind::Splice {
+        assert!(
+            children.is_empty() || expression(children),
+            "splice children {children:?} in {text:?}"
+        );
+    } else if kind == SyntaxKind::TypeExpr {
+        assert!(
+            expression(children),
+            "type children {children:?} in {text:?}"
+        );
+    } else if kind == SyntaxKind::Path {
+        assert_eq!(children.len(), 1, "{text:?}");
+        assert!(Expr::can_cast(children[0]), "{text:?}");
+    } else if kind == SyntaxKind::ClassExpr {
+        assert!(
+            matches!(children, [] | [SyntaxKind::ClassBody]),
+            "class children {children:?} in {text:?}"
+        );
+    } else if kind == SyntaxKind::Class {
+        // Error nodes of the header recovery, then at most one body.
+        let header = children
+            .strip_suffix(&[SyntaxKind::ClassBody])
+            .unwrap_or(children);
+        assert!(
+            header.iter().all(|&kind| kind == SyntaxKind::ErrorNode),
+            "class children {children:?} in {text:?}"
+        );
+    } else if kind == SyntaxKind::ClassBody {
+        assert!(
+            children.iter().all(|&kind| matches!(
+                kind,
+                SyntaxKind::Field
+                    | SyntaxKind::Function
+                    | SyntaxKind::ComptimeBlock
+                    | SyntaxKind::ExternDecl
+                    | SyntaxKind::ErrorNode
+            )),
+            "class body children {children:?} in {text:?}"
+        );
+    } else if kind == SyntaxKind::Field {
+        // The type position, and the error node of the skipped rest.
+        let is_type =
+            |kind: SyntaxKind| matches!(kind, SyntaxKind::TypeName | SyntaxKind::TypeExpr);
+        let valid = match children {
+            [] | [SyntaxKind::ErrorNode] => true,
+            [ty] | [ty, SyntaxKind::ErrorNode] => is_type(*ty),
+            _ => false,
+        };
+        assert!(valid, "field children {children:?} in {text:?}");
+    } else {
+        return false;
+    }
+    true
 }
 
 /// Checks every invariant of `parse`, the CST of `text` in `file`, and its
@@ -531,14 +651,24 @@ fn check_trivia_attachment(node: &SyntaxNode, text: &str) {
         !first.kind().is_trivia(),
         "{node:?} starts with trivia in {text:?}"
     );
-    // `last_token` is `None` if the node ends with an empty token group.
-    if node.last_token().is_none_or(|last| last.kind().is_trivia()) {
+    // `last_token` is `None` if the node ends with an empty token group;
+    // then the last token in preorder decides.
+    let last = node.last_token().or_else(|| {
+        node.descendants_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .last()
+    });
+    if last.is_none_or(|last| last.kind().is_trivia()) {
         let unclosed_body = node
             .descendants()
             .filter_map(Block::cast)
             .any(|block| block.r_brace().is_none());
         assert!(unclosed_body, "{node:?} ends with trivia in {text:?}");
-        assert_eq!(usize::from(node.text_range().end()), text.len());
+        assert_eq!(
+            usize::from(node.text_range().end()),
+            text.len(),
+            "{node:?} in {text:?}"
+        );
     }
 }
 
@@ -681,6 +811,19 @@ fn every_prefix_of_the_milestone_3a_reference_programs() {
 }
 
 #[test]
+fn every_prefix_of_the_milestone_3b_reference_program() {
+    let file = file_id();
+    check_prefixes(file, REFLECT_PROGRAM);
+    check_prefixes(file, &REFLECT_PROGRAM.replace('\n', "\r\n"));
+    for (end, _) in REFLECT_PROGRAM
+        .char_indices()
+        .chain([(REFLECT_PROGRAM.len(), ' ')])
+    {
+        check_trivia_independence(file, REFLECT_PROGRAM.get(..end).unwrap());
+    }
+}
+
+#[test]
 fn corpus_and_all_its_prefixes() {
     let file = file_id();
     for text in CORPUS {
@@ -780,6 +923,14 @@ const FRAGMENTS: &[&str] = &[
     "unsafes",
     ":",
     "\"",
+    "class",
+    "public",
+    "private",
+    "protected",
+    "classes",
+    "::",
+    "$",
+    "$(",
 ];
 
 #[test]
@@ -839,6 +990,15 @@ const STRUCTURAL_FRAGMENTS: &[&str] = &[
     "\"C\"",
     "unsafe extern function f(c: I32) ~> I32;",
     "unsafe { f(); }",
+    "class",
+    "class A {",
+    "class A { x: I32; }",
+    "x: Box(I32);",
+    "public ",
+    "::",
+    "$(",
+    "Box(",
+    "class { ",
 ];
 
 #[test]
@@ -922,6 +1082,14 @@ const EXPRESSION_FRAGMENTS: &[&str] = &[
     "unsafe { ",
     "unsafe ",
     "extern ",
+    "::",
+    "a::b",
+    "class { ",
+    "class ",
+    "x: I32; ",
+    "$(",
+    "$( ",
+    "public ",
 ];
 
 #[test]
@@ -1025,6 +1193,51 @@ fn deeply_nested_expressions() {
             file,
             &format!("function main() ~> I32 {{ unsafe {{ unsafe {{ {calls} }} }} }}"),
         );
+    }
+}
+
+#[test]
+fn deeply_nested_classes_paths_and_splices() {
+    let file = file_id();
+    // Anonymous classes, paths and splices add levels too (decision 0020,
+    // §2; decision 0021, §4).
+    // Each nested class parses the classes inside it again, so the deepest
+    // inputs are the slowest; the limit is between 256 and 257.
+    for depth in [1, 2, 85, 86, 256, 257] {
+        let classes = format!(
+            "{}x{}",
+            "class { function f() ~> I32 { ".repeat(depth),
+            " } }".repeat(depth)
+        );
+        check(file, &format!("function main() ~> I32 {{ {classes} }}"));
+        if depth < 256 {
+            check(file, &format!("function main() ~> I32 {{ {classes}"));
+        }
+        let fields = format!(
+            "{}I32{}",
+            "x: class { y: ".repeat(depth),
+            "; }".repeat(depth)
+        );
+        check(file, &format!("class P {{ {fields}; }}"));
+        check(file, &format!("function f() ~> {fields} {{ 0 }}"));
+        let arguments = format!(
+            "{}I32{}",
+            "x: Box(class { y: Box(".repeat(depth),
+            "); })".repeat(depth)
+        );
+        check(file, &format!("class P {{ {arguments}; }}"));
+        let path = format!("P{}", "::f()".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {path} }}"));
+        check(file, &format!("class P {{ x: {path}; }}"));
+        let splices = format!("{}x{}", "`{ $(".repeat(depth), ") }`".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {splices} }}"));
+        check(file, &format!("function main() ~> I32 {{ {splices}"));
+        let mixed = format!(
+            "{}x{}",
+            "f(`{ $(class { function g() ~> I32 { unsafe { comptime ".repeat(depth),
+            " } } }) }`)".repeat(depth)
+        );
+        check(file, &format!("function main() ~> I32 {{ {mixed} }}"));
     }
 }
 

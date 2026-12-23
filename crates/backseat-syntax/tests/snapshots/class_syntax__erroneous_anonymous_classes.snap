@@ -1,0 +1,20 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&bodies(&[\"class { comptime { } x: I32; }\", \"class { comptime f(); }\",\n\"class\", \"class;\", \"class { x I32; }\", \"class { x: I32;\",]))"
+---
+[E0023] compile-time blocks in anonymous classes are not supported yet @ 1:32 "comptime"
+  label: not supported yet
+[E0021] expected `{`, found `f` @ 2:41 "f"
+  label: expected `{`
+  help: compile-time code among the members of a class is a block: `comptime { … }`
+[E0021] expected `{`, found `}` @ 3:30 "}"
+  label: expected `{`
+  help: an anonymous class is written `class { … }`
+[E0021] expected `{`, found `;` @ 4:29 ";"
+  label: expected `{`
+  help: an anonymous class is written `class { … }`
+[E0021] expected `:`, found `I32` @ 5:34 "I32"
+  label: expected `:`
+[E0022] unclosed `{` @ 6:22 "{"
+  label: this `{` is never closed
+  help: add a `}` that closes the body
