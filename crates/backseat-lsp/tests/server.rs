@@ -411,6 +411,93 @@ fn extern_declarations_are_function_symbols_and_their_errors_are_published() {
     assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
 }
 
+/// The reference program of Milestone 3b, `examples/reflect.bs`: a class
+/// with two fields and a compile-time block that injects a static function.
+const REFLECT: &str = include_str!("../../../examples/reflect.bs");
+
+#[test]
+fn classes_are_hierarchical_symbols_with_their_members_as_children() {
+    let mut client = Client::initialized(Some(&["utf-16"]));
+    client.open(URI, REFLECT, 1);
+    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+
+    // `Point` (Class, 5) has the fields `x` and `y` (Field, 8) as children;
+    // the compile-time block and the injected `seen` are not symbols.
+    let response = client.document_symbols(URI);
+    assert_eq!(
+        response.response_result.unwrap(),
+        json!([
+            {
+                "name": "Point",
+                "kind": 5,
+                "range": range((0, 0), (12, 1)),
+                "selectionRange": range((0, 6), (0, 11)),
+                "children": [
+                    {
+                        "name": "x",
+                        "kind": 8,
+                        "range": range((1, 4), (1, 11)),
+                        "selectionRange": range((1, 4), (1, 5)),
+                    },
+                    {
+                        "name": "y",
+                        "kind": 8,
+                        "range": range((11, 4), (11, 11)),
+                        "selectionRange": range((11, 4), (11, 5)),
+                    },
+                ],
+            },
+            {
+                "name": "main",
+                "kind": 12,
+                "range": range((14, 0), (16, 1)),
+                "selectionRange": range((14, 9), (14, 13)),
+            },
+        ])
+    );
+    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+}
+
+#[test]
+fn class_symbols_have_positions_in_the_negotiated_encoding() {
+    // `ö` and `ß` take one UTF-16 code unit and two UTF-8 bytes each; `ä`
+    // too. A static function is a child of kind Function (12).
+    let text = "class Größe {\n    /* ä */ höhe: I32;\n    function f() ~> I32 { 0 }\n}\n";
+    for (encoding, name_end, field_start, field_name_end, field_end) in
+        [("utf-16", 11, 12, 16, 22), ("utf-8", 13, 13, 18, 24)]
+    {
+        let mut client = Client::initialized(Some(&[encoding]));
+        client.open(URI, text, 1);
+        assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+        let response = client.document_symbols(URI);
+        assert_eq!(
+            response.response_result.unwrap(),
+            json!([{
+                "name": "Größe",
+                "kind": 5,
+                "range": range((0, 0), (3, 1)),
+                "selectionRange": range((0, 6), (0, name_end)),
+                "children": [
+                    {
+                        "name": "höhe",
+                        "kind": 8,
+                        "range": range((1, field_start), (1, field_end)),
+                        "selectionRange": range((1, field_start), (1, field_name_end)),
+                    },
+                    {
+                        "name": "f",
+                        "kind": 12,
+                        "range": range((2, 4), (2, 29)),
+                        "selectionRange": range((2, 13), (2, 14)),
+                    },
+                ],
+            }]),
+            "{encoding}"
+        );
+        assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+    }
+}
+
 #[test]
 fn document_symbols_of_a_document_that_is_not_open_are_empty() {
     let mut client = Client::initialized(None);

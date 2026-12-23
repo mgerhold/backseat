@@ -100,9 +100,10 @@ const fn severity(severity: Severity) -> lsp::DiagnosticSeverity {
     }
 }
 
-/// Converts the document symbols of `document` to LSP document symbols with
-/// positions in `encoding`. The full span becomes the `range` and the name
-/// span the `selectionRange`.
+/// Converts the document symbols of `document` to hierarchical LSP
+/// document symbols with positions in `encoding`. The full span becomes the
+/// `range`, the name span the `selectionRange`, and the members of a class
+/// its `children`.
 pub(crate) fn document_symbols(
     document: &Document,
     encoding: PositionEncoding,
@@ -115,8 +116,15 @@ pub(crate) fn document_symbols(
         .collect()
 }
 
-/// Converts one document symbol.
+/// Converts one document symbol and its children. A symbol without
+/// children, such as a function or a class without fields and static
+/// functions, has no `children` property.
 fn convert_symbol(symbol: &DocumentSymbol, mapper: &PositionMapper<'_>) -> lsp::DocumentSymbol {
+    let children: Vec<_> = symbol
+        .children()
+        .iter()
+        .map(|child| convert_symbol(child, mapper))
+        .collect();
     lsp::DocumentSymbol::new(
         symbol.name().to_owned(),
         None,
@@ -125,13 +133,15 @@ fn convert_symbol(symbol: &DocumentSymbol, mapper: &PositionMapper<'_>) -> lsp::
         None,
         mapper.range(symbol.full_span().range()),
         mapper.range(symbol.name_span().range()),
-        None,
+        (!children.is_empty()).then_some(children),
     )
 }
 
-/// The LSP symbol kind of `kind`.
+/// The LSP symbol kind of `kind` (decision 0020, §14).
 const fn symbol_kind(kind: SymbolKind) -> lsp::SymbolKind {
     match kind {
+        SymbolKind::Class => lsp::SymbolKind::Class,
+        SymbolKind::Field => lsp::SymbolKind::Field,
         // `SymbolKind` is non-exhaustive; a kind added later is shown as a
         // function until it gets its own arm.
         SymbolKind::Function | _ => lsp::SymbolKind::Function,
@@ -181,6 +191,13 @@ mod tests {
             file,
             TextRange::new(TextSize::new(start), TextSize::new(end)),
         )
+    }
+
+    #[test]
+    fn symbol_kinds_map_to_lsp_symbol_kinds() {
+        assert_eq!(symbol_kind(SymbolKind::Function), lsp::SymbolKind::Function);
+        assert_eq!(symbol_kind(SymbolKind::Class), lsp::SymbolKind::Class);
+        assert_eq!(symbol_kind(SymbolKind::Field), lsp::SymbolKind::Field);
     }
 
     #[test]

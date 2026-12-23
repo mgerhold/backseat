@@ -171,9 +171,10 @@ impl Document {
         self.parse.diagnostics()
     }
 
-    /// The document symbols: one per function with a name, in source order.
-    /// See the [crate documentation](crate#document-symbols) for their
-    /// spans.
+    /// The document symbols: one per function, extern declaration and class
+    /// with a name, in source order, with the fields and static functions of
+    /// each class as its children. See the
+    /// [crate documentation](crate#document-symbols) for their spans.
     #[must_use]
     pub fn symbols(&self) -> Vec<DocumentSymbol> {
         document_symbols(&self.parse)

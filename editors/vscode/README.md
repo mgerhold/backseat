@@ -1,22 +1,24 @@
 # Backseat for Visual Studio Code
 
-Language support for [Backseat](https://github.com/mgerhold/backseat) source files (`*.bs`). The extension starts the Backseat language server (`backseat lsp`), which shows syntax diagnostics and lists functions and extern declarations in the outline.
+Language support for [Backseat](https://github.com/mgerhold/backseat) source files (`*.bs`). The extension starts the Backseat language server (`backseat lsp`), which shows syntax diagnostics and lists functions, extern declarations and classes in the outline.
 
 The extension is distributed only as a local `.vsix` file for now; it is not published to the Visual Studio Marketplace. Its design is recorded in [decision 0018](https://github.com/mgerhold/backseat/blob/main/docs/decisions/0018-editor-integration.md).
 
 ## Features
 
 - The language "Backseat" (ID `backseat`) for files ending in `.bs`, with line comments `//`, block comments `/* */`, the brackets `{}` and `()`, and auto-closing and surrounding pairs for them and for the token-sequence delimiters `` `{ `` and `` }` ``.
-- Syntax diagnostics and document symbols (the outline) from the language server.
+- Syntax diagnostics and document symbols (the outline) from the language server. A class is shown with its fields and static functions nested below it; compile-time blocks, anonymous classes and members injected by compile-time code are not listed.
 - Syntax highlighting with a TextMate grammar (`syntaxes/backseat.tmLanguage.json`):
-  - the keywords `function`, `comptime`, `let`, `unsafe` and `extern`, the unit value `unit` and the return arrow `~>`;
+  - the keywords `function`, `class`, `comptime`, `let`, `unsafe` and `extern`, the reserved access keywords `public`, `private` and `protected`, the unit value `unit`, the return arrow `~>` and the path operator `::`;
   - integer literals such as `42`, `1_000` and `0xff`;
   - line comments `//` and nesting block comments `/* */`;
-  - the built-in types `I32`, `Unit` and `TokenSequence` and the built-in functions `inject` and `read_env`;
-  - function names in declarations, such as `answer` in `function answer()`, also in extern declarations;
-  - token sequences: the delimiters `` `{ `` and `` }` ``, and their contents as Backseat code, so nested token sequences are highlighted too.
+  - the built-in types `I32`, `Unit`, `TokenSequence` and `Type`, the built-in functions `inject` and `read_env` and the reflection intrinsics `field_count`, `field_name`, `same_type`, `FieldType` and `Memoize`;
+  - `This`, the enclosing class;
+  - function names in declarations, such as `answer` in `function answer()`, also in extern declarations and classes, and class names in declarations, such as `Point` in `class Point`;
+  - token sequences: the delimiters `` `{ `` and `` }` ``, and their contents as Backseat code, so nested token sequences are highlighted too;
+  - splices `$(…)` inside token sequences, as embedded Backseat code with the delimiters `$(` and `)`; the `)` of a call inside the splice does not end it, an unclosed splice ends at the `` }` `` of its token sequence, and `$(` outside a token sequence or `$ (` with a space is not a splice.
 
-  The grammar does not resolve names: a function that the program itself declares with a built-in name, such as `inject`, is still colored as a built-in.
+  The grammar does not resolve names: a function that the program itself declares with a built-in name, such as `inject`, is still colored as a built-in. A declaration whose keyword and name are on different lines does not get the name's color.
 - The command **Backseat: Restart Language Server** (`backseat.restartServer`), for example after rebuilding the compiler.
 - The command **Backseat: Build and Run** (`backseat.buildAndRun`), which builds the active file and runs the program in a terminal (see below).
 

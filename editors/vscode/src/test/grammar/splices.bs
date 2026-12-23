@@ -1,0 +1,59 @@
+// SYNTAX TEST "source.backseat" "splices in token sequences"
+
+comptime {
+    inject(`{ x: $(field_count(This)); }`);
+//               ^^ punctuation.section.embedded.splice.begin.backseat
+//               ^^^^^^^^^^^^^^^^^^^^ meta.embedded.token-sequence.backseat meta.embedded.splice.backseat
+//                 ^^^^^^^^^^^ support.function.builtin.backseat
+//                             ^^^^ variable.language.this.backseat
+//                                 ^ - punctuation.section.embedded.splice.end.backseat
+//                                  ^ punctuation.section.embedded.splice.end.backseat
+//                                   ^ - meta.embedded.splice.backseat
+//                                     ^^ punctuation.section.embedded.end.backseat
+
+    // The `)` of a nested call does not end the splice.
+    inject(`{ $(f(g(x), y)) + 1 }`);
+//            ^^ punctuation.section.embedded.splice.begin.backseat
+//              ^^^^^^^^^^^ meta.embedded.splice.backseat
+//                   ^ - punctuation.section.embedded.splice.end.backseat
+//                       ^ - punctuation.section.embedded.splice.end.backseat
+//                        ^ meta.embedded.splice.backseat punctuation.section.embedded.splice.end.backseat
+//                         ^^^ - meta.embedded.splice.backseat
+//                            ^ constant.numeric.integer.backseat
+
+    // A literal inside a splice nests and has splices of its own.
+    inject(`{ $(wrap(`{ $(inner) }`)) }`);
+//            ^^ meta.embedded.token-sequence.backseat punctuation.section.embedded.splice.begin.backseat
+//                   ^^ meta.embedded.splice.backseat punctuation.section.embedded.begin.backseat
+//                      ^^ meta.embedded.splice.backseat meta.embedded.token-sequence.backseat punctuation.section.embedded.splice.begin.backseat
+//                        ^^^^^ meta.embedded.splice.backseat meta.embedded.token-sequence.backseat meta.embedded.splice.backseat
+//                             ^ meta.embedded.splice.backseat meta.embedded.token-sequence.backseat meta.embedded.splice.backseat punctuation.section.embedded.splice.end.backseat
+//                               ^^ meta.embedded.splice.backseat punctuation.section.embedded.end.backseat
+//                                 ^ - punctuation.section.embedded.splice.end.backseat
+//                                  ^ meta.embedded.token-sequence.backseat punctuation.section.embedded.splice.end.backseat
+//                                    ^^ punctuation.section.embedded.end.backseat
+//                                    ^^ - meta.embedded.splice.backseat
+
+    // An unclosed splice ends at the literal's closer, so the rest of the file is not part of it.
+    inject(`{ $(f( }`);
+//            ^^ punctuation.section.embedded.splice.begin.backseat
+//               ^ meta.embedded.splice.backseat
+//                 ^^ punctuation.section.embedded.end.backseat
+//                 ^^ - meta.embedded.splice.backseat
+//                   ^ - meta.embedded
+    inject(unit);
+//  ^^^^^^ support.function.builtin.backseat
+//  ^^^^^^^^^^^^^ - meta.embedded
+
+    // `$ (` is not a splice.
+    inject(`{ $ (x) }`);
+//            ^^^^^ meta.embedded.token-sequence.backseat
+//            ^^^^^ - meta.embedded.splice.backseat
+//              ^ - punctuation.section.embedded.splice.begin.backseat
+}
+
+// `$(` outside a literal is not a splice.
+$(x) + 1;
+// <-- - punctuation.section.embedded.splice.begin.backseat
+// <---- - meta.embedded
+//     ^ constant.numeric.integer.backseat
