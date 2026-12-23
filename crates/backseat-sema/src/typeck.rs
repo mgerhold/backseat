@@ -158,7 +158,9 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                     })
                 })
             }
-            Some(Expr::Error) | None => Type::Error,
+            // Paths and anonymous classes are checked by #333 and #337;
+            // until then, they are treated like errors.
+            Some(Expr::Path { .. } | Expr::Class(_) | Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -469,7 +471,14 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             Some(Expr::Comptime { operand }) => {
                 diagnostics.extend(check_transfer(db, id, *operand));
             }
-            Some(Expr::Unsafe { .. } | Expr::Unit | Expr::TokenSequence(_) | Expr::Error)
+            Some(
+                Expr::Unsafe { .. }
+                | Expr::Unit
+                | Expr::TokenSequence(_)
+                | Expr::Path { .. }
+                | Expr::Class(_)
+                | Expr::Error,
+            )
             | None => {}
         }
     }

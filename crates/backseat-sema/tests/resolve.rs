@@ -103,6 +103,8 @@ impl Analyzed {
                 | Expr::Unsafe { .. }
                 | Expr::Unit
                 | Expr::TokenSequence(_)
+                | Expr::Path { .. }
+                | Expr::Class(_)
                 | Expr::Error => {}
             }
         }

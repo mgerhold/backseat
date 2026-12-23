@@ -41,6 +41,10 @@ impl Analyzed {
                     let name = ast.extern_function(id).unwrap().name().unwrap().text();
                     format!("extern {name}")
                 }
+                DeclId::Class(id) => {
+                    let name = ast.class(id).unwrap().name().unwrap().text();
+                    format!("class {name}")
+                }
                 DeclId::ComptimeBlock(_) => "comptime".to_owned(),
             })
             .collect()
@@ -184,6 +188,28 @@ fn injections_follow_the_block_and_its_earlier_injections_in_order() {
     );
     let main = analyzed.function("main");
     assert_eq!(analyzed.db.interpret(main).unwrap(), Ok(Value::I32(1)));
+}
+
+#[test]
+fn an_injected_class_stays_detached_until_classes_are_injected() {
+    // Lowering returns an injected class with the other declarations (#331); inserting it into
+    // the program is #336's, so only the function joins the program until then.
+    let analyzed = Analyzed::new(
+        "class Point { x: I32; }\n\
+         comptime {\n    inject(`{ class Early { a: I32; } function c() ~> I32 { 2 } }`);\n}\n\
+         function main() ~> I32 { c() }\n",
+    );
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
+    assert_eq!(
+        Analyzed::names(analyzed.db.ast()),
+        ["class Point", "comptime", "main"]
+    );
+    assert_eq!(
+        Analyzed::names(analyzed.program()),
+        ["class Point", "comptime", "c", "main"]
+    );
+    let main = analyzed.function("main");
+    assert_eq!(analyzed.db.interpret(main).unwrap(), Ok(Value::I32(2)));
 }
 
 #[test]

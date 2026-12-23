@@ -159,6 +159,9 @@ fn provenance_texts(sources: &SourceMap, ast: &Ast) -> Vec<(String, String)> {
                 body_texts(sources, ast, body, &mut result);
                 continue;
             }
+            // The classes of Milestone 3b have tests of their own
+            // (`classes.rs`).
+            DeclId::Class(id) => panic!("unexpected class {id}"),
         };
         let function = ast.function(id).unwrap();
         result.push((id.to_string(), text(id.into())));
@@ -295,7 +298,9 @@ fn literal_value(literal: &str) -> Option<IntValue> {
         | Expr::Comptime { .. }
         | Expr::Unsafe { .. }
         | Expr::Unit
-        | Expr::TokenSequence(_)) => {
+        | Expr::TokenSequence(_)
+        | Expr::Path { .. }
+        | Expr::Class(_)) => {
             panic!("unexpected expression {other:?}")
         }
     }
@@ -1030,7 +1035,7 @@ fn injected_declarations_are_lowered_detached_with_injected_provenance() {
         .into_iter()
         .map(|decl| match decl {
             DeclId::Function(id) => id,
-            other @ (DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_)) => {
+            other @ (DeclId::ExternFunction(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_)) => {
                 panic!("a function expected: {other}")
             }
         })

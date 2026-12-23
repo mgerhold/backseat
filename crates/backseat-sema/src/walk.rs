@@ -105,11 +105,16 @@ impl Iterator for ExprWalk<'_> {
                             .extend(children.iter().rev().map(|&child| WalkEvent::Enter(child)));
                     }
                 }
+                // The splices of a literal are checked by #335, and paths and
+                // anonymous classes by #333 and #337; until then, they have no
+                // children in the walk.
                 Some(
                     Expr::IntLiteral(_)
                     | Expr::Name(_)
                     | Expr::Unit
                     | Expr::TokenSequence(_)
+                    | Expr::Path { .. }
+                    | Expr::Class(_)
                     | Expr::Error,
                 )
                 | None => {}

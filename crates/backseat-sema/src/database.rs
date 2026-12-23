@@ -619,7 +619,7 @@ impl Database {
         self.construct()?;
         Ok(match self.declaration_of_now(id) {
             Some(DeclId::ExternFunction(function)) => Some(function),
-            Some(DeclId::Function(_) | DeclId::ComptimeBlock(_)) | None => None,
+            Some(DeclId::Function(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_)) | None => None,
         })
     }
 
@@ -894,8 +894,9 @@ impl Database {
                         .filter(|outcome| outcome.block() == block)
                         .filter_map(|outcome| outcome.unit().cloned()),
                 ),
-                // An extern declaration has no body, so it has no sites.
-                DeclId::ExternFunction(_) => {}
+                // An extern declaration has no body, so it has no sites;
+                // classes are checked by #333.
+                DeclId::ExternFunction(_) | DeclId::Class(_) => {}
             }
         }
         Ok(units)
@@ -1196,7 +1197,7 @@ impl Database {
     pub(crate) fn function_of_now(&self, id: FuncId) -> Option<FunctionId> {
         match self.declaration_of_now(id)? {
             DeclId::Function(function) => Some(function),
-            DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => None,
+            DeclId::ExternFunction(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_) => None,
         }
     }
 
@@ -1420,7 +1421,10 @@ impl Database {
     ) -> Option<(&str, Option<Definition>)> {
         match self.program_now().type_expr(type_expr)? {
             TypeExpr::Name(name) => Some((name, self.lookup_now(name))),
-            TypeExpr::Error => None,
+            // Type positions with calls, paths and anonymous classes are
+            // evaluated by #332 and #333; until then, they are treated like
+            // errors.
+            TypeExpr::Expr(_) | TypeExpr::Error => None,
         }
     }
 

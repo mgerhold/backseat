@@ -230,6 +230,8 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                     | Expr::IntLiteral(_)
                     | Expr::Name(_)
                     | Expr::Unit
+                    | Expr::Path { .. }
+                    | Expr::Class(_)
                     | Expr::Error,
                 )
                 | None => {}

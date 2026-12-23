@@ -41,7 +41,8 @@ impl FileScope {
             let definition = match decl {
                 DeclId::Function(id) => Definition::Function(id),
                 DeclId::ExternFunction(id) => Definition::ExternFunction(id),
-                DeclId::ComptimeBlock(_) => continue,
+                // Classes join the namespace with #333.
+                DeclId::Class(_) | DeclId::ComptimeBlock(_) => continue,
             };
             if !scope.by_name.contains_key(name.text()) {
                 if let Definition::Function(id) = definition {
@@ -271,6 +272,8 @@ impl BodyScopes {
                     | Expr::IntLiteral(_)
                     | Expr::Unit
                     | Expr::TokenSequence(_)
+                    | Expr::Path { .. }
+                    | Expr::Class(_)
                     | Expr::Error,
                 )
                 | None => {}
