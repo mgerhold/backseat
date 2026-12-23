@@ -72,13 +72,19 @@
 //! # Document symbols
 //!
 //! `textDocument/documentSymbol` answers with the symbols of the open
-//! document as a flat list of hierarchical `DocumentSymbol`s without
-//! children: functions and extern declarations, both of kind `Function`
-//! (decision 0017, §10), in source order. The full span of a declaration
-//! becomes its `range` (for an extern declaration from `unsafe` to `;`)
-//! and its name span the `selectionRange`. Like the full span, the range
-//! excludes comments above the declaration. A request for a document that is not open is answered
-//! with an empty list (owner decision in the review of #112): the result
+//! document as hierarchical `DocumentSymbol`s, in source order: functions
+//! and extern declarations of kind `Function` (decision 0017, §10) and
+//! classes of kind `Class` (decision 0020, §14), whose `children` are their
+//! fields (kind `Field`) and static functions (kind `Function`) in member
+//! order. A symbol without children (a function, a field, or a class
+//! without fields and static functions) has no `children` property.
+//! Compile-time blocks, anonymous classes and injected members are not
+//! symbols; see `backseat-ide`. The full span of a declaration becomes its
+//! `range` (for an extern declaration from `unsafe` to `;`, for a class
+//! from `class` to its `}`) and its name span the `selectionRange`, both in
+//! the negotiated position encoding. Like the full span, the range excludes
+//! comments above the declaration. A request for a document that is not
+//! open is answered with an empty list (owner decision in the review of #112): the result
 //! type also allows `null`, but an empty list states unambiguously that
 //! there are no symbols, and every client handles it like a document
 //! without functions.
