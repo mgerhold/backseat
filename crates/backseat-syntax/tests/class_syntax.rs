@@ -737,3 +737,33 @@ fn comptime_without_a_block_in_an_anonymous_class() {
         "function f() ~> I32 { class { comptime f(); x: I32; } }"
     ));
 }
+
+#[test]
+fn unclosed_unsafe_block_in_an_argument_group() {
+    // Not a class: the argument group ends before it, as at any `{`.
+    insta::assert_snapshot!(report(&format!(
+        "function f(x: Box(unsafe {{ 1 ) ~> I32 {{ 0 }}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn deeply_nested_unclosed_anonymous_classes() {
+    // Beyond the depth limit, the members of an unclosed class are not
+    // parsed to find its end: it extends to the end of the file, and the
+    // expression stage reports the depth.
+    let text = format!(
+        "function f(x: {}I32;\nclass B {{ }}\n",
+        "class { a: ".repeat(257)
+    );
+    let (_, parse) = parsed(&text);
+    let codes: Vec<_> = parse
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code().unwrap().as_str().to_owned())
+        .collect();
+    assert_eq!(codes.first().map(String::as_str), Some("E0022"));
+    assert!(codes.iter().any(|code| code == "E0025"), "{codes:?}");
+    // The innermost classes extend to the end of the file, so `B` is a
+    // member there.
+    assert_eq!(parse.source_file().classes().count(), 0);
+}
