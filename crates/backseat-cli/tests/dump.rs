@@ -662,3 +662,38 @@ fn dumps_ast_of_reflect_program() {
     // expression, and the path in `main` with its type position (#331).
     insta::assert_snapshot!(dump_program("reflect.bs", REFLECT_PROGRAM, &["ast"]));
 }
+
+/// A program whose header type positions call compile-time functions that return a `Type`
+/// (#332).
+const TYPE_VALUES_PROGRAM: &str = "function Pick() ~> Type { I32 }
+function Wrap(t: Type) ~> Type { t }
+
+function f(x: Pick()) ~> I32 { x }
+function g(y: Wrap(Pick())) ~> Wrap(I32) { f(y) }
+
+function main() ~> I32 {
+    f(1);
+    g(41)
+}
+";
+
+#[test]
+fn dumps_bir_with_comptime_units_of_type_values_program() {
+    // Type constants show the name of their type, and every header site is a unit `type@L:C`
+    // that is evaluated once (#332).
+    let dump = dump_program("types.bs", TYPE_VALUES_PROGRAM, &["bir", "--comptime"]);
+    insta::assert_snapshot!(dump);
+    assert!(dump.contains("const I32: Type"), "{dump}");
+    for unit in ["type@4:15", "type@5:15", "type@5:32"] {
+        assert!(
+            dump.contains(&format!("function {unit}() ~> Type {{")),
+            "{dump}"
+        );
+    }
+}
+
+#[test]
+fn dumps_llvm_ir_of_type_values_program() {
+    // Functions involving `Type` exist only at compile time; natively they trap (#332).
+    insta::assert_snapshot!(dump_program("types.bs", TYPE_VALUES_PROGRAM, &["llvm-ir"]));
+}

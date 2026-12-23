@@ -435,9 +435,12 @@ impl Compilation {
         let result = self.database.interpret(main).map_err(InternalError::from)?;
         match result {
             Ok(Value::I32(value)) => Ok(InterpretOutcome::Returned(value)),
-            Ok(value @ (Value::Unit | Value::TokenSequence(_) | Value::Function(_))) => {
-                Err(InternalError::MainResult { ty: value.ty() }.into())
-            }
+            Ok(
+                value @ (Value::Unit
+                | Value::TokenSequence(_)
+                | Value::Type(_)
+                | Value::Function(_)),
+            ) => Err(InternalError::MainResult { ty: value.ty() }.into()),
             Err(InterpretError::NotPerformed) => Ok(InterpretOutcome::NotPerformed),
             Err(InterpretError::Failed(error)) => match error.kind {
                 EvaluationErrorKind::Host(Refusal::Extern(function)) => {
@@ -529,7 +532,8 @@ impl Compilation {
         text.push_str("\n// compile-time evaluation units\n");
         for unit in units {
             text.push('\n');
-            text.push_str(&unit.dump());
+            // Type constants are printed by the names of their types.
+            text.push_str(&unit.dump_with_type_names(|handle| self.database.type_name(handle)));
         }
         Ok(())
     }
