@@ -1,0 +1,169 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "render_spliced(\"class $(name) { x: $(T); y: Box($(T))::Make(); }\n         unsafe extern function $(name)(c: $(T)) ~> $(T);\n         function seen() ~> I32 { comptime let x = $(v); f($(a), `{ $(b) }`)($(c)::d()) }\",\nFragment::Declarations)"
+---
+SourceFile@0..196
+  Class@0..48
+    ClassKw@0..5 "class"
+    Whitespace@5..6 " "
+    Splice@6..13
+      SpliceOpen@6..8 "$("
+      NameRef@8..12
+        Ident@8..12 "name"
+      RParen@12..13 ")"
+    Whitespace@13..14 " "
+    ClassBody@14..48
+      LBrace@14..15 "{"
+      Whitespace@15..16 " "
+      Field@16..24
+        Ident@16..17 "x"
+        Punct@17..18 ":"
+        Whitespace@18..19 " "
+        TypeExpr@19..23
+          Splice@19..23
+            SpliceOpen@19..21 "$("
+            NameRef@21..22
+              Ident@21..22 "T"
+            RParen@22..23 ")"
+        Semicolon@23..24 ";"
+      Whitespace@24..25 " "
+      Field@25..46
+        Ident@25..26 "y"
+        Punct@26..27 ":"
+        Whitespace@27..28 " "
+        TypeExpr@28..45
+          Call@28..45
+            Path@28..43
+              Call@28..37
+                NameRef@28..31
+                  Ident@28..31 "Box"
+                ArgumentList@31..37
+                  LParen@31..32 "("
+                  Splice@32..36
+                    SpliceOpen@32..34 "$("
+                    NameRef@34..35
+                      Ident@34..35 "T"
+                    RParen@35..36 ")"
+                  RParen@36..37 ")"
+              ColonColon@37..39 "::"
+              Ident@39..43 "Make"
+            ArgumentList@43..45
+              LParen@43..44 "("
+              RParen@44..45 ")"
+        Semicolon@45..46 ";"
+      Whitespace@46..47 " "
+      RBrace@47..48 "}"
+  Whitespace@48..58 "\n         "
+  ExternDecl@58..106
+    UnsafeKw@58..64 "unsafe"
+    Whitespace@64..65 " "
+    ExternKw@65..71 "extern"
+    Whitespace@71..72 " "
+    FunctionKw@72..80 "function"
+    Whitespace@80..81 " "
+    Splice@81..88
+      SpliceOpen@81..83 "$("
+      NameRef@83..87
+        Ident@83..87 "name"
+      RParen@87..88 ")"
+    ParameterList@88..97
+      LParen@88..89 "("
+      Parameter@89..96
+        Ident@89..90 "c"
+        Punct@90..91 ":"
+        Whitespace@91..92 " "
+        TypeExpr@92..96
+          Splice@92..96
+            SpliceOpen@92..94 "$("
+            NameRef@94..95
+              Ident@94..95 "T"
+            RParen@95..96 ")"
+      RParen@96..97 ")"
+    Whitespace@97..98 " "
+    ReturnType@98..105
+      Arrow@98..100 "~>"
+      Whitespace@100..101 " "
+      TypeExpr@101..105
+        Splice@101..105
+          SpliceOpen@101..103 "$("
+          NameRef@103..104
+            Ident@103..104 "T"
+          RParen@104..105 ")"
+    Semicolon@105..106 ";"
+  Whitespace@106..116 "\n         "
+  Function@116..196
+    FunctionKw@116..124 "function"
+    Whitespace@124..125 " "
+    Ident@125..129 "seen"
+    ParameterList@129..131
+      LParen@129..130 "("
+      RParen@130..131 ")"
+    Whitespace@131..132 " "
+    ReturnType@132..138
+      Arrow@132..134 "~>"
+      Whitespace@134..135 " "
+      TypeName@135..138
+        Ident@135..138 "I32"
+    Whitespace@138..139 " "
+    Block@139..196
+      LBrace@139..140 "{"
+      TokenGroup@140..195
+        Whitespace@140..141 " "
+        ComptimeLet@141..163
+          ComptimeKw@141..149 "comptime"
+          Whitespace@149..150 " "
+          LetKw@150..153 "let"
+          Whitespace@153..154 " "
+          Ident@154..155 "x"
+          Whitespace@155..156 " "
+          Punct@156..157 "="
+          Whitespace@157..158 " "
+          Splice@158..162
+            SpliceOpen@158..160 "$("
+            NameRef@160..161
+              Ident@160..161 "v"
+            RParen@161..162 ")"
+          Semicolon@162..163 ";"
+        Whitespace@163..164 " "
+        Call@164..194
+          Call@164..183
+            NameRef@164..165
+              Ident@164..165 "f"
+            ArgumentList@165..183
+              LParen@165..166 "("
+              Splice@166..170
+                SpliceOpen@166..168 "$("
+                NameRef@168..169
+                  Ident@168..169 "a"
+                RParen@169..170 ")"
+              Comma@170..171 ","
+              Whitespace@171..172 " "
+              TokenSequence@172..182
+                TokensOpen@172..174 "`{"
+                Whitespace@174..175 " "
+                Splice@175..179
+                  SpliceOpen@175..177 "$("
+                  NameRef@177..178
+                    Ident@177..178 "b"
+                  RParen@178..179 ")"
+                Whitespace@179..180 " "
+                TokensClose@180..182 "}`"
+              RParen@182..183 ")"
+          ArgumentList@183..194
+            LParen@183..184 "("
+            Call@184..193
+              Path@184..191
+                Splice@184..188
+                  SpliceOpen@184..186 "$("
+                  NameRef@186..187
+                    Ident@186..187 "c"
+                  RParen@187..188 ")"
+                ColonColon@188..190 "::"
+                Ident@190..191 "d"
+              ArgumentList@191..193
+                LParen@191..192 "("
+                RParen@192..193 ")"
+            RParen@193..194 ")"
+        Whitespace@194..195 " "
+      RBrace@195..196 "}"
+--- diagnostics ---

@@ -30,9 +30,16 @@ pub(crate) const MAX_EXPRESSION_DEPTH: usize = 256;
 
 /// Rebuilds the CST of `structure`, a result of the structural parser, with
 /// every token group parsed by the expression parser with `environment`,
-/// and adds the syntax diagnostics of the expression stage.
-pub(crate) fn parse_expressions(structure: &Parse, environment: &OperatorEnvironment) -> Parse {
-    parse_expressions_at(structure, environment, 0).0
+/// and adds the syntax diagnostics of the expression stage. With `splices`,
+/// a splice is an atom of an expression, and the splices that the
+/// structural parser found in name positions are parsed (see
+/// [`parse_with_splices`](crate::parse_with_splices)).
+pub(crate) fn parse_expressions(
+    structure: &Parse,
+    environment: &OperatorEnvironment,
+    splices: bool,
+) -> Parse {
+    parse_expressions_at(structure, environment, 0, splices).0
 }
 
 /// Like [`parse_expressions`] for a CST whose expressions lie `base_levels`
@@ -43,6 +50,7 @@ fn parse_expressions_at(
     structure: &Parse,
     environment: &OperatorEnvironment,
     base_levels: usize,
+    splices: bool,
 ) -> (Parse, usize) {
     let mut builder = GreenNodeBuilder::new();
     let mut diagnostics: Vec<Diagnostic> = structure.diagnostics().iter().cloned().collect();
@@ -53,7 +61,10 @@ fn parse_expressions_at(
             WalkEvent::Enter(NodeOrToken::Node(node)) => {
                 builder.start_node(raw(node.kind()));
                 let kind = node.kind();
-                if kind != SyntaxKind::TokenGroup && kind != SyntaxKind::TypeExpr {
+                if !matches!(
+                    kind,
+                    SyntaxKind::TokenGroup | SyntaxKind::TypeExpr | SyntaxKind::Splice
+                ) {
                     continue;
                 }
                 preorder.skip_subtree();
@@ -61,12 +72,13 @@ fn parse_expressions_at(
                     .descendants_with_tokens()
                     .filter_map(NodeOrToken::into_token)
                     .collect();
+                let end = tokens.len();
                 let mut parser = GroupParser {
                     file: structure.file(),
                     offset: structure.offset(),
                     environment,
                     delimiters: match_group(tokens.iter().map(SyntaxToken::kind)),
-                    end: tokens.len(),
+                    end,
                     tokens,
                     position: 0,
                     closing: None,
@@ -80,8 +92,13 @@ fn parse_expressions_at(
                     frames: Vec::new(),
                     base_levels,
                     statement: None,
+                    splices,
                 };
-                let group = if kind == SyntaxKind::TypeExpr {
+                let group = if kind == SyntaxKind::Splice {
+                    // A splice in a name position, in the parse mode with
+                    // splices; its node is open already.
+                    parser.splice_contents(end)
+                } else if kind == SyntaxKind::TypeExpr {
                     parser.type_position = Some(node.text_range());
                     parser.type_expression()
                 } else {
@@ -255,11 +272,15 @@ impl Part {
     const ALL: [Self; 4] = [Self::Name, Self::Eq, Self::Initializer, Self::Semicolon];
 
     /// Whether `token` is (or starts) this part.
-    fn accepts(self, token: &SyntaxToken) -> bool {
+    /// With `splices`, a splice starts an expression.
+    fn accepts(self, token: &SyntaxToken, splices: bool) -> bool {
         match self {
             Self::Name => token.kind() == SyntaxKind::Ident,
             Self::Eq => is_eq(token),
-            Self::Initializer => starts_expression(token.kind()),
+            Self::Initializer => {
+                starts_expression(token.kind())
+                    || (splices && token.kind() == SyntaxKind::SpliceOpen)
+            }
             Self::Semicolon => token.kind() == SyntaxKind::Semicolon,
         }
     }
@@ -328,6 +349,9 @@ struct GroupParser<'parse> {
     /// The `comptime` keyword of the `comptime let` statement whose
     /// initializer is being parsed, which starts a compile-time context.
     statement: Option<SyntaxToken>,
+    /// Whether a splice is an atom (see
+    /// [`parse_with_splices`](crate::parse_with_splices)).
+    splices: bool,
 }
 
 impl GroupParser<'_> {
@@ -431,7 +455,10 @@ impl GroupParser<'_> {
         let mut parts = Part::ALL.iter().copied().peekable();
         while let Some(part) = parts.next() {
             let found = self.peek();
-            if found.as_ref().is_some_and(|token| part.accepts(token)) {
+            if found
+                .as_ref()
+                .is_some_and(|token| part.accepts(token, self.splices))
+            {
                 if part == Part::Initializer {
                     self.statement.clone_from(&keyword);
                     self.expression();
@@ -446,7 +473,10 @@ impl GroupParser<'_> {
                 break;
             };
             // Skip the missing parts up to the one that the token starts.
-            while parts.next_if(|later| !later.accepts(&token)).is_some() {}
+            while parts
+                .next_if(|later| !later.accepts(&token, self.splices))
+                .is_some()
+            {}
             if parts.peek().is_none() {
                 break;
             }
@@ -566,12 +596,19 @@ impl GroupParser<'_> {
     }
 
     /// Parses an atom, an integer literal, a name, the unit literal or a
-    /// token-sequence literal, and returns its position, the height of its
-    /// tree and whether a `::` may follow it (only after a name, decision
-    /// 0020, §8), or returns `None` without consuming anything if the next
-    /// token is not an atom.
+    /// token-sequence literal, and in the parse mode with splices a splice,
+    /// and returns its position, the height of its tree and whether a `::`
+    /// may follow it (only after a name or a splice, decision 0020, §8), or
+    /// returns `None` without consuming anything if the next token is not
+    /// an atom.
     fn atom(&mut self) -> Option<(Checkpoint, usize, bool)> {
         let token = self.peek()?.kind();
+        if self.splices && token == SyntaxKind::SpliceOpen {
+            self.add_trivia();
+            let start = self.builder.checkpoint();
+            let height = self.splice(self.end);
+            return Some((start, height, true));
+        }
         let kind = if token == SyntaxKind::IntLiteral {
             SyntaxKind::Literal
         } else if token == SyntaxKind::Ident {
@@ -691,8 +728,15 @@ impl GroupParser<'_> {
         let lexed = Lexed::from_tokens(&text, tokens);
         let offset = self.offset + start;
         let count = members.len();
-        let members = structure(self.file, offset, &lexed, Level::Class { anonymous: true });
-        let (parse, height) = parse_expressions_at(&members, self.environment, levels);
+        let members = structure(
+            self.file,
+            offset,
+            &lexed,
+            Level::Class { anonymous: true },
+            self.splices,
+        );
+        let (parse, height) =
+            parse_expressions_at(&members, self.environment, levels, self.splices);
         let root = parse.syntax();
         for event in root.preorder_with_tokens() {
             match event {
@@ -896,6 +940,19 @@ impl GroupParser<'_> {
             return 1;
         }
         self.builder.start_node(raw(SyntaxKind::Splice));
+        let height = self.splice_contents(stop);
+        self.builder.finish_node();
+        height
+    }
+
+    /// Parses the tokens of the splice whose `$(` is the next token into
+    /// the open [`SyntaxKind::Splice`] node, as [`GroupParser::splice`]
+    /// describes, and returns the height of the literal's tree with it.
+    fn splice_contents(&mut self, stop: usize) -> usize {
+        let Some(open) = self.tokens.get(self.position).cloned() else {
+            return 1;
+        };
+        let close = self.splice_close(stop);
         self.add_raw();
         let inner_end = close.unwrap_or_else(|| self.last_non_trivia(stop));
         let closing = close.and_then(|close| self.tokens.get(close)).cloned();
@@ -929,7 +986,6 @@ impl GroupParser<'_> {
         if close.is_some() {
             self.bump();
         }
-        self.builder.finish_node();
         if close.is_none() {
             self.diagnostics.push(
                 Diagnostic::error("unclosed `$(`")

@@ -170,6 +170,7 @@ pub fn parse_with_environment(
     Ok(parse_expressions(
         &parse_structure(file, text)?,
         environment,
+        false,
     ))
 }
 
@@ -192,7 +193,7 @@ pub fn parse_with_environment(
 /// bytes, the maximum size of a source file.
 pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeError> {
     let lexed = lex(file, text)?;
-    Ok(structure(file, TextSize::new(0), &lexed, Level::Top))
+    Ok(structure(file, TextSize::new(0), &lexed, Level::Top, false))
 }
 
 /// Parses a run of tokens from inside the file `file` as a source file.
@@ -232,8 +233,9 @@ pub fn parse_tokens<'text>(
     let (text, relative) = token_text(start, tokens)?;
     let lexed = Lexed::from_tokens(&text, relative);
     Ok(parse_expressions(
-        &structure(file, start, &lexed, Level::Top),
+        &structure(file, start, &lexed, Level::Top, false),
         &OperatorEnvironment::core(),
+        false,
     ))
 }
 
@@ -263,8 +265,65 @@ pub fn parse_members<'text>(
     let (text, relative) = token_text(start, tokens)?;
     let lexed = Lexed::from_tokens(&text, relative);
     Ok(parse_expressions(
-        &structure(file, start, &lexed, Level::Class { anonymous: false }),
+        &structure(
+            file,
+            start,
+            &lexed,
+            Level::Class { anonymous: false },
+            false,
+        ),
         &OperatorEnvironment::core(),
+        false,
+    ))
+}
+
+/// What [`parse_with_splices`] parses a text as.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fragment {
+    /// The declarations of a source file, as [`parse`] parses them.
+    Declarations,
+    /// One or more class members, as [`parse_members`] parses them: the
+    /// root of the CST is a [`SyntaxKind::ClassBody`] node without braces.
+    Members,
+}
+
+/// Lexes `text`, the text of the file `file`, and parses it as `fragment`,
+/// with each splice `$(…)` accepted as one unit where an expression, a type
+/// or a name may stand (decision 0021, §15).
+///
+/// This is the parse mode of the formatter for the contents of a
+/// token-sequence literal (owner, #339): it decides whether they are
+/// declarations or class members and gives their structure, without
+/// evaluating the splices. The name positions are the names of fields,
+/// functions (also static functions and extern declarations) and classes.
+/// A splice in a name position is a [`SyntaxKind::Splice`] node in place of
+/// the name's [`SyntaxKind::Ident`] token, so the typed views return no
+/// name for it; a type position that starts with a splice is a
+/// [`SyntaxKind::TypeExpr`], and in an expression a splice is an atom, on
+/// which calls and paths may follow. The splices of a token-sequence
+/// literal in the text belong to that literal and stay part of it, as in
+/// [`parse`]. Everything else follows [`parse`] (or [`parse_members`]), so
+/// a splice in any other position, such as a parameter name or the name
+/// after `::`, is a syntax error (``unexpected `$(` ``, `E0021`).
+///
+/// # Errors
+///
+/// Returns a [`TextTooLargeError`] if `text` is longer than `u32::MAX`
+/// bytes, the maximum size of a source file.
+pub fn parse_with_splices(
+    file: FileId,
+    text: &str,
+    fragment: Fragment,
+) -> Result<Parse, TextTooLargeError> {
+    let lexed = lex(file, text)?;
+    let level = match fragment {
+        Fragment::Declarations => Level::Top,
+        Fragment::Members => Level::Class { anonymous: false },
+    };
+    Ok(parse_expressions(
+        &structure(file, TextSize::new(0), &lexed, level, true),
+        &OperatorEnvironment::core(),
+        true,
     ))
 }
 
@@ -309,8 +368,15 @@ pub(crate) fn token_text<'text>(
 /// `file` that starts at `offset` in it, and returns the structural CST
 /// with the lexical and structural diagnostics. At [`Level::Top`], the text
 /// is a source file; otherwise it is a run of class members, the root a
-/// [`SyntaxKind::ClassBody`] node without braces.
-pub(crate) fn structure(file: FileId, offset: TextSize, lexed: &Lexed<'_>, level: Level) -> Parse {
+/// [`SyntaxKind::ClassBody`] node without braces. With `splices`, a splice
+/// is a unit where a name or a type may stand (see [`parse_with_splices`]).
+pub(crate) fn structure(
+    file: FileId,
+    offset: TextSize,
+    lexed: &Lexed<'_>,
+    level: Level,
+    splices: bool,
+) -> Parse {
     let mut parser = Parser {
         file,
         offset,
@@ -324,6 +390,7 @@ pub(crate) fn structure(file: FileId, offset: TextSize, lexed: &Lexed<'_>, level
         parameters_reported: false,
         level,
         depth: 0,
+        splices,
     };
     if level == Level::Top {
         parser.source_file();
@@ -531,6 +598,9 @@ struct Parser<'lexed, 'src> {
     /// The number of unclosed anonymous classes whose members this parser
     /// scans to find their end (see [`Parser::class_end`]).
     depth: usize,
+    /// Whether a splice `$(…)` is a unit where a name or a type may stand
+    /// (see [`parse_with_splices`]).
+    splices: bool,
 }
 
 /// Where the structural parser is: among the declarations of a file or
@@ -898,7 +968,7 @@ impl Parser<'_, '_> {
         self.header_reported = false;
         self.bump();
         match self.expect(Item::ClassName) {
-            Expected::Found => self.bump(),
+            Expected::Found => self.bump_name(),
             Expected::Missing => {}
             Expected::Stop => {
                 self.finish_declaration(false);
@@ -992,6 +1062,7 @@ impl Parser<'_, '_> {
             parameters_reported: false,
             level: Level::Class { anonymous: true },
             depth: self.depth + 1,
+            splices: self.splices,
         };
         members.start_node(SyntaxKind::ClassBody);
         Err(members.unclosed_members())
@@ -1083,6 +1154,7 @@ impl Parser<'_, '_> {
             Some(SyntaxKind::ComptimeKw) => self.comptime_block(),
             Some(SyntaxKind::ClassKw) => self.nested_class(),
             Some(SyntaxKind::Ident) => self.field(),
+            Some(SyntaxKind::SpliceOpen) if self.splices => self.field(),
             _ => self.stray_member(false),
         }
     }
@@ -1121,7 +1193,7 @@ impl Parser<'_, '_> {
         self.start_node(SyntaxKind::Field);
         self.bump_access();
         self.header_reported = false;
-        self.bump();
+        self.bump_name();
         let colon = self.peek();
         if colon.is_some_and(|token| is_punct(self.lexed, token, ":")) {
             self.bump();
@@ -1148,11 +1220,7 @@ impl Parser<'_, '_> {
         let found = self.peek();
         match found.map(Token::kind) {
             Some(SyntaxKind::Semicolon) => self.bump(),
-            Some(SyntaxKind::Ident)
-                if self
-                    .peek_second()
-                    .is_some_and(|token| is_punct(self.lexed, token, ":")) =>
-            {
+            Some(SyntaxKind::Ident | SyntaxKind::SpliceOpen) if self.starts_field(found) => {
                 // The next field follows: only the `;` is missing. The label is empty and
                 // directly after the field, so that it does not lie on the next field.
                 self.report_expected_at(
@@ -1293,7 +1361,7 @@ impl Parser<'_, '_> {
     /// [`Expected::Stop`]).
     fn signature(&mut self) -> bool {
         match self.expect(Item::Name) {
-            Expected::Found => self.bump(),
+            Expected::Found => self.bump_name(),
             Expected::Missing => {}
             Expected::Stop => return false,
         }
@@ -1483,9 +1551,10 @@ impl Parser<'_, '_> {
     }
 
     /// Whether the next tokens start a type (decision 0020, §7): a name, or
-    /// `class` followed by `{`.
+    /// `class` followed by `{`, or in the parse mode with splices a splice.
     fn at_type(&self) -> bool {
-        self.peek_kind() == Some(SyntaxKind::Ident) || self.at_anonymous_class()
+        self.peek_kind().map(|kind| self.item_kind(kind)) == Some(SyntaxKind::Ident)
+            || self.at_anonymous_class()
     }
 
     /// Whether the next tokens are `class` followed by `{`, which starts an
@@ -1517,16 +1586,23 @@ impl Parser<'_, '_> {
             self.finish_node();
             return;
         }
+        let splice = self.peek_kind() == Some(SyntaxKind::SpliceOpen);
         let suffix = matches!(
             self.peek_second().map(Token::kind),
             Some(SyntaxKind::LParen | SyntaxKind::ColonColon)
         );
-        self.start_node(if suffix {
+        self.start_node(if suffix || splice {
             SyntaxKind::TypeExpr
         } else {
             SyntaxKind::TypeName
         });
-        self.bump();
+        if splice {
+            // In the parse mode with splices; the expression stage parses
+            // the splice as an atom of the type position.
+            self.bump_splice();
+        } else {
+            self.bump();
+        }
         // Without a suffix, the next token is neither `(` nor `::`.
         loop {
             let kind = self.peek_kind();
@@ -1904,7 +1980,7 @@ impl Parser<'_, '_> {
                 self.header_error(item, None);
                 return Expected::Stop;
             };
-            let kind = token.kind();
+            let kind = self.item_kind(token.kind());
             let anonymous_class = self.at_anonymous_class();
             if item.accepts(kind, anonymous_class) {
                 return Expected::Found;
@@ -1941,7 +2017,7 @@ impl Parser<'_, '_> {
                 return Expected::Stop;
             }
             self.start_node(SyntaxKind::ErrorNode);
-            while let Some(next) = self.peek_kind() {
+            while let Some(next) = self.peek_kind().map(|kind| self.item_kind(kind)) {
                 let anonymous_class = self.at_anonymous_class();
                 if self.is_sync(next)
                     || next == SyntaxKind::RBrace
@@ -1955,6 +2031,66 @@ impl Parser<'_, '_> {
             }
             self.finish_node();
         }
+    }
+
+    /// The kind of a token of `kind` as an item of a header: a splice, in
+    /// the parse mode with splices, is a unit like a name (see
+    /// [`parse_with_splices`]).
+    fn item_kind(&self, kind: SyntaxKind) -> SyntaxKind {
+        if self.splices && kind == SyntaxKind::SpliceOpen {
+            SyntaxKind::Ident
+        } else {
+            kind
+        }
+    }
+
+    /// Adds the next token, a name, to the open node; in the parse mode
+    /// with splices, a splice there is added as a [`SyntaxKind::Splice`]
+    /// node (see [`Parser::bump_splice`]).
+    fn bump_name(&mut self) {
+        if self.splices && self.peek_kind() == Some(SyntaxKind::SpliceOpen) {
+            self.start_node(SyntaxKind::Splice);
+            self.bump_splice();
+            self.finish_node();
+        } else {
+            self.bump();
+        }
+    }
+
+    /// Adds the splice whose `$(` is the next token to the open node: the
+    /// tokens up to the `)` that matches it (see [`Parser::scan_parens`]).
+    /// If it is not closed before a `{`, a `}`, a `;` or a synchronization
+    /// point, its tokens end before that token; the expression stage
+    /// reports the unclosed splice.
+    fn bump_splice(&mut self) {
+        let Some(index) = self.next_index() else {
+            return;
+        };
+        match self.scan_parens(index + 1, true) {
+            Ok(close) => self.bump_through(close),
+            Err(Unclosed::At(stop) | Unclosed::Class { end: stop, .. }) => {
+                self.bump_before(stop);
+            }
+        }
+    }
+
+    /// Whether `found`, the next token, starts a field: a name followed by
+    /// `:`, or in the parse mode with splices a splice followed by `:`.
+    fn starts_field(&self, found: Option<Token>) -> bool {
+        let Some((token, index)) = found.zip(self.next_index()) else {
+            return false;
+        };
+        let after = if token.kind() == SyntaxKind::Ident {
+            Some(index)
+        } else if self.splices && token.kind() == SyntaxKind::SpliceOpen {
+            self.scan_parens(index + 1, true).ok()
+        } else {
+            None
+        };
+        after
+            .and_then(|last| self.next_index_from(last + 1))
+            .and_then(|next| self.lexed.tokens().get(next))
+            .is_some_and(|token| is_punct(self.lexed, *token, ":"))
     }
 
     /// Skips the `{` that is the next token and the tokens up to the
