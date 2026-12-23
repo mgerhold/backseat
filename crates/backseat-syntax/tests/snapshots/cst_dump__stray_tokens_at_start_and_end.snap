@@ -37,7 +37,7 @@ SourceFile@0..39
 --- diagnostics ---
 error: expected a declaration, found `let` @ 0..3 "let"
   label: expected a declaration
-  help: a declaration starts with `function`, `unsafe extern function` or `comptime`
+  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`
 error: expected a declaration, found `}` @ 36..37 "}"
   label: expected a declaration
-  help: a declaration starts with `function`, `unsafe extern function` or `comptime`
+  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`

@@ -1,0 +1,16 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"{}comptime {{ class C {{ }}; }}\n\",\nbodies(&[\"class A { }; 0\", \"unsafe { class B { } }; 0\", \"f(class D { })\"])))"
+---
+[E0021] classes are only declared at the top level @ 1:30 "A"
+  label: a class declared outside the top level
+  help: declare the class among the declarations of the file
+[E0021] classes are only declared at the top level @ 2:39 "B"
+  label: a class declared outside the top level
+  help: declare the class among the declarations of the file
+[E0021] classes are only declared at the top level @ 3:32 "D"
+  label: a class declared outside the top level
+  help: declare the class among the declarations of the file
+[E0021] classes are only declared at the top level @ 4:18 "C"
+  label: a class declared outside the top level
+  help: declare the class among the declarations of the file

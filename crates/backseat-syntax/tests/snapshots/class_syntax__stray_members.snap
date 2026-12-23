@@ -1,0 +1,89 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "render(&format!(\"class A {{\\n    42 + {{ ; }} `{{ ; }}`;\\n    x: I32;\\n    ) }}` y: I32;\\n}}\\n{MAIN}\"))"
+---
+SourceFile@0..94
+  Class@0..54
+    ClassKw@0..5 "class"
+    Whitespace@5..6 " "
+    Ident@6..7 "A"
+    Whitespace@7..8 " "
+    ClassBody@8..54
+      LBrace@8..9 "{"
+      Whitespace@9..14 "\n    "
+      ErrorNode@14..33
+        IntLiteral@14..16 "42"
+        Whitespace@16..17 " "
+        Punct@17..18 "+"
+        Whitespace@18..19 " "
+        LBrace@19..20 "{"
+        Whitespace@20..21 " "
+        Semicolon@21..22 ";"
+        Whitespace@22..23 " "
+        RBrace@23..24 "}"
+        Whitespace@24..25 " "
+        TokensOpen@25..27 "`{"
+        Whitespace@27..28 " "
+        Semicolon@28..29 ";"
+        Whitespace@29..30 " "
+        TokensClose@30..32 "}`"
+        Semicolon@32..33 ";"
+      Whitespace@33..38 "\n    "
+      Field@38..45
+        Ident@38..39 "x"
+        Punct@39..40 ":"
+        Whitespace@40..41 " "
+        TypeName@41..44
+          Ident@41..44 "I32"
+        Semicolon@44..45 ";"
+      Whitespace@45..50 "\n    "
+      ErrorNode@50..51
+        RParen@50..51 ")"
+      Whitespace@51..52 " "
+      TokensClose@52..54 "}`"
+  Whitespace@54..55 " "
+  ErrorNode@55..64
+    Ident@55..56 "y"
+    Punct@56..57 ":"
+    Whitespace@57..58 " "
+    Ident@58..61 "I32"
+    Semicolon@61..62 ";"
+    Whitespace@62..63 "\n"
+    RBrace@63..64 "}"
+  Whitespace@64..65 "\n"
+  Function@65..93
+    FunctionKw@65..73 "function"
+    Whitespace@73..74 " "
+    Ident@74..78 "main"
+    ParameterList@78..80
+      LParen@78..79 "("
+      RParen@79..80 ")"
+    Whitespace@80..81 " "
+    ReturnType@81..87
+      Arrow@81..83 "~>"
+      Whitespace@83..84 " "
+      TypeName@84..87
+        Ident@84..87 "I32"
+    Whitespace@87..88 " "
+    Block@88..93
+      LBrace@88..89 "{"
+      TokenGroup@89..92
+        Whitespace@89..90 " "
+        Literal@90..91
+          IntLiteral@90..91 "0"
+        Whitespace@91..92 " "
+      RBrace@92..93 "}"
+  Whitespace@93..94 "\n"
+--- diagnostics ---
+[E0021] expected a member, found `42` @ 2:5 "42"
+  label: expected a member
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+[E0021] expected a member, found `)` @ 4:5 ")"
+  label: expected a member
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+[E0021] unexpected `` }` `` @ 4:7 "}`"
+  label: no token sequence is open here
+  help: to close a block, write `}` without a backtick
+[E0021] expected a declaration, found `y` @ 4:10 "y"
+  label: expected a declaration
+  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`

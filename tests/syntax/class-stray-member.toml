@@ -1,0 +1,12 @@
+# A token that cannot start a member of a class (decision 0020 §2): `E0021`, whose help names
+# every kind of member. Recovery skips to the next `;`, member keyword or `}`, so `x` is a field.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a member, found `42`"
+line = 2
+column = 5

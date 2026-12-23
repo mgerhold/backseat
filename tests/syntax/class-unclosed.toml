@@ -1,0 +1,12 @@
+# An unclosed class (decision 0020 §2): `E0022` on its `{`. The class ends before the next `class`
+# at its member level, so `B` is a class of the file and no nested class.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0022"
+message = "unclosed `{`"
+line = 1
+column = 9

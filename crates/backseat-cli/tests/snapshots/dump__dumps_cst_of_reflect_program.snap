@@ -1,0 +1,109 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"reflect.bs\", REFLECT_PROGRAM, &[\"cst\"])"
+---
+SourceFile@0..228
+  Class@0..181
+    ClassKw@0..5 "class"
+    Whitespace@5..6 " "
+    Ident@6..11 "Point"
+    Whitespace@11..12 " "
+    ClassBody@12..181
+      LBrace@12..13 "{"
+      Whitespace@13..18 "\n    "
+      Field@18..25
+        Ident@18..19 "x"
+        Punct@19..20 ":"
+        Whitespace@20..21 " "
+        TypeName@21..24
+          Ident@21..24 "I32"
+        Semicolon@24..25 ";"
+      Whitespace@25..31 "\n\n    "
+      ComptimeBlock@31..166
+        ComptimeKw@31..39 "comptime"
+        Whitespace@39..40 " "
+        Block@40..166
+          LBrace@40..41 "{"
+          TokenGroup@41..165
+            Whitespace@41..50 "\n        "
+            ExprStmt@50..160
+              Call@50..159
+                NameRef@50..56
+                  Ident@50..56 "inject"
+                ArgumentList@56..159
+                  LParen@56..57 "("
+                  TokenSequence@57..158
+                    TokensOpen@57..59 "`{"
+                    Whitespace@59..72 "\n            "
+                    FunctionKw@72..80 "function"
+                    Whitespace@80..81 " "
+                    Ident@81..85 "seen"
+                    LParen@85..86 "("
+                    RParen@86..87 ")"
+                    Whitespace@87..88 " "
+                    Arrow@88..90 "~>"
+                    Whitespace@90..91 " "
+                    Ident@91..94 "I32"
+                    Whitespace@94..95 " "
+                    LBrace@95..96 "{"
+                    Whitespace@96..113 "\n                "
+                    Splice@113..133
+                      SpliceOpen@113..115 "$("
+                      Call@115..132
+                        NameRef@115..126
+                          Ident@115..126 "field_count"
+                        ArgumentList@126..132
+                          LParen@126..127 "("
+                          NameRef@127..131
+                            Ident@127..131 "This"
+                          RParen@131..132 ")"
+                      RParen@132..133 ")"
+                    Whitespace@133..146 "\n            "
+                    RBrace@146..147 "}"
+                    Whitespace@147..156 "\n        "
+                    TokensClose@156..158 "}`"
+                  RParen@158..159 ")"
+              Semicolon@159..160 ";"
+            Whitespace@160..165 "\n    "
+          RBrace@165..166 "}"
+      Whitespace@166..172 "\n\n    "
+      Field@172..179
+        Ident@172..173 "y"
+        Punct@173..174 ":"
+        Whitespace@174..175 " "
+        TypeName@175..178
+          Ident@175..178 "I32"
+        Semicolon@178..179 ";"
+      Whitespace@179..180 "\n"
+      RBrace@180..181 "}"
+  Whitespace@181..183 "\n\n"
+  Function@183..227
+    FunctionKw@183..191 "function"
+    Whitespace@191..192 " "
+    Ident@192..196 "main"
+    ParameterList@196..198
+      LParen@196..197 "("
+      RParen@197..198 ")"
+    Whitespace@198..199 " "
+    ReturnType@199..205
+      Arrow@199..201 "~>"
+      Whitespace@201..202 " "
+      TypeName@202..205
+        Ident@202..205 "I32"
+    Whitespace@205..206 " "
+    Block@206..227
+      LBrace@206..207 "{"
+      TokenGroup@207..226
+        Whitespace@207..212 "\n    "
+        Call@212..225
+          Path@212..223
+            NameRef@212..217
+              Ident@212..217 "Point"
+            ColonColon@217..219 "::"
+            Ident@219..223 "seen"
+          ArgumentList@223..225
+            LParen@223..224 "("
+            RParen@224..225 ")"
+        Whitespace@225..226 "\n"
+      RBrace@226..227 "}"
+  Whitespace@227..228 "\n"

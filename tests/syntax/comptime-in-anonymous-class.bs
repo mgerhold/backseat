@@ -1,0 +1,6 @@
+function main() ~> I32 {
+    class {
+        comptime { }
+    };
+    0
+}

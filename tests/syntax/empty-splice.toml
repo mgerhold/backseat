@@ -1,0 +1,11 @@
+# A splice holds one expression (decision 0021 §4): an empty splice is `E0021`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected an expression, found `)`"
+line = 2
+column = 17

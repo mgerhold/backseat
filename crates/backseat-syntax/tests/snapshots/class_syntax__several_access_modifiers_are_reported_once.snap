@@ -1,0 +1,10 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"class A {{\\n    public private protected x: I32;\\n    private comptime {{ }}\\n}}\\n{MAIN}\"))"
+---
+[E0023] access modifiers are not supported yet @ 2:5 "public"
+  label: not supported yet
+  help: members are private by default once classes have instances; remove `public`
+[E0023] access modifiers are not supported yet @ 3:5 "private"
+  label: not supported yet
+  help: members are private by default once classes have instances; remove `private`

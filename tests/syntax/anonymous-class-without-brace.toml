@@ -1,0 +1,11 @@
+# An anonymous class is written `class { … }` (decision 0022 §2): `class` without `{` is `E0021`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `{`, found `;`"
+line = 2
+column = 10

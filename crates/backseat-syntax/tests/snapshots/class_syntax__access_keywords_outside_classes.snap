@@ -1,0 +1,11 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"public function f() ~> I32 {{ 0 }}\\n{MAIN}function g() ~> I32 {{ private }}\\n\\\n         function h(public: I32) ~> I32 {{ 0 }}\\n\"))"
+---
+[E0021] expected a declaration, found `public` @ 1:1 "public"
+  label: expected a declaration
+  help: access modifiers apply to class members
+[E0021] expected an expression or `}`, found `private` @ 3:23 "private"
+  label: expected an expression or `}`
+[E0021] expected a parameter or `)`, found `public` @ 4:12 "public"
+  label: expected a parameter or `)`

@@ -1,0 +1,27 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"{}$(x)\\nclass A {{ $(y) }}\\n\",\nbodies(&[\"$(1)\", \"f(`{ $() }`)\", \"f(`{ $( /* c */ ) }`)\", \"f(`{ $(1 }`)\",\n\"f(`{ $(1 2) }`)\", \"f(`{ $(1;) }`)\", \"f($(1))\",])))"
+---
+[E0021] unexpected `$(` @ 1:24 "$("
+  label: not inside a token sequence
+  help: a splice `$(…)` is only allowed inside a token-sequence literal
+[E0021] expected an expression, found `)` @ 2:31 ")"
+  label: expected an expression
+[E0021] expected an expression, found `)` @ 3:40 ")"
+  label: expected an expression
+[E0022] unclosed `$(` @ 4:29 "$("
+  label: this splice is never closed
+  help: add `)` to close the splice
+[E0021] expected `)`, found `2` @ 5:33 "2"
+  label: expected `)`
+[E0021] expected `)`, found `;` @ 6:32 ";"
+  label: expected `)`
+[E0021] unexpected `$(` @ 7:26 "$("
+  label: not inside a token sequence
+  help: a splice `$(…)` is only allowed inside a token-sequence literal
+[E0021] unexpected `$(` @ 8:1 "$("
+  label: not inside a token sequence
+  help: a splice `$(…)` is only allowed inside a token-sequence literal
+[E0021] unexpected `$(` @ 9:11 "$("
+  label: not inside a token sequence
+  help: a splice `$(…)` is only allowed inside a token-sequence literal

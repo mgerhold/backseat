@@ -1,0 +1,12 @@
+# An access keyword at the top level (decision 0020 §2) is `E0021`, with the help that access
+# modifiers apply to class members.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a declaration, found `public`"
+line = 1
+column = 1

@@ -1,0 +1,12 @@
+# Classes are only declared at the top level (decision 0020 §1): a named class in a body is
+# `E0021` on its name.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "classes are only declared at the top level"
+line = 2
+column = 11

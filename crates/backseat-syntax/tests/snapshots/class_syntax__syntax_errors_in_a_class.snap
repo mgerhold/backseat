@@ -1,0 +1,68 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: render(text)
+---
+SourceFile@0..98
+  Class@0..97
+    ClassKw@0..5 "class"
+    Whitespace@5..6 " "
+    Ident@6..11 "Point"
+    Whitespace@11..12 " "
+    ClassBody@12..97
+      LBrace@12..13 "{"
+      Whitespace@13..18 "\n    "
+      Field@18..29
+        Ident@18..19 "x"
+        Punct@19..20 ":"
+        Whitespace@20..21 " "
+        TypeName@21..24
+          Ident@21..24 "I32"
+        Whitespace@24..25 " "
+        ErrorNode@25..28
+          Punct@25..26 "="
+          Whitespace@26..27 " "
+          IntLiteral@27..28 "0"
+        Semicolon@28..29 ";"
+      Whitespace@29..35 "\n\n    "
+      Function@35..82
+        PublicKw@35..41 "public"
+        Whitespace@41..42 " "
+        FunctionKw@42..50 "function"
+        Whitespace@50..51 " "
+        Ident@51..55 "seen"
+        ParameterList@55..57
+          LParen@55..56 "("
+          RParen@56..57 ")"
+        Whitespace@57..58 " "
+        ReturnType@58..64
+          Arrow@58..60 "~>"
+          Whitespace@60..61 " "
+          TypeName@61..64
+            Ident@61..64 "I32"
+        Whitespace@64..65 " "
+        Block@65..82
+          LBrace@65..66 "{"
+          TokenGroup@66..81
+            Whitespace@66..75 "\n        "
+            Literal@75..76
+              IntLiteral@75..76 "1"
+            Whitespace@76..81 "\n    "
+          RBrace@81..82 "}"
+      Whitespace@82..88 "\n\n    "
+      Field@88..95
+        Ident@88..89 "y"
+        Punct@89..90 ":"
+        Whitespace@90..91 " "
+        TypeName@91..94
+          Ident@91..94 "I32"
+        Semicolon@94..95 ";"
+      Whitespace@95..96 "\n"
+      RBrace@96..97 "}"
+  Whitespace@97..98 "\n"
+--- diagnostics ---
+[E0021] expected `;`, found `=` @ 2:12 "="
+  label: expected `;`
+  help: fields have no initializers; values are given when an object is built
+[E0023] access modifiers are not supported yet @ 4:5 "public"
+  label: not supported yet
+  help: members are private by default once classes have instances; remove `public`

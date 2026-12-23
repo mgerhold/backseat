@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(\"comptime { inject(`{ x: $(comptime f()); }`); }\\n\\\n         function main() ~> I32 { f(`{ $(comptime g()) }`); 0 }\\n\")"
+---
+[E0037] nested `comptime` is not allowed @ 1:27 "comptime"
+  label: already in a compile-time context
+  secondary: compile-time context starts here "comptime"

@@ -1,0 +1,9 @@
+class A {
+    x: I32;
+
+class B {
+}
+
+function main() ~> I32 {
+    0
+}

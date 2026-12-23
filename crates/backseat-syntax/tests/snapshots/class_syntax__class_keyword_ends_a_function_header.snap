@@ -1,0 +1,8 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(&format!(\"function f(\\nclass A {{ }}\\nfunction g() ~> \\nclass B {{ }}\\n{MAIN}\"))"
+---
+[E0021] expected `)`, found `class` @ 1:12 ""
+  label: expected `)`
+[E0021] expected a type name, found `class` @ 3:16 ""
+  label: expected a type name

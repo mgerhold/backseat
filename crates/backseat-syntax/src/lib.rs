@@ -1,9 +1,10 @@
 //! Syntax of the Backseat language. Currently this crate contains the
 //! handwritten, lossless lexer of the Milestone 1 subset with the
 //! compile-time syntax of Milestone 2 and the compile-time blocks,
-//! statements, unit literal and token sequences of Milestone 3a and the
-//! parameters, extern declarations and unsafe blocks of Milestone 3a.1, the
-//! structural parser and the
+//! statements, unit literal and token sequences of Milestone 3a, the
+//! parameters, extern declarations and unsafe blocks of Milestone 3a.1 and
+//! the classes, type positions, paths, anonymous classes and splices of
+//! Milestone 3b, the structural parser and the
 //! configurable expression parser, which together build the lossless,
 //! error-tolerant concrete syntax tree (CST) with
 //! [Rowan](https://docs.rs/rowan).
@@ -16,7 +17,9 @@
 //! token-sequence literal, as lexed with their file, as a source file; it is
 //! the entry point for injected tokens (decision 0016,
 //! `docs/decisions/0016-token-sequences-and-inject.md`, §5), see
-//! [Injected tokens](#injected-tokens).
+//! [Injected tokens](#injected-tokens). [`parse_members`] parses such tokens
+//! as the members of a class (decision 0021,
+//! `docs/decisions/0021-reflection.md`, §11).
 //!
 //! # Lexer
 //!
@@ -27,9 +30,11 @@
 //! §1–§8, as amended by decision records 0009
 //! (`docs/decisions/0009-compile-time-expressions.md`), §1 and §2, 0013
 //! (`docs/decisions/0013-compile-time-blocks.md`), §6, 0016
-//! (`docs/decisions/0016-token-sequences-and-inject.md`), §1, and 0017
-//! (`docs/decisions/0017-first-output-slice.md`), §1, which are
-//! authoritative; in short:
+//! (`docs/decisions/0016-token-sequences-and-inject.md`), §1, 0017
+//! (`docs/decisions/0017-first-output-slice.md`), §1, 0020
+//! (`docs/decisions/0020-classes-and-type-values.md`), §2 and §8, and 0021
+//! (`docs/decisions/0021-reflection.md`), §3, which are authoritative; in
+//! short:
 //!
 //! - **Whitespace** ([`SyntaxKind::Whitespace`]) is a maximal run of space,
 //!   tab, `\n` and `\r\n`.
@@ -42,10 +47,14 @@
 //!   they must be in Unicode Normalization Form C. The keywords are
 //!   `function` ([`SyntaxKind::FunctionKw`]), `comptime`
 //!   ([`SyntaxKind::ComptimeKw`]), `let` ([`SyntaxKind::LetKw`]), `unit`
-//!   ([`SyntaxKind::UnitKw`]), `unsafe` ([`SyntaxKind::UnsafeKw`]) and
-//!   `extern` ([`SyntaxKind::ExternKw`]); a token is a keyword only if its
-//!   whole text is the keyword (`comptimes`, `let_` and `units` are
-//!   identifiers). A lone `_` is the separate token
+//!   ([`SyntaxKind::UnitKw`]), `unsafe` ([`SyntaxKind::UnsafeKw`]),
+//!   `extern` ([`SyntaxKind::ExternKw`]), `class` ([`SyntaxKind::ClassKw`])
+//!   and the access keywords `public` ([`SyntaxKind::PublicKw`]), `private`
+//!   ([`SyntaxKind::PrivateKw`]) and `protected`
+//!   ([`SyntaxKind::ProtectedKw`]); a token is a keyword only if its whole
+//!   text is the keyword (`comptimes`, `let_`, `units` and `classes` are
+//!   identifiers, and so are `Type` and `This`). A lone `_` is the separate
+//!   token
 //!   [`SyntaxKind::Underscore`].
 //! - **Integer literals** ([`SyntaxKind::IntLiteral`]) are maximal sequences
 //!   that start with an ASCII digit and continue with `XID_Continue`
@@ -53,14 +62,16 @@
 //!   Values are neither computed nor range-checked here;
 //!   [`cst::Literal::digits`] gives the radix and the digits of a valid
 //!   literal ([`IntLiteralDigits`]), from which lowering computes its value.
-//! - **Punctuation** is `(`, `)`, `{`, `}`, `,`, `;`, `~>` and the
-//!   token-sequence delimiters `` `{ `` ([`SyntaxKind::TokensOpen`]) and
-//!   `` }` `` ([`SyntaxKind::TokensClose`]), which are matched longest
-//!   first, left to right, without trivia between their two characters:
-//!   `` }`{ `` is `` }` `` followed by `{`. Every other ASCII symbol
-//!   character, including `=` and a backtick that is not part of a
-//!   delimiter, is a single-character [`SyntaxKind::Punct`]; the `:` of a
-//!   parameter is one.
+//! - **Punctuation** is `(`, `)`, `{`, `}`, `,`, `;`, `~>`, `::`
+//!   ([`SyntaxKind::ColonColon`]), the splice opener `$(`
+//!   ([`SyntaxKind::SpliceOpen`]) and the token-sequence delimiters `` `{ ``
+//!   ([`SyntaxKind::TokensOpen`]) and `` }` `` ([`SyntaxKind::TokensClose`]),
+//!   which are matched longest first, left to right, without trivia between
+//!   their two characters: `` }`{ `` is `` }` `` followed by `{`, `:::` is
+//!   `::` followed by `:`, and `$ (` is no splice opener. Every other ASCII
+//!   symbol character, including `=`, a single `:` or `$` and a backtick
+//!   that is not part of a delimiter, is a single-character
+//!   [`SyntaxKind::Punct`]; the `:` of a parameter or a field is one.
 //! - **Any other character** outside comments is unexpected; a maximal run
 //!   of such characters is one [`SyntaxKind::Error`] token.
 //!   A lone `\r` (not followed by `\n`) and a byte order mark at the start
@@ -128,22 +139,33 @@
 //! functions and compile-time blocks; the contents of a body stay an
 //! unresolved token group for the [expression stage](#expression-parser).
 //! The grammar is that of decision 0005, §8, as amended by decision 0013,
-//! §1, and decision 0017, Grammar:
+//! §1, decision 0017, Grammar, decision 0020, Grammar, and decision 0022, §2:
 //!
 //! ```text
 //! source_file    = { declaration } ;
-//! declaration    = function_decl | extern_decl | comptime_block ;
+//! declaration    = function_decl | extern_decl | comptime_block | class_decl ;
 //! function_decl  = "function" , IDENT , parameters , "~>" , type_expr , block ;
 //! extern_decl    = "unsafe" , "extern" , "function" , IDENT , parameters ,
 //!                  "~>" , type_expr , ";" ;
 //! parameters     = "(" , [ parameter , { "," , parameter } , [ "," ] ] , ")" ;
 //! parameter      = IDENT , ":" , type_expr ;
 //! comptime_block = "comptime" , block ;
-//! type_expr      = IDENT ;
+//! class_decl     = "class" , IDENT , class_body ;
+//! class_body     = "{" , { member } , "}" ;
+//! member         = field | function_decl | comptime_block ;
+//! field          = IDENT , ":" , type_expr , ";" ;
+//! type_expr      = IDENT , { "(" , argument_group , ")" | "::" , IDENT }
+//!                | "class" , class_body ;
 //! block          = "{" , token_group , "}" ;
 //! ```
 //!
-//! `":"` is a [`SyntaxKind::Punct`] token with the text `:`.
+//! `":"` is a [`SyntaxKind::Punct`] token with the text `:`. An argument
+//! group of a type position stays tokens for the expression stage, which
+//! parses the whole type position as one expression (`type_arguments`). An
+//! anonymous class in a type position has the member rules, except that a
+//! compile-time block among its members is not supported yet. The body of a
+//! function or compile-time block in a class is a token group, as at the top
+//! level.
 //!
 //! ## Tree shape
 //!
@@ -174,8 +196,16 @@
 //! A compile-time block is a [`SyntaxKind::ComptimeBlock`] node with the
 //! `comptime` keyword and a [`SyntaxKind::Block`] node like a function body.
 //! A parameter is a [`SyntaxKind::Parameter`] node in the parameter list
-//! with the name, the `:` and a [`SyntaxKind::TypeName`] node; the `,`
-//! tokens are children of the list. An extern declaration is a
+//! with the name, the `:` and a type position; the `,` tokens are children
+//! of the list. A type position that is a single name is a
+//! [`SyntaxKind::TypeName`] node; one with argument groups, `::` or an
+//! anonymous class is a [`SyntaxKind::TypeExpr`] node, whose contents the
+//! expression stage parses into one expression. A class is a
+//! [`SyntaxKind::Class`] node with the `class` keyword, the name and a
+//! [`SyntaxKind::ClassBody`] node with the braces and the members:
+//! [`SyntaxKind::Field`] nodes (name, `:`, type position and `;`),
+//! [`SyntaxKind::Function`] nodes and [`SyntaxKind::ComptimeBlock`] nodes,
+//! in source order. An extern declaration is a
 //! [`SyntaxKind::ExternDecl`] node with the `unsafe`, `extern` and
 //! `function` keywords, the name, the parameter list, the return type and
 //! the `;`:
@@ -242,11 +272,15 @@
 //! One error produces one diagnostic:
 //!
 //! - **Stray tokens** outside declarations: the tokens up to the next
-//!   `function`, `comptime`, `unsafe` or `extern` keyword (the
+//!   `function`, `comptime`, `unsafe`, `extern` or `class` keyword (the
 //!   synchronization points; or the end of the file) form one error node
 //!   with one diagnostic, "expected a declaration, found …", labeled on the
 //!   first stray token, with the help that a declaration starts with
-//!   `function`, `unsafe extern function` or `comptime`.
+//!   `function`, `unsafe extern function`, `class` or `comptime`. If the
+//!   first stray token is an access keyword, the help is that access
+//!   modifiers apply to class members instead; if it is a `$(`, the
+//!   diagnostic is "unexpected `$(`", with the help that a splice is only
+//!   allowed inside a token-sequence literal.
 //! - **Compile-time blocks:** a `comptime` at the top level that is not
 //!   followed by `{` is reported as "expected `{`, found …" on the token
 //!   after it, with the help that compile-time code among the declarations
@@ -254,6 +288,40 @@
 //!   synchronization point form one error node. If that token is the next
 //!   declaration's keyword or the end of the file, the label is empty,
 //!   right after `comptime`.
+//! - **Classes** (decision 0020, §1–§3): a class header follows the
+//!   recovery of a function header with the items name and `{`; a missing
+//!   name is "expected a class name, found …", and the body is parsed as if
+//!   the name were present. The body runs to the `}` that matches its `{`,
+//!   with braces and literals matched by kind. If it is not closed, "unclosed
+//!   `{`" is reported on the `{` with the note that the class ends before the
+//!   next `class` or at the end of the file, and the class ends before the
+//!   next `class` keyword at its member level. Among the members:
+//!   - a token that cannot start a member is "expected a member, found …",
+//!     with the help that names the kinds of members; it and the tokens up
+//!     to the next `;` (included), member keyword or `}` form one error
+//!     node; braces and literals in it are skipped as units;
+//!   - access keywords before a member are reported once, on the first, as
+//!     "access modifiers are not supported yet" (`E0023`), and the member is
+//!     parsed as if they were absent;
+//!   - an extern declaration is "extern declarations in classes are not
+//!     supported yet" (`E0023`) on `unsafe` and is parsed as at the top
+//!     level; a nested class is "nested classes are not supported yet"
+//!     (`E0023`) on `class`, and it, its name and its braces form one error
+//!     node; a `comptime` without `{` is reported like at the top level,
+//!     with the help that compile-time code among the members is a block;
+//!   - a field reports only its first problem ("expected `:`", "expected a
+//!     type name", "expected `;`") and skips to the next `;`, member keyword
+//!     or `}`; a `=` where the `;` is expected gets the help that fields have
+//!     no initializers, and a missing `;` before the next `name :` is the
+//!     field's only problem;
+//!   - function headers use the header recovery above, and the access
+//!     keywords are synchronization points as well.
+//! - **Type positions:** an argument group that is not closed before a `{`,
+//!   `}`, `;` or synchronization point is "expected `)`, found …"; a `::`
+//!   that is not followed by a name is "expected a name, found …". In a
+//!   parameter, `x::I32` is "expected `:`, found `::`". An argument group
+//!   skips literals, `$( … )` and the braces of `class { … }` and
+//!   `unsafe { … }` as units.
 //! - **Function headers:** if a header item (name, `(`, `)`, `~>`, type
 //!   name, `{`) is not found and the next token is a later item, the item is
 //!   missing, e.g. `function main() I32 { 42 }` reports "expected `~>`,
@@ -303,9 +371,9 @@
 //!   open as an unclosed token sequence. Without literals, this is counting
 //!   braces.
 //! - **Literals as units:** wherever tokens are skipped (stray tokens, the
-//!   tokens of a header or a parameter), a token-sequence literal is
-//!   skipped as one unit up to its matching `` }` ``, so no declaration is
-//!   parsed from its contents.
+//!   tokens of a header, a parameter or a member), a token-sequence literal
+//!   is skipped as one unit up to its matching `` }` ``, with its splices,
+//!   so no declaration is parsed from its contents.
 //! - Tokens of kind [`SyntaxKind::Error`] were reported by the lexer and
 //!   get no syntax diagnostic of their own: stray tokens or parameters that
 //!   start with one are not reported, and in a header they are skipped
@@ -321,9 +389,9 @@
 //!
 //! - **Lossless:** the text of the CST equals the input, for every input.
 //! - **No panics and bounded recursion:** the parser does not panic, and it
-//!   does not recurse, except into unsafe blocks, whose nesting the
-//!   [depth limit](#depth-limit) bounds, so hostile input such as deeply
-//!   nested braces cannot overflow the stack.
+//!   does not recurse, except into unsafe blocks, anonymous classes and
+//!   splices, whose nesting the [depth limit](#depth-limit) bounds, so
+//!   hostile input such as deeply nested braces cannot overflow the stack.
 //! - **Deterministic dump:** [`Parse::dump`] renders the CST as text, for
 //!   tests and the `backseat dump cst` command.
 //!
@@ -359,10 +427,13 @@
 //! its atoms, and every operator comes from the [`OperatorEnvironment`]
 //! passed to it. [`parse`] uses the
 //! [core environment](OperatorEnvironment::core), which contains only the
-//! postfix call. Compile-time syntax is core syntax, not part of the
-//! environment. The stage parses the token group of every body according to
-//! the expression grammar of decision 0005, §8, as amended by decisions
-//! 0009, §3, 0013, §1, 0016, §1, and 0017, Grammar:
+//! postfix call and the postfix path `::` (decision 0020, §8). Compile-time
+//! syntax is core syntax, not part of the environment. The stage parses the
+//! token group of every body, the type positions with argument groups,
+//! paths or anonymous classes, and the splices of token-sequence literals
+//! according to the expression grammar of decision 0005, §8, as amended by
+//! decisions 0009, §3, 0013, §1, 0016, §1, 0017, Grammar, 0020, Grammar,
+//! 0021, Grammar, and 0022, §2:
 //!
 //! ```text
 //! body_contents   = { statement } , [ expression ] ;  (* a function body *)
@@ -374,11 +445,15 @@
 //! expression     = comptime_expr | unsafe_block | postfix_expr ;
 //! comptime_expr  = "comptime" , expression ;
 //! unsafe_block   = "unsafe" , "{" , unsafe_contents , "}" ;
-//! postfix_expr   = primary , { call_suffix } ;
-//! primary        = INT | IDENT | "unit" | token_sequence ;
-//! token_sequence = "`{" , token_group , "}`" ;      (* contents unparsed *)
+//! postfix_expr   = primary , { call_suffix | path_suffix } ;
+//! primary        = INT | IDENT | "unit" | token_sequence | class_expr ;
+//! token_sequence = "`{" , { token | splice } , "}`" ;  (* tokens unparsed *)
+//! splice         = "$(" , expression , ")" ;
+//! class_expr     = "class" , class_body ;         (* member rules *)
 //! call_suffix    = "(" , [ arguments ] , ")" ;
+//! path_suffix    = "::" , IDENT ;
 //! arguments      = expression , { "," , expression } , [ "," ] ;
+//! type_arguments = postfix_expr ;                  (* a type position *)
 //! ```
 //!
 //! `"="` is a [`SyntaxKind::Punct`] token with the text `=`, `";"` a
@@ -389,9 +464,17 @@
 //! anything but `let` starts a compile-time expression, a prefix with the
 //! lowest precedence: its operand is the whole expression to its right, so
 //! `comptime f()()` evaluates `f()()`. The whole body of a compile-time
-//! block is a compile-time context (decision 0013, §1), and the contents of
-//! a token-sequence literal are not part of any context: they are not
-//! parsed. An unsafe block is an expression but not a primary, so it takes
+//! block is a compile-time context (decision 0013, §1), and so is a type
+//! position (decision 0020, §7). The contents of a token-sequence literal
+//! are not part of any context: they are not parsed, except for its
+//! splices, each of which is parsed as one expression in the context of the
+//! literal (decision 0021, §4). A splice belongs to the innermost literal
+//! that contains it, so the splices of a nested literal stay tokens of the
+//! outer literal. The body of an anonymous class is parsed with the member
+//! rules of the structural parser, and the bodies of its members as any
+//! other bodies, each in a context of its own. A `::` follows a name, a
+//! call or another path; `comptime` applies to the whole path to its right,
+//! as to a call. An unsafe block is an expression but not a primary, so it takes
 //! no call suffix, and like any expression it needs a `;` as a statement.
 //! Its contents are parsed recursively; a compile-time context around it
 //! continues inside it.
@@ -416,9 +499,16 @@
 //! [`SyntaxKind::ComptimeExpr`] node with the `comptime` keyword and the
 //! operand expression, or a [`SyntaxKind::UnsafeBlock`] node with the
 //! `unsafe` keyword and a [`SyntaxKind::Block`] node (the `{`, a token
-//! group with the parsed contents, and the `}` if it is closed). Chained
-//! calls nest to the left: in `f()()`, the
-//! callee of the outer call is the call `f()`. The token group of `main`
+//! group with the parsed contents, and the `}` if it is closed), or a
+//! [`SyntaxKind::Path`] node with the left expression, the `::` and the name
+//! (an [`SyntaxKind::Ident`] token), or a [`SyntaxKind::ClassExpr`] node
+//! with the `class` keyword and a [`SyntaxKind::ClassBody`] node as in a
+//! class declaration. A splice is a [`SyntaxKind::Splice`] node in the
+//! token-sequence node, with the `$(`, the expression and the `)`. A
+//! [`SyntaxKind::TypeExpr`] node contains the expression of its type
+//! position. Chained calls and paths nest to the left: in `f()()`, the
+//! callee of the outer call is the call `f()`, and `Box(I32)::get()` is the
+//! call of the path whose left side is the call `Box(I32)`. The token group of `main`
 //! in the reference program, without trivia, is:
 //!
 //! ```text
@@ -469,10 +559,16 @@
 //!   all remaining tokens form one error node.
 //! - **Token-sequence literals** are atoms: their contents are taken up to
 //!   the matching `` }` `` as the structural parser matched it, without
-//!   parsing them. Where an erroneous argument is skipped, a literal is
-//!   skipped as one unit. An unclosed literal, which the structural parser
-//!   reported, counts as the body's first problem and ends at its last
-//!   token.
+//!   parsing them, except for their splices. Where an erroneous argument is
+//!   skipped, a literal is skipped as one unit, with its splices. An
+//!   unclosed literal, which the structural parser reported, counts as the
+//!   body's first problem and ends at its last token.
+//! - **Splices** run to the `)` that matches their `$(`, counting `(`, `$(`
+//!   and `)` and skipping nested literals as units. A splice that the
+//!   literal's end closes first is reported as "unclosed `$(`" on the `$(`
+//!   and ends with the literal's last token before its `` }` ``. The
+//!   problems of a splice's expression follow the rules of a body, with the
+//!   splice's `)` as its end.
 //! - **In a statement,** if a part (the name, `=`, the initializer or `;`)
 //!   is not found and the next token is a later part, the part is missing
 //!   and parsing continues with that token: `comptime let x 42;` lacks only
@@ -530,10 +626,27 @@
 //!   (an initializer or operand) and "expected `;`, found …" for other
 //!   tokens; "expected `{`, found …" after `unsafe`, with the help that an
 //!   unsafe block is written `unsafe { … }`, or, for `extern`, that extern
-//!   functions are declared among the declarations of the file.
+//!   functions are declared among the declarations of the file, and after
+//!   `class`, with the help that an anonymous class is written
+//!   `class { … }`;
+//! - "classes are only declared at the top level" on the name of a named
+//!   class in an expression;
+//! - "unexpected `::`" after a literal, `unit`, a token sequence, an
+//!   anonymous class or an unsafe block, with the help that the left side of
+//!   `::` is a type name or a call that returns a type, and "expected a
+//!   name, found …" after a `::`;
+//! - "unexpected `$(`" for a splice outside a token-sequence literal, with
+//!   the help that a splice is only allowed inside one, and "expected an
+//!   expression, found `)`" for an empty splice;
+//! - "compile-time blocks in anonymous classes are not supported yet" for a
+//!   compile-time block among the members of an anonymous class; the other
+//!   problems of its members are those of the structural parser;
+//! - "nested `comptime` is not allowed" also for a `comptime` in a type
+//!   position, with the secondary label on the type position, and in a
+//!   splice of a literal in a compile-time context.
 //!
 //! The primary label is on the token found; at the end of a body, it is on
-//! the `}` that closes the body.
+//! the `}` that closes the body (at the end of a splice, on its `)`).
 //!
 //! ## Depth limit
 //!
@@ -543,12 +656,16 @@
 //! the height of an expression's tree is limited to 256 nodes. Each call
 //! adds a level to its callee and two levels to its arguments, so
 //! `f(f(…f()…))` can nest 128 calls and `f()()…` can chain 255 calls; a
-//! compile-time expression adds a level to its operand, and an unsafe block
-//! counts as one level around its contents, which also bounds the
-//! recursion. A call, compile-time expression or unsafe block beyond the
-//! limit is reported as "expression is nested too deeply" on its `(`,
-//! `comptime` or `unsafe`, and the rest of the body forms one error node. The statement node of an
-//! initializer is not part of the expression's height.
+//! compile-time expression adds a level to its operand, a path adds a level
+//! to its left side, an unsafe block and an anonymous class (decision 0020,
+//! §2) count as one level around their contents, and a splice counts as two
+//! levels (the literal and the splice) around its expression, which also
+//! bounds the recursion. A call, compile-time expression, path, unsafe
+//! block, anonymous class or splice beyond the limit is reported as
+//! "expression is nested too deeply" on its `(`, `comptime`, `::`,
+//! `unsafe`, `class` or `$(`, and the rest of the body forms one error
+//! node. The statement node of an initializer is not part of the
+//! expression's height.
 //!
 //! ## Diagnostics order
 //!
@@ -602,7 +719,8 @@
 //! [offset](Parse::offset) of the result. The CST's ranges start at `0` like
 //! every Rowan tree, so a consumer adds the offset to get a node's range in
 //! the file; the diagnostics' spans are ranges in the file, so they point at
-//! the offending tokens inside the literal.
+//! the offending tokens inside the literal. A class declaration among the
+//! tokens is parsed like one in a file.
 //!
 //! ```
 //! use backseat_base::{SourceMap, TextSize};
@@ -631,6 +749,13 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! [`parse_members`] parses such tokens as one or more members of a class
+//! (decision 0021, §11, `injected_members`), with the member rules of the
+//! structural parser and then the expression stage. The root of its CST is
+//! a [`SyntaxKind::ClassBody`] node without braces ([`Parse::members`]); a
+//! `}` or `` }` `` among the tokens is reported as "expected a member,
+//! found …".
+//!
 //! # Diagnostic codes
 //!
 //! Every lexical and syntax diagnostic has a code (development guide §6.1).
@@ -646,12 +771,12 @@
 //! | `E0018` | Byte order mark | "byte order mark is not allowed" |
 //! | `E0019` | Bidirectional formatting character in a comment | "bidirectional formatting character … in a comment" |
 //! | `E0020` | Identifier not in Unicode Normalization Form C | "identifier … is not in Unicode Normalization Form C" |
-//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, and an empty statement), "unexpected `` }` ``" |
-//! | `E0022` | Unclosed delimiter | "unclosed `{`", "unclosed token sequence" |
-//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported" |
+//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{` and an empty splice), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "classes are only declared at the top level" |
+//! | `E0022` | Unclosed delimiter | "unclosed `{`" (also of a class), "unclosed token sequence", "unclosed `$(`" |
+//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported" |
 //! | `E0024` | Operator not in the operator environment | "unsupported operator …" |
 //! | `E0025` | Expression nested too deeply | "expression is nested too deeply" |
-//! | `E0037` | `comptime` inside a compile-time context | "nested `comptime` is not allowed" |
+//! | `E0037` | `comptime` inside a compile-time context (also a type position or a splice in one) | "nested `comptime` is not allowed" |
 //! | `E0052` | `extern` without `unsafe` | "extern functions must be declared `unsafe`" |
 
 mod codes;
@@ -671,5 +796,7 @@ pub use literal::IntLiteralDigits;
 pub use operator::{
     Associativity, Fixity, Operator, OperatorEnvironment, OperatorForm, Precedence,
 };
-pub use parser::{Parse, parse, parse_structure, parse_tokens, parse_with_environment};
+pub use parser::{
+    Parse, parse, parse_members, parse_structure, parse_tokens, parse_with_environment,
+};
 pub use syntax_kind::SyntaxKind;

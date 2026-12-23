@@ -1,0 +1,12 @@
+# A splice of a literal in a compile-time context is in that context (decision 0021 §4):
+# `comptime` in it is nested, `E0037`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0037"
+message = "nested `comptime` is not allowed"
+line = 2
+column = 17

@@ -1,0 +1,46 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: render_members(text)
+---
+ClassBody@0..47
+  Field@0..7
+    Ident@0..1 "x"
+    Punct@1..2 ":"
+    Whitespace@2..3 " "
+    TypeName@3..6
+      Ident@3..6 "I32"
+    Semicolon@6..7 ";"
+  Whitespace@7..8 "\n"
+  Function@8..33
+    FunctionKw@8..16 "function"
+    Whitespace@16..17 " "
+    Ident@17..18 "f"
+    ParameterList@18..20
+      LParen@18..19 "("
+      RParen@19..20 ")"
+    Whitespace@20..21 " "
+    ReturnType@21..27
+      Arrow@21..23 "~>"
+      Whitespace@23..24 " "
+      TypeName@24..27
+        Ident@24..27 "I32"
+    Whitespace@27..28 " "
+    Block@28..33
+      LBrace@28..29 "{"
+      TokenGroup@29..32
+        Whitespace@29..30 " "
+        Literal@30..31
+          IntLiteral@30..31 "1"
+        Whitespace@31..32 " "
+      RBrace@32..33 "}"
+  Whitespace@33..34 "\n"
+  ComptimeBlock@34..46
+    ComptimeKw@34..42 "comptime"
+    Whitespace@42..43 " "
+    Block@43..46
+      LBrace@43..44 "{"
+      TokenGroup@44..45
+        Whitespace@44..45 " "
+      RBrace@45..46 "}"
+  Whitespace@46..47 "\n"
+--- diagnostics ---

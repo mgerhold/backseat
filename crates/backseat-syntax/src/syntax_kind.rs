@@ -35,6 +35,17 @@ pub enum SyntaxKind {
     UnsafeKw,
     /// The keyword `extern` (decision 0017, Grammar).
     ExternKw,
+    /// The keyword `class` (decision 0020, §1).
+    ClassKw,
+    /// The reserved keyword `public`, an access modifier that is not
+    /// supported yet (decision 0020, §2).
+    PublicKw,
+    /// The reserved keyword `private`, an access modifier that is not
+    /// supported yet (decision 0020, §2).
+    PrivateKw,
+    /// The reserved keyword `protected`, an access modifier that is not
+    /// supported yet (decision 0020, §2).
+    ProtectedKw,
     /// A lone `_`, which is not an identifier.
     Underscore,
     /// An integer literal, valid or malformed.
@@ -53,12 +64,17 @@ pub enum SyntaxKind {
     Semicolon,
     /// `~>`
     Arrow,
+    /// `::`, the separator of a path (decision 0020, §8).
+    ColonColon,
     /// `` `{ ``, a backtick directly followed by `{`, which opens a
     /// token-sequence literal (decision 0016, §1).
     TokensOpen,
     /// `` }` ``, a `}` directly followed by a backtick, which closes a
     /// token-sequence literal (decision 0016, §1).
     TokensClose,
+    /// `$(`, a `$` directly followed by `(`, which opens a splice inside a
+    /// token-sequence literal (decision 0021, §3).
+    SpliceOpen,
     /// A single ASCII symbol character without a meaning of its own, e.g.
     /// `+` or `=`.
     Punct,
@@ -79,6 +95,16 @@ pub enum SyntaxKind {
     /// `extern`, if `unsafe` is missing) to its `;`:
     /// `unsafe extern function name(parameters) ~> Type;`.
     ExternDecl,
+    /// A class declaration (decision 0020, §1): the `class` keyword, its
+    /// name and its [body](Self::ClassBody).
+    Class,
+    /// The body of a class or of an anonymous class: `{`, the members and
+    /// `}` (decision 0020, §2). It is also the root of the CST of injected
+    /// class members, which has no braces.
+    ClassBody,
+    /// A field of a class (decision 0020, §3): its name, `:` (a
+    /// [`Punct`](Self::Punct) token), its type and `;`.
+    Field,
     /// The parameter list of a function or extern declaration: `(`, the
     /// [parameters](Self::Parameter) separated by `,` (with an optional
     /// trailing `,`), and `)`.
@@ -88,8 +114,13 @@ pub enum SyntaxKind {
     Parameter,
     /// The return type of a function declaration: `~>` and the type.
     ReturnType,
-    /// A type expression, which is a single identifier in Milestone 1.
+    /// A type position that is a single name: an identifier.
     TypeName,
+    /// A type position that is not a single name (decision 0020, §7): a name
+    /// followed by calls and `::` suffixes, or an anonymous class. In the
+    /// structural CST, it holds the unresolved tokens of the type position;
+    /// the expression stage parses them into one expression.
+    TypeExpr,
     /// The body of a function or of a compile-time block: `{`, the
     /// unresolved token group and `}`.
     Block,
@@ -114,6 +145,12 @@ pub enum SyntaxKind {
     /// The argument list of a call: `(`, the argument expressions separated
     /// by `,` (with an optional trailing `,`), and `)`.
     ArgumentList,
+    /// A path (decision 0020, §8): the expression on the left, `::` and the
+    /// name of a static function.
+    Path,
+    /// An anonymous class expression (decision 0020, Grammar): the `class`
+    /// keyword followed by a [`ClassBody`](Self::ClassBody).
+    ClassExpr,
     /// A compile-time expression: `comptime` followed by its operand.
     ComptimeExpr,
     /// An unsafe block, an expression (decision 0017, §5): the `unsafe`
@@ -123,6 +160,9 @@ pub enum SyntaxKind {
     /// A token-sequence literal: `` `{ ``, the unparsed tokens (including
     /// trivia) and the matching `` }` `` (decision 0016, §1).
     TokenSequence,
+    /// A splice inside a token-sequence literal (decision 0021, §4): `$(`,
+    /// the expression and the matching `)`.
+    Splice,
     /// Tokens that a parsing stage skipped during error recovery.
     ErrorNode,
 }
@@ -166,6 +206,10 @@ impl SyntaxKind {
             Self::UnitKw => "UnitKw",
             Self::UnsafeKw => "UnsafeKw",
             Self::ExternKw => "ExternKw",
+            Self::ClassKw => "ClassKw",
+            Self::PublicKw => "PublicKw",
+            Self::PrivateKw => "PrivateKw",
+            Self::ProtectedKw => "ProtectedKw",
             Self::Underscore => "Underscore",
             Self::IntLiteral => "IntLiteral",
             Self::LParen => "LParen",
@@ -175,18 +219,24 @@ impl SyntaxKind {
             Self::Comma => "Comma",
             Self::Semicolon => "Semicolon",
             Self::Arrow => "Arrow",
+            Self::ColonColon => "ColonColon",
             Self::TokensOpen => "TokensOpen",
             Self::TokensClose => "TokensClose",
+            Self::SpliceOpen => "SpliceOpen",
             Self::Punct => "Punct",
             Self::Error => "Error",
             Self::SourceFile => "SourceFile",
             Self::Function => "Function",
             Self::ComptimeBlock => "ComptimeBlock",
             Self::ExternDecl => "ExternDecl",
+            Self::Class => "Class",
+            Self::ClassBody => "ClassBody",
+            Self::Field => "Field",
             Self::ParameterList => "ParameterList",
             Self::Parameter => "Parameter",
             Self::ReturnType => "ReturnType",
             Self::TypeName => "TypeName",
+            Self::TypeExpr => "TypeExpr",
             Self::Block => "Block",
             Self::TokenGroup => "TokenGroup",
             Self::ComptimeLet => "ComptimeLet",
@@ -196,16 +246,19 @@ impl SyntaxKind {
             Self::NameRef => "NameRef",
             Self::Call => "Call",
             Self::ArgumentList => "ArgumentList",
+            Self::Path => "Path",
+            Self::ClassExpr => "ClassExpr",
             Self::ComptimeExpr => "ComptimeExpr",
             Self::UnsafeBlock => "UnsafeBlock",
             Self::TokenSequence => "TokenSequence",
+            Self::Splice => "Splice",
             Self::ErrorNode => "ErrorNode",
         }
     }
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 44] = [
+const ALL: [SyntaxKind; 57] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -216,6 +269,10 @@ const ALL: [SyntaxKind; 44] = [
     SyntaxKind::UnitKw,
     SyntaxKind::UnsafeKw,
     SyntaxKind::ExternKw,
+    SyntaxKind::ClassKw,
+    SyntaxKind::PublicKw,
+    SyntaxKind::PrivateKw,
+    SyntaxKind::ProtectedKw,
     SyntaxKind::Underscore,
     SyntaxKind::IntLiteral,
     SyntaxKind::LParen,
@@ -225,18 +282,24 @@ const ALL: [SyntaxKind; 44] = [
     SyntaxKind::Comma,
     SyntaxKind::Semicolon,
     SyntaxKind::Arrow,
+    SyntaxKind::ColonColon,
     SyntaxKind::TokensOpen,
     SyntaxKind::TokensClose,
+    SyntaxKind::SpliceOpen,
     SyntaxKind::Punct,
     SyntaxKind::Error,
     SyntaxKind::SourceFile,
     SyntaxKind::Function,
     SyntaxKind::ComptimeBlock,
     SyntaxKind::ExternDecl,
+    SyntaxKind::Class,
+    SyntaxKind::ClassBody,
+    SyntaxKind::Field,
     SyntaxKind::ParameterList,
     SyntaxKind::Parameter,
     SyntaxKind::ReturnType,
     SyntaxKind::TypeName,
+    SyntaxKind::TypeExpr,
     SyntaxKind::Block,
     SyntaxKind::TokenGroup,
     SyntaxKind::ComptimeLet,
@@ -246,9 +309,12 @@ const ALL: [SyntaxKind; 44] = [
     SyntaxKind::NameRef,
     SyntaxKind::Call,
     SyntaxKind::ArgumentList,
+    SyntaxKind::Path,
+    SyntaxKind::ClassExpr,
     SyntaxKind::ComptimeExpr,
     SyntaxKind::UnsafeBlock,
     SyntaxKind::TokenSequence,
+    SyntaxKind::Splice,
     SyntaxKind::ErrorNode,
 ];
 
@@ -281,7 +347,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(44), None);
+        assert_eq!(SyntaxKind::from_raw(57), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -295,10 +361,14 @@ mod tests {
                 SyntaxKind::Function,
                 SyntaxKind::ComptimeBlock,
                 SyntaxKind::ExternDecl,
+                SyntaxKind::Class,
+                SyntaxKind::ClassBody,
+                SyntaxKind::Field,
                 SyntaxKind::ParameterList,
                 SyntaxKind::Parameter,
                 SyntaxKind::ReturnType,
                 SyntaxKind::TypeName,
+                SyntaxKind::TypeExpr,
                 SyntaxKind::Block,
                 SyntaxKind::TokenGroup,
                 SyntaxKind::ComptimeLet,
@@ -308,9 +378,12 @@ mod tests {
                 SyntaxKind::NameRef,
                 SyntaxKind::Call,
                 SyntaxKind::ArgumentList,
+                SyntaxKind::Path,
+                SyntaxKind::ClassExpr,
                 SyntaxKind::ComptimeExpr,
                 SyntaxKind::UnsafeBlock,
                 SyntaxKind::TokenSequence,
+                SyntaxKind::Splice,
                 SyntaxKind::ErrorNode,
             ]
         );

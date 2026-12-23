@@ -1,0 +1,99 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "render(\"comptime {\\n    inject(`{ x: $(f(g(1), `{ ) }`)); y: $(g()); }`);\\n    \\\n         inject(`{ `{ $(nested) }` $(outer) }`);\\n}\\n\")"
+---
+SourceFile@0..111
+  ComptimeBlock@0..110
+    ComptimeKw@0..8 "comptime"
+    Whitespace@8..9 " "
+    Block@9..110
+      LBrace@9..10 "{"
+      TokenGroup@10..109
+        Whitespace@10..15 "\n    "
+        ExprStmt@15..64
+          Call@15..63
+            NameRef@15..21
+              Ident@15..21 "inject"
+            ArgumentList@21..63
+              LParen@21..22 "("
+              TokenSequence@22..62
+                TokensOpen@22..24 "`{"
+                Whitespace@24..25 " "
+                Ident@25..26 "x"
+                Punct@26..27 ":"
+                Whitespace@27..28 " "
+                Splice@28..47
+                  SpliceOpen@28..30 "$("
+                  Call@30..46
+                    NameRef@30..31
+                      Ident@30..31 "f"
+                    ArgumentList@31..46
+                      LParen@31..32 "("
+                      Call@32..36
+                        NameRef@32..33
+                          Ident@32..33 "g"
+                        ArgumentList@33..36
+                          LParen@33..34 "("
+                          Literal@34..35
+                            IntLiteral@34..35 "1"
+                          RParen@35..36 ")"
+                      Comma@36..37 ","
+                      Whitespace@37..38 " "
+                      TokenSequence@38..45
+                        TokensOpen@38..40 "`{"
+                        Whitespace@40..41 " "
+                        RParen@41..42 ")"
+                        Whitespace@42..43 " "
+                        TokensClose@43..45 "}`"
+                      RParen@45..46 ")"
+                  RParen@46..47 ")"
+                Semicolon@47..48 ";"
+                Whitespace@48..49 " "
+                Ident@49..50 "y"
+                Punct@50..51 ":"
+                Whitespace@51..52 " "
+                Splice@52..58
+                  SpliceOpen@52..54 "$("
+                  Call@54..57
+                    NameRef@54..55
+                      Ident@54..55 "g"
+                    ArgumentList@55..57
+                      LParen@55..56 "("
+                      RParen@56..57 ")"
+                  RParen@57..58 ")"
+                Semicolon@58..59 ";"
+                Whitespace@59..60 " "
+                TokensClose@60..62 "}`"
+              RParen@62..63 ")"
+          Semicolon@63..64 ";"
+        Whitespace@64..69 "\n    "
+        ExprStmt@69..108
+          Call@69..107
+            NameRef@69..75
+              Ident@69..75 "inject"
+            ArgumentList@75..107
+              LParen@75..76 "("
+              TokenSequence@76..106
+                TokensOpen@76..78 "`{"
+                Whitespace@78..79 " "
+                TokensOpen@79..81 "`{"
+                Whitespace@81..82 " "
+                SpliceOpen@82..84 "$("
+                Ident@84..90 "nested"
+                RParen@90..91 ")"
+                Whitespace@91..92 " "
+                TokensClose@92..94 "}`"
+                Whitespace@94..95 " "
+                Splice@95..103
+                  SpliceOpen@95..97 "$("
+                  NameRef@97..102
+                    Ident@97..102 "outer"
+                  RParen@102..103 ")"
+                Whitespace@103..104 " "
+                TokensClose@104..106 "}`"
+              RParen@106..107 ")"
+          Semicolon@107..108 ";"
+        Whitespace@108..109 "\n"
+      RBrace@109..110 "}"
+  Whitespace@110..111 "\n"
+--- diagnostics ---

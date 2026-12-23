@@ -33,13 +33,13 @@ SourceFile@0..61
     Ident@42..44 "ma"
     ErrorNode@44..47
       Error@44..47 "€"
-    ReturnType@47..49
-      TypeName@47..49
+    ReturnType@47..51
+      TypeExpr@47..51
         Ident@47..49 "in"
-    ErrorNode@49..58
-      LParen@49..50 "("
-      RParen@50..51 ")"
-      Whitespace@51..52 " "
+        LParen@49..50 "("
+        RParen@50..51 ")"
+    Whitespace@51..52 " "
+    ErrorNode@52..58
       Arrow@52..54 "~>"
       Whitespace@54..55 " "
       Ident@55..58 "I32"

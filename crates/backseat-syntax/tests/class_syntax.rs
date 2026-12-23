@@ -1,0 +1,482 @@
+//! The syntax of Milestone 3b (decisions 0020, 0021 and 0022): class
+//! declarations and their members, type positions, paths, anonymous classes,
+//! splices and the member entry point. Each test parses with both stages and
+//! compares the CST dump and the diagnostics (code, message, primary label,
+//! secondary labels, notes and help) with a reviewed `insta` snapshot, or
+//! checks them directly. Every input also round-trips.
+#![cfg(test)]
+
+use std::fmt::Write as _;
+
+use backseat_base::{FileId, SourceMap, TextSize};
+use backseat_diagnostics::Diagnostic;
+use backseat_syntax::cst::{Expr, Member, Type};
+use backseat_syntax::{Parse, SyntaxKind, lex, parse, parse_members};
+
+/// The reference program of Milestone 3b, `examples/reflect.bs` (decision
+/// 0021 §15).
+const REFLECT_PROGRAM: &str = include_str!("../../../examples/reflect.bs");
+
+/// A function `main`, added to inputs that only test other declarations.
+const MAIN: &str = "function main() ~> I32 { 0 }\n";
+
+/// Renders one diagnostic of `sources`: its code, message, primary label
+/// position (1-based line and column) and text, label message, secondary
+/// labels, notes and help texts.
+fn render_diagnostic(sources: &SourceMap, output: &mut String, diagnostic: &Diagnostic) {
+    let label = diagnostic.primary_label().unwrap();
+    let span = label.span();
+    let position = sources.line_col(span.file(), span.range().start()).unwrap();
+    writeln!(
+        output,
+        "[{}] {} @ {}:{} {:?}",
+        diagnostic.code().unwrap().as_str(),
+        diagnostic.message(),
+        position.line() + 1,
+        position.column() + 1,
+        sources.resolve(span).unwrap()
+    )
+    .unwrap();
+    if let Some(message) = label.message() {
+        writeln!(output, "  label: {message}").unwrap();
+    }
+    for secondary in diagnostic.secondary_labels() {
+        writeln!(
+            output,
+            "  secondary: {} {:?}",
+            secondary.message(),
+            sources.resolve(secondary.span()).unwrap()
+        )
+        .unwrap();
+    }
+    for note in diagnostic.notes() {
+        writeln!(output, "  note: {note}").unwrap();
+    }
+    for help in diagnostic.help() {
+        writeln!(output, "  help: {help}").unwrap();
+    }
+}
+
+/// Renders the CST dump of `parse` followed by its diagnostics.
+fn render_parse(sources: &SourceMap, parse: &Parse) -> String {
+    let mut output = parse.dump();
+    output.push_str("--- diagnostics ---\n");
+    for diagnostic in parse.diagnostics() {
+        render_diagnostic(sources, &mut output, diagnostic);
+    }
+    output
+}
+
+/// Parses `text` with both stages, checks the round trip and returns the
+/// source map and the parse.
+fn parsed(text: &str) -> (SourceMap, Parse) {
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let parse = parse(file, text).unwrap();
+    assert_eq!(parse.syntax().to_string(), text, "not lossless");
+    (sources, parse)
+}
+
+/// Parses `text` and renders the CST dump and the diagnostics.
+fn render(text: &str) -> String {
+    let (sources, parse) = parsed(text);
+    render_parse(&sources, &parse)
+}
+
+/// One function for each of `bodies`, so that the first error of one body
+/// does not hide the errors of the others.
+fn bodies(bodies: &[&str]) -> String {
+    let mut text = String::new();
+    for (index, body) in bodies.iter().enumerate() {
+        writeln!(text, "function f{index}() ~> I32 {{ {body} }}").unwrap();
+    }
+    text
+}
+
+/// Parses `text` and renders only its diagnostics.
+fn report(text: &str) -> String {
+    let (sources, parse) = parsed(text);
+    let mut output = String::new();
+    for diagnostic in parse.diagnostics() {
+        render_diagnostic(&sources, &mut output, diagnostic);
+    }
+    output
+}
+
+/// The kinds and texts of the non-trivia tokens of `text`.
+fn tokens(text: &str) -> Vec<(SyntaxKind, String)> {
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let lexed = lex(file, text).unwrap();
+    assert_eq!(lexed.diagnostics().as_slice(), [], "{text:?}");
+    lexed
+        .tokens()
+        .iter()
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| (token.kind(), lexed.token_text(*token).to_owned()))
+        .collect()
+}
+
+/// Lexes `text` in `sources` and parses all its tokens with the member
+/// entry point, as if they were the contents of a literal at offset 0.
+fn members_of(sources: &mut SourceMap, text: &str) -> (FileId, Parse) {
+    let file = sources.add("test.bs", text).unwrap();
+    let lexed = lex(file, text).unwrap();
+    let tokens: Vec<_> = lexed
+        .tokens()
+        .iter()
+        .map(|token| (token.kind(), lexed.token_text(*token)))
+        .collect();
+    let parse = parse_members(file, TextSize::new(0), tokens).unwrap();
+    assert_eq!(parse.syntax().to_string(), text, "not lossless");
+    (file, parse)
+}
+
+/// Parses `text` with the member entry point and renders the result.
+fn render_members(text: &str) -> String {
+    let mut sources = SourceMap::new();
+    let (_, parse) = members_of(&mut sources, text);
+    render_parse(&sources, &parse)
+}
+
+#[test]
+fn keywords_and_new_tokens() {
+    use SyntaxKind::{ClassKw, ColonColon, Ident, PrivateKw, ProtectedKw, PublicKw, Punct};
+    let token = |kind: SyntaxKind, text: &str| (kind, text.to_owned());
+    assert_eq!(
+        tokens("class public private protected classes Public Type This"),
+        [
+            token(ClassKw, "class"),
+            token(PublicKw, "public"),
+            token(PrivateKw, "private"),
+            token(ProtectedKw, "protected"),
+            token(Ident, "classes"),
+            token(Ident, "Public"),
+            token(Ident, "Type"),
+            token(Ident, "This"),
+        ]
+    );
+    // `::` and `$(` by longest match; a single `:` or `$` stays a `Punct`.
+    assert_eq!(
+        tokens("a::b : ::: $( $ ( $"),
+        [
+            token(Ident, "a"),
+            token(ColonColon, "::"),
+            token(Ident, "b"),
+            token(Punct, ":"),
+            token(ColonColon, "::"),
+            token(Punct, ":"),
+            token(SyntaxKind::SpliceOpen, "$("),
+            token(Punct, "$"),
+            token(SyntaxKind::LParen, "("),
+            token(Punct, "$"),
+        ]
+    );
+}
+
+#[test]
+fn reflect_program() {
+    let (_, parse) = parsed(REFLECT_PROGRAM);
+    assert_eq!(parse.diagnostics().as_slice(), []);
+    insta::assert_snapshot!(render(REFLECT_PROGRAM));
+}
+
+#[test]
+fn class_members_through_the_typed_nodes() {
+    let text = "class Point {\n    x: I32;\n    function f(b: Box(I32)) ~> Box(I32)::Item { 0 }\n    \
+                comptime { }\n    y: class { };\n}\n";
+    let (_, parse) = parsed(text);
+    assert_eq!(parse.diagnostics().as_slice(), []);
+    let class = parse.source_file().classes().next().unwrap();
+    assert_eq!(class.name().unwrap().text(), "Point");
+    let body = class.body().unwrap();
+    assert!(body.l_brace().is_some() && body.r_brace().is_some());
+    let members: Vec<_> = body.members().collect();
+    let [
+        Member::Field(x),
+        Member::Function(f),
+        Member::ComptimeBlock(_),
+        Member::Field(y),
+    ] = members.as_slice()
+    else {
+        panic!("{members:#?}");
+    };
+    assert_eq!(x.name().unwrap().text(), "x");
+    assert!(x.colon().is_some() && x.semicolon().is_some());
+    assert!(matches!(x.ty(), Some(Type::Name(_))));
+    let Some(Type::Expr(y_type)) = y.ty() else {
+        panic!("{y:#?}");
+    };
+    assert!(matches!(y_type.expression(), Some(Expr::Class(_))));
+    let parameter = f.parameter_list().unwrap().parameters().next().unwrap();
+    let Some(Type::Expr(parameter_type)) = parameter.ty() else {
+        panic!("{parameter:#?}");
+    };
+    assert!(matches!(parameter_type.expression(), Some(Expr::Call(_))));
+    let Some(Type::Expr(return_type)) = f.return_type().unwrap().ty() else {
+        panic!("{f:#?}");
+    };
+    let Some(Expr::Path(path)) = return_type.expression() else {
+        panic!("{return_type:#?}");
+    };
+    assert!(matches!(path.left(), Some(Expr::Call(_))));
+    assert_eq!(path.colon_colon().unwrap().text(), "::");
+    assert_eq!(path.name().unwrap().text(), "Item");
+}
+
+#[test]
+fn path_call_binds_like_a_call() {
+    // Decision 0020 §8: `Box(I32)::get()` is `((Box(I32))::get)()`.
+    insta::assert_snapshot!(render("function main() ~> I32 { Box(I32)::get() }"));
+}
+
+#[test]
+fn paths_after_names_calls_and_paths() {
+    // `comptime` applies to the whole path (decision 0020 §1: `comptime
+    // Point::seen()`), so its operand is the left side of no `::`.
+    let text = "function main() ~> I32 { a::b; f()::g; a::b::c(); a::b()::c(); comptime f()::g() }";
+    let (_, parse) = parsed(text);
+    assert_eq!(parse.diagnostics().as_slice(), []);
+}
+
+#[test]
+fn type_positions() {
+    insta::assert_snapshot!(render(
+        "function f(a: Box(I32), b: Pair(I32, Box(I32))::First, c: class { x: I32; }) \
+         ~> Box(I32)::Item { 0 }\n"
+    ));
+}
+
+#[test]
+fn anonymous_class_expressions() {
+    insta::assert_snapshot!(render(
+        "function make() ~> Type {\n    class {\n        x: I32;\n        function f() ~> I32 { 1 }\n    \
+         }\n}\nfunction main() ~> I32 { pick(class { }, class { y: I32; }); 0 }\n"
+    ));
+}
+
+#[test]
+fn splices() {
+    // Decision 0021 §4: a splice belongs to the innermost literal; a splice
+    // in a nested literal stays tokens of the outer splice's literal.
+    insta::assert_snapshot!(render(
+        "comptime {\n    inject(`{ x: $(f(g(1), `{ ) }`)); y: $(g()); }`);\n    \
+         inject(`{ `{ $(nested) }` $(outer) }`);\n}\n"
+    ));
+}
+
+#[test]
+fn dollar_followed_by_a_parenthesis_is_not_a_splice() {
+    insta::assert_snapshot!(render("comptime { inject(`{ $ (x) }`); }\n"));
+}
+
+#[test]
+fn syntax_errors_in_a_class() {
+    // The example "Syntax errors in a class" of decision 0020.
+    let text = "class Point {\n    x: I32 = 0;\n\n    public function seen() ~> I32 {\n        1\n    \
+                }\n\n    y: I32;\n}\n";
+    insta::assert_snapshot!(render(text));
+    let (_, parse) = parsed(text);
+    let class = parse.source_file().classes().next().unwrap();
+    let members: Vec<_> = class.body().unwrap().members().collect();
+    let [Member::Field(x), Member::Function(seen), Member::Field(y)] = members.as_slice() else {
+        panic!("{members:#?}");
+    };
+    assert_eq!(x.name().unwrap().text(), "x");
+    assert_eq!(seen.name().unwrap().text(), "seen");
+    assert!(seen.body().is_some());
+    assert_eq!(y.name().unwrap().text(), "y");
+}
+
+#[test]
+fn unclosed_class_ends_before_the_next_class() {
+    insta::assert_snapshot!(render(
+        "class A {\n    x: I32;\n    function f() ~> I32 { 1 }\n\nclass B { }\n"
+    ));
+}
+
+#[test]
+fn several_access_modifiers_are_reported_once() {
+    insta::assert_snapshot!(report(&format!(
+        "class A {{\n    public private protected x: I32;\n    private comptime {{ }}\n}}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn access_keywords_outside_classes() {
+    insta::assert_snapshot!(report(&format!(
+        "public function f() ~> I32 {{ 0 }}\n{MAIN}function g() ~> I32 {{ private }}\n\
+         function h(public: I32) ~> I32 {{ 0 }}\n"
+    )));
+}
+
+#[test]
+fn stray_members() {
+    insta::assert_snapshot!(render(&format!(
+        "class A {{\n    42 + {{ ; }} `{{ ; }}`;\n    x: I32;\n    ) }}` y: I32;\n}}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn erroneous_fields() {
+    insta::assert_snapshot!(report(&format!(
+        "class A {{\n    a I32;\n    b: ;\n    c: I32\n    d: I32;\n    e: I32 = {{ ; }};\n    \
+         f: I32 g: I32;\n    h: Box(I32;\n    i: Box::;\n}}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn unsupported_members() {
+    insta::assert_snapshot!(render(&format!(
+        "class A {{\n    class B {{ x: I32; }}\n    unsafe extern function putchar(c: I32) ~> I32;\n    \
+         comptime f();\n    x: I32;\n}}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn erroneous_class_headers() {
+    insta::assert_snapshot!(report(&format!(
+        "class {{ x: I32; }}\nclass B\nfunction f() ~> I32 {{ 0 }}\nclass C x: I32; }}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn class_keyword_ends_a_function_header() {
+    insta::assert_snapshot!(report(&format!(
+        "function f(\nclass A {{ }}\nfunction g() ~> \nclass B {{ }}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn colon_colon_in_a_parameter() {
+    // Decision 0020 §8: `x::I32` is not a parameter.
+    insta::assert_snapshot!(report(&format!(
+        "function f(x::I32) ~> I32 {{ 0 }}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn unclosed_argument_groups_in_type_positions() {
+    insta::assert_snapshot!(report(&format!(
+        "function f(a: Box(I32 {{ 0 }}\nfunction g() ~> Box(I32 ; {{ 0 }}\n\
+         function h() ~> Box(\nclass A {{ x: Box(I32 }}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn unclosed_anonymous_class_in_a_type_position() {
+    insta::assert_snapshot!(report("function f(a: class { x: I32;"));
+}
+
+#[test]
+fn unexpected_colon_colon() {
+    // Decision 0020 §8: the left side of `::` is a name or a call.
+    insta::assert_snapshot!(report(&bodies(&[
+        "1::a",
+        "unit::a",
+        "`{ }`::a",
+        "class { }::a",
+        "unsafe { f() }::a",
+        "a::",
+        "a::1",
+        "::a",
+    ])));
+}
+
+#[test]
+fn named_classes_outside_the_top_level() {
+    insta::assert_snapshot!(report(&format!(
+        "{}comptime {{ class C {{ }}; }}
+",
+        bodies(&[
+            "class A { }; 0",
+            "unsafe { class B { } }; 0",
+            "f(class D { })"
+        ])
+    )));
+}
+
+#[test]
+fn erroneous_anonymous_classes() {
+    insta::assert_snapshot!(report(&bodies(&[
+        "class { comptime { } x: I32; }",
+        "class { comptime f(); }",
+        "class",
+        "class;",
+        "class { x I32; }",
+        "class { x: I32;",
+    ])));
+}
+
+#[test]
+fn compile_time_code_in_type_positions() {
+    // Decision 0020 §7: a type position is a compile-time context.
+    insta::assert_snapshot!(report(&format!(
+        "function f(a: Box(comptime I32)) ~> Box(comptime 1) {{ 0 }}\n\
+         class A {{ x: Box(comptime I32); }}\n{MAIN}"
+    )));
+}
+
+#[test]
+fn compile_time_code_in_a_splice() {
+    // Decision 0021 §4: a splice of a literal in a compile-time context is
+    // in that context.
+    insta::assert_snapshot!(report(
+        "comptime { inject(`{ x: $(comptime f()); }`); }\n\
+         function main() ~> I32 { f(`{ $(comptime g()) }`); 0 }\n"
+    ));
+}
+
+#[test]
+fn erroneous_splices() {
+    insta::assert_snapshot!(report(&format!(
+        "{}$(x)\nclass A {{ $(y) }}\n",
+        bodies(&[
+            "$(1)",
+            "f(`{ $() }`)",
+            "f(`{ $( /* c */ ) }`)",
+            "f(`{ $(1 }`)",
+            "f(`{ $(1 2) }`)",
+            "f(`{ $(1;) }`)",
+            "f($(1))",
+        ])
+    )));
+}
+
+#[test]
+fn member_entry_point_parses_valid_members() {
+    let text = "x: I32;\nfunction f() ~> I32 { 1 }\ncomptime { }\n";
+    let mut sources = SourceMap::new();
+    let (_, parse) = members_of(&mut sources, text);
+    assert_eq!(parse.diagnostics().as_slice(), []);
+    let members: Vec<_> = parse.members().unwrap().members().collect();
+    assert!(
+        matches!(
+            members.as_slice(),
+            [
+                Member::Field(_),
+                Member::Function(_),
+                Member::ComptimeBlock(_)
+            ]
+        ),
+        "{members:#?}"
+    );
+    insta::assert_snapshot!(render_members(text));
+}
+
+#[test]
+fn member_entry_point_reports_invalid_members() {
+    insta::assert_snapshot!(render_members(
+        "42 } public y: I32 = 1;\nclass B { }\n}` function f() ~> I32 { 0 }"
+    ));
+}
+
+#[test]
+fn member_entry_point_over_no_tokens() {
+    let mut sources = SourceMap::new();
+    let (_, parse) = members_of(&mut sources, "");
+    assert_eq!(parse.diagnostics().as_slice(), []);
+    assert_eq!(parse.members().unwrap().members().count(), 0);
+    // A file parse has no members root.
+    assert!(parsed("").1.members().is_none());
+}

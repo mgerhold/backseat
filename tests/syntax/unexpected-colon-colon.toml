@@ -1,0 +1,12 @@
+# The left side of `::` is a name or a call (decision 0020 §8): after a literal, `::` is `E0021`
+# with a help.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "unexpected `::`"
+line = 2
+column = 6

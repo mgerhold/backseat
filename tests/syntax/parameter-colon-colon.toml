@@ -1,0 +1,11 @@
+# `::` is one token (decision 0020 §8), so `x::I32` is no parameter: `E0021` on the `::`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `:`, found `::`"
+line = 1
+column = 13

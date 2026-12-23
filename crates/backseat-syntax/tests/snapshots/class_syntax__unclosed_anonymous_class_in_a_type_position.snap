@@ -1,0 +1,9 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(\"function f(a: class { x: I32;\")"
+---
+[E0021] expected `)`, found `class` @ 1:14 ""
+  label: expected `)`
+[E0022] unclosed `{` @ 1:21 "{"
+  label: this `{` is never closed
+  help: add a `}` that closes the class

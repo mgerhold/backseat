@@ -19,6 +19,9 @@ pub enum OperatorForm {
     /// expressions with an optional trailing comma, and a `)`, applied to the
     /// callee expression on its left (decision 0005, §8).
     Call,
+    /// The path `left::name`: a `::` and a name, applied to the type
+    /// expression on its left (decision 0020, §8).
+    Path,
 }
 
 /// Where an operator stands relative to its operands.
@@ -83,6 +86,16 @@ impl Operator {
         Associativity::Left,
     );
 
+    /// The path operator of the core environment (decision 0020, Grammar):
+    /// the postfix `::` form with the precedence and the associativity of
+    /// the call, so `Box(I32)::get()` is `((Box(I32))::get)()`.
+    pub const PATH: Self = Self::new(
+        OperatorForm::Path,
+        Fixity::Postfix,
+        Precedence::MAX,
+        Associativity::Left,
+    );
+
     /// An operator with the given properties.
     #[must_use]
     pub const fn new(
@@ -138,10 +151,15 @@ impl Operator {
 /// ```
 /// use backseat_syntax::{Operator, OperatorEnvironment};
 ///
-/// assert_eq!(OperatorEnvironment::core().operators(), [Operator::CALL]);
+/// assert_eq!(
+///     OperatorEnvironment::core().operators(),
+///     [Operator::CALL, Operator::PATH]
+/// );
 /// assert_eq!(OperatorEnvironment::new().operators(), []);
 /// assert_eq!(
-///     OperatorEnvironment::new().with_operator(Operator::CALL),
+///     OperatorEnvironment::new()
+///         .with_operator(Operator::CALL)
+///         .with_operator(Operator::PATH),
 ///     OperatorEnvironment::core()
 /// );
 /// ```
@@ -161,12 +179,15 @@ impl OperatorEnvironment {
         }
     }
 
-    /// The fixed core environment of Milestone 1 (decision 0005, §10): only
-    /// the postfix [call](Operator::CALL). It is provisional; in Milestone 4
-    /// the call operator is expected to come from a library.
+    /// The fixed core environment (decision 0005, §10): the postfix
+    /// [call](Operator::CALL) and, since Milestone 3b, the postfix
+    /// [path](Operator::PATH) (decision 0020, Grammar). It is provisional;
+    /// in Milestone 4 the call operator is expected to come from a library.
     #[must_use]
     pub fn core() -> Self {
-        Self::new().with_operator(Operator::CALL)
+        Self::new()
+            .with_operator(Operator::CALL)
+            .with_operator(Operator::PATH)
     }
 
     /// This environment with `operator` added. An operator of the same form
@@ -199,21 +220,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_core_environment_contains_only_the_postfix_call() {
+    fn the_core_environment_contains_the_postfix_call_and_path() {
         let core = OperatorEnvironment::core();
-        let [call] = core.operators() else {
-            panic!("expected one operator, got {:?}", core.operators());
+        let [call, path] = core.operators() else {
+            panic!("expected two operators, got {:?}", core.operators());
         };
         assert_eq!(call.form(), OperatorForm::Call);
         assert_eq!(call.fixity(), Fixity::Postfix);
         assert_eq!(call.associativity(), Associativity::Left);
         assert_eq!(call.precedence(), Precedence::MAX);
         assert!(core.has_postfix(OperatorForm::Call));
+        // Decision 0020, Grammar: `::` has the precedence and the
+        // associativity of the call.
+        assert_eq!(path.form(), OperatorForm::Path);
+        assert_eq!(path.fixity(), Fixity::Postfix);
+        assert_eq!(path.associativity(), call.associativity());
+        assert_eq!(path.precedence(), call.precedence());
+        assert!(core.has_postfix(OperatorForm::Path));
     }
 
     #[test]
     fn an_empty_environment_has_no_call() {
         assert!(!OperatorEnvironment::new().has_postfix(OperatorForm::Call));
+        assert!(!OperatorEnvironment::new().has_postfix(OperatorForm::Path));
         assert_eq!(OperatorEnvironment::default(), OperatorEnvironment::new());
     }
 
@@ -226,8 +255,8 @@ mod tests {
             Associativity::Left,
         );
         let environment = OperatorEnvironment::core().with_operator(low);
-        assert_eq!(environment.operators(), [low]);
-        assert_eq!(environment.operators()[0].precedence().level(), 1);
+        assert_eq!(environment.operators(), [Operator::PATH, low]);
+        assert_eq!(environment.operators()[1].precedence().level(), 1);
     }
 
     #[test]

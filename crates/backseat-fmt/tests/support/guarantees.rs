@@ -199,8 +199,12 @@ pub(crate) fn assert_guarantees(input: &str) -> String {
         "diagnostics changed for input:\n{input:?}"
     );
 
-    // 5. Output form, unless the input has errors.
-    if first.diagnostics().is_empty() {
+    // 5. Output form, unless the input has errors. The formatter keeps classes verbatim until it
+    // formats them (#339), so an input with a class is exempt as well.
+    let has_class = tokens(input)
+        .iter()
+        .any(|(kind, _)| *kind == SyntaxKind::ClassKw);
+    if first.diagnostics().is_empty() && !has_class {
         assert_eq!(first.verbatim_regions(), []);
         assert_output_form(output);
     }

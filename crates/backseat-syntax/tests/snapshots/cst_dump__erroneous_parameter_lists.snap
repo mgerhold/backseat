@@ -82,19 +82,18 @@ SourceFile@0..145
         Ident@87..88 "z"
       Comma@88..89 ","
       Whitespace@89..90 " "
-      Parameter@90..94
+      Parameter@90..100
         Ident@90..91 "w"
         Punct@91..92 ":"
         Whitespace@92..93 " "
-        TypeName@93..94
+        TypeExpr@93..100
           Ident@93..94 "g"
-      ErrorNode@94..100
-        LParen@94..95 "("
-        IntLiteral@95..96 "1"
-        Comma@96..97 ","
-        Whitespace@97..98 " "
-        IntLiteral@98..99 "2"
-        RParen@99..100 ")"
+          LParen@94..95 "("
+          IntLiteral@95..96 "1"
+          Comma@96..97 ","
+          Whitespace@97..98 " "
+          IntLiteral@98..99 "2"
+          RParen@99..100 ")"
       RParen@100..101 ")"
     Whitespace@101..102 " "
     ReturnType@102..108

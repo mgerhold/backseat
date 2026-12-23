@@ -1,0 +1,121 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "render(\"function make() ~> Type {\\n    class {\\n        x: I32;\\n        function f() ~> I32 { 1 }\\n    \\\n         }\\n}\\nfunction main() ~> I32 { pick(class { }, class { y: I32; }); 0 }\\n\")"
+---
+SourceFile@0..161
+  Function@0..95
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "make"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..23
+      Arrow@16..18 "~>"
+      Whitespace@18..19 " "
+      TypeName@19..23
+        Ident@19..23 "Type"
+    Whitespace@23..24 " "
+    Block@24..95
+      LBrace@24..25 "{"
+      TokenGroup@25..94
+        Whitespace@25..30 "\n    "
+        ClassExpr@30..93
+          ClassKw@30..35 "class"
+          Whitespace@35..36 " "
+          ClassBody@36..93
+            LBrace@36..37 "{"
+            Whitespace@37..46 "\n        "
+            Field@46..53
+              Ident@46..47 "x"
+              Punct@47..48 ":"
+              Whitespace@48..49 " "
+              TypeName@49..52
+                Ident@49..52 "I32"
+              Semicolon@52..53 ";"
+            Whitespace@53..62 "\n        "
+            Function@62..87
+              FunctionKw@62..70 "function"
+              Whitespace@70..71 " "
+              Ident@71..72 "f"
+              ParameterList@72..74
+                LParen@72..73 "("
+                RParen@73..74 ")"
+              Whitespace@74..75 " "
+              ReturnType@75..81
+                Arrow@75..77 "~>"
+                Whitespace@77..78 " "
+                TypeName@78..81
+                  Ident@78..81 "I32"
+              Whitespace@81..82 " "
+              Block@82..87
+                LBrace@82..83 "{"
+                TokenGroup@83..86
+                  Whitespace@83..84 " "
+                  Literal@84..85
+                    IntLiteral@84..85 "1"
+                  Whitespace@85..86 " "
+                RBrace@86..87 "}"
+            Whitespace@87..92 "\n    "
+            RBrace@92..93 "}"
+        Whitespace@93..94 "\n"
+      RBrace@94..95 "}"
+  Whitespace@95..96 "\n"
+  Function@96..160
+    FunctionKw@96..104 "function"
+    Whitespace@104..105 " "
+    Ident@105..109 "main"
+    ParameterList@109..111
+      LParen@109..110 "("
+      RParen@110..111 ")"
+    Whitespace@111..112 " "
+    ReturnType@112..118
+      Arrow@112..114 "~>"
+      Whitespace@114..115 " "
+      TypeName@115..118
+        Ident@115..118 "I32"
+    Whitespace@118..119 " "
+    Block@119..160
+      LBrace@119..120 "{"
+      TokenGroup@120..159
+        Whitespace@120..121 " "
+        ExprStmt@121..156
+          Call@121..155
+            NameRef@121..125
+              Ident@121..125 "pick"
+            ArgumentList@125..155
+              LParen@125..126 "("
+              ClassExpr@126..135
+                ClassKw@126..131 "class"
+                Whitespace@131..132 " "
+                ClassBody@132..135
+                  LBrace@132..133 "{"
+                  Whitespace@133..134 " "
+                  RBrace@134..135 "}"
+              Comma@135..136 ","
+              Whitespace@136..137 " "
+              ClassExpr@137..154
+                ClassKw@137..142 "class"
+                Whitespace@142..143 " "
+                ClassBody@143..154
+                  LBrace@143..144 "{"
+                  Whitespace@144..145 " "
+                  Field@145..152
+                    Ident@145..146 "y"
+                    Punct@146..147 ":"
+                    Whitespace@147..148 " "
+                    TypeName@148..151
+                      Ident@148..151 "I32"
+                    Semicolon@151..152 ";"
+                  Whitespace@152..153 " "
+                  RBrace@153..154 "}"
+              RParen@154..155 ")"
+          Semicolon@155..156 ";"
+        Whitespace@156..157 " "
+        Literal@157..158
+          IntLiteral@157..158 "0"
+        Whitespace@158..159 " "
+      RBrace@159..160 "}"
+  Whitespace@160..161 "\n"
+--- diagnostics ---
