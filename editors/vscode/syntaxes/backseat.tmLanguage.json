@@ -5,12 +5,15 @@
     { "include": "#comments" },
     { "include": "#token-sequence" },
     { "include": "#function-declaration" },
+    { "include": "#class-declaration" },
     { "include": "#keywords" },
     { "include": "#unit" },
+    { "include": "#this" },
     { "include": "#builtin-types" },
     { "include": "#builtin-functions" },
     { "include": "#integer-literal" },
-    { "include": "#arrow" }
+    { "include": "#arrow" },
+    { "include": "#path" }
   ],
   "repository": {
     "comments": {
@@ -31,7 +34,7 @@
       "patterns": [{ "include": "#block-comment" }]
     },
     "token-sequence": {
-      "comment": "The contents are Backseat tokens and are highlighted with the rules of the language itself, so nested token sequences nest. Like the lexer, `}` followed by a backtick always closes the sequence.",
+      "comment": "The contents are Backseat tokens and are highlighted with the rules of the language itself, so nested token sequences nest. Like the lexer, `}` followed by a backtick always closes the sequence. Splices are only recognized here, among the contents of a literal.",
       "begin": "`\\{",
       "end": "\\}`",
       "beginCaptures": {
@@ -41,7 +44,35 @@
         "0": { "name": "punctuation.section.embedded.end.backseat" }
       },
       "contentName": "meta.embedded.token-sequence.backseat",
-      "patterns": [{ "include": "$self" }]
+      "patterns": [
+        { "include": "#splice" },
+        { "include": "$self" }
+      ]
+    },
+    "splice": {
+      "comment": "A splice `$(…)` among the contents of a token sequence (decision 0021, §15), highlighted as embedded Backseat code. `$(` is one token, so `$ (` is not a splice. The splice ends at its `)` or, if it is not closed, before the `}` and backtick that close the literal (decision 0021, §4); a literal inside it nests through `$self`.",
+      "name": "meta.embedded.splice.backseat",
+      "begin": "\\$\\(",
+      "end": "\\)|(?=\\}`)",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.embedded.splice.begin.backseat" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.embedded.splice.end.backseat" }
+      },
+      "patterns": [
+        { "include": "#splice-parentheses" },
+        { "include": "$self" }
+      ]
+    },
+    "splice-parentheses": {
+      "comment": "Balanced parentheses inside a splice, so that the `)` of a call such as `f(g(x))` does not end the splice. Like the splice, they end before the `}` and backtick that close the literal.",
+      "begin": "\\(",
+      "end": "\\)|(?=\\}`)",
+      "patterns": [
+        { "include": "#splice-parentheses" },
+        { "include": "$self" }
+      ]
     },
     "function-declaration": {
       "comment": "The name after `function`, also in extern declarations.",
@@ -51,6 +82,14 @@
         "2": { "name": "entity.name.function.backseat" }
       }
     },
+    "class-declaration": {
+      "comment": "The name after `class` in a class declaration; an anonymous `class { … }` has none.",
+      "match": "(?<!\\p{XID_Continue})(class)\\s+([_\\p{XID_Start}]\\p{XID_Continue}*)",
+      "captures": {
+        "1": { "name": "storage.type.class.backseat" },
+        "2": { "name": "entity.name.type.class.backseat" }
+      }
+    },
     "keywords": {
       "patterns": [
         {
@@ -58,8 +97,16 @@
           "match": "(?<!\\p{XID_Continue})function(?!\\p{XID_Continue})"
         },
         {
+          "name": "storage.type.class.backseat",
+          "match": "(?<!\\p{XID_Continue})class(?!\\p{XID_Continue})"
+        },
+        {
           "name": "keyword.other.backseat",
           "match": "(?<!\\p{XID_Continue})(?:comptime|let|unsafe|extern)(?!\\p{XID_Continue})"
+        },
+        {
+          "name": "storage.modifier.backseat",
+          "match": "(?<!\\p{XID_Continue})(?:public|private|protected)(?!\\p{XID_Continue})"
         }
       ]
     },
@@ -67,13 +114,18 @@
       "name": "constant.language.unit.backseat",
       "match": "(?<!\\p{XID_Continue})unit(?!\\p{XID_Continue})"
     },
+    "this": {
+      "comment": "`This`, the enclosing class (decision 0020, §5): a name, not a keyword.",
+      "name": "variable.language.this.backseat",
+      "match": "(?<!\\p{XID_Continue})This(?!\\p{XID_Continue})"
+    },
     "builtin-types": {
       "name": "support.type.builtin.backseat",
-      "match": "(?<!\\p{XID_Continue})(?:I32|Unit|TokenSequence)(?!\\p{XID_Continue})"
+      "match": "(?<!\\p{XID_Continue})(?:I32|Unit|TokenSequence|Type)(?!\\p{XID_Continue})"
     },
     "builtin-functions": {
       "name": "support.function.builtin.backseat",
-      "match": "(?<!\\p{XID_Continue})(?:inject|read_env)(?!\\p{XID_Continue})"
+      "match": "(?<!\\p{XID_Continue})(?:inject|read_env|field_count|field_name|same_type|FieldType|Memoize)(?!\\p{XID_Continue})"
     },
     "integer-literal": {
       "comment": "Like the lexer, an ASCII digit and all following identifier characters, e.g. `42`, `1_000` or `0xff`.",
@@ -83,6 +135,11 @@
     "arrow": {
       "name": "keyword.operator.arrow.backseat",
       "match": "~>"
+    },
+    "path": {
+      "comment": "The path operator `::`, as in `Point::seen()`.",
+      "name": "keyword.operator.path.backseat",
+      "match": "::"
     }
   }
 }
