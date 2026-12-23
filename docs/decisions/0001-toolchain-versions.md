@@ -39,6 +39,7 @@ Relevant upstream facts as of 2026-11-29:
 | Linking mode | dynamic: `force-dynamic` against `libLLVM.so.23.1` from the Nix `llvm` package; no extra native libraries need to be listed (libffi, zlib, libxml2 come in as dependencies of the shared library through its RPATH) |
 | Environment variables | `LLVM_SYS_231_PREFIX = "${llvmPackages_23.llvm.dev}"` (the output that contains `llvm-config`). Nothing else is required. |
 | Node.js and npm | `nodejs_26` 26.15.1 (the current LTS release line, "Lithium") with its bundled npm 11.21.3, from the same revision; added for the VS Code extension ([decision 0018 §8](0018-editor-integration.md#8-environment-and-ci)) |
+| util-linux | `util-linux` 2.42.4 from the same revision; added for `unshare`, which runs fixture programs without network access ([decision 0002 §3](0002-test-fixture-conventions.md#3-expectation-kinds), [#110](https://github.com/mgerhold/backseat/issues/110)) |
 | Rust edition | 2024 |
 | `rust-version` (MSRV) | `"1.99"`, equal to the pinned compiler, which is the only version that is built and tested |
 
