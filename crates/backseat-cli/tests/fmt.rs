@@ -194,6 +194,42 @@ fn fmt_check_reports_syntax_errors_and_changes() {
     assert!(error.contains("could not format"), "{error}");
 }
 
+/// The reference program of Milestone 3b, `examples/reflect.bs`, which is formatted.
+const REFLECT: &str = include_str!("../../../examples/reflect.bs");
+
+#[test]
+fn fmt_formats_classes() {
+    // The reference program with its literal on one line and its class and field compressed.
+    let compressed = "class Point{x:I32;\ncomptime { inject(`{ function seen() ~> I32 { $(field_count(This)) } }`); }\ny : I32 ;}\nfunction main() ~> I32 { Point :: seen() }";
+    let workspace = Workspace::with_files(&[("reflect.bs", compressed)]);
+    let error = assert_failure(&workspace.backseat(&["fmt", "--check", "reflect.bs"]));
+    assert_eq!(error, "[E0035] Error: `reflect.bs` would be reformatted\n");
+    assert_silent_success(&workspace.backseat(&["fmt", "reflect.bs"]));
+    assert_eq!(workspace.read("reflect.bs"), REFLECT);
+    assert_silent_success(&workspace.backseat(&["fmt", "--check", "reflect.bs"]));
+}
+
+#[test]
+fn fmt_keeps_only_erroneous_class_members() {
+    // Decision 0020, §12: the field with an initializer is kept as written, the rest of the
+    // class is formatted.
+    let workspace =
+        Workspace::with_files(&[("point.bs", "class Point {\n  x : I32 = 0;\n  y:I32;\n}\n")]);
+    let error = assert_failure(&workspace.backseat(&["fmt", "point.bs"]));
+    assert_eq!(
+        workspace.read("point.bs"),
+        "class Point {\n  x : I32 = 0;\n  y: I32;\n}\n"
+    );
+    assert!(
+        error.starts_with("[E0021] Error: expected `;`, found `=`\n"),
+        "{error}"
+    );
+    assert!(
+        error.ends_with("Error: could not format `point.bs` completely due to 1 error\n"),
+        "{error}"
+    );
+}
+
 #[test]
 fn fmt_reports_files_it_cannot_format_and_continues() {
     let workspace = Workspace::with_files(&[
