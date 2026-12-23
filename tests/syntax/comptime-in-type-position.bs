@@ -1,5 +1,5 @@
-function Box(t: Type) ~> Type {
-    t
+function Box(T: Type) ~> Type {
+    T
 }
 
 function f(x: Box(comptime I32)) ~> I32 {

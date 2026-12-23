@@ -214,12 +214,12 @@ fn token_sequence_type_and_value() {
     insta::assert_snapshot!(program.dump());
 }
 
-/// `function pick() ~> Type { I32 }`, `function wrap(t: Type) ~> Type { t }`
-/// and `function make() ~> Type { wrap(Unit) }`, with the handles `type0`
+/// `function Pick() ~> Type { I32 }`, `function Wrap(T: Type) ~> Type { T }`
+/// and `function Make() ~> Type { Wrap(Unit) }`, with the handles `type0`
 /// for `I32` and `type1` for `Unit`.
 fn type_program() -> Program {
     let mut program = Program::new();
-    let mut pick = Function::new("pick", [], Type::Type).unwrap();
+    let mut pick = Function::new("Pick", [], Type::Type).unwrap();
     pick.add_block(BasicBlock::with_terminator(
         vec![Statement::assign(
             LocalId::RETURN_PLACE.into(),
@@ -231,7 +231,7 @@ fn type_program() -> Program {
     program.add_function(pick).unwrap();
 
     let mut wrap =
-        Function::with_params("wrap", [LocalDecl::named(Type::Type, "t")], Type::Type).unwrap();
+        Function::with_params("Wrap", [LocalDecl::named(Type::Type, "T")], Type::Type).unwrap();
     wrap.add_block(BasicBlock::with_terminator(
         vec![Statement::assign(
             LocalId::RETURN_PLACE.into(),
@@ -242,7 +242,7 @@ fn type_program() -> Program {
     .unwrap();
     let wrap = program.add_function(wrap).unwrap();
 
-    let mut make = Function::new("make", [], Type::Type).unwrap();
+    let mut make = Function::new("Make", [], Type::Type).unwrap();
     make.add_block(BasicBlock::with_terminator(
         Vec::new(),
         Terminator::call(
@@ -280,7 +280,7 @@ fn type_constants_without_names_show_their_handles() {
     assert_eq!(
         pick.dump(),
         "\
-function pick() ~> Type {
+function Pick() ~> Type {
     local %0: Type // return place
     bb0:
         %0 = const type0: Type
@@ -295,7 +295,7 @@ function pick() ~> Type {
             |handle| (handle == TypeHandle::new(1)).then(|| "Unit".to_owned())
         ),
         "\
-function make() ~> Type {
+function Make() ~> Type {
     local %0: Type // return place
     bb0:
         %0 = call const fn1(const Unit: Type) on_return bb1

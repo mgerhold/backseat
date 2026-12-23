@@ -11,7 +11,7 @@ function fn0 Pick() ~> Type {
 
 function fn1 Wrap(%1: Type) ~> Type {
     local %0: Type // return place
-    local %1: Type // parameter t
+    local %1: Type // parameter T
     bb0:
         %0 = copy %1
         return

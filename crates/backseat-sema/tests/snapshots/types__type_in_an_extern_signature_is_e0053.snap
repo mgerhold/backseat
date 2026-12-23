@@ -5,7 +5,7 @@ expression: analyzed.rendered()
 [E0053] Error: type `Type` cannot be used in an extern function
    ╭─[ types.bs:1:29 ]
    │
- 1 │ unsafe extern function e(t: Type) ~> I32;
+ 1 │ unsafe extern function e(T: Type) ~> I32;
    │                             ──┬─  
    │                               ╰─── no C type
    │ 

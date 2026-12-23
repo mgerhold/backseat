@@ -36,10 +36,10 @@ expression: analyzed.rendered()
    │ Note 2: `Make` returns a `Type`, which exists only at compile time
 ───╯
 
-[E0048] Error: `Take` can only be called at compile time
+[E0048] Error: `take` can only be called at compile time
    ╭─[ types.bs:6:5 ]
    │
- 6 │     Take(Unit)
+ 6 │     take(Unit)
    │     ─────┬────  
    │          ╰────── called at runtime here
    │ 
@@ -47,9 +47,9 @@ expression: analyzed.rendered()
    │                          ────┬───  
    │                              ╰───── `helper` is called at runtime here
    │ 
-   │ Help: call it in a type position, e.g. `x: Take(…)`, or inside `comptime`
+   │ Help: call it in a type position, e.g. `x: take(…)`, or inside `comptime`
    │ 
    │ Note 1: runtime call chain: main → helper
    │ 
-   │ Note 2: `Take` has the parameter `t` of type `Type`, which exists only at compile time
+   │ Note 2: `take` has the parameter `T` of type `Type`, which exists only at compile time
 ───╯

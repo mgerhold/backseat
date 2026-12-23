@@ -65,10 +65,10 @@ fn returns_type(name: &str, handle: TypeHandle) -> Function {
     function
 }
 
-/// `function wrap(t: Type) ~> Type { t }`.
+/// `function Wrap(T: Type) ~> Type { T }`.
 fn wrap() -> Function {
     let mut function =
-        Function::with_params("wrap", [LocalDecl::named(Type::Type, "t")], Type::Type).unwrap();
+        Function::with_params("Wrap", [LocalDecl::named(Type::Type, "T")], Type::Type).unwrap();
     function
         .add_block(BasicBlock::with_terminator(
             vec![Statement::assign(
@@ -106,8 +106,8 @@ fn handles_are_returned_through_calls_and_passed_as_arguments() {
     let mut host = TypeHost::default();
     let i32_handle = TypeHandle::new(0);
     let unit_handle = TypeHandle::new(1);
-    // fn0 `pick() ~> Type` returns `I32`; fn1 `wrap(t: Type) ~> Type` returns its argument.
-    host.add(0, returns_type("pick", i32_handle));
+    // fn0 `Pick() ~> Type` returns `I32`; fn1 `Wrap(T: Type) ~> Type` returns its argument.
+    host.add(0, returns_type("Pick", i32_handle));
     host.add(1, wrap());
 
     // The unit of `Wrap(Pick())`: `%1 = call fn0()`, then `%0 = call fn1(copy %1)`.

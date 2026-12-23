@@ -70,8 +70,8 @@ fn handle(value: Option<Result<Value, EvaluationFailure>>) -> TypeHandle {
 fn type_names_are_values_of_type_type() {
     let analyzed = Analyzed::parse(
         "types.bs",
-        "function pick() ~> I32 {\n    comptime let t = I32;\n    comptime let u = Unit;\n    \
-         comptime let s = TokenSequence;\n    comptime let y = Type;\n    0\n}\n\
+        "function pick() ~> I32 {\n    comptime let T = I32;\n    comptime let U = Unit;\n    \
+         comptime let S = TokenSequence;\n    comptime let Y = Type;\n    0\n}\n\
          function main() ~> I32 { pick() }\n",
     );
     analyzed.assert_builds();
@@ -121,7 +121,7 @@ fn type_names_are_values_of_type_type() {
 fn type_is_a_built_in_type_and_a_value_of_itself() {
     let analyzed = Analyzed::parse(
         "types.bs",
-        "function kind() ~> Type { Type }\nfunction main() ~> I32 { 0 }\n",
+        "function Kind() ~> Type { Type }\nfunction main() ~> I32 { 0 }\n",
     );
     analyzed.assert_builds();
     let db = &analyzed.db;
@@ -129,7 +129,7 @@ fn type_is_a_built_in_type_and_a_value_of_itself() {
         db.lookup("Type").unwrap(),
         Some(Definition::BuiltinType(Type::Type))
     );
-    let kind = analyzed.function("kind");
+    let kind = analyzed.function("Kind");
     let signature = db.function_signature(kind).unwrap().unwrap();
     assert_eq!(signature.return_type(), &Type::Type);
     assert_eq!(db.type_of(tail(&analyzed, kind)).unwrap(), Some(Type::Type));
@@ -145,7 +145,7 @@ fn type_is_a_built_in_type_and_a_value_of_itself() {
 fn e0008_is_only_reported_for_uncalled_intrinsics() {
     let analyzed = Analyzed::parse(
         "types.bs",
-        "function helper() ~> I32 {\n    comptime let t = I32;\n    read_env;\n    inject;\n    \
+        "function helper() ~> I32 {\n    comptime let T = I32;\n    read_env;\n    inject;\n    \
          0\n}\nfunction main() ~> I32 { 0 }\n",
     );
     assert_eq!(analyzed.codes(), ["E0008", "E0008"]);
@@ -194,12 +194,12 @@ fn type_values_and_calls_of_type_functions_reachable_at_runtime_are_e0048() {
     let analyzed = Analyzed::parse(
         "types.bs",
         "function Make() ~> Type { I32 }\n\
-         function Take(t: Type) ~> I32 { 0 }\n\
-         function helper() ~> I32 {\n    I32;\n    Make();\n    Take(Unit)\n}\n\
+         function take(T: Type) ~> I32 { 0 }\n\
+         function helper() ~> I32 {\n    I32;\n    Make();\n    take(Unit)\n}\n\
          function main() ~> I32 { helper() }\n",
     );
-    // The type value, the call of `Make` and the call of `Take`; the argument of the reported
-    // call of `Take` is not reported again.
+    // The type value, the call of `Make` and the call of `take`; the argument of the reported
+    // call of `take` is not reported again.
     assert_eq!(analyzed.codes(), ["E0048", "E0048", "E0048"]);
     let diagnostics = analyzed.db.diagnostics().unwrap();
     let messages: Vec<&str> = diagnostics
@@ -211,7 +211,7 @@ fn type_values_and_calls_of_type_functions_reachable_at_runtime_are_e0048() {
         [
             "a type can only be used as a value at compile time",
             "`Make` can only be called at compile time",
-            "`Take` can only be called at compile time",
+            "`take` can only be called at compile time",
         ]
     );
     let [value, make, take] = diagnostics else {
@@ -240,7 +240,7 @@ fn type_values_and_calls_of_type_functions_reachable_at_runtime_are_e0048() {
     );
     assert_eq!(
         take.help(),
-        ["call it in a type position, e.g. `x: Take(…)`, or inside `comptime`"]
+        ["call it in a type position, e.g. `x: take(…)`, or inside `comptime`"]
     );
     assert_eq!(
         make.notes(),
@@ -253,7 +253,7 @@ fn type_values_and_calls_of_type_functions_reachable_at_runtime_are_e0048() {
         take.notes(),
         [
             "runtime call chain: main → helper",
-            "`Take` has the parameter `t` of type `Type`, which exists only at compile time"
+            "`take` has the parameter `T` of type `Type`, which exists only at compile time"
         ]
     );
     // The operations are no errors of their function: compile-time code may call `helper`.
@@ -284,7 +284,7 @@ fn a_binding_of_a_type_used_at_runtime_is_only_e0038() {
     // In a compile-time context, the binding is a type value.
     let analyzed = Analyzed::parse(
         "types.bs",
-        "function Same(t: Type) ~> Type { t }\n\
+        "function Same(T: Type) ~> Type { T }\n\
          function main() ~> I32 {\n    comptime let A = I32;\n    comptime let B = Same(A);\n    \
          0\n}\n",
     );
@@ -302,7 +302,7 @@ fn a_binding_of_a_type_used_at_runtime_is_only_e0038() {
 
 /// A program whose header sites call `Pick` and `Wrap`, which return types.
 const PICK: &str = "function Pick() ~> Type { I32 }\n\
-                    function Wrap(t: Type) ~> Type { t }\n\
+                    function Wrap(T: Type) ~> Type { T }\n\
                     function f(x: Pick()) ~> I32 { x }\n\
                     function g(y: Wrap(Pick())) ~> Wrap(I32) { f(y) }\n\
                     function main() ~> I32 { f(1); g(41) }\n";
@@ -381,13 +381,13 @@ fn nested_calls_are_one_site() {
 fn a_site_whose_value_is_not_a_type_is_e0007() {
     let analyzed = Analyzed::parse(
         "types.bs",
-        "function Num() ~> I32 { 1 }\n\
+        "function num() ~> I32 { 1 }\n\
          function answer() ~> I32 { 42 }\n\
-         function Id(f: Num()) ~> I32 { f }\n\
-         function h() ~> Id(answer) { 0 }\n\
-         function main() ~> I32 { Id(1) }\n",
+         function id(f: num()) ~> I32 { f }\n\
+         function h() ~> id(answer) { 0 }\n\
+         function main() ~> I32 { id(1) }\n",
     );
-    // The site is not evaluated; the type positions have the error type, so the uses of `Id`
+    // The site is not evaluated; the type positions have the error type, so the uses of `id`
     // and `f` cause nothing else.
     assert_eq!(analyzed.codes(), ["E0007", "E0007"]);
     let diagnostics = analyzed.db.diagnostics().unwrap();
@@ -400,13 +400,13 @@ fn a_site_whose_value_is_not_a_type_is_e0007() {
         diagnostics[0].primary_label().unwrap().message(),
         Some("evaluated at compile time here")
     );
-    // A call of `Id` with a function where a type is expected: the call's value is `I32`.
+    // A call of `id` with a function where a type is expected: the call's value is `I32`.
     assert_eq!(
         diagnostics[1].message(),
         "expected a type, found a value of type `I32`"
     );
     assert_eq!(unit_names(&analyzed), Vec::<String>::new());
-    let id = analyzed.function("Id");
+    let id = analyzed.function("id");
     let [param, _] = header(&analyzed, id)[..] else {
         panic!("expected two type positions");
     };
@@ -421,9 +421,9 @@ fn a_site_whose_value_is_not_a_type_is_e0007() {
 fn a_function_argument_where_a_type_is_expected() {
     let analyzed = Analyzed::parse(
         "types.bs",
-        "function Fun() ~> I32 { 0 }\n\
-         function Choose(t: Type) ~> I32 { 0 }\n\
-         function h(x: Choose(Fun)) ~> I32 { 0 }\n\
+        "function fun() ~> I32 { 0 }\n\
+         function choose(T: Type) ~> I32 { 0 }\n\
+         function h(x: choose(fun)) ~> I32 { 0 }\n\
          function main() ~> I32 { 0 }\n",
     );
     // The argument is a function where a type is expected (`E0012`), and the site's value is
@@ -437,8 +437,8 @@ fn unknown_names_in_type_positions() {
         "types.bs",
         "function f(x: Nope()) ~> I32 { x }\n\
          function g(x: Nope) ~> I32 { x }\n\
-         function F(T: Type) ~> Pick(T) { 0 }\n\
-         function Pick(t: Type) ~> Type { t }\n\
+         function e(T: Type) ~> Pick(T) { 0 }\n\
+         function Pick(T: Type) ~> Type { T }\n\
          function main() ~> I32 { f(1); g(2) }\n",
     );
     // An unknown callee is an unresolved name (`E0005`), a bare unknown name an unknown type
@@ -508,7 +508,7 @@ fn a_cycle_through_a_header_site_is_e0041() {
 fn a_header_site_that_calls_its_own_function_is_a_cycle() {
     let analyzed = Analyzed::parse(
         "types.bs",
-        "function Same(t: Type) ~> Type { t }\n\
+        "function Same(T: Type) ~> Type { T }\n\
          function Make(x: I32) ~> Type { I32 }\n\
          function f() ~> Make(f()) { 0 }\n\
          function main() ~> I32 { 0 }\n",
@@ -579,7 +579,7 @@ fn header_sites_nest_under_the_nesting_limit() {
 fn type_in_an_extern_signature_is_e0053() {
     let analyzed = Analyzed::parse(
         "types.bs",
-        "unsafe extern function e(t: Type) ~> I32;\n\
+        "unsafe extern function e(T: Type) ~> I32;\n\
          function Kind() ~> Type { Type }\n\
          function Num() ~> Type { I32 }\n\
          unsafe extern function k() ~> Kind();\n\
@@ -654,7 +654,7 @@ fn a_site_with_a_syntax_error_is_not_performed() {
     // error is not evaluated and causes nothing else; a site without one in the same file is.
     let analyzed = Analyzed::parse_allowing_syntax_errors(
         "types.bs",
-        "function Wrap(t: Type) ~> Type { t }
+        "function Wrap(T: Type) ~> Type { T }
          function f(x: Wrap(I32)) ~> I32 { x }
          function g(x: Wrap(I32 I32)) ~> I32 { x }
          function main() ~> I32 { f(1) }
@@ -768,8 +768,8 @@ fn header_sites_needed_by_a_signature_are_not_nested() {
 fn a_function_involving_type_and_token_sequence_keeps_the_token_sequence_help() {
     let analyzed = Analyzed::parse(
         "types.bs",
-        "function Make(t: Type) ~> TokenSequence { `{ }` }\n\
-         function main() ~> I32 { Make(I32); 0 }\n",
+        "function make(T: Type) ~> TokenSequence { `{ }` }\n\
+         function main() ~> I32 { make(I32); 0 }\n",
     );
     let diagnostic = analyzed.single();
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0048");
@@ -777,7 +777,7 @@ fn a_function_involving_type_and_token_sequence_keeps_the_token_sequence_help() 
         diagnostic.help(),
         [
             "call it from a compile-time block or a `comptime let` initializer, \
-          e.g. `comptime let tokens = Make(…);`"
+          e.g. `comptime let tokens = make(…);`"
         ]
     );
 }

@@ -666,7 +666,7 @@ fn dumps_ast_of_reflect_program() {
 /// A program whose header type positions call compile-time functions that return a `Type`
 /// (#332).
 const TYPE_VALUES_PROGRAM: &str = "function Pick() ~> Type { I32 }
-function Wrap(t: Type) ~> Type { t }
+function Wrap(T: Type) ~> Type { T }
 
 function f(x: Pick()) ~> I32 { x }
 function g(y: Wrap(Pick())) ~> Wrap(I32) { f(y) }

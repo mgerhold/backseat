@@ -512,8 +512,8 @@ fn functions_involving_token_sequences_trap() {
 fn functions_involving_types_trap() {
     let i32_type = Constant::Type(TypeHandle::new(0));
     let mut program = Program::new();
-    // `pick() ~> Type { I32 }`: its return type becomes `void`.
-    let mut pick = Function::new("pick", [], Type::Type).unwrap();
+    // `Pick() ~> Type { I32 }`: its return type becomes `void`.
+    let mut pick = Function::new("Pick", [], Type::Type).unwrap();
     pick.add_block(BasicBlock::with_terminator(
         vec![Statement::assign(
             LocalId::RETURN_PLACE.into(),

@@ -21,7 +21,7 @@ expression: analyzed.rendered()
 [E0005] Error: cannot find `T` in this file
    ╭─[ types.bs:3:29 ]
    │
- 3 │ function F(T: Type) ~> Pick(T) { 0 }
+ 3 │ function e(T: Type) ~> Pick(T) { 0 }
    │                             ┬  
    │                             ╰── not declared
 ───╯
