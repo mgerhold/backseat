@@ -616,6 +616,14 @@ The following are explicitly **not** settled simply by this document:
   5. **Editor completion:** completion after `x.` would also list free functions whose first parameter accepts the type of `x`.
 
   UFCS is decided together with methods and receivers ([roadmap Milestone 5](../architecture/roadmap.md#7-milestone-5--ownership-and-borrowing-proof)). Until then, the lookup and dependency tracking of [Milestone 3c](../architecture/roadmap.md#53-milestone-3c--modules-imports-hooks-the-scheduler-and-ide-features) keep negative member lookups ("type `T` has no member `f`") trackable as dependencies, so that UFCS stays possible.
+- **Nested classes.** *Open* ([#343](https://github.com/mgerhold/backseat/issues/343)). `class Outer { class Inner { … } }` would declare a class among the members of a class. Milestone 3b reports it as "not supported yet" (`E0023`, [decision 0020 §1](../decisions/0020-classes-and-type-values.md#1-class-declarations)); a named class in a function body or block is a syntax error. 3b can approximate a nested type with a static function that returns an anonymous class, used as `Outer::Inner()` in a type position, so a nested class would mainly add the uncalled path `Outer::Inner`. Open design points:
+  1. **Paths:** an uncalled path such as `Outer::Inner` is `E0023` in 3b; a nested class would make it a valid type position.
+  2. **Reflection and the sequential rule:** whether `Inner` is a member that reflection, the member order and `inject` see; injecting a nested class is `E0023` in 3b ([decision 0021](../decisions/0021-reflection.md)).
+  3. **`This` and names:** inside `Inner`, `This` is `Inner`; whether `Inner` names `Outer` and its static functions unqualified or only through `Outer::`.
+  4. **Self-containment:** `E0061` ([decision 0022](../decisions/0022-factories-and-identity.md)) across nesting, e.g. `Outer` with a field of type `Inner` and `Inner` with a field of type `Outer`.
+  5. **Visibility:** private nested types need the class access modifiers ([§6](#6-classes-members-and-inheritance)), and public signatures must not expose inaccessible types ([§17](#17-modules-imports-visibility-and-tests)).
+
+  Nested classes are decided during the planning of [Milestone 3c](../architecture/roadmap.md#53-milestone-3c--modules-imports-hooks-the-scheduler-and-ide-features), together with modules and visibility.
 
 ---
 
