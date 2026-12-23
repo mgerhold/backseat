@@ -119,7 +119,8 @@
 //!
 //! The file has a single namespace (decision 0005-milestone-1-grammar, §5). A
 //! name is looked up first among the functions and extern functions of the
-//! file (decision 0017-first-output-slice, §6), then in the built-in scope. The functions are collected before any name is resolved,
+//! file (decision 0017-first-output-slice, §6) and its declared classes
+//! (decision 0020-classes-and-type-values, §1), then in the built-in scope. The functions are collected before any name is resolved,
 //! so a call may precede the callee's definition. There is no overloading:
 //! the first declaration of a name declares it, later ones are duplicates,
 //! and a name always resolves to the first declaration, a function or an
@@ -534,10 +535,60 @@
 //!   header site that a compile-time block needed are kept with the block's
 //!   other kept diagnostics, labeled "needed when this compile-time block
 //!   runs".
-//! - **Not yet:** paths and anonymous classes in expressions are `E0023`
-//!   (`paths are not supported yet`, `anonymous classes are not supported
-//!   yet`) until classes arrive; an anonymous class with a syntax error of its
-//!   own is reported only by that error.
+//! - **Not yet:** anonymous classes in expressions and field types are
+//!   `E0023` (`anonymous classes are not supported yet`) until #337; an
+//!   anonymous class with a syntax error of its own is reported only by that
+//!   error.
+//!
+//! # Classes and paths
+//!
+//! Declared classes (decision 0020-classes-and-type-values, §1, §3–§9, §13;
+//! #333):
+//!
+//! - **Namespace:** classes share the file's namespace with functions and
+//!   extern functions; a class and another declaration with its name is
+//!   `E0004` (``class `P` is defined more than once`` for two classes, the
+//!   neutral ``the name `P` is defined more than once`` across kinds). The
+//!   fields and static functions of a class share one member namespace,
+//!   whose later duplicate in member order is `E0004`. A declared class
+//!   named `Type` takes precedence over the built-in `Type`.
+//! - **Types:** a declared class is the type [`Type::Class`], keyed by its
+//!   declaration's [`ClassId`](backseat_ast::ClassId); its name as an
+//!   expression is a type value, printed by name. A class type as a
+//!   parameter or return type is a class value (`E0058`), reported once the
+//!   type position's value is known; the signature has the error type
+//!   there. Calling a class is `E0011` with the note ``classes have no
+//!   constructors yet``.
+//! - **Fields:** any type may be a field's type. A field type with a call is
+//!   an evaluation site `type@L:C`, evaluated after construction once per
+//!   revision; the errors of every field type are reported. A field is never
+//!   found by a plain name (`E0005` with a note inside its class).
+//! - **Static functions** are functions of the program (see
+//!   [`Database::function_name`] for their qualified name `Point::seen`),
+//!   checked like module-level functions with `This` in scope, callable at
+//!   runtime and at compile time. A plain name inside a class does not find
+//!   the class's members (`E0005`, with the help ``use `This::helper()` ``
+//!   for a static function). A static `main` is not the entry point. In the
+//!   program table, a class's static functions are numbered at the class's
+//!   position, in member order.
+//! - **`This`** denotes the enclosing class in field types, headers and
+//!   bodies, looked up before bindings and parameters; outside every class
+//!   it is `E0005` or `E0006` with the note `` `This` is only available
+//!   inside a class ``.
+//! - **Paths** `Left::name(…)` call the static function `name` of the class
+//!   that the left side denotes. A left side that is a name is resolved like
+//!   a type name (`E0006`, `E0007`; a parameter is `E0054`); a left side that
+//!   is a call is a site: in runtime code a unit `type@L:C` of its own, in a
+//!   compile-time context (a type position, a `comptime` operand, a `comptime
+//!   let` initializer, a block body) evaluated while the enclosing unit runs,
+//!   whose failures carry the enclosing unit's label. Once the left side's
+//!   value is known, a type that is not a class or a class without the static
+//!   function is `E0059`. A path that is not called is `E0023`, and so is a
+//!   left side that is not known in advance in the body of a compile-time-only
+//!   function (rule 39).
+//! - **Not yet** (until #336): a class-level compile-time block is `E0023`
+//!   and neither checked nor run, and an injection that contains a class is
+//!   refused with `E0023`.
 //!
 //! **No cascades:** nothing is reported for the error type. A callee with
 //! the error type produces neither "not callable" nor an argument count
@@ -618,7 +669,7 @@
 //!
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
-//! | `E0001` | No `main` function | ``no `main` function found`` (help: ``add `function main() ~> I32 { … }` ``) | empty, at the end of the file | |
+//! | `E0001` | No `main` function | ``no `main` function found`` (help: ``add `function main() ~> I32 { … }` ``; one note per static function named `main`, in source order: `` `P::main` is a static function of `P`, not the entry point ``) | empty, at the end of the file | |
 //! | `E0002` | `main` has parameters, also erroneous ones (decision 0017-first-output-slice, §2); not if the parameter list has no `)`, which is only a syntax error (decision 0005, §10, #311) | `` `main` must not have parameters`` (help: ``remove the parameters: `function main() ~> I32 { … }` ``) | the parameter list, from `(` to `)`: "expected no parameters" | |
 //! | `E0003` | `main` does not return `I32` (`Unit`, `TokenSequence`) | `` `main` must return `I32` `` | the return type | |
 //!
@@ -631,8 +682,10 @@
 //! | --- | --- | --- | --- | --- |
 //! | `E0004` | Duplicate function or extern function, in any combination (decision 0017-first-output-slice, §6) | ``function `f` is defined more than once`` (help: `functions cannot be overloaded; rename one of them`) | the duplicate's name: "duplicate definition" | the first declaration's name: "first defined here" |
 //! | `E0004` | Duplicate parameter, also of an extern declaration (decision 0017-first-output-slice, §2) | ``parameter `a` is declared more than once`` | the duplicate's name: "duplicate parameter" | the first parameter's name: "first declared here" |
-//! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` | the name | |
-//! | `E0006` | Unknown type name, of a parameter or the return type | ``unknown type `i32` `` | the type name | |
+//! | `E0004` | Duplicate class, or a class and a function or extern function (decision 0020-classes-and-type-values, §1) | ``class `P` is defined more than once``; across kinds ``the name `P` is defined more than once`` (help: `rename one of them`) | the duplicate's name: "duplicate definition" | the first declaration's name: "first defined here" |
+//! | `E0004` | Duplicate member of a class | ``field `x` is declared more than once`` (labels "duplicate field", "first declared here"), ``static function `f` is defined more than once`` (help: `functions cannot be overloaded; rename one of them`), for a field and a static function ``the name `x` is defined more than once`` (help: `rename one of them`) | the duplicate's name | the first member's name |
+//! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` (note for `This` outside every class: `` `This` is only available inside a class ``; help for a static function of the enclosing class: ``use `This::helper()` ``; note for a field of it: `` `x` is a field of `Counter`; a static function has no object whose fields it could read ``) | the name | |
+//! | `E0006` | Unknown type name, of a parameter, the return type, a field or the left side of a path | ``unknown type `i32` `` (note for `This` outside every class: `` `This` is only available inside a class ``) | the type name | |
 //! | `E0007` | Type name that denotes a function or an intrinsic | `` `f` is not a type``, `` `read_env` is not a type`` | the type name (for an intrinsic: "expected a type, found an intrinsic") | the function's name |
 //! | `E0008` | Intrinsic in an expression that is not called | ``intrinsic `read_env` is not a value`` (help: ``call it: `read_env(…)` ``) | the name: "intrinsics can only be called" | |
 //! | `E0038` | Compile-time-only binding used in a runtime context | `` `value` is a compile-time-only binding and cannot be used at runtime`` (help: ``transfer its value to runtime with `comptime value` ``) | the name: "used at runtime here" | the binding's name: "bound at compile time here" |
@@ -640,7 +693,8 @@
 //! | `E0053` | `Unit` parameter of an extern function (§3) | ``type `Unit` cannot be the type of a parameter of an extern function`` (help: `remove the parameter`) | the type: "no C parameter type" | |
 //! | `E0053` | `TokenSequence` in the signature of an extern function (§3) | ``type `TokenSequence` cannot be used in an extern function`` (note: `token sequences exist only at compile time`) | the type: "no C type" | |
 //! | `E0053` | `Type` in the signature of an extern function, also as the value of a type position (decision 0020-classes-and-type-values, §6) | ``type `Type` cannot be used in an extern function`` (note: `types exist only at compile time`) | the type: "no C type" | |
-//! | `E0054` | Parameter used in a compile-time context (decision 0017-first-output-slice, §2, §11) | ``parameter `x` cannot be used at compile time`` (note: `a parameter has a value only while its function runs`; help: `pass the value as an argument of the function that is called at compile time`) | the name: "a runtime value" | the `comptime` of the `comptime` expression or `comptime let` that starts the context: "compile-time context starts here" |
+//! | `E0054` | Parameter used in a compile-time context (decision 0017-first-output-slice, §2, §11), also on the left of a path | ``parameter `x` cannot be used at compile time`` (note: `a parameter has a value only while its function runs`; help: `pass the value as an argument of the function that is called at compile time`) | the name: "a runtime value" | the `comptime` of the `comptime` expression or `comptime let` that starts the context, or the path: "compile-time context starts here" |
+//! | `E0058` | A class type as a parameter or return type of a function, static function or extern function, once the type position's value is known (decision 0020-classes-and-type-values, §9) | `class values are not supported yet` (note: `` `Point` is a class, and classes have no values yet ``; help: ``pass the class itself as a compile-time parameter `T: Type` ``) | the type position: "a class type" | |
 //!
 //! Type checking reports:
 //!
@@ -648,14 +702,19 @@
 //! | --- | --- | --- | --- | --- |
 //! | `E0009` | Integer literal above 2 147 483 647 | ``integer literal `0x8000_0000` is out of range for `I32` `` (note: ``the maximum value is 2147483647``) | the literal | |
 //! | `E0010` | Call with the wrong number of arguments | ``function `pick` takes 2 arguments but 1 argument was supplied``, ``function `answer` takes 0 arguments but 1 argument was supplied``, ``intrinsic `read_env` takes 1 argument but 0 arguments were supplied`` | the argument list, from `(` to `)`: "expected 2 arguments", "expected no arguments" | the called function's name: "function defined here", for an extern function "function declared here"; none for an intrinsic |
-//! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable``, `` `unit` of type `Unit` is not callable``, `` `t` of type `TokenSequence` is not callable``, `` `I32` of type `Type` is not callable`` | the callee | |
+//! | `E0011` | Call of a value that is not a function | `` `answer()` of type `I32` is not callable``, `` `unit` of type `Unit` is not callable``, `` `t` of type `TokenSequence` is not callable``, `` `I32` of type `Type` is not callable`` (note for a class: `classes have no constructors yet`) | the callee | |
 //! | `E0012` | Tail expression of the wrong type | ``mismatched types: expected `I32`, found function `answer` ``, ``expected `Unit`, found `I32` `` or ``expected `I32`, found `TokenSequence` `` (help: ``call the function: `answer()` `` if the function has no parameters and calling it returns the expected type; ``the unit value is written `unit` `` if the tail expression is the type `Unit` and `Unit` is expected) | the tail expression | the return type |
 //! | `E0012` | Argument of a function of the wrong type (decision 0017-first-output-slice, §2) | ``mismatched types: expected `I32`, found `Unit` `` (help: ``the unit value is written `unit` `` if the argument is the type `Unit` and `Unit` is expected) | the argument: ``expected `I32` `` | the parameter's type: "parameter declared here" |
 //! | `E0012` | Argument of an intrinsic of the wrong type | ``mismatched types: expected `TokenSequence`, found `I32` `` (note: ``the parameter of `read_env` has type `TokenSequence` ``) | the argument: ``expected `TokenSequence` `` | |
 //! | `E0013` | Body without a tail expression in a function that does not return `Unit` | ``missing tail expression: function `main` must return a value of type `I32` `` (``the function`` if it has no name) | the closing `}` | the return type; the `;` of the last statement if it is an expression statement of the return type: "remove this `;` to return the value" |
 //! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime``, ``cannot transfer a value of type `Unit` to runtime``, ``cannot transfer a value of type `TokenSequence` to runtime``, ``cannot transfer a value of type `Type` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
 //! | `E0007` | Type position with a call whose value is not a type (see [Type values](#type-values)) | ``expected a type, found a value of type `I32` ``, ``expected a type, found function `f` `` | the type position: "evaluated at compile time here" | |
-//! | `E0023` | Path or anonymous class in an expression (until classes arrive) | `paths are not supported yet`, `anonymous classes are not supported yet` (not for an anonymous class with a syntax error of its own) | the path, or the `class` keyword: "not supported yet" | |
+//! | `E0007` | Left side of a path that is not a type (see [Classes and paths](#classes-and-paths)) | ``expected a type, found function `answer` ``, ``expected a type, found a value of type `I32` `` | the left side | |
+//! | `E0059` | Path whose left side has no such static function | ``type `I32` has no static functions`` (note: `only classes have static functions`), ``no static function `seen` in class `Point` `` (note if a field has the name: `` `x` is a field of `Point`; fields have no values ``; note if the class has a compile-time block: ``class `Point` has a compile-time block, which is not supported yet``) | the name after `::`: ``not a static function of `Point` `` | |
+//! | `E0023` | Anonymous class in an expression or a field type (until #337) | `anonymous classes are not supported yet` (not for an anonymous class with a syntax error of its own) | the `class` keyword: "not supported yet" | |
+//! | `E0023` | Path that is not called | `paths that are not called are not supported yet` | the path: "not called" | |
+//! | `E0023` | Left side of a path in the body of a compile-time-only function that is not known in advance (rule 39) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the function is called`) | the left side: "not known before the function is called" | |
+//! | `E0023` | Compile-time block of a class (until #336) | `class-level compile-time blocks are not supported yet` | the `comptime`: "not supported yet" | |
 //! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
 //! | `E0051` | Call of an extern function outside an unsafe context (decision 0017-first-output-slice, §4, §11) | ``call of the unsafe function `putchar` requires an `unsafe` block`` (note: `the compiler cannot check what a C function does`; help: ``wrap the call in `unsafe { … }` ``) | the call: "call of an unsafe function" | the `unsafe` of the extern declaration: "declared unsafe here" (none if it is missing, `E0052`) |
 //!
@@ -705,7 +764,8 @@
 //! | `E0021`–`E0025`, `E0037` | A syntax error in the injected tokens | the stage's message, e.g. ``expected `~>`, found `I32` `` | the offending token inside the literal, the stage's label |
 //! | `E0021` | An empty token sequence | ``expected `function`, found the end of the token sequence`` (help: `inject one or more function declarations`) | the closing `` }` ``: ``expected `function` `` |
 //! | `E0023` | An injected compile-time block | `injecting compile-time blocks is not supported yet` (help: `call the block's code from the injecting block instead`) | the injected `comptime`: "not supported yet" |
-//! | `E0004` | An injected function whose name is already declared | ``function `answer` is defined more than once`` (secondary label on the existing name: "first defined here") | the injected name: "injected again here" |
+//! | `E0004` | An injected function whose name is already declared | ``function `answer` is defined more than once``; for a class ``the name `Point` is defined more than once`` (help: `rename one of them`) (secondary label on the existing name: "first defined here") | the injected name: "injected again here" |
+//! | `E0023` | An injection that contains a class (until #336) | `injecting classes is not supported yet` | the injected `class`: "not supported yet" |
 //! | `E0049` | `inject` outside a block's run | `` `inject` can only be called while a compile-time block runs `` (note: ``only compile-time blocks among the declarations can inject declarations; `comptime` expressions and `comptime let` cannot``; help: ``call it from a `comptime { … }` block``) | the call: "called outside a compile-time block" |
 //!
 //! Messages quote literals and expressions with their source text, as
@@ -1113,6 +1173,7 @@
 mod bir;
 mod builtins;
 mod chain;
+mod class;
 mod construct;
 mod database;
 mod entry_point;
@@ -1120,6 +1181,7 @@ mod environment;
 mod evaluation;
 mod inject;
 mod intrinsics;
+mod path;
 mod resolve;
 mod runtime;
 mod scope;

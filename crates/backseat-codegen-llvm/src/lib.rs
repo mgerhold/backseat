@@ -9,7 +9,12 @@
 //!   LLVM IR (see [`lower_program`]); the symbol names, linkage and entry-point wrapper follow
 //!   `docs/decisions/0006-entry-point-and-linking.md`, and extern functions become declarations
 //!   of C functions under their verbatim names (`docs/decisions/0017-first-output-slice.md`,
-//!   §6);
+//!   §6); static functions of classes are ordinary internal functions under the name that
+//!   semantic analysis gives them, their path `Point::seen`, which LLVM quotes
+//!   (`define internal i32 @"Point::seen"()`) and which collides with no function, extern
+//!   symbol or the C `main` wrapper, also as `P::main`
+//!   (`docs/decisions/0020-classes-and-type-values.md`, §13); nothing else of a class reaches
+//!   LLVM;
 //! - emitting a lowered module as a relocatable object file, to memory or to a file, with the
 //!   object settings of decision 0006 (see [`LlvmModule::object_code`] and
 //!   [`LlvmModule::write_object`]);
