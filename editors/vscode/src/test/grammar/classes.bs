@@ -1,0 +1,55 @@
+// SYNTAX TEST "source.backseat" "classes, access keywords, This, paths, Type and the reflection intrinsics"
+
+class Point {
+// <----- storage.type.class.backseat
+//    ^^^^^ entity.name.type.class.backseat
+    x: I32;
+//  ^ - entity.name
+//     ^^^ support.type.builtin.backseat
+    public y: This;
+//  ^^^^^^ storage.modifier.backseat
+//         ^ - entity.name
+//            ^^^^ variable.language.this.backseat
+    private protected z: Type;
+//  ^^^^^^^ storage.modifier.backseat
+//          ^^^^^^^^^ storage.modifier.backseat
+//                       ^^^^ support.type.builtin.backseat
+    inner: class { a: I32; };
+//         ^^^^^ storage.type.class.backseat
+//               ^ - entity.name.type.class.backseat
+    function seen() ~> I32 {
+//  ^^^^^^^^ storage.type.function.backseat
+//           ^^^^ entity.name.function.backseat
+        This::count()
+//      ^^^^ variable.language.this.backseat
+//          ^^ keyword.operator.path.backseat
+//            ^^^^^ - support
+    }
+}
+
+function main() ~> I32 {
+    comptime field_count(Point);
+//           ^^^^^^^^^^^ support.function.builtin.backseat
+    comptime field_name(Point, 0);
+//           ^^^^^^^^^^ support.function.builtin.backseat
+    comptime same_type(FieldType(Point, 0), I32);
+//           ^^^^^^^^^ support.function.builtin.backseat
+//                     ^^^^^^^^^ support.function.builtin.backseat
+//                                          ^^^ support.type.builtin.backseat
+    comptime Memoize(make);
+//           ^^^^^^^ support.function.builtin.backseat
+    Point::seen()
+//  ^^^^^ - entity.name
+//       ^^ keyword.operator.path.backseat
+//         ^^^^ - entity.name.function
+}
+
+// Keywords, `This`, `Type` and the intrinsics are whole tokens; a single `:` is not a path.
+classes publicly Thisness Types field_counts Memoized x: I32;
+// <------- - storage.type.class.backseat
+//      ^^^^^^^^ - storage.modifier
+//               ^^^^^^^^ - variable.language
+//                        ^^^^^ - support.type
+//                              ^^^^^^^^^^^^ - support.function
+//                                           ^^^^^^^^ - support.function
+//                                                    ^^ - keyword.operator.path
