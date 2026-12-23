@@ -440,7 +440,7 @@ impl<'a> Validator<'a> {
                 self.place_type(function, location, destination);
                 return;
             }
-            Some(callee_type @ (Type::I32 | Type::Unit | Type::TokenSequence)) => {
+            Some(callee_type @ (Type::I32 | Type::Unit | Type::TokenSequence | Type::Type)) => {
                 self.errors.push(ValidationError::NotCallable {
                     location,
                     callee_type,
@@ -507,6 +507,7 @@ impl<'a> Validator<'a> {
                 Constant::I32(_)
                 | Constant::Unit
                 | Constant::TokenSequence(_)
+                | Constant::Type(_)
                 | Constant::Function(_),
             ) => {}
         }

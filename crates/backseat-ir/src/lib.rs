@@ -32,7 +32,9 @@
 //! - Types ([`Type`]) are `I32`, the unit type `Unit` (decision record
 //!   0013-compile-time-blocks, §4), whose only value is the constant
 //!   `const unit`, the compile-time-only type `TokenSequence` (decision
-//!   record 0016-token-sequences-and-inject, §2), and the per-function type
+//!   record 0016-token-sequences-and-inject, §2), the compile-time-only
+//!   type `Type` of type values (decision record
+//!   0020-classes-and-type-values, §6), and the per-function type
 //!   of a function reference, the type of a function [`Constant`] such as a
 //!   callee. `Unit` is an ordinary type in BIR: a function without a useful
 //!   result returns it, and the value of an expression statement is stored
@@ -42,6 +44,13 @@
 //!   opaque reference to a token sequence that the host owns; its constant
 //!   is dumped as `const tokens0`. BIR never looks into a sequence. The type
 //!   has no runtime representation: native code generation lowers every
+//!   function that involves it with a body that traps.
+//! - A value of type `Type` is a [`TypeHandle`], an opaque reference to a
+//!   type that the producer of the BIR (semantic analysis) owns. Its
+//!   constant is dumped with the type's name, `const I32: Type`, if the
+//!   program knows the name ([`Program::set_type_name`]), otherwise with the
+//!   handle, `const type3: Type`. Like `TokenSequence`, the type has no
+//!   runtime representation, and native code generation lowers every
 //!   function that involves it with a body that traps.
 //!
 //! Construction does not enforce the structural rules, so a BIR program can
@@ -120,7 +129,9 @@
 //! its parameters numbered like parameter locals: `extern function fn0
 //! putchar(%1: I32) ~> I32;`. Source spans are not shown. [`Function::dump`] prints a function outside a program, such as a
 //! compile-time evaluation unit, in the same format with its name in place
-//! of ID and name (`function comptime@6:12() ~> I32 {`).
+//! of ID and name (`function comptime@6:12() ~> I32 {`), and
+//! [`Function::dump_with_type_names`] does the same with the names of the
+//! types of its type constants.
 //! [`Program::dump_with_header_notes`] ends the header line of chosen
 //! functions with a comment, which the driver uses to mark injected
 //! functions (`function fn1 answer() ~> I32 { // injected by comptime@5:1
@@ -140,5 +151,5 @@ pub use instruction::{
 };
 pub use intrinsic::Intrinsic;
 pub use program::{CapacityError, Entry, ExternFunction, Function, LocalDecl, Program, Signature};
-pub use ty::{Constant, TokenSequenceHandle, Type};
+pub use ty::{Constant, TokenSequenceHandle, Type, TypeHandle};
 pub use validate::{Location, Position, ValidationError};

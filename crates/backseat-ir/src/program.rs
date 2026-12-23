@@ -1,8 +1,10 @@
 //! Programs, functions and local declarations.
 
+use std::collections::BTreeMap;
+
 use crate::id::{BlockId, FuncId, LocalId};
 use crate::instruction::BasicBlock;
-use crate::ty::Type;
+use crate::ty::{Type, TypeHandle};
 
 /// A table exceeded the number of entries its `u32` IDs can address.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
@@ -36,6 +38,9 @@ pub enum CapacityError {
 pub struct Program {
     /// All entries, indexed by their [`FuncId`].
     entries: Vec<Entry>,
+    /// The names of the types that the program's type constants refer to,
+    /// for the dump ([`Program::set_type_name`]).
+    type_names: BTreeMap<TypeHandle, String>,
 }
 
 /// An entry of the function table of a [`Program`]: a function with a body
@@ -64,7 +69,24 @@ impl Program {
     pub const fn new() -> Self {
         Self {
             entries: Vec::new(),
+            type_names: BTreeMap::new(),
         }
+    }
+
+    /// Names the type that `handle` refers to `name`, for the dump: a type
+    /// constant with this handle is dumped as `const <name>: Type`, e.g.
+    /// `const I32: Type`, instead of `const type0: Type` (decision
+    /// 0020-classes-and-type-values, §13). BIR never looks into a handle;
+    /// the names are only shown.
+    pub fn set_type_name(&mut self, handle: TypeHandle, name: impl Into<String>) {
+        self.type_names.insert(handle, name.into());
+    }
+
+    /// The name of the type that `handle` refers to, if
+    /// [`set_type_name`](Self::set_type_name) gave it one.
+    #[must_use]
+    pub fn type_name(&self, handle: TypeHandle) -> Option<&str> {
+        self.type_names.get(&handle).map(String::as_str)
     }
 
     /// Adds `function` and returns its ID.
