@@ -1,0 +1,8 @@
+# The `Memoize` fixture of decision 0019, §14: calls of a memoized factory with equal arguments
+# return one type (decision 0022-factories-and-identity, §8); `freshness` makes the direct calls.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

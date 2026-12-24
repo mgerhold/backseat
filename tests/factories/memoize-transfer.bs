@@ -1,0 +1,12 @@
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+    }
+}
+
+function main() ~> I32 {
+    comptime let SharedBox = Memoize(Box);
+    SharedBox;
+    comptime Memoize(Box);
+    0
+}

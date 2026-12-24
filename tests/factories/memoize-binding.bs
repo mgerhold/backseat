@@ -1,0 +1,14 @@
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+    }
+}
+
+class Holder {
+    boxed: Memoize(Box)(I32);
+}
+
+function main() ~> I32 {
+    comptime let SharedBox = Memoize(Box);
+    comptime same_type(SharedBox(I32), FieldType(Holder, 0))
+}

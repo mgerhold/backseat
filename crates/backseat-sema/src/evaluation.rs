@@ -126,6 +126,7 @@ use crate::database::{Database, span_owns_error};
 use crate::inject;
 use crate::instance::Printed;
 use crate::intrinsics::{self, IntrinsicFailure, Rejection};
+use crate::memo::{EntryState, MemoId, MemoKey};
 use crate::path::{path_callable, requires_static_left};
 use crate::resolve::{callable_name, node_span, with_primary};
 use crate::scope::{
@@ -505,6 +506,43 @@ enum Activity {
     /// Fixing the type of a field (decision 0021-reflection, §2, §9; see
     /// [`fields`]).
     Fix(FieldId),
+    /// The miss of a memo entry (decision 0022-factories-and-identity,
+    /// §8): a nested evaluation that counts as one level of nesting.
+    Memo(MemoId),
+}
+
+/// The next level of the longest chain of nested evaluations below an
+/// evaluation (see [nesting](self#nesting)): a served function, whose
+/// height is that of the deepest site of its body, or a memo entry, whose
+/// miss is one level of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Deep {
+    /// A served function.
+    Function(FunctionId),
+    /// A memo entry that a call hit or missed.
+    Memo(MemoId),
+}
+
+/// An evaluation that the deferral performs from an empty stack (see
+/// [nesting](self#nesting)): the evaluation of a site or the miss of a memo
+/// entry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Work {
+    /// The evaluation of a site.
+    Site(EvaluationSite),
+    /// The miss of a memo entry, with its call.
+    Memo(MemoId, Option<Span>),
+}
+
+impl Work {
+    /// The name of the work in the chains of `E0044`: the function that
+    /// contains the site, or the memoized factory.
+    fn name(self, db: &Database) -> String {
+        match self {
+            Self::Site(site) => site_function_name(db, site),
+            Self::Memo(id, _) => crate::memo::factory_name(db, id),
+        }
+    }
 }
 
 /// The identity of one entry of the active stack, unique within a
@@ -545,10 +583,10 @@ struct SiteMemo {
     /// that starts at the site, the site included; `0` if the evaluation
     /// was not performed or failed.
     height: u32,
-    /// The function served to the evaluation whose height is the largest,
-    /// if one has a height above zero: the next function of the longest
-    /// chain.
-    deepest: Option<FunctionId>,
+    /// The function or memo entry served to the evaluation whose height is
+    /// the largest, if one has a height above zero: the next level of the
+    /// longest chain.
+    deepest: Option<Deep>,
     /// The evaluation unit that the completed evaluation built, if it got
     /// that far ([`Database::evaluation_units`]). It is memoized and rolled
     /// back with the result, so no unit of an abandoned evaluation remains.
@@ -589,22 +627,23 @@ enum Stop {
     /// The analysis was canceled.
     Canceled,
     /// The active stack is full, so an evaluation is deferred (see
-    /// [nesting](self#nesting)).
-    Deferred(Deferral),
+    /// [nesting](self#nesting)). It is boxed to keep the results that pass a
+    /// stop through every nested evaluation small.
+    Deferred(Box<Deferral>),
 }
 
 /// An evaluation that could not start because the active stack already
 /// holds as many evaluations as the nesting limit allows.
 #[derive(Clone, Debug)]
 struct Deferral {
-    /// The site whose evaluation was about to start.
-    site: EvaluationSite,
+    /// The evaluation that was about to start.
+    work: Work,
     /// The created type for which the site was to be evaluated, if it is
     /// in the body of a static function of an anonymous class.
     instance: Option<TypeHandle>,
     /// The evaluations on the active stack at that point, outermost first;
-    /// each of them needs the next one, and the last one needs `site`.
-    window: Vec<EvaluationSite>,
+    /// each of them needs the next one, and the last one needs `work`.
+    window: Vec<Work>,
 }
 
 /// A memoization, an entry of the journal (see
@@ -843,28 +882,37 @@ impl EvaluationState {
             .retain(|active| active.id != id);
     }
 
-    /// The sites of the evaluations on the active stack, outermost first.
-    fn evaluations(&self) -> Vec<EvaluationSite> {
+    /// The evaluations on the active stack, the misses of memo entries
+    /// included, outermost first.
+    fn evaluations(&self) -> Vec<Work> {
         self.stack
             .active
             .borrow()
             .iter()
             .filter_map(|active| match active.activity {
-                Activity::Evaluate(site, _) => Some(site),
+                Activity::Evaluate(site, _) => Some(Work::Site(site)),
+                Activity::Memo(id) => Some(Work::Memo(id, None)),
                 Activity::Build(..) | Activity::Run(_) | Activity::Fix(_) => None,
             })
             .collect()
     }
 
-    /// The number of levels of nesting on the active stack: the evaluations
-    /// and the run of a compile-time block, which counts as one level
-    /// (decision 0014-transactions-and-compile-time-blocks, §3).
+    /// The number of levels of nesting on the active stack: the
+    /// evaluations, the misses of memo entries (decision
+    /// 0022-factories-and-identity, §8) and the run of a compile-time
+    /// block, which counts as one level (decision
+    /// 0014-transactions-and-compile-time-blocks, §3).
     fn depth(&self) -> usize {
         self.stack
             .active
             .borrow()
             .iter()
-            .filter(|active| matches!(active.activity, Activity::Evaluate(..) | Activity::Run(_)))
+            .filter(|active| {
+                matches!(
+                    active.activity,
+                    Activity::Evaluate(..) | Activity::Run(_) | Activity::Memo(_)
+                )
+            })
             .count()
     }
 
@@ -905,7 +953,10 @@ impl EvaluationState {
             .iter()
             .filter_map(|active| match active.activity {
                 Activity::Build(function, instance) => build_id(db, function, instance),
-                Activity::Evaluate(..) | Activity::Run(_) | Activity::Fix(_) => None,
+                Activity::Evaluate(..)
+                | Activity::Run(_)
+                | Activity::Fix(_)
+                | Activity::Memo(_) => None,
             })
             .collect();
         let step = match closing {
@@ -1519,15 +1570,15 @@ pub(crate) fn ensure_decls(db: &Database, decls: &[DeclId]) -> Result<(), Cancel
 /// A request that is pending in [`at_root`]: the root request or a deferred
 /// evaluation.
 struct Pending {
-    /// The site of a deferred evaluation, or of the root request if it is
+    /// The deferred evaluation, or the site of the root request if it is
     /// an evaluation.
-    site: Option<EvaluationSite>,
+    work: Option<Work>,
     /// The created type for which the site is evaluated, if it is in the
     /// body of a static function of an anonymous class.
     instance: Option<TypeHandle>,
     /// The evaluations on the active stack when the request was last
     /// deferred, outermost first.
-    window: Vec<EvaluationSite>,
+    window: Vec<Work>,
 }
 
 /// Answers the root request `query` (of the site `root` if it is an
@@ -1551,7 +1602,7 @@ fn at_root<T>(
     query: impl Fn() -> Result<T, Stop>,
 ) -> Result<T, Canceled> {
     let mut pending = vec![Pending {
-        site: root,
+        work: root.map(Work::Site),
         instance: db.current_instance(),
         window: Vec::new(),
     }];
@@ -1559,12 +1610,16 @@ fn at_root<T>(
         let deferred = pending
             .get(1..)
             .and_then(<[Pending]>::last)
-            .and_then(|item| Some((item.site?, item.instance)));
+            .and_then(|item| Some((item.work?, item.instance)));
         let attempt = deferred.map_or_else(
             || query().map(Some),
-            |(site, instance)| {
-                db.with_instance(instance, || evaluate(db, site))
-                    .map(|_| None)
+            |(work, instance)| match work {
+                Work::Site(site) => db
+                    .with_instance(instance, || evaluate(db, site))
+                    .map(|_| None),
+                Work::Memo(id, call) => db
+                    .with_instance(None, || memo_at_root(db, id, call))
+                    .map(|()| None),
             },
         );
         match attempt {
@@ -1573,20 +1628,26 @@ fn at_root<T>(
                 pending.pop();
             }
             Err(Stop::Canceled) => return Err(Canceled),
-            Err(Stop::Deferred(Deferral {
-                site,
-                instance,
-                window,
-            })) => {
+            Err(Stop::Deferred(deferral)) => {
+                let Deferral {
+                    work,
+                    instance,
+                    window,
+                } = *deferral;
                 if let Some(last) = pending.last_mut() {
                     last.window = window;
                 }
-                if let Some(index) = pending.iter().position(|item| item.site == Some(site)) {
+                if let Some(index) = pending.iter().position(|item| item.work == Some(work)) {
                     long_cycle(db, pending.get(index..).unwrap_or_default());
                     pending.truncate(index.max(1));
+                } else if too_many_misses(db, &pending) {
+                    // A factory that calls itself with ever new keys
+                    // nests without end; the chain is longer than the limit.
+                    long_cycle(db, pending.get(1..).unwrap_or_default());
+                    pending.truncate(1);
                 } else {
                     pending.push(Pending {
-                        site: Some(site),
+                        work: Some(work),
                         instance,
                         window: Vec::new(),
                     });
@@ -1594,6 +1655,32 @@ fn at_root<T>(
             }
         }
     }
+}
+
+/// Whether the deferred evaluations `pending` hold more misses of memo
+/// entries than the nesting limit allows levels: each of them was deferred
+/// at a full stack, so their chain is longer than the limit, and a factory
+/// that calls itself with ever new keys would defer without end.
+fn too_many_misses(db: &Database, pending: &[Pending]) -> bool {
+    let misses = pending
+        .iter()
+        .filter(|item| matches!(item.work, Some(Work::Memo(..))))
+        .count();
+    let limit = db.execution_policy().max_evaluation_nesting;
+    u32::try_from(misses).map_or(true, |misses| misses > limit)
+}
+
+/// Performs the deferred miss of the memo entry `id` called at `call` from
+/// an empty stack, unless an earlier attempt recorded it already.
+///
+/// # Errors
+///
+/// Returns the stop of the miss.
+fn memo_at_root(db: &Database, id: MemoId, call: Option<Span>) -> Result<(), Stop> {
+    if db.memos().state(id).is_some() {
+        return Ok(());
+    }
+    miss(db, id, call).map(|_| ())
 }
 
 /// Reports a cycle with more evaluations than the nesting limit (see
@@ -1607,40 +1694,71 @@ fn at_root<T>(
 fn long_cycle(db: &Database, pending: &[Pending]) {
     // Each request, unless its window starts with it (an earlier site of
     // its body may come first), then its window.
-    let mut walk = Vec::new();
+    let mut walk: Vec<Work> = Vec::new();
     for item in pending {
-        if let Some(site) = item.site
-            && item.window.first() != Some(&site)
+        if let Some(work) = item.work
+            && item.window.first().copied().map(same_work) != Some(same_work(work))
         {
-            walk.push(site);
+            walk.push(work);
         }
         walk.extend(item.window.iter().copied());
     }
     let Some((start, &first)) = walk
         .iter()
         .enumerate()
-        .min_by_key(|&(_, &site)| source_order(db, site))
+        .min_by_key(|&(_, &work)| work_order(db, work))
     else {
         return;
     };
     let mut names = Vec::new();
-    for &site in walk.iter().cycle().skip(start).take(walk.len()) {
-        if site == first && !names.is_empty() {
+    for &work in walk.iter().cycle().skip(start).take(walk.len()) {
+        if same_work(work) == same_work(first) && !names.is_empty() {
             break;
         }
-        names.push(site_function_name(db, site));
+        names.push(work.name(db));
     }
-    names.push(site_function_name(db, first));
+    names.push(first.name(db));
     let limit = db.execution_policy().max_evaluation_nesting;
     let note = format!(
         "nesting: {} (more than {})",
         chain_note(&names, true),
         levels(limit)
     );
-    report(db, nesting_diagnostic(db, first, note));
+    let span = match first {
+        Work::Site(site) => site_span(db, site),
+        Work::Memo(_, call) => call,
+    };
+    report(db, nesting_diagnostic_at(db, span, note));
     let state = db.evaluation_state();
-    for site in walk {
-        state.memoize_value(site, SiteMemo::failed(EvaluationFailure::Failed));
+    for work in walk {
+        match work {
+            Work::Site(site) => {
+                state.memoize_value(site, SiteMemo::failed(EvaluationFailure::Failed));
+            }
+            // The entry fails without a diagnostic of its own, so that the
+            // retry ends; the chain is reported above.
+            Work::Memo(id, _) => db.memos().fail(id, Vec::new()),
+        }
+    }
+}
+
+/// `work` without the call of a memo entry, which the window does not
+/// know: the identity of the evaluation.
+const fn same_work(work: Work) -> Work {
+    match work {
+        Work::Site(_) => work,
+        Work::Memo(id, _) => Work::Memo(id, None),
+    }
+}
+
+/// The key that orders the evaluations of a long cycle by source position
+/// (see [`source_order`]); a miss by its call.
+fn work_order(db: &Database, work: Work) -> (bool, Option<TextSize>) {
+    match work {
+        Work::Site(site) => source_order(db, site),
+        Work::Memo(_, call) => {
+            call.map_or((true, None), |span| (false, Some(span.range().start())))
+        }
     }
 }
 
@@ -1690,11 +1808,11 @@ fn perform(db: &Database, site: EvaluationSite, via: Option<Step>) -> Result<Sit
     // instead of deferring (see `run_block`).
     if u32::try_from(state.depth()).map_or(true, |depth| depth >= limit) {
         let window = state.evaluations();
-        return Err(Stop::Deferred(Deferral {
-            site,
+        return Err(Stop::Deferred(Box::new(Deferral {
+            work: Work::Site(site),
             instance: db.current_instance(),
             window,
-        }));
+        })));
     }
     let unit = unit_name(db, site);
     let id = state.push(Activity::Evaluate(site, db.current_instance()));
@@ -1734,11 +1852,11 @@ fn perform_header(
     let limit = db.execution_policy().max_evaluation_nesting;
     if limit != 0 && u32::try_from(state.depth()).map_or(true, |depth| depth >= limit) {
         let window = state.evaluations();
-        return Err(Stop::Deferred(Deferral {
-            site,
+        return Err(Stop::Deferred(Box::new(Deferral {
+            work: Work::Site(site),
             instance: db.current_instance(),
             window,
-        }));
+        })));
     }
     let unit = unit_name(db, site);
     let id = state.push(Activity::Evaluate(site, db.current_instance()));
@@ -1828,7 +1946,7 @@ fn run_site(
         Ok((value, served)) => SiteMemo {
             result: Ok(value),
             height: served.height.saturating_add(1),
-            deepest: served.function,
+            deepest: served.deep,
             unit: None,
         },
         Err(Run::Stop(stop)) => {
@@ -2076,18 +2194,19 @@ fn run_block_unit(
         state.abandon(id);
         return match stop {
             Stop::Canceled => BlockRunResult::Canceled,
-            Stop::Deferred(Deferral { site, window, .. }) => {
+            Stop::Deferred(deferral) => {
+                let Deferral { work, window, .. } = *deferral;
                 let mut names = vec![name];
-                names.extend(window.iter().map(|&site| site_function_name(db, site)));
-                names.push(site_function_name(db, site));
+                names.extend(window.iter().map(|&work| work.name(db)));
+                names.push(work.name(db));
                 let depth = u32::try_from(names.len()).unwrap_or(u32::MAX);
                 let note = format!("nesting: {} ({})", chain_note(&names, false), levels(depth));
                 BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)])
             }
         };
     }
-    if let Some(function) = host.too_deep.get() {
-        let note = too_deep_note(db, name, Some(function));
+    if let Some(deep) = host.too_deep.get() {
+        let note = too_deep_note(db, name, Some(deep));
         finish(db, id);
         return BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)]);
     }
@@ -2153,23 +2272,25 @@ enum Run {
     /// The interpreter failed, with the reason that the host recorded if it
     /// rejected an intrinsic request.
     Evaluate(EvaluationError, Option<Rejection>),
-    /// The host served a function whose height is at least the nesting
-    /// limit, so the evaluation would be nested more deeply than the limit
-    /// allows; the host stopped the run there.
-    TooDeep(FunctionId),
+    /// The host served a function or memo entry whose height is at least
+    /// the nesting limit, so the evaluation would be nested more deeply than
+    /// the limit allows; the host stopped the run there.
+    TooDeep(Deep),
     /// The evaluation was abandoned: the interpreter stopped because the
     /// cancellation flag is set, or a BIR build that the host started was
     /// canceled or deferred an evaluation.
     Stop(Stop),
 }
 
-/// The function with the largest height that the host served to a run.
+/// The function or memo entry with the largest height that the host
+/// served to a run.
 #[derive(Clone, Copy, Default, Debug)]
 struct Served {
-    /// The largest height of a served function, `0` if there is none.
+    /// The largest height of a served function or entry, `0` if there is
+    /// none.
     height: u32,
-    /// The served function with that height, if it is above zero.
-    function: Option<FunctionId>,
+    /// The served function or entry with that height, if it is above zero.
+    deep: Option<Deep>,
 }
 
 /// Builds the unit of `site`, named `unit`, evaluates it with the
@@ -2185,22 +2306,35 @@ fn run(
     built: &mut Option<Rc<Function>>,
 ) -> Result<(Value, Served), Run> {
     let unit = Rc::clone(built.insert(Rc::new(bir::unit(db, site, unit).map_err(Run::Build)?)));
-    let mut host = SemaHost::new(db, Some(db.execution_policy().max_evaluation_nesting));
     let owner = db
         .current_instance()
         .map_or(crate::created::Owner::Site(site), |handle| {
             crate::created::Owner::Instance(handle, site)
         });
+    run_unit(db, unit, owner).0
+}
+
+/// Evaluates the built unit `unit` of the unit `owner` with the database's
+/// execution policy (see [`run`]); also returns whether the run failed
+/// through a failure that is not cached in a memo entry (see
+/// [`SemaHost::uncached`]).
+fn run_unit(
+    db: &Database,
+    unit: Rc<Function>,
+    owner: crate::created::Owner,
+) -> (Result<(Value, Served), Run>, bool) {
+    let mut host = SemaHost::new(db, Some(db.execution_policy().max_evaluation_nesting));
     host.creation = crate::created::Run::new(Some(owner));
     let result = backseat_interpreter::evaluate(&host, unit, db.execution_policy());
     host.finish_creations();
+    let uncached = host.uncached.get();
     if let Some(stop) = host.stop.take() {
-        return Err(Run::Stop(stop));
+        return (Err(Run::Stop(stop)), uncached);
     }
-    if let Some(function) = host.too_deep.get() {
-        return Err(Run::TooDeep(function));
+    if let Some(deep) = host.too_deep.get() {
+        return (Err(Run::TooDeep(deep)), uncached);
     }
-    match result {
+    let result = match result {
         Ok(value) => Ok((value, host.served.get())),
         Err(Stopped::Failed(error)) => Err(Run::Evaluate(error, host.rejection.take())),
         // The interpreter saw the flag, or the host refused a request with
@@ -2209,7 +2343,8 @@ fn run(
         Err(Stopped::Abandoned { stack }) => {
             Err(Run::Evaluate(abandoned_without_reason(stack), None))
         }
-    }
+    };
+    (result, uncached)
 }
 
 /// The failure of the evaluation `id` of `site` (unit `unit`), requested by
@@ -2800,11 +2935,7 @@ fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnos
 ///
 /// The note names the function containing each evaluation of the longest
 /// chain, starting with `site`.
-fn too_deep_diagnostic(
-    db: &Database,
-    site: EvaluationSite,
-    served: Option<FunctionId>,
-) -> Diagnostic {
+fn too_deep_diagnostic(db: &Database, site: EvaluationSite, served: Option<Deep>) -> Diagnostic {
     let note = too_deep_note(db, site_function_name(db, site), served);
     nesting_diagnostic(db, site, note)
 }
@@ -2813,23 +2944,35 @@ fn too_deep_diagnostic(
 /// the host served the function `served` whose height is at least the
 /// nesting limit (see [`too_deep_diagnostic`]): the chain from `first`
 /// along the deepest evaluations, and its levels.
-fn too_deep_note(db: &Database, first: String, served: Option<FunctionId>) -> String {
+fn too_deep_note(db: &Database, first: String, served: Option<Deep>) -> String {
     let state = db.evaluation_state();
+    let height = |deep: Deep| match deep {
+        Deep::Function(function) => state.bir_memo(function).map(|memo| memo.height),
+        Deep::Memo(id) => db.memos().height(id).map(|(height, _)| height),
+    };
     let depth = served
-        .and_then(|function| state.bir_memo(function))
-        .map_or(1, |memo| memo.height.saturating_add(1));
+        .and_then(height)
+        .map_or(1, |height| height.saturating_add(1));
     let mut names = vec![first];
     let mut next = served;
     // The heights decrease along the chain, so it has `depth` evaluations;
     // the bound only guards against an inconsistent memo.
-    while let Some(function) = next
+    while let Some(deep) = next
         && u32::try_from(names.len()).is_ok_and(|count| count < depth)
     {
-        let Some(deepest) = state.bir_memo(function).and_then(|memo| memo.deepest) else {
-            break;
-        };
-        names.push(site_function_name(db, deepest));
-        next = state.site_memo(deepest).and_then(|memo| memo.deepest);
+        match deep {
+            Deep::Function(function) => {
+                let Some(deepest) = state.bir_memo(function).and_then(|memo| memo.deepest) else {
+                    break;
+                };
+                names.push(site_function_name(db, deepest));
+                next = state.site_memo(deepest).and_then(|memo| memo.deepest);
+            }
+            Deep::Memo(id) => {
+                names.push(crate::memo::factory_name(db, id));
+                next = db.memos().height(id).and_then(|(_, deepest)| deepest);
+            }
+        }
     }
     let chain = chain_note(&names, false);
     format!("nesting: {chain} ({})", levels(depth))
@@ -2898,8 +3041,15 @@ struct SemaHost<'db> {
     served: Cell<Served>,
     /// Why a BIR build that the host started stopped without a result.
     stop: RefCell<Option<Stop>>,
-    /// The served function whose height reaches the nesting limit.
-    too_deep: Cell<Option<FunctionId>>,
+    /// The served function or memo entry whose height reaches the nesting
+    /// limit.
+    too_deep: Cell<Option<Deep>>,
+    /// Whether the run failed through a failure that a memo entry does not
+    /// cache (decision 0022-factories-and-identity, §8): a nested miss
+    /// failed through the nesting limit, or its failure was not cached for
+    /// that reason. A miss whose run fails with this flag records nothing
+    /// either.
+    uncached: Cell<bool>,
     /// Why the host rejected an intrinsic request with
     /// [`Refusal::Rejected`], for the diagnostic of the failed run.
     rejection: RefCell<Option<Rejection>>,
@@ -2932,6 +3082,7 @@ impl<'db> SemaHost<'db> {
             served: Cell::default(),
             stop: RefCell::default(),
             too_deep: Cell::default(),
+            uncached: Cell::default(),
             rejection: RefCell::default(),
             block: None,
             creation: crate::created::Run::new(None),
@@ -2956,17 +3107,34 @@ impl<'db> SemaHost<'db> {
     /// Serves the checked BIR `memo` of `function`, unless its height
     /// reaches the nesting limit.
     fn serve(&self, function: FunctionId, memo: &BirMemo) -> Result<(), HostError> {
-        if self.limit.is_some_and(|limit| memo.height >= limit) {
-            self.too_deep.set(Some(function));
+        self.serve_deep(Deep::Function(function), memo.height)
+    }
+
+    /// Serves the function or memo entry `deep` with the nesting height
+    /// `height`, unless the height reaches the nesting limit.
+    fn serve_deep(&self, deep: Deep, height: u32) -> Result<(), HostError> {
+        if self.limit.is_some_and(|limit| height >= limit) {
+            self.too_deep.set(Some(deep));
             return Err(HostError::Abandoned);
         }
-        if memo.height > self.served.get().height {
+        if height > self.served.get().height {
             self.served.set(Served {
-                height: memo.height,
-                function: Some(function),
+                height,
+                deep: Some(deep),
             });
         }
         Ok(())
+    }
+
+    /// The host error of the stop `stop` of an operation that the host
+    /// started, which is recorded in [`stop`](Self::stop).
+    fn stopped(&self, stop: Stop) -> HostError {
+        let error = match stop {
+            Stop::Canceled => HostError::Canceled,
+            Stop::Deferred(_) => HostError::Abandoned,
+        };
+        self.stop.replace(Some(stop));
+        error
     }
 }
 
@@ -3101,6 +3269,273 @@ impl Host for SemaHost<'_> {
     ) -> Result<TokenSequenceHandle, HostError> {
         splice::splice(self.db, literal, values).map_err(|failure| self.refuse(failure))
     }
+
+    /// Serves a call of the memoized factory `factory` with the arguments
+    /// `args` (decision 0022-factories-and-identity, §8): logs the call,
+    /// returns the recorded type of a hit, fails at once for a failed entry
+    /// and rejects a re-entry with the same key; a miss runs the factory as
+    /// a nested evaluation ([`miss`]).
+    fn memoize(
+        &self,
+        factory: FuncId,
+        args: &[Value],
+        call: Option<Span>,
+    ) -> Result<TypeHandle, HostError> {
+        let db = self.db;
+        let Some(function) = db.function_of_now(factory) else {
+            return Err(Refusal::Internal(format!("the factory {factory} is unknown")).into());
+        };
+        let memos = db.memos();
+        let id = memos
+            .intern(MemoKey {
+                factory: function,
+                args: args.to_vec(),
+            })
+            .ok_or_else(|| {
+                HostError::from(Refusal::Internal("the memo table is full".to_owned()))
+            })?;
+        if let Some((key, position)) = self.creation.next_memo_call() {
+            memos.record_use(key, id, position, call);
+        }
+        match memos.state(id) {
+            Some(EntryState::Complete { handle, height, .. }) => {
+                self.serve_deep(Deep::Memo(id), height)?;
+                Ok(handle)
+            }
+            Some(EntryState::Failed { .. }) => Err(Refusal::HasErrors.into()),
+            Some(EntryState::Running { .. }) => Err(self.refuse((
+                Refusal::Rejected,
+                Some(Rejection::Reentry(Box::new(crate::memo::Reentry {
+                    start: id,
+                    calls: vec![(id, call)],
+                    stack: None,
+                }))),
+            ))),
+            None => {
+                let missed = miss(db, id, call).map_err(|stop| self.stopped(stop))?;
+                if missed.uncached {
+                    self.uncached.set(true);
+                }
+                let handle = missed.result.map_err(|failure| self.refuse(failure))?;
+                let (height, _) = memos.height(id).unwrap_or((1, None));
+                self.serve_deep(Deep::Memo(id), height)?;
+                Ok(handle)
+            }
+        }
+    }
+}
+
+/// The outcome of the miss of a memo entry.
+struct Missed {
+    /// The recorded type, or why the call fails: without a diagnostic of its
+    /// own, or as a re-entry that continues to the outer miss.
+    result: Result<TypeHandle, IntrinsicFailure>,
+    /// Whether the failure is not cached (see [`SemaHost::uncached`]).
+    uncached: bool,
+}
+
+impl Missed {
+    /// A miss that failed with `result`, not cached if `uncached`.
+    const fn failed(result: IntrinsicFailure, uncached: bool) -> Self {
+        Self {
+            result: Err(result),
+            uncached,
+        }
+    }
+}
+
+/// Runs the miss of the memo entry `id`, called at `call` (decision
+/// 0022-factories-and-identity, §8): the factory with the entry's
+/// arguments, as a nested evaluation with its own budgets that owns its
+/// creations, and records the result.
+///
+/// A miss that would start on a full active stack is deferred, so that the
+/// deferral performs it from an empty stack; inside a block's run, the
+/// deferral reaches the run, which fails with `E0044`. A failed miss
+/// records a failed entry with the diagnostics of the failure, reported
+/// without the evaluation's site label; the call fails without a
+/// diagnostic. A failure through the nesting limit (`E0044` at the call)
+/// and a stop record nothing.
+///
+/// # Errors
+///
+/// Returns [`Stop::Canceled`] if the flag is set, [`Stop::Deferred`] if the
+/// active stack is full, or the stop of the run.
+fn miss(db: &Database, id: MemoId, call: Option<Span>) -> Result<Missed, Stop> {
+    let failed = Missed::failed;
+    if db.execution_policy().cancellation.is_canceled() {
+        return Err(Stop::Canceled);
+    }
+    let state = db.evaluation_state();
+    let memos = db.memos();
+    let limit = db.execution_policy().max_evaluation_nesting;
+    if limit == 0 {
+        let note = format!(
+            "nesting: {} ({})",
+            crate::memo::factory_name(db, id),
+            levels(1)
+        );
+        report(db, nesting_diagnostic_at(db, call, note));
+        return Ok(failed((Refusal::HasErrors, None), true));
+    }
+    if u32::try_from(state.depth()).map_or(true, |depth| depth >= limit) {
+        return Err(Stop::Deferred(Box::new(Deferral {
+            work: Work::Memo(id, call),
+            instance: None,
+            window: state.evaluations(),
+        })));
+    }
+    let Some(key) = memos.key(id) else {
+        return Ok(failed(
+            (
+                Refusal::Internal(format!("the memo entry {} is unknown", id.index())),
+                None,
+            ),
+            true,
+        ));
+    };
+    let Some(factory) = func_id(db, key.factory) else {
+        let description = format!("the factory of the memo entry {} has no ID", id.index());
+        return Ok(failed((Refusal::Internal(description), None), true));
+    };
+    let unit = match bir::memo_unit(db, factory, &key.args) {
+        Ok(unit) => Rc::new(unit),
+        Err(BuildFailure::Internal(error)) => {
+            return Ok(failed((Refusal::Internal(error.to_string()), None), true));
+        }
+        Err(BuildFailure::CalleeSignatureErrors | BuildFailure::MissingValue) => {
+            memos.fail(id, Vec::new());
+            return Ok(failed((Refusal::HasErrors, None), false));
+        }
+    };
+    memos.start(id);
+    let activity = state.push(Activity::Memo(id));
+    let (result, uncached) =
+        db.with_instance(None, || run_unit(db, unit, crate::created::Owner::Memo(id)));
+    state.pop(activity);
+    let error = match result {
+        Ok((Value::Type(handle), served)) => {
+            memos.complete(id, handle, served.height.saturating_add(1), served.deep);
+            finish(db, activity);
+            return Ok(Missed {
+                result: Ok(handle),
+                uncached: false,
+            });
+        }
+        Ok((value, _)) => {
+            memos.discard(id);
+            let description = format!(
+                "the factory returned `{}`, not a type",
+                Constant::from(value)
+            );
+            return Ok(failed((Refusal::Internal(description), None), true));
+        }
+        Err(Run::Stop(stop)) => {
+            memos.discard(id);
+            state.abandon(activity);
+            return Err(stop);
+        }
+        Err(Run::TooDeep(deep)) => {
+            memos.discard(id);
+            let note = too_deep_note(db, crate::memo::factory_name(db, id), Some(deep));
+            report(db, nesting_diagnostic_at(db, call, note));
+            finish(db, activity);
+            return Ok(failed((Refusal::HasErrors, None), true));
+        }
+        Err(Run::Build(_)) => {
+            memos.fail(id, Vec::new());
+            return Ok(failed((Refusal::HasErrors, None), false));
+        }
+        Err(Run::Evaluate(error, rejection)) => (error, rejection),
+    };
+    finish(db, activity);
+    if uncached {
+        memos.discard(id);
+        return Ok(failed((Refusal::HasErrors, None), true));
+    }
+    Ok(failed_miss(db, id, call, error))
+}
+
+/// Records the failure of the miss of the memo entry `id`, called at
+/// `call`, whose run failed with `error` and `rejection`: the diagnostics
+/// of a cached failure, nothing for a cycle or an internal error, which are
+/// not cached, and for a re-entry its report at the entry that it
+/// re-entered, or its continuation to the outer miss.
+fn failed_miss(
+    db: &Database,
+    id: MemoId,
+    call: Option<Span>,
+    (error, rejection): (EvaluationError, Option<Rejection>),
+) -> Missed {
+    let failed = Missed::failed;
+    let memos = db.memos();
+    let diagnostics = match &error.kind {
+        EvaluationErrorKind::Host(Refusal::HasErrors) => Vec::new(),
+        // A cycle through the miss fails its members; the miss records
+        // nothing and continues the cycle to its caller.
+        EvaluationErrorKind::Host(Refusal::Cycle { chain }) => {
+            memos.discard(id);
+            return failed(
+                (
+                    Refusal::Cycle {
+                        chain: chain.clone(),
+                    },
+                    None,
+                ),
+                true,
+            );
+        }
+        EvaluationErrorKind::StepBudgetExhausted { .. } => vec![budget_diagnostic_at(
+            db,
+            None,
+            &error,
+            STEP_BUDGET_EXHAUSTED,
+            "this may be an endless loop or a very long computation",
+        )],
+        EvaluationErrorKind::CallDepthExceeded { .. } => vec![budget_diagnostic_at(
+            db,
+            None,
+            &error,
+            CALL_DEPTH_EXCEEDED,
+            "this may be endless recursion",
+        )],
+        EvaluationErrorKind::Host(Refusal::Denied(capability)) => {
+            vec![intrinsics::denied_diagnostic(db, None, &error, capability)]
+        }
+        EvaluationErrorKind::Host(Refusal::Extern(function)) => {
+            vec![extern_call_diagnostic(db, None, &error, *function)]
+        }
+        EvaluationErrorKind::Host(Refusal::Rejected) => match rejection {
+            // A re-entry continues to the miss of the entry that it
+            // re-entered, which reports it.
+            Some(Rejection::Reentry(mut reentry)) => {
+                reentry.record_stack(&error.stack);
+                if reentry.start == id {
+                    crate::memo::report_reentry(db, &reentry);
+                    memos.fail(id, Vec::new());
+                    return failed((Refusal::HasErrors, None), false);
+                }
+                memos.fail(id, Vec::new());
+                reentry.calls.push((id, call));
+                return failed(
+                    (Refusal::Rejected, Some(Rejection::Reentry(reentry))),
+                    false,
+                );
+            }
+            Some(rejection) => intrinsics::rejected_diagnostics(db, None, &error, rejection),
+            None => {
+                memos.discard(id);
+                let error = rejected_without_reason(error);
+                return failed((Refusal::Internal(error.kind.to_string()), None), true);
+            }
+        },
+        EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
+            memos.discard(id);
+            return failed((Refusal::Internal(error.kind.to_string()), None), true);
+        }
+    };
+    memos.fail(id, diagnostics);
+    failed((Refusal::HasErrors, None), false)
 }
 
 #[cfg(test)]
@@ -3212,6 +3647,51 @@ mod tests {
             Ok(CheckedFunctionBir::Built(_))
         ));
         assert_eq!(db.memoized_value(early), Some(Value::I32(1)));
+    }
+
+    /// The factory of the examples of decision 0022, called through its memo
+    /// table by `main`.
+    const MEMOIZED: &str = "function Box(T: Type) ~> Type {\n    class {\n        value: T;\n    }\n}\n\
+                            function main() ~> I32 {\n    comptime same_type(Memoize(Box)(I32), I32)\n}\n";
+
+    #[test]
+    fn a_canceled_miss_records_nothing() {
+        // The flag is set when the host has served `Box` to the miss.
+        let db = database(MEMOIZED);
+        db.cancel_at(CancelPoint::Host(function(&db, "Box")));
+        let main = function(&db, "main");
+        assert_eq!(db.function_bir(main), Err(Canceled));
+        assert_eq!(db.memos().complete_count(), 0);
+        assert_eq!(db.memos().diagnostics(&db), Vec::new());
+
+        // The next call misses again and records the type.
+        reset(&db);
+        assert!(matches!(
+            db.function_bir(main),
+            Ok(CheckedFunctionBir::Built(_))
+        ));
+        assert_eq!(db.memos().complete_count(), 1);
+        assert_eq!(db.creations().count(), 1);
+    }
+
+    #[test]
+    fn a_memoized_factory_runs_once_per_key_across_an_injection() {
+        // The block's run misses; the injection discards the derived results, and the analysis
+        // of the constructed program hits: `Box` created one type in all. With direct calls,
+        // each analysis evaluates the class expression again (and reuses the logged type).
+        let program = |call: &str| {
+            format!(
+                "function Box(T: Type) ~> Type {{\n    class {{\n        value: T;\n    }}\n}}\n\
+                 function probe() ~> I32 {{\n    comptime same_type({call}, I32)\n}}\n\
+                 comptime {{\n    probe();\n    \
+                 inject(`{{ function marker() ~> I32 {{ 0 }} }}`);\n}}\n\
+                 function main() ~> I32 {{\n    probe() \n}}\n"
+            )
+        };
+        let db = database(&program("Memoize(Box)(I32)"));
+        assert_eq!(db.diagnostics().unwrap(), []);
+        assert_eq!(db.creations().count(), 1);
+        assert_eq!(db.memos().complete_count(), 1);
     }
 
     #[test]
@@ -3342,7 +3822,7 @@ mod tests {
             state
                 .site_memo(sites(&db, "f2")[0])
                 .and_then(|memo| memo.deepest),
-            Some(function(&db, "f3"))
+            Some(Deep::Function(function(&db, "f3")))
         );
         assert!(state.stack.active.borrow().is_empty());
         assert!(state.stack.cycles.borrow().is_empty());

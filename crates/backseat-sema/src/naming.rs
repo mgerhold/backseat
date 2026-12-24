@@ -3,8 +3,8 @@
 //!
 //! A name that denotes a type starts with an uppercase letter: a class, a
 //! function or static function whose return type is `Type`, a parameter of
-//! type `Type` and a `comptime let` binding whose value is a `Type` or a
-//! function that returns `Type`. Every other name starts with a lowercase
+//! type `Type` and a `comptime let` binding whose value is a `Type`, a
+//! function that returns `Type` or a memoized factory `Memoize(F)`. Every other name starts with a lowercase
 //! letter: other functions, static functions, parameters and bindings, and
 //! every field, whatever its type.
 //!
@@ -253,7 +253,8 @@ fn check_params(
 
 /// Checks the bindings of the `comptime let` statements of the body `body`
 /// once the types of their initializers are known: a binding whose value
-/// is a `Type` or a function that returns `Type` is uppercase, any other
+/// is a `Type`, a function that returns `Type` or a memoized factory is
+/// uppercase, any other
 /// lowercase.
 fn check_bindings(db: &Database, body: &Block, diagnostics: &mut Vec<Diagnostic>) {
     let ast = db.program_now();
@@ -288,6 +289,12 @@ fn check_binding(db: &Database, binding: BindingId, initializer: ExprId) -> Opti
                 "`{text}` holds the function `{function}`, which returns `Type`"
             )))
         }
+        // A memoized factory returns `Type` (decision
+        // 0022-factories-and-identity, §8).
+        Some(ty @ Type::Memoized(_)) => Rule::Upper(Some(format!(
+            "`{text}` holds {}, which returns `Type`",
+            describe(db, &ty)
+        ))),
         Some(Type::Error) | None => Rule::Unchecked,
         Some(other @ (Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..))) => {
             Rule::Lower(Some(format!(

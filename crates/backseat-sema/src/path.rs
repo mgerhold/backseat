@@ -131,6 +131,7 @@ pub(crate) fn path_callable(db: &Database, path: ExprId) -> Option<Callable> {
         | Type::Function(_)
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
+        | Type::Memoized(_)
         | Type::Error => None,
     }
 }
@@ -358,6 +359,7 @@ fn check_name(db: &Database, left: TypeExprId, name: &Ident) -> Option<Diagnosti
         | Type::Function(_)
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
+        | Type::Memoized(_)
         | Type::Error => {
             return Some(
                 with_primary(

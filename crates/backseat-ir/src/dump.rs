@@ -15,6 +15,33 @@ use crate::ty::{Constant, Type, TypeHandle};
 /// handle, or `None` to show the handle itself (`type0`).
 type TypeNames<'a> = &'a dyn Fn(TypeHandle) -> Option<String>;
 
+/// The names of the functions that memoized factories refer to: the name of
+/// a function, or `None` to show its ID (`Memoize(fn0)`).
+type FunctionNames<'a> = &'a dyn Fn(FuncId) -> Option<String>;
+
+/// The names a dump shows instead of handles and IDs.
+#[derive(Clone, Copy)]
+struct Names<'a> {
+    /// The names of the types of type constants.
+    types: TypeNames<'a>,
+    /// The names of the factories of memoized factories.
+    functions: FunctionNames<'a>,
+}
+
+impl Names<'_> {
+    /// The type `ty` as the dump shows it: a memoized factory with the name
+    /// of its function, `Memoize(Box)`.
+    fn ty(self, ty: Type) -> String {
+        match ty {
+            Type::Memoized(function) => (self.functions)(function)
+                .map_or_else(|| ty.to_string(), |name| format!("Memoize({name})")),
+            Type::I32 | Type::Unit | Type::TokenSequence | Type::Type | Type::Function(_) => {
+                ty.to_string()
+            }
+        }
+    }
+}
+
 impl Program {
     /// Returns the textual dump of the program.
     ///
@@ -83,9 +110,27 @@ impl Function {
     /// §13); one that `names` does not name shows its handle.
     #[must_use]
     pub fn dump_with_type_names(&self, names: impl Fn(TypeHandle) -> Option<String>) -> String {
+        self.dump_with_names(names, |_| None)
+    }
+
+    /// Returns the [dump](Function::dump) of the function on its own with
+    /// the type constants named by `types`, like
+    /// [`dump_with_type_names`](Self::dump_with_type_names), and the
+    /// factories of memoized factories named by `functions`:
+    /// `const Memoize(Box)` instead of `const Memoize(fn0)` (decision
+    /// 0022-factories-and-identity, §10).
+    #[must_use]
+    pub fn dump_with_names(
+        &self,
+        types: impl Fn(TypeHandle) -> Option<String>,
+        functions: impl Fn(FuncId) -> Option<String>,
+    ) -> String {
         DumpedFunction {
             function: self,
-            names: &names,
+            names: Names {
+                types: &types,
+                functions: &functions,
+            },
         }
         .to_string()
     }
@@ -95,8 +140,9 @@ impl Function {
 struct DumpedFunction<'a> {
     /// The dumped function.
     function: &'a Function,
-    /// The names of the types of its type constants.
-    names: TypeNames<'a>,
+    /// The names of the types of its type constants and of the factories
+    /// of its memoized factories.
+    names: Names<'a>,
 }
 
 impl fmt::Display for DumpedFunction<'_> {
@@ -105,21 +151,35 @@ impl fmt::Display for DumpedFunction<'_> {
     }
 }
 
-/// An operand formatted with the names of the types of its type constants:
-/// `const I32: Type` instead of `const type0: Type`.
+/// An operand formatted with the names of the types of its type constants
+/// and of the factories of its memoized factories: `const I32: Type` instead
+/// of `const type0: Type`, `const Memoize(Box)` instead of
+/// `const Memoize(fn0)`.
 struct NamedOperand<'a> {
     /// The operand.
     operand: Operand,
-    /// The names of the types.
-    names: TypeNames<'a>,
+    /// The names of the types and functions.
+    names: Names<'a>,
 }
 
 impl fmt::Display for NamedOperand<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Operand::Constant(Constant::Type(handle)) = self.operand
-            && let Some(name) = (self.names)(handle)
-        {
-            return write!(f, "const {name}: {}", Type::Type);
+        match self.operand {
+            Operand::Constant(Constant::Type(handle)) => {
+                if let Some(name) = (self.names.types)(handle) {
+                    return write!(f, "const {name}: {}", Type::Type);
+                }
+            }
+            Operand::Constant(Constant::Memoized(function)) => {
+                return write!(f, "const {}", self.names.ty(Type::Memoized(function)));
+            }
+            Operand::Constant(
+                Constant::I32(_)
+                | Constant::Unit
+                | Constant::TokenSequence(_)
+                | Constant::Function(_),
+            )
+            | Operand::Copy(_) => {}
         }
         self.operand.fmt(f)
     }
@@ -142,7 +202,16 @@ fn write_program(
     program: &Program,
     notes: &dyn Fn(FuncId) -> Option<String>,
 ) -> fmt::Result {
-    let names = |handle| program.type_name(handle).map(str::to_owned);
+    let types = |handle| program.type_name(handle).map(str::to_owned);
+    let functions = |id| {
+        program
+            .function(id)
+            .map(|function| function.name().to_owned())
+    };
+    let names = Names {
+        types: &types,
+        functions: &functions,
+    };
     for (id, entry) in program.entries() {
         if id != FuncId::new(0) {
             writeln!(f)?;
@@ -150,7 +219,7 @@ fn write_program(
         let note = notes(id);
         match entry {
             Entry::Function(function) => {
-                write_function(f, Some(id), function, note.as_deref(), &names)?;
+                write_function(f, Some(id), function, note.as_deref(), names)?;
             }
             Entry::Extern(function) => write_extern_function(f, id, function, note.as_deref())?,
         }
@@ -187,13 +256,14 @@ fn write_extern_function(
 /// has no ID: its signature, followed by the comment `note` if there is
 /// one, its locals, and its blocks. Each parameter local is marked with a
 /// comment and, if it has one, its source name: `local %1: I32 // parameter
-/// c`. Type constants are shown with the names of `names`.
+/// c`. Type constants and memoized factories are shown with the names of
+/// `names`.
 fn write_function(
     f: &mut fmt::Formatter<'_>,
     id: Option<FuncId>,
     function: &Function,
     note: Option<&str>,
-    names: TypeNames<'_>,
+    names: Names<'_>,
 ) -> fmt::Result {
     // The locals are the return place, the parameters and all other locals.
     let param_count = function.params().count();
@@ -206,9 +276,9 @@ fn write_function(
         if index > 0 {
             f.write_str(", ")?;
         }
-        write!(f, "{local}: {}", decl.ty())?;
+        write!(f, "{local}: {}", names.ty(decl.ty()))?;
     }
-    write!(f, ") ~> {} {{", function.return_type())?;
+    write!(f, ") ~> {} {{", names.ty(function.return_type()))?;
     if let Some(note) = note {
         write!(f, " // {note}")?;
     }
@@ -217,10 +287,10 @@ fn write_function(
         f,
         "    local {}: {} // return place",
         LocalId::RETURN_PLACE,
-        function.return_type()
+        names.ty(function.return_type())
     )?;
     for (index, (local, decl)) in function.locals().skip(1).enumerate() {
-        write!(f, "    local {local}: {}", decl.ty())?;
+        write!(f, "    local {local}: {}", names.ty(decl.ty()))?;
         if index < param_count {
             f.write_str(" // parameter")?;
             if let Some(name) = decl.name() {
@@ -236,12 +306,13 @@ fn write_function(
 }
 
 /// Writes the block `block` with ID `id`: its label, statements and
-/// terminator, with the type constants named by `names`.
+/// terminator, with the type constants and memoized factories named by
+/// `names`.
 fn write_block(
     f: &mut fmt::Formatter<'_>,
     id: BlockId,
     block: &BasicBlock,
-    names: TypeNames<'_>,
+    names: Names<'_>,
 ) -> fmt::Result {
     writeln!(f, "    {id}:")?;
     for statement in &block.statements {
@@ -307,8 +378,8 @@ fn write_block(
 }
 
 /// Writes the arguments `args` of a call, separated by commas, with the
-/// type constants named by `names`.
-fn write_args(f: &mut fmt::Formatter<'_>, args: &[Operand], names: TypeNames<'_>) -> fmt::Result {
+/// type constants and memoized factories named by `names`.
+fn write_args(f: &mut fmt::Formatter<'_>, args: &[Operand], names: Names<'_>) -> fmt::Result {
     for (index, &operand) in args.iter().enumerate() {
         if index > 0 {
             f.write_str(", ")?;
