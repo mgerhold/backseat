@@ -8,6 +8,7 @@
 //! rendered diagnostics are compared with reviewed `insta` snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
+#[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
 use backseat_ast::{Expr, ExprId, FunctionId, Stmt, StmtId, TypeExprId};
@@ -673,22 +674,45 @@ fn a_cycle_closed_twice_is_reported_once_as_detected() {
 
 #[test]
 fn header_sites_nest_under_the_nesting_limit() {
-    // The site of `f` calls `Pick`, whose body evaluates a site that calls `Inner`, whose header
-    // site needs one more level.
-    let text = "function Inner() ~> Type { I32 }\n\
-                function g(x: Inner()) ~> I32 { x }\n\
-                function Pick() ~> Type { comptime let y = g(1); I32 }\n\
-                function f(x: Pick()) ~> I32 { x }\n\
-                function main() ~> I32 { f(1) }\n";
-    let analyzed = Analyzed::parse("types.bs", text);
-    analyzed.assert_builds();
-    let mut analyzed = Analyzed::parse("types.bs", text);
-    analyzed.db.set_execution_policy(ExecutionPolicy {
-        max_evaluation_nesting: 1,
-        ..ExecutionPolicy::default()
-    });
+    // The site of `f` calls `Pick`, whose body evaluates a site that calls `g`, whose header
+    // site calls `Inner`: with `h`, which is not compile-time-only, its `comptime let` is a site
+    // of its own, one more level, and the program is `E0044` with a nesting limit of 1.
+    let nested = "function Inner() ~> Type { I32 }\n\
+                  function g(x: Inner()) ~> I32 { x }\n\
+                  function h() ~> I32 { comptime let y = g(1); comptime y }\n\
+                  function Pick() ~> Type { h(); I32 }\n\
+                  function f(x: Pick()) ~> I32 { x }\n\
+                  function main() ~> I32 { f(1) }\n";
+    // Before #337, the `comptime let` directly in `Pick` was such a site too. `Pick` is
+    // compile-time-only, so its `comptime let` is now evaluated per call, as part of the site of
+    // `f`, and is no level of its own (decision 0022-factories-and-identity, §1); the header site
+    // of `g` is evaluated at the root, so the program is valid with the same limit.
+    let per_call = "function Inner() ~> Type { I32 }\n\
+                    function g(x: Inner()) ~> I32 { x }\n\
+                    function Pick() ~> Type { comptime let y = g(1); I32 }\n\
+                    function f(x: Pick()) ~> I32 { x }\n\
+                    function main() ~> I32 { f(1) }\n";
+    let limited = |text: &str| {
+        let mut analyzed = Analyzed::parse("types.bs", text);
+        analyzed.db.set_execution_policy(ExecutionPolicy {
+            max_evaluation_nesting: 1,
+            ..ExecutionPolicy::default()
+        });
+        analyzed
+    };
+    for text in [nested, per_call] {
+        Analyzed::parse("types.bs", text).assert_builds();
+    }
+    let analyzed = limited(nested);
     assert_eq!(analyzed.codes(), ["E0044"], "{}", analyzed.rendered());
     insta::assert_snapshot!(analyzed.rendered());
+    let analyzed = limited(per_call);
+    assert_eq!(
+        analyzed.codes(),
+        Vec::<&str>::new(),
+        "{}",
+        analyzed.rendered()
+    );
 }
 
 #[test]
@@ -724,9 +748,12 @@ fn type_in_an_extern_signature_is_e0053() {
 }
 
 #[test]
-fn anonymous_classes_are_not_supported_yet() {
+fn anonymous_classes_create_types() {
     // Before #332, `check` accepted such functions and `build` failed with the internal error
-    // `E0034` (regression test). Anonymous classes are #337's; paths are checked since #333.
+    // `E0034` (regression test). Until #337, anonymous classes were the interim `E0023`; now a
+    // class expression as a parameter type creates a class, a class value (`E0058`), one in a
+    // function that is not called creates nothing, and one as a field type creates the field's
+    // type.
     let analyzed = Analyzed::parse(
         "types.bs",
         "function g(x: class { }) ~> I32 { 0 }\n\
@@ -734,29 +761,8 @@ fn anonymous_classes_are_not_supported_yet() {
          class Outer { inner: class { x: I32; }; }\n\
          function main() ~> I32 { g(2) }\n",
     );
-    assert_eq!(analyzed.codes(), ["E0023", "E0023", "E0023"]);
-    let messages: Vec<&str> = analyzed
-        .db
-        .diagnostics()
-        .unwrap()
-        .iter()
-        .map(backseat_diagnostics::Diagnostic::message)
-        .collect();
-    assert_eq!(messages, ["anonymous classes are not supported yet"; 3]);
-    // Each anonymous class is labeled at its keyword.
-    let labeled: Vec<(u32, &str)> = analyzed
-        .db
-        .diagnostics()
-        .unwrap()
-        .iter()
-        .map(|diagnostic| {
-            let span = diagnostic.primary_label().unwrap().span();
-            (analyzed.position(span).0, analyzed.text(span))
-        })
-        .collect();
-    assert_eq!(labeled, [(1, "class"), (2, "class"), (3, "class")]);
+    assert_eq!(analyzed.codes(), ["E0058"], "{}", analyzed.rendered());
     assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
-    insta::assert_snapshot!(analyzed.rendered());
 }
 
 #[test]
@@ -929,12 +935,12 @@ fn the_type_unit_where_a_unit_value_is_expected_has_a_help() {
 }
 
 #[test]
-fn an_anonymous_class_with_a_syntax_error_is_reported_only_by_it() {
-    // Regression test: the interim `E0023` of an anonymous class came on top of its syntax
-    // error (owner review of #352).
+fn an_anonymous_class_with_a_syntax_error_is_reported_by_it() {
+    // Regression test: no diagnostic about the class came on top of its syntax error (owner
+    // review of #352).
     let analyzed = Analyzed::parse_allowing_syntax_errors(
         "types.bs",
-        "function main() ~> I32 { class { comptime { } }; class { }; 0 }\n\
+        "function main() ~> I32 { comptime let A = class { comptime { } }; 0 }\n\
          function f(x: class { a: I32;\n",
     );
     let diagnostics = analyzed.db.diagnostics().unwrap();
@@ -949,14 +955,11 @@ fn an_anonymous_class_with_a_syntax_error_is_reported_only_by_it() {
                 "E0023",
                 "compile-time blocks in anonymous classes are not supported yet"
             ),
-            ("E0023", "anonymous classes are not supported yet"),
             ("E0022", "unclosed `{`"),
         ],
         "{}",
         analyzed.rendered()
     );
-    // The class without a syntax error is the last one.
-    assert_eq!(analyzed.labels(&diagnostics[1]).0, (1, 50));
 }
 
 #[test]

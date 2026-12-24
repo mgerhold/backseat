@@ -4,7 +4,10 @@
 use std::rc::Rc;
 
 use backseat_base::Span;
-use backseat_ir::{Constant, FuncId, Function, SpliceLiteral, TokenSequenceHandle, TypeHandle};
+use backseat_ir::{
+    ClassLiteral, ClassStep, Constant, FuncId, Function, SpliceLiteral, TokenSequenceHandle,
+    TypeHandle,
+};
 
 use crate::policy::Capability;
 
@@ -129,6 +132,31 @@ pub trait Host {
     fn field_name(&self, ty: TypeHandle, index: i32) -> Result<TokenSequenceHandle, HostError> {
         let _ = (ty, index);
         Err(unsupported("field_name"))
+    }
+
+    /// Serves the step `step` of the creation of a type by the anonymous
+    /// class expression `literal` (decision 0022 §3) with the type values
+    /// `values` (see [`ClassStep`]), and returns the resulting type.
+    ///
+    /// The interpreter calls it for the terminator
+    /// [`TerminatorKind::Class`](backseat_ir::TerminatorKind::Class) with the
+    /// reference that the host chose when it built the BIR.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`HostError`] if the host does not serve the request: a
+    /// creation that fails, such as a class that contains itself, is
+    /// refused with [`Refusal::Rejected`], for which the host records why.
+    /// The default implementation is a host without classes, which refuses
+    /// with [`Refusal::Internal`].
+    fn class(
+        &self,
+        literal: ClassLiteral,
+        step: ClassStep,
+        values: &[TypeHandle],
+    ) -> Result<TypeHandle, HostError> {
+        let _ = (literal, step, values);
+        Err(Refusal::Internal("the host does not support class creation".to_owned()).into())
     }
 }
 

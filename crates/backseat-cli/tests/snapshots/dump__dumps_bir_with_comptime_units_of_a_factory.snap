@@ -1,0 +1,42 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+function fn0 Pair(%1: Type) ~> Type {
+    local %0: Type // return place
+    local %1: Type // parameter T
+    local %2: Type
+    local %3: Type
+    bb0:
+        %2 = class begin class0() on_return bb1
+    bb1:
+        %2 = class member 0 class0(copy %2, copy %1) on_return bb2
+    bb2:
+        %3 = intrinsic FieldType(copy %2, const 0: I32) on_return bb3
+    bb3:
+        %2 = class member 1 class0(copy %2, copy %3) on_return bb4
+    bb4:
+        %0 = class end class0(copy %2) on_return bb5
+    bb5:
+        return
+}
+
+function fn1 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 2: I32
+        return
+}
+
+// compile-time evaluation units
+
+function comptime@9:5() ~> I32 {
+    local %0: I32 // return place
+    local %1: Type
+    bb0:
+        %1 = call const fn0(const I32: Type) on_return bb1
+    bb1:
+        %0 = intrinsic field_count(copy %1) on_return bb2
+    bb2:
+        return
+}

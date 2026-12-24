@@ -1,0 +1,9 @@
+function Box(T: Type) ~> Type {
+    class {
+        Value: T;
+    }
+}
+
+function main() ~> I32 {
+    0
+}

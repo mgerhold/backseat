@@ -1,0 +1,20 @@
+# The members of an anonymous class in a module-level compile-time block follow the naming
+# convention (`E0055`), and the names in its static function bodies are resolved (`E0005`), as in
+# a function (decision 0022-factories-and-identity, §2).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "field `Value` must start with a lowercase letter"
+line = 3
+column = 9
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `missing` in this file"
+line = 6
+column = 13

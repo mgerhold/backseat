@@ -1,6 +1,7 @@
 //! The semantic representation of types.
 
 use backseat_ast::{ClassId, DeclId, ExternFunctionId, FunctionId};
+use backseat_interpreter::TypeHandle;
 
 /// A type, as semantic analysis sees it.
 ///
@@ -46,6 +47,16 @@ pub enum Type {
     /// the signature has the error type there. It may be the type of a
     /// field, and its name used as an expression is a type value.
     Class(ClassId),
+    /// A type created by an evaluation of an anonymous class expression
+    /// (decision 0022-factories-and-identity, §2, §3), identified by its
+    /// handle: every evaluation creates a new type, unless the creation log
+    /// reuses the type of an earlier analysis (§7). It is printed
+    /// `class@L:C`, with `#n` if the expression created more than one type
+    /// (§9).
+    ///
+    /// Like a declared class, it has no values yet: it may be the type of a
+    /// field, and as a parameter type or return type it is `E0058`.
+    Anonymous(TypeHandle),
     /// The type of a bare function name: the function itself as a value.
     ///
     /// Each declared function has its own function type, identified by the
@@ -64,6 +75,12 @@ pub enum Type {
     /// return type. Naming an extern function without calling it is safe
     /// (§4).
     ExternFunction(ExternFunctionId),
+    /// The type of a path that names the static function `function` of the
+    /// type `handle` that an anonymous class expression created (decision
+    /// 0022-factories-and-identity, §6): the function for that type, whose
+    /// signature is known since the type's creation and whose body is
+    /// checked for that type. It is printed `class@L:C::name`.
+    CreatedFunction(FunctionId, TypeHandle),
     /// The type of something whose type could not be determined because of
     /// an error that has already been reported, such as an unknown type name
     /// or an error node of the AST.
@@ -94,8 +111,10 @@ impl Type {
             // A class is reported as a class value (`E0058`) instead.
             Self::I32
             | Self::Class(_)
+            | Self::Anonymous(_)
             | Self::Function(_)
             | Self::ExternFunction(_)
+            | Self::CreatedFunction(..)
             | Self::Error => true,
         }
     }
@@ -106,13 +125,22 @@ impl Type {
         match self {
             Self::Function(function) => Some(Callable::Function(*function)),
             Self::ExternFunction(function) => Some(Callable::Extern(*function)),
+            Self::CreatedFunction(function, handle) => Some(Callable::Created(*function, *handle)),
             Self::I32
             | Self::Unit
             | Self::TokenSequence
             | Self::Type
             | Self::Class(_)
+            | Self::Anonymous(_)
             | Self::Error => None,
         }
+    }
+
+    /// Whether this is a class type, declared or anonymous: a type with
+    /// fields and static functions, which has no values yet (decision
+    /// 0020-classes-and-type-values, §9).
+    pub(crate) const fn is_class(&self) -> bool {
+        matches!(self, Self::Class(_) | Self::Anonymous(_))
     }
 
     /// Whether values of this type exist only during compile-time
@@ -133,13 +161,27 @@ pub(crate) enum Callable {
     Function(FunctionId),
     /// An extern function.
     Extern(ExternFunctionId),
+    /// The static function of an anonymous class for one type that the
+    /// class created (decision 0022-factories-and-identity, §6).
+    Created(FunctionId, TypeHandle),
 }
 
 impl From<Callable> for DeclId {
     fn from(callable: Callable) -> Self {
         match callable {
+            Callable::Function(id) | Callable::Created(id, _) => Self::Function(id),
+            Callable::Extern(id) => Self::ExternFunction(id),
+        }
+    }
+}
+
+impl From<Callable> for Type {
+    /// The type of the function `callable` as a value.
+    fn from(callable: Callable) -> Self {
+        match callable {
             Callable::Function(id) => Self::Function(id),
             Callable::Extern(id) => Self::ExternFunction(id),
+            Callable::Created(id, handle) => Self::CreatedFunction(id, handle),
         }
     }
 }

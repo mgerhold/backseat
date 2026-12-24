@@ -1,0 +1,86 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+function fn0 Box(%1: Type) ~> Type {
+    local %0: Type // return place
+    local %1: Type // parameter T
+    local %2: Type
+    bb0:
+        %2 = class begin class0() on_return bb1
+    bb1:
+        %2 = class member 0 class0(copy %2, copy %1) on_return bb2
+    bb2:
+        %2 = class member 1 class0(copy %2, const I32: Type) on_return bb3
+    bb3:
+        %0 = class end class0(copy %2) on_return bb4
+    bb4:
+        return
+}
+
+function fn1 first() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn3() on_return bb1
+    bb1:
+        return
+}
+
+function fn2 main() ~> I32 {
+    local %0: I32 // return place
+    local %1: I32
+    bb0:
+        %1 = call const fn4() on_return bb1
+    bb1:
+        %0 = call const fn1() on_return bb2
+    bb2:
+        return
+}
+
+function fn3 class@2:5#1::get() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 1: I32
+        return
+}
+
+function fn4 class@2:5#2::get() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 1: I32
+        return
+}
+
+// compile-time evaluation units
+
+function type@12:5() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = call const fn0(const I32: Type) on_return bb1
+    bb1:
+        return
+}
+
+function comptime@16:5() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = call const fn0(const Unit: Type) on_return bb1
+    bb1:
+        return
+}
+
+function class@2:5#1::comptime@6:13() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = intrinsic field_count(const class@2:5#1: Type) on_return bb1
+    bb1:
+        return
+}
+
+function class@2:5#2::comptime@6:13() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = intrinsic field_count(const class@2:5#2: Type) on_return bb1
+    bb1:
+        return
+}

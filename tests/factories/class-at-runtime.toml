@@ -1,0 +1,12 @@
+# An anonymous class expression reachable at runtime is `E0048` (decision
+# 0022-factories-and-identity, §2).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "a class can only be created at compile time"
+line = 2
+column = 5

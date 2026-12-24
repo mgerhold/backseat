@@ -16,6 +16,7 @@ use backseat_diagnostics::Diagnostic;
 use crate::builtins::{self, Builtin};
 use crate::database::{Database, Definition, type_name};
 use crate::path::{THIS_OUTSIDE_CLASS, unknown_type};
+use crate::runtime::in_compile_time_only;
 use crate::scope::{Context, THIS, class_of};
 use crate::ty::{Callable, Type};
 
@@ -88,10 +89,10 @@ fn check_class_values(
         .chain([return_type]);
     for type_expr in types {
         let ty = db.resolve_type_now(type_expr);
-        let Type::Class(_) = ty else {
+        if !ty.is_class() {
             continue;
-        };
-        let name = type_name(ast, &ty).unwrap_or_else(|| "?".to_owned());
+        }
+        let name = type_name(db, &ty).unwrap_or_else(|| "?".to_owned());
         diagnostics.push(
             with_primary(
                 Diagnostic::error("class values are not supported yet").with_code(CLASS_VALUE),
@@ -388,6 +389,7 @@ pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut
         Some(
             Definition::BuiltinType(_)
             | Definition::Class(_)
+            | Definition::AnonymousThis(_)
             | Definition::Binding(_)
             | Definition::Param(_),
         ) => {}
@@ -449,7 +451,9 @@ pub(crate) fn check_name_use(
             )
             .with_help(format!("call it: `{intrinsic}(…)`")),
         ),
-        Some(Definition::Binding(binding)) if context == Context::Runtime => {
+        Some(Definition::Binding(binding))
+            if context == Context::Runtime && !in_compile_time_only(db, id) =>
+        {
             let mut diagnostic = with_primary(
                 Diagnostic::error(format!(
                     "`{name}` is a compile-time-only binding and cannot be used at runtime"
@@ -465,7 +469,9 @@ pub(crate) fn check_name_use(
                 "transfer its value to runtime with `comptime {name}`"
             )))
         }
-        Some(Definition::Param(_)) if context == Context::CompileTime => {
+        Some(Definition::Param(_))
+            if context == Context::CompileTime && !in_compile_time_only(db, id) =>
+        {
             let start = scopes
                 .compile_time_start(id)
                 .and_then(|start| comptime_keyword_span(db, start));
@@ -490,7 +496,70 @@ fn unresolved_name(db: &Database, id: ExprId, name: &str, span: Option<Span>) ->
     if name == THIS {
         return diagnostic.with_note(THIS_OUTSIDE_CLASS);
     }
+    if let Some(diagnostic) = hidden_hint(db, &diagnostic, id, name) {
+        return diagnostic;
+    }
     member_hint(db, diagnostic, id, name)
+}
+
+/// The `E0005` `diagnostic` for the name expression `id`, the name `name`,
+/// in the body of a static function of an anonymous class, with the note
+/// that the name is a parameter or binding of the enclosing code, which the
+/// body cannot see (decision 0022-factories-and-identity, §4), if it is
+/// one. The help to reach the class through `This` is given only if the
+/// hidden name holds a type, where it applies (owner preference 2 on
+/// #337).
+fn hidden_hint(
+    db: &Database,
+    diagnostic: &Diagnostic,
+    id: ExprId,
+    name: &str,
+) -> Option<Diagnostic> {
+    let scopes = db.body_scopes();
+    let Some(crate::scope::Owner::Function(function)) = scopes.owner(id) else {
+        return None;
+    };
+    let ast = db.program_now();
+    let (kind, node, ty): (&str, NodeId, Option<Type>) = match scopes.hidden(function, name)? {
+        Definition::Param(param) => (
+            "a parameter",
+            (*param).into(),
+            ast.param(*param)
+                .map(|param| db.resolve_type_now(param.ty())),
+        ),
+        Definition::Binding(binding) => (
+            "a compile-time binding",
+            (*binding).into(),
+            scopes
+                .initializer(*binding)
+                .and_then(|initializer| db.type_of_now(initializer)),
+        ),
+        Definition::Function(_)
+        | Definition::ExternFunction(_)
+        | Definition::BuiltinType(_)
+        | Definition::Class(_)
+        | Definition::Intrinsic(_)
+        | Definition::AnonymousThis(_) => return None,
+    };
+    let mut current = node;
+    let owner = loop {
+        if let NodeId::Function(owner) = current {
+            break owner;
+        }
+        current = ast.parent(current)?;
+    };
+    let owner = db
+        .function_name_now(owner)
+        .unwrap_or_else(|| "?".to_owned());
+    let diagnostic = diagnostic.clone().with_note(format!(
+        "`{name}` is {kind} of `{owner}`, which the bodies of its class's static functions \
+         cannot see"
+    ));
+    Some(if ty == Some(Type::Type) {
+        diagnostic.with_help("reach the class through `This`, for example `FieldType(This, 0)`")
+    } else {
+        diagnostic
+    })
 }
 
 /// The `E0005` `diagnostic` for the name expression `id`, the name `name`,
@@ -509,8 +578,7 @@ pub(crate) fn member_hint(
     match db.member_now(class, name) {
         Some(MemberId::Function(_)) => diagnostic.with_help(format!("use `This::{name}()`")),
         Some(MemberId::Field(_)) => {
-            let class_name =
-                type_name(db.program_now(), &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
+            let class_name = type_name(db, &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
             diagnostic.with_note(format!(
                 "`{name}` is a field of `{class_name}`; a static function has no object whose \
                  fields it could read"

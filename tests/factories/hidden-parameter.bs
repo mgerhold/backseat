@@ -1,0 +1,13 @@
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+
+        function size() ~> I32 {
+            comptime field_count(T)
+        }
+    }
+}
+
+function main() ~> I32 {
+    0
+}

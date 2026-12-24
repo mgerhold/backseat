@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/factories.rs
+expression: analyzed.rendered()
+---
+[E0048] Error: a type can only be used as a value at compile time
+    ╭─[ factories.bs:4:13 ]
+    │
+  4 │             This;
+    │             ──┬─  
+    │               ╰─── used as a value at runtime here
+    │ 
+ 11 │     Box(I32)::get()
+    │     ───────┬───────  
+    │            ╰───────── `class@2:5::get` is called at runtime here
+    │ 
+    │ Help: a type can be used in a type position or inside `comptime`
+    │ 
+    │ Note: runtime call chain: main → class@2:5::get
+────╯

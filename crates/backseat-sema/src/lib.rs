@@ -602,10 +602,65 @@
 //!   header site that a compile-time block needed are kept with the block's
 //!   other kept diagnostics, labeled "needed when this compile-time block
 //!   runs".
-//! - **Not yet:** anonymous classes in expressions and field types are
-//!   `E0023` (`anonymous classes are not supported yet`) until #337; an
-//!   anonymous class with a syntax error of its own is reported only by that
-//!   error.
+//!
+//! # Anonymous classes and factories
+//!
+//! Decision 0022-factories-and-identity, §1–§5, §9 (#337):
+//!
+//! - **Creation:** an anonymous class expression `class { … }` has type
+//!   `Type`; each evaluation creates a new type ([`Type::Anonymous`]) in
+//!   three steps of the class terminator: the type exists first and `This`
+//!   denotes it, the members are appended in member order with the evaluated
+//!   types of their type positions (a field's type, a static function's
+//!   parameter and return types), and the self-containment check completes
+//!   it. Reflection on a type being created sees the fields appended so far.
+//!   A creation that fails logs nothing, and its type is never returned.
+//! - **Where:** in compile-time contexts, the bodies of compile-time-only
+//!   functions and type positions (a type position with a class expression
+//!   is a site `type@L:C`); reachable at runtime it is `E0048`.
+//! - **Scope of the members:** the member type positions are resolved in the
+//!   scope of the class expression, with the enclosing parameters and
+//!   bindings and `This`; the bodies of its static functions are resolved
+//!   like module-level functions with `This`, and a name that only an
+//!   enclosing parameter or binding has is `E0005` with a note (and a help
+//!   if it holds a type). A path whose left side is the anonymous `This` in a
+//!   member type position is `E0023`. Static errors are reported once, when
+//!   the enclosing function is checked.
+//! - **The creation log:** a creation belongs to the innermost unit that
+//!   evaluates it (a site or a block's run) and is its `k`-th creation of the
+//!   run. A later analysis that reaches the same occurrence with the same
+//!   class expression re-creates the logged type and reuses it if the member
+//!   types are the same handles; otherwise a new type replaces the entry. The
+//!   log belongs to the input revision.
+//! - **Names:** a created type is printed `class@L:C`, with `#n` when the
+//!   class expressions at that source position created several logged types,
+//!   in the fixed order of the owning units in source order, copies of
+//!   injected code by their injection, and occurrences.
+//! - **Compile-time-only functions:** their `comptime` code and `comptime
+//!   let` bindings are evaluated per call, in their own BIR; they have no
+//!   units, and `E0038`, `E0039` and `E0054` are not reported there.
+//! - **Self-containing classes:** a class that contains itself by value is
+//!   `E0061`: for declared classes once per cycle after the last block, for a
+//!   created type at the completion of its creation.
+//! - **Static functions of created types:** a path whose left side is a
+//!   complete created type, also `This` in the bodies of the class's static
+//!   functions, calls the function with the signature from the creation.
+//!   Its body is checked and
+//!   its `comptime` code evaluated once per created type, when it is first
+//!   requested, in a separate analysis per type in which `This` is that type;
+//!   the units of its sites are named `class@L:C#n::comptime@L:C`. A body
+//!   that is never requested is not checked. A diagnostic of such a body has
+//!   the note ``in `get` of `class@2:5#1` ``; identical diagnostics of
+//!   several types are reported once, for the first type. The functions that
+//!   the program calls at runtime are lowered after the declared functions,
+//!   with internal linkage and the symbol `class@L:C#n::get`. Unresolved
+//!   names in such bodies (`E0005`) and the naming convention of the members
+//!   (`E0055`) are checked once, with the code around the class, also for a
+//!   class in a compile-time block.
+//! - **Printed names:** diagnostics, unit names and dumps print created types
+//!   and units as they stand at the end of the analysis: a name is recorded
+//!   as a marker when the diagnostic is created and rendered when the
+//!   diagnostics are reported, so a later creation that adds `#n` is shown.
 //!
 //! # Classes and paths
 //!
@@ -849,7 +904,7 @@
 //! | `E0007` | Type position with a call whose value is not a type (see [Type values](#type-values)) | ``expected a type, found a value of type `I32` ``, ``expected a type, found function `f` `` | the type position: "evaluated at compile time here" | |
 //! | `E0007` | Left side of a path that is not a type (see [Classes and paths](#classes-and-paths)) | ``expected a type, found function `answer` ``, ``expected a type, found a value of type `I32` `` | the left side | |
 //! | `E0059` | Path whose left side has no such static function | ``type `I32` has no static functions`` (note: `only classes have static functions`), ``no static function `seen` in class `Point` `` (note if a field has the name: `` `x` is a field of `Point`, not a static function ``) | the name after `::`: ``not a static function of `Point` `` | |
-//! | `E0023` | Anonymous class in an expression or a field type (until #337) | `anonymous classes are not supported yet` (not for an anonymous class with a syntax error of its own) | the `class` keyword: "not supported yet" | |
+//! | `E0023` | Path whose left side is the `This` of an anonymous class in a member type position (decision 0022-factories-and-identity, §4) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the class is created`) | the left side: "not known before the class is created" | |
 //! | `E0023` | Path that is not called | `paths that are not called are not supported yet` | the path: "not called" | |
 //! | `E0023` | Left side of a path in the body of a compile-time-only function that is not known in advance (rule 39) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the function is called`) | the left side: "not known before the function is called" | |
 //! | `E0057` | Splice of a value of type `Unit`, a function or an extern function (decision 0021-reflection, §6; see [Splices](#splices)) | ``a value of type `Unit` cannot be spliced into a token sequence``, ``the function `main` cannot be spliced into a token sequence`` (note: ``only `I32`, `TokenSequence` and named types can be spliced``) | the splice from `$(` to its `)`: "cannot be spliced" | |
@@ -865,9 +920,17 @@
 //! | `E0048` | A token-sequence literal reachable at runtime | `a token sequence can only be created at compile time` (note: the runtime call chain; help: `create it in a function that only compile-time code calls`) | the literal: "created at runtime here" | as above |
 //! | `E0048` | A call of an intrinsic reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is not `main`, has no parameters and returns `I32`, otherwise the call itself) | the call: "called at runtime here" | as above |
 //! | `E0048` | A call of `inject` reachable at runtime | `` `inject` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a `comptime { … }` block``) | the call: "called at runtime here" | as above |
+//! | `E0048` | An anonymous class expression reachable at runtime (see [Anonymous classes and factories](#anonymous-classes-and-factories)) | `a class can only be created at compile time` (note: the runtime call chain; help: ``create it in a type position, inside `comptime`, or in a function that returns `Type` ``) | the `class` keyword: "created at runtime here" | the calls of the chain |
 //!
 //! The note names the whole chain from `main`, also `main` alone; a chain of
 //! more than eight functions is shortened like the note of `E0044`.
+//!
+//! After the last block, the declared classes that contain themselves are
+//! `E0061` (``class `A` contains itself``), once per strongly connected
+//! component of the containment graph, at the class that comes first in
+//! source order, on its first field on a cycle ("contains `B`"), with a label
+//! on each further field of the shortest cycle ("`B` contains `A` here"), the
+//! note ``cycle: A.b → B.a → A`` and the help of a created type's `E0061`.
 //!
 //! Compile-time evaluation reports (see
 //! [Compile-time evaluation](#compile-time-evaluation)):
@@ -879,6 +942,9 @@
 //! | `E0043` | An evaluation or a block's run exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0044` | An evaluation or a block's run is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, from a block `nesting: comptime@7:1 → f0 → f1 (3 levels)`; help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | |
 //! | `E0056` | `FieldType` or `field_name` with an index out of range (decision 0021-reflection, §1, §10) | ``field index 2 is out of range for `P`, which has 2 fields`` (`has no fields`, `has 1 field`; `so far` while the class has an unfinished block, with a note naming the block if written fields follow it; note `only classes have fields` for another type) | the index argument: "out of range" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
+//! | `E0061` | A created type contains itself (decision 0022-factories-and-identity, §5) | ``class `class@2:5` contains itself`` (note: ``cycle: class@2:5.next → class@2:5``; help: ``a field holds its value directly, so the class would have infinite size; remove the field``) | the type position of the first field of the cycle: "contains `class@2:5`" |
+//! | `E0058` | A class type in a header of a static function of a created type (decision 0022-factories-and-identity, §3) | `class values are not supported yet` | the type position: "a class type" |
+//! | `E0057` | An evaluation or a block's run spliced an anonymous type (decision 0019-milestone-3b-plan, §15) | ``the anonymous type `class@3:5` cannot be spliced: it has no name`` | the splice: "cannot be spliced" |
 //! | `E0057` | An evaluation or a block's run spliced a negative `I32` (decision 0021-reflection, §6; see [Splices](#splices)) | ``a negative value cannot be spliced: `-3` `` (help: `the language has no unary minus yet`) | the splice from `$(` to its `)`: "cannot be spliced" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
 //! | `E0050` | An evaluation or a block's run called an extern function (see [Extern functions](#extern-functions)) | `` `putchar` can't be called at compile time `` (note: `extern functions run only in the native program; the compile-time interpreter cannot call C functions`; help: `call it only from code that runs at runtime`) | the extern call: "called at compile time here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
 //!
@@ -1314,11 +1380,13 @@ mod builtins;
 mod chain;
 mod class;
 mod construct;
+mod created;
 mod database;
 mod entry_point;
 mod environment;
 mod evaluation;
 mod inject;
+mod instance;
 mod intrinsics;
 mod kept;
 mod naming;

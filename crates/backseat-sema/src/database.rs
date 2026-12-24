@@ -22,6 +22,7 @@ use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, ProgramTab
 use crate::builtins::{self, Builtin};
 use crate::class;
 use crate::construct::{self, BlockOutcome, Construction};
+use crate::created::Creations;
 use crate::entry_point;
 use crate::environment::{Environment, EnvironmentInput};
 #[cfg(test)]
@@ -30,12 +31,14 @@ use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
 use crate::inject;
+use crate::instance::{CreatedFunctions, Markers, Printed};
 use crate::kept;
 use crate::naming;
 use crate::resolve::{self, node_span};
 use crate::runtime;
 use crate::scope::{
-    BodyScopes, FileScope, Owner, THIS, class_of, enclosing_class, program_functions, site_expr,
+    BodyScopes, FileScope, Owner, THIS, anonymous_class_of, anonymous_functions, class_of,
+    enclosing_class, program_functions, site_expr,
 };
 use crate::tokens::{CreatedSequences, Sequence, SequenceToken, TokenSequences};
 use crate::ty::{Callable, Type};
@@ -91,6 +94,11 @@ pub enum Definition {
     /// 0015-capability-gate, §5). It is no value: its name may only be the
     /// callee of a call.
     Intrinsic(Intrinsic),
+    /// `This` inside the anonymous class expression `ClassId` (decision
+    /// 0022-factories-and-identity, §3, §4): the type that the expression's
+    /// evaluation is creating, known only then. Used as an expression, it
+    /// is a value of type [`Type::Type`].
+    AnonymousThis(ClassId),
 }
 
 impl Definition {
@@ -102,7 +110,7 @@ impl Definition {
     #[must_use]
     pub const fn is_type(&self) -> bool {
         match self {
-            Self::BuiltinType(_) | Self::Class(_) => true,
+            Self::BuiltinType(_) | Self::Class(_) | Self::AnonymousThis(_) => true,
             Self::Function(_)
             | Self::ExternFunction(_)
             | Self::Binding(_)
@@ -119,19 +127,22 @@ impl Definition {
             Self::ExternFunction(function) => Some(Callable::Extern(*function)),
             Self::BuiltinType(_)
             | Self::Class(_)
+            | Self::AnonymousThis(_)
             | Self::Binding(_)
             | Self::Param(_)
             | Self::Intrinsic(_) => None,
         }
     }
 
-    /// The type that the name denotes, if it denotes a type: a built-in
-    /// type or a declared class.
+    /// The type that the name denotes, if it denotes a type known before
+    /// evaluation: a built-in type or a declared class. The `This` of an
+    /// anonymous class is known only while the class is created.
     pub(crate) fn as_type(&self) -> Option<Type> {
         match self {
             Self::BuiltinType(ty) => Some(ty.clone()),
             Self::Class(class) => Some(Type::Class(*class)),
-            Self::Function(_)
+            Self::AnonymousThis(_)
+            | Self::Function(_)
             | Self::ExternFunction(_)
             | Self::Binding(_)
             | Self::Param(_)
@@ -153,6 +164,15 @@ pub struct FunctionSignature {
 }
 
 impl FunctionSignature {
+    /// The signature with the parameter types `params` and the return type
+    /// `return_type`.
+    pub(crate) const fn new(params: Vec<Type>, return_type: Type) -> Self {
+        Self {
+            params,
+            return_type,
+        }
+    }
+
     /// The declared parameter types, in order; [`Type::Error`] for a
     /// parameter whose type is missing, unknown or not a type.
     #[must_use]
@@ -189,6 +209,20 @@ struct Derived {
     /// belongs to the input revision: it only grows, and the internal
     /// revisions, commits and rollbacks don't discard it.
     created: CreatedSequences,
+    /// The types that anonymous class expressions created and the creation
+    /// log (decision 0022-factories-and-identity, §3, §7). Like the type
+    /// table, they belong to the input revision and are not part of the
+    /// journal.
+    creations: Creations,
+    /// The BIR function IDs of the static functions of created types
+    /// (decision 0022-factories-and-identity, §6).
+    created_functions: CreatedFunctions,
+    /// The names that the markers of diagnostics and unit names stand for
+    /// (see [`crate::instance`]).
+    markers: Markers,
+    /// The created type whose static functions' bodies are checked,
+    /// evaluated or built now, if any (see [`Database::with_instance`]).
+    instance: Cell<Option<TypeHandle>>,
     /// The line index of the source text, or `None` if the text is too
     /// large to index.
     line_index: OnceLock<Option<LineIndex>>,
@@ -275,6 +309,9 @@ struct Analysis {
     root_checks: OnceLock<HashMap<ExprId, OnceLock<Vec<Diagnostic>>>>,
     /// The diagnostics of entry-point validation.
     entry_point_diagnostics: OnceLock<Vec<Diagnostic>>,
+    /// The evaluation units with their names as printed at the end of the
+    /// analysis (see [`Database::evaluation_units`]).
+    units: OnceLock<Vec<Rc<Function>>>,
     /// The diagnostics of the check of each function, static function,
     /// extern declaration and class, each computed on first use (see
     /// [`Database::own_check_diagnostics`]).
@@ -307,8 +344,65 @@ struct Analysis {
     program_table: OnceLock<Result<ProgramTable, BirBuildError>>,
     /// The BIR program of the file, or `None` if the file has errors.
     bir: OnceLock<Option<Result<Program, BirBuildError>>>,
+    /// The analyses of the bodies of the static functions of each created
+    /// type (decision 0022-factories-and-identity, §6), in the order they
+    /// were first needed.
+    instances: Instances,
     /// The analysis of the next internal revision, once it has advanced.
     next: OnceLock<Box<Self>>,
+}
+
+/// The analyses of the bodies of the static functions of the created
+/// types, one per type, as a chain that only grows, so that references into
+/// it stay valid (see [`Database::with_instance`]).
+#[derive(Default, Debug)]
+struct Instances {
+    /// The analysis of the type that was needed first.
+    first: OnceLock<Box<InstanceAnalysis>>,
+}
+
+/// The analysis of the bodies of the static functions of one created type.
+#[derive(Debug)]
+struct InstanceAnalysis {
+    /// The type.
+    handle: TypeHandle,
+    /// The analysis.
+    analysis: Analysis,
+    /// The analysis of the type that was needed next.
+    next: OnceLock<Box<Self>>,
+}
+
+impl Instances {
+    /// The analysis of the created type `handle`, added by `make` if there
+    /// is none yet.
+    fn get(&self, handle: TypeHandle, make: impl Fn() -> Analysis) -> &Analysis {
+        let mut slot = &self.first;
+        loop {
+            let node = slot.get_or_init(|| {
+                Box::new(InstanceAnalysis {
+                    handle,
+                    analysis: make(),
+                    next: OnceLock::new(),
+                })
+            });
+            if node.handle == handle {
+                return &node.analysis;
+            }
+            slot = &node.next;
+        }
+    }
+
+    /// The created types with their analyses, in the order they were first
+    /// needed.
+    fn all(&self) -> Vec<(TypeHandle, &Analysis)> {
+        let mut all = Vec::new();
+        let mut next = self.first.get();
+        while let Some(node) = next {
+            all.push((node.handle, &node.analysis));
+            next = node.next.get();
+        }
+        all
+    }
 }
 
 impl Analysis {
@@ -328,7 +422,9 @@ impl Analysis {
 /// The built-in types have the first handles, in a fixed order: `I32`,
 /// `Unit`, `TokenSequence`, `Type`. Two handles denote the same type exactly
 /// when they are equal. The table only grows: a declared class gets its
-/// handle when its type value first needs one, and #337 adds created types.
+/// handle when its type value first needs one, and a type that an anonymous
+/// class expression creates gets a new handle at its creation
+/// ([`Self::allocate`]), never shared by equality.
 #[derive(Debug)]
 struct TypeTable {
     /// The type of each handle, indexed by the handle's number.
@@ -350,7 +446,7 @@ impl TypeTable {
     fn handle(&self, ty: &Type) -> Option<TypeHandle> {
         if matches!(
             ty,
-            Type::Function(_) | Type::ExternFunction(_) | Type::Error
+            Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) | Type::Error
         ) {
             return None;
         }
@@ -362,6 +458,17 @@ impl TypeTable {
             types.len().checked_sub(1)?
         };
         u32::try_from(index).ok().map(TypeHandle::new)
+    }
+
+    /// A new handle for a type that `make` builds from it, never shared
+    /// with another type: the handle of a type that an anonymous class
+    /// expression creates (decision 0022-factories-and-identity, §3), or
+    /// `None` if the table is full.
+    fn allocate(&self, make: &dyn Fn(TypeHandle) -> Type) -> Option<TypeHandle> {
+        let mut types = self.types.borrow_mut();
+        let handle = TypeHandle::new(u32::try_from(types.len()).ok()?);
+        types.push(make(handle));
+        Some(handle)
     }
 
     /// The type that `handle` denotes, or `None` if no type has the handle.
@@ -649,9 +756,9 @@ impl Database {
     /// The inner result is [`Type::Error`] if the type expression is an
     /// error node, if its name is not declared or names a function (both
     /// reported by [`diagnostics`](Self::diagnostics)), if it is a site
-    /// whose evaluation failed or was not performed, if it is a path or an
-    /// anonymous class expression, which are not supported yet, or if it
-    /// does not exist in the program.
+    /// whose evaluation failed or was not performed, if it is a path that is
+    /// not called, which is not supported yet, or if it does not exist in
+    /// the program.
     ///
     /// # Errors
     ///
@@ -806,7 +913,8 @@ impl Database {
     /// handle. This query never evaluates or constructs anything.
     #[must_use]
     pub fn type_name(&self, handle: TypeHandle) -> Option<String> {
-        type_name(&self.ast, &self.type_for_handle(handle)?)
+        let name = type_name(self, &self.type_for_handle(handle)?)?;
+        Some(crate::instance::render(self, &name))
     }
 
     /// The token-sequence literal that `handle` refers to (decision
@@ -913,9 +1021,22 @@ impl Database {
         for id in program_functions(self.program_now()) {
             self.function_bir(id)?;
         }
+        // The static functions of created types that the program calls at
+        // runtime are lowered with it (decision 0022-factories-and-identity,
+        // §6).
+        for (function, handle) in runtime::created_reachable(self) {
+            evaluation::created_bir(self, function, handle)?;
+        }
         diagnostics.extend(self.analysis().evaluation.diagnostics());
+        diagnostics.extend(self.instance_diagnostics());
         kept::report(self, outcomes, &mut diagnostics);
-        let mut diagnostics = inject::with_injection_labels(self, diagnostics);
+        let diagnostics = inject::with_injection_labels(self, diagnostics);
+        // The names of created types and units are printed as they stand at
+        // the end of the analysis (see `crate::instance`).
+        let mut diagnostics: Vec<Diagnostic> = diagnostics
+            .into_iter()
+            .map(|diagnostic| crate::instance::render_diagnostic(self, diagnostic))
+            .collect();
         sort_by_position(&mut diagnostics);
         Ok(self
             .analysis()
@@ -1037,7 +1158,13 @@ impl Database {
         site: EvaluationSite,
     ) -> Result<Option<Result<Value, EvaluationFailure>>, Canceled> {
         self.construct()?;
-        if !self.sites().contains(site) {
+        // A site in the body of a static function of an anonymous class is
+        // evaluated per created type (decision 0022-factories-and-identity,
+        // §6).
+        let per_type = self
+            .site_function(site)
+            .is_some_and(|function| anonymous_class_of(self.program_now(), function).is_some());
+        if !self.sites().contains(site) || !self.is_unit_site(site) || per_type {
             return Ok(None);
         }
         evaluation::evaluate_site(self, site).map(Some)
@@ -1062,8 +1189,13 @@ impl Database {
     /// unit found an internal error; or the site is on a cycle that is
     /// longer than the nesting limit (`E0044`). A file without errors has a
     /// unit for each site. A built unit is included whatever the result of
-    /// its evaluation. The units are shared with the analysis and memoized
-    /// per revision.
+    /// its evaluation. The units are memoized per revision, and shared with
+    /// the analysis unless their names changed: a unit's name is printed as
+    /// it stands at the end of the analysis, with `#n` for units of copies
+    /// of injected code whose names collide, and the units of the bodies of
+    /// the static functions of created types follow, by type, named
+    /// `class@L:C::comptime@L:C` (decision 0022-factories-and-identity, §9,
+    /// §10).
     ///
     /// # Errors
     ///
@@ -1071,6 +1203,9 @@ impl Database {
     /// [crate documentation](crate#cancellation)), like
     /// [`semantic_diagnostics`](Self::semantic_diagnostics).
     pub fn evaluation_units(&self) -> Result<Vec<Rc<Function>>, Canceled> {
+        if let Some(units) = self.analysis().units.get() {
+            return Ok(units.clone());
+        }
         self.semantic_diagnostics()?;
         let outcomes = self.block_outcomes()?;
         let state = self.evaluation_state();
@@ -1079,7 +1214,7 @@ impl Database {
             self.sites()
                 .header(Callable::Function(function))
                 .iter()
-                .chain(self.sites().of(function))
+                .chain(self.unit_sites(function))
                 .filter_map(|&site| state.unit(site))
                 .collect::<Vec<_>>()
         };
@@ -1126,7 +1261,40 @@ impl Database {
                 }
             }
         }
-        Ok(units)
+        // The units of the bodies of the static functions of created types,
+        // by type, then in source order (decision
+        // 0022-factories-and-identity, §10).
+        let ast = self.program_now();
+        for (handle, analysis) in self.instance_analyses() {
+            let functions = self
+                .creations()
+                .class_of(handle)
+                .map_or_else(Vec::new, |class| anonymous_functions(ast, class));
+            for function in functions {
+                let sites = self.with_instance(Some(handle), || self.unit_sites(function).to_vec());
+                units.extend(
+                    sites
+                        .iter()
+                        .filter_map(|&site| analysis.evaluation.unit(site)),
+                );
+            }
+        }
+        // Their names are printed as they stand at the end of the analysis
+        // (see `crate::instance`).
+        let units = units
+            .into_iter()
+            .map(|unit| {
+                let name = crate::instance::render(self, unit.name());
+                if name == unit.name() {
+                    unit
+                } else {
+                    let mut renamed = Function::clone(&unit);
+                    renamed.set_name(name);
+                    Rc::new(renamed)
+                }
+            })
+            .collect();
+        Ok(self.analysis().units.get_or_init(|| units).clone())
     }
 
     /// Runs the function `function` with the interpreter and returns its
@@ -1301,6 +1469,194 @@ impl Database {
         }
     }
 
+    /// Runs `f` with `instance` as the created type whose static functions'
+    /// bodies are checked, evaluated or built (decision
+    /// 0022-factories-and-identity, §6), and restores the previous one
+    /// afterwards.
+    ///
+    /// While a type is set, the types, checks and evaluations of the bodies
+    /// of its class's static functions are those of that type, kept in an
+    /// analysis of their own, and `This` there denotes the type; a body of
+    /// another function is analyzed as always. The evaluation and the build
+    /// of a function set the type that their function needs, or none.
+    pub(crate) fn with_instance<T>(
+        &self,
+        instance: Option<TypeHandle>,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let previous = self.derived.instance.replace(instance);
+        let result = f();
+        self.derived.instance.set(previous);
+        result
+    }
+
+    /// The created type whose static functions' bodies are analyzed now, if
+    /// any (see [`with_instance`](Self::with_instance)).
+    pub(crate) const fn current_instance(&self) -> Option<TypeHandle> {
+        self.derived.instance.get()
+    }
+
+    /// The created type for which the body of `function` is analyzed now:
+    /// the [current type](Self::current_instance) if `function` is a static
+    /// function of the anonymous class that created it.
+    pub(crate) fn instance_of(&self, function: FunctionId) -> Option<TypeHandle> {
+        let handle = self.current_instance()?;
+        let class = anonymous_class_of(self.program_now(), function)?;
+        (self.creations().class_of(handle) == Some(class)).then_some(handle)
+    }
+
+    /// The analysis that holds the results of the body of `function`: the
+    /// analysis of the created type for which it is analyzed now (see
+    /// [`instance_of`](Self::instance_of)), otherwise that of the program.
+    fn analysis_for(&self, function: Option<FunctionId>) -> &Analysis {
+        let analysis = self.analysis();
+        function
+            .and_then(|function| self.instance_of(function))
+            .map_or(analysis, |handle| {
+                analysis.instances.get(handle, || analysis.following())
+            })
+    }
+
+    /// The analyses of the bodies of the static functions of the created
+    /// types, with their types, in the fixed order of the types (decision
+    /// 0022-factories-and-identity, §9).
+    fn instance_analyses(&self) -> Vec<(TypeHandle, &Analysis)> {
+        let mut analyses = self.analysis().instances.all();
+        let mut handles: Vec<TypeHandle> = analyses.iter().map(|&(handle, _)| handle).collect();
+        self.creations().sort_by_order(self, &mut handles);
+        analyses.sort_by_key(|&(handle, _)| handles.iter().position(|&known| known == handle));
+        analyses
+    }
+
+    /// The diagnostics of the bodies of the static functions of created
+    /// types that were requested (decision 0022-factories-and-identity,
+    /// §6): those of their checks and of their evaluations, each with the
+    /// note ``in `get` of `class@3:5#2` ``. Identical diagnostics of
+    /// several types are reported once, with the note of the first type in
+    /// the fixed order of §9.
+    fn instance_diagnostics(&self) -> Vec<Diagnostic> {
+        let ast = self.program_now();
+        let mut seen: Vec<Diagnostic> = Vec::new();
+        let mut diagnostics = Vec::new();
+        for (handle, analysis) in self.instance_analyses() {
+            let functions = self
+                .creations()
+                .class_of(handle)
+                .map_or_else(Vec::new, |class| anonymous_functions(ast, class));
+            let checks = analysis.checks.get();
+            let mut found: Vec<(Option<FunctionId>, Diagnostic)> = Vec::new();
+            for &function in &functions {
+                let own = checks
+                    .and_then(|checks| checks.get(&DeclId::Function(function)))
+                    .and_then(OnceLock::get);
+                found.extend(
+                    own.into_iter()
+                        .flatten()
+                        .map(|diagnostic| (Some(function), diagnostic.clone())),
+                );
+            }
+            for diagnostic in analysis.evaluation.diagnostics() {
+                // The function whose body contains the primary label.
+                let function = functions.iter().copied().find(|&function| {
+                    node_span(self, function.into())
+                        .is_some_and(|span| span_owns_error(span, &diagnostic))
+                });
+                found.push((function, diagnostic));
+            }
+            for (function, diagnostic) in found {
+                if seen.contains(&diagnostic) {
+                    continue;
+                }
+                seen.push(diagnostic.clone());
+                let name = function
+                    .and_then(|function| ast.function(function)?.name())
+                    .map(|name| name.text().to_owned());
+                let type_name = self.type_marker(handle);
+                diagnostics.push(match name {
+                    Some(name) => diagnostic.with_note(format!("in `{name}` of `{type_name}`")),
+                    None => diagnostic.with_note(format!("in `{type_name}`")),
+                });
+            }
+        }
+        diagnostics
+    }
+
+    /// The function whose body contains the expression `expr`, if any.
+    pub(crate) fn expr_function(&self, expr: ExprId) -> Option<FunctionId> {
+        let scopes = self.body_scopes();
+        scopes
+            .owner(expr)
+            .and_then(|owner| scopes.body_function(owner))
+    }
+
+    /// The function whose body contains the site `site`, if any: a site of
+    /// a body or a left side of a path in a body.
+    pub(crate) fn site_function(&self, site: EvaluationSite) -> Option<FunctionId> {
+        self.sites().function(site).or_else(|| match site {
+            EvaluationSite::Type(type_expr) => self
+                .body_scopes()
+                .body_function(Owner::TypePosition(type_expr)),
+            EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => None,
+        })
+    }
+
+    /// The created type for which the site `site` is evaluated now, if it
+    /// is in the body of a static function of the type's class (see
+    /// [`instance_of`](Self::instance_of)).
+    pub(crate) fn site_instance(&self, site: EvaluationSite) -> Option<TypeHandle> {
+        self.site_function(site)
+            .and_then(|function| self.instance_of(function))
+    }
+
+    /// The signature of the static function `function` of the created type
+    /// `handle`, evaluated at the type's creation (decision
+    /// 0022-factories-and-identity, §6).
+    pub(crate) fn created_signature(
+        &self,
+        function: FunctionId,
+        handle: TypeHandle,
+    ) -> Option<FunctionSignature> {
+        self.creations().signature(handle, function)
+    }
+
+    /// The BIR function ID of the static function `function` of the created
+    /// type `handle` (see [`crate::instance`]).
+    pub(crate) fn created_func_id(
+        &self,
+        function: FunctionId,
+        handle: TypeHandle,
+    ) -> Option<FuncId> {
+        self.derived.created_functions.id(function, handle)
+    }
+
+    /// The static function and created type with the BIR function ID `id`,
+    /// if it is one (see [`crate::instance`]).
+    pub(crate) fn created_function(&self, id: FuncId) -> Option<(FunctionId, TypeHandle)> {
+        self.derived.created_functions.get(id)
+    }
+
+    /// The function, extern function or static function of a created type
+    /// with the BIR function ID `id`, as the program stands now.
+    pub(crate) fn callable_of_now(&self, id: FuncId) -> Option<Callable> {
+        if let Some((function, handle)) = self.created_function(id) {
+            return Some(Callable::Created(function, handle));
+        }
+        self.program_table().as_ref().ok()?.entry(id)
+    }
+
+    /// The markers of the names that are printed at the end (see
+    /// [`crate::instance`]).
+    pub(crate) const fn markers(&self) -> &Markers {
+        &self.derived.markers
+    }
+
+    /// The marker of the name of the created type `handle`, which the
+    /// diagnostics and dumps print as the name stands at their end
+    /// (decision 0022-factories-and-identity, §9).
+    pub(crate) fn type_marker(&self, handle: TypeHandle) -> String {
+        self.markers().marker(Printed::Type(handle))
+    }
+
     /// The functions that the program declares, in source order, as it
     /// stands now (see [`declared_functions`](Self::declared_functions)).
     ///
@@ -1333,6 +1689,7 @@ impl Database {
             Definition::ExternFunction(id) => Some(DeclId::ExternFunction(id)),
             Definition::Class(id) => Some(DeclId::Class(id)),
             Definition::BuiltinType(_)
+            | Definition::AnonymousThis(_)
             | Definition::Binding(_)
             | Definition::Param(_)
             | Definition::Intrinsic(_) => None,
@@ -1378,7 +1735,22 @@ impl Database {
     /// class's name for a static function (`Point::seen`; owner preference 1
     /// on #333), or `None` if the function or its class has no name.
     pub(crate) fn function_name_now(&self, function: FunctionId) -> Option<String> {
+        if let Some(handle) = self.instance_of(function) {
+            return self.created_function_name(function, handle);
+        }
         qualified_name(self.program_now(), function)
+    }
+
+    /// The name of the static function `function` of the created type
+    /// `handle` for diagnostics, `class@L:C::name`, with the marker of the
+    /// type's name (see [`crate::instance`]).
+    pub(crate) fn created_function_name(
+        &self,
+        function: FunctionId,
+        handle: TypeHandle,
+    ) -> Option<String> {
+        let name = self.program_now().function(function)?.name()?;
+        Some(format!("{}::{}", self.type_marker(handle), name.text()))
     }
 
     /// The value that the name expression `expr` denotes, as the program
@@ -1419,16 +1791,18 @@ impl Database {
     /// §9).
     fn signature_type(&self, type_expr: TypeExprId) -> Type {
         let ty = self.resolve_type_now(type_expr);
-        if matches!(ty, Type::Class(_)) {
-            Type::Error
-        } else {
-            ty
-        }
+        if ty.is_class() { Type::Error } else { ty }
     }
 
     /// The signature of `function`, as the program stands now (see
     /// [`function_signature`](Self::function_signature)).
     pub(crate) fn function_signature_now(&self, function: FunctionId) -> Option<FunctionSignature> {
+        // The static function of an anonymous class has the signature of
+        // the created type for which its body is analyzed (decision
+        // 0022-factories-and-identity, §6).
+        if let Some(handle) = self.instance_of(function) {
+            return self.created_signature(function, handle);
+        }
         let function = self.program_now().function(function)?;
         let params = self
             .program_now()
@@ -1490,6 +1864,7 @@ impl Database {
         match callable {
             Callable::Function(function) => self.function_signature_now(function),
             Callable::Extern(function) => self.extern_signature_now(function),
+            Callable::Created(function, handle) => self.created_signature(function, handle),
         }
     }
 
@@ -1524,7 +1899,8 @@ impl Database {
     /// functions it calls and the values of the left sides of its paths are
     /// read as they are memoized (see [`resolve_type_now`](Self::resolve_type_now)).
     fn root_types(&self, root: ExprId) -> Option<&ExprTypes> {
-        let types = self.analysis().types.get_or_init(|| {
+        let analysis = self.analysis_for(self.expr_function(root));
+        let types = analysis.types.get_or_init(|| {
             self.body_scopes()
                 .all_roots()
                 .map(|root| (root, OnceLock::new()))
@@ -1540,7 +1916,8 @@ impl Database {
     /// that contains the root, and an evaluation site in the root owns them
     /// by its span.
     pub(crate) fn root_check_diagnostics(&self, root: ExprId) -> &[Diagnostic] {
-        let checks = self.analysis().root_checks.get_or_init(|| {
+        let analysis = self.analysis_for(self.expr_function(root));
+        let checks = analysis.root_checks.get_or_init(|| {
             self.body_scopes()
                 .all_roots()
                 .map(|root| (root, OnceLock::new()))
@@ -1561,6 +1938,17 @@ impl Database {
         self.derived.types.handle(ty)
     }
 
+    /// A new handle for a created type that `make` builds from it (see
+    /// [`TypeTable::allocate`]).
+    pub(crate) fn allocate_type(&self, make: &dyn Fn(TypeHandle) -> Type) -> Option<TypeHandle> {
+        self.derived.types.allocate(make)
+    }
+
+    /// The created types and the creation log of the input revision.
+    pub(crate) const fn creations(&self) -> &Creations {
+        &self.derived.creations
+    }
+
     /// Every type of the type table with its handle and name, in handle
     /// order.
     pub(crate) fn type_names(&self) -> Vec<(TypeHandle, String)> {
@@ -1568,7 +1956,10 @@ impl Database {
             .types
             .entries()
             .into_iter()
-            .filter_map(|(handle, ty)| Some((handle, type_name(&self.ast, &ty)?)))
+            .filter_map(|(handle, ty)| {
+                let name = type_name(self, &ty)?;
+                Some((handle, crate::instance::render(self, &name)))
+            })
             .collect()
     }
 
@@ -1635,11 +2026,21 @@ impl Database {
     /// declaration or class `decl` (memoized): its name, its header and, for
     /// a function, its body, and the entry-point diagnostics about `main`.
     fn decl_checks(&self, decl: DeclId) -> &[Diagnostic] {
-        let checks = self.analysis().checks.get_or_init(|| {
+        let function = match decl {
+            DeclId::Function(function) => Some(function),
+            DeclId::ExternFunction(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_) => None,
+        };
+        let checks = self.analysis_for(function).checks.get_or_init(|| {
             let ast = self.program_now();
+            let anonymous = self
+                .body_scopes()
+                .anonymous_classes()
+                .iter()
+                .flat_map(|&class| anonymous_functions(ast, class));
             ast.decls()
                 .filter(|decl| !matches!(decl, DeclId::ComptimeBlock(_)))
                 .chain(program_functions(ast).into_iter().map(DeclId::Function))
+                .chain(anonymous.map(DeclId::Function))
                 .map(|decl| (decl, OnceLock::new()))
                 .collect()
         });
@@ -1647,6 +2048,20 @@ impl Database {
             checks.get_or_init(|| {
                 let mut own = Vec::new();
                 match decl {
+                    // The body of a static function of an anonymous class
+                    // is checked for each created type that needs it; its
+                    // header and names are checked once, with the code
+                    // around the class (decision 0022-factories-and-identity,
+                    // §2, §6).
+                    DeclId::Function(id)
+                        if anonymous_class_of(self.program_now(), id).is_some() =>
+                    {
+                        if self.instance_of(id).is_some()
+                            && let Some(function) = self.program_now().function(id)
+                        {
+                            typeck::check_body(self, id, function, &mut own);
+                        }
+                    }
                     DeclId::Function(id) => {
                         if let Some(function) = self.program_now().function(id) {
                             resolve::check_declaration(self, id, function, &mut own);
@@ -1676,16 +2091,22 @@ impl Database {
     /// [`typeck::check_type_position`]); they are part of the check of its
     /// declaration.
     pub(crate) fn type_position_checks(&self, type_expr: TypeExprId) -> &[Diagnostic] {
-        let checks = self.analysis().type_position_checks.get_or_init(|| {
-            self.body_scopes()
-                .owners()
-                .iter()
-                .filter_map(|owner| match owner {
-                    Owner::TypePosition(type_expr) => Some((*type_expr, OnceLock::new())),
-                    Owner::Function(_) | Owner::Block(_) => None,
-                })
-                .collect()
-        });
+        let function = self
+            .body_scopes()
+            .body_function(Owner::TypePosition(type_expr));
+        let checks = self
+            .analysis_for(function)
+            .type_position_checks
+            .get_or_init(|| {
+                self.body_scopes()
+                    .owners()
+                    .iter()
+                    .filter_map(|owner| match owner {
+                        Owner::TypePosition(type_expr) => Some((*type_expr, OnceLock::new())),
+                        Owner::Function(_) | Owner::Block(_) => None,
+                    })
+                    .collect()
+            });
         checks.get(&type_expr).map_or(&[], |checks| {
             checks.get_or_init(|| {
                 let mut own = Vec::new();
@@ -1743,12 +2164,15 @@ impl Database {
     }
 
     /// The diagnostics of the compile-time-only operations that are
-    /// reachable at runtime (`E0048`, memoized). They are not errors of the
-    /// function containing the operation, so they are not part of
-    /// [`check_diagnostics`](Self::check_diagnostics).
+    /// reachable at runtime (`E0048`) and of the declared classes that
+    /// contain themselves (`E0061`, decision 0022-factories-and-identity,
+    /// §5), memoized. They are not errors of a function, so they are not
+    /// part of [`check_diagnostics`](Self::check_diagnostics); they are
+    /// found after the last block, in the constructed program.
     fn runtime_diagnostics(&self) -> &[Diagnostic] {
         self.analysis().runtime_diagnostics.get_or_init(|| {
             let mut diagnostics = runtime::diagnostics(self);
+            diagnostics.extend(crate::created::declared_cycles(self));
             sort_by_position(&mut diagnostics);
             diagnostics
         })
@@ -1800,6 +2224,26 @@ impl Database {
             .get_or_init(|| TokenSequences::collect(self))
     }
 
+    /// The sites of the body of `function` that are evaluated as units of
+    /// their own: none for a compile-time-only function, whose `comptime`
+    /// code is evaluated per call (decision 0022-factories-and-identity,
+    /// §1), otherwise its sites in source order.
+    pub(crate) fn unit_sites(&self, function: FunctionId) -> &[EvaluationSite] {
+        if runtime::is_compile_time_only(self, function) {
+            return &[];
+        }
+        self.sites().of(function)
+    }
+
+    /// Whether the site `site` is evaluated as a unit of its own: not a
+    /// site in the body of a compile-time-only function (see
+    /// [`unit_sites`](Self::unit_sites)).
+    pub(crate) fn is_unit_site(&self, site: EvaluationSite) -> bool {
+        self.sites()
+            .function(site)
+            .is_none_or(|function| !runtime::is_compile_time_only(self, function))
+    }
+
     /// The evaluation sites of the function bodies (memoized).
     pub(crate) fn sites(&self) -> &Sites {
         self.analysis().sites.get_or_init(|| Sites::collect(self))
@@ -1807,13 +2251,22 @@ impl Database {
 
     /// The evaluation state of the current revision.
     pub(crate) fn evaluation_state(&self) -> &EvaluationState {
-        &self.analysis().evaluation
+        let analysis = self.analysis();
+        self.current_instance()
+            .map_or(&analysis.evaluation, |handle| {
+                &analysis
+                    .instances
+                    .get(handle, || analysis.following())
+                    .evaluation
+            })
     }
 
     /// The memoized value of `site`, if it was evaluated successfully;
     /// never evaluates.
     pub(crate) fn memoized_value(&self, site: EvaluationSite) -> Option<Value> {
-        self.analysis().evaluation.value(site)
+        self.analysis_for(self.site_function(site))
+            .evaluation
+            .value(site)
     }
 
     /// The evaluation site of the `comptime let` that introduces `binding`.
@@ -1863,6 +2316,9 @@ impl Database {
     ) -> Option<(&str, Option<Definition>)> {
         match self.program_now().type_expr(type_expr)? {
             TypeExpr::Name(name) => {
+                if self.body_scopes().is_member_type(type_expr) {
+                    return Some((name, self.body_scopes().member_name(type_expr).cloned()));
+                }
                 if self.body_scopes().left(type_expr).is_some() {
                     return Some((name, self.body_scopes().type_name(type_expr).cloned()));
                 }
@@ -1873,8 +2329,8 @@ impl Database {
                 Some((name, this.or_else(|| self.lookup_now(name))))
             }
             // A type position with a call is a site; one with a path that is
-            // not called or an anonymous class expression is not supported
-            // yet (`E0023`).
+            // not called is not supported yet (`E0023`); one with an anonymous
+            // class expression is a site.
             TypeExpr::Expr(_) | TypeExpr::Error => None,
         }
     }
@@ -1930,18 +2386,23 @@ pub(crate) fn span_owns_error(span: Span, diagnostic: &Diagnostic) -> bool {
         })
 }
 
-/// The name of the type `ty` of the program `ast` as diagnostics and dumps
-/// print it (decision 0020-classes-and-type-values, §11), or `None` if it
-/// has none: a function type, the error type, or a class without a name
-/// (from erroneous source).
-pub(crate) fn type_name(ast: &Ast, ty: &Type) -> Option<String> {
+/// The name of the type `ty` of the program of `db` as diagnostics and
+/// dumps print it (decision 0020-classes-and-type-values, §11; a created
+/// type `class@L:C#n`, decision 0022-factories-and-identity, §9), or `None`
+/// if it has none: a function type, the error type, or a class without a
+/// name (from erroneous source).
+pub(crate) fn type_name(db: &Database, ty: &Type) -> Option<String> {
+    let ast = db.program_now();
     match ty {
+        Type::Anonymous(handle) => Some(db.type_marker(*handle)),
         Type::I32 => Some("I32".to_owned()),
         Type::Unit => Some("Unit".to_owned()),
         Type::TokenSequence => Some("TokenSequence".to_owned()),
         Type::Type => Some("Type".to_owned()),
         Type::Class(class) => Some(ast.decl_name(DeclId::Class(*class))?.text().to_owned()),
-        Type::Function(_) | Type::ExternFunction(_) | Type::Error => None,
+        Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) | Type::Error => {
+            None
+        }
     }
 }
 
@@ -1962,7 +2423,8 @@ pub(crate) fn qualified_name(ast: &Ast, function: FunctionId) -> Option<String> 
 
 /// The declarations of the program `ast` whose names the naming convention
 /// checks (see [`naming::check_decl`]): its functions, static functions
-/// included, extern functions and classes.
+/// included, extern functions, classes and compile-time blocks, whose
+/// code may contain anonymous classes.
 pub(crate) fn naming_decls(ast: &Ast) -> Vec<DeclId> {
     program_functions(ast)
         .into_iter()
@@ -1972,6 +2434,18 @@ pub(crate) fn naming_decls(ast: &Ast) -> Vec<DeclId> {
                 .map(|(id, _)| DeclId::ExternFunction(id)),
         )
         .chain(ast.classes().map(|(id, _)| DeclId::Class(id)))
+        .chain(
+            ast.comptime_blocks()
+                .map(|(id, _)| DeclId::ComptimeBlock(id)),
+        )
+        .chain(
+            ast.classes()
+                .flat_map(|(_, class)| class.members())
+                .filter_map(|member| match *member {
+                    MemberId::ComptimeBlock(block) => Some(DeclId::ComptimeBlock(block)),
+                    MemberId::Field(_) | MemberId::Function(_) => None,
+                }),
+        )
         .collect()
 }
 

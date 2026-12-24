@@ -117,18 +117,20 @@ use backseat_interpreter::{
     EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Refusal, SpliceLiteral,
     Stopped, TokenSequenceHandle, TypeHandle, Value,
 };
-use backseat_ir::{Constant, FuncId, Function};
+use backseat_ir::{ClassLiteral, ClassStep, Constant, FuncId, Function};
 
 use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
 use crate::chain::chain_note;
 use crate::construct::{block_keyword_span, block_name};
 use crate::database::{Database, span_owns_error};
 use crate::inject;
+use crate::instance::Printed;
 use crate::intrinsics::{self, IntrinsicFailure, Rejection};
-use crate::path::{path_function, requires_static_left};
+use crate::path::{path_callable, requires_static_left};
 use crate::resolve::{callable_name, node_span, with_primary};
 use crate::scope::{
-    Anchor, Context, Owner, field_types, header_types, is_called, program_functions, site_expr,
+    Anchor, Context, Owner, anonymous_functions, field_types, header_types, is_called,
+    program_functions, site_expr,
 };
 use crate::splice;
 use crate::ty::{Callable, Type};
@@ -379,7 +381,15 @@ impl Sites {
                 sites.nested.insert(type_expr, anchor);
             }
         }
-        for function in functions {
+        // The bodies of the static functions of anonymous classes are
+        // evaluated per created type (decision 0022-factories-and-identity,
+        // §6), with the same sites.
+        let anonymous = db
+            .body_scopes()
+            .anonymous_classes()
+            .iter()
+            .flat_map(|&class| anonymous_functions(ast, class));
+        for function in functions.into_iter().chain(anonymous) {
             let Some(block) = ast
                 .function(function)
                 .and_then(|function| ast.block(function.body()))
@@ -449,6 +459,26 @@ impl Sites {
         self.nested.get(&type_expr).copied()
     }
 
+    /// The sites that are evaluated as units with names of their own: the
+    /// sites of the bodies, the header sites and the field sites, in no
+    /// particular order.
+    pub(crate) fn named(&self) -> Vec<EvaluationSite> {
+        self.functions
+            .keys()
+            .copied()
+            .chain(
+                self.callables
+                    .keys()
+                    .map(|&type_expr| EvaluationSite::Type(type_expr)),
+            )
+            .chain(
+                self.fields
+                    .iter()
+                    .map(|&type_expr| EvaluationSite::Type(type_expr)),
+            )
+            .collect()
+    }
+
     /// The site of the `comptime let` statement that introduces `binding`.
     pub(crate) fn binding(&self, binding: BindingId) -> Option<EvaluationSite> {
         self.bindings
@@ -461,10 +491,13 @@ impl Sites {
 /// An operation in progress, an entry of the active stack.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Activity {
-    /// Building the BIR of a function.
-    Build(FunctionId),
-    /// Evaluating a site.
-    Evaluate(EvaluationSite),
+    /// Building the BIR of a function, for a created type if it is a static
+    /// function of an anonymous class (decision
+    /// 0022-factories-and-identity, §6).
+    Build(FunctionId, Option<TypeHandle>),
+    /// Evaluating a site, for a created type if it is in the body of a
+    /// static function of an anonymous class.
+    Evaluate(EvaluationSite, Option<TypeHandle>),
     /// Running a compile-time block (decision
     /// 0014-transactions-and-compile-time-blocks, §3): a root of the stack
     /// that counts as one level of nesting and is never deferred.
@@ -566,6 +599,9 @@ enum Stop {
 struct Deferral {
     /// The site whose evaluation was about to start.
     site: EvaluationSite,
+    /// The created type for which the site was to be evaluated, if it is
+    /// in the body of a static function of an anonymous class.
+    instance: Option<TypeHandle>,
     /// The evaluations on the active stack at that point, outermost first;
     /// each of them needs the next one, and the last one needs `site`.
     window: Vec<EvaluationSite>,
@@ -814,8 +850,8 @@ impl EvaluationState {
             .borrow()
             .iter()
             .filter_map(|active| match active.activity {
-                Activity::Evaluate(site) => Some(site),
-                Activity::Build(_) | Activity::Run(_) | Activity::Fix(_) => None,
+                Activity::Evaluate(site, _) => Some(site),
+                Activity::Build(..) | Activity::Run(_) | Activity::Fix(_) => None,
             })
             .collect()
     }
@@ -828,7 +864,7 @@ impl EvaluationState {
             .active
             .borrow()
             .iter()
-            .filter(|active| matches!(active.activity, Activity::Evaluate(_) | Activity::Run(_)))
+            .filter(|active| matches!(active.activity, Activity::Evaluate(..) | Activity::Run(_)))
             .count()
     }
 
@@ -868,8 +904,8 @@ impl EvaluationState {
         let mut chain: Vec<FuncId> = entries
             .iter()
             .filter_map(|active| match active.activity {
-                Activity::Build(function) => func_id(db, function),
-                Activity::Evaluate(_) | Activity::Run(_) | Activity::Fix(_) => None,
+                Activity::Build(function, instance) => build_id(db, function, instance),
+                Activity::Evaluate(..) | Activity::Run(_) | Activity::Fix(_) => None,
             })
             .collect();
         let step = match closing {
@@ -1048,6 +1084,25 @@ pub(crate) fn function_bir(
     })
 }
 
+/// The checked BIR of the static function `function` of the created type
+/// `handle` (decision 0022-factories-and-identity, §6), memoized per
+/// revision and type: building it checks its body for the type and
+/// evaluates the sites of its body for the type.
+///
+/// The request is a root of the active stack (see [nesting](self#nesting)).
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if an evaluation is canceled; the build is then
+/// [abandoned](self#abandoned-operations).
+pub(crate) fn created_bir(
+    db: &Database,
+    function: FunctionId,
+    handle: TypeHandle,
+) -> Result<CheckedFunctionBir, Canceled> {
+    db.with_instance(Some(handle), || function_bir(db, function))
+}
+
 /// The memoized checked BIR of the function `function` with its height,
 /// built after evaluating the header sites it needs (see
 /// [`ensure_owner`]) and the sites of its body in source order (decision
@@ -1064,11 +1119,23 @@ pub(crate) fn function_bir(
 /// Returns the [`Stop`] of an evaluation that is canceled or deferred; the
 /// build is then [abandoned](self#abandoned-operations).
 fn build(db: &Database, function: FunctionId) -> Result<(BirMemo, Option<Vec<FuncId>>), Stop> {
+    let instance = db.instance_of(function);
+    db.with_instance(instance, || build_for(db, function, instance))
+}
+
+/// Builds the BIR of `function` (see [`build`]) for the created type
+/// `instance` if it is a static function of an anonymous class, which is
+/// the current one (see [`Database::with_instance`]).
+fn build_for(
+    db: &Database,
+    function: FunctionId,
+    instance: Option<TypeHandle>,
+) -> Result<(BirMemo, Option<Vec<FuncId>>), Stop> {
     let state = db.evaluation_state();
     if let Some(memo) = state.bir_memo(function) {
         return Ok((memo, None));
     }
-    let id = state.push(Activity::Build(function));
+    let id = state.push(Activity::Build(function, instance));
     let mut internal = None;
     let mut failed = false;
     let mut stopped = None;
@@ -1094,7 +1161,7 @@ fn build(db: &Database, function: FunctionId) -> Result<(BirMemo, Option<Vec<Fun
         }
     }
     if stopped.is_none() && !db.has_own_syntax_errors(function) {
-        for &site in db.sites().of(function) {
+        for &site in db.unit_sites(function) {
             let memo = match evaluate(db, site) {
                 Ok(memo) => memo,
                 Err(stop) => {
@@ -1177,11 +1244,11 @@ pub(crate) fn evaluate_site(
 fn evaluate(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
     let closing = match site {
         EvaluationSite::Type(_) => Closing::Signature(None),
-        EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => Closing::Function(
-            db.sites()
-                .function(site)
-                .and_then(|function| func_id(db, function)),
-        ),
+        EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => {
+            Closing::Function(db.sites().function(site).and_then(|function| {
+                db.with_instance(db.site_instance(site), || func_id(db, function))
+            }))
+        }
     };
     request(db, site, closing)
 }
@@ -1195,11 +1262,24 @@ fn evaluate(db: &Database, site: EvaluationSite) -> Result<SiteMemo, Stop> {
 ///
 /// Returns the [`Stop`] of the site's evaluation, as [`evaluate`] does.
 fn request(db: &Database, site: EvaluationSite, closing: Closing) -> Result<SiteMemo, Stop> {
+    let instance = db.site_instance(site);
+    db.with_instance(instance, || request_for(db, site, closing, instance))
+}
+
+/// Requests the evaluation of `site` (see [`request`]) for the created type
+/// `instance` if it is in the body of a static function of an anonymous
+/// class, which is the current one (see [`Database::with_instance`]).
+fn request_for(
+    db: &Database,
+    site: EvaluationSite,
+    closing: Closing,
+    instance: Option<TypeHandle>,
+) -> Result<SiteMemo, Stop> {
     let state = db.evaluation_state();
     if let Some(memo) = state.site_memo(site) {
         return Ok(memo);
     }
-    if let Some(index) = state.position(Activity::Evaluate(site)) {
+    if let Some(index) = state.position(Activity::Evaluate(site, instance)) {
         state.close_cycle(db, index, closing);
         return Ok(SiteMemo::failed(EvaluationFailure::Failed));
     }
@@ -1276,7 +1356,7 @@ fn ensure_root(db: &Database, root: ExprId, seen: &mut Vec<Callable>) -> Result<
         let callable = match ast.expr(*callee) {
             Some(Expr::Path { left, .. }) => {
                 ensure_left(db, *left)?;
-                path_function(db, *callee).map(Callable::Function)
+                path_callable(db, *callee)
             }
             _ => db
                 .body_scopes()
@@ -1442,6 +1522,9 @@ struct Pending {
     /// The site of a deferred evaluation, or of the root request if it is
     /// an evaluation.
     site: Option<EvaluationSite>,
+    /// The created type for which the site is evaluated, if it is in the
+    /// body of a static function of an anonymous class.
+    instance: Option<TypeHandle>,
     /// The evaluations on the active stack when the request was last
     /// deferred, outermost first.
     window: Vec<EvaluationSite>,
@@ -1469,16 +1552,20 @@ fn at_root<T>(
 ) -> Result<T, Canceled> {
     let mut pending = vec![Pending {
         site: root,
+        instance: db.current_instance(),
         window: Vec::new(),
     }];
     loop {
         let deferred = pending
             .get(1..)
             .and_then(<[Pending]>::last)
-            .and_then(|item| item.site);
+            .and_then(|item| Some((item.site?, item.instance)));
         let attempt = deferred.map_or_else(
             || query().map(Some),
-            |site| evaluate(db, site).map(|_| None),
+            |(site, instance)| {
+                db.with_instance(instance, || evaluate(db, site))
+                    .map(|_| None)
+            },
         );
         match attempt {
             Ok(Some(result)) => return Ok(result),
@@ -1486,7 +1573,11 @@ fn at_root<T>(
                 pending.pop();
             }
             Err(Stop::Canceled) => return Err(Canceled),
-            Err(Stop::Deferred(Deferral { site, window })) => {
+            Err(Stop::Deferred(Deferral {
+                site,
+                instance,
+                window,
+            })) => {
                 if let Some(last) = pending.last_mut() {
                     last.window = window;
                 }
@@ -1496,6 +1587,7 @@ fn at_root<T>(
                 } else {
                     pending.push(Pending {
                         site: Some(site),
+                        instance,
                         window: Vec::new(),
                     });
                 }
@@ -1598,11 +1690,15 @@ fn perform(db: &Database, site: EvaluationSite, via: Option<Step>) -> Result<Sit
     // instead of deferring (see `run_block`).
     if u32::try_from(state.depth()).map_or(true, |depth| depth >= limit) {
         let window = state.evaluations();
-        return Err(Stop::Deferred(Deferral { site, window }));
+        return Err(Stop::Deferred(Deferral {
+            site,
+            instance: db.current_instance(),
+            window,
+        }));
     }
     let unit = unit_name(db, site);
-    let id = state.push(Activity::Evaluate(site));
-    run_site(db, site, id, unit, None)
+    let id = state.push(Activity::Evaluate(site, db.current_instance()));
+    run_site(db, site, id, &unit, None)
 }
 
 /// Evaluates the site `site` of the type position `type_expr`, a header
@@ -1638,10 +1734,14 @@ fn perform_header(
     let limit = db.execution_policy().max_evaluation_nesting;
     if limit != 0 && u32::try_from(state.depth()).map_or(true, |depth| depth >= limit) {
         let window = state.evaluations();
-        return Err(Stop::Deferred(Deferral { site, window }));
+        return Err(Stop::Deferred(Deferral {
+            site,
+            instance: db.current_instance(),
+            window,
+        }));
     }
     let unit = unit_name(db, site);
-    let id = state.push(Activity::Evaluate(site));
+    let id = state.push(Activity::Evaluate(site, db.current_instance()));
     if let Err(stop) = ensure_owner(db, Owner::TypePosition(type_expr)) {
         state.pop(id);
         state.abandon(id);
@@ -1675,7 +1775,7 @@ fn perform_header(
         report(db, too_deep_diagnostic(db, site, None));
         return Ok(SiteMemo::failed(EvaluationFailure::Failed));
     }
-    run_site(db, site, id, unit, via)
+    run_site(db, site, id, &unit, via)
 }
 
 /// Evaluates the sites of the body of `function` before `site`, in source
@@ -1717,12 +1817,12 @@ fn run_site(
     db: &Database,
     site: EvaluationSite,
     id: ActivityId,
-    unit: String,
+    unit: &str,
     via: Option<Step>,
 ) -> Result<SiteMemo, Stop> {
     let state = db.evaluation_state();
     let mut built = None;
-    let result = run(db, site, &unit, &mut built);
+    let result = run(db, site, unit, &mut built);
     state.pop(id);
     let mut memo = match result {
         Ok((value, served)) => SiteMemo {
@@ -1755,8 +1855,9 @@ fn run_site(
             }
         }
         Err(Run::Build(BuildFailure::Internal(error))) => SiteMemo::failed(
+            // An internal error names the unit as it stands now.
             EvaluationFailure::Internal(EvaluationInternalError::UnitBuild {
-                unit,
+                unit: crate::instance::render(db, unit),
                 error: Box::new(error),
             }),
         ),
@@ -1830,6 +1931,7 @@ fn interpret_once(
     };
     let host = SemaHost::new(db, None);
     let result = backseat_interpreter::evaluate(&host, entry, db.execution_policy());
+    host.finish_creations();
     if let Some(stop) = host.stop.take() {
         return Err(stop);
     }
@@ -1966,13 +2068,15 @@ fn run_block_unit(
     let id = state.push(Activity::Run(block));
     let mut host = SemaHost::new(db, Some(limit));
     host.block = Some(block);
+    host.creation = crate::created::Run::new(Some(crate::created::Owner::Block(block)));
     let result = backseat_interpreter::evaluate(&host, built, policy);
+    host.finish_creations();
     state.pop(id);
     if let Some(stop) = host.stop.take() {
         state.abandon(id);
         return match stop {
             Stop::Canceled => BlockRunResult::Canceled,
-            Stop::Deferred(Deferral { site, window }) => {
+            Stop::Deferred(Deferral { site, window, .. }) => {
                 let mut names = vec![name];
                 names.extend(window.iter().map(|&site| site_function_name(db, site)));
                 names.push(site_function_name(db, site));
@@ -2081,8 +2185,15 @@ fn run(
     built: &mut Option<Rc<Function>>,
 ) -> Result<(Value, Served), Run> {
     let unit = Rc::clone(built.insert(Rc::new(bir::unit(db, site, unit).map_err(Run::Build)?)));
-    let host = SemaHost::new(db, Some(db.execution_policy().max_evaluation_nesting));
+    let mut host = SemaHost::new(db, Some(db.execution_policy().max_evaluation_nesting));
+    let owner = db
+        .current_instance()
+        .map_or(crate::created::Owner::Site(site), |handle| {
+            crate::created::Owner::Instance(handle, site)
+        });
+    host.creation = crate::created::Run::new(Some(owner));
     let result = backseat_interpreter::evaluate(&host, unit, db.execution_policy());
+    host.finish_creations();
     if let Some(stop) = host.stop.take() {
         return Err(Run::Stop(stop));
     }
@@ -2108,12 +2219,16 @@ fn run(
 fn failure(
     db: &Database,
     (site, id, via): (EvaluationSite, ActivityId, Option<Step>),
-    unit: String,
+    unit: &str,
     error: EvaluationError,
     rejection: Option<Rejection>,
 ) -> EvaluationFailure {
+    // An internal error names the unit as it stands now.
     let internal = |error| {
-        EvaluationFailure::Internal(EvaluationInternalError::UnitEvaluation { unit, error })
+        EvaluationFailure::Internal(EvaluationInternalError::UnitEvaluation {
+            unit: crate::instance::render(db, unit),
+            error,
+        })
     };
     match &error.kind {
         EvaluationErrorKind::Host(Refusal::HasErrors) => EvaluationFailure::NotPerformed,
@@ -2341,12 +2456,48 @@ fn anchor_of(db: &Database, site: EvaluationSite) -> Option<Anchor> {
 /// decision 0020-classes-and-type-values, §7). A left side of a path that
 /// is evaluated as part of another evaluation has the name of that
 /// evaluation (owner preference 2 on #333).
+///
+/// The name is a marker that is printed when the diagnostics or units are
+/// reported (see [`crate::instance`]): a unit in a copy of injected code
+/// whose name collides with that of another copy gets `#n` (decision
+/// 0022-factories-and-identity, §9), and a unit in the body of a static
+/// function of a created type is prefixed with the type,
+/// `class@L:C#n::comptime@L:C`.
 fn unit_name(db: &Database, site: EvaluationSite) -> String {
     match anchor_of(db, site) {
         Some(Anchor::Site(anchor)) => return unit_name(db, anchor),
         Some(Anchor::Block(block)) => return block_name(db, block),
         None => {}
     }
+    db.markers()
+        .marker(Printed::Unit(site, db.site_instance(site)))
+}
+
+/// The name of the unit of `site` as it is printed now (see
+/// [`unit_name`]), without the prefix of a created type: `comptime@L:C` or
+/// `type@L:C`, with `#n` if the units of several copies of injected code
+/// have the name, numbered in the order of the injections.
+pub(crate) fn printed_unit_name(db: &Database, site: EvaluationSite) -> String {
+    let base = base_unit_name(db, site);
+    let mut colliding: Vec<EvaluationSite> = db
+        .sites()
+        .named()
+        .into_iter()
+        .filter(|&other| base_unit_name(db, other) == base)
+        .collect();
+    if colliding.len() < 2 {
+        return base;
+    }
+    colliding.sort_by_key(|&other| site_index(other));
+    match colliding.iter().position(|&other| other == site) {
+        Some(index) => format!("{base}#{}", index.saturating_add(1)),
+        None => base,
+    }
+}
+
+/// The name of the unit of `site` without a number: `comptime@L:C` or
+/// `type@L:C` at the start of the site.
+fn base_unit_name(db: &Database, site: EvaluationSite) -> String {
     let start =
         own_span(db, site).and_then(|span| db.line_index()?.line_col(span.range().start()).ok());
     match site {
@@ -2358,18 +2509,47 @@ fn unit_name(db: &Database, site: EvaluationSite) -> String {
     }
 }
 
-/// The BIR function ID of `function`.
+/// The arena index of the node of `site`, which orders copies of injected
+/// code by their injection.
+const fn site_index(site: EvaluationSite) -> u32 {
+    match site {
+        EvaluationSite::Transfer(expr) => expr.index(),
+        EvaluationSite::Binding(stmt) => stmt.index(),
+        EvaluationSite::Type(type_expr) => type_expr.index(),
+    }
+}
+
+/// The BIR function ID of `function`: that of the static function of the
+/// created type for which it is analyzed now, if it is one (see
+/// [`Database::instance_of`]).
 fn func_id(db: &Database, function: FunctionId) -> Option<FuncId> {
+    if let Some(handle) = db.instance_of(function) {
+        return db.created_func_id(function, handle);
+    }
     db.program_table()
         .as_ref()
         .ok()
         .and_then(|table| table.func_id(function).ok())
 }
 
+/// The BIR function ID of the build of `function` for the created type
+/// `instance`, if any.
+fn build_id(db: &Database, function: FunctionId, instance: Option<TypeHandle>) -> Option<FuncId> {
+    instance.map_or_else(
+        || func_id(db, function),
+        |handle| db.created_func_id(function, handle),
+    )
+}
+
 /// The name of the BIR function `id` for a diagnostic: the name of the
 /// function or extern function, qualified for a static function
 /// (`P::Make`), or the ID if it has none.
 fn function_name(db: &Database, id: FuncId) -> String {
+    if let Some((function, handle)) = db.created_function(id) {
+        return db
+            .created_function_name(function, handle)
+            .unwrap_or_else(|| id.to_string());
+    }
     let name = match db.declaration_of_now(id) {
         Some(DeclId::Function(function)) => db.function_name_now(function),
         Some(decl) => db
@@ -2581,6 +2761,9 @@ fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnos
                 // A static function is named qualified (#333).
                 let name = match step.callable {
                     Callable::Function(function) => ast_function_name(db, function),
+                    Callable::Created(function, handle) => {
+                        db.created_function_name(function, handle)
+                    }
                     Callable::Extern(_) => {
                         callable_name(db, step.callable).map(|name| name.text().to_owned())
                     }
@@ -2724,6 +2907,9 @@ struct SemaHost<'db> {
     /// evaluation or a run of [`interpret`]; only a block's run can inject
     /// (decision 0014-transactions-and-compile-time-blocks, §8).
     block: Option<ComptimeBlockId>,
+    /// The creations of anonymous types by the run, with their owner
+    /// (decision 0022-factories-and-identity, §7).
+    creation: crate::created::Run,
 }
 
 impl<'db> SemaHost<'db> {
@@ -2748,7 +2934,14 @@ impl<'db> SemaHost<'db> {
             too_deep: Cell::default(),
             rejection: RefCell::default(),
             block: None,
+            creation: crate::created::Run::new(None),
         }
+    }
+
+    /// Abandons the creations of the run that have not ended: the run
+    /// failed or stopped (decision 0022-factories-and-identity, §3).
+    fn finish_creations(&self) {
+        self.db.creations().abandon(&self.creation);
     }
 
     /// The host error of the refused intrinsic request `failure`; the reason
@@ -2779,13 +2972,14 @@ impl<'db> SemaHost<'db> {
 
 impl Host for SemaHost<'_> {
     fn function(&self, id: FuncId) -> Result<Rc<Function>, HostError> {
-        let table = self
-            .db
-            .program_table()
-            .as_ref()
-            .map_err(|error| Refusal::Internal(error.to_string()))?;
-        let function = match table.entry(id) {
-            Some(Callable::Function(function)) => function,
+        if let Err(error) = self.db.program_table() {
+            return Err(Refusal::Internal(error.to_string()).into());
+        }
+        let (function, instance) = match self.db.callable_of_now(id) {
+            Some(Callable::Function(function)) => (function, None),
+            // The static function of a created type is built for the type
+            // (decision 0022-factories-and-identity, §6).
+            Some(Callable::Created(function, handle)) => (function, Some(handle)),
             // An extern function has no BIR and runs only in the native
             // program (decision 0017-first-output-slice, §7, `E0050`).
             Some(Callable::Extern(_)) => return Err(Refusal::Extern(id).into()),
@@ -2794,11 +2988,11 @@ impl Host for SemaHost<'_> {
             }
         };
         let state = self.db.evaluation_state();
-        if let Some(index) = state.position(Activity::Build(function)) {
+        if let Some(index) = state.position(Activity::Build(function, instance)) {
             let chain = state.close_cycle(self.db, index, Closing::Function(Some(id)));
             return Err(Refusal::Cycle { chain }.into());
         }
-        let result = match build(self.db, function) {
+        let result = match self.db.with_instance(instance, || build(self.db, function)) {
             Ok((memo, cycle)) => match &memo.result {
                 CheckedFunctionBir::Built(built) => {
                     self.serve(function, &memo).map(|()| Rc::clone(built))
@@ -2843,8 +3037,14 @@ impl Host for SemaHost<'_> {
         Ok(())
     }
 
-    /// Serves `field_count` (see [`fields::field_count`]).
+    /// Serves `field_count` (see [`fields::field_count`]); a created type
+    /// has the fields appended so far while it is created (decision
+    /// 0022-factories-and-identity, §3).
     fn field_count(&self, ty: TypeHandle) -> Result<i32, HostError> {
+        if let Some(created) = self.db.creations().get(ty) {
+            return i32::try_from(created.visible().fields.len())
+                .map_err(|_| Refusal::Internal("too many fields for an `I32`".to_owned()).into());
+        }
         fields::field_count(self.db, ty)
     }
 
@@ -2852,8 +3052,13 @@ impl Host for SemaHost<'_> {
     /// not yet (see [`fields`]); a field whose type has an error fails the
     /// run without a diagnostic of its own (decision 0021-reflection, §2).
     fn field_type(&self, ty: TypeHandle, index: i32) -> Result<TypeHandle, HostError> {
-        let field = fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
-        let ty = self.fix(field)?;
+        let ty = if let Some(found) = crate::created::field_at(self.db, ty, index) {
+            found.map_err(|failure| self.refuse(failure))?.1
+        } else {
+            let field =
+                fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+            self.fix(field)?
+        };
         if ty.is_error() {
             return Err(Refusal::HasErrors.into());
         }
@@ -2864,8 +3069,26 @@ impl Host for SemaHost<'_> {
 
     /// Serves `field_name` (see [`fields::field_name`]).
     fn field_name(&self, ty: TypeHandle, index: i32) -> Result<TokenSequenceHandle, HostError> {
-        let field = fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+        let field = match crate::created::field_at(self.db, ty, index) {
+            Some(found) => found.map_err(|failure| self.refuse(failure))?.0,
+            None => fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?,
+        };
         fields::field_name(self.db, field)
+    }
+
+    /// Serves a step of the creation of a type by an anonymous class
+    /// expression (see [`crate::created`]) and records why it rejects a
+    /// request.
+    fn class(
+        &self,
+        literal: ClassLiteral,
+        step: ClassStep,
+        values: &[TypeHandle],
+    ) -> Result<TypeHandle, HostError> {
+        self.db
+            .creations()
+            .step(self.db, &self.creation, (literal, step), values)
+            .map_err(|failure| self.refuse(failure))
     }
 
     /// Creates the token sequence of an evaluation of a literal with
@@ -3354,7 +3577,10 @@ mod tests {
         let db = database(include_str!("../../../examples/comptime-let.bs"));
         let binding = sites(&db, "main")[0];
         assert!(matches!(binding, EvaluationSite::Binding(_)));
-        assert_eq!(unit_name(&db, binding), "comptime@6:5");
+        assert_eq!(
+            crate::instance::render(&db, &unit_name(&db, binding)),
+            "comptime@6:5"
+        );
     }
 
     #[test]
@@ -3370,7 +3596,7 @@ mod tests {
         );
         let names: Vec<String> = sites(&db, "main")
             .into_iter()
-            .map(|site| unit_name(&db, site))
+            .map(|site| crate::instance::render(&db, &unit_name(&db, site)))
             .collect();
         assert_eq!(names, ["comptime@3:9", "comptime@4:2"]);
     }

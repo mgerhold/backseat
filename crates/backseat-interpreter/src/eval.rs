@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use backseat_base::Span;
 use backseat_ir::{
-    BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, Place, SpliceLiteral,
-    StatementKind, TerminatorKind,
+    BlockId, ClassLiteral, ClassStep, Constant, FuncId, Function, Intrinsic, LocalId, Operand,
+    Place, SpliceLiteral, StatementKind, TerminatorKind,
 };
 
 use crate::error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError, Stopped};
@@ -265,7 +265,58 @@ impl Evaluator<'_> {
                 self.current.statement = 0;
                 Ok(None)
             }
+            TerminatorKind::Class {
+                literal,
+                step,
+                args,
+                destination,
+                target,
+            } => {
+                let value = self.class(*literal, *step, args, terminator.span)?;
+                self.current.store(destination.local(), value)?;
+                self.current.block = *target;
+                self.current.statement = 0;
+                Ok(None)
+            }
         }
+    }
+
+    /// Executes the step `step` of the creation of a type by the class
+    /// expression `literal` with the type values `args`, by the class
+    /// terminator with `span` (decision 0022 §3): the host performs the step
+    /// and returns the resulting type. It pushes no frame.
+    ///
+    /// If the host refuses, the innermost stack entry has no function and
+    /// the span of the terminator, as for an intrinsic.
+    fn class(
+        &self,
+        literal: ClassLiteral,
+        step: ClassStep,
+        args: &[Operand],
+        span: Option<Span>,
+    ) -> Result<Value, Failure> {
+        let mut values = Vec::with_capacity(args.len());
+        for &arg in args {
+            match self.current.operand(arg)? {
+                Value::Type(handle) => values.push(handle),
+                value @ (Value::I32(_)
+                | Value::Unit
+                | Value::TokenSequence(_)
+                | Value::Function(_)) => {
+                    return Err(InternalError::ClassValue { value }.into());
+                }
+            }
+        }
+        self.host
+            .class(literal, step, &values)
+            .map(Value::Type)
+            .map_err(|error| Failure {
+                halt: halt(error),
+                call: Some(FrameInfo {
+                    function: None,
+                    call_span: span,
+                }),
+            })
     }
 
     /// Executes the evaluation of the token-sequence literal with splices

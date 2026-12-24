@@ -258,7 +258,7 @@ fn close_cycle(db: &Database, index: usize) {
         .iter()
         .filter_map(|active| match active.activity {
             Activity::Fix(field) => Some(field),
-            Activity::Build(_) | Activity::Evaluate(_) | Activity::Run(_) => None,
+            Activity::Build(..) | Activity::Evaluate(..) | Activity::Run(_) => None,
         })
         .collect();
     let type_position = |field: FieldId| db.program_now().field(field).map(backseat_ast::Field::ty);
@@ -370,7 +370,7 @@ pub(super) fn field_at(
     }
     let type_name = db
         .type_for_handle(ty)
-        .and_then(|ty| type_name(db.program_now(), &ty))
+        .and_then(|ty| type_name(db, &ty))
         .unwrap_or_else(|| "?".to_owned());
     let pending = class.and_then(|class| db.fields_pending_on_now(class));
     let incomplete = class.is_some_and(|class| db.pending_block_now(class).is_some());

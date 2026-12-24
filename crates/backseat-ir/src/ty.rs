@@ -72,6 +72,72 @@ impl fmt::Display for SpliceLiteral {
     }
 }
 
+/// An opaque reference to an anonymous class expression (decision
+/// 0022-factories-and-identity, §2, §3), named by the terminator
+/// [`TerminatorKind::Class`](crate::TerminatorKind::Class) that creates a
+/// type from it.
+///
+/// Like a [`SpliceLiteral`], BIR and the interpreter never look into it:
+/// the interpreter passes it to the host, which maps it to the class
+/// expression. It is not a value: no constant, local or operand has it.
+/// Semantic analysis chooses the numbers.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct ClassLiteral(u32);
+
+impl ClassLiteral {
+    /// Creates the reference with the number `index`, chosen by the host.
+    #[must_use]
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    /// The number of the reference, as chosen by the host.
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// Formats the reference as `class<n>`, e.g. `class0`.
+impl fmt::Display for ClassLiteral {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "class{}", self.0)
+    }
+}
+
+/// A step of the creation of a type by an anonymous class expression
+/// (decision 0022-factories-and-identity, §3), the operation of a
+/// [`TerminatorKind::Class`](crate::TerminatorKind::Class).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ClassStep {
+    /// Step 1: the host allocates the type, in the state *being created*,
+    /// and returns its handle, which `This` denotes from now on. It takes
+    /// no values.
+    Begin,
+    /// Step 2, once per member in member order: the host appends the member
+    /// with the given index to the type being created. The values are the
+    /// type being created, then the member's types: a field's type, or a
+    /// static function's parameter types and return type. It returns the
+    /// type being created.
+    Member(u32),
+    /// Step 3: the host checks the type and completes it. The value is the
+    /// type being created; the result is the complete type, which may be a
+    /// type that an earlier analysis created from the same inputs (decision
+    /// 0022-factories-and-identity, §7).
+    End,
+}
+
+/// Formats the step as `begin`, `member <n>` or `end`.
+impl fmt::Display for ClassStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Begin => f.write_str("begin"),
+            Self::Member(index) => write!(f, "member {index}"),
+            Self::End => f.write_str("end"),
+        }
+    }
+}
+
 /// An opaque reference to a type that the host owns (decision
 /// 0020-classes-and-type-values, §6).
 ///

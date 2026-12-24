@@ -1,0 +1,31 @@
+---
+source: crates/backseat-sema/tests/factories.rs
+expression: analyzed.rendered()
+---
+[E0061] Error: class `A` contains itself
+   ╭─[ factories.bs:2:8 ]
+   │
+ 2 │     b: B;
+   │        ┬  
+   │        ╰── contains `B`
+   │ 
+ 6 │     a: A;
+   │        ┬  
+   │        ╰── `B` contains `A` here
+   │ 
+   │ Help: a field holds its value directly, so the class would have infinite size; remove the field
+   │ 
+   │ Note: cycle: A.b → B.a → A
+───╯
+
+[E0061] Error: class `Node` contains itself
+   ╭─[ factories.bs:9:20 ]
+   │
+ 9 │ class Node { next: This; }
+   │                    ──┬─  
+   │                      ╰─── contains `Node`
+   │ 
+   │ Help: a field holds its value directly, so the class would have infinite size; remove the field
+   │ 
+   │ Note: cycle: Node.next → Node
+───╯

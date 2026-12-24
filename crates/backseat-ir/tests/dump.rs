@@ -4,9 +4,9 @@
 
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, ExternFunction, FuncId, Function, Intrinsic, LocalDecl, LocalId,
-    Operand, Program, Signature, SpliceLiteral, Statement, Terminator, TokenSequenceHandle, Type,
-    TypeHandle,
+    BasicBlock, BlockId, ClassLiteral, ClassStep, Constant, ExternFunction, FuncId, Function,
+    Intrinsic, LocalDecl, LocalId, Operand, Program, Signature, SpliceLiteral, Statement,
+    Terminator, TokenSequenceHandle, Type, TypeHandle,
 };
 
 /// The BIR of the Milestone 1 reference program `examples/answer.bs`:
@@ -586,4 +586,53 @@ fn splices_are_dumped_with_their_literal_and_values() {
         dump.contains("        %0 = splice literal0(const 1: I32, copy %1) on_return bb1\n"),
         "{dump}"
     );
+}
+
+#[test]
+fn class_steps_are_dumped_with_their_literal_and_values() {
+    // `function Make() ~> Type { class { value: I32; } }`.
+    let mut make = Function::new("Make", [], Type::Type).unwrap();
+    let this = make.add_local(Type::Type).unwrap();
+    let steps = [
+        (ClassStep::Begin, Vec::new(), this),
+        (
+            ClassStep::Member(0),
+            vec![
+                Operand::Copy(this.into()),
+                Constant::Type(TypeHandle::new(0)).into(),
+            ],
+            this,
+        ),
+        (
+            ClassStep::End,
+            vec![Operand::Copy(this.into())],
+            LocalId::RETURN_PLACE,
+        ),
+    ];
+    for (index, (step, args, destination)) in steps.into_iter().enumerate() {
+        let target = BlockId::new(u32::try_from(index).unwrap() + 1);
+        make.add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::class(ClassLiteral::new(0), step, args, destination.into(), target),
+        ))
+        .unwrap();
+    }
+    make.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let mut program = Program::new();
+    program.add_function(make).unwrap();
+    program.set_type_name(TypeHandle::new(0), "I32");
+
+    assert_eq!(program.validate(), Ok(()));
+    let dump = program.dump();
+    for line in [
+        "%1 = class begin class0() on_return bb1\n",
+        "%1 = class member 0 class0(copy %1, const I32: Type) on_return bb2\n",
+        "%0 = class end class0(copy %1) on_return bb3\n",
+    ] {
+        assert!(dump.contains(line), "{dump}");
+    }
 }

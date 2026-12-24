@@ -47,11 +47,11 @@ use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
 
 use crate::chain::chain_note;
-use crate::database::{Database, Definition};
-use crate::path::path_function;
+use crate::database::{Database, Definition, FunctionSignature};
+use crate::path::path_callable;
 use crate::resolve::{node_span, with_primary};
 use crate::scope::program_functions;
-use crate::ty::Type;
+use crate::ty::{Callable, Type};
 use crate::typeck::intrinsic_callee;
 use crate::walk::{ExprWalk, WalkEvent};
 
@@ -78,13 +78,16 @@ enum Operation {
     Call {
         /// The call expression.
         call: ExprId,
-        /// The called function.
-        callee: FunctionId,
+        /// The called function, also a static function of a created type.
+        callee: Callable,
     },
     /// The token-sequence literal `literal`.
     Literal(ExprId),
     /// The name `name`, which denotes a type, used as a value.
     TypeValue(ExprId),
+    /// The anonymous class expression `class` (decision
+    /// 0022-factories-and-identity, §2).
+    Class(ExprId),
 }
 
 /// What a runtime context of one body contains: its runtime calls of other
@@ -92,8 +95,9 @@ enum Operation {
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 struct RuntimeBody {
     /// The calls of functions that are not compile-time-only, with the
-    /// called function.
-    calls: Vec<(ExprId, FunctionId)>,
+    /// called function: a function of the program or a static function of
+    /// a created type (decision 0022-factories-and-identity, §6).
+    calls: Vec<(ExprId, Callable)>,
     /// The compile-time-only operations.
     operations: Vec<Operation>,
 }
@@ -103,7 +107,7 @@ struct RuntimeBody {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Edge {
     /// The calling function.
-    caller: FunctionId,
+    caller: Callable,
     /// The call expression.
     call: ExprId,
 }
@@ -113,17 +117,20 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
     let Some(Definition::Function(main)) = db.lookup_now("main") else {
         return Vec::new();
     };
+    let main = Callable::Function(main);
     let order: HashMap<FunctionId, usize> = program_functions(db.program_now())
         .into_iter()
         .enumerate()
         .map(|(index, id)| (id, index))
         .collect();
-    let mut parents: HashMap<FunctionId, Edge> = HashMap::new();
-    let mut reached: HashSet<FunctionId> = HashSet::from([main]);
+    let mut parents: HashMap<Callable, Edge> = HashMap::new();
+    let mut reached: HashSet<Callable> = HashSet::from([main]);
     let mut level = vec![main];
     let mut diagnostics = Vec::new();
     while !level.is_empty() {
-        level.sort_by_key(|function| order.get(function).copied());
+        // The static functions of created types come after the functions
+        // of the program, by their types, then in member order.
+        level.sort_by_cached_key(|&function| order_key(db, &order, function));
         let mut next = Vec::new();
         for &function in &level {
             let body = runtime_body(db, function);
@@ -154,17 +161,97 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
 /// the type of a parameter (decision 0017, §2; decision 0020, §6).
 pub(crate) fn is_compile_time_only(db: &Database, function: FunctionId) -> bool {
     db.function_signature_now(function)
-        .is_some_and(|signature| {
-            signature.return_type().is_compile_time_only()
-                || signature.params().iter().any(Type::is_compile_time_only)
-        })
+        .is_some_and(|signature| involves_compile_time_only(&signature))
+}
+
+/// Whether `signature` involves `TokenSequence` or `Type` (see
+/// [`is_compile_time_only`]).
+fn involves_compile_time_only(signature: &FunctionSignature) -> bool {
+    signature.return_type().is_compile_time_only()
+        || signature.params().iter().any(Type::is_compile_time_only)
+}
+
+/// The signature of the function `function`, a function of the program or
+/// a static function of a created type.
+fn signature(db: &Database, function: Callable) -> Option<FunctionSignature> {
+    db.callable_signature_now(function)
+}
+
+/// The key that orders the functions of a level of the runtime call graph:
+/// the functions of the program in the order of the table, then the static
+/// functions of created types by their types' creation order and member.
+fn order_key(
+    db: &Database,
+    order: &HashMap<FunctionId, usize>,
+    function: Callable,
+) -> (usize, Vec<u64>, Option<usize>) {
+    match function {
+        Callable::Function(id) => (
+            order.get(&id).copied().unwrap_or(usize::MAX),
+            Vec::new(),
+            None,
+        ),
+        Callable::Created(id, handle) => {
+            let ast = db.program_now();
+            let member = db.creations().class_of(handle).and_then(|class| {
+                ast.class(class)?
+                    .members()
+                    .iter()
+                    .position(|&member| member == backseat_ast::MemberId::Function(id))
+            });
+            (usize::MAX, vec![u64::from(handle.index())], member)
+        }
+        Callable::Extern(_) => (usize::MAX, Vec::new(), None),
+    }
+}
+
+/// The static functions of created types that the functions of the program
+/// call at runtime, directly or through other such functions (decision
+/// 0022-factories-and-identity, §6): the BIR program lowers them, so their
+/// bodies are requested, and their errors reported, with the program's.
+pub(crate) fn created_reachable(
+    db: &Database,
+) -> Vec<(FunctionId, backseat_interpreter::TypeHandle)> {
+    let mut pending: Vec<Callable> = program_functions(db.program_now())
+        .into_iter()
+        .map(Callable::Function)
+        .collect();
+    let mut seen: HashSet<Callable> = pending.iter().copied().collect();
+    let mut found = Vec::new();
+    while let Some(function) = pending.pop() {
+        for (_, callee) in runtime_body(db, function).calls {
+            if seen.insert(callee) {
+                if let Callable::Created(id, handle) = callee {
+                    found.push((id, handle));
+                }
+                pending.push(callee);
+            }
+        }
+    }
+    found
+}
+
+/// Whether the expression `expr` is part of the body of a compile-time-only
+/// function, whose `comptime` code is evaluated per call (decision
+/// 0022-factories-and-identity, §1): there, a parameter can be used at
+/// compile time (`E0054` is not reported), a binding at runtime (`E0038`)
+/// and `comptime e` has the type of `e` (`E0039`).
+pub(crate) fn in_compile_time_only(db: &Database, expr: ExprId) -> bool {
+    let scopes = db.body_scopes();
+    scopes
+        .owner(expr)
+        .and_then(|owner| scopes.body_function(owner))
+        .is_some_and(|function| is_compile_time_only(db, function))
 }
 
 /// The name and the type of the first parameter of `function` whose type
 /// is compile-time-only, if it has one with a name.
-fn compile_time_only_param(db: &Database, function: FunctionId) -> Option<(String, Type)> {
+fn compile_time_only_param(db: &Database, function: Callable) -> Option<(String, Type)> {
     let ast = db.program_now();
-    let signature = db.function_signature_now(function)?;
+    let signature = signature(db, function)?;
+    let (Callable::Function(function) | Callable::Created(function, _)) = function else {
+        return None;
+    };
     let index = signature
         .params()
         .iter()
@@ -184,33 +271,44 @@ const fn compile_time_only_type(ty: &Type) -> &'static str {
         | Type::I32
         | Type::Unit
         | Type::Class(_)
+        | Type::Anonymous(_)
         | Type::Function(_)
         | Type::ExternFunction(_)
+        | Type::CreatedFunction(..)
         | Type::Error => "`TokenSequence`",
     }
 }
 
 /// Whether `function` has parameters.
-fn has_params(db: &Database, function: FunctionId) -> bool {
-    db.function_signature_now(function)
-        .is_some_and(|signature| !signature.params().is_empty())
+fn has_params(db: &Database, function: Callable) -> bool {
+    signature(db, function).is_some_and(|signature| !signature.params().is_empty())
 }
 
 /// Whether the signature of `function` involves `Type` but not
 /// `TokenSequence`, for the help of `E0048`: such a function is called where
 /// a type is needed. A function that involves `TokenSequence` keeps the help
 /// of token sequences.
-fn involves_only_type(db: &Database, function: FunctionId) -> bool {
-    db.function_signature_now(function)
-        .is_some_and(|signature| {
-            let types = || signature.params().iter().chain([signature.return_type()]);
-            types().any(|ty| *ty == Type::Type) && !types().any(|ty| *ty == Type::TokenSequence)
-        })
+fn involves_only_type(db: &Database, function: Callable) -> bool {
+    signature(db, function).is_some_and(|signature| {
+        let types = || signature.params().iter().chain([signature.return_type()]);
+        types().any(|ty| *ty == Type::Type) && !types().any(|ty| *ty == Type::TokenSequence)
+    })
 }
 
 /// The runtime calls and compile-time-only operations of the runtime
-/// contexts of the body of `function`.
-fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
+/// contexts of the body of `function`, a function of the program or a
+/// static function of a created type, whose body is analyzed for the type.
+fn runtime_body(db: &Database, function: Callable) -> RuntimeBody {
+    match function {
+        Callable::Function(id) => db.with_instance(None, || runtime_body_of(db, id)),
+        Callable::Created(id, handle) => db.with_instance(Some(handle), || runtime_body_of(db, id)),
+        Callable::Extern(_) => RuntimeBody::default(),
+    }
+}
+
+/// The runtime calls and compile-time-only operations of the body of
+/// `function` (see [`runtime_body`]).
+fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
     let ast = db.program_now();
     let mut body = RuntimeBody::default();
     let Some(block) = ast
@@ -246,8 +344,11 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                     walk.skip_children();
                 }
                 Some(Expr::Name(_)) => {
-                    if let Some(Definition::BuiltinType(_) | Definition::Class(_)) =
-                        db.resolve_name_now(id)
+                    if let Some(
+                        Definition::BuiltinType(_)
+                        | Definition::Class(_)
+                        | Definition::AnonymousThis(_),
+                    ) = db.resolve_name_now(id)
                     {
                         body.operations.push(Operation::TypeValue(id));
                     }
@@ -266,16 +367,18 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                     // function, by a path; the left side of a path is a
                     // compile-time context.
                     let called = match ast.expr(*callee) {
-                        Some(Expr::Path { .. }) => path_function(db, *callee),
+                        Some(Expr::Path { .. }) => path_callable(db, *callee),
                         _ => match db.resolve_name_now(*callee) {
-                            Some(Definition::Function(called)) => Some(called),
+                            Some(Definition::Function(called)) => Some(Callable::Function(called)),
                             _ => None,
                         },
                     };
                     let Some(called) = called else {
                         continue;
                     };
-                    if is_compile_time_only(db, called) {
+                    if signature(db, called)
+                        .is_some_and(|signature| involves_compile_time_only(&signature))
+                    {
                         // Its arguments belong to the reported operation.
                         body.operations.push(Operation::Call {
                             call: id,
@@ -286,12 +389,17 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                         body.calls.push((id, called));
                     }
                 }
+                // The type positions of its members belong to the reported
+                // operation.
+                Some(Expr::Class(_)) => {
+                    body.operations.push(Operation::Class(id));
+                    walk.skip_children();
+                }
                 Some(
                     Expr::Unsafe { .. }
                     | Expr::IntLiteral(_)
                     | Expr::Unit
                     | Expr::Path { .. }
-                    | Expr::Class(_)
                     | Expr::Error,
                 )
                 | None => {}
@@ -303,7 +411,7 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
 
 /// The runtime chain of `function`: the edges from `main` to it, outermost
 /// first. The chain of `main` is empty.
-fn chain(parents: &HashMap<FunctionId, Edge>, function: FunctionId) -> Vec<(Edge, FunctionId)> {
+fn chain(parents: &HashMap<Callable, Edge>, function: Callable) -> Vec<(Edge, Callable)> {
     let mut chain = Vec::new();
     let mut current = function;
     // Each function has at most one parent and the parents form a tree
@@ -320,27 +428,20 @@ fn chain(parents: &HashMap<FunctionId, Edge>, function: FunctionId) -> Vec<(Edge
 }
 
 /// The name of `function` for a diagnostic, qualified for a static
-/// function (`P::Make`), or `?` if it has none.
-fn function_name(db: &Database, function: FunctionId) -> String {
-    db.function_name_now(function)
-        .unwrap_or_else(|| "?".to_owned())
+/// function (`P::Make`, `class@3:5::get`), or `?` if it has none.
+fn function_name(db: &Database, function: Callable) -> String {
+    match function {
+        Callable::Function(function) => db.with_instance(None, || db.function_name_now(function)),
+        Callable::Created(function, handle) => db.created_function_name(function, handle),
+        Callable::Extern(function) => crate::resolve::callable_name(db, Callable::Extern(function))
+            .map(|name| name.text().to_owned()),
+    }
+    .unwrap_or_else(|| "?".to_owned())
 }
 
-/// The diagnostic `E0048` for `operation`, in the body of `function`, the
-/// function at the end of `chain`, which starts at `main` (the function is
-/// `main` if the chain is empty).
-///
-/// The calls of the chain are secondary labels, innermost first, at most
-/// [`MAX_CHAIN_LABELS`]; a note names the whole chain, shortened like the
-/// chain of `E0044` if it has more than eight functions.
-fn diagnostic(
-    db: &Database,
-    main: FunctionId,
-    function: FunctionId,
-    operation: Operation,
-    chain: &[(Edge, FunctionId)],
-) -> Diagnostic {
-    let mut diagnostic = match operation {
+/// The message and the primary label of `E0048` for `operation`.
+fn primary(db: &Database, operation: Operation) -> Diagnostic {
+    match operation {
         Operation::Intrinsic { call, intrinsic } => with_primary(
             Diagnostic::error(format!("`{intrinsic}` can only be called at compile time")),
             node_span(db, call.into()),
@@ -364,8 +465,29 @@ fn diagnostic(
             node_span(db, name.into()),
             "used as a value at runtime here",
         ),
+        Operation::Class(class) => with_primary(
+            Diagnostic::error("a class can only be created at compile time"),
+            crate::typeck::keyword_span(db, class.into(), "class"),
+            "created at runtime here",
+        ),
     }
-    .with_code(COMPILE_TIME_ONLY_AT_RUNTIME);
+}
+
+/// The diagnostic `E0048` for `operation`, in the body of `function`, the
+/// function at the end of `chain`, which starts at `main` (the function is
+/// `main` if the chain is empty).
+///
+/// The calls of the chain are secondary labels, innermost first, at most
+/// [`MAX_CHAIN_LABELS`]; a note names the whole chain, shortened like the
+/// chain of `E0044` if it has more than eight functions.
+fn diagnostic(
+    db: &Database,
+    main: Callable,
+    function: Callable,
+    operation: Operation,
+    chain: &[(Edge, Callable)],
+) -> Diagnostic {
+    let mut diagnostic = primary(db, operation).with_code(COMPILE_TIME_ONLY_AT_RUNTIME);
     for &(edge, callee) in chain.iter().rev().take(MAX_CHAIN_LABELS) {
         if let Some(span) = call_span(db, edge.call) {
             diagnostic = diagnostic.with_secondary_label(
@@ -392,8 +514,7 @@ fn diagnostic(
         )),
         Operation::Call { callee, .. } => {
             let name = function_name(db, callee);
-            let return_type = db
-                .function_signature_now(callee)
+            let return_type = signature(db, callee)
                 .map(|signature| signature.return_type().clone())
                 .filter(Type::is_compile_time_only);
             if let Some(ty) = &return_type {
@@ -440,6 +561,9 @@ fn diagnostic(
         Operation::TypeValue(_) => {
             diagnostic.with_help("a type can be used in a type position or inside `comptime`")
         }
+        Operation::Class(_) => diagnostic.with_help(
+            "create it in a type position, inside `comptime`, or in a function that returns `Type`",
+        ),
     }
 }
 
@@ -448,15 +572,9 @@ fn diagnostic(
 /// `function` if it returns `I32`, has no parameters and is not `main`, so
 /// that its value can be transferred to runtime (`port()`), and otherwise
 /// the intrinsic call itself as written.
-fn compile_time_call(
-    db: &Database,
-    main: FunctionId,
-    function: FunctionId,
-    call: ExprId,
-) -> String {
-    let returns_i32 = db
-        .function_signature_now(function)
-        .is_some_and(|signature| *signature.return_type() == Type::I32);
+fn compile_time_call(db: &Database, main: Callable, function: Callable, call: ExprId) -> String {
+    let returns_i32 =
+        signature(db, function).is_some_and(|signature| *signature.return_type() == Type::I32);
     if function != main && returns_i32 && !has_params(db, function) {
         return format!("{}()", function_name(db, function));
     }

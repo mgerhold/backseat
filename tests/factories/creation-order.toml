@@ -1,0 +1,12 @@
+# Decision 0022-factories-and-identity, Examples: `This` sees the fields appended so far, so
+# `FieldType(This, 1)` in the second field is `E0056` on the index.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0056"
+message = "field index 1 is out of range for `class@2:5`, which has 1 field so far"
+line = 4
+column = 28

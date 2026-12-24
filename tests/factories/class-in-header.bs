@@ -1,0 +1,11 @@
+function Make() ~> Type {
+    class {
+        function f() ~> This {
+            0
+        }
+    }
+}
+
+function main() ~> I32 {
+    comptime field_count(Make())
+}

@@ -15,6 +15,7 @@ use backseat_diagnostics::Diagnostic;
 
 use crate::database::Database;
 use crate::resolve::{check_member_name, check_name};
+use crate::typeck;
 
 /// Reports the problems of the names of the declared class `class`, in
 /// member order: a duplicate class name (`E0004`), then for each field and
@@ -33,4 +34,5 @@ pub(crate) fn check(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnos
             diagnostics.extend(check_member_name(db, class, member, name));
         }
     }
+    typeck::check_anonymous_names(db, DeclId::Class(class), diagnostics);
 }

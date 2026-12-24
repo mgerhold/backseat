@@ -552,7 +552,9 @@ fn is_compile_time_only(function: &Function) -> bool {
                         TerminatorKind::Call { callee, args, .. } => {
                             is_tokens(callee) || args.iter().any(is_tokens)
                         }
-                        TerminatorKind::Intrinsic { .. } | TerminatorKind::Splice { .. } => true,
+                        TerminatorKind::Intrinsic { .. }
+                        | TerminatorKind::Splice { .. }
+                        | TerminatorKind::Class { .. } => true,
                     })
         })
 }
@@ -719,6 +721,12 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
             TerminatorKind::Splice { literal, .. } => {
                 return Err(internal(format!(
                     "the splice of {literal} cannot be lowered"
+                )));
+            }
+            // A function that creates a type is lowered as a trap.
+            TerminatorKind::Class { literal, .. } => {
+                return Err(internal(format!(
+                    "the creation of a type by {literal} cannot be lowered"
                 )));
             }
         }

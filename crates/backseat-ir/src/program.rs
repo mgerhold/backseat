@@ -289,6 +289,12 @@ impl Function {
         &self.name
     }
 
+    /// Replaces the display name of the function, for a name that is only
+    /// known after the function was built.
+    pub fn set_name(&mut self, name: impl Into<String>) {
+        self.name = name.into();
+    }
+
     /// Return type: the type of the return place.
     #[must_use]
     pub const fn return_type(&self) -> Type {
@@ -477,6 +483,13 @@ pub(crate) fn position(index: u32) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::instruction::Terminator;
+
+    #[test]
+    fn a_function_can_be_renamed() {
+        let mut function = Function::new("unit", [], Type::I32).unwrap();
+        function.set_name("comptime@1:1");
+        assert_eq!(function.name(), "comptime@1:1");
+    }
 
     #[test]
     fn functions_get_ids_in_insertion_order() {

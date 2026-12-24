@@ -8,7 +8,7 @@ use backseat_base::Span;
 use crate::id::{BlockId, FuncId, LocalId};
 use crate::intrinsic::Intrinsic;
 use crate::program::{Function, LocalDecl};
-use crate::ty::{Constant, SpliceLiteral, Type};
+use crate::ty::{ClassLiteral, ClassStep, Constant, SpliceLiteral, Type};
 
 /// A memory location that can be read or assigned.
 ///
@@ -215,6 +215,27 @@ impl Terminator {
         })
     }
 
+    /// Creates the terminator
+    /// `destination = class step literal(args) on_return target` for the
+    /// step `step` of the creation of a type by the anonymous class
+    /// expression `literal`, without a source span.
+    #[must_use]
+    pub const fn class(
+        literal: ClassLiteral,
+        step: ClassStep,
+        args: Vec<Operand>,
+        destination: Place,
+        target: BlockId,
+    ) -> Self {
+        Self::new(TerminatorKind::Class {
+            literal,
+            step,
+            args,
+            destination,
+            target,
+        })
+    }
+
     /// Returns the terminator with its source span set to `span`.
     #[must_use]
     pub const fn with_span(mut self, span: Span) -> Self {
@@ -294,6 +315,31 @@ pub enum TerminatorKind {
         /// Receives the new token sequence; its type is `TokenSequence`.
         destination: Place,
         /// The block executed after the sequence is created.
+        target: BlockId,
+    },
+    /// Performs the step `step` of the creation of a type by the anonymous
+    /// class expression `literal` (decision 0022-factories-and-identity,
+    /// §3) with the type values `args`, stores the resulting type in
+    /// `destination` and continues at `target`.
+    ///
+    /// Like a [`Splice`](Self::Splice), it is executed by the interpreter in
+    /// one step without a frame, through a host method, and native code
+    /// generation lowers it as a trap: a type is created only at compile
+    /// time. No name in source code denotes it; a class expression is the
+    /// only way to create a type.
+    Class {
+        /// The class expression whose type is created.
+        literal: ClassLiteral,
+        /// The step of the creation.
+        step: ClassStep,
+        /// The values of the step, each a `Type`: none for
+        /// [`ClassStep::Begin`], the type being created followed by the
+        /// member's types for [`ClassStep::Member`], and the type being
+        /// created for [`ClassStep::End`].
+        args: Vec<Operand>,
+        /// Receives the resulting type; its type is `Type`.
+        destination: Place,
+        /// The block executed after the step.
         target: BlockId,
     },
 }

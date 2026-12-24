@@ -1,0 +1,10 @@
+function Pair(T: Type) ~> Type {
+    class {
+        a: T;
+        b: FieldType(This, 1);
+    }
+}
+
+function main() ~> I32 {
+    comptime field_count(Pair(I32))
+}

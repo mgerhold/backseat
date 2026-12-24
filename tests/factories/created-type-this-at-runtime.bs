@@ -1,0 +1,12 @@
+function Box(T: Type) ~> Type {
+    class {
+        function get() ~> I32 {
+            This;
+            1
+        }
+    }
+}
+
+function main() ~> I32 {
+    Box(I32)::get()
+}

@@ -143,6 +143,13 @@ pub enum InternalError {
         /// The value of the callee operand.
         callee: Value,
     },
+    /// A value of a step of a class creation is not a type (decision 0022
+    /// §3).
+    #[error("a class creation got a value of type {}", .value.ty())]
+    ClassValue {
+        /// The value that is not a type.
+        value: Value,
+    },
     /// The function has no block with this ID.
     #[error("unknown block {block}")]
     MissingBlock {

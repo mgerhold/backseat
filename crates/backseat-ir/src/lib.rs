@@ -33,7 +33,14 @@
 //!   §5) is a terminator of its own, which names the literal by an opaque
 //!   [`SpliceLiteral`] and passes the values of the splices to the host:
 //!   `%3 = splice literal0(const 1: I32, copy %2) on_return bb2`. It is no
-//!   intrinsic, so that no name in source code denotes it.
+//!   intrinsic, so that no name in source code denotes it. Likewise, the
+//!   creation of a type by an anonymous class expression (decision record
+//!   0022-factories-and-identity, §3) is a terminator of its own, which
+//!   names the class expression by an opaque [`ClassLiteral`] and performs
+//!   one [`ClassStep`] of the creation through the host: `%1 = class begin
+//!   class0() on_return bb1`, `%1 = class member 0 class0(copy %1, const
+//!   I32: Type) on_return bb2`, `%2 = class end class0(copy %1) on_return
+//!   bb3`.
 //! - Types ([`Type`]) are `I32`, the unit type `Unit` (decision record
 //!   0013-compile-time-blocks, §4), whose only value is the constant
 //!   `const unit`, the compile-time-only type `TokenSequence` (decision
@@ -156,5 +163,7 @@ pub use instruction::{
 };
 pub use intrinsic::Intrinsic;
 pub use program::{CapacityError, Entry, ExternFunction, Function, LocalDecl, Program, Signature};
-pub use ty::{Constant, SpliceLiteral, TokenSequenceHandle, Type, TypeHandle};
+pub use ty::{
+    ClassLiteral, ClassStep, Constant, SpliceLiteral, TokenSequenceHandle, Type, TypeHandle,
+};
 pub use validate::{Location, Position, ValidationError};

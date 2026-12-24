@@ -1,0 +1,16 @@
+---
+source: crates/backseat-sema/tests/factories.rs
+expression: analyzed.rendered()
+---
+[E0012] Error: mismatched types: expected `I32`, found `Unit`
+   ╭─[ factories.bs:4:13 ]
+   │
+ 3 │         function get() ~> I32 {
+   │                           ─┬─  
+   │                            ╰─── return type declared here
+ 4 │             unit
+   │             ──┬─  
+   │               ╰─── expected `I32`, found `Unit`
+   │ 
+   │ Note: in `get` of `class@2:5#1`
+───╯
