@@ -5,7 +5,7 @@
 //! module is derived from the host, neither from the configuration the
 //! compiler was built for nor from host queries at run time. A [`Target`] is
 //! always constructed explicitly, either
-//! with a named constructor such as [`Target::x86_64_unknown_linux_gnu`] or by
+//! with a named constructor such as [`Target::x86_64_unknown_linux_musl`] or by
 //! parsing a target triple ([`Target::from_triple`] or [`str::parse`]).
 //!
 //! The description is independent of LLVM, so that native lowering and the
@@ -14,12 +14,19 @@
 //!
 //! # Initial minimal model
 //!
-//! This is the initial, minimal target model. It supports exactly one target,
-//! `x86_64-unknown-linux-gnu`, and describes only:
+//! This is the initial, minimal target model. It supports two targets,
+//! `x86_64-unknown-linux-musl` and `x86_64-unknown-linux-gnu` (decision
+//! 0023-portable-executables), which differ only in their C library, and
+//! describes only:
 //!
 //! - the canonical target triple,
 //! - the pointer size and pointer alignment in bytes,
-//! - the byte order ([`Endianness`]).
+//! - the byte order ([`Endianness`]),
+//! - the C library ([`Libc`]), which also decides whether executables are
+//!   linked statically (musl) or dynamically (glibc).
+//!
+//! Which target a build uses when none is given is not a fact of the target
+//! model but a setting of the driver (`backseat_driver::DEFAULT_TARGET`).
 //!
 //! The following facts are intentionally missing and will be added when a
 //! task needs them: type layouts (sizes and alignments of other types,
@@ -29,13 +36,17 @@
 //! # Example
 //!
 //! ```
-//! use backseat_base::{Endianness, Target};
+//! use backseat_base::{Endianness, Libc, Target};
 //!
-//! let target: Target = "x86_64-unknown-linux-gnu".parse()?;
-//! assert_eq!(target, Target::x86_64_unknown_linux_gnu());
+//! let target: Target = "x86_64-unknown-linux-musl".parse()?;
+//! assert_eq!(target, Target::x86_64_unknown_linux_musl());
 //! assert_eq!(target.pointer_size(), 8);
 //! assert_eq!(target.endianness(), Endianness::Little);
-//! assert_eq!(target.to_string(), "x86_64-unknown-linux-gnu");
+//! assert_eq!(target.libc(), Libc::Musl);
+//! assert_eq!(target.to_string(), "x86_64-unknown-linux-musl");
+//!
+//! let gnu: Target = "x86_64-unknown-linux-gnu".parse()?;
+//! assert_eq!(gnu.libc(), Libc::Glibc);
 //!
 //! assert!("aarch64-unknown-linux-gnu".parse::<Target>().is_err());
 //! # Ok::<(), backseat_base::UnsupportedTargetError>(())
@@ -46,6 +57,8 @@ use std::str::FromStr;
 
 /// Canonical triple of the x86-64 Linux (GNU) target.
 const X86_64_UNKNOWN_LINUX_GNU: &str = "x86_64-unknown-linux-gnu";
+/// Canonical triple of the x86-64 Linux (musl) target.
+const X86_64_UNKNOWN_LINUX_MUSL: &str = "x86_64-unknown-linux-musl";
 
 /// Byte order of multi-byte values on a target.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -54,6 +67,22 @@ pub enum Endianness {
     Little,
     /// The most significant byte is stored at the lowest address.
     Big,
+}
+
+/// The C library of a target.
+///
+/// It is named by the environment part of the triple (`gnu`, `musl`) and
+/// decides how executables are linked (decision 0023-portable-executables,
+/// §2): the triple alone selects static or dynamic linking, without a
+/// separate option.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Libc {
+    /// The GNU C library, linked dynamically (`libc.so.6`) with the program
+    /// interpreter of the toolchain that links the executable.
+    Glibc,
+    /// The musl C library, linked statically into a position-independent
+    /// executable without a program interpreter.
+    Musl,
 }
 
 /// Explicit, compiler-owned description of a compilation target.
@@ -70,14 +99,30 @@ pub struct Target {
     pointer_alignment: u64,
     /// Byte order of the target.
     endianness: Endianness,
+    /// The C library of the target.
+    libc: Libc,
 }
 
 impl Target {
     /// Canonical triples of all supported targets.
-    pub const SUPPORTED_TRIPLES: &'static [&'static str] = &[X86_64_UNKNOWN_LINUX_GNU];
+    pub const SUPPORTED_TRIPLES: &'static [&'static str] =
+        &[X86_64_UNKNOWN_LINUX_MUSL, X86_64_UNKNOWN_LINUX_GNU];
+
+    /// The `x86_64-unknown-linux-musl` target: 8-byte pointers with 8-byte
+    /// alignment, little endian, linked statically against musl.
+    #[must_use]
+    pub const fn x86_64_unknown_linux_musl() -> Self {
+        Self {
+            triple: X86_64_UNKNOWN_LINUX_MUSL,
+            pointer_size: 8,
+            pointer_alignment: 8,
+            endianness: Endianness::Little,
+            libc: Libc::Musl,
+        }
+    }
 
     /// The `x86_64-unknown-linux-gnu` target: 8-byte pointers with 8-byte
-    /// alignment, little endian.
+    /// alignment, little endian, linked dynamically against glibc.
     #[must_use]
     pub const fn x86_64_unknown_linux_gnu() -> Self {
         Self {
@@ -85,6 +130,7 @@ impl Target {
             pointer_size: 8,
             pointer_alignment: 8,
             endianness: Endianness::Little,
+            libc: Libc::Glibc,
         }
     }
 
@@ -99,6 +145,7 @@ impl Target {
     /// [`SUPPORTED_TRIPLES`](Self::SUPPORTED_TRIPLES).
     pub fn from_triple(triple: &str) -> Result<Self, UnsupportedTargetError> {
         match triple {
+            X86_64_UNKNOWN_LINUX_MUSL => Ok(Self::x86_64_unknown_linux_musl()),
             X86_64_UNKNOWN_LINUX_GNU => Ok(Self::x86_64_unknown_linux_gnu()),
             _ => Err(UnsupportedTargetError {
                 triple: triple.to_owned(),
@@ -128,6 +175,13 @@ impl Target {
     #[must_use]
     pub const fn endianness(&self) -> Endianness {
         self.endianness
+    }
+
+    /// The C library, which also decides whether executables are linked
+    /// statically or dynamically.
+    #[must_use]
+    pub const fn libc(&self) -> Libc {
+        self.libc
     }
 }
 
@@ -177,6 +231,18 @@ mod tests {
         assert_eq!(target.pointer_size(), 8);
         assert_eq!(target.pointer_alignment(), 8);
         assert_eq!(target.endianness(), Endianness::Little);
+        assert_eq!(target.libc(), Libc::Glibc);
+    }
+
+    #[test]
+    fn x86_64_linux_musl_facts() {
+        let target = Target::x86_64_unknown_linux_musl();
+        assert_eq!(target.triple(), "x86_64-unknown-linux-musl");
+        assert_eq!(target.pointer_size(), 8);
+        assert_eq!(target.pointer_alignment(), 8);
+        assert_eq!(target.endianness(), Endianness::Little);
+        assert_eq!(target.libc(), Libc::Musl);
+        assert_ne!(target, Target::x86_64_unknown_linux_gnu());
     }
 
     #[test]
@@ -185,11 +251,18 @@ mod tests {
             Target::x86_64_unknown_linux_gnu().to_string(),
             "x86_64-unknown-linux-gnu"
         );
+        assert_eq!(
+            Target::x86_64_unknown_linux_musl().to_string(),
+            "x86_64-unknown-linux-musl"
+        );
     }
 
     #[test]
     fn supported_triples_lists_x86_64_linux() {
-        assert_eq!(Target::SUPPORTED_TRIPLES, ["x86_64-unknown-linux-gnu"]);
+        assert_eq!(
+            Target::SUPPORTED_TRIPLES,
+            ["x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"]
+        );
     }
 
     #[test]
@@ -209,6 +282,10 @@ mod tests {
             Ok(expected)
         );
         assert_eq!("x86_64-unknown-linux-gnu".parse::<Target>(), Ok(expected));
+        assert_eq!(
+            "x86_64-unknown-linux-musl".parse::<Target>(),
+            Ok(Target::x86_64_unknown_linux_musl())
+        );
     }
 
     #[test]
@@ -220,7 +297,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "unsupported target triple \"aarch64-unknown-linux-gnu\"; \
-             supported target triples: x86_64-unknown-linux-gnu"
+             supported target triples: x86_64-unknown-linux-musl, x86_64-unknown-linux-gnu"
         );
     }
 
@@ -230,7 +307,8 @@ mod tests {
         assert_eq!(error.triple(), "");
         assert_eq!(
             error.to_string(),
-            "unsupported target triple \"\"; supported target triples: x86_64-unknown-linux-gnu"
+            "unsupported target triple \"\"; supported target triples: \
+             x86_64-unknown-linux-musl, x86_64-unknown-linux-gnu"
         );
     }
 
@@ -241,7 +319,9 @@ mod tests {
             "X86_64-UNKNOWN-LINUX-GNU",
             " x86_64-unknown-linux-gnu",
             "x86_64-unknown-linux-gnu ",
-            "x86_64-unknown-linux-musl",
+            "x86_64-linux-musl",
+            "x86_64-unknown-linux-musl ",
+            "x86_64-unknown-linux-gnux32",
         ] {
             assert!(Target::from_triple(triple).is_err(), "{triple:?}");
         }
