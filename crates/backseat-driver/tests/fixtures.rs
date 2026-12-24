@@ -33,9 +33,13 @@
 //! outcome function fail, and a panic in the compiler fails the trial (`libtest-mimic` catches
 //! it). Neither can be an expected outcome.
 //!
-//! The configuration is fixed, so results do not depend on the developer's environment: the
-//! target is `x86_64-unknown-linux-gnu` and the linker driver is [`LinkerDriver::default`]
-//! (`clang` on `PATH`, as in the Nix dev shell); `BACKSEAT_LINKER` is ignored. Each fixture
+//! The configuration is fixed as far as possible, so results do not depend on the developer's
+//! environment: the target is the default `x86_64-unknown-linux-musl` (decision
+//! 0023-portable-executables) and the linker is [`Lld::default`] (`ld.lld` on `PATH`, as in
+//! the Nix dev shell); `BACKSEAT_LINKER` and `BACKSEAT_LLD` are ignored. Only the musl
+//! directory comes from the environment (`BACKSEAT_MUSL_DIR`, set by the dev shell), because
+//! it has no fixed location; without it every fixture that builds fails with
+//! [`DriverError::MuslDirNotSet`]. Each fixture
 //! builds into its own temporary directory, which also holds the driver's temporary files and is
 //! removed afterwards.
 //!
@@ -57,7 +61,8 @@ use std::time::{Duration, Instant};
 
 use backseat_diagnostics::Diagnostics;
 use backseat_driver::{
-    BuildOptions, BuildOutcome, Compilation, DriverError, InterpretOutcome, LinkerDriver,
+    BuildOptions, BuildOutcome, Compilation, DriverError, InterpretOutcome, LinkerDriver, Lld,
+    musl_dir_from_environment,
 };
 use backseat_fixtures::{
     CompileOutcome, Fixture, ObservedInterpretation, ObservedOutcome, ObservedRun, Termination,
@@ -171,6 +176,8 @@ fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, OutcomeError> {
     let dir = TempDir::new().map_err(OutcomeError::TempDir)?;
     let options = BuildOptions {
         linker: LinkerDriver::default(),
+        lld: Lld::default(),
+        musl_dir: musl_dir_from_environment(),
         output: Some(dir.path().join(EXECUTABLE_NAME)),
         temp_root: Some(dir.path().to_owned()),
         ..BuildOptions::default()

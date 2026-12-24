@@ -3,14 +3,19 @@
 //! Commands:
 //!
 //! - `backseat check <FILE>` analyzes a source file and reports its diagnostics.
-//! - `backseat build <FILE> [-o|--output <PATH>]` compiles and links a source file into a native
-//!   executable (default output: the file name without `.bs`, in the working directory). It
-//!   prints nothing on success except warnings. The linker driver is `clang`, or the value of
-//!   `BACKSEAT_LINKER` if it is set and not empty (decision 0006-entry-point-and-linking).
-//! - `backseat dump <tokens|cst|ast|bir|llvm-ir> <FILE>` (internal, for debugging) prints an
-//!   intermediate representation of a source file to stdout. `backseat dump bir --comptime
-//!   <FILE>` also prints the compile-time evaluation units after the BIR; `--comptime` with
-//!   another stage is a usage error.
+//! - `backseat build <FILE> [-o|--output <PATH>] [--target <TRIPLE>]` compiles and links a
+//!   source file into a native executable (default output: the file name without `.bs`, in the
+//!   working directory). It prints nothing on success except warnings. The target decides how
+//!   it links (decision 0023-portable-executables): the default `x86_64-unknown-linux-musl`
+//!   links a static executable with `ld.lld` (or the value of `BACKSEAT_LLD`) and the musl C
+//!   library in `BACKSEAT_MUSL_DIR`; `x86_64-unknown-linux-gnu` links a dynamic executable
+//!   with the linker driver `clang`, or the value of `BACKSEAT_LINKER` (decision
+//!   0006-entry-point-and-linking). Empty variables count as unset.
+//! - `backseat dump <tokens|cst|ast|bir|llvm-ir> <FILE> [--target <TRIPLE>]` (internal, for
+//!   debugging) prints an intermediate representation of a source file to stdout; the LLVM IR
+//!   is lowered for the target (default `x86_64-unknown-linux-musl`). `backseat dump bir
+//!   --comptime <FILE>` also prints the compile-time evaluation units after the BIR;
+//!   `--comptime` with another stage is a usage error.
 //! - `backseat lsp [--stdio]` runs the language server over stdin and stdout; `--stdio` is
 //!   accepted and ignored (decision 0007-lsp-library). It exits with status 0 after the client's
 //!   `shutdown` and `exit`, and with status 1 otherwise.

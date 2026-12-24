@@ -8,6 +8,8 @@ Amended 2026-12-02 (approved by the project owner): inputs must have the extensi
 
 Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): extern C functions of Milestone 3a.1. `E0002` becomes reachable with parameters ([§2](#2-accepted-signatures-and-diagnostics)); an extern function is an LLVM declaration with external linkage under its verbatim C name, and an extern function named `main` is rejected (`E0053`) ([§3](#3-symbol-naming-and-linkage)); extern functions use the C calling convention ([§4](#4-calling-convention)). The other rules of this record stay valid.
 
+Amended 2026-12-24 (by [decision 0023](0023-portable-executables.md), [#93](https://github.com/mgerhold/backseat/issues/93), approved by the project owner): the default target is `x86_64-unknown-linux-musl`, whose executables `ld.lld` links statically against musl, without `clang` ([decision 0023 §4](0023-portable-executables.md#4-the-musl-link)). The linking rules of [§6](#6-linking) and [§7](#7-linker-discovery-and-environment) apply unchanged to `x86_64-unknown-linux-gnu`, the dynamic option, selected with `--target`; [§5](#5-object-emission) applies to both targets. Portable executables are decided there.
+
 ## Context
 
 Milestone 1 ([roadmap §3](../architecture/roadmap.md#3-milestone-1--first-native-executable)) must turn the reference program
@@ -106,7 +108,7 @@ Provisionally, all Backseat functions use LLVM's default C calling convention (`
 | Setting | Value | Rationale |
 | --- | --- | --- |
 | Objects | one LLVM module and one ELF relocatable object per build (Milestone 1: one source file) | whole-program module keeps internal linkage and plain names valid |
-| Triple | from `backseat_base::Target` (`x86_64-unknown-linux-gnu`) | explicit target, never the host |
+| Triple | from `backseat_base::Target` (`x86_64-unknown-linux-gnu`; since [decision 0023](0023-portable-executables.md) by default `x86_64-unknown-linux-musl`, with the same settings) | explicit target, never the host |
 | CPU / features | `x86-64` / none (the existing `CPU` and `FEATURES` constants) | generic baseline; never `get_host_cpu_name()` or `-march=native` |
 | Relocation model | PIC (`RelocMode::PIC`) | the executable is linked as PIE (the toolchain default and the hardened default on current distributions) |
 | Code model | default (small on x86-64) | sufficient for programs below 2 GiB of code and data |
@@ -118,6 +120,8 @@ Provisionally, all Backseat functions use LLVM's default C calling convention (`
 Debug information and unwind-table policy are out of scope. LLVM currently emits `.eh_frame` by default.
 
 ### 6. Linking
+
+*Amended 2026-12-24 ([decision 0023](0023-portable-executables.md#2-the-triple-decides-the-link-mode)):* this section and §7 apply to the target `x86_64-unknown-linux-gnu`. The default target `x86_64-unknown-linux-musl` is linked statically with `ld.lld -static -pie --no-dynamic-linker` and musl's C runtime objects, found through `BACKSEAT_MUSL_DIR` and `BACKSEAT_LLD` ([decision 0023 §3–§4](0023-portable-executables.md#3-discovery-of-musl-and-lld)).
 
 The driver links with **`clang` as the linker driver and LLD as the linker**:
 
@@ -141,6 +145,7 @@ Rationale:
 - Missing linker driver: a structured error naming the program that was tried and the override variable (for example ``linker driver `clang` not found; install Clang and LLD or set BACKSEAT_LINKER``). Missing LLD is reported through the clang failure above (stderr included).
 - The flake already provides `clang` and `lld`, so no new package is needed. CI needs nothing else, because it already runs every command inside `nix develop`.
 - **The driver removes `NIX_LDFLAGS`** (owner decision) from the environment of the linker process, so that the Nix `clang-wrapper` does not add the dev shell's `-rpath <checkout>/outputs/out/lib` and executables get no `RUNPATH` that depends on the directory where the shell was started. This works wherever the compiler runs, without a flake setting. Verified inside `nix develop`: linking with `NIX_LDFLAGS` set produces that `RUNPATH`; linking the same object with `env -u NIX_LDFLAGS` produces none, and the executable still exits with 42, also under `env -i`. The driver leaves all other variables unchanged. A test in #79 asserts that a linked executable has no `RUNPATH`.
+- *Amended 2026-12-24:* decided by [decision 0023](0023-portable-executables.md): the default target `x86_64-unknown-linux-musl` produces static executables that run on any x86-64 Linux system; the following paragraph still describes `x86_64-unknown-linux-gnu`. Of the options listed, static musl was chosen, and the standard interpreter path was rejected (it needs glibc 2.34).
 - Produced executables run outside the dev shell on any machine where their glibc store path exists. They are **not portable** to machines without that Nix store path. This is a property of the Nix toolchain, not of this approach: with a system Clang on a conventional distribution, executables use the standard interpreter path. Because Milestone 1 builds and tests everything inside the Nix environment, the owner accepted this for Milestone 1 and deferred portable executables to a separate decision ([#93](https://github.com/mgerhold/backseat/issues/93)). Options are the standard interpreter path, static linking against glibc, static linking against musl (a second target) and freestanding executables; from today's view, static musl is the preferred long-term option, possibly combined with the standard interpreter path for dynamic builds.
 
 ### 8. Output and temporary files
@@ -177,6 +182,6 @@ Rationale:
 - #78 enables the asm printer during x86 initialization and emits objects with the settings of §5. The documentation of the provisional defaults on `TargetMachine` is updated to reference this record.
 - #79 creates the linker invocation of §6–§8 (`BACKSEAT_LINKER`, structured errors including stderr, temporary directory, removal of `NIX_LDFLAGS` from the linker environment).
 - #80 adds `-o` and the default output path. #87 can rely on the modulo-256 rule (2 147 483 647 → exit status 255).
-- Executables built in the Nix environment depend on the Nix store glibc path; portable executables are decided in [#93](https://github.com/mgerhold/backseat/issues/93). Portability, static linking, alternative linkers and LLD as a library can be revisited without changing the entry-point and naming rules.
+- Executables built in the Nix environment depend on the Nix store glibc path; portable executables are decided in [#93](https://github.com/mgerhold/backseat/issues/93) (*amended 2026-12-24:* by [decision 0023](0023-portable-executables.md), static musl executables by default). Portability, static linking, alternative linkers and LLD as a library can be revisited without changing the entry-point and naming rules.
 - Before any feature that can make LLVM emit libcalls, a mangling or reserved-prefix rule for Backseat functions must be decided (deferred by the owner).
 - The exit-status rule and the accepted `main` signature should also be reflected in the language design record when the entry-point specification is written.

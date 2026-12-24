@@ -2,9 +2,10 @@
 //!
 //! Every test works in a fresh temporary directory, which is the working directory of the
 //! executable, and passes the source file by a relative path, so diagnostics show a stable file
-//! name. The environment variables the CLI reads (`BACKSEAT_LINKER`, `NO_COLOR`) are set or
-//! removed explicitly for every child process. Building needs `clang` and `ld.lld` on `PATH`, as
-//! provided by the Nix dev shell.
+//! name. The environment variables the CLI reads (`BACKSEAT_LINKER`, `BACKSEAT_LLD`,
+//! `NO_COLOR`) are set or removed explicitly for every child process, except
+//! `BACKSEAT_MUSL_DIR`, which the child inherits unless a test removes it. Building needs `clang`
+//! and `ld.lld` on `PATH` and `BACKSEAT_MUSL_DIR`, as provided by the Nix dev shell.
 #![cfg(test)]
 
 use std::path::{Path, PathBuf};
@@ -103,14 +104,15 @@ impl Workspace {
         names
     }
 
-    /// A command that runs `backseat` with `args` in the workspace, with `BACKSEAT_LINKER` and
-    /// `NO_COLOR` removed from its environment.
+    /// A command that runs `backseat` with `args` in the workspace, with `BACKSEAT_LINKER`,
+    /// `BACKSEAT_LLD` and `NO_COLOR` removed from its environment.
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_backseat"));
         command
             .args(args)
             .current_dir(self.dir.path())
             .env_remove("BACKSEAT_LINKER")
+            .env_remove("BACKSEAT_LLD")
             .env_remove("NO_COLOR")
             .stdin(Stdio::null());
         command
@@ -456,7 +458,7 @@ fn build_rejects_output_that_is_the_input() {
 fn build_uses_linker_from_environment() {
     let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
     let output = workspace
-        .command(&["build", "answer.bs"])
+        .command(&["build", "answer.bs", "--target", "x86_64-unknown-linux-gnu"])
         .env("BACKSEAT_LINKER", "backseat-no-such-linker")
         .output()
         .unwrap();
@@ -473,12 +475,87 @@ fn build_uses_linker_from_environment() {
 fn empty_linker_variable_selects_default_linker() {
     let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
     let output = workspace
-        .command(&["build", "answer.bs"])
+        .command(&["build", "answer.bs", "--target", "x86_64-unknown-linux-gnu"])
         .env("BACKSEAT_LINKER", "")
         .output()
         .unwrap();
     assert_silent_success(&output);
     assert_eq!(run(&workspace.path("answer")).code(), Some(42));
+}
+
+#[test]
+fn build_uses_lld_from_environment_for_the_default_target() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    // The glibc linker driver is not used for the default target.
+    let output = workspace
+        .command(&["build", "answer.bs"])
+        .env("BACKSEAT_LINKER", "backseat-no-such-linker")
+        .env("BACKSEAT_LLD", "backseat-no-such-lld")
+        .output()
+        .unwrap();
+    assert_failure(
+        &output,
+        "E0032",
+        "linker `backseat-no-such-lld` not found; install LLD or set BACKSEAT_LLD",
+    );
+    assert_eq!(workspace.files(), ["answer.bs"]);
+
+    let output = workspace
+        .command(&["build", "answer.bs"])
+        .env("BACKSEAT_LINKER", "backseat-no-such-linker")
+        .env("BACKSEAT_LLD", "")
+        .output()
+        .unwrap();
+    assert_silent_success(&output);
+    assert_eq!(run(&workspace.path("answer")).code(), Some(42));
+}
+
+#[test]
+fn missing_or_empty_musl_dir_is_an_error_of_the_default_target_only() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let message = "the target `x86_64-unknown-linux-musl` needs the musl C library; set \
+                   BACKSEAT_MUSL_DIR to the directory with its `rcrt1.o`, `crti.o`, `crtn.o` and \
+                   `libc.a`";
+    let output = workspace
+        .command(&["build", "answer.bs"])
+        .env_remove("BACKSEAT_MUSL_DIR")
+        .output()
+        .unwrap();
+    let error = assert_failure(&output, "E0032", message);
+    assert!(!error.contains("could not compile"), "{error}");
+    let output = workspace
+        .command(&[
+            "build",
+            "answer.bs",
+            "--target",
+            "x86_64-unknown-linux-musl",
+        ])
+        .env("BACKSEAT_MUSL_DIR", "")
+        .output()
+        .unwrap();
+    assert_failure(&output, "E0032", message);
+    assert_eq!(workspace.files(), ["answer.bs"]);
+
+    let output = workspace
+        .command(&["build", "answer.bs", "--target", "x86_64-unknown-linux-gnu"])
+        .env_remove("BACKSEAT_MUSL_DIR")
+        .output()
+        .unwrap();
+    assert_silent_success(&output);
+    assert_eq!(run(&workspace.path("answer")).code(), Some(42));
+}
+
+#[test]
+fn build_rejects_an_unsupported_target_as_usage_error() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let output = workspace.backseat(&["build", "answer.bs", "--target", "x86_64-linux-musl"]);
+    assert_eq!(output.status.code(), Some(EXIT_USAGE));
+    let error = stderr(&output);
+    assert!(
+        error.contains("unsupported target triple \"x86_64-linux-musl\""),
+        "{error}"
+    );
+    assert_eq!(workspace.files(), ["answer.bs"]);
 }
 
 #[test]
@@ -639,7 +716,7 @@ fn failures_outside_the_program_print_no_summary() {
     let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
     let output = workspace
         .command(&["build", "answer.bs"])
-        .env("BACKSEAT_LINKER", "backseat-no-such-linker")
+        .env("BACKSEAT_LLD", "backseat-no-such-lld")
         .output()
         .unwrap();
     let error = assert_failure(&output, "E0032", "not found");
