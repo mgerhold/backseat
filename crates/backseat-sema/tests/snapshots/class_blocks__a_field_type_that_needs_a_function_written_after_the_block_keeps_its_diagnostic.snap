@@ -1,0 +1,23 @@
+---
+source: crates/backseat-sema/tests/class_blocks.rs
+expression: analyzed.rendered()
+---
+[E0059] Error: no static function `later` in class `Point`
+   ╭─[ class_blocks.bs:6:34 ]
+   │
+ 2 │     x: Pick();
+   │        ───┬──  
+   │           ╰──── needed when this type is fixed
+   │ 
+ 4 │     function later() ~> I32 { 1 }
+   │              ──┬──  
+   │                ╰──── written after the block
+   │ 
+ 6 │ function Pick() ~> Type { Point::later(); I32 }
+   │                                  ──┬──  
+   │                                    ╰──── not a static function of `Point`
+   │ 
+   │ Help: move it before the block
+   │ 
+   │ Note: a class is built in source order: `later` is written after `comptime@3:5`, which had not finished
+───╯

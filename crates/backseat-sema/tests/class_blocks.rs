@@ -216,6 +216,32 @@ fn a_static_function_written_after_the_block_is_e0059_with_the_order_hint() {
 }
 
 #[test]
+fn a_field_type_that_needs_a_function_written_after_the_block_keeps_its_diagnostic() {
+    // Owner preference 2 on #336: the check of `Pick`, which fixing `x` requested while `later`
+    // was not introduced yet, is kept and reported after the last block, on the final analysis,
+    // in which `Pick` has no error.
+    let analyzed = Analyzed::new(
+        "class Point {\n    x: Pick();\n    comptime { }\n    function later() ~> I32 { 1 }\n}\n\
+         function Pick() ~> Type { Point::later(); I32 }\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0059");
+    assert_eq!(
+        analyzed.labels(diagnostic),
+        (
+            (6, 34),
+            vec![
+                ((4, 14), "written after the block".to_owned()),
+                ((2, 8), "needed when this type is fixed".to_owned()),
+            ]
+        )
+    );
+    assert_eq!(diagnostic.help(), ["move it before the block"]);
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
 fn a_path_through_the_class_name_sees_the_same_state() {
     let analyzed = Analyzed::new(&WRITTEN_AFTER.replace("This::later", "Point::later"));
     let diagnostic = analyzed.single();
