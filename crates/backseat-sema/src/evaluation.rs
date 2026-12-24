@@ -1612,7 +1612,9 @@ fn perform(db: &Database, site: EvaluationSite, via: Option<Step>) -> Result<Sit
 /// The evaluation is on the active stack before the header sites that its
 /// type position needs are evaluated ([`ensure_owner`]), so that a request
 /// for the signature of its own function closes a cycle. A site with errors
-/// of its own is not performed.
+/// of its own is not performed. A site on a cycle whose only error is the
+/// error type of a call whose callee's header site is in progress fails as
+/// a member of the cycle.
 ///
 /// # Errors
 ///
@@ -1646,9 +1648,26 @@ fn perform_header(
         return Err(stop);
     }
     if site_has_own_errors(db, site) {
+        // A call of a function whose header site is in progress on a cycle,
+        // possibly this one's own function (#354), has the error type
+        // without a reported error: the site fails as a member of the
+        // cycle, like one whose unit can't be built (see `run_site`).
+        let failure = if !site_owns_error(db, site, Some(db.type_position_checks(type_expr)))
+            && state.add_segment(
+                id,
+                &Segment {
+                    site,
+                    calls: Vec::new(),
+                    via,
+                },
+            ) {
+            EvaluationFailure::Failed
+        } else {
+            EvaluationFailure::NotPerformed
+        };
         state.pop(id);
         finish(db, id);
-        return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
+        return Ok(SiteMemo::failed(failure));
     }
     if limit == 0 {
         state.pop(id);
@@ -2262,11 +2281,16 @@ fn site_has_own_errors(db: &Database, site: EvaluationSite) -> bool {
         ),
     };
     let ty = expr.and_then(|expr| db.type_of_now(expr));
-    if ty.as_ref().is_none_or(Type::is_error)
+    ty.as_ref().is_none_or(Type::is_error)
         || (matches!(site, EvaluationSite::Type(_)) && ty != Some(Type::Type))
-    {
-        return true;
-    }
+        || site_owns_error(db, site, checks)
+}
+
+/// Whether `site` owns an error ([`span_owns_error`]) of the check of the
+/// root expression that contains it, of `checks` (the check of its type
+/// position) if given, or a syntax error: an error that is reported, unlike
+/// the error type of a call whose callee's header site is in progress.
+fn site_owns_error(db: &Database, site: EvaluationSite, checks: Option<&[Diagnostic]>) -> bool {
     let Some(span) = own_span(db, site) else {
         return false;
     };
@@ -2554,8 +2578,14 @@ fn cycle_diagnostic(db: &Database, mut segments: Vec<Segment>) -> Option<Diagnos
                 chain.push(name);
             }
             CycleStep::Signature(step) => {
-                let name = callable_name(db, step.callable)
-                    .map_or_else(|| "?".to_owned(), |name| name.text().to_owned());
+                // A static function is named qualified (#333).
+                let name = match step.callable {
+                    Callable::Function(function) => ast_function_name(db, function),
+                    Callable::Extern(_) => {
+                        callable_name(db, step.callable).map(|name| name.text().to_owned())
+                    }
+                }
+                .unwrap_or_else(|| "?".to_owned());
                 labels.push((step.call, format!("needs the signature of `{name}`")));
                 chain.push(unit_name(db, step.site));
             }
