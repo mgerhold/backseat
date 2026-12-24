@@ -233,6 +233,20 @@ fn dumps_bir_with_comptime_units_of_comptime_answer_program() {
 }
 
 #[test]
+fn dumps_bir_with_comptime_units_of_a_factory() {
+    // The factory creates its type with the class steps (decision 0022-factories-and-identity,
+    // §3); the created type is printed `class@2:5`, and `main` only has the transferred value.
+    let dump = dump_program(
+        "factory.bs",
+        "function Pair(T: Type) ~> Type {\n    class {\n        a: T;\n        \
+         b: FieldType(This, 0);\n    }\n}\n\n\
+         function main() ~> I32 {\n    comptime field_count(Pair(I32))\n}\n",
+        &["bir", "--comptime"],
+    );
+    insta::assert_snapshot!(dump);
+}
+
+#[test]
 fn dumps_bir_of_comptime_let_program() {
     insta::assert_snapshot!(dump_example(COMPTIME_LET_EXAMPLE, &["bir"]));
 }

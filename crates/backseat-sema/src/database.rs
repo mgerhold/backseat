@@ -351,7 +351,9 @@ impl Analysis {
 /// The built-in types have the first handles, in a fixed order: `I32`,
 /// `Unit`, `TokenSequence`, `Type`. Two handles denote the same type exactly
 /// when they are equal. The table only grows: a declared class gets its
-/// handle when its type value first needs one, and #337 adds created types.
+/// handle when its type value first needs one, and a type that an anonymous
+/// class expression creates gets a new handle at its creation
+/// ([`Self::allocate`]), never shared by equality.
 #[derive(Debug)]
 struct TypeTable {
     /// The type of each handle, indexed by the handle's number.
@@ -683,9 +685,9 @@ impl Database {
     /// The inner result is [`Type::Error`] if the type expression is an
     /// error node, if its name is not declared or names a function (both
     /// reported by [`diagnostics`](Self::diagnostics)), if it is a site
-    /// whose evaluation failed or was not performed, if it is a path or an
-    /// anonymous class expression, which are not supported yet, or if it
-    /// does not exist in the program.
+    /// whose evaluation failed or was not performed, if it is a path that is
+    /// not called, which is not supported yet, or if it does not exist in
+    /// the program.
     ///
     /// # Errors
     ///
@@ -1941,8 +1943,8 @@ impl Database {
                 Some((name, this.or_else(|| self.lookup_now(name))))
             }
             // A type position with a call is a site; one with a path that is
-            // not called or an anonymous class expression is not supported
-            // yet (`E0023`).
+            // not called is not supported yet (`E0023`); one with an anonymous
+            // class expression is a site.
             TypeExpr::Expr(_) | TypeExpr::Error => None,
         }
     }

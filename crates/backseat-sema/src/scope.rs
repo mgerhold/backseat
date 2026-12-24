@@ -379,8 +379,8 @@ pub(crate) fn class_of(ast: &Ast, function: FunctionId) -> Option<ClassId> {
 
 /// The declared class that encloses the node `node` of `ast`, which `This`
 /// denotes there (decision 0020-classes-and-type-values, §5), or `None`
-/// outside every class. An anonymous class is not supported yet, so `This`
-/// in it denotes nothing.
+/// outside every class. Inside an anonymous class, `This` denotes the type
+/// being created ([`anonymous_this`]), not a declared class.
 pub(crate) fn enclosing_class(ast: &Ast, node: impl Into<NodeId>) -> Option<ClassId> {
     let mut current = node.into();
     loop {
