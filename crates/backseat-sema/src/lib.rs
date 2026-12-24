@@ -642,10 +642,25 @@
 //! - **Self-containing classes:** a class that contains itself by value is
 //!   `E0061`: for declared classes once per cycle after the last block, for a
 //!   created type at the completion of its creation.
-//! - **Not yet:** the static functions of anonymous types are created with
-//!   their signatures, but a path that calls one is the interim `E0023`
-//!   (`static functions of anonymous classes cannot be called yet`), and their
-//!   bodies are not evaluated or lowered.
+//! - **Static functions of created types:** a path whose left side is a
+//!   complete created type, also `This` in the bodies of the class's static
+//!   functions, calls the function with the signature from the creation.
+//!   Its body is checked and
+//!   its `comptime` code evaluated once per created type, when it is first
+//!   requested, in a separate analysis per type in which `This` is that type;
+//!   the units of its sites are named `class@L:C#n::comptime@L:C`. A body
+//!   that is never requested is not checked. A diagnostic of such a body has
+//!   the note ``in `get` of `class@2:5#1` ``; identical diagnostics of
+//!   several types are reported once, for the first type. The functions that
+//!   the program calls at runtime are lowered after the declared functions,
+//!   with internal linkage and the symbol `class@L:C#n::get`. Unresolved
+//!   names in such bodies (`E0005`) and the naming convention of the members
+//!   (`E0055`) are checked once, with the code around the class, also for a
+//!   class in a compile-time block.
+//! - **Printed names:** diagnostics, unit names and dumps print created types
+//!   and units as they stand at the end of the analysis: a name is recorded
+//!   as a marker when the diagnostic is created and rendered when the
+//!   diagnostics are reported, so a later creation that adds `#n` is shown.
 //!
 //! # Classes and paths
 //!
@@ -890,7 +905,6 @@
 //! | `E0007` | Left side of a path that is not a type (see [Classes and paths](#classes-and-paths)) | ``expected a type, found function `answer` ``, ``expected a type, found a value of type `I32` `` | the left side | |
 //! | `E0059` | Path whose left side has no such static function | ``type `I32` has no static functions`` (note: `only classes have static functions`), ``no static function `seen` in class `Point` `` (note if a field has the name: `` `x` is a field of `Point`, not a static function ``) | the name after `::`: ``not a static function of `Point` `` | |
 //! | `E0023` | Path whose left side is the `This` of an anonymous class in a member type position (decision 0022-factories-and-identity, §4) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the class is created`) | the left side: "not known before the class is created" | |
-//! | `E0023` | Path that calls a static function of an anonymous type (interim, #337) | `static functions of anonymous classes cannot be called yet` (note: ``` `class@2:5` is a type that an anonymous class created ```) | the name after `::`: "not supported yet" | |
 //! | `E0023` | Path that is not called | `paths that are not called are not supported yet` | the path: "not called" | |
 //! | `E0023` | Left side of a path in the body of a compile-time-only function that is not known in advance (rule 39) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the function is called`) | the left side: "not known before the function is called" | |
 //! | `E0057` | Splice of a value of type `Unit`, a function or an extern function (decision 0021-reflection, §6; see [Splices](#splices)) | ``a value of type `Unit` cannot be spliced into a token sequence``, ``the function `main` cannot be spliced into a token sequence`` (note: ``only `I32`, `TokenSequence` and named types can be spliced``) | the splice from `$(` to its `)`: "cannot be spliced" | |
@@ -1372,6 +1386,7 @@ mod entry_point;
 mod environment;
 mod evaluation;
 mod inject;
+mod instance;
 mod intrinsics;
 mod kept;
 mod naming;

@@ -335,19 +335,39 @@ pub(crate) fn anonymous_class_of(ast: &Ast, function: FunctionId) -> Option<Clas
         .then_some(class)
 }
 
-/// The outermost function around the node `node`: the function of the
-/// program whose body or header contains it, or the node itself if it is
-/// such a function.
-pub(crate) fn outermost_function(ast: &Ast, node: impl Into<NodeId>) -> Option<FunctionId> {
-    let mut outermost = None;
+/// The declaration of the program whose code contains the node `node`: a
+/// function or compile-time block of the file root, or the static function,
+/// compile-time block or else the declared class itself for a node in a
+/// declared class. A node of an anonymous class belongs to the declaration
+/// around the class expression.
+pub(crate) fn outermost_decl(ast: &Ast, node: impl Into<NodeId>) -> Option<DeclId> {
+    let mut chain = Vec::new();
     let mut current = Some(node.into());
     while let Some(node) = current {
-        if let NodeId::Function(found) = node {
-            outermost = Some(found);
+        match node {
+            NodeId::Function(function) => chain.push(DeclId::Function(function)),
+            NodeId::ComptimeBlock(block) => chain.push(DeclId::ComptimeBlock(block)),
+            NodeId::Class(class) => chain.push(DeclId::Class(class)),
+            NodeId::Root
+            | NodeId::ExternFunction(_)
+            | NodeId::Field(_)
+            | NodeId::ParamList(_)
+            | NodeId::Param(_)
+            | NodeId::TypeExpr(_)
+            | NodeId::Block(_)
+            | NodeId::Expr(_)
+            | NodeId::Stmt(_)
+            | NodeId::Binding(_) => {}
         }
         current = ast.parent(node);
     }
-    outermost
+    let outermost = chain.pop()?;
+    match (outermost, chain.last()) {
+        (DeclId::Class(_), Some(&member @ (DeclId::Function(_) | DeclId::ComptimeBlock(_)))) => {
+            Some(member)
+        }
+        _ => Some(outermost),
+    }
 }
 
 /// What `This` denotes at the node `node` of `ast` if the innermost class
@@ -425,10 +445,12 @@ pub(crate) enum Owner {
 /// order: the parameter types, then the return type.
 pub(crate) fn header_types(ast: &Ast, callable: Callable) -> Vec<TypeExprId> {
     let (params, return_type) = match callable {
-        Callable::Function(function) => match ast.function(function) {
-            Some(function) => (function.params(), function.return_type()),
-            None => return Vec::new(),
-        },
+        Callable::Function(function) | Callable::Created(function, _) => {
+            match ast.function(function) {
+                Some(function) => (function.params(), function.return_type()),
+                None => return Vec::new(),
+            }
+        }
         Callable::Extern(function) => match ast.extern_function(function) {
             Some(function) => (function.params(), function.return_type()),
             None => return Vec::new(),

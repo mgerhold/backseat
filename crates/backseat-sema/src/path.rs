@@ -13,8 +13,17 @@
 //! before any call (rule 39, owner review 1 on #319): a built-in type, a
 //! declared class or `This`. A parameter, a binding or a call there is
 //! `E0023`, and the path has the error type.
+//!
+//! The left side may denote a type that an anonymous class expression
+//! created (decision 0022-factories-and-identity, §6): the path then names
+//! the static function for that type, whose signature was evaluated at the
+//! type's creation. In the body of a static function of an anonymous class,
+//! `This` denotes the created type for which the body is analyzed, so it is
+//! statically known there (§4, amended 2026-12-24, #337 owner preference
+//! 1); in the field types and headers of the class, the type does not exist
+//! yet, and a path on `This` is `E0023`.
 
-use backseat_ast::{Expr, ExprId, FunctionId, Ident, MemberId, TypeExpr, TypeExprId};
+use backseat_ast::{ClassId, Expr, ExprId, Ident, MemberId, TypeExpr, TypeExprId};
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::Value;
@@ -22,8 +31,8 @@ use backseat_interpreter::Value;
 use crate::database::{Database, Definition};
 use crate::resolve::{node_span, parameter_at_compile_time, with_primary};
 use crate::runtime::is_compile_time_only;
-use crate::scope::{THIS, is_called, site_expr};
-use crate::ty::Type;
+use crate::scope::{Owner, THIS, anonymous_class_of, anonymous_functions, is_called, site_expr};
+use crate::ty::{Callable, Type};
 
 /// Code of the diagnostic for a type name that is not declared.
 const UNKNOWN_TYPE: &str = "E0006";
@@ -48,6 +57,9 @@ pub(crate) fn left_type(db: &Database, left: TypeExprId) -> Type {
     match db.program_now().type_expr(left) {
         Some(TypeExpr::Name(_)) => match db.resolve_type_name(left) {
             Some((_, Some(Definition::Binding(binding)))) => binding_type(db, binding),
+            Some((_, Some(Definition::AnonymousThis(class)))) => {
+                created_this(db, left, class).map_or(Type::Error, Type::Anonymous)
+            }
             Some((_, Some(definition))) => definition.as_type().unwrap_or(Type::Error),
             Some((_, None)) | None => Type::Error,
         },
@@ -70,10 +82,35 @@ fn binding_type(db: &Database, binding: backseat_ast::BindingId) -> Type {
     }
 }
 
-/// The static function that the path `path` names, if its left side
-/// denotes a declared class that has a static function with the name after
-/// `::`.
-pub(crate) fn path_function(db: &Database, path: ExprId) -> Option<FunctionId> {
+/// The created type that the `This` of the anonymous class expression
+/// `class` denotes at the left side `left` of a path: the type for which
+/// the body of a static function of the class is analyzed now, if `left` is
+/// in such a body (see [`Database::instance_of`]).
+fn created_this(
+    db: &Database,
+    left: TypeExprId,
+    class: ClassId,
+) -> Option<backseat_interpreter::TypeHandle> {
+    let function = db.body_scopes().body_function(Owner::TypePosition(left))?;
+    let handle = db.instance_of(function)?;
+    (anonymous_class_of(db.program_now(), function) == Some(class)).then_some(handle)
+}
+
+/// Whether the `This` of the anonymous class expression `class` at the left
+/// side `left` of a path is known: `left` is in the body of a static
+/// function of the class, which is analyzed per created type (decision
+/// 0022-factories-and-identity, §4, §6).
+fn is_known_this(db: &Database, left: TypeExprId, class: ClassId) -> bool {
+    db.body_scopes()
+        .body_function(Owner::TypePosition(left))
+        .and_then(|function| anonymous_class_of(db.program_now(), function))
+        == Some(class)
+}
+
+/// The function that the path `path` names, if its left side denotes a
+/// class that has a static function with the name after `::`: the static
+/// function of a declared class, or of a created type for that type.
+pub(crate) fn path_callable(db: &Database, path: ExprId) -> Option<Callable> {
     let Some(Expr::Path {
         left,
         name: Some(name),
@@ -81,10 +118,42 @@ pub(crate) fn path_function(db: &Database, path: ExprId) -> Option<FunctionId> {
     else {
         return None;
     };
-    let Type::Class(class) = left_type(db, *left) else {
+    match left_type(db, *left) {
+        Type::Class(class) => db
+            .static_function_now(class, name.text())
+            .map(Callable::Function),
+        Type::Anonymous(handle) => created_static_function(db, handle, name.text())
+            .map(|function| Callable::Created(function, handle)),
+        Type::I32
+        | Type::Unit
+        | Type::TokenSequence
+        | Type::Type
+        | Type::Function(_)
+        | Type::ExternFunction(_)
+        | Type::CreatedFunction(..)
+        | Type::Error => None,
+    }
+}
+
+/// The static function named `name` of the complete created type
+/// `handle`, if it has one.
+fn created_static_function(
+    db: &Database,
+    handle: backseat_interpreter::TypeHandle,
+    name: &str,
+) -> Option<backseat_ast::FunctionId> {
+    let created = db.creations().get(handle)?;
+    if created.state != crate::created::State::Complete {
         return None;
-    };
-    db.static_function_now(class, name.text())
+    }
+    let ast = db.program_now();
+    anonymous_functions(ast, created.class)
+        .into_iter()
+        .find(|&function| {
+            ast.function(function)
+                .and_then(backseat_ast::Function::name)
+                .is_some_and(|known| known.text() == name)
+        })
 }
 
 /// Whether the left side `left` of a path is in the body of a
@@ -101,10 +170,11 @@ pub(crate) fn requires_static_left(db: &Database, left: TypeExprId) -> bool {
 /// Whether the left side `left` of a path is statically known: a name that
 /// denotes a built-in type, a declared class or `This` (rule 39).
 fn is_statically_known(db: &Database, left: TypeExprId) -> bool {
-    matches!(
-        db.resolve_type_name(left),
-        Some((_, Some(Definition::BuiltinType(_) | Definition::Class(_))))
-    )
+    match db.resolve_type_name(left) {
+        Some((_, Some(Definition::BuiltinType(_) | Definition::Class(_)))) => true,
+        Some((_, Some(Definition::AnonymousThis(class)))) => is_known_this(db, left, class),
+        Some(_) | None => false,
+    }
 }
 
 /// The diagnostic `E0023` for the left side `left` of a path in the body of
@@ -203,7 +273,9 @@ fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagno
     match definition {
         None => Some(unknown_type(name, span)),
         Some(Definition::BuiltinType(_) | Definition::Class(_)) => None,
-        Some(Definition::AnonymousThis(_)) => Some(anonymous_this_left(span)),
+        Some(Definition::AnonymousThis(class)) => {
+            (!is_known_this(db, left, class)).then(|| anonymous_this_left(span))
+        }
         Some(Definition::Function(_) | Definition::ExternFunction(_)) => Some(not_a_type(
             format!("function `{name}`"),
             "expected a type, found a function",
@@ -271,33 +343,33 @@ fn check_name(db: &Database, left: TypeExprId, name: &Ident) -> Option<Diagnosti
     let type_name = crate::database::type_name(db, &ty)?;
     let span = name.provenance().span();
     let label = format!("not a static function of `{type_name}`");
-    // Interim (#337): the static functions of created types are not
-    // callable yet; see the pull request of #337.
-    if let Type::Anonymous(_) = ty {
-        return Some(
-            with_primary(
-                Diagnostic::error("static functions of anonymous classes cannot be called yet")
-                    .with_code(NOT_SUPPORTED),
-                span,
-                "not supported yet",
-            )
-            .with_note(format!(
-                "`{type_name}` is a type that an anonymous class created"
-            )),
-        );
-    }
-    let Type::Class(class) = ty else {
-        return Some(
-            with_primary(
-                Diagnostic::error(format!("type `{type_name}` has no static functions"))
-                    .with_code(NO_STATIC_FUNCTION),
-                span,
-                &label,
-            )
-            .with_note("only classes have static functions"),
-        );
+    let member = match ty {
+        Type::Class(class) => db.member_now(class, name.text()),
+        // The members of a created type are those of its class expression
+        // (decision 0022-factories-and-identity, §6).
+        Type::Anonymous(handle) => db
+            .creations()
+            .class_of(handle)
+            .and_then(|class| anonymous_member(db, class, name.text())),
+        Type::I32
+        | Type::Unit
+        | Type::TokenSequence
+        | Type::Type
+        | Type::Function(_)
+        | Type::ExternFunction(_)
+        | Type::CreatedFunction(..)
+        | Type::Error => {
+            return Some(
+                with_primary(
+                    Diagnostic::error(format!("type `{type_name}` has no static functions"))
+                        .with_code(NO_STATIC_FUNCTION),
+                    span,
+                    &label,
+                )
+                .with_note("only classes have static functions"),
+            );
+        }
     };
-    let member = db.member_now(class, name.text());
     if let Some(MemberId::Function(_)) = member {
         return None;
     }
@@ -317,4 +389,20 @@ fn check_name(db: &Database, left: TypeExprId, name: &Ident) -> Option<Diagnosti
         ));
     }
     Some(diagnostic)
+}
+
+/// The member named `name` of the anonymous class expression `class`, if
+/// it has one.
+fn anonymous_member(db: &Database, class: ClassId, name: &str) -> Option<MemberId> {
+    let ast = db.program_now();
+    ast.class(class)?.members().iter().copied().find(|&member| {
+        let found = match member {
+            MemberId::Field(field) => ast.field(field).and_then(backseat_ast::Field::name),
+            MemberId::Function(function) => ast
+                .function(function)
+                .and_then(backseat_ast::Function::name),
+            MemberId::ComptimeBlock(_) => None,
+        };
+        found.is_some_and(|found| found.text() == name)
+    })
 }

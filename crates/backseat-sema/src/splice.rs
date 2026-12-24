@@ -191,6 +191,7 @@ fn spliced(
                 | Type::Class(_)
                 | Type::Function(_)
                 | Type::ExternFunction(_)
+                | Type::CreatedFunction(..)
                 | Type::Error) => Ok(type_name(db, &ty)),
             })
             .transpose()?

@@ -33,7 +33,7 @@ use backseat_diagnostics::Diagnostic;
 use backseat_syntax::SyntaxKind;
 
 use crate::database::{Database, FunctionSignature};
-use crate::scope::{THIS, anonymous_class_of, class_of, outermost_function};
+use crate::scope::{THIS, anonymous_class_of, class_of, outermost_decl};
 use crate::ty::Type;
 use crate::typeck::describe;
 
@@ -81,15 +81,13 @@ enum Rule {
 pub(crate) fn check_decl(db: &Database, decl: DeclId) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     match decl {
-        DeclId::Function(function) => {
-            check_function(db, function, &mut diagnostics);
-            check_anonymous_classes(db, function, &mut diagnostics);
-        }
+        DeclId::Function(function) => check_function(db, function, &mut diagnostics),
         DeclId::ExternFunction(function) => check_extern(db, function, &mut diagnostics),
         DeclId::Class(class) => check_class(db, class, &mut diagnostics),
         // The body of a compile-time block has no bindings (`E0023`).
         DeclId::ComptimeBlock(_) => {}
     }
+    check_anonymous_classes(db, decl, &mut diagnostics);
     diagnostics
 }
 
@@ -169,18 +167,18 @@ fn check_class(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic>)
     }
 }
 
-/// Checks the members of the anonymous classes in the function `function`
-/// (decision 0022-factories-and-identity, §2): a field is lowercase, also if
+/// Checks the members of the anonymous classes in the code of the
+/// declaration `decl` (see [`outermost_decl`]; decision 0022-factories-and-identity, §2): a field is lowercase, also if
 /// its type depends on a value, and a static function is checked like one
 /// of a declared class, by its return type if that is known before the
 /// class is created.
-fn check_anonymous_classes(db: &Database, function: FunctionId, diagnostics: &mut Vec<Diagnostic>) {
+fn check_anonymous_classes(db: &Database, decl: DeclId, diagnostics: &mut Vec<Diagnostic>) {
     let ast = db.program_now();
     for &class in db.body_scopes().anonymous_classes() {
         let Some(node) = ast.class(class) else {
             continue;
         };
-        if outermost_function(ast, class) != Some(function) {
+        if outermost_decl(ast, class) != Some(decl) {
             continue;
         }
         for &member in node.members() {
@@ -291,10 +289,12 @@ fn check_binding(db: &Database, binding: BindingId, initializer: ExprId) -> Opti
             )))
         }
         Some(Type::Error) | None => Rule::Unchecked,
-        Some(other @ (Type::Function(_) | Type::ExternFunction(_))) => Rule::Lower(Some(format!(
-            "`{text}` holds the {}, which does not return `Type`",
-            describe(db, &other)
-        ))),
+        Some(other @ (Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..))) => {
+            Rule::Lower(Some(format!(
+                "`{text}` holds the {}, which does not return `Type`",
+                describe(db, &other)
+            )))
+        }
         Some(other) => Rule::Lower(Some(format!(
             "`{text}` holds {}, not a `Type`",
             with_article(&describe(db, &other))

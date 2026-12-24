@@ -251,6 +251,29 @@ impl Diagnostic {
         self
     }
 
+    /// The diagnostic with every text, the message, the label messages, the
+    /// notes and the help messages, replaced by `map` of it. Used where a
+    /// stage writes a name that only a later step can print, such as a name
+    /// that depends on the state at the end of an analysis.
+    #[must_use]
+    pub fn map_text(mut self, mut map: impl FnMut(&str) -> String) -> Self {
+        self.message = map(&self.message);
+        if let Some(message) = self
+            .primary_label
+            .as_mut()
+            .and_then(|label| label.message.as_mut())
+        {
+            *message = map(message);
+        }
+        for label in &mut self.secondary_labels {
+            label.message = map(&label.message);
+        }
+        for text in self.notes.iter_mut().chain(&mut self.help) {
+            *text = map(text);
+        }
+        self
+    }
+
     /// The severity.
     #[must_use]
     pub const fn severity(&self) -> Severity {
@@ -394,6 +417,35 @@ mod tests {
             .clone()
             .map_spans(|_| panic!("a diagnostic without labels has no span to map"));
         assert_eq!(mapped, diagnostic);
+    }
+
+    #[test]
+    fn mapping_the_texts_of_a_diagnostic_changes_every_text_but_the_spans() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", "let x = y;").unwrap();
+        let diagnostic = Diagnostic::error("a x")
+            .with_code("E0001")
+            .with_primary_label_message(span(file, 0, 3), "b x")
+            .with_secondary_label(span(file, 4, 5), "c x")
+            .with_note("d x")
+            .with_help("e x");
+
+        let mapped = diagnostic.map_text(|text| text.replace('x', "y"));
+
+        assert_eq!(mapped.message(), "a y");
+        assert_eq!(mapped.code().map(DiagnosticCode::as_str), Some("E0001"));
+        let primary = mapped.primary_label().unwrap();
+        assert_eq!(
+            (primary.span(), primary.message()),
+            (span(file, 0, 3), Some("b y"))
+        );
+        let secondary = mapped.secondary_labels().first().unwrap();
+        assert_eq!(
+            (secondary.span(), secondary.message()),
+            (span(file, 4, 5), "c y")
+        );
+        assert_eq!(mapped.notes(), ["d y"]);
+        assert_eq!(mapped.help(), ["e y"]);
     }
 
     #[test]

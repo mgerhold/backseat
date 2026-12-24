@@ -20,7 +20,7 @@
 use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
-    ArgumentList, Block, ClassId, ComptimeBlockId, Expr, ExprId, ExternFunction, Function,
+    ArgumentList, Block, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, ExternFunction, Function,
     FunctionId, IntValue, NodeId, Param, Splice, Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::{Span, TextRange, TextSize};
@@ -186,9 +186,7 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             // A path is the static function that it names (decision
             // 0020-classes-and-type-values, §8); its problems are reported
             // by `check_expr`.
-            Some(Expr::Path { .. }) => {
-                path::path_function(db, id).map_or(Type::Error, Type::Function)
-            }
+            Some(Expr::Path { .. }) => path::path_callable(db, id).map_or(Type::Error, Type::from),
             // An anonymous class expression creates a type (decision
             // 0022-factories-and-identity, §2).
             Some(Expr::Class(_)) => Type::Type,
@@ -266,6 +264,7 @@ fn comptime_type(db: &Database, id: ExprId, operand: Type) -> Type {
         | Type::Anonymous(_)
         | Type::Function(_)
         | Type::ExternFunction(_)
+        | Type::CreatedFunction(..)
         | Type::Error => Type::Error,
     }
 }
@@ -298,7 +297,7 @@ pub(crate) fn check_body(
     for root in body_roots(db, block) {
         diagnostics.extend_from_slice(db.root_check_diagnostics(root));
     }
-    check_anonymous_names(db, id, diagnostics);
+    check_anonymous_names(db, DeclId::Function(id), diagnostics);
     if block.tail().is_some() {
         return;
     }
@@ -316,10 +315,15 @@ pub(crate) fn check_body(
 }
 
 /// Reports the names that denote nothing in the bodies of the static
-/// functions of the anonymous classes in the body of `function` (`E0005`),
-/// once, when `function` is checked: they do not depend on values
+/// functions of the anonymous classes in the code of the declaration `decl`
+/// (`E0005`, see [`crate::scope::outermost_decl`]), once, when `decl` is
+/// checked: they do not depend on values
 /// (decision 0022-factories-and-identity, §2).
-fn check_anonymous_names(db: &Database, function: FunctionId, diagnostics: &mut Vec<Diagnostic>) {
+pub(crate) fn check_anonymous_names(
+    db: &Database,
+    decl: DeclId,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     let ast = db.program_now();
     let scopes = db.body_scopes();
     for owner in scopes.owners() {
@@ -327,7 +331,7 @@ fn check_anonymous_names(db: &Database, function: FunctionId, diagnostics: &mut 
             continue;
         };
         if crate::scope::anonymous_class_of(ast, nested).is_none()
-            || crate::scope::outermost_function(ast, nested) != Some(function)
+            || crate::scope::outermost_decl(ast, nested) != Some(decl)
         {
             continue;
         }
@@ -417,7 +421,9 @@ pub(crate) fn check_type_position(
     let ty = db.type_of_now(root).unwrap_or(Type::Error);
     let found = match ty {
         Type::Type | Type::Error => return,
-        Type::Function(_) | Type::ExternFunction(_) => describe(db, &ty),
+        Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) => {
+            describe(db, &ty)
+        }
         Type::I32 | Type::Unit | Type::TokenSequence | Type::Class(_) | Type::Anonymous(_) => {
             format!("a value of type {}", describe(db, &ty))
         }
@@ -453,6 +459,7 @@ pub(crate) fn check_block(
     for root in body_roots(db, body) {
         diagnostics.extend_from_slice(db.root_check_diagnostics(root));
     }
+    check_anonymous_names(db, DeclId::ComptimeBlock(block), diagnostics);
 }
 
 /// The diagnostic for the tail expression `tail` of type `found` in a
@@ -604,6 +611,15 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             continue;
         };
         match db.program_now().expr(id) {
+            // In the body of a static function of an anonymous class, which
+            // is checked per created type, an undeclared name is reported
+            // once, with the code around the class (`check_anonymous_names`).
+            Some(Expr::Name(_))
+                if db.body_scopes().name(id).is_none()
+                    && db
+                        .expr_function(id)
+                        .and_then(|function| db.instance_of(function))
+                        .is_some() => {}
             Some(Expr::Name(name)) => {
                 diagnostics.extend(check_name_use(db, id, name, callees.contains(&id)));
             }
@@ -686,7 +702,9 @@ fn check_members(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic
             continue;
         };
         let found = match found {
-            Type::Function(_) | Type::ExternFunction(_) => describe(db, &found),
+            Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) => {
+                describe(db, &found)
+            }
             Type::I32
             | Type::Unit
             | Type::TokenSequence
@@ -712,7 +730,7 @@ fn check_splice(db: &Database, splice: &Splice) -> Option<Diagnostic> {
     let ty = db.type_of_now(splice.expr())?;
     let message = match &ty {
         Type::I32 | Type::TokenSequence | Type::Type | Type::Error => return None,
-        Type::Function(_) | Type::ExternFunction(_) => {
+        Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) => {
             format!(
                 "the {} cannot be spliced into a token sequence",
                 describe(db, &ty)
@@ -749,7 +767,8 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
         | Type::Class(_)
         | Type::Anonymous(_)
         | Type::Function(_)
-        | Type::ExternFunction(_) => Some(
+        | Type::ExternFunction(_)
+        | Type::CreatedFunction(..) => Some(
             with_primary(
                 Diagnostic::error(format!(
                     "cannot transfer a value of type {} to runtime",
@@ -820,7 +839,9 @@ fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
                 diagnostic
             })
         }
-        Type::Function(_) | Type::ExternFunction(_) | Type::Error => None,
+        Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) | Type::Error => {
+            None
+        }
     }
 }
 
@@ -896,7 +917,7 @@ fn check_function_arguments(
         if let Some(span) = callable_name_span(db, function) {
             // An extern function is only declared (like `E0007` and `E0051`).
             let label = match function {
-                Callable::Function(_) => "function defined here",
+                Callable::Function(_) | Callable::Created(..) => "function defined here",
                 Callable::Extern(_) => "function declared here",
             };
             diagnostic = diagnostic.with_secondary_label(span, label);
@@ -922,7 +943,9 @@ fn check_function_arguments(
 fn param_type_exprs(db: &Database, function: Callable) -> Vec<TypeExprId> {
     let ast = db.program_now();
     let params = match function {
-        Callable::Function(function) => ast.function(function).map(Function::params),
+        Callable::Function(function) | Callable::Created(function, _) => {
+            ast.function(function).map(Function::params)
+        }
         Callable::Extern(function) => ast.extern_function(function).map(ExternFunction::params),
     };
     params
@@ -1046,6 +1069,12 @@ pub(crate) fn describe(db: &Database, ty: &Type) -> String {
             || "a function".to_owned(),
             |name| format!("function `{name}`"),
         ),
+        Type::CreatedFunction(function, handle) => {
+            db.created_function_name(*function, *handle).map_or_else(
+                || "a function".to_owned(),
+                |name| format!("function `{name}`"),
+            )
+        }
         Type::ExternFunction(_) => ty
             .callable()
             .and_then(|function| callable_name(db, function))

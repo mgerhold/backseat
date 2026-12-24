@@ -75,6 +75,12 @@ pub enum Type {
     /// return type. Naming an extern function without calling it is safe
     /// (§4).
     ExternFunction(ExternFunctionId),
+    /// The type of a path that names the static function `function` of the
+    /// type `handle` that an anonymous class expression created (decision
+    /// 0022-factories-and-identity, §6): the function for that type, whose
+    /// signature is known since the type's creation and whose body is
+    /// checked for that type. It is printed `class@L:C::name`.
+    CreatedFunction(FunctionId, TypeHandle),
     /// The type of something whose type could not be determined because of
     /// an error that has already been reported, such as an unknown type name
     /// or an error node of the AST.
@@ -108,6 +114,7 @@ impl Type {
             | Self::Anonymous(_)
             | Self::Function(_)
             | Self::ExternFunction(_)
+            | Self::CreatedFunction(..)
             | Self::Error => true,
         }
     }
@@ -118,6 +125,7 @@ impl Type {
         match self {
             Self::Function(function) => Some(Callable::Function(*function)),
             Self::ExternFunction(function) => Some(Callable::Extern(*function)),
+            Self::CreatedFunction(function, handle) => Some(Callable::Created(*function, *handle)),
             Self::I32
             | Self::Unit
             | Self::TokenSequence
@@ -153,13 +161,27 @@ pub(crate) enum Callable {
     Function(FunctionId),
     /// An extern function.
     Extern(ExternFunctionId),
+    /// The static function of an anonymous class for one type that the
+    /// class created (decision 0022-factories-and-identity, §6).
+    Created(FunctionId, TypeHandle),
 }
 
 impl From<Callable> for DeclId {
     fn from(callable: Callable) -> Self {
         match callable {
+            Callable::Function(id) | Callable::Created(id, _) => Self::Function(id),
+            Callable::Extern(id) => Self::ExternFunction(id),
+        }
+    }
+}
+
+impl From<Callable> for Type {
+    /// The type of the function `callable` as a value.
+    fn from(callable: Callable) -> Self {
+        match callable {
             Callable::Function(id) => Self::Function(id),
             Callable::Extern(id) => Self::ExternFunction(id),
+            Callable::Created(id, handle) => Self::CreatedFunction(id, handle),
         }
     }
 }

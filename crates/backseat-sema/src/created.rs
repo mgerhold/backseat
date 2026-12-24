@@ -52,13 +52,17 @@ pub(crate) const CONTAINS_ITSELF: &str = "E0061";
 const CLASS_VALUE: &str = "E0058";
 
 /// The unit that owns a creation (decision 0022-factories-and-identity,
-/// §7): an evaluation site or the run of a compile-time block.
+/// §7): an evaluation site, the run of a compile-time block, or a site in
+/// the body of a static function of a created type, for that type.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Owner {
     /// An evaluation site outside compile-time-only functions.
     Site(EvaluationSite),
     /// The run of a compile-time block.
     Block(ComptimeBlockId),
+    /// A site in the body of a static function of the created type, keyed
+    /// by the type and the site (§6).
+    Instance(TypeHandle, EvaluationSite),
 }
 
 /// The state of a created type.
@@ -218,6 +222,34 @@ impl Creations {
     /// The created type `handle`, if it is one.
     pub(crate) fn get(&self, handle: TypeHandle) -> Option<Created> {
         self.types.borrow().get(&handle).cloned()
+    }
+
+    /// The anonymous class expression that created the type `handle`, if
+    /// it is a created type.
+    pub(crate) fn class_of(&self, handle: TypeHandle) -> Option<ClassId> {
+        self.types
+            .borrow()
+            .get(&handle)
+            .map(|created| created.class)
+    }
+
+    /// The signature of the static function `function` of the created type
+    /// `handle`, evaluated at its creation (decision
+    /// 0022-factories-and-identity, §6); `None` if the type is no complete
+    /// created type or has no such function.
+    pub(crate) fn signature(
+        &self,
+        handle: TypeHandle,
+        function: FunctionId,
+    ) -> Option<FunctionSignature> {
+        let types = self.types.borrow();
+        let created = types.get(&handle)?;
+        created
+            .members
+            .functions
+            .iter()
+            .find(|(known, _)| *known == function)
+            .map(|(_, signature)| signature.clone())
     }
 
     /// The number of created types, failed ones included.
@@ -484,17 +516,31 @@ impl Creations {
         })
     }
 
+    /// The symbol name of the created type `handle`: its printed name,
+    /// always with `#n` (decision 0022-factories-and-identity, §9).
+    pub(crate) fn numbered_name(&self, db: &Database, handle: TypeHandle) -> Option<String> {
+        let created = self.get(handle)?;
+        let position = class_position(db, created.class)?;
+        let base = format!("class@{}", line_col(db, position));
+        let index = self
+            .ordered_at(db, position)
+            .iter()
+            .position(|&known| known == handle)
+            .unwrap_or(0);
+        Some(format!("{base}#{}", index.saturating_add(1)))
+    }
+
     /// The logged types of the class expressions at the source position
     /// `position`, of attached code, in the fixed order of decision
     /// 0022-factories-and-identity, §9.
     fn ordered_at(&self, db: &Database, position: (Span, TextSize)) -> Vec<TypeHandle> {
-        let mut entries: Vec<([u64; 3], TypeHandle)> = self
+        let mut entries: Vec<(Vec<u64>, TypeHandle)> = self
             .entries()
             .into_iter()
             .filter(|&(_, class, _)| {
                 is_attached(db, class) && class_position(db, class) == Some(position)
             })
-            .map(|(key, _, handle)| (Self::order(db, key), handle))
+            .map(|(key, _, handle)| (self.order(db, key), handle))
             .collect();
         entries.sort();
         entries.into_iter().map(|(_, handle)| handle).collect()
@@ -503,23 +549,68 @@ impl Creations {
     /// The key of the fixed order of the log entry `key` (decision
     /// 0022-factories-and-identity, §9): the owning unit in source order,
     /// copies of injected code by their injection, then the occurrence.
-    fn order(db: &Database, (owner, occurrence): (Owner, u32)) -> [u64; 3] {
-        let (start, index) = match owner {
-            Owner::Site(site) => {
-                let node: NodeId = match site {
-                    EvaluationSite::Transfer(expr) => expr.into(),
-                    EvaluationSite::Binding(stmt) => stmt.into(),
-                    EvaluationSite::Type(type_expr) => type_expr.into(),
-                };
-                (node_span(db, node), node_index(node))
-            }
-            Owner::Block(block) => (
-                crate::construct::block_keyword_span(db, block),
-                u64::from(block.index()),
-            ),
+    ///
+    /// A site in the body of a static function of a created type is ordered
+    /// by its type's order, then by the site (§9), so its key extends the
+    /// key of the type's own entry.
+    fn order(&self, db: &Database, (owner, occurrence): (Owner, u32)) -> Vec<u64> {
+        let site_key = |site: EvaluationSite| {
+            let node: NodeId = match site {
+                EvaluationSite::Transfer(expr) => expr.into(),
+                EvaluationSite::Binding(stmt) => stmt.into(),
+                EvaluationSite::Type(type_expr) => type_expr.into(),
+            };
+            (node_span(db, node), node_index(node))
         };
-        let start = start.map_or(u64::MAX, |span| u64::from(u32::from(span.range().start())));
-        [start, index, u64::from(occurrence)]
+        let position = |start: Option<Span>| {
+            start.map_or(u64::MAX, |span| u64::from(u32::from(span.range().start())))
+        };
+        match owner {
+            Owner::Site(site) => {
+                let (start, index) = site_key(site);
+                vec![position(start), index, u64::from(occurrence)]
+            }
+            Owner::Block(block) => vec![
+                position(crate::construct::block_keyword_span(db, block)),
+                u64::from(block.index()),
+                u64::from(occurrence),
+            ],
+            Owner::Instance(handle, site) => {
+                let mut key = self.type_order(db, handle);
+                let (start, index) = site_key(site);
+                key.extend([position(start), index, u64::from(occurrence)]);
+                key
+            }
+        }
+    }
+
+    /// The key of the fixed order of the created type `handle`: that of
+    /// its log entry, or the largest key if it has none (a type that was
+    /// replaced).
+    fn type_order(&self, db: &Database, handle: TypeHandle) -> Vec<u64> {
+        let key = self
+            .log
+            .borrow()
+            .iter()
+            .find(|(_, entry)| entry.handle == handle)
+            .map(|(&key, _)| key);
+        // A log entry's owner is a type created before it, so the recursion
+        // ends.
+        key.map_or_else(|| vec![u64::MAX], |key| self.order(db, key))
+    }
+
+    /// The created types in the fixed order of decision
+    /// 0022-factories-and-identity, §9, by their entries' keys: the order of
+    /// the analyses of their static functions' bodies and of their lowered
+    /// static functions (§6).
+    pub(crate) fn sort_by_order(&self, db: &Database, handles: &mut [TypeHandle]) {
+        handles.sort_by_cached_key(|&handle| {
+            let position = self
+                .class_of(handle)
+                .and_then(|class| class_position(db, class))
+                .map(|(_, offset)| offset);
+            (position, self.type_order(db, handle))
+        });
     }
 }
 
@@ -615,6 +706,7 @@ const fn class_node(ty: &Type) -> Option<Node> {
         | Type::Type
         | Type::Function(_)
         | Type::ExternFunction(_)
+        | Type::CreatedFunction(..)
         | Type::Error => None,
     }
 }
@@ -841,16 +933,21 @@ mod tests {
 
     #[test]
     fn an_analysis_after_an_injection_reuses_the_logged_type() {
-        // The identity fixture of decision 0019, §14, with the static function left out: both
-        // analyses of `probe` bind the same type to `A`, and one type is created.
+        // The identity fixture of decision 0019, §14: `probe` is analyzed during the block's run
+        // and again in the constructed program. The run logs the type it creates; the second
+        // analysis binds the logged type to `A`, so there is one created type and one `get`.
         let db = database(
             "function Box(T: Type) ~> Type {
-    class { }
+    class {
+        function get() ~> I32 {
+            1
+        }
+    }
 }
 
 function probe() ~> I32 {
     comptime let A = Box(I32);
-    comptime field_count(A)
+    A::get()
 }
 
 comptime {
@@ -865,8 +962,69 @@ function main() ~> I32 {
         );
         assert_eq!(db.diagnostics().unwrap(), []);
         let handle = bound(&db, "probe");
-        assert_eq!(db.creations().count(), 1);
+        let logged: Vec<TypeHandle> = db
+            .creations()
+            .entries()
+            .into_iter()
+            .map(|(_, _, handle)| handle)
+            .collect();
+        assert_eq!(logged, [handle]);
         assert_eq!(db.type_for_handle(handle), Some(Type::Anonymous(handle)));
+        assert_eq!(names(&db), ["class@2:5"]);
+        let crate::bir::CheckedBir::Built(program) = db.bir().unwrap() else {
+            panic!("the program has no BIR");
+        };
+        let gets: Vec<&str> = program
+            .functions()
+            .map(|(_, function)| function.name())
+            .filter(|name| name.ends_with("::get"))
+            .collect();
+        assert_eq!(gets, ["class@2:5#1::get"]);
+    }
+
+    #[test]
+    fn a_canceled_block_reuses_its_own_creations_when_it_runs_again() {
+        // The block creates its type, then is canceled when the host serves `stop`. The log
+        // survives the cancellation, and the next run of the block reuses the logged type
+        // (decision 0022-factories-and-identity, §7).
+        let db = database(
+            "function Box(T: Type) ~> Type {
+    class { value: T; }
+}
+
+function stop() ~> I32 {
+    0
+}
+
+comptime {
+    field_count(Box(I32));
+    stop();
+}
+
+function main() ~> I32 {
+    0
+}
+",
+        );
+        let Some(Definition::Function(stop)) = db.lookup_now("stop") else {
+            panic!("`stop` is not a function");
+        };
+        db.cancel_at(crate::evaluation::CancelPoint::Host(stop));
+        assert_eq!(db.diagnostics(), Err(crate::Canceled));
+        let logged = |db: &Database| -> Vec<TypeHandle> {
+            db.creations()
+                .entries()
+                .into_iter()
+                .map(|(_, _, handle)| handle)
+                .collect()
+        };
+        let first = logged(&db);
+        assert_eq!(first.len(), 1);
+
+        db.execution_policy().cancellation.reset();
+        assert_eq!(db.diagnostics().unwrap(), []);
+        assert_eq!(logged(&db), first);
+        assert_eq!(db.creations().count(), 1);
         assert_eq!(names(&db), ["class@2:5"]);
     }
 
@@ -936,11 +1094,20 @@ function main() ~> I32 {
             };
             let field = db.fields_now(class)[0];
             let ty = db.construction().field_record(field).unwrap().ty;
-            crate::database::type_name(&db, &ty).unwrap()
+            crate::instance::render(&db, &crate::database::type_name(&db, &ty).unwrap())
         };
         assert!(ast.decls().any(|decl| matches!(decl, DeclId::Class(_))));
         assert_eq!(inner("First"), "class@2:38#1");
         assert_eq!(inner("Second"), "class@2:38#2");
+        // The units of the two field sites collide too and are numbered the same way.
+        let units: Vec<String> = db
+            .evaluation_units()
+            .unwrap()
+            .iter()
+            .map(|unit| unit.name().to_owned())
+            .filter(|name| name.starts_with("type@"))
+            .collect();
+        assert_eq!(units, ["type@2:38#1", "type@2:38#2"]);
     }
 
     #[test]

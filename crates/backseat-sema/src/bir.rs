@@ -77,16 +77,18 @@ use backseat_base::Span;
 use backseat_ir::{
     BasicBlock, BlockId, CapacityError, ClassStep, Constant, ExternFunction, FuncId, Function,
     Intrinsic, LocalDecl, LocalId, Operand, Place, Program, Signature, Statement, StatementKind,
-    Terminator, TerminatorKind, ValidationError,
+    Terminator, TerminatorKind, TypeHandle, ValidationError,
 };
 
 use crate::construct::{BlockFailure, BlockResult, block_name};
 use crate::database::{Database, Definition, qualified_name};
-use crate::evaluation::{Canceled, EvaluationInternalError, EvaluationSite};
-use crate::path::path_function;
+use crate::evaluation::{self, Canceled, EvaluationInternalError, EvaluationSite};
+use crate::path::path_callable;
 use crate::resolve::node_span;
 use crate::runtime::is_compile_time_only;
-use crate::scope::{Context, anonymous_this, member_type_positions, site_expr, static_functions};
+use crate::scope::{
+    Context, anonymous_this, member_type_positions, program_functions, site_expr, static_functions,
+};
 use crate::ty::{Callable, Type};
 use crate::typeck::intrinsic_callee;
 
@@ -324,6 +326,10 @@ pub(crate) struct ProgramTable {
     /// The ID under which evaluation units are validated, which names no
     /// entry.
     unit_id: FuncId,
+    /// The IDs of the lowered static functions of created types in the BIR
+    /// program, or `None` for the table of an analysis, which takes their
+    /// IDs from the registry of the database (see [`crate::instance`]).
+    lowered: Option<HashMap<(FunctionId, TypeHandle), FuncId>>,
 }
 
 impl ProgramTable {
@@ -358,7 +364,8 @@ impl ProgramTable {
             let index = match callable {
                 Callable::Function(id) if by_arena_index => id.index(),
                 Callable::Extern(id) if by_arena_index => u32::MAX - id.index(),
-                Callable::Function(_) | Callable::Extern(_) => next,
+                // The table has no static functions of created types.
+                Callable::Function(_) | Callable::Extern(_) | Callable::Created(..) => next,
             };
             if !by_arena_index || matches!(callable, Callable::Function(_)) {
                 unit_index = unit_index.max(
@@ -379,6 +386,28 @@ impl ProgramTable {
             ids,
             entries,
             unit_id: FuncId::new(unit_index),
+            lowered: None,
+        })
+    }
+
+    /// The table of the BIR program: this table, with the IDs of the
+    /// lowered static functions of created types `created` after its own
+    /// (decision 0022-factories-and-identity, §6), in the given order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CapacityError::TooManyFunctions`] if the IDs are used up.
+    fn lowering(&self, created: &[(FunctionId, TypeHandle)]) -> Result<Self, BirBuildError> {
+        let mut next =
+            u32::try_from(self.entries.len()).map_err(|_| CapacityError::TooManyFunctions)?;
+        let mut lowered = HashMap::new();
+        for &key in created {
+            lowered.insert(key, FuncId::new(next));
+            next = next.checked_add(1).ok_or(CapacityError::TooManyFunctions)?;
+        }
+        Ok(Self {
+            lowered: Some(lowered),
+            ..self.clone()
         })
     }
 
@@ -394,30 +423,72 @@ impl ProgramTable {
             .get(&callable)
             .copied()
             .ok_or_else(|| match callable {
-                Callable::Function(function) => missing_node(function),
+                Callable::Function(function) | Callable::Created(function, _) => {
+                    missing_node(function)
+                }
                 Callable::Extern(function) => missing_node(function),
             })
     }
 
+    /// The BIR function ID of `callable` in `db`, also of the static
+    /// function of a created type: its ID in the BIR program, or in the
+    /// registry of `db` for the table of an analysis.
+    pub(crate) fn callable_id_in(
+        &self,
+        db: &Database,
+        callable: Callable,
+    ) -> Result<FuncId, BirBuildError> {
+        let Callable::Created(function, handle) = callable else {
+            return self.callable_id(callable);
+        };
+        self.lowered.as_ref().map_or_else(
+            || {
+                db.created_func_id(function, handle)
+                    .ok_or_else(|| CapacityError::TooManyFunctions.into())
+            },
+            |lowered| {
+                lowered
+                    .get(&(function, handle))
+                    .copied()
+                    .ok_or_else(|| missing_node(function))
+            },
+        )
+    }
+
     /// The function or extern function of the input with the BIR function
-    /// ID `id`, or `None` if there is none.
+    /// ID `id`, or `None` if there is none; the static functions of created
+    /// types are not part of the table (see
+    /// [`entry_in`](Self::entry_in)).
     pub(crate) fn entry(&self, id: FuncId) -> Option<Callable> {
         self.entries.get(&id).copied()
+    }
+
+    /// The function, extern function or static function of a created type
+    /// with the BIR function ID `id` in `db`, or `None` if there is none.
+    fn entry_in(&self, db: &Database, id: FuncId) -> Option<Callable> {
+        if let Some(lowered) = &self.lowered {
+            if let Some((&(function, handle), _)) = lowered.iter().find(|&(_, &known)| known == id)
+            {
+                return Some(Callable::Created(function, handle));
+            }
+            return self.entry(id);
+        }
+        db.callable_of_now(id)
     }
 
     /// The BIR signature of the function or extern function `id` in `db`,
     /// or `None` if no entry has the ID or its signature has errors: its
     /// return type or a parameter type.
     fn lowered_signature(&self, db: &Database, id: FuncId) -> Option<Signature> {
-        let signature = db.callable_signature_now(self.entry(id)?)?;
+        let signature = db.callable_signature_now(self.entry_in(db, id)?)?;
         let params = signature
             .params()
             .iter()
-            .map(|param| self.lower_type(param))
+            .map(|param| self.lower_type(db, param))
             .collect::<Option<Vec<_>>>()?;
         Some(Signature::new(
             params,
-            self.lower_type(signature.return_type())?,
+            self.lower_type(db, signature.return_type())?,
         ))
     }
 
@@ -428,7 +499,7 @@ impl ProgramTable {
     /// [`BuildFailure::CalleeSignatureErrors`] for a call of such a function
     /// before validating.
     fn signature(&self, db: &Database, id: FuncId) -> Option<Signature> {
-        self.entry(id)?;
+        self.entry_in(db, id)?;
         Some(
             self.lowered_signature(db, id)
                 .unwrap_or_else(|| Signature::new([], backseat_ir::Type::I32)),
@@ -449,14 +520,14 @@ impl ProgramTable {
     }
 
     /// The BIR type of the semantic type `ty`, or `None` for the error type.
-    fn lower_type(&self, ty: &Type) -> Option<backseat_ir::Type> {
+    fn lower_type(&self, db: &Database, ty: &Type) -> Option<backseat_ir::Type> {
         match ty {
             Type::I32 => Some(backseat_ir::Type::I32),
             Type::Unit => Some(backseat_ir::Type::Unit),
             Type::TokenSequence => Some(backseat_ir::Type::TokenSequence),
             Type::Type => Some(backseat_ir::Type::Type),
-            Type::Function(_) | Type::ExternFunction(_) => self
-                .callable_id(ty.callable()?)
+            Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) => self
+                .callable_id_in(db, ty.callable()?)
                 .ok()
                 .map(backseat_ir::Type::Function),
             // Classes have no values (decision
@@ -498,9 +569,25 @@ pub(crate) fn function(db: &Database, id: FunctionId) -> CheckedFunctionBir {
 /// BIR does not pass [`Function::validate_with`] against the program table.
 pub(crate) fn build_function(db: &Database, id: FunctionId) -> Result<Function, BuildFailure> {
     let table = db.program_table().as_ref().map_err(Clone::clone)?;
+    build_function_with(db, table, id)
+}
+
+/// Builds and validates the BIR of the function `id` with the program
+/// table `table` (see [`build_function`]); a static function of an
+/// anonymous class is built for the created type for which it is analyzed
+/// now (see [`Database::instance_of`]).
+fn build_function_with(
+    db: &Database,
+    table: &ProgramTable,
+    id: FunctionId,
+) -> Result<Function, BuildFailure> {
     let builder = Builder::new(db, table);
     let function = builder.function(id)?;
-    table.validate(db, &function, table.func_id(id)?)?;
+    let func_id = match db.instance_of(id) {
+        Some(handle) => table.callable_id_in(db, Callable::Created(id, handle))?,
+        None => table.func_id(id)?,
+    };
+    table.validate(db, &function, func_id)?;
     Ok(function)
 }
 
@@ -540,7 +627,7 @@ pub(crate) fn unit(
         }
     };
     let ty = db.type_of_now(expr).ok_or_else(|| missing_node(expr))?;
-    let return_type = table.lower_type(&ty).ok_or_else(|| artifact(expr))?;
+    let return_type = table.lower_type(db, &ty).ok_or_else(|| artifact(expr))?;
     let unit = builder.body(name, return_type, expr)?;
     table.validate(db, &unit, table.unit_id)?;
     Ok(unit)
@@ -636,51 +723,168 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
             }
         }
     }
+    let mut built = Vec::new();
+    for id in program_functions(db.program_now()) {
+        match db.function_bir(id)? {
+            CheckedFunctionBir::Built(function) => built.push(function),
+            CheckedFunctionBir::HasErrors => {
+                return Ok(Err(BirBuildError::UnexpectedFunctionErrors {
+                    function: id,
+                }));
+            }
+            CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
+        }
+    }
+    let created = match lowered_created_functions(db, &built)? {
+        Ok(created) => created,
+        Err(error) => return Ok(Err(error)),
+    };
+    Ok(assemble(db, &built, &created))
+}
+
+/// The static functions of created types that the BIR program lowers
+/// (decision 0022-factories-and-identity, §6): those that the functions
+/// `built` call at runtime, directly or through other such functions, in
+/// the order of their `FuncId`s: by their types in the fixed order of §9,
+/// then in member order.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if building the BIR of such a function is canceled;
+/// the inner error is that of a function with errors or an internal error.
+fn lowered_created_functions(
+    db: &Database,
+    built: &[Rc<Function>],
+) -> Result<Result<Vec<(FunctionId, TypeHandle)>, BirBuildError>, Canceled> {
+    let mut created: Vec<(FunctionId, TypeHandle)> = Vec::new();
+    let mut pending: Vec<FuncId> = built
+        .iter()
+        .flat_map(|function| callees(function))
+        .collect();
+    while let Some(id) = pending.pop() {
+        let Some((function, handle)) = db.created_function(id) else {
+            continue;
+        };
+        if created.contains(&(function, handle)) {
+            continue;
+        }
+        created.push((function, handle));
+        match evaluation::created_bir(db, function, handle)? {
+            CheckedFunctionBir::Built(bir) => pending.extend(callees(&bir)),
+            CheckedFunctionBir::HasErrors => {
+                return Ok(Err(BirBuildError::UnexpectedFunctionErrors { function }));
+            }
+            CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
+        }
+    }
+    let mut handles: Vec<TypeHandle> = created.iter().map(|&(_, handle)| handle).collect();
+    handles.dedup();
+    db.creations().sort_by_order(db, &mut handles);
+    let ast = db.program_now();
+    created.sort_by_key(|&(function, handle)| {
+        let member = db.creations().class_of(handle).and_then(|class| {
+            ast.class(class)?
+                .members()
+                .iter()
+                .position(|&member| member == MemberId::Function(function))
+        });
+        (handles.iter().position(|&known| known == handle), member)
+    });
+    Ok(Ok(created))
+}
+
+/// The BIR functions that the calls of `function` call.
+fn callees(function: &Function) -> Vec<FuncId> {
+    function
+        .blocks()
+        .filter_map(|(_, block)| {
+            match block.terminator.as_ref().map(|terminator| &terminator.kind) {
+                Some(TerminatorKind::Call {
+                    callee: Operand::Constant(Constant::Function(id)),
+                    ..
+                }) => Some(*id),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Assembles the BIR program from the checked BIR of the functions of the
+/// program `built`, in the order of [`program_functions`], its extern
+/// functions and the lowered static functions of created types `created`,
+/// and validates it.
+///
+/// Without static functions of created types, the program consists of the
+/// memoized BIR. Otherwise every function is built again with the table of
+/// the BIR program, whose IDs number the static functions of created types
+/// after the declared ones (see [`ProgramTable::lowering`]), and they are
+/// named with their symbols, which always carry the number of their type
+/// (decision 0022-factories-and-identity, §9).
+fn assemble(
+    db: &Database,
+    built: &[Rc<Function>],
+    created: &[(FunctionId, TypeHandle)],
+) -> Result<Program, BirBuildError> {
+    let analysis_table = db.program_table().as_ref().map_err(Clone::clone)?;
+    let table = analysis_table.lowering(created)?;
+    let rebuild = |id: FunctionId| -> Result<Function, BirBuildError> {
+        build_function_with(db, &table, id).map_err(|failure| match failure {
+            BuildFailure::Internal(error) => error,
+            BuildFailure::CalleeSignatureErrors | BuildFailure::MissingValue => {
+                BirBuildError::UnexpectedFunctionErrors { function: id }
+            }
+        })
+    };
     let mut program = Program::new();
+    let mut functions = built.iter();
     for decl in db.program_now().decls() {
-        let functions = match decl {
+        let ids = match decl {
             DeclId::Function(id) => vec![id],
             // Nothing of a class but its static functions is lowered
             // (decision 0020-classes-and-type-values, §4).
             DeclId::Class(id) => static_functions(db.program_now(), id),
             DeclId::ExternFunction(id) => {
-                let added = match extern_function(db, id) {
-                    Ok(function) => program.add_extern_function(function),
-                    Err(error) => return Ok(Err(error)),
-                };
-                if let Err(error) = added {
-                    return Ok(Err(error.into()));
-                }
+                program.add_extern_function(extern_function(db, id)?)?;
                 continue;
             }
             DeclId::ComptimeBlock(_) => continue,
         };
-        for id in functions {
-            let added = match db.function_bir(id)? {
-                CheckedFunctionBir::Built(function) => {
-                    program.add_function(Function::clone(&function))
-                }
-                CheckedFunctionBir::HasErrors => {
-                    return Ok(Err(BirBuildError::UnexpectedFunctionErrors {
-                        function: id,
-                    }));
-                }
-                CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
+        for id in ids {
+            let memoized = functions.next().ok_or_else(|| missing_node(id))?;
+            let function = if created.is_empty() {
+                Function::clone(memoized)
+            } else {
+                rebuild(id)?
             };
-            if let Err(error) = added {
-                return Ok(Err(error.into()));
-            }
+            program.add_function(function)?;
         }
+    }
+    for &(function, handle) in created {
+        let mut lowered = db.with_instance(Some(handle), || rebuild(function))?;
+        lowered.set_name(symbol_name(db, function, handle).ok_or_else(|| artifact(function))?);
+        program.add_function(lowered)?;
     }
     // The dump prints type constants by name (decision
     // 0020-classes-and-type-values, §11).
     for (handle, name) in db.type_names() {
         program.set_type_name(handle, name);
     }
-    Ok(program
+    program
         .validate()
-        .map(|()| program)
-        .map_err(|errors| BirBuildError::InvalidBir { errors }))
+        .map_err(|errors| BirBuildError::InvalidBir { errors })?;
+    Ok(program)
+}
+
+/// The symbol of the static function `function` of the created type
+/// `handle`: `class@L:C#n::name`, always with the number of the type
+/// (decision 0022-factories-and-identity, §9).
+fn symbol_name(db: &Database, function: FunctionId, handle: TypeHandle) -> Option<String> {
+    let name = db.program_now().function(function)?.name()?;
+    Some(format!(
+        "{}::{}",
+        db.creations().numbered_name(db, handle)?,
+        name.text()
+    ))
 }
 
 /// The BIR of the extern declaration `id` of the database's input, which
@@ -753,12 +957,18 @@ impl<'db> Builder<'db> {
         let ast = self.db.program_now();
         let function = ast.function(id).ok_or_else(missing)?;
         // A static function is named with its path (decision
-        // 0020-classes-and-type-values, §13), which is also its symbol.
-        let name = qualified_name(ast, id).ok_or_else(|| artifact(id))?;
+        // 0020-classes-and-type-values, §13), which is also its symbol; that
+        // of a created type with the type's name (decision
+        // 0022-factories-and-identity, §6), which the BIR program prints.
+        let name = match self.db.instance_of(id) {
+            Some(handle) => self.db.created_function_name(id, handle),
+            None => qualified_name(ast, id),
+        }
+        .ok_or_else(|| artifact(id))?;
         let signature = self.db.function_signature_now(id).ok_or_else(missing)?;
         let return_type = self
             .table
-            .lower_type(signature.return_type())
+            .lower_type(self.db, signature.return_type())
             .ok_or_else(|| artifact(function.return_type()))?;
         let list = ast
             .param_list(function.params())
@@ -768,7 +978,7 @@ impl<'db> Builder<'db> {
             let node = ast.param(param).ok_or_else(|| missing_node(param))?;
             let ty = self
                 .table
-                .lower_type(ty)
+                .lower_type(self.db, ty)
                 .ok_or_else(|| artifact(node.ty()))?;
             let name = node.name().ok_or_else(|| artifact(param))?;
             params.push(LocalDecl::named(ty, name.text()));
@@ -801,7 +1011,7 @@ impl<'db> Builder<'db> {
                     let ty = self
                         .db
                         .type_of_now(*initializer)
-                        .and_then(|ty| self.table.lower_type(&ty));
+                        .and_then(|ty| self.table.lower_type(self.db, &ty));
                     let Some(ty) = ty else {
                         return Err(self.untyped(*initializer));
                     };
@@ -862,7 +1072,7 @@ impl<'db> Builder<'db> {
         let ty = self
             .db
             .type_of_now(expr)
-            .and_then(|ty| self.table.lower_type(&ty));
+            .and_then(|ty| self.table.lower_type(self.db, &ty));
         let Some(ty) = ty else {
             return Err(self.untyped(expr));
         };
@@ -1138,7 +1348,7 @@ impl<'db> Builder<'db> {
             let ty = self
                 .db
                 .type_of_now(expr)
-                .and_then(|ty| self.table.lower_type(&ty));
+                .and_then(|ty| self.table.lower_type(self.db, &ty));
             let Some(ty) = ty else {
                 return Err(self.untyped(expr));
             };
@@ -1269,9 +1479,19 @@ impl<'db> Builder<'db> {
                 };
                 Constant::Type(handle).into()
             }
+            // In the body of a static function of the class, `This` is the
+            // created type for which the body is built (decision
+            // 0022-factories-and-identity, §6).
             Definition::AnonymousThis(class) => match self.this.borrow().get(&class) {
                 Some(&local) => Operand::Copy(local.into()),
-                None => return Ok(None),
+                None => match self
+                    .db
+                    .current_instance()
+                    .filter(|&handle| self.db.creations().class_of(handle) == Some(class))
+                {
+                    Some(handle) => Constant::Type(handle).into(),
+                    None => return Ok(None),
+                },
             },
             Definition::Intrinsic(_) => return Ok(None),
         }))
@@ -1298,9 +1518,9 @@ impl<'db> Builder<'db> {
                 }),
             // A path names a static function (decision
             // 0020-classes-and-type-values, §8).
-            Some(Expr::Path { .. }) => path_function(self.db, expr).map_or_else(
+            Some(Expr::Path { .. }) => path_callable(self.db, expr).map_or_else(
                 || Err(artifact(expr)),
-                |function| self.table.func_id(function),
+                |function| self.table.callable_id_in(self.db, function),
             ),
             Some(Expr::Error) => Err(artifact(expr)),
             Some(
