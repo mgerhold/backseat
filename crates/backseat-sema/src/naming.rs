@@ -35,6 +35,7 @@ use backseat_syntax::SyntaxKind;
 use crate::database::{Database, FunctionSignature};
 use crate::scope::{THIS, class_of};
 use crate::ty::Type;
+use crate::typeck::describe;
 
 /// Code of the diagnostic for a name that violates the naming convention or
 /// declares `This`.
@@ -61,8 +62,9 @@ enum Rule {
     /// gives the reason if the name's type decides it (owner preference 5 on
     /// #334).
     Upper(Option<String>),
-    /// The name starts with a lowercase letter.
-    Lower,
+    /// The name starts with a lowercase letter; the note gives the reason
+    /// if the name's type decides it (owner preference 5 on #334).
+    Lower(Option<String>),
     /// The name's case is not checked; only `This` is reported.
     Unchecked,
 }
@@ -107,7 +109,11 @@ fn check_function(db: &Database, id: FunctionId, diagnostics: &mut Vec<Diagnosti
                 name.text()
             ))),
             Some(Type::Error) | None => Rule::Unchecked,
-            Some(_) => Rule::Lower,
+            Some(other) => Rule::Lower(Some(format!(
+                "`{}` returns {}, not `Type`",
+                name.text(),
+                describe(db, other)
+            ))),
         };
         diagnostics.extend(check_name(name, &format!("{kind} `{}`", name.text()), rule));
     }
@@ -162,7 +168,7 @@ fn check_class(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic>)
         let rule = if db.resolve_type_now(field.ty()).is_error() {
             Rule::Unchecked
         } else {
-            Rule::Lower
+            Rule::Lower(None)
         };
         diagnostics.extend(check_name(name, &format!("field `{}`", name.text()), rule));
     }
@@ -189,7 +195,13 @@ fn check_params(
                 Rule::Upper(Some(format!("`{text}` has type `Type`"))),
             ),
             Some(Type::Error) | None => (format!("parameter `{text}`"), Rule::Unchecked),
-            Some(_) => (format!("parameter `{text}`"), Rule::Lower),
+            Some(other) => (
+                format!("parameter `{text}`"),
+                Rule::Lower(Some(format!(
+                    "`{text}` has type {}, not `Type`",
+                    describe(db, other)
+                ))),
+            ),
         };
         diagnostics.extend(check_name(name, &subject, rule));
     }
@@ -233,9 +245,29 @@ fn check_binding(db: &Database, binding: BindingId, initializer: ExprId) -> Opti
             )))
         }
         Some(Type::Error) | None => Rule::Unchecked,
-        Some(_) => Rule::Lower,
+        Some(other @ (Type::Function(_) | Type::ExternFunction(_))) => Rule::Lower(Some(format!(
+            "`{text}` holds the {}, which does not return `Type`",
+            describe(db, &other)
+        ))),
+        Some(other) => Rule::Lower(Some(format!(
+            "`{text}` holds {}, not a `Type`",
+            with_article(&describe(db, &other))
+        ))),
     };
     check_name(name, &format!("binding `{text}`"), rule)
+}
+
+/// `described`, a type described as `` `I32` ``, with its indefinite
+/// article: "an" before a name that starts with `A`, `E`, `I` or `O`
+/// (`` an `I32` ``), otherwise "a" (`` a `Unit` ``, `` a `TokenSequence` ``).
+fn with_article(described: &str) -> String {
+    let first = described.chars().find(|c| c.is_alphanumeric());
+    let article = if matches!(first, Some('A' | 'E' | 'I' | 'O' | 'a' | 'e' | 'i' | 'o')) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {described}")
 }
 
 /// The diagnostic `E0055` for the declared name `name`, described as
@@ -254,7 +286,7 @@ fn check_name(name: &Ident, subject: &str, rule: Rule) -> Option<Diagnostic> {
     }
     let (expected, note) = match rule {
         Rule::Upper(note) => (Case::Upper, note),
-        Rule::Lower => (Case::Lower, None),
+        Rule::Lower(note) => (Case::Lower, note),
         Rule::Unchecked => return None,
     };
     let found = case_of(text)?;

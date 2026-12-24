@@ -15,4 +15,6 @@ expression: analyzed.rendered()
    │                          ╰────────────────────── injected here
    │ 
    │ Help: rename it to `make`
+   │ 
+   │ Note: `Make` returns `I32`, not `Type`
 ───╯

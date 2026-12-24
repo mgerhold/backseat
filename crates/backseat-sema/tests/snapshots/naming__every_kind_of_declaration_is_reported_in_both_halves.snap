@@ -40,6 +40,8 @@ expression: analyzed.rendered()
    │                ╰─── expected a lowercase first letter
    │ 
    │ Help: rename it to `make`
+   │ 
+   │ Note: `Make` returns `I32`, not `Type`
 ───╯
 
 [E0055] Error: static function `make` must start with an uppercase letter
@@ -62,6 +64,8 @@ expression: analyzed.rendered()
    │             ╰──── expected a lowercase first letter
    │ 
    │ Help: rename it to `answer`
+   │ 
+   │ Note: `Answer` returns `I32`, not `Type`
 ───╯
 
 [E0055] Error: parameter `X` must start with a lowercase letter
@@ -72,6 +76,8 @@ expression: analyzed.rendered()
    │                 ╰── expected a lowercase first letter
    │ 
    │ Help: rename it to `x`
+   │ 
+   │ Note: `X` has type `I32`, not `Type`
 ───╯
 
 [E0055] Error: parameter `t` of type `Type` must start with an uppercase letter
@@ -94,6 +100,8 @@ expression: analyzed.rendered()
    │                    ╰──── expected a lowercase first letter
    │ 
    │ Help: rename it to `value`
+   │ 
+   │ Note: `Value` holds an `I32`, not a `Type`
 ───╯
 
 [E0055] Error: binding `a` must start with an uppercase letter
@@ -140,4 +148,6 @@ expression: analyzed.rendered()
     │                                ╰── expected a lowercase first letter
     │ 
     │ Help: rename it to `c`
+    │ 
+    │ Note: `C` has type `I32`, not `Type`
 ────╯

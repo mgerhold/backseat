@@ -221,7 +221,7 @@ fn a_binding_of_another_function_is_lowercase() {
         analyzed.single_naming(),
         (
             "binding `Answer` must start with a lowercase letter",
-            vec![],
+            vec!["`Answer` holds the function `answer`, which does not return `Type`".to_owned()],
             vec!["rename it to `answer`".to_owned()],
         )
     );
@@ -416,11 +416,17 @@ fn a_rename_to_a_keyword_or_this_asks_for_another_name() {
         notes,
         [
             (
-                vec!["`unit` is a keyword".to_owned()],
+                vec![
+                    "`Unit` returns `I32`, not `Type`".to_owned(),
+                    "`unit` is a keyword".to_owned()
+                ],
                 vec!["choose another name".to_owned()]
             ),
             (
-                vec!["`class` is a keyword".to_owned()],
+                vec![
+                    "`Class` returns `I32`, not `Type`".to_owned(),
+                    "`class` is a keyword".to_owned()
+                ],
                 vec!["choose another name".to_owned()]
             ),
         ]
@@ -475,6 +481,65 @@ fn the_label_is_on_the_name_and_the_type_gives_the_reason() {
         Some("expected an uppercase first letter")
     );
     insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn the_type_gives_the_reason_for_a_lowercase_name_too() {
+    // Owner answer on #355: a note wherever the type decides, also for names that must be
+    // lowercase because of their type; classes and fields have a fixed case and get none.
+    let analyzed = Analyzed::new(&format!(
+        "class P {{\n    X: Type;\n    function Make() ~> Unit {{ }}\n}}\n\
+         unsafe extern function putchar(c: I32) ~> I32;\n\
+         function Answer(X: I32, Tokens: TokenSequence) ~> I32 {{\n    \
+         comptime let A = 1;\n    comptime let U = unit;\n    comptime let T = `{{ x }}`;\n    \
+         comptime let F = putchar;\n    0\n}}\n{MAIN}"
+    ));
+    let notes: Vec<(&str, Vec<String>)> = analyzed
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| (diagnostic.message(), diagnostic.notes().to_vec()))
+        .collect();
+    let note = |text: &str| vec![text.to_owned()];
+    assert_eq!(
+        notes,
+        [
+            ("field `X` must start with a lowercase letter", vec![]),
+            (
+                "static function `Make` must start with a lowercase letter",
+                note("`Make` returns `Unit`, not `Type`")
+            ),
+            (
+                "function `Answer` must start with a lowercase letter",
+                note("`Answer` returns `I32`, not `Type`")
+            ),
+            (
+                "parameter `X` must start with a lowercase letter",
+                note("`X` has type `I32`, not `Type`")
+            ),
+            (
+                "parameter `Tokens` must start with a lowercase letter",
+                note("`Tokens` has type `TokenSequence`, not `Type`")
+            ),
+            (
+                "binding `A` must start with a lowercase letter",
+                note("`A` holds an `I32`, not a `Type`")
+            ),
+            (
+                "binding `U` must start with a lowercase letter",
+                note("`U` holds a `Unit`, not a `Type`")
+            ),
+            (
+                "binding `T` must start with a lowercase letter",
+                note("`T` holds a `TokenSequence`, not a `Type`")
+            ),
+            (
+                "binding `F` must start with a lowercase letter",
+                note("`F` holds the function `putchar`, which does not return `Type`")
+            ),
+        ]
+    );
 }
 
 // --- `This` ----------------------------------------------------------------------------------

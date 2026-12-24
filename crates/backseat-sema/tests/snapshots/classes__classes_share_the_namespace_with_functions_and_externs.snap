@@ -35,6 +35,8 @@ expression: analyzed.rendered()
    │          ╰── expected a lowercase first letter
    │ 
    │ Help: rename it to `p`
+   │ 
+   │ Note: `P` returns `I32`, not `Type`
 ───╯
 
 [E0004] Error: the name `P` is defined more than once
