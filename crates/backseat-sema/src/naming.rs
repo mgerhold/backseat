@@ -44,6 +44,10 @@ const NAMING_CONVENTION: &str = "E0055";
 /// The help when the mechanical rename gives no valid name.
 const CHOOSE_ANOTHER_NAME: &str = "choose another name";
 
+/// The note, and the label on the splice, for a name that comes from a
+/// splice (owner preference 2 on #334).
+const FROM_SPLICE: &str = "the name comes from this splice";
+
 /// The note on `This`, which is reserved.
 const THIS_RESERVED: &str = "the name `This` is reserved for the enclosing class";
 
@@ -279,10 +283,11 @@ fn check_name(name: &Ident, subject: &str, rule: Rule) -> Option<Diagnostic> {
         let diagnostic = Diagnostic::error(THIS_RESERVED)
             .with_code(NAMING_CONVENTION)
             .with_help(CHOOSE_ANOTHER_NAME);
-        return Some(match span {
+        let diagnostic = match span {
             Some(span) => diagnostic.with_primary_label_message(span, "reserved name"),
             None => diagnostic,
-        });
+        };
+        return Some(with_splice(name, diagnostic));
     }
     let (expected, note) = match rule {
         Rule::Upper(note) => (Case::Upper, note),
@@ -305,11 +310,36 @@ fn check_name(name: &Ident, subject: &str, rule: Rule) -> Option<Diagnostic> {
     if let Some(note) = note {
         diagnostic = diagnostic.with_note(note);
     }
+    if name.provenance().splice().is_some() {
+        // The name is not written where it is declared, so no rename can be
+        // suggested (owner preference 2 on #334).
+        return Some(with_splice(name, diagnostic));
+    }
     let renamed = convert(text, expected);
     Some(match rename_problem(name, &renamed) {
         None => diagnostic.with_help(format!("rename it to `{renamed}`")),
         Some(problem) => diagnostic.with_note(problem).with_help(CHOOSE_ANOTHER_NAME),
     })
+}
+
+/// `diagnostic` with the note "the name comes from this splice" if `name`
+/// came through a splice `$(…)` (owner preference 2 on #334), and the same
+/// text as a label on the splice unless the primary label is already there:
+/// a name that the splice created has the splice's span, a name taken over
+/// from another literal keeps the span where it was written.
+fn with_splice(name: &Ident, diagnostic: Diagnostic) -> Diagnostic {
+    let Some(splice) = name.provenance().splice() else {
+        return diagnostic;
+    };
+    let at_name = diagnostic
+        .primary_label()
+        .is_some_and(|label| label.span() == splice);
+    let diagnostic = if at_name {
+        diagnostic
+    } else {
+        diagnostic.with_secondary_label(splice, FROM_SPLICE)
+    };
+    diagnostic.with_note(FROM_SPLICE)
 }
 
 /// Why the mechanical rename `renamed` of `name` is no valid name, if it is

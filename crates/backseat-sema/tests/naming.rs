@@ -4,7 +4,7 @@
 //! (underscores, caseless and titlecase letters), the exceptions (extern functions, the
 //! module-level `main`, names whose type has an error), the help with the converted first letter
 //! and its adaptations, the notes with the reason, declarations named `This` without a cascade,
-//! injected declarations, and the independence of the convention from the other checks. ASTs are
+//! injected declarations, names that come from a splice, and the independence of the convention from the other checks. ASTs are
 //! built by parsing and lowering source text; rendered diagnostics are compared with reviewed
 //! `insta` snapshots in `tests/snapshots/`.
 #![cfg(test)]
@@ -603,6 +603,95 @@ fn injected_declarations_are_checked_like_written_ones() {
         [
             ((2, 5), "injected here".to_owned()),
             ((1, 1), "injected by this compile-time block".to_owned())
+        ]
+    );
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn a_name_that_a_splice_created_gets_the_splice_note_and_no_rename_help() {
+    // Owner preference 2 on #334: the name is not written where it is declared, so no rename
+    // is suggested. A created name has the span of its splice, which the primary label is on.
+    let analyzed = Analyzed::new(
+        "class Point {\n}\n\
+         comptime {\n    inject(`{ function make($(Point): I32) ~> I32 { comptime let $(Point) = 1; 0 } }`);\n}\n\
+         function main() ~> I32 { make(1) }\n",
+    );
+    assert_eq!(
+        analyzed.reported(),
+        [
+            (
+                "E0055",
+                "parameter `Point` must start with a lowercase letter",
+                (4, 29)
+            ),
+            (
+                "E0055",
+                "binding `Point` must start with a lowercase letter",
+                (4, 66)
+            ),
+        ]
+    );
+    let [parameter, binding] = analyzed.db.diagnostics().unwrap() else {
+        panic!("expected two diagnostics");
+    };
+    assert_eq!(
+        parameter.notes(),
+        [
+            "`Point` has type `I32`, not `Type`",
+            "the name comes from this splice"
+        ]
+    );
+    assert_eq!(
+        binding.notes(),
+        [
+            "`Point` holds an `I32`, not a `Type`",
+            "the name comes from this splice"
+        ]
+    );
+    for diagnostic in [parameter, binding] {
+        assert_eq!(diagnostic.help(), Vec::<String>::new());
+        // No second label on the splice: the primary label is already there.
+        assert!(
+            analyzed
+                .labels(diagnostic)
+                .1
+                .iter()
+                .all(|(_, message)| message != "the name comes from this splice")
+        );
+    }
+}
+
+#[test]
+fn a_name_taken_over_from_another_literal_is_labeled_there_and_at_its_splice() {
+    let analyzed = Analyzed::new(
+        "function taken() ~> TokenSequence {\n    `{ Taken }`\n}\n\
+         comptime {\n    inject(`{ function $(taken())() ~> I32 { 0 } }`);\n}\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    assert_eq!(
+        analyzed.reported(),
+        [(
+            "E0055",
+            "function `Taken` must start with a lowercase letter",
+            (2, 8)
+        )]
+    );
+    let (_, notes, help) = analyzed.single_naming();
+    assert_eq!(
+        notes,
+        [
+            "`Taken` returns `I32`, not `Type`",
+            "the name comes from this splice"
+        ]
+    );
+    assert_eq!(help, Vec::<String>::new());
+    assert_eq!(
+        analyzed.labels(analyzed.single()).1,
+        [
+            ((5, 24), "the name comes from this splice".to_owned()),
+            ((5, 5), "injected here".to_owned()),
+            ((4, 1), "injected by this compile-time block".to_owned())
         ]
     );
     insta::assert_snapshot!(analyzed.rendered());

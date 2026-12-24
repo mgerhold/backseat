@@ -1,0 +1,14 @@
+# The injected function takes its name `Taken` over from the literal in `taken` through a splice
+# (decision 0021 §5). The name violates the naming convention (`E0055`, decision 0019 §12): it is
+# labeled where it was written, with the note that it comes from the splice and no rename help
+# (owner preference 2 on #334).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "function `Taken` must start with a lowercase letter"
+line = 2
+column = 8

@@ -1,0 +1,15 @@
+function taken() ~> TokenSequence {
+    `{ Taken }`
+}
+
+comptime {
+    inject(`{
+        function $(taken())() ~> I32 {
+            0
+        }
+    }`);
+}
+
+function main() ~> I32 {
+    0
+}
