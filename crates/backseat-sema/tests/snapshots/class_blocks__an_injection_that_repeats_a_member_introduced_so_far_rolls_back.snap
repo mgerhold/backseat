@@ -1,0 +1,21 @@
+---
+source: crates/backseat-sema/tests/class_blocks.rs
+expression: analyzed.rendered()
+---
+[E0004] Error: the name `x` is defined more than once
+   ╭─[ class_blocks.bs:4:28 ]
+   │
+ 2 │     x: I32;
+   │     ┬  
+   │     ╰── first declared here
+ 3 │     comptime {
+   │     ────┬───  
+   │         ╰───── evaluated at compile time here
+ 4 │         inject(`{ function x() ~> I32 { 1 } }`);
+   │         ───────────────────┬───────────────────  
+   │                            ╰───────────────────── injected again here
+   │                            │                     
+   │                            ╰───────────────────── injected here
+   │ 
+   │ Help: rename one of them
+───╯

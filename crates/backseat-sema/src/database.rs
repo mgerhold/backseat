@@ -914,8 +914,8 @@ impl Database {
             self.function_bir(id)?;
         }
         diagnostics.extend(self.analysis().evaluation.diagnostics());
-        let mut diagnostics = inject::with_injection_labels(self, diagnostics);
         kept::report(self, outcomes, &mut diagnostics);
+        let mut diagnostics = inject::with_injection_labels(self, diagnostics);
         sort_by_position(&mut diagnostics);
         Ok(self
             .analysis()

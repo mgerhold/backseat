@@ -1,0 +1,9 @@
+class P {
+    comptime {
+        inject(`{ }`);
+    }
+}
+
+function main() ~> I32 {
+    0
+}

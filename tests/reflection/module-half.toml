@@ -1,0 +1,8 @@
+# The module half of C3 (decision 0019, §14; decision 0021-reflection, §13): the first block
+# injects a class, which is complete on insertion; the second block sees its two fields.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

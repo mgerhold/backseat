@@ -1,0 +1,36 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+function fn0 Point::seen() ~> I32 { // injected by comptime@4:5 at 5:9
+    local %0: I32 // return place
+    bb0:
+        %0 = const 1: I32
+        return
+}
+
+function fn1 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn0() on_return bb1
+    bb1:
+        return
+}
+
+// compile-time evaluation units
+
+function comptime@4:5() ~> Unit {
+    local %0: Unit // return place
+    local %1: Unit
+    local %2: TokenSequence
+    local %3: I32
+    bb0:
+        %3 = intrinsic field_count(const Point: Type) on_return bb1
+    bb1:
+        %2 = splice literal0(copy %3) on_return bb2
+    bb2:
+        %1 = intrinsic inject(copy %2) on_return bb3
+    bb3:
+        %0 = const unit
+        return
+}

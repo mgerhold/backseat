@@ -1,0 +1,27 @@
+---
+source: crates/backseat-sema/tests/class_blocks.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `Early` in this file
+   ╭─[ class_blocks.bs:2:55 ]
+   │
+ 2 │     inject(`{ function count() ~> I32 { $(field_count(Early)) } }`);
+   │                                                       ──┬──  
+   │                                                         ╰──── not declared
+   │ 
+ 5 │ comptime {
+   │ ────┬───  
+   │     ╰───── injected by this later compile-time block
+   │ 
+   │ Help: move that block before this one
+   │ 
+   │ Note: injected only by a later compile-time block; blocks run in source order
+───╯
+
+[E0005] Error: cannot find `count` in this file
+    ╭─[ class_blocks.bs:10:5 ]
+    │
+ 10 │     count()
+    │     ──┬──  
+    │       ╰──── not declared
+────╯

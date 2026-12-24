@@ -1,0 +1,12 @@
+# Fixing a field's type is an evaluation, not a block's run: `inject` in it is `E0049`
+# (decision 0021-reflection, §9).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0049"
+message = "`inject` can only be called while a compile-time block runs"
+line = 2
+column = 5

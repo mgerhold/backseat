@@ -1,0 +1,13 @@
+class Point {
+    comptime {
+        This::later();
+    }
+
+    function later() ~> I32 {
+        1
+    }
+}
+
+function main() ~> I32 {
+    0
+}

@@ -1,0 +1,11 @@
+comptime {
+    inject(`{ class Early { a: I32; b: I32; } }`);
+}
+
+comptime {
+    inject(`{ function count() ~> I32 { $(field_count(Early)) } }`);
+}
+
+function main() ~> I32 {
+    count()
+}

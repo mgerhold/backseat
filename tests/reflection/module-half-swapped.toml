@@ -1,0 +1,20 @@
+# The module half with its blocks swapped: the first block names `Early`, which only the
+# second block injects (`E0005` with the note of decision 0016, §8), so `count` is never
+# injected (a plain `E0005`).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `Early` in this file"
+line = 2
+column = 55
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `count` in this file"
+line = 10
+column = 5

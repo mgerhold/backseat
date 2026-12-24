@@ -57,7 +57,7 @@ use crate::evaluation::{self, BlockRunResult, Canceled, EvaluationInternalError}
 use crate::inject::{injected_at, injected_functions, label_injected};
 use crate::naming;
 use crate::resolve::node_span;
-use crate::scope::Owner;
+use crate::scope::{Owner, field_types, program_functions};
 use crate::ty::Type;
 use crate::typeck;
 
@@ -692,10 +692,14 @@ fn detached_diagnostics(
         .filter(|&decl| injected_by_block(decl.into()))
         .collect();
     evaluation::ensure_decls(db, &decls)?;
-    let mut diagnostics: Vec<Diagnostic> = program
-        .functions()
-        .filter(|&(function, _)| injected_by_block(function.into()))
-        .flat_map(|(function, _)| db.own_check_diagnostics(function))
+    let functions = program_functions(program)
+        .into_iter()
+        .filter(|&function| injected_by_block(function.into()));
+    for function in functions.clone() {
+        evaluation::ensure_callable(db, crate::ty::Callable::Function(function))?;
+    }
+    let mut diagnostics: Vec<Diagnostic> = functions
+        .flat_map(|function| db.own_check_diagnostics(function))
         .chain(
             program
                 .extern_functions()
@@ -710,6 +714,30 @@ fn detached_diagnostics(
             .filter(|&decl| injected_by_block(decl.into()))
             .flat_map(|decl| naming::check_decl(db, decl)),
     );
+    // The fields that the block injected into a written class, with the
+    // diagnostics of their fixings (decision 0021-reflection, §11).
+    for (class, _) in program.classes() {
+        if injected_by_block(class.into()) {
+            continue;
+        }
+        for (field, _) in field_types(program, class) {
+            if injected_by_block(field.into()) {
+                diagnostics.extend(naming::check_field(db, field));
+                if let Some(record) = db.construction().field_record(field) {
+                    diagnostics.extend(record.diagnostics);
+                }
+            }
+        }
+    }
+    for (class, _) in program.classes() {
+        if injected_by_block(class.into()) {
+            for (field, _) in field_types(program, class) {
+                if let Some(record) = db.construction().field_record(field) {
+                    diagnostics.extend(record.diagnostics);
+                }
+            }
+        }
+    }
     diagnostics.extend(
         db.evaluation_state()
             .diagnostics()

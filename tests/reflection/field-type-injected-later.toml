@@ -1,0 +1,12 @@
+# The type of `x` is fixed when the walk reaches it, before the block injects `Later`
+# (decision 0021-reflection, §9, §14).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0006"
+message = "unknown type `Later`"
+line = 2
+column = 8

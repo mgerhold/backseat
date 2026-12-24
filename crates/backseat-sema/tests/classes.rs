@@ -2,10 +2,10 @@
 //! 0020-classes-and-type-values, §1, §3–§6, §9, §13, §15; issue #333): classes and their members
 //! in the namespace (`E0004`), class types and their handles, fields and their sites, static
 //! functions (lookup, checking, results at runtime and at compile time, qualified names, `E0048`,
-//! static `main`, the program table), `This`, class values (`E0058`), calling a class (`E0011`)
-//! and the interim `E0023` for class-level compile-time blocks. ASTs are built by parsing and
-//! lowering source text; rendered diagnostics are compared with reviewed `insta` snapshots in
-//! `tests/snapshots/`.
+//! static `main`, the program table), `This`, class values (`E0058`) and calling a class
+//! (`E0011`); class-level compile-time blocks are tested in `class_blocks.rs`. ASTs are built by
+//! parsing and lowering source text; rendered diagnostics are compared with reviewed `insta`
+//! snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
 mod common;
@@ -650,45 +650,4 @@ fn calling_a_class_is_e0011_with_a_note() {
     let diagnostic = analyzed.with_code("E0011");
     assert_eq!(diagnostic.notes(), ["classes have no constructors yet"]);
     insta::assert_snapshot!(analyzed.rendered());
-}
-
-// --- Class-level compile-time blocks (interim, until #336) ---------------------------------
-
-/// The reference program `examples/reflect.bs` (decision 0020, §2).
-const REFLECT: &str = include_str!("../../../examples/reflect.bs");
-
-#[test]
-fn a_class_level_block_is_not_supported_yet() {
-    let analyzed = Analyzed::new(REFLECT);
-    assert_eq!(
-        analyzed.reported(),
-        [
-            (
-                "E0023",
-                "class-level compile-time blocks are not supported yet",
-                (4, 5)
-            ),
-            (
-                "E0059",
-                "no static function `seen` in class `Point`",
-                (16, 12)
-            ),
-        ]
-    );
-    assert_eq!(
-        analyzed.with_code("E0059").notes(),
-        ["class `Point` has a compile-time block, which is not supported yet"]
-    );
-    insta::assert_snapshot!(analyzed.rendered());
-}
-
-#[test]
-fn the_body_of_a_class_level_block_is_neither_checked_nor_run() {
-    let analyzed = Analyzed::new(
-        "class Point {\n    comptime {\n        missing();\n        inject(`{ function f() ~> I32 { 1 } }`);\n    }\n}\n\
-         function main() ~> I32 { 0 }\n",
-    );
-    assert_eq!(analyzed.codes(), ["E0023"]);
-    assert_eq!(analyzed.db.block_outcomes().unwrap().len(), 0);
-    assert_eq!(analyzed.unit_names(), Vec::<String>::new());
 }

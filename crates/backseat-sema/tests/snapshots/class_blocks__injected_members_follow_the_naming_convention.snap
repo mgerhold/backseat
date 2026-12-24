@@ -1,0 +1,39 @@
+---
+source: crates/backseat-sema/tests/class_blocks.rs
+expression: analyzed.rendered()
+---
+[E0055] Error: field `Seven` must start with a lowercase letter
+   ╭─[ class_blocks.bs:2:8 ]
+   │
+ 2 │     `{ Seven }`
+   │        ──┬──  
+   │          ╰──── expected a lowercase first letter
+   │ 
+ 5 │     comptime {
+   │     ────┬───  
+   │         ╰───── injected by this compile-time block
+ 6 │         inject(`{ $(name()): I32; function Bad() ~> I32 { 1 } }`);
+   │         ──────────────┬─────────────┬────────────────────────────  
+   │                       ╰──────────────────────────────────────────── the name comes from this splice
+   │                                     │                              
+   │                                     ╰────────────────────────────── injected here
+   │ 
+   │ Note: the name comes from this splice
+───╯
+
+[E0055] Error: static function `Bad` must start with a lowercase letter
+   ╭─[ class_blocks.bs:6:44 ]
+   │
+ 5 │     comptime {
+   │     ────┬───  
+   │         ╰───── injected by this compile-time block
+ 6 │         inject(`{ $(name()): I32; function Bad() ~> I32 { 1 } }`);
+   │         ────────────────────────────┬───────┬────────────────────  
+   │                                     ╰────────────────────────────── injected here
+   │                                             │                      
+   │                                             ╰────────────────────── expected a lowercase first letter
+   │ 
+   │ Help: rename it to `bad`
+   │ 
+   │ Note: `Bad` returns `I32`, not `Type`
+───╯

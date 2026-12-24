@@ -1,0 +1,13 @@
+---
+source: crates/backseat-sema/tests/reflection.rs
+expression: analyzed.rendered()
+---
+[E0041] Error: compile-time evaluation depends on its own result
+   ╭─[ reflection.bs:1:14 ]
+   │
+ 1 │ class P { a: FieldType(This, 0); }
+   │              ─────────┬────────  
+   │                       ╰────────── needs the type of field `a`, which is still being fixed
+   │ 
+   │ Note: cycle: type@1:14 → type@1:14
+───╯

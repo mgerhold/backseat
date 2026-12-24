@@ -1,0 +1,11 @@
+# Tokens injected into a class without a member (decision 0021-reflection, §11).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a member, found the end of the token sequence"
+line = 3
+column = 19

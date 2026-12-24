@@ -1,0 +1,12 @@
+# The first block needs `seen`, which only the second block injects (decision 0021-reflection,
+# §14).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0059"
+message = "no static function `seen` in class `Point`"
+line = 3
+column = 15

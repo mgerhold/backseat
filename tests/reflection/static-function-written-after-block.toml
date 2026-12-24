@@ -1,0 +1,12 @@
+# A class is built in source order: the block does not see `later`, which is written after it
+# (decision 0021-reflection, §10, §14).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0059"
+message = "no static function `later` in class `Point`"
+line = 3
+column = 15

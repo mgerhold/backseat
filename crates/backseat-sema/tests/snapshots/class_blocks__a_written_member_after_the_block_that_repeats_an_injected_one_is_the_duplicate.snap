@@ -1,0 +1,17 @@
+---
+source: crates/backseat-sema/tests/class_blocks.rs
+expression: analyzed.rendered()
+---
+[E0004] Error: field `y` is declared more than once
+   ╭─[ class_blocks.bs:6:5 ]
+   │
+ 3 │         inject(`{ y: I32; }`);
+   │         ──────────┬──────────  
+   │                   ╰──────────── first injected here
+   │                   │            
+   │                   ╰──────────── injected here
+   │ 
+ 6 │     y: I32;
+   │     ┬  
+   │     ╰── declared again here
+───╯
