@@ -20,6 +20,9 @@ The milestone ordering and acceptance criteria below are proposed planning detai
 | 3a.2 | Editor integration | Using the language from an editor |
 | 3b | Reflection and type factories | Reflection and nominal identity |
 | 3c | Modules and metaprogramming tooling | Semantic dependencies and declaration scheduling |
+| 3c.1 | Modules, imports and the scheduler | Cross-module construction and compile-time cycles |
+| 3c.2 | Initialization, hooks and lifecycle | Ordering of initialization and lifecycle hooks |
+| 3c.3 | Dependency tracking and the IDE | Fine-grained invalidation and cancelable IDE analysis |
 | 4 | Library-defined language extension | Configurable grammar and transformation bootstrap |
 | 5 | Ownership and borrowing proof | Sound control-flow and destruction model |
 | 6 | Language expansion | Rich type system, libraries and runtime capabilities |
@@ -143,7 +146,7 @@ No JIT or separate bytecode format is required. Full virtual memory semantics ne
 
 Milestone 3 is split into three slices, 3a, 3b and 3c ([decision 0012](../decisions/0012-milestone-3-slices.md), amending this section). Every former deliverable and acceptance criterion of this section belongs to exactly one slice, or is split between slices as noted; the criteria keep their texts. The former section is mapped to the slices in decision 0012 §2–§4.
 
-Milestone 3a.1 ([§5.1.1](#511-milestone-3a1--first-output), [decision 0017](../decisions/0017-first-output-slice.md)) is inserted after 3a. It is not part of metaprogramming: it makes the first program with visible output possible, through function parameters and calls of C functions. It is placed here because it needs nothing from 3b and 3c, and Milestones 3b and 3c keep their names and section numbers. Milestone 3a.2 ([§5.1.2](#512-milestone-3a2--editor-integration), [decision 0018](../decisions/0018-editor-integration.md)) follows 3a.1. It is tooling, not metaprogramming: a VS Code extension that makes the language usable from an editor. Milestone 3b ([§5.2](#52-milestone-3b--types-as-values-reflection-classes-and-factories)) is planned in [decision 0019](../decisions/0019-milestone-3b-plan.md).
+Milestone 3a.1 ([§5.1.1](#511-milestone-3a1--first-output), [decision 0017](../decisions/0017-first-output-slice.md)) is inserted after 3a. It is not part of metaprogramming: it makes the first program with visible output possible, through function parameters and calls of C functions. It is placed here because it needs nothing from 3b and 3c, and Milestones 3b and 3c keep their names and section numbers. Milestone 3a.2 ([§5.1.2](#512-milestone-3a2--editor-integration), [decision 0018](../decisions/0018-editor-integration.md)) follows 3a.1. It is tooling, not metaprogramming: a VS Code extension that makes the language usable from an editor. Milestone 3b ([§5.2](#52-milestone-3b--types-as-values-reflection-classes-and-factories)) is planned in [decision 0019](../decisions/0019-milestone-3b-plan.md). Milestone 3c ([§5.3](#53-milestone-3c--modules-imports-hooks-the-scheduler-and-ide-features)) is planned in [decision 0024](../decisions/0024-milestone-3c-plan.md) (*proposed*, pending the project owner's approval) and split into three sequential sub-slices, 3c.1–3c.3.
 
 ### 5.1 Milestone 3a — Injection, transactions and the capability gate
 
@@ -332,6 +335,127 @@ Instances and class values (construction, field access, initialization; Mileston
 - IDE analysis can cancel or report a blocked evaluation without hanging or silently granting external permissions.
 
 Before implementing the complete scheduler, specify the minimum cross-module declaration visibility and checkpoint rules required by these examples. Milestone 3a fixes only the order of compile-time blocks within one file ([#199](https://github.com/mgerhold/backseat/issues/199)).
+
+*Planned 2026-12-24* by [decision 0024](../decisions/0024-milestone-3c-plan.md) ([#364](https://github.com/mgerhold/backseat/issues/364); *proposed*, pending the project owner's approval): Milestone 3c is split into three sequential sub-slices, each validated by one of the criteria above with its own fixtures: 3c.1 ([§5.3.1](#531-milestone-3c1--modules-imports-and-the-scheduler)) by the first, 3c.2 ([§5.3.2](#532-milestone-3c2--initialization-hooks-and-lifecycle)) by the second, 3c.3 ([§5.3.3](#533-milestone-3c3--dependency-tracking-and-the-ide)) by the third. The deliverables above are refined there; the criteria keep their texts. The minimum cross-module visibility rule is "finalize on demand" ([decision 0024 §7](../decisions/0024-milestone-3c-plan.md#7-cross-module-construction)). Edit capabilities tied to module ownership are an implicit rule of the host in 3c, without capability values ([decision 0024 §10](../decisions/0024-milestone-3c-plan.md#10-edit-ownership)).
+
+#### Reference program
+
+A project of four files plus a project file (spellings provisional; the project file's name and format are decided by record 0025):
+
+```text
+// main.bs
+import shapes::Point;
+
+function main() ~> I32 {
+    Point::fields()
+}
+
+// shapes.bs
+import census::count;
+import derive::add_fields;
+import derive::add_tag;
+
+init {
+    on_class_complete(add_tag);
+    on_class_complete(add_fields);
+}
+
+export class Point {
+    x: I32;
+    y: I32;
+}
+
+// census.bs
+import shapes::Point;
+
+export function count() ~> I32 {
+    Point::fields()
+}
+
+// derive.bs
+export function add_tag(T: Type) ~> Unit {
+    inject(`{ tag: I32; }`);
+}
+
+export function add_fields(T: Type) ~> Unit {
+    inject(`{ function fields() ~> I32 { $(field_count(T)) } }`);
+}
+```
+
+`shapes` and `census` import each other, a legal circular import. The initialization of `shapes` registers two hooks for its classes before any module is constructed. When `Point` is complete, `add_tag` injects the field `tag`, and `add_fields` then sees three fields and injects `fields`, which returns 3. The program exits with status 3; with the two registrations swapped it exits with 2 ([decision 0024 §14](../decisions/0024-milestone-3c-plan.md#14-reference-program-and-companion-fixtures)). It is validated with Milestone 3c.2; Milestone 3c.3 validates hover and go-to-definition on it.
+
+### 5.3.1 Milestone 3c.1 — Modules, imports and the scheduler
+
+**Goal:** Compile and run a program of several files, each a module, with imports, exports and qualified paths, constructed module by module under a deterministic scheduler that finalizes a module on demand and diagnoses a circular compile-time dependency across modules with its chain ([decision 0024 §1](../decisions/0024-milestone-3c-plan.md#1-roadmap-sub-slices-and-records)).
+
+#### Deliverables
+
+- A project file that marks the root of a project; every `.bs` file below it is a module, named by its path; a single file passed to the compiler is an implicit root without imports.
+- Single-name imports (`import shapes::Point;`) and qualified paths absolute from the root (`shapes::Point::seen()`); `export` on functions, classes and extern functions.
+- Multi-file input through the driver, the CLI, the semantic database and the diagnostics renderer; a convention for multi-file fixtures.
+- Module lifecycle states (NotStarted, Processing, Finalized), construction module by module, finalize on demand and a diagnostic for a circular compile-time dependency across modules.
+- Module-qualified symbols in one LLVM module.
+- Formatting, dumps, document symbols and syntax highlighting for the new syntax.
+
+#### Acceptance criteria
+
+- Legal circular imports are accepted in the supported subset; an actual circular compile-time dependency produces a diagnostic with the dependency chain.
+- A project of several files with a legal circular import builds and exits with the expected status on x86-64 Linux; the interpreter gives the same result.
+- A circular compile-time dependency between two modules produces one diagnostic whose chain names the blocks and modules involved; the compiler does not hang.
+- A block that uses a declaration of another module sees that module finalized, including what its blocks injected.
+- The examples of the repository still build as single files with unchanged results; an import in a single-file program is rejected.
+- A missing module, a missing or unexported name, a conflicting import and an unsupported import form produce diagnostics.
+- The formatter, the dumps, the language server's document symbols and the TextMate grammar support the new syntax; formatting stays idempotent.
+
+#### Explicitly out of scope
+
+Glob imports, aliases, relative paths and re-exports; restrictions on which modules may import a module (a later, accepted breaking change); member access control (`public`, `protected`, `private` stay unsupported until instances, a later, accepted breaking change); module-level and exported `comptime let`; separate compilation and parallel module processing; a standard library.
+
+### 5.3.2 Milestone 3c.2 — Initialization, hooks and lifecycle
+
+**Goal:** Register lifecycle hooks during module initialization and in module-level blocks, and let a hook complete a class of its module before other code sees the class as complete ([decision 0024 §8–§10](../decisions/0024-milestone-3c-plan.md#8-initialization)).
+
+#### Deliverables
+
+- At most one `init { … }` per module (provisional spelling); all initializations run before any module is constructed, in a fixed order, and may only register hooks: no injection, no capabilities.
+- One lifecycle event, "class complete", raised after a class's written members and blocks; handlers `(T: Type) ~> Unit` registered in `init` and in module-level blocks for the module's own classes, run in registration order, each in its own transaction, and may inject members into the class.
+- Edit ownership as a rule of the host: a block edits only its own module, a hook only the module that registered it; Finalized modules reject edits.
+- Provenance of members injected by hooks.
+- The reference program and its companion fixtures; formatting, dumps, document symbols and syntax highlighting for the new syntax.
+
+#### Acceptance criteria
+
+- Module initialization precedes ordinary processing and hooks execute in registration order for future events only.
+- The reference program builds and exits with status 3 on x86-64 Linux, and with status 2 when its two registrations are swapped; the interpreter gives the same results.
+- A hook registered by a module-level block applies to the classes after the block, not to those before it.
+- Every initialization runs exactly once, before any block or hook, in the fixed order, independent of the order in which the files were discovered.
+- An injection or a capability request in an initialization, a registration outside an initialization or a module-level block, and a handler with the wrong signature produce diagnostics.
+- The formatter, the dumps, the language server's document symbols and the TextMate grammar support the new syntax.
+
+#### Explicitly out of scope
+
+Other lifecycle events (module events, member events), hooks for classes of other modules, capability values for edits (Milestones 4 and 5), the source-level edit API (Milestone 4).
+
+### 5.3.3 Milestone 3c.3 — Dependency tracking and the IDE
+
+**Goal:** Track semantic dependencies per declaration within an input revision, and analyze projects in the language server on a worker thread that the next edit cancels, with semantic diagnostics, hover and go-to-definition across files and into generated code ([decision 0024 §11–§12](../decisions/0024-milestone-3c-plan.md#11-dependency-tracking)).
+
+#### Deliverables
+
+- Declaration-level dependency tracking within one input revision, including negative lookups; an injection, commit or rollback discards only the dependent results. Any change of the input still rebuilds the whole program.
+- A semantic language server: projects and single files, open documents overriding the files on disk, analysis on a worker thread canceled by the next edit, semantic diagnostics, hover (kind, signature, provenance) and go-to-definition across files and into injected code; no capability is ever granted.
+
+#### Acceptance criteria
+
+- IDE analysis can cancel or report a blocked evaluation without hanging or silently granting external permissions.
+- After an injection, the results of declarations that do not depend on it are reused, and a result that depended on the absence of a name is recomputed when the name is injected.
+- An edit during a long analysis cancels it; the server keeps answering and publishes the diagnostics of the new version.
+- A compile-time read of an environment variable in the language server is reported as denied.
+- Hover and go-to-definition work across the files of the reference program and on members that its hooks injected; semantic diagnostics are published for every file of a project.
+
+#### Explicitly out of scope
+
+Reuse of analysis results across input revisions (a replay policy for reads and creations), completion, semantic tokens, persistent caches, and the deferred items of [decision 0024 §13](../decisions/0024-milestone-3c-plan.md#13-deferred-items) (parameter-dependent paths, factory composition, nested classes, compile-time I/O).
 
 ## 6. Milestone 4 — Library-defined language extensions
 

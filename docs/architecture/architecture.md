@@ -314,6 +314,8 @@ Decided by [decision 0014](../decisions/0014-transactions-and-compile-time-block
 
 Evaluate Salsa after representative examples exist for transactional AST changes, reflection, identity-sensitive type factories and cyclic semantic dependencies. Salsa is not an initial required dependency. Persistent compilation caches and incremental native code generation are deferred.
 
+*Planned 2026-12-24* for Milestone 3c by [decision 0024](../decisions/0024-milestone-3c-plan.md) ([#364](https://github.com/mgerhold/backseat/issues/364); *proposed*, pending the project owner's approval): derived results record their dependencies per declaration, including negative lookups ("there is no `a`"), within one input revision, so that an injection, commit or rollback discards only the results that depend on what changed. A new input still rebuilds the whole program and reruns every block; reuse across input revisions is not part of 3c ([decision 0024 §11](../decisions/0024-milestone-3c-plan.md#11-dependency-tracking)).
+
 ## 10. Modules and dependency scheduling
 
 **Decision 8 — Agreed:** Track module relationships separately from declaration-level semantic dependencies, with an initially single-threaded deterministic scheduler.
@@ -325,6 +327,8 @@ All modules are discovered and initialized before ordinary processing. Module li
 Track active evaluation dependencies and report the full relevant chain when a required dependency cannot be resolved due to a cycle. Do not confuse ordinary recursion or legal circular imports with an illegal semantic evaluation cycle. Exported immutable compile-time bindings remain lazy and deterministic as specified in the language design.
 
 The exact cross-module visibility rules for declarations that have not yet been constructed, the precise checkpoint model and some type/concept resolution cycle rules remain open. Parallel module processing is deferred.
+
+*Planned 2026-12-24* for Milestone 3c by [decision 0024](../decisions/0024-milestone-3c-plan.md) ([#364](https://github.com/mgerhold/backseat/issues/364); *proposed*, pending the project owner's approval): every file is a module below a project file; all module initializations run first, in a fixed order, and only register hooks. A compile-time request into another module first constructs that module to Finalized while the requester is suspended ("finalize on demand"), so compile-time code sees other modules only finalized; a request into a module that is already waiting on the requester is a cycle diagnostic with the chain across modules. Imports resolve against written exported declarations and need no construction, so circular imports alone are no dependency. Modules without such dependencies are constructed in a fixed order ([decision 0024 §7](../decisions/0024-milestone-3c-plan.md#7-cross-module-construction)).
 
 ## 11. Native backend and target model
 
@@ -351,6 +355,8 @@ For Milestone 1, `backseat-ide` (#85) owns the open documents (identified by opa
 **Proposed policy details:** IDE analysis must not automatically grant arbitrary compile-time access to the machine. Pure computation, reflection and permitted AST transformations can run with bounded resources. External filesystem access is restricted; network access and interactive input are disabled for normal IDE analysis. Explicit trusted builds may grant capabilities according to a permission policy. Limits, cancellation and unavailable-capability diagnostics should be added with the interpreter rather than retrofitted later. An incomplete semantic result is preferable to a frozen editor or silently assuming a generated declaration exists.
 
 The exact permission/effect taxonomy and enforcement implementation remain open.
+
+*Planned 2026-12-24* for Milestone 3c by [decision 0024](../decisions/0024-milestone-3c-plan.md) ([#364](https://github.com/mgerhold/backseat/issues/364); *proposed*, pending the project owner's approval): the language server becomes semantic. Analysis runs on a worker thread and is canceled by the next edit; semantic diagnostics are published; hover shows the kind, signature and provenance of a declaration, and go-to-definition works across files and into injected code; open documents override the files on disk. IDE analysis never grants a capability and reports a denied one. Completion and semantic tokens are not part of 3c ([decision 0024 §12](../decisions/0024-milestone-3c-plan.md#12-the-ide)).
 
 *Agreed* (approved by the project owner in the pull request for #129, 2026-12-04) for Milestone 2 in [decision 0011](../decisions/0011-execution-policy.md) (#129):
 - **Budgets:** every compile-time evaluation runs with its own budgets, by default 10 000 000 steps (BIR statements and terminators) and a call depth of 1024. A nested evaluation gets fresh budgets, and there is no wall-clock limit.

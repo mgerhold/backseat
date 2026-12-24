@@ -38,3 +38,4 @@
   - [0021 — Reflection](decisions/0021-reflection.md)
   - [0022 — Factories and identity](decisions/0022-factories-and-identity.md)
   - [0023 — Portable executables](decisions/0023-portable-executables.md)
+  - [0024 — Milestone 3c plan](decisions/0024-milestone-3c-plan.md)
