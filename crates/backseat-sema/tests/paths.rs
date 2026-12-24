@@ -97,9 +97,9 @@ fn left_sides_may_be_bindings_sites_and_chains() {
     let analyzed = Analyzed::new(
         "class Box {\n    function Make() ~> Type { Inner }\n}\n\
          class Inner {\n    function get() ~> I32 { 7 }\n}\n\
-         function pick(t: Type) ~> Type { t }\n\
+         function Pick(T: Type) ~> Type { T }\n\
          function main() ~> I32 {\n    comptime let T = Inner;\n    T::get();\n    \
-         Box::Make()::get();\n    pick(Inner)::get();\n    comptime pick(Box::Make())::get()\n}\n",
+         Box::Make()::get();\n    Pick(Inner)::get();\n    comptime Pick(Box::Make())::get()\n}\n",
     );
     analyzed.assert_builds();
     assert_eq!(analyzed.main_result(), Value::I32(7));
@@ -116,7 +116,7 @@ fn a_nested_left_side_has_no_unit_of_its_own() {
     let analyzed = Analyzed::new(
         "class Box {\n    function Inner() ~> Type { Leaf }\n}\n\
          class Leaf {\n    function f() ~> I32 { 5 }\n}\n\
-         function Outer(t: Type) ~> Type { Box }\n\
+         function Outer(T: Type) ~> Type { Box }\n\
          class Q {\n    x: Outer(I32)::Inner();\n}\n\
          function main() ~> I32 {\n    comptime Outer(I32)::Inner()::f()\n}\n",
     );
@@ -230,7 +230,7 @@ fn an_intrinsic_on_the_left_is_not_a_type() {
 fn an_unknown_left_side_in_a_compile_time_only_function_is_only_e0006() {
     // Rule 39 does not report a name that denotes nothing; name resolution does.
     let analyzed = Analyzed::new(
-        "function g(t: Type) ~> I32 { Missing::get() }\nfunction main() ~> I32 { 0 }\n",
+        "function g(T: Type) ~> I32 { Missing::get() }\nfunction main() ~> I32 { 0 }\n",
     );
     assert_eq!(
         analyzed.reported(),
@@ -354,10 +354,10 @@ fn a_path_that_depends_on_a_parameter_is_not_supported_yet() {
     // a declared class and `This` are fine.
     let analyzed = Analyzed::new(
         "class Inner {\n    function get() ~> I32 { 7 }\n    \
-         function Me(t: Type) ~> I32 { This::get() }\n}\n\
-         function pick(t: Type) ~> Type { t }\n\
-         function g(t: Type) ~> I32 {\n    comptime let U = Inner;\n    t::get();\n    \
-         U::get();\n    pick(Inner)::get();\n    Inner::get()\n}\n\
+         function me(T: Type) ~> I32 { This::get() }\n}\n\
+         function Pick(T: Type) ~> Type { T }\n\
+         function g(T: Type) ~> I32 {\n    comptime let U = Inner;\n    T::get();\n    \
+         U::get();\n    Pick(Inner)::get();\n    Inner::get()\n}\n\
          function main() ~> I32 { 0 }\n",
     );
     assert_eq!(

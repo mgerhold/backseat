@@ -1,0 +1,27 @@
+---
+source: crates/backseat-sema/tests/naming.rs
+expression: analyzed.rendered()
+---
+[E0055] Error: parameter `t` of type `Type` must start with an uppercase letter
+   ╭─[ naming.bs:1:12 ]
+   │
+ 1 │ function f(t: Type) ~> I32 {
+   │            ┬  
+   │            ╰── expected an uppercase first letter
+   │ 
+   │ Help: rename it to `T`
+   │ 
+   │ Note: `t` has type `Type`
+───╯
+
+[E0055] Error: binding `a` must start with an uppercase letter
+   ╭─[ naming.bs:2:18 ]
+   │
+ 2 │     comptime let a = I32;
+   │                  ┬  
+   │                  ╰── expected an uppercase first letter
+   │ 
+   │ Help: rename it to `A`
+   │ 
+   │ Note: `a` holds a `Type`
+───╯

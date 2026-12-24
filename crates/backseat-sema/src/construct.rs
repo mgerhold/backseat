@@ -50,9 +50,10 @@ use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use backseat_ir::Function;
 
-use crate::database::{Database, span_owns_error};
+use crate::database::{Database, naming_decls, span_owns_error};
 use crate::evaluation::{self, BlockRunResult, Canceled, EvaluationInternalError};
 use crate::inject::{injected_at, injected_functions, label_injected};
+use crate::naming;
 use crate::resolve::{UNRESOLVED_NAME, node_span};
 use crate::scope::Owner;
 use crate::typeck;
@@ -538,6 +539,12 @@ fn detached_diagnostics(
         )
         .cloned()
         .collect();
+    diagnostics.extend(
+        naming_decls(program)
+            .into_iter()
+            .filter(|&decl| injected_by_block(decl.into()))
+            .flat_map(|decl| naming::check_decl(db, decl)),
+    );
     diagnostics.extend(
         db.evaluation_state()
             .diagnostics()

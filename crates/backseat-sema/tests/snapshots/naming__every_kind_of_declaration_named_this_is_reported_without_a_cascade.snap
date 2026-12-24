@@ -1,0 +1,13 @@
+---
+source: crates/backseat-sema/tests/naming.rs
+expression: analyzed.rendered()
+---
+[E0055] Error: the name `This` is reserved for the enclosing class
+   ╭─[ naming.bs:1:10 ]
+   │
+ 1 │ function This() ~> I32 { 1 }
+   │          ──┬─  
+   │            ╰─── reserved name
+   │ 
+   │ Help: choose another name
+───╯

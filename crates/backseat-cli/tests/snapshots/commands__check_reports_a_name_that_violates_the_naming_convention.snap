@@ -1,0 +1,16 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0055] Error: function `box` must start with an uppercase letter
+   ╭─[ box.bs:1:10 ]
+   │
+ 1 │ function box() ~> Type {
+   │          ─┬─  
+   │           ╰─── expected an uppercase first letter
+   │ 
+   │ Help: rename it to `Box`
+   │ 
+   │ Note: `box` returns `Type`, so it names a type
+───╯
+Error: could not compile `box.bs` due to 1 error

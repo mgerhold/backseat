@@ -1,0 +1,153 @@
+---
+source: crates/backseat-sema/tests/naming.rs
+expression: analyzed.rendered()
+---
+[E0055] Error: class `point` must start with an uppercase letter
+   ╭─[ naming.bs:1:7 ]
+   │
+ 1 │ class point {
+   │       ──┬──  
+   │         ╰──── expected an uppercase first letter
+   │ 
+   │ Help: rename it to `Point`
+───╯
+
+[E0055] Error: field `X` must start with a lowercase letter
+   ╭─[ naming.bs:2:5 ]
+   │
+ 2 │     X: I32;
+   │     ┬  
+   │     ╰── expected a lowercase first letter
+   │ 
+   │ Help: rename it to `x`
+───╯
+
+[E0055] Error: field `Kind` must start with a lowercase letter
+   ╭─[ naming.bs:3:5 ]
+   │
+ 3 │     Kind: Type;
+   │     ──┬─  
+   │       ╰─── expected a lowercase first letter
+   │ 
+   │ Help: rename it to `kind`
+───╯
+
+[E0055] Error: static function `Make` must start with a lowercase letter
+   ╭─[ naming.bs:4:14 ]
+   │
+ 4 │     function Make() ~> I32 { 1 }
+   │              ──┬─  
+   │                ╰─── expected a lowercase first letter
+   │ 
+   │ Help: rename it to `make`
+   │ 
+   │ Note: `Make` returns `I32`, not `Type`
+───╯
+
+[E0055] Error: static function `make` must start with an uppercase letter
+   ╭─[ naming.bs:5:14 ]
+   │
+ 5 │     function make() ~> Type { This }
+   │              ──┬─  
+   │                ╰─── expected an uppercase first letter
+   │ 
+   │ Help: rename it to `Make`
+   │ 
+   │ Note: `make` returns `Type`, so it names a type
+───╯
+
+[E0055] Error: function `Answer` must start with a lowercase letter
+   ╭─[ naming.bs:7:10 ]
+   │
+ 7 │ function Answer(X: I32, t: Type) ~> I32 {
+   │          ───┬──  
+   │             ╰──── expected a lowercase first letter
+   │ 
+   │ Help: rename it to `answer`
+   │ 
+   │ Note: `Answer` returns `I32`, not `Type`
+───╯
+
+[E0055] Error: parameter `X` must start with a lowercase letter
+   ╭─[ naming.bs:7:17 ]
+   │
+ 7 │ function Answer(X: I32, t: Type) ~> I32 {
+   │                 ┬  
+   │                 ╰── expected a lowercase first letter
+   │ 
+   │ Help: rename it to `x`
+   │ 
+   │ Note: `X` has type `I32`, not `Type`
+───╯
+
+[E0055] Error: parameter `t` of type `Type` must start with an uppercase letter
+   ╭─[ naming.bs:7:25 ]
+   │
+ 7 │ function Answer(X: I32, t: Type) ~> I32 {
+   │                         ┬  
+   │                         ╰── expected an uppercase first letter
+   │ 
+   │ Help: rename it to `T`
+   │ 
+   │ Note: `t` has type `Type`
+───╯
+
+[E0055] Error: binding `Value` must start with a lowercase letter
+   ╭─[ naming.bs:8:18 ]
+   │
+ 8 │     comptime let Value = 1;
+   │                  ──┬──  
+   │                    ╰──── expected a lowercase first letter
+   │ 
+   │ Help: rename it to `value`
+   │ 
+   │ Note: `Value` holds an `I32`, not a `Type`
+───╯
+
+[E0055] Error: binding `a` must start with an uppercase letter
+   ╭─[ naming.bs:9:18 ]
+   │
+ 9 │     comptime let a = I32;
+   │                  ┬  
+   │                  ╰── expected an uppercase first letter
+   │ 
+   │ Help: rename it to `A`
+   │ 
+   │ Note: `a` holds a `Type`
+───╯
+
+[E0055] Error: binding `choose` must start with an uppercase letter
+    ╭─[ naming.bs:10:18 ]
+    │
+ 10 │     comptime let choose = Pick;
+    │                  ───┬──  
+    │                     ╰──── expected an uppercase first letter
+    │ 
+    │ Help: rename it to `Choose`
+    │ 
+    │ Note: `choose` holds the function `Pick`, which returns `Type`
+────╯
+
+[E0055] Error: function `pick` must start with an uppercase letter
+    ╭─[ naming.bs:13:10 ]
+    │
+ 13 │ function pick() ~> Type { I32 }
+    │          ──┬─  
+    │            ╰─── expected an uppercase first letter
+    │ 
+    │ Help: rename it to `Pick`
+    │ 
+    │ Note: `pick` returns `Type`, so it names a type
+────╯
+
+[E0055] Error: parameter `C` must start with a lowercase letter
+    ╭─[ naming.bs:15:32 ]
+    │
+ 15 │ unsafe extern function putchar(C: I32) ~> I32;
+    │                                ┬  
+    │                                ╰── expected a lowercase first letter
+    │ 
+    │ Help: rename it to `c`
+    │ 
+    │ Note: `C` has type `I32`, not `Type`
+────╯

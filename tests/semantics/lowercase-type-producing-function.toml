@@ -1,0 +1,13 @@
+# A function that returns `Type` produces a type, so its name starts with an uppercase letter
+# (decision 0019 §12 and §14, decision 0020 §10): `E0055` at the name, with the help to rename it
+# to `Box` and the note that `box` returns `Type`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "function `box` must start with an uppercase letter"
+line = 1
+column = 10
