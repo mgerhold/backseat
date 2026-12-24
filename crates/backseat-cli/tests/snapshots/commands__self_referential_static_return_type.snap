@@ -1,0 +1,14 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0041] Error: compile-time evaluation depends on its own result
+   ╭─[ static.bs:2:24 ]
+   │
+ 2 │     function Make() ~> P::Make() { I32 }
+   │                        ────┬────  
+   │                            ╰────── needs the signature of `P::Make`
+   │ 
+   │ Note: cycle: type@2:24 → type@2:24
+───╯
+Error: could not compile `static.bs` due to 1 error

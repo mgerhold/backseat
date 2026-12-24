@@ -1,0 +1,16 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: analyzed.rendered()
+---
+[E0041] Error: compile-time evaluation depends on its own result
+   ╭─[ classes.bs:2:21 ]
+   │
+ 2 │     function A() ~> P::B() { I32 }
+   │                     ───┬──  
+   │                        ╰──── needs the signature of `P::B`
+ 3 │     function B() ~> P::A() { I32 }
+   │                     ───┬──  
+   │                        ╰──── needs the signature of `P::A`
+   │ 
+   │ Note: cycle: type@2:21 → type@3:21 → type@2:21
+───╯

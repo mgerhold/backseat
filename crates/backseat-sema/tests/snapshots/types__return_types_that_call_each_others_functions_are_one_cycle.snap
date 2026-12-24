@@ -1,0 +1,16 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0041] Error: compile-time evaluation depends on its own result
+   ╭─[ types.bs:1:17 ]
+   │
+ 1 │ function A() ~> B() { I32 }
+   │                 ─┬─  
+   │                  ╰─── needs the signature of `B`
+ 2 │ function B() ~> A() { I32 }
+   │                 ─┬─  
+   │                  ╰─── needs the signature of `A`
+   │ 
+   │ Note: cycle: type@1:17 → type@2:17 → type@1:17
+───╯
