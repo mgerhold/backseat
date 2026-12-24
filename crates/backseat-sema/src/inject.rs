@@ -217,13 +217,20 @@ fn foreign_spans(parse: &Parse, node: &backseat_syntax::SyntaxNode) -> Vec<Span>
             continue;
         }
         match runs.last_mut() {
-            Some(run) if run.file() == span.file() && run.range().end() <= span.range().start() => {
+            Some(run) if continues(*run, span) => {
                 *run = Span::new(run.file(), run.range().cover(span.range()));
             }
             _ => runs.push(span),
         }
     }
     runs
+}
+
+/// Whether `next` continues the run `run`: it lies in the same file, after
+/// it.
+fn continues(run: Span, next: Span) -> bool {
+    let after = run.range().end() <= next.range().start();
+    run.file() == next.file() && after
 }
 
 /// Whether `outer` contains `inner`.

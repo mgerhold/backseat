@@ -61,10 +61,9 @@ impl Host for SpliceHost {
         values: &[Constant],
     ) -> Result<TokenSequenceHandle, HostError> {
         self.requests.borrow_mut().push((literal, values.to_vec()));
-        match &self.refusal {
-            Some(refusal) => Err(refusal.clone().into()),
-            None => Ok(CREATED),
-        }
+        self.refusal
+            .as_ref()
+            .map_or(Ok(CREATED), |refusal| Err(refusal.clone().into()))
     }
 }
 

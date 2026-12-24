@@ -30,7 +30,7 @@
 //! Creating a sequence edits nothing and is not logged, so every
 //! compile-time run may splice.
 
-use backseat_ast::{Expr, ExprId};
+use backseat_ast::Expr;
 use backseat_base::Span;
 use backseat_interpreter::{Refusal, SpliceLiteral, TokenSequenceHandle};
 use backseat_ir::Constant;
@@ -79,23 +79,23 @@ pub(crate) fn splice(
     // splices are tokens of this literal.
     let mut nested: usize = 0;
     while let Some(token) = written.next() {
-        match token.kind() {
-            SyntaxKind::TokensOpen => nested = nested.saturating_add(1),
-            SyntaxKind::TokensClose => nested = nested.saturating_sub(1),
-            SyntaxKind::SpliceOpen if nested == 0 => {
-                let Some((splice, value)) = splices.next() else {
-                    return Err(internal(format!(
-                        "the literal of {literal} has more splices than its AST"
-                    )));
-                };
-                skip_splice(&mut written);
-                let splice = splice.provenance().span().ok_or_else(|| {
-                    internal(format!("a splice of the literal of {literal} has no span"))
-                })?;
-                tokens.extend(spliced(db, id, *value, splice, literal_span)?);
-                continue;
-            }
-            _ => {}
+        let kind = token.kind();
+        if kind == SyntaxKind::TokensOpen {
+            nested = nested.saturating_add(1);
+        } else if kind == SyntaxKind::TokensClose {
+            nested = nested.saturating_sub(1);
+        } else if kind == SyntaxKind::SpliceOpen && nested == 0 {
+            let Some((splice, value)) = splices.next() else {
+                return Err(internal(format!(
+                    "the literal of {literal} has more splices than its AST"
+                )));
+            };
+            skip_splice(&mut written);
+            let splice = splice.provenance().span().ok_or_else(|| {
+                internal(format!("a splice of the literal of {literal} has no span"))
+            })?;
+            tokens.extend(spliced(db, *value, splice, literal_span)?);
+            continue;
         }
         tokens.push(SequenceToken::new(
             token.kind(),
@@ -120,25 +120,26 @@ fn skip_splice<'token>(tokens: &mut impl Iterator<Item = &'token backseat_ast::T
     let mut open: usize = 1;
     let mut nested: usize = 0;
     for token in tokens {
-        match token.kind() {
-            SyntaxKind::TokensOpen => nested = nested.saturating_add(1),
-            SyntaxKind::TokensClose => nested = nested.saturating_sub(1),
-            SyntaxKind::LParen | SyntaxKind::SpliceOpen if nested == 0 => {
-                open = open.saturating_add(1);
+        let kind = token.kind();
+        if kind == SyntaxKind::TokensOpen {
+            nested = nested.saturating_add(1);
+        } else if kind == SyntaxKind::TokensClose {
+            nested = nested.saturating_sub(1);
+        } else if nested > 0 {
+            // A token of a nested literal.
+        } else if kind == SyntaxKind::LParen || kind == SyntaxKind::SpliceOpen {
+            open = open.saturating_add(1);
+        } else if kind == SyntaxKind::RParen {
+            open = open.saturating_sub(1);
+            if open == 0 {
+                return;
             }
-            SyntaxKind::RParen if nested == 0 => {
-                open = open.saturating_sub(1);
-                if open == 0 {
-                    return;
-                }
-            }
-            _ => {}
         }
     }
 }
 
 /// The tokens that the value `value` of the splice at `splice` of the
-/// literal `literal` at `literal_span` gives (decision 0021-reflection,
+/// literal at `literal_span` gives (decision 0021-reflection,
 /// §6).
 ///
 /// # Errors
@@ -148,7 +149,6 @@ fn skip_splice<'token>(tokens: &mut impl Iterator<Item = &'token backseat_ast::T
 /// type without a name are internal errors.
 fn spliced(
     db: &Database,
-    literal: ExprId,
     value: Constant,
     splice: Span,
     literal_span: Span,
@@ -176,8 +176,73 @@ fn spliced(
             .and_then(|ty| type_name(db.program_now(), &ty))
             .map(|name| created(SyntaxKind::Ident, name))
             .ok_or_else(|| internal(format!("the type {handle} has no name"))),
-        Constant::Unit | Constant::Function(_) => Err(internal(format!(
-            "the value {value} of a splice of {literal:?} cannot be spliced"
-        ))),
+        Constant::Unit | Constant::Function(_) => {
+            Err(internal(format!("the value `{value}` cannot be spliced")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use backseat_base::SourceMap;
+    use backseat_ir::{FuncId, TypeHandle};
+
+    use super::*;
+
+    /// A database whose input is `text`.
+    fn database(text: &str) -> Database {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        Database::new(
+            text,
+            backseat_ast::lower(&parse).unwrap(),
+            parse.diagnostics().clone(),
+        )
+    }
+
+    /// The description of the internal refusal of `result`.
+    fn internal(result: Result<TokenSequenceHandle, IntrinsicFailure>) -> String {
+        match result {
+            Err((Refusal::Internal(description), None)) => description,
+            other => panic!("expected an internal refusal, found {other:?}"),
+        }
+    }
+
+    #[test]
+    fn values_that_type_checking_rules_out_are_internal_errors() {
+        // The BIR builder passes one value per splice, of a type that type
+        // checking accepted; anything else is a compiler bug.
+        let db = database("function make() ~> TokenSequence {\n    `{ $(1) }`\n}\n");
+        let literal = SpliceLiteral::new(0);
+        assert!(db.splice_literal(literal).is_some());
+        assert_eq!(
+            internal(splice(&db, literal, &[])),
+            "the literal of literal0 has 1 splices, but 0 values were passed"
+        );
+        assert_eq!(
+            internal(splice(&db, literal, &[Constant::Unit])),
+            "the value `const unit` cannot be spliced"
+        );
+        assert!(
+            internal(splice(&db, literal, &[Constant::Function(FuncId::new(0))]))
+                .contains("cannot be spliced")
+        );
+        assert_eq!(
+            internal(splice(
+                &db,
+                literal,
+                &[Constant::TokenSequence(TokenSequenceHandle::new(7))]
+            )),
+            "the token sequence tokens7 is unknown"
+        );
+        assert_eq!(
+            internal(splice(&db, literal, &[Constant::Type(TypeHandle::new(99))])),
+            "the type type99 has no name"
+        );
+        assert_eq!(
+            internal(splice(&db, SpliceLiteral::new(1), &[])),
+            "the splice of literal1 has no literal"
+        );
     }
 }

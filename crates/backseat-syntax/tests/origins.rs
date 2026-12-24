@@ -17,7 +17,7 @@ const TEXT: &str = "`{ function f() ~> I32 { $(x) } }`\n`{ + }`\n`{ function g()
 type Written = (SyntaxKind, String, Span);
 
 /// The file of [`TEXT`] and its literals: the span of each and its contents.
-struct File {
+struct Fixture {
     /// The source map that holds the file.
     sources: SourceMap,
     /// The file.
@@ -26,7 +26,7 @@ struct File {
     literals: Vec<(Span, Vec<Written>)>,
 }
 
-impl File {
+impl Fixture {
     /// Lexes [`TEXT`].
     fn new() -> Self {
         let mut sources = SourceMap::new();
@@ -36,18 +36,15 @@ impl File {
         let mut current: Option<(TextSize, Vec<Written>)> = None;
         for &token in lexed.tokens() {
             let span = Span::new(file, token.range());
-            match token.kind() {
-                SyntaxKind::TokensOpen => current = Some((token.range().start(), Vec::new())),
-                SyntaxKind::TokensClose => {
-                    let (start, tokens) = current.take().unwrap();
-                    let span = Span::new(file, TextRange::new(start, token.range().end()));
-                    literals.push((span, tokens));
-                }
-                kind => {
-                    if let Some((_, tokens)) = &mut current {
-                        tokens.push((kind, lexed.token_text(token).to_owned(), span));
-                    }
-                }
+            let kind = token.kind();
+            if kind == SyntaxKind::TokensOpen {
+                current = Some((token.range().start(), Vec::new()));
+            } else if kind == SyntaxKind::TokensClose {
+                let (start, tokens) = current.take().unwrap();
+                let span = Span::new(file, TextRange::new(start, token.range().end()));
+                literals.push((span, tokens));
+            } else if let Some((_, tokens)) = &mut current {
+                tokens.push((kind, lexed.token_text(token).to_owned(), span));
             }
         }
         Self {
@@ -153,7 +150,7 @@ fn tail(parse: &Parse) -> Expr {
 
 #[test]
 fn a_taken_over_token_keeps_its_span_and_records_its_splice() {
-    let file = File::new();
+    let file = Fixture::new();
     let (other, tokens) = &file.literals[1];
     let (_, text, span) = tokens
         .iter()
@@ -195,7 +192,7 @@ fn a_taken_over_token_keeps_its_span_and_records_its_splice() {
 
 #[test]
 fn a_created_token_has_the_span_of_its_splice() {
-    let file = File::new();
+    let file = Fixture::new();
     let origin = TokenOrigin::created(file.splice(), file.literals[0].0);
     let parse = file.parse(
         &file.spliced(vec![(SyntaxKind::IntLiteral, "1".to_owned(), origin)]),
@@ -214,7 +211,7 @@ fn a_created_token_has_the_span_of_its_splice() {
 
 #[test]
 fn a_node_from_several_literals_has_its_first_tokens_span() {
-    let file = File::new();
+    let file = Fixture::new();
     // `function g() ~> I32` from the third literal, then the body of the first.
     let mut tokens: Vec<_> = file.written(2).into_iter().skip(1).collect();
     tokens.pop();
@@ -228,7 +225,7 @@ fn a_node_from_several_literals_has_its_first_tokens_span() {
         " ".to_owned(),
         TokenOrigin::without_span(),
     ));
-    tokens.extend_from_slice(&body[open..open + 1]);
+    tokens.extend_from_slice(&body[open..=open]);
     tokens.push((
         SyntaxKind::IntLiteral,
         "2".to_owned(),
@@ -245,7 +242,7 @@ fn a_node_from_several_literals_has_its_first_tokens_span() {
 
 #[test]
 fn the_end_of_tokens_taken_over_is_the_closer_of_the_creating_literal() {
-    let file = File::new();
+    let file = Fixture::new();
     // The tokens of the incomplete function of the third literal, taken over by a splice of
     // the first: the missing body is reported at the closer of the first.
     let tokens: Vec<_> = file
@@ -278,8 +275,8 @@ fn the_end_of_tokens_taken_over_is_the_closer_of_the_creating_literal() {
 
 #[test]
 fn tokens_without_spans_have_none() {
-    let file = File::new();
-    let tokens = vec![
+    let file = Fixture::new();
+    let tokens = [
         (
             SyntaxKind::FunctionKw,
             "function".to_owned(),
@@ -324,7 +321,7 @@ fn tokens_without_spans_have_none() {
 
 #[test]
 fn members_are_parsed_as_a_class_body() {
-    let file = File::new();
+    let file = Fixture::new();
     let (literal, _) = file.literals[0];
     let span = Span::new(
         file.file,

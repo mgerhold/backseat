@@ -390,7 +390,9 @@ mod tests {
     #[test]
     fn mapping_the_spans_of_a_diagnostic_without_labels_changes_nothing() {
         let diagnostic = Diagnostic::error("cannot find a linker");
-        let mapped = diagnostic.clone().map_spans(|_| unreachable!());
+        let mapped = diagnostic
+            .clone()
+            .map_spans(|_| panic!("a diagnostic without labels has no span to map"));
         assert_eq!(mapped, diagnostic);
     }
 

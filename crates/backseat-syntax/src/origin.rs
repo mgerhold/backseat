@@ -290,21 +290,25 @@ impl SpanMap {
     /// - a range none of whose tokens has a span has none.
     #[must_use]
     pub fn span(&self, range: TextRange) -> Option<Span> {
-        match &self.origins {
-            None => Some(Span::new(
-                self.file,
-                range.checked_add(self.offset).unwrap_or(range),
-            )),
+        self.origins.as_ref().map_or_else(
+            || {
+                Some(Span::new(
+                    self.file,
+                    range.checked_add(self.offset).unwrap_or(range),
+                ))
+            },
             // The end of the tokens is an empty span at the start of the
             // span that stands for it.
-            Some(origins) => origins.span(range).map(|span| {
-                if range.is_empty() {
-                    Span::new(span.file(), TextRange::empty(span.range().start()))
-                } else {
-                    span
-                }
-            }),
-        }
+            |origins| {
+                origins.span(range).map(|span| {
+                    if range.is_empty() {
+                        Span::new(span.file(), TextRange::empty(span.range().start()))
+                    } else {
+                        span
+                    }
+                })
+            },
+        )
     }
 
     /// The splice through which the token at the start of `range` came into
