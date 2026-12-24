@@ -15,10 +15,10 @@ use backseat_interpreter::{
     Stopped, TokenSequenceHandle, Value, evaluate,
 };
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Statement, Terminator,
-    TerminatorKind, Type,
+    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, SpliceLiteral, Statement,
+    Terminator, TerminatorKind, Type,
 };
-use common::{ENTRY, unsupported};
+use common::{ENTRY, unsupported, unsupported_splice};
 
 /// A host that owns token sequences, as sema does: it chooses one handle per literal when it
 /// builds BIR and keeps the table from handle to literal, which the interpreter never sees.
@@ -63,6 +63,13 @@ impl Host for TokenHost {
     }
     fn inject(&self, _tokens: TokenSequenceHandle, _call: Option<Span>) -> Result<(), HostError> {
         Err(unsupported(Intrinsic::Inject).into())
+    }
+    fn splice(
+        &self,
+        _literal: SpliceLiteral,
+        _values: &[Constant],
+    ) -> Result<TokenSequenceHandle, HostError> {
+        Err(unsupported_splice().into())
     }
 }
 

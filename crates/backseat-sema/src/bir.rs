@@ -195,6 +195,15 @@ pub enum BirBuildError {
         /// The literal.
         expr: ExprId,
     },
+    /// A token-sequence literal with splices has no reference for its
+    /// splice terminator (decision 0021-reflection, §5): it is not in a
+    /// function body of the input, or the input has more such literals than
+    /// references exist.
+    #[error("the token-sequence literal {expr} with splices has no reference")]
+    MissingSpliceReference {
+        /// The literal.
+        expr: ExprId,
+    },
     /// The run of a compile-time block found a violated invariant
     /// (decision 0014-transactions-and-compile-time-blocks, §7): its unit
     /// could not be built, the interpreter or the host reported an internal
@@ -844,10 +853,12 @@ impl<'db> Builder<'db> {
 
     /// Appends the evaluation of `expr` into `destination` to `body`.
     ///
-    /// A literal, the token-sequence literal included, is assigned in the
-    /// current block. A call finishes the current block and continues in
-    /// the next one; its arguments are evaluated first, from left to right
-    /// ([`operand`](Self::operand)), and its callee is always a name. A
+    /// A literal, the token-sequence literal without splices included, is
+    /// assigned in the current block. A call finishes the current block and
+    /// continues in the next one; its arguments are evaluated first, from
+    /// left to right ([`operand`](Self::operand)), and its callee is always
+    /// a name. A token-sequence literal with splices does the same with the
+    /// expressions of its splices and the splice terminator. A
     /// transfer assigns the constant of its memoized value. A name assigns
     /// the constant of the function, the copy of a parameter's local or, in
     /// a compile-time context, the constant of the binding's memoized value.
@@ -923,6 +934,30 @@ impl<'db> Builder<'db> {
                     None => body.assign(destination, Constant::Unit, self.span(expr)),
                 }
             }
+            // A literal with splices evaluates its splices from left to
+            // right, then creates its sequence with the splice terminator
+            // (decision 0021-reflection, §5).
+            Expr::TokenSequence(tokens) if !tokens.splices().is_empty() => {
+                let literal = self
+                    .db
+                    .splice_reference(expr)
+                    .ok_or(BirBuildError::MissingSpliceReference { expr })?;
+                let args = tokens
+                    .splices()
+                    .iter()
+                    .map(|splice| self.operand(body, splice.expr()))
+                    .collect::<Result<Vec<Operand>, BuildFailure>>()?;
+                let target = body.next_block()?;
+                body.finish(Terminator {
+                    kind: TerminatorKind::Splice {
+                        literal,
+                        args,
+                        destination,
+                        target,
+                    },
+                    span: self.span(expr),
+                })?;
+            }
             Expr::IntLiteral(_)
             | Expr::Name(_)
             | Expr::Comptime { .. }
@@ -938,18 +973,29 @@ impl<'db> Builder<'db> {
         Ok(())
     }
 
-    /// The operand of the argument `expr` of a call: the operand that an
-    /// expression other than a call or an unsafe block evaluates to
-    /// ([`value`](Self::value)), or a copy of the fresh local of its type
-    /// that a call or an unsafe block is evaluated into, appended to
-    /// `body`.
+    /// The operand of the argument `expr` of a call or of a splice: the
+    /// operand that an expression other than a call, an unsafe block or a
+    /// literal with splices evaluates to ([`value`](Self::value)), or a copy
+    /// of the fresh local of its type that such an expression is evaluated
+    /// into, appended to `body`.
     fn operand(&self, body: &mut Body, expr: ExprId) -> Result<Operand, BuildFailure> {
         let node = self
             .db
             .program_now()
             .expr(expr)
             .ok_or_else(|| missing_node(expr))?;
-        if let Expr::Call { .. } | Expr::Unsafe { .. } = node {
+        let evaluated = match node {
+            Expr::Call { .. } | Expr::Unsafe { .. } => true,
+            Expr::TokenSequence(tokens) => !tokens.splices().is_empty(),
+            Expr::IntLiteral(_)
+            | Expr::Name(_)
+            | Expr::Comptime { .. }
+            | Expr::Unit
+            | Expr::Path { .. }
+            | Expr::Class(_)
+            | Expr::Error => false,
+        };
+        if evaluated {
             let ty = self
                 .db
                 .type_of_now(expr)
@@ -965,9 +1011,10 @@ impl<'db> Builder<'db> {
     }
 
     /// The operand that the expression `expr` with the node `node`, which
-    /// is not a call, evaluates to: the constant value of a literal, the
-    /// operand of a name ([`name_value`](Self::name_value)), or the memoized
-    /// value of a transfer.
+    /// is not a call, evaluates to: the constant value of a literal (a
+    /// token-sequence literal without splices), the operand of a name
+    /// ([`name_value`](Self::name_value)), or the memoized value of a
+    /// transfer.
     fn value(&self, expr: ExprId, node: &Expr) -> Result<Operand, BuildFailure> {
         match node {
             Expr::IntLiteral(value) => {

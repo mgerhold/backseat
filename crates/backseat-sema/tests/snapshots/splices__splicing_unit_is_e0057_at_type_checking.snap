@@ -1,0 +1,13 @@
+---
+source: crates/backseat-sema/tests/splices.rs
+expression: analyzed.rendered()
+---
+[E0057] Error: a value of type `Unit` cannot be spliced into a token sequence
+   ╭─[ splices.bs:2:38 ]
+   │
+ 2 │     inject(`{ function f() ~> Unit { $(unit) } }`);
+   │                                      ───┬───  
+   │                                         ╰───── cannot be spliced
+   │ 
+   │ Note: only `I32`, `TokenSequence` and named types can be spliced
+───╯

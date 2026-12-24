@@ -16,9 +16,9 @@ use backseat_interpreter::{
 };
 use backseat_ir::{
     BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalDecl, LocalId, Operand,
-    Statement, Terminator, TerminatorKind, Type,
+    SpliceLiteral, Statement, Terminator, TerminatorKind, Type,
 };
-use common::{ENTRY, unsupported};
+use common::{ENTRY, unsupported, unsupported_splice};
 
 /// A host that serves the checked BIR of its functions; like sema, it chooses the type handles
 /// when it builds the BIR, and the interpreter never asks it about them.
@@ -47,6 +47,13 @@ impl Host for TypeHost {
     }
     fn inject(&self, _tokens: TokenSequenceHandle, _call: Option<Span>) -> Result<(), HostError> {
         Err(unsupported(Intrinsic::Inject).into())
+    }
+    fn splice(
+        &self,
+        _literal: SpliceLiteral,
+        _values: &[Constant],
+    ) -> Result<TokenSequenceHandle, HostError> {
+        Err(unsupported_splice().into())
     }
 }
 

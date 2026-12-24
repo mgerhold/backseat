@@ -9,7 +9,8 @@ use backseat_base::Target;
 use backseat_codegen_llvm::{LlvmContext, LoweringError, lower_program};
 use backseat_ir::{
     BasicBlock, BlockId, Constant, ExternFunction, FuncId, Function, Intrinsic, LocalId, Operand,
-    Program, Signature, Statement, Terminator, TokenSequenceHandle, Type, TypeHandle,
+    Program, Signature, SpliceLiteral, Statement, Terminator, TokenSequenceHandle, Type,
+    TypeHandle,
 };
 
 /// Lowers `program` for `x86_64-unknown-linux-gnu` into a module named `test.bs` and returns
@@ -671,6 +672,45 @@ fn copies_load_locals_and_intrinsic_calls_trap() {
     program.add_function(main).unwrap();
 
     insta::assert_snapshot!(lower(&program).unwrap());
+}
+
+#[test]
+fn a_function_that_splices_is_lowered_as_a_trap() {
+    // `count() ~> I32` creates `{ $(1) }` before it returns 1: a splice creates a token
+    // sequence, which only exists at compile time.
+    let mut program = Program::new();
+    let mut count = Function::new("count", [], Type::I32).unwrap();
+    let tokens = count.add_local(Type::TokenSequence).unwrap();
+    count
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::splice(
+                SpliceLiteral::new(0),
+                vec![Constant::I32(1).into()],
+                tokens.into(),
+                BlockId::new(1),
+            ),
+        ))
+        .unwrap();
+    count
+        .add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::I32(1).into(),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+    program.add_function(count).unwrap();
+    program.add_function(constant_function("main", 42)).unwrap();
+
+    let module = lower(&program).unwrap();
+    assert!(
+        module.contains(
+            "define internal i32 @count() {\nstart:\n  call void @llvm.trap()\n  unreachable\n}"
+        ),
+        "{module}"
+    );
 }
 
 #[test]

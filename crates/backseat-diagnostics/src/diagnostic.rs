@@ -236,6 +236,21 @@ impl Diagnostic {
         self
     }
 
+    /// The diagnostic with the span of every label, the primary label and
+    /// the secondary labels, replaced by `map` of it. Used where a stage
+    /// reports positions that a later step maps to the source, such as the
+    /// tokens of a token sequence that come from several places.
+    #[must_use]
+    pub fn map_spans(mut self, mut map: impl FnMut(Span) -> Span) -> Self {
+        if let Some(label) = &mut self.primary_label {
+            label.span = map(label.span);
+        }
+        for label in &mut self.secondary_labels {
+            label.span = map(label.span);
+        }
+        self
+    }
+
     /// The severity.
     #[must_use]
     pub const fn severity(&self) -> Severity {
@@ -338,6 +353,47 @@ mod tests {
             diagnostic.help(),
             ["change the return type of `answer` to `I32`"]
         );
+    }
+
+    #[test]
+    fn mapping_spans_replaces_the_span_of_every_label_and_keeps_the_rest() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", "function main() {}\n").unwrap();
+        let diagnostic = Diagnostic::error("mismatched types")
+            .with_primary_label_message(span(file, 0, 8), "here")
+            .with_secondary_label(span(file, 9, 13), "first")
+            .with_secondary_label(span(file, 14, 15), "second")
+            .with_note("a note");
+
+        let shifted =
+            diagnostic.map_spans(|span| Span::new(span.file(), span.range() + TextSize::new(100)));
+
+        assert_eq!(shifted.message(), "mismatched types");
+        let primary = shifted.primary_label().unwrap();
+        assert_eq!(primary.span(), span(file, 100, 108));
+        assert_eq!(primary.message(), Some("here"));
+        let spans: Vec<_> = shifted
+            .secondary_labels()
+            .iter()
+            .map(|label| (label.span(), label.message()))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (span(file, 109, 113), "first"),
+                (span(file, 114, 115), "second")
+            ]
+        );
+        assert_eq!(shifted.notes(), ["a note"]);
+    }
+
+    #[test]
+    fn mapping_the_spans_of_a_diagnostic_without_labels_changes_nothing() {
+        let diagnostic = Diagnostic::error("cannot find a linker");
+        let mapped = diagnostic
+            .clone()
+            .map_spans(|_| panic!("a diagnostic without labels has no span to map"));
+        assert_eq!(mapped, diagnostic);
     }
 
     #[test]

@@ -282,6 +282,16 @@ fn write_block(
             write_args(f, args, names)?;
             writeln!(f, ") on_return {target}")
         }
+        Some(TerminatorKind::Splice {
+            literal,
+            args,
+            destination,
+            target,
+        }) => {
+            write!(f, "        {destination} = splice {literal}(")?;
+            write_args(f, args, names)?;
+            writeln!(f, ") on_return {target}")
+        }
     }
 }
 

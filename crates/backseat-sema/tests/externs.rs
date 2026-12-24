@@ -671,7 +671,9 @@ fn an_injected_extern_declaration_is_checked_like_a_declaration_of_the_file() {
         .blocks()
         .filter_map(|(_, block)| match &block.terminator.as_ref()?.kind {
             TerminatorKind::Call { callee, .. } => Some(callee.to_string()),
-            TerminatorKind::Return | TerminatorKind::Intrinsic { .. } => None,
+            TerminatorKind::Return
+            | TerminatorKind::Intrinsic { .. }
+            | TerminatorKind::Splice { .. } => None,
         })
         .collect();
     assert_eq!(callees, ["const fn0"]);

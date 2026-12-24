@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use backseat_base::Span;
-use backseat_ir::{FuncId, Function, TokenSequenceHandle};
+use backseat_ir::{Constant, FuncId, Function, SpliceLiteral, TokenSequenceHandle};
 
 use crate::policy::Capability;
 
@@ -63,6 +63,29 @@ pub trait Host {
     /// that does not support the intrinsic refuses with
     /// [`Refusal::Internal`].
     fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError>;
+
+    /// Serves the evaluation of the token-sequence literal with splices
+    /// `literal` (decision 0021 §5): a new token sequence with the literal's
+    /// tokens and the values `values` of its splices, in order, in place of
+    /// the splices.
+    ///
+    /// The interpreter calls it for the terminator
+    /// [`TerminatorKind::Splice`](backseat_ir::TerminatorKind::Splice) with
+    /// the reference to the literal that the host chose when it built the
+    /// BIR, which it never looks into. Every call creates a new sequence
+    /// with a handle of its own; creating it edits nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`HostError`] if the host does not serve the request: a
+    /// value that cannot be spliced, such as a negative `I32`, is refused
+    /// with [`Refusal::Rejected`], for which the host records why; a host
+    /// that does not support splicing refuses with [`Refusal::Internal`].
+    fn splice(
+        &self,
+        literal: SpliceLiteral,
+        values: &[Constant],
+    ) -> Result<TokenSequenceHandle, HostError>;
 }
 
 /// Why the host did not serve a request (decision 0010 §4, amended by

@@ -128,7 +128,13 @@ fn a_block_injects_a_function_that_main_calls() {
     // Provenance: the block, the `inject` call and the tokens inside the literal.
     let answer = analyzed.function("answer");
     let provenance = analyzed.program().provenance(answer).unwrap();
-    let Provenance::Injected { block, call, span } = provenance else {
+    let Provenance::Injected {
+        block,
+        call,
+        span,
+        splice: None,
+    } = provenance
+    else {
         panic!("injected provenance expected: {provenance:?}");
     };
     assert_eq!(*block, outcome.block());

@@ -4,9 +4,9 @@
 
 use std::vec;
 
-use backseat_base::{FileId, Span, TextRange, TextSize};
+use backseat_base::{Span, TextRange, TextSize};
 use backseat_syntax::cst::{self, AstNode};
-use backseat_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
+use backseat_syntax::{Parse, SpanMap, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::ast::{Ast, AstError};
 use crate::id::{
@@ -47,8 +47,7 @@ pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
         source_file.syntax().text_range(),
     )));
     let mut lowerer = Lowerer {
-        file: parse.file(),
-        offset: parse.offset(),
+        spans: parse.span_map(),
         origin: Origin::Source,
         ast: &mut ast,
         decls: Vec::new(),
@@ -104,8 +103,7 @@ pub fn lower_injected(
     call: Span,
 ) -> Result<Vec<DeclId>, AstError> {
     let mut lowerer = Lowerer {
-        file: parse.file(),
-        offset: parse.offset(),
+        spans: parse.span_map(),
         origin: Origin::Injected { block, call },
         ast,
         decls: Vec::new(),
@@ -149,8 +147,7 @@ pub fn lower_members(
     call: Span,
 ) -> Result<Vec<MemberId>, AstError> {
     let mut lowerer = Lowerer {
-        file: parse.file(),
-        offset: parse.offset(),
+        spans: parse.span_map(),
         origin: Origin::Injected { block, call },
         ast,
         decls: Vec::new(),
@@ -180,11 +177,9 @@ enum Origin {
 /// The state of a lowering: the AST that receives the nodes, and where the
 /// CST comes from.
 struct Lowerer<'ast> {
-    /// The parsed file.
-    file: FileId,
-    /// The offset of the parsed text in the file, added to the CST's
-    /// ranges.
-    offset: TextSize,
+    /// The mapping from the CST's ranges to spans in the parsed file: an
+    /// offset, or the origins of injected tokens (decision 0021, §8).
+    spans: SpanMap,
     /// Where the nodes come from.
     origin: Origin,
     /// The AST under construction.
@@ -243,19 +238,25 @@ struct PendingCall {
 
 impl Lowerer<'_> {
     /// The span of `range`, a range of the CST, in the lowered file.
+    ///
+    /// Only injected tokens none of which has a span have no span (decision
+    /// 0021, §8); a token of a literal among them keeps the range in the
+    /// CST, which no diagnostic shows, since the literal's node has none.
     fn span(&self, range: TextRange) -> Span {
-        Span::new(self.file, range.checked_add(self.offset).unwrap_or(range))
+        self.spans
+            .span(range)
+            .unwrap_or_else(|| Span::new(self.spans.file(), range))
     }
 
     /// The provenance of a node whose CST range is `range`.
     fn source(&self, range: TextRange) -> Provenance {
-        let span = self.span(range);
         match self.origin {
-            Origin::Source => Provenance::Source(span),
+            Origin::Source => Provenance::Source(self.span(range)),
             Origin::Injected { block, call } => Provenance::Injected {
                 block,
                 call,
-                span: Some(span),
+                span: self.spans.span(range),
+                splice: self.spans.splice(range),
             },
         }
     }

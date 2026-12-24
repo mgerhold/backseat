@@ -421,9 +421,9 @@
 //! ([`Host::inject`](backseat_interpreter::Host::inject)) then:
 //!
 //! 1. parses the sequence's tokens as a source file
-//!    ([`backseat_syntax::parse_tokens`]), with the spans of the literal in
-//!    the file, so that a syntax error keeps the code of its stage and is
-//!    labeled inside the literal;
+//!    ([`backseat_syntax::parse_with_origins`]), with the span of each token
+//!    (see [Splices](#splices)), so that a syntax error keeps the code of
+//!    its stage and is labeled where the token was written;
 //! 2. refuses an empty sequence (`E0021` at its closing `` }` ``) and a
 //!    compile-time block among the tokens (`E0023`);
 //! 3. refuses a function or extern function whose name an attached function
@@ -463,13 +463,14 @@
 //! bind one, but it cannot be transferred to runtime (`E0039`), and a
 //! binding of one is compile-time-only like every binding (`E0038`).
 //!
-//! - **Handles:** every literal of a function body has a
+//! - **Handles:** every literal of a function body without splices has a
 //!   [`TokenSequenceHandle`], numbered in source order (the functions in
 //!   declaration order). BIR builds a literal as the constant of its handle
 //!   (`%1 = const tokens0`), the interpreter's value of it is
 //!   [`Value::TokenSequence`], and [`Database::token_sequence`] resolves a
-//!   handle to its literal. A literal denotes the same sequence every time it
-//!   is evaluated, so no host method creates or resolves a sequence.
+//!   handle to its literal. Such a literal denotes the same sequence every
+//!   time it is evaluated. A literal with splices creates a new sequence
+//!   every time (see [Splices](#splices)).
 //! - **Compile-time-only functions:** a function whose signature involves
 //!   `TokenSequence`, as its return type or as the type of a parameter
 //!   (decision 0017-first-output-slice, §2), is compile-time-only. Containing a literal does not make a function
@@ -491,6 +492,49 @@
 //!   [`CheckedBir::HasErrors`].
 //! - **Native code:** a function that involves `TokenSequence` stays part of
 //!   the program; code generation gives it a body that traps.
+//!
+//! # Splices
+//!
+//! A splice `$(expr)` in a token-sequence literal (decision 0021-reflection,
+//! §4–§8) is part of the literal's evaluation; it is not an intrinsic and
+//! cannot be named from source.
+//!
+//! - **Type checking:** the expression is checked in the context of the
+//!   literal, like an argument of a call: a compile-time-only binding in a
+//!   runtime context is `E0038`, a parameter in a compile-time context
+//!   `E0054`. A value of type `Unit`, a function or an
+//!   extern function cannot be spliced (`E0057`); the splice is checked no
+//!   further, and nothing else is reported for it.
+//! - **BIR:** a literal with splices gets a
+//!   [`SpliceLiteral`](backseat_ir::SpliceLiteral) instead of a handle. It
+//!   is built as the [`TerminatorKind::Splice`](backseat_ir::TerminatorKind::Splice)
+//!   terminator, whose arguments are the values of its splices, evaluated
+//!   from left to right (`%2 = splice literal0(const 2: I32, copy %3)
+//!   on_return bb1`). A splice in a nested literal belongs to the nested
+//!   literal, which is a single token of the outer one.
+//! - **Evaluation:** the interpreter passes the values to
+//!   [`Host::splice`](backseat_interpreter::Host::splice) in one step. The
+//!   host builds a new sequence from the literal's tokens: a non-negative
+//!   `I32` becomes one decimal integer literal token, a type its name as an
+//!   identifier, and a token sequence its tokens, which keep their origins.
+//!   A negative `I32` is refused (`E0057` at evaluation, which fails the
+//!   evaluation; a block rolls back). The created sequence gets a handle of
+//!   its own, which never collides with that of a literal; the table of
+//!   created sequences lives as long as the input revision, so a block's
+//!   injections and the analysis that uses them resolve the same handles.
+//! - **Origins:** every token of a sequence has a
+//!   [`TokenOrigin`](backseat_syntax::TokenOrigin): the span where it was
+//!   written (a created token has the span of its splice), the literal it
+//!   was written in, and the splice that took it over or created it.
+//!   [`Database::token_sequence_tokens`] returns the tokens of any handle
+//!   with their origins. A diagnostic at a token is labeled where the token
+//!   was written; a diagnostic at the end of a created sequence is labeled at
+//!   the closing `` }` `` of the literal that created it, and a sequence
+//!   spliced again keeps the closer of the outermost creating literal. A
+//!   declaration injected from a sequence records its
+//!   [`Provenance::splice`](backseat_ast::Provenance::splice) per node, so a
+//!   later check can tell whether a name was spliced; a diagnostic at a
+//!   taken-over token gets the injection labels of the `inject` call.
 //!
 //! # Type values
 //!
@@ -638,6 +682,14 @@
 //!   `Type`, so it names a type ``, `` `Make` returns `I32`, not `Type` ``,
 //!   `` `X` has type `I32`, not `Type` ``, `` `A` holds an `I32`, not a
 //!   `Type` ``. Classes and fields have a fixed case and get no such note.
+//! - **Names from a splice:** a name that came into an injected declaration
+//!   through a splice `$(…)` ([`Provenance::splice`](backseat_ast::Provenance::splice);
+//!   see [Splices](#splices)) is not written where it is declared, so it gets
+//!   no rename help, only the note `the name comes from this splice` (owner
+//!   preference 2 on #334). A name taken over from another literal is
+//!   labeled where it was written, and the splice gets the label "the name
+//!   comes from this splice"; a name the splice created (a type's name) is
+//!   labeled at the splice itself.
 //! - **Independence:** the convention is checked apart from the other checks
 //!   of a declaration, so a violation is no error of the function's own
 //!   ([`Database::function_bir`]): the function is still built and
@@ -736,7 +788,7 @@
 //! | `E0053` | `TokenSequence` in the signature of an extern function (§3) | ``type `TokenSequence` cannot be used in an extern function`` (note: `token sequences exist only at compile time`) | the type: "no C type" | |
 //! | `E0053` | `Type` in the signature of an extern function, also as the value of a type position (decision 0020-classes-and-type-values, §6) | ``type `Type` cannot be used in an extern function`` (note: `types exist only at compile time`) | the type: "no C type" | |
 //! | `E0054` | Parameter used in a compile-time context (decision 0017-first-output-slice, §2, §11), also on the left of a path | ``parameter `x` cannot be used at compile time`` (note: `a parameter has a value only while its function runs`; help: `pass the value as an argument of the function that is called at compile time`) | the name: "a runtime value" | the `comptime` of the `comptime` expression or `comptime let` that starts the context, or the path: "compile-time context starts here" |
-//! | `E0055` | A name that violates the naming convention (see [Naming convention](#naming-convention)); for a binding, once its initializer's type is known | ``class `point` must start with an uppercase letter``, ``field `X` must start with a lowercase letter``, ``static function `Make` must start with a lowercase letter``, ``parameter `t` of type `Type` must start with an uppercase letter``, ``binding `a` must start with an uppercase letter`` (help: ``rename it to `Point` ``, or `choose another name` with a note such as `` `unit` is a keyword ``; note where the type decides: `` `box` returns `Type`, so it names a type ``, `` `t` has type `Type` ``, `` `a` holds a `Type` ``, `` `f` holds the function `Pick`, which returns `Type` ``, `` `Make` returns `I32`, not `Type` ``, `` `X` has type `I32`, not `Type` ``, `` `A` holds an `I32`, not a `Type` ``, `` `F` holds the function `answer`, which does not return `Type` ``) | the name: "expected an uppercase first letter" or "expected a lowercase first letter" | |
+//! | `E0055` | A name that violates the naming convention (see [Naming convention](#naming-convention)); for a binding, once its initializer's type is known | ``class `point` must start with an uppercase letter``, ``field `X` must start with a lowercase letter``, ``static function `Make` must start with a lowercase letter``, ``parameter `t` of type `Type` must start with an uppercase letter``, ``binding `a` must start with an uppercase letter`` (help: ``rename it to `Point` ``, or `choose another name` with a note such as `` `unit` is a keyword ``; note where the type decides: `` `box` returns `Type`, so it names a type ``, `` `t` has type `Type` ``, `` `a` holds a `Type` ``, `` `f` holds the function `Pick`, which returns `Type` ``, `` `Make` returns `I32`, not `Type` ``, `` `X` has type `I32`, not `Type` ``, `` `A` holds an `I32`, not a `Type` ``, `` `F` holds the function `answer`, which does not return `Type` ``; for a name from a splice no help and the note `the name comes from this splice`) | the name: "expected an uppercase first letter" or "expected a lowercase first letter" | the splice a name was taken over through: "the name comes from this splice" |
 //! | `E0055` | A declaration named `This` (decision 0020-classes-and-type-values, §5) | `` the name `This` is reserved for the enclosing class `` (help: `choose another name`) | the name: "reserved name" | |
 //! | `E0058` | A class type as a parameter or return type of a function, static function or extern function, once the type position's value is known (decision 0020-classes-and-type-values, §9) | `class values are not supported yet` (note: `` `Point` is a class, and classes have no values yet ``; help: ``pass the class itself as a compile-time parameter `T: Type` ``) | the type position: "a class type" | |
 //!
@@ -759,6 +811,7 @@
 //! | `E0023` | Path that is not called | `paths that are not called are not supported yet` | the path: "not called" | |
 //! | `E0023` | Left side of a path in the body of a compile-time-only function that is not known in advance (rule 39) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the function is called`) | the left side: "not known before the function is called" | |
 //! | `E0023` | Compile-time block of a class (until #336) | `class-level compile-time blocks are not supported yet` | the `comptime`: "not supported yet" | |
+//! | `E0057` | Splice of a value of type `Unit`, a function or an extern function (decision 0021-reflection, §6; see [Splices](#splices)) | ``a value of type `Unit` cannot be spliced into a token sequence``, ``the function `main` cannot be spliced into a token sequence`` (note: ``only `I32`, `TokenSequence` and named types can be spliced``) | the splice from `$(` to its `)`: "cannot be spliced" | |
 //! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
 //! | `E0051` | Call of an extern function outside an unsafe context (decision 0017-first-output-slice, §4, §11) | ``call of the unsafe function `putchar` requires an `unsafe` block`` (note: `the compiler cannot check what a C function does`; help: ``wrap the call in `unsafe { … }` ``) | the call: "call of an unsafe function" | the `unsafe` of the extern declaration: "declared unsafe here" (none if it is missing, `E0052`) |
 //!
@@ -784,6 +837,7 @@
 //! | `E0042` | An evaluation or a block's run exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be an endless loop or a very long computation`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0043` | An evaluation or a block's run exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0044` | An evaluation or a block's run is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, from a block `nesting: comptime@7:1 → f0 → f1 (3 levels)`; help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | |
+//! | `E0057` | An evaluation or a block's run spliced a negative `I32` (decision 0021-reflection, §6; see [Splices](#splices)) | ``a negative value cannot be spliced: `-3` `` (help: `the language has no unary minus yet`) | the splice from `$(` to its `)`: "cannot be spliced" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
 //! | `E0050` | An evaluation or a block's run called an extern function (see [Extern functions](#extern-functions)) | `` `putchar` can't be called at compile time `` (note: `extern functions run only in the native program; the compile-time interpreter cannot call C functions`; help: `call it only from code that runs at runtime`) | the extern call: "called at compile time here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
 //!
 //! The capability gate reports (see [Capability gate](#capability-gate)); the
@@ -1230,6 +1284,7 @@ mod path;
 mod resolve;
 mod runtime;
 mod scope;
+mod splice;
 mod tokens;
 mod ty;
 mod typeck;
@@ -1246,4 +1301,5 @@ pub use environment::Environment;
 pub use evaluation::{
     Canceled, EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError,
 };
+pub use tokens::SequenceToken;
 pub use ty::Type;

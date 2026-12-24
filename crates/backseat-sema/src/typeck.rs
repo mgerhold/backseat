@@ -21,13 +21,14 @@ use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
     ArgumentList, Block, ComptimeBlockId, Expr, ExprId, ExternFunction, Function, FunctionId,
-    IntValue, NodeId, Param, Stmt, TypeExprId,
+    IntValue, NodeId, Param, Splice, Stmt, TypeExprId,
 };
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
 
 use crate::database::{Database, Definition, span_owns_error, type_name};
+use crate::intrinsics::CANNOT_BE_SPLICED;
 use crate::path;
 use crate::resolve::{callable_name, callable_name_span, check_name_use, node_span, with_primary};
 use crate::scope::{Context, Owner, site_expr, type_position_expr};
@@ -602,16 +603,45 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                 keyword_span(db, id.into(), "class"),
                 "not supported yet",
             )),
-            Some(
-                Expr::Unsafe { .. }
-                | Expr::Unit
-                | Expr::TokenSequence(_)
-                | Expr::Class(_)
-                | Expr::Error,
-            )
-            | None => {}
+            Some(Expr::TokenSequence(tokens)) => {
+                diagnostics.extend(
+                    tokens
+                        .splices()
+                        .iter()
+                        .filter_map(|splice| check_splice(db, splice)),
+                );
+            }
+            Some(Expr::Unsafe { .. } | Expr::Unit | Expr::Class(_) | Expr::Error) | None => {}
         }
     }
+}
+
+/// The diagnostic `E0057` for the splice `splice` if the type of its
+/// expression alone rules its value out (decision 0021-reflection, §6):
+/// `Unit` or a function, also an extern function. `I32`, `TokenSequence`
+/// and `Type` can be spliced (a negative `I32` is rejected when it is
+/// evaluated), and an expression of the error type has a reported error.
+fn check_splice(db: &Database, splice: &Splice) -> Option<Diagnostic> {
+    let ty = db.type_of_now(splice.expr())?;
+    let message = match &ty {
+        Type::I32 | Type::TokenSequence | Type::Type | Type::Error => return None,
+        Type::Function(_) | Type::ExternFunction(_) => {
+            format!(
+                "the {} cannot be spliced into a token sequence",
+                describe(db, &ty)
+            )
+        }
+        Type::Unit | Type::Class(_) => format!(
+            "a value of type {} cannot be spliced into a token sequence",
+            describe(db, &ty)
+        ),
+    };
+    let diagnostic = Diagnostic::error(message).with_code(CANNOT_BE_SPLICED);
+    let diagnostic = match splice.provenance().span() {
+        Some(span) => diagnostic.with_primary_label_message(span, "cannot be spliced"),
+        None => diagnostic,
+    };
+    Some(diagnostic.with_note("only `I32`, `TokenSequence` and named types can be spliced"))
 }
 
 /// Whether a syntax diagnostic lies within the expression `id`.

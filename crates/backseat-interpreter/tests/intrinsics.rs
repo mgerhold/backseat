@@ -16,10 +16,10 @@ use backseat_interpreter::{
     InternalError, Refusal, Stopped, TokenSequenceHandle, Value, evaluate,
 };
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, Statement,
-    Terminator, Type,
+    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, SpliceLiteral,
+    Statement, Terminator, Type,
 };
-use common::{ENTRY, span, unsupported};
+use common::{ENTRY, span, unsupported, unsupported_splice};
 
 /// A host that serves `read_env` and `inject` with fixed answers and records the requests.
 struct EnvHost {
@@ -72,6 +72,13 @@ impl Host for EnvHost {
     fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
         self.injections.borrow_mut().push((tokens, call));
         self.injected.clone()
+    }
+    fn splice(
+        &self,
+        _literal: SpliceLiteral,
+        _values: &[Constant],
+    ) -> Result<TokenSequenceHandle, HostError> {
+        Err(unsupported_splice().into())
     }
 }
 

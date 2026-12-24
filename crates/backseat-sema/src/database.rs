@@ -13,7 +13,9 @@ use backseat_ast::{
 };
 use backseat_base::{LineIndex, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
-use backseat_interpreter::{ExecutionPolicy, TokenSequenceHandle, TypeHandle, Value};
+use backseat_interpreter::{
+    ExecutionPolicy, SpliceLiteral, TokenSequenceHandle, TypeHandle, Value,
+};
 use backseat_ir::{FuncId, Function, Intrinsic, Program};
 
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, ProgramTable};
@@ -34,7 +36,7 @@ use crate::runtime;
 use crate::scope::{
     BodyScopes, FileScope, Owner, THIS, class_of, enclosing_class, program_functions, site_expr,
 };
-use crate::tokens::TokenSequences;
+use crate::tokens::{CreatedSequences, Sequence, SequenceToken, TokenSequences};
 use crate::ty::{Callable, Type};
 use crate::typeck::{self, ExprTypes};
 
@@ -181,6 +183,11 @@ struct Derived {
     /// 0020-classes-and-type-values, §6). It belongs to the input revision:
     /// it only grows, and the internal revisions don't discard it.
     types: TypeTable,
+    /// The token sequences that the evaluations of literals with splices
+    /// created (decision 0021-reflection, §7). Like the type table, it
+    /// belongs to the input revision: it only grows, and the internal
+    /// revisions, commits and rollbacks don't discard it.
+    created: CreatedSequences,
     /// The line index of the source text, or `None` if the text is too
     /// large to index.
     line_index: OnceLock<Option<LineIndex>>,
@@ -821,6 +828,32 @@ impl Database {
     pub fn token_sequence(&self, handle: TokenSequenceHandle) -> Result<Option<ExprId>, Canceled> {
         self.construct()?;
         Ok(self.token_sequences().literal(handle))
+    }
+
+    /// The tokens of the token sequence `handle`, trivia included, each with
+    /// its kind, text and origin (decision 0021-reflection, §7, §8), or
+    /// `None` if no sequence has the handle.
+    ///
+    /// The handle may be that of a literal without splices
+    /// ([`token_sequence`](Self::token_sequence)), whose tokens are written
+    /// in it, or that of a sequence that an evaluation of a literal with
+    /// splices created: the literal's tokens with the tokens of the values
+    /// in place of its splices. Each evaluation of such a literal creates a
+    /// new sequence with a handle of its own, which stays valid for the
+    /// revision of the input. Like [`token_sequence`](Self::token_sequence),
+    /// this query constructs the [program](Self::program) first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the program is canceled.
+    pub fn token_sequence_tokens(
+        &self,
+        handle: TokenSequenceHandle,
+    ) -> Result<Option<Vec<SequenceToken>>, Canceled> {
+        self.construct()?;
+        Ok(self
+            .sequence(handle)
+            .map(|sequence| sequence.tokens.to_vec()))
     }
 
     /// The diagnostics of entry-point validation (decision
@@ -1705,6 +1738,33 @@ impl Database {
     /// literal has the handle.
     pub(crate) fn token_sequence_literal(&self, handle: TokenSequenceHandle) -> Option<ExprId> {
         self.token_sequences().literal(handle)
+    }
+
+    /// The reference of the token-sequence literal with splices `literal`,
+    /// or `None` if it is not one of a function body.
+    pub(crate) fn splice_reference(&self, literal: ExprId) -> Option<SpliceLiteral> {
+        self.token_sequences().reference(literal)
+    }
+
+    /// The token-sequence literal with splices that `reference` refers to,
+    /// or `None` if no literal has the reference.
+    pub(crate) fn splice_literal(&self, reference: SpliceLiteral) -> Option<ExprId> {
+        self.token_sequences().spliced(reference)
+    }
+
+    /// The token sequence `handle`: the tokens of a literal without splices
+    /// of the program as it stands, or a sequence that an evaluation
+    /// created; `None` if no sequence has the handle.
+    pub(crate) fn sequence(&self, handle: TokenSequenceHandle) -> Option<Sequence> {
+        self.derived.created.get(handle).or_else(|| {
+            let literal = self.token_sequence_literal(handle)?;
+            Sequence::of_literal(self, literal)
+        })
+    }
+
+    /// The token sequences created in the current input revision.
+    pub(crate) const fn created_sequences(&self) -> &CreatedSequences {
+        &self.derived.created
     }
 
     /// The handles of the token-sequence literals (memoized).

@@ -7,9 +7,12 @@
 //!    of a compile-time block and that run is the only entry of the active
 //!    stack: an evaluation, also one nested in a block's run, and
 //!    `Database::interpret` cannot inject;
-//! 2. resolves the token-sequence handle to its literal and parses the
-//!    literal's tokens, as lexed with the file, as a source file
-//!    ([`backseat_syntax::parse_tokens`]);
+//! 2. resolves the token-sequence handle to its tokens, those of a literal
+//!    as lexed with the file or those of a sequence that a splice created,
+//!    each with its origin (decision 0021-reflection, §7, §8), and parses
+//!    them as a source file without lexing them again
+//!    ([`backseat_syntax::parse_with_origins`]), so that every span of the
+//!    result points at the origin of its tokens;
 //! 3. checks the result, all of it before it inserts anything, and rejects
 //!    the call with every problem of the first failing check: syntax errors
 //!    (their own codes), injected compile-time blocks and, until #336,
@@ -19,7 +22,10 @@
 //! 4. lowers the functions and extern functions (decision
 //!    0017-first-output-slice, §3) into the program store with
 //!    `Provenance::Injected` (the block, the span of the call, the spans of
-//!    the tokens) and inserts them, in their order, after the block and
+//!    the tokens and the splice of each node's first token), records the
+//!    spans of their tokens that lie outside their own spans, taken over
+//!    from other literals, so that diagnostics there get the injection
+//!    labels too, and inserts them, in their order, after the block and
 //!    after the declarations that the block injected before, inside the
 //!    block's transaction, and advances the internal revision of the
 //!    construction, so that the rest of the run sees the new declarations
@@ -34,17 +40,17 @@
 
 use std::collections::HashMap;
 
-use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId, DeclPosition, Expr, lower_injected};
-use backseat_base::{Span, TextRange, TextSize};
+use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId, DeclPosition, lower_injected};
+use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{Refusal, TokenSequenceHandle};
-use backseat_syntax::cst::AstNode as _;
-use backseat_syntax::{Parse, not_supported_yet, parse_tokens};
+use backseat_syntax::cst::{self, AstNode as _};
+use backseat_syntax::{Fragment, Parse, not_supported_yet, parse_with_origins};
 
 use crate::construct::block_keyword_span;
 use crate::database::Database;
 use crate::intrinsics::{InjectionProblem, IntrinsicFailure, Rejection};
-use crate::resolve::{DUPLICATE_DEFINITION, node_span};
+use crate::resolve::DUPLICATE_DEFINITION;
 
 /// Code of the diagnostic for an unexpected token, here the end of tokens
 /// without a declaration.
@@ -53,8 +59,6 @@ const UNEXPECTED_TOKEN: &str = "E0021";
 const TOKENS_INJECTED_HERE: &str = "these tokens are injected here";
 /// The label on the `inject` call of a duplicate.
 const INJECTED_HERE: &str = "injected here";
-/// The length of the closing delimiter `` }` `` of a literal.
-const CLOSER_LENGTH: u32 = 2;
 
 /// Serves a call of `inject` with the token sequence `handle` at the span
 /// `call`, for the host that serves the run of `block` (`None` for an
@@ -79,28 +83,30 @@ pub(crate) fn inject(
         return Err(rejected(Rejection::OutsideBlock));
     };
     let call = call.ok_or_else(|| internal("the `inject` call has no span".to_owned()))?;
-    let literal = db
-        .token_sequence_literal(handle)
-        .ok_or_else(|| internal(format!("the token sequence {handle} has no literal")))?;
-    let Some(Expr::TokenSequence(tokens)) = db.program_now().expr(literal) else {
-        return Err(internal(format!(
-            "the token sequence {handle} has no literal"
-        )));
-    };
-    let closer = node_span(db, literal.into()).map(closer_span);
-    let parse = match tokens.tokens().first() {
-        Some(first) => parse_tokens(
-            first.span().file(),
-            first.span().range().start(),
-            tokens
-                .tokens()
-                .iter()
-                .map(|token| (token.kind(), token.text())),
-        )
-        .map_err(|error| internal(error.to_string()))?,
-        None => return Err(rejected(Rejection::Injection(vec![empty(closer)]))),
-    };
-    let problems = check(&parse, closer);
+    let sequence = db
+        .sequence(handle)
+        .ok_or_else(|| internal(format!("the token sequence {handle} is unknown")))?;
+    let closer = sequence.end;
+    if sequence.tokens.is_empty() {
+        return Err(rejected(Rejection::Injection(vec![empty(closer)])));
+    }
+    let file = sequence
+        .tokens
+        .iter()
+        .find_map(|token| token.origin().span())
+        .or(closer)
+        .map_or_else(|| call.file(), Span::file);
+    let parse = parse_with_origins(
+        file,
+        sequence
+            .tokens
+            .iter()
+            .map(|token| (token.kind(), token.text(), token.origin())),
+        closer,
+        Fragment::Declarations,
+    )
+    .map_err(|error| internal(error.to_string()))?;
+    let problems = check(&parse, closer, call);
     if !problems.is_empty() {
         return Err(rejected(Rejection::Injection(problems)));
     }
@@ -109,18 +115,18 @@ pub(crate) fn inject(
         .last_injected()
         .unwrap_or(DeclId::ComptimeBlock(block));
     let inserted = construction.with_program_store(|ast| -> Result<_, AstError> {
-        let duplicates = duplicates(ast, &parse);
+        let duplicates = duplicates(ast, &parse, call);
         if !duplicates.is_empty() {
             return Ok(Err(duplicates));
         }
         let mut anchor = anchor;
         // Injected classes are refused by `check` until #336.
         let decls = lower_injected(&parse, ast, block, call)?;
-        for decl in decls {
+        for &decl in &decls {
             ast.insert_decl(decl, DeclPosition::After(anchor))?;
             anchor = decl;
         }
-        Ok(Ok(anchor))
+        Ok(Ok((anchor, decls)))
     });
     match inserted {
         None => Err(internal(
@@ -130,7 +136,15 @@ pub(crate) fn inject(
             "the injection cannot edit the program store: {error}"
         ))),
         Some(Ok(Err(duplicates))) => Err(rejected(Rejection::Injection(duplicates))),
-        Some(Ok(Ok(last))) => {
+        Some(Ok(Ok((last, decls)))) => {
+            // The functions and extern functions are lowered in their order
+            // in the CST.
+            let nodes = parse.source_file().syntax().children().filter(|node| {
+                cst::Function::can_cast(node.kind()) || cst::ExternDecl::can_cast(node.kind())
+            });
+            for (decl, node) in decls.into_iter().zip(nodes) {
+                construction.set_foreign_spans(decl, foreign_spans(&parse, &node));
+            }
             construction.set_last_injected(last);
             // The namespace changed: nothing derived before the injection is
             // read after it (decision 0014-transactions-and-compile-time-blocks,
@@ -152,19 +166,21 @@ pub(crate) fn with_injection_labels(
     db: &Database,
     diagnostics: Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
-    let injected = injected_functions(db.program_now(), None);
+    let injected = injected_functions(db, None);
     label_injected(db, &injected, diagnostics)
 }
 
-/// An injected function or extern function: its span (the tokens inside
-/// the literal), the block that injected it and the span of the `inject`
-/// call.
-pub(crate) type Injected = (Span, ComptimeBlockId, Span);
+/// An injected function or extern function: the spans of its tokens (its
+/// own span, then the runs of its tokens taken over from other literals,
+/// decision 0021-reflection, §8), the block that injected it and the span of
+/// the `inject` call.
+pub(crate) type Injected = (Vec<Span>, ComptimeBlockId, Span);
 
-/// The functions and extern functions attached to the file root of `ast`
-/// that were injected, by the block `by` if it is given, in their order in
-/// the root.
-pub(crate) fn injected_functions(ast: &Ast, by: Option<ComptimeBlockId>) -> Vec<Injected> {
+/// The functions and extern functions attached to the file root of the
+/// program as it stands that were injected, by the block `by` if it is
+/// given, in their order in the root.
+pub(crate) fn injected_functions(db: &Database, by: Option<ComptimeBlockId>) -> Vec<Injected> {
+    let ast = db.program_now();
     ast.decls()
         .filter(|decl| !matches!(decl, DeclId::ComptimeBlock(_)))
         .filter_map(|decl| {
@@ -173,9 +189,53 @@ pub(crate) fn injected_functions(ast: &Ast, by: Option<ComptimeBlockId>) -> Vec<
             if by.is_some_and(|by| by != block) {
                 return None;
             }
-            Some((provenance.span()?, block, call))
+            let spans = provenance
+                .span()
+                .into_iter()
+                .chain(db.construction().foreign_spans(decl))
+                .collect::<Vec<_>>();
+            (!spans.is_empty()).then_some((spans, block, call))
         })
         .collect()
+}
+
+/// The spans of the tokens of the declaration `node` of `parse` that lie
+/// outside the declaration's own span, merged into runs: tokens taken over
+/// from other literals (decision 0021-reflection, §8). Consecutive tokens
+/// of a run lie in the same file and in order.
+fn foreign_spans(parse: &Parse, node: &backseat_syntax::SyntaxNode) -> Vec<Span> {
+    let own = parse.span(node.text_range());
+    let mut runs: Vec<Span> = Vec::new();
+    let tokens = node
+        .descendants_with_tokens()
+        .filter_map(backseat_syntax::SyntaxElement::into_token);
+    for token in tokens {
+        let Some(span) = parse.span(token.text_range()) else {
+            continue;
+        };
+        if own.is_some_and(|own| contains(own, span)) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if continues(*run, span) => {
+                *run = Span::new(run.file(), run.range().cover(span.range()));
+            }
+            _ => runs.push(span),
+        }
+    }
+    runs
+}
+
+/// Whether `next` continues the run `run`: it lies in the same file, after
+/// it.
+fn continues(run: Span, next: Span) -> bool {
+    let after = run.range().end() <= next.range().start();
+    run.file() == next.file() && after
+}
+
+/// Whether `outer` contains `inner`.
+fn contains(outer: Span, inner: Span) -> bool {
+    outer.file() == inner.file() && outer.range().contains_range(inner.range())
 }
 
 /// `diagnostics` with the injection labels of [`with_injection_labels`] on
@@ -212,18 +272,20 @@ pub(crate) fn label_injected(
         .collect()
 }
 
-/// The injected function among `injected` whose span contains `label`.
+/// The injected function among `injected` one of whose spans contains
+/// `label`.
 pub(crate) fn injected_at(injected: &[Injected], label: Span) -> Option<&Injected> {
-    injected.iter().find(|(span, ..)| {
-        span.file() == label.file() && span.range().contains_range(label.range())
-    })
+    injected
+        .iter()
+        .find(|(spans, ..)| spans.iter().any(|&span| contains(span, label)))
 }
 
 /// The problems of the parsed tokens `parse` other than duplicates, of the
 /// first failing check: the syntax diagnostics, or the injected
 /// compile-time blocks, or the missing declaration (labeled on the closer
-/// of the literal, `closer`).
-fn check(parse: &Parse, closer: Option<Span>) -> Vec<InjectionProblem> {
+/// of the literal, `closer`). A label without a span is put on the `inject`
+/// call `call`.
+fn check(parse: &Parse, closer: Option<Span>, call: Span) -> Vec<InjectionProblem> {
     if !parse.diagnostics().is_empty() {
         return parse
             .diagnostics()
@@ -244,7 +306,7 @@ fn check(parse: &Parse, closer: Option<Span>) -> Vec<InjectionProblem> {
             InjectionProblem {
                 diagnostic: not_supported_yet(
                     "injecting compile-time blocks is not supported yet",
-                    file_span(parse, keyword),
+                    parse.span(keyword).unwrap_or(call),
                 )
                 .with_help("call the block's code from the injecting block instead"),
                 call_label: TOKENS_INJECTED_HERE,
@@ -264,7 +326,7 @@ fn check(parse: &Parse, closer: Option<Span>) -> Vec<InjectionProblem> {
             InjectionProblem {
                 diagnostic: not_supported_yet(
                     "injecting classes is not supported yet",
-                    file_span(parse, keyword),
+                    parse.span(keyword).unwrap_or(call),
                 ),
                 call_label: TOKENS_INJECTED_HERE,
             }
@@ -300,8 +362,9 @@ fn empty(closer: Option<Span>) -> InjectionProblem {
 /// function or class attached to the file root of `ast` declares, or an
 /// earlier one of the same call. Names of the built-in scope are no
 /// duplicates. A function that collides with a class is reported with the
-/// neutral message of owner preference 3 on #333.
-fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
+/// neutral message of owner preference 3 on #333. A name without a span is
+/// labeled on the `inject` call `call`.
+fn duplicates(ast: &Ast, parse: &Parse, call: Span) -> Vec<InjectionProblem> {
     // The span of the first declaration of each name, and whether it is a
     // class.
     let mut declared: HashMap<String, (Option<Span>, bool)> = HashMap::new();
@@ -325,7 +388,7 @@ fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
     names.sort_by_key(|name| name.text_range().start());
     let mut problems = Vec::new();
     for name in names {
-        let span = file_span(parse, name.text_range());
+        let span = parse.span(name.text_range()).unwrap_or(call);
         match declared.get(name.text()) {
             Some(&(first, is_class)) => {
                 let message = if is_class {
@@ -353,43 +416,4 @@ fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
         }
     }
     problems
-}
-
-/// The span in the file of `range`, a range of the CST `parse`.
-fn file_span(parse: &Parse, range: TextRange) -> Span {
-    let range = range.checked_add(parse.offset()).unwrap_or(range);
-    Span::new(parse.file(), range)
-}
-
-/// The span of the closer `` }` `` of a literal whose span is `literal`.
-fn closer_span(literal: Span) -> Span {
-    let range = literal.range();
-    let start = range
-        .end()
-        .checked_sub(TextSize::new(CLOSER_LENGTH))
-        .filter(|&start| start >= range.start())
-        .unwrap_or_else(|| range.start());
-    Span::new(literal.file(), TextRange::new(start, range.end()))
-}
-
-#[cfg(test)]
-mod tests {
-    use backseat_base::SourceMap;
-
-    use super::*;
-
-    #[test]
-    fn the_closer_is_the_end_of_the_literal() {
-        let mut sources = SourceMap::new();
-        let file = sources.add("a.bs", "`{ x }`").unwrap();
-        let span = |start, end| {
-            Span::new(
-                file,
-                TextRange::new(TextSize::new(start), TextSize::new(end)),
-            )
-        };
-        assert_eq!(closer_span(span(0, 7)), span(5, 7));
-        // A span shorter than a closer is kept.
-        assert_eq!(closer_span(span(3, 4)), span(3, 4));
-    }
 }

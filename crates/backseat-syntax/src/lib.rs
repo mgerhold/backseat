@@ -22,6 +22,9 @@
 //! `docs/decisions/0021-reflection.md`, §11). [`parse_with_splices`] is the
 //! formatter's parse mode for the contents of a literal, with splices as
 //! units, see [The parse mode with splices](#the-parse-mode-with-splices).
+//! [`parse_with_origins`] parses tokens that a splice put together from
+//! several places, each with its [`TokenOrigin`], see
+//! [Tokens with origins](#tokens-with-origins).
 //!
 //! # Lexer
 //!
@@ -779,6 +782,27 @@
 //! `}` or `` }` `` among the tokens is reported as "expected a member,
 //! found …".
 //!
+//! # Tokens with origins
+//!
+//! The tokens of a sequence that a splice created (decision 0021, §5, §8)
+//! are not a contiguous run of one file: a token taken over from another
+//! literal keeps the span where it was written, and a token that the splice
+//! created (an integer literal, a type's name) has the span of the splice.
+//! [`parse_with_origins`] parses such tokens, each with its [`TokenOrigin`]
+//! (its span, its literal and the splice that took it over or created it),
+//! as declarations or as members. The tokens are not lexed again, so two
+//! tokens side by side stay two tokens. The CST's ranges are mapped to
+//! spans by a [`SpanMap`] ([`Parse::span`], [`Parse::span_map`]):
+//!
+//! - a range from its first to its last token, if both were written in the
+//!   same literal in this order, maps to the span between them; otherwise
+//!   it maps to its first token's span;
+//! - an empty range at the end of the tokens maps to the end given to the
+//!   parse, such as the closing `` }` `` of the creating literal.
+//!
+//! The diagnostics of the parse are mapped the same way, so they point at
+//! the tokens' origins.
+//!
 //! # The parse mode with splices
 //!
 //! [`parse_with_splices`] lexes and parses a text as declarations or as
@@ -857,6 +881,7 @@ mod expression;
 mod lexer;
 mod literal;
 mod operator;
+mod origin;
 mod parser;
 mod syntax_kind;
 
@@ -867,8 +892,9 @@ pub use literal::IntLiteralDigits;
 pub use operator::{
     Associativity, Fixity, Operator, OperatorEnvironment, OperatorForm, Precedence,
 };
+pub use origin::{SpanMap, TokenOrigin};
 pub use parser::{
     Fragment, Parse, parse, parse_members, parse_structure, parse_tokens, parse_with_environment,
-    parse_with_splices,
+    parse_with_origins, parse_with_splices,
 };
 pub use syntax_kind::SyntaxKind;

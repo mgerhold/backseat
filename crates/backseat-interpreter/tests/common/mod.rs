@@ -1,5 +1,6 @@
 //! Helpers shared by the test targets that evaluate hand-built BIR: distinct spans, the stack
-//! entry of the entry frame, and the refusal of a host that does not support an intrinsic.
+//! entry of the entry frame, and the refusal of a host that does not support an intrinsic or
+//! splicing.
 
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_interpreter::{FrameInfo, Refusal};
@@ -24,4 +25,9 @@ pub(crate) fn unsupported(intrinsic: Intrinsic) -> Refusal {
         "{} is not supported by this host",
         intrinsic.name()
     ))
+}
+
+/// The refusal of a host that does not support splicing: a compiler bug.
+pub(crate) fn unsupported_splice() -> Refusal {
+    Refusal::Internal("splicing is not supported by this host".to_owned())
 }
