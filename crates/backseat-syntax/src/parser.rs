@@ -369,8 +369,8 @@ pub fn parse_with_origins<'text>(
     let tokens = lexed
         .tokens()
         .iter()
-        .map(|token| token.range())
         .zip(origins)
+        .map(|(token, origin)| (token.range(), token.kind().is_trivia(), origin))
         .collect();
     Ok(parse.with_map(SpanMap::with_origins(file, Origins::new(tokens, end))))
 }

@@ -1,0 +1,21 @@
+---
+source: crates/backseat-sema/tests/splices.rs
+expression: analyzed.rendered()
+---
+[E0057] Error: a negative value cannot be spliced: `-3`
+   ╭─[ splices.bs:2:30 ]
+   │
+ 2 │     `{ function f() ~> I32 { $(read_env(`{ N }`)) } }`
+   │                              ──────────┬─────────  
+   │                                        ╰─────────── cannot be spliced
+   │ 
+ 5 │ comptime {
+   │ ────┬───  
+   │     ╰───── evaluated at compile time here
+   │ 
+ 7 │     inject(make());
+   │            ───┬──  
+   │               ╰──── in `make`, called here
+   │ 
+   │ Help: the language has no unary minus yet
+───╯

@@ -1,0 +1,18 @@
+---
+source: crates/backseat-sema/tests/splices.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `unknown` in this file
+   ╭─[ splices.bs:2:8 ]
+   │
+ 2 │     `{ unknown }`
+   │        ───┬───  
+   │           ╰───── not declared
+   │ 
+ 5 │ comptime {
+   │ ────┬───  
+   │     ╰───── injected by this compile-time block
+ 6 │     inject(`{ function f() ~> I32 { $(body()) } }`);
+   │     ───────────────────────┬───────────────────────  
+   │                            ╰───────────────────────── injected here
+───╯

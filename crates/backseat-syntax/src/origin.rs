@@ -117,12 +117,14 @@ pub struct SpanMap {
 }
 
 /// The origins of the tokens of a CST, and the span that stands for the
-/// end of the tokens: an empty range after the last token is the empty span
-/// at its start.
+/// end of the tokens.
 #[derive(Debug)]
 pub(crate) struct Origins {
     /// The range of each token in the CST with its origin, in order.
     tokens: Vec<(TextRange, TokenOrigin)>,
+    /// The end of the last token that is not trivia, in the CST, and its
+    /// origin; `None` if every token is trivia.
+    last: Option<(TextSize, TokenOrigin)>,
     /// The span that stands for the end of the tokens, for example the
     /// closer `` }` `` of a literal.
     end: Option<Span>,
@@ -130,9 +132,43 @@ pub(crate) struct Origins {
 
 impl Origins {
     /// The origins `tokens` of the tokens, each with its range in the CST,
-    /// in order, and the span `end` that stands for the end of the tokens.
-    pub(crate) const fn new(tokens: Vec<(TextRange, TokenOrigin)>, end: Option<Span>) -> Self {
-        Self { tokens, end }
+    /// whether it is trivia and its origin, in order, and the span `end`
+    /// that stands for the end of the tokens.
+    pub(crate) fn new(tokens: Vec<(TextRange, bool, TokenOrigin)>, end: Option<Span>) -> Self {
+        let last = tokens
+            .iter()
+            .rev()
+            .find(|(_, trivia, _)| !trivia)
+            .map(|&(range, _, origin)| (range.end(), origin));
+        Self {
+            tokens: tokens
+                .into_iter()
+                .map(|(range, _, origin)| (range, origin))
+                .collect(),
+            last,
+            end,
+        }
+    }
+
+    /// Whether the empty range at `offset` is at the end of the tokens in
+    /// the sense of the owner's rule on #335 (preference 1): only trivia
+    /// follows it, and the last token that is not trivia does not lie in
+    /// the literal whose closer is the end, for example because a splice
+    /// took it over from another literal. A sequence of a literal as
+    /// written keeps the position after its last token, as before.
+    fn at_end(&self, offset: TextSize) -> bool {
+        let Some(end) = self.end else {
+            return false;
+        };
+        match self.last {
+            None => true,
+            Some((last_end, origin)) => {
+                offset >= last_end
+                    && !origin.literal.is_some_and(|literal| {
+                        literal.file() == end.file() && literal.range().contains_range(end.range())
+                    })
+            }
+        }
     }
 
     /// The token whose range contains `offset`, with its range.
@@ -151,6 +187,9 @@ impl Origins {
         let Some((first_range, first)) = self.at(range.start()) else {
             return self.end;
         };
+        if range.is_empty() && self.at_end(range.start()) {
+            return self.end;
+        }
         if range.is_empty() {
             return first.span.map(|span| {
                 Span::new(
@@ -243,9 +282,11 @@ impl SpanMap {
     ///   if that token has none, the first span among its tokens);
     /// - a range inside one token whose span has the token's length keeps
     ///   its offsets inside the token;
-    /// - an empty range is the empty span at its place in its token;
-    /// - a range at the end of the tokens is the span of the end given with
-    ///   the tokens;
+    /// - an empty range is the empty span at its place in its token, except
+    ///   at the end of the tokens: after the last token that is not trivia,
+    ///   if that token does not lie in the literal of the end given with the
+    ///   tokens, or if there is none, and after all tokens, it is the empty
+    ///   span at the start of the end (owner preference 1 on #335);
     /// - a range none of whose tokens has a span has none.
     #[must_use]
     pub fn span(&self, range: TextRange) -> Option<Span> {
