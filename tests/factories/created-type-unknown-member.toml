@@ -1,0 +1,12 @@
+# A path to a name that is no static function of a created type is `E0059`, with the type's
+# printed name (decision 0022-factories-and-identity, §6, §11).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0059"
+message = "no static function `nothing` in class `class@2:5`"
+line = 13
+column = 8

@@ -1,0 +1,9 @@
+# A static function of a created type, with a `comptime` expression keyed by (type, site), called
+# at compile time; `static-function-at-runtime` calls it at runtime with the same result,
+# and both are interpreted as well (decision 0022-factories-and-identity, §6).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

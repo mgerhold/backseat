@@ -832,3 +832,86 @@ fn dumps_llvm_ir_of_classes_program() {
     }
     assert!(!ir.contains("%Point"), "{ir}");
 }
+
+/// A factory whose created types have a static function with a `comptime` expression; `first`
+/// calls it on one created type, `main` on another and calls `first` (#337).
+const STATIC_FACTORY_PROGRAM: &str = "function Box(T: Type) ~> Type {
+    class {
+        value: T;
+
+        function get() ~> I32 {
+            comptime field_count(This)
+        }
+    }
+}
+
+function first() ~> I32 {
+    Box(I32)::get()
+}
+
+function main() ~> I32 {
+    comptime let B = Box(Unit);
+    B::get();
+    first()
+}
+";
+
+#[test]
+fn dumps_bir_of_static_functions_of_created_types() {
+    // The static functions of the created types that the program calls at runtime are lowered
+    // after the declared functions, named with their type, always numbered (decision
+    // 0022-factories-and-identity, §6, §9, §10).
+    let dump = dump_program("factory.bs", STATIC_FACTORY_PROGRAM, &["bir"]);
+    insta::assert_snapshot!(dump);
+    for expected in [
+        "function fn3 class@2:5#1::get() ~> I32 {",
+        "function fn4 class@2:5#2::get() ~> I32 {",
+    ] {
+        assert!(dump.contains(expected), "{expected}:\n{dump}");
+    }
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_of_static_functions_of_created_types() {
+    // The `comptime` expression in `get` is a unit per created type, named with the type
+    // (decision 0022-factories-and-identity, §6, §10).
+    let dump = dump_program("factory.bs", STATIC_FACTORY_PROGRAM, &["bir", "--comptime"]);
+    insta::assert_snapshot!(dump);
+    for expected in [
+        "function class@2:5#1::comptime@6:13() ~> I32 {",
+        "function class@2:5#2::comptime@6:13() ~> I32 {",
+    ] {
+        assert!(dump.contains(expected), "{expected}:\n{dump}");
+    }
+}
+
+#[test]
+fn dumps_llvm_ir_of_static_functions_of_created_types() {
+    // Internal functions with the symbols `class@L:C#n::get` (decision
+    // 0022-factories-and-identity, §6, §9).
+    let ir = dump_program("factory.bs", STATIC_FACTORY_PROGRAM, &["llvm-ir"]);
+    insta::assert_snapshot!(ir);
+    for expected in [
+        "define internal i32 @\"class@2:5#1::get\"()",
+        "define internal i32 @\"class@2:5#2::get\"()",
+    ] {
+        assert!(ir.contains(expected), "{expected}:\n{ir}");
+    }
+}
+
+#[test]
+fn dumps_bir_of_the_identity_fixture_with_a_single_get() {
+    // Both analyses of `probe` bind the same type to `A`, so the program has one `get`
+    // (decision 0019, §14; decision 0022-factories-and-identity, §7).
+    let dump = dump_program(
+        "identity.bs",
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/factories/identity-after-injection.bs"
+        ))
+        .unwrap(),
+        &["bir"],
+    );
+    insta::assert_snapshot!(dump);
+    assert_eq!(dump.matches("::get() ~> I32 {").count(), 1, "{dump}");
+}

@@ -1,0 +1,18 @@
+function Box(T: Type) ~> Type {
+    class {
+        function get() ~> I32 {
+            unit
+        }
+
+        function never() ~> I32 {
+            unit
+        }
+    }
+}
+
+function main() ~> I32 {
+    comptime let A = Box(I32);
+    comptime let B = Box(I32);
+    A::get();
+    B::get()
+}

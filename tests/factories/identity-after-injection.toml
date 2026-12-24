@@ -1,8 +1,8 @@
-# The identity fixture of decision 0019, §14, with `same_type` in place of the static function
-# `get`, which is not callable yet: `probe` is analyzed during the block's run and again in the
-# constructed program, which reuses the logged type (decision 0022-factories-and-identity, §7).
-# The `backseat-sema` test `an_analysis_after_an_injection_reuses_the_logged_type` checks that one
-# type is created.
+# The identity fixture of decision 0019, §14: `probe` is analyzed during the block's run and again
+# in the constructed program, which reuses the logged type (decision 0022-factories-and-identity,
+# §7), and calls its static function `get` at runtime. The `backseat-sema` test
+# `an_analysis_after_an_injection_reuses_the_logged_type` checks that one type and one `get` are
+# created.
 
 [compile]
 outcome = "success"

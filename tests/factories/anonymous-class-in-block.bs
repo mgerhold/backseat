@@ -1,0 +1,13 @@
+comptime {
+    class {
+        Value: I32;
+
+        function get() ~> I32 {
+            missing
+        }
+    };
+}
+
+function main() ~> I32 {
+    0
+}

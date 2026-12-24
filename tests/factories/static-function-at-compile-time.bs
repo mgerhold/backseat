@@ -1,0 +1,18 @@
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+        other: T;
+
+        function count() ~> I32 {
+            comptime field_count(This)
+        }
+
+        function twice() ~> I32 {
+            This::count()
+        }
+    }
+}
+
+function main() ~> I32 {
+    comptime Box(Unit)::twice()
+}

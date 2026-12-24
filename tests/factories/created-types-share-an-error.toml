@@ -1,0 +1,13 @@
+# The body of `get` is checked for both created types and has the same error in each: it is
+# reported once, with the note "in `get` of `class@2:5#1`". The body of `never` is never requested,
+# so its error is not reported (decision 0022-factories-and-identity, §6).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0012"
+message = "mismatched types: expected `I32`, found `Unit`"
+line = 4
+column = 13

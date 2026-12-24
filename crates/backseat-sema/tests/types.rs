@@ -674,23 +674,39 @@ fn a_cycle_closed_twice_is_reported_once_as_detected() {
 
 #[test]
 fn header_sites_nest_under_the_nesting_limit() {
-    // The site of `f` calls `Pick`, which calls `g`, whose header site calls `Inner`. Before
-    // #337, the `comptime let` of `Pick` was a site of its own, one more level, and the program
-    // was `E0044` with a nesting limit of 1. `Pick` is compile-time-only, so its `comptime let`
-    // is now evaluated per call, as part of the site of `f`, and is no level of its own (decision
-    // 0022-factories-and-identity, §1); the header site of `g` is evaluated at the root.
-    let text = "function Inner() ~> Type { I32 }\n\
-                function g(x: Inner()) ~> I32 { x }\n\
-                function Pick() ~> Type { comptime let y = g(1); I32 }\n\
-                function f(x: Pick()) ~> I32 { x }\n\
-                function main() ~> I32 { f(1) }\n";
-    let analyzed = Analyzed::parse("types.bs", text);
-    analyzed.assert_builds();
-    let mut analyzed = Analyzed::parse("types.bs", text);
-    analyzed.db.set_execution_policy(ExecutionPolicy {
-        max_evaluation_nesting: 1,
-        ..ExecutionPolicy::default()
-    });
+    // The site of `f` calls `Pick`, whose body evaluates a site that calls `g`, whose header
+    // site calls `Inner`: with `h`, which is not compile-time-only, its `comptime let` is a site
+    // of its own, one more level, and the program is `E0044` with a nesting limit of 1.
+    let nested = "function Inner() ~> Type { I32 }\n\
+                  function g(x: Inner()) ~> I32 { x }\n\
+                  function h() ~> I32 { comptime let y = g(1); comptime y }\n\
+                  function Pick() ~> Type { h(); I32 }\n\
+                  function f(x: Pick()) ~> I32 { x }\n\
+                  function main() ~> I32 { f(1) }\n";
+    // Before #337, the `comptime let` directly in `Pick` was such a site too. `Pick` is
+    // compile-time-only, so its `comptime let` is now evaluated per call, as part of the site of
+    // `f`, and is no level of its own (decision 0022-factories-and-identity, §1); the header site
+    // of `g` is evaluated at the root, so the program is valid with the same limit.
+    let per_call = "function Inner() ~> Type { I32 }\n\
+                    function g(x: Inner()) ~> I32 { x }\n\
+                    function Pick() ~> Type { comptime let y = g(1); I32 }\n\
+                    function f(x: Pick()) ~> I32 { x }\n\
+                    function main() ~> I32 { f(1) }\n";
+    let limited = |text: &str| {
+        let mut analyzed = Analyzed::parse("types.bs", text);
+        analyzed.db.set_execution_policy(ExecutionPolicy {
+            max_evaluation_nesting: 1,
+            ..ExecutionPolicy::default()
+        });
+        analyzed
+    };
+    for text in [nested, per_call] {
+        Analyzed::parse("types.bs", text).assert_builds();
+    }
+    let analyzed = limited(nested);
+    assert_eq!(analyzed.codes(), ["E0044"], "{}", analyzed.rendered());
+    insta::assert_snapshot!(analyzed.rendered());
+    let analyzed = limited(per_call);
     assert_eq!(
         analyzed.codes(),
         Vec::<&str>::new(),

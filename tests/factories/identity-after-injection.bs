@@ -1,12 +1,14 @@
 function Box(T: Type) ~> Type {
     class {
-        value: T;
+        function get() ~> I32 {
+            1
+        }
     }
 }
 
 function probe() ~> I32 {
     comptime let A = Box(I32);
-    comptime same_type(A, A)
+    A::get()
 }
 
 comptime {

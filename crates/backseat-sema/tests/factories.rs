@@ -503,3 +503,292 @@ function main() ~> I32 {
         ["this type is only known when the class is created"]
     );
 }
+
+#[test]
+fn paths_with_an_anonymous_this_in_static_function_bodies_are_valid() {
+    // Decision 0022, Examples, amended by owner preference 1 on #337: the bodies are checked per
+    // created type, so `This` is known there, also in the compile-time-only `Me`.
+    let counter = "function Counter() ~> Type {
+    class {
+        function one() ~> I32 {
+            1
+        }
+
+        function again() ~> I32 {
+            This::one()
+        }
+
+        function Me() ~> Type {
+            This::Same()
+        }
+
+        function Same() ~> Type {
+            This
+        }
+    }
+}
+";
+    for (main, value) in [
+        (
+            "    comptime let C = Counter();\n    comptime same_type(C::Me(), C)\n",
+            1,
+        ),
+        ("    comptime let C = Counter();\n    C::again()\n", 1),
+        ("    comptime Counter()::again()\n", 1),
+    ] {
+        let analyzed = Analyzed::new(&format!("{counter}\nfunction main() ~> I32 {{\n{main}}}\n"));
+        analyzed.assert_builds();
+        assert_eq!(analyzed.main(), Value::I32(value), "{main}");
+    }
+}
+
+#[test]
+fn a_static_function_of_a_created_type_can_be_called_at_runtime() {
+    // A call on the left of `::` is a site in runtime code; `get` is lowered with the program.
+    let analyzed = Analyzed::new(&format!(
+        "{}\nfunction main() ~> I32 {{\n    Box(I32)::get()\n}}\n",
+        BOX.replace(
+            "        value: T;\n",
+            "        value: T;\n\n        function get() ~> I32 {\n            7\n        }\n"
+        )
+    ));
+    analyzed.assert_builds();
+    assert_eq!(analyzed.main(), Value::I32(7));
+}
+
+#[test]
+fn each_created_type_evaluates_the_sites_of_its_static_functions() {
+    // `comptime field_count(This)` is keyed by (type, site): each type that requests `count` has
+    // its own unit, named with the type (decision 0022-factories-and-identity, §6, §10). `#2` is
+    // the type of `inner`, created by the unit of `B` before `B`'s own type; its `count` is
+    // never requested.
+    let analyzed = Analyzed::new(
+        "function Make(T: Type) ~> Type {
+    class {
+        value: T;
+
+        function count() ~> I32 {
+            comptime field_count(This)
+        }
+    }
+}
+
+function Wide() ~> Type {
+    class {
+        a: I32;
+        b: I32;
+        inner: Make(I32);
+    }
+}
+
+function main() ~> I32 {
+    comptime let A = Make(I32);
+    comptime let B = Make(Wide());
+    A::count();
+    comptime B::count()
+}
+",
+    );
+    analyzed.assert_builds();
+    assert_eq!(analyzed.main(), Value::I32(1));
+    let units: Vec<String> = analyzed
+        .db
+        .evaluation_units()
+        .unwrap()
+        .iter()
+        .map(|unit| unit.name().to_owned())
+        .filter(|name| name.contains("::"))
+        .collect();
+    assert_eq!(
+        units,
+        ["class@2:5#1::comptime@6:13", "class@2:5#3::comptime@6:13"]
+    );
+}
+
+#[test]
+fn unknown_members_of_created_types_are_e0059() {
+    let analyzed = Analyzed::new(&format!(
+        "{}\nfunction main() ~> I32 {{\n    comptime let A = Box(I32);\n    A::value();\n    \
+         A::nothing()\n}}\n",
+        BOX.replace(
+            "        value: T;\n",
+            "        value: T;\n\n        function get() ~> I32 {\n            1\n        }\n"
+        )
+    ));
+    assert_eq!(
+        analyzed.reported(),
+        [
+            (
+                "E0059".to_owned(),
+                "no static function `value` in class `class@2:5`".to_owned(),
+                (13, 8)
+            ),
+            (
+                "E0059".to_owned(),
+                "no static function `nothing` in class `class@2:5`".to_owned(),
+                (14, 8)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn this_at_runtime_in_a_static_function_of_a_created_type_is_e0048() {
+    let analyzed = Analyzed::new(
+        "function Box(T: Type) ~> Type {
+    class {
+        function get() ~> I32 {
+            This;
+            1
+        }
+    }
+}
+
+function main() ~> I32 {
+    Box(I32)::get()
+}
+",
+    );
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0048");
+    assert_eq!(analyzed.labels(diagnostic).0, (4, 13));
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn identical_diagnostics_of_several_created_types_are_reported_once() {
+    // `get` is requested for both types and has the same error in each: it is reported once,
+    // with the note naming the first type. `never` is never requested, so its error is not
+    // reported (decision 0022-factories-and-identity, §6).
+    let analyzed = Analyzed::new(
+        "function Box(T: Type) ~> Type {
+    class {
+        function get() ~> I32 {
+            unit
+        }
+
+        function never() ~> I32 {
+            unit
+        }
+    }
+}
+
+function main() ~> I32 {
+    comptime let A = Box(I32);
+    comptime let B = Box(I32);
+    A::get();
+    B::get()
+}
+",
+    );
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0012");
+    assert_eq!(analyzed.labels(diagnostic).0, (4, 13));
+    assert_eq!(diagnostic.notes(), ["in `get` of `class@2:5#1`"]);
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn recursive_compile_time_code_in_a_compile_time_only_function_exceeds_the_call_depth() {
+    // The `comptime` code of a compile-time-only function runs per call (decision
+    // 0022-factories-and-identity, §1), so recursion through it is a deep call stack, bounded by
+    // the call-depth limit (`E0043`), not a nesting of sites.
+    for text in [
+        "function Loop(T: Type) ~> Type {\n    comptime let U = Loop(T);\n    U\n}\n\n\
+         function main() ~> I32 {\n    comptime field_count(Loop(I32))\n}\n",
+        "function size(T: Type) ~> I32 {\n    comptime size(T)\n}\n\n\
+         function main() ~> I32 {\n    comptime size(I32)\n}\n",
+    ] {
+        let analyzed = Analyzed::new(text);
+        assert_eq!(analyzed.codes(), ["E0043"], "{}", analyzed.rendered());
+    }
+}
+
+#[test]
+fn anonymous_classes_in_compile_time_blocks_are_checked() {
+    // Regression test: the members of an anonymous class in a module-level or class-level
+    // compile-time block were neither name-checked (`E0005`) nor checked against the naming
+    // convention (`E0055`).
+    for text in [
+        "comptime {
+    class {
+        Value: I32;
+
+        function Get() ~> I32 {
+            missing
+        }
+    };
+}
+
+function main() ~> I32 {
+    0
+}
+",
+        "class Holder {
+    comptime {
+        class {
+            Value: I32;
+
+            function Get() ~> I32 {
+                missing
+            }
+        };
+    }
+}
+
+function main() ~> I32 {
+    0
+}
+",
+    ] {
+        let analyzed = Analyzed::new(text);
+        let reported: Vec<(String, String)> = analyzed
+            .reported()
+            .into_iter()
+            .map(|(code, message, _)| (code, message))
+            .collect();
+        assert_eq!(
+            reported,
+            [
+                (
+                    "E0055".to_owned(),
+                    "field `Value` must start with a lowercase letter".to_owned()
+                ),
+                (
+                    "E0055".to_owned(),
+                    "static function `Get` must start with a lowercase letter".to_owned()
+                ),
+                (
+                    "E0005".to_owned(),
+                    "cannot find `missing` in this file".to_owned()
+                ),
+            ],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn names_in_diagnostics_are_printed_as_they_stand_after_the_analysis() {
+    // Regression test: the block's diagnostic is found before `main` creates the second type of
+    // the class expression, so a name formatted when the diagnostic was created lacked the `#1`
+    // that the second type adds (decision 0020 §11, decision 0022-factories-and-identity, §9).
+    let program = |main: &str| {
+        format!(
+            "{BOX}\ncomptime {{\n    FieldType(Box(I32), 5);\n}}\n\nfunction main() ~> I32 {{\n    \
+             {main}\n}}\n"
+        )
+    };
+    for (main, name) in [
+        ("comptime field_count(Box(Unit))", "class@2:5#1"),
+        ("0", "class@2:5"),
+    ] {
+        let analyzed = Analyzed::new(&program(main));
+        let diagnostic = analyzed.single();
+        assert_eq!(diagnostic.code().unwrap().as_str(), "E0056");
+        assert_eq!(
+            diagnostic.message(),
+            format!("field index 5 is out of range for `{name}`, which has 1 field")
+        );
+    }
+}

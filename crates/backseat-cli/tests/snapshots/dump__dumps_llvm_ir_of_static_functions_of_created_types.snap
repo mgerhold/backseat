@@ -1,0 +1,83 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: ir
+---
+; ModuleID = 'factory.bs'
+source_filename = "factory.bs"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu"
+
+define internal void @Box() {
+start:
+  call void @llvm.trap()
+  unreachable
+}
+
+define internal i32 @first() {
+start:
+  %_0 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %call = call i32 @"class@2:5#1::get"()
+  store i32 %call, ptr %_0, align 4
+  br label %bb1
+
+bb1:                                              ; preds = %bb0
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define internal i32 @backseat.main() {
+start:
+  %_0 = alloca i32, align 4
+  %_1 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %call = call i32 @"class@2:5#2::get"()
+  store i32 %call, ptr %_1, align 4
+  br label %bb1
+
+bb1:                                              ; preds = %bb0
+  %call1 = call i32 @first()
+  store i32 %call1, ptr %_0, align 4
+  br label %bb2
+
+bb2:                                              ; preds = %bb1
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define internal i32 @"class@2:5#1::get"() {
+start:
+  %_0 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  store i32 1, ptr %_0, align 4
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define internal i32 @"class@2:5#2::get"() {
+start:
+  %_0 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  store i32 1, ptr %_0, align 4
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+; Function Attrs: cold noreturn nounwind memory(inaccessiblemem: write)
+declare void @llvm.trap() #0
+
+define i32 @main() {
+start:
+  %result = call i32 @backseat.main()
+  ret i32 %result
+}
+
+attributes #0 = { cold noreturn nounwind memory(inaccessiblemem: write) }
