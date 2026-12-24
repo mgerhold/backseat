@@ -8,7 +8,7 @@ use backseat_base::Span;
 use crate::id::{BlockId, FuncId, LocalId};
 use crate::intrinsic::Intrinsic;
 use crate::program::{Function, LocalDecl};
-use crate::ty::{Constant, Type};
+use crate::ty::{Constant, SpliceLiteral, Type};
 
 /// A memory location that can be read or assigned.
 ///
@@ -196,6 +196,25 @@ impl Terminator {
         })
     }
 
+    /// Creates the terminator
+    /// `destination = splice literal(args) on_return target` for the
+    /// evaluation of the token-sequence literal with splices `literal`,
+    /// without a source span.
+    #[must_use]
+    pub const fn splice(
+        literal: SpliceLiteral,
+        args: Vec<Operand>,
+        destination: Place,
+        target: BlockId,
+    ) -> Self {
+        Self::new(TerminatorKind::Splice {
+            literal,
+            args,
+            destination,
+            target,
+        })
+    }
+
     /// Returns the terminator with its source span set to `span`.
     #[must_use]
     pub const fn with_span(mut self, span: Span) -> Self {
@@ -252,6 +271,29 @@ pub enum TerminatorKind {
         /// return type.
         destination: Place,
         /// The block executed after the intrinsic returns.
+        target: BlockId,
+    },
+    /// Evaluates the token-sequence literal with splices `literal` (decision
+    /// 0021-reflection, §5): the host creates a new token sequence from the
+    /// literal's tokens with the values `args` of its splices, in order, in
+    /// place of the splices, stores its handle in `destination` and
+    /// continues at `target`.
+    ///
+    /// Like an [`Intrinsic`](Self::Intrinsic), it is executed by the
+    /// interpreter in one step without a frame, through a host method, and
+    /// native code generation lowers it as a trap. It is a terminator kind
+    /// of its own rather than an intrinsic, so that no name in source code
+    /// denotes it: the built-in scope lists the intrinsics, and a literal
+    /// is the only way to splice.
+    Splice {
+        /// The literal whose splices `args` are the values of.
+        literal: SpliceLiteral,
+        /// The values of the splices, in source order, each an `I32`, a
+        /// `TokenSequence` or a `Type`.
+        args: Vec<Operand>,
+        /// Receives the new token sequence; its type is `TokenSequence`.
+        destination: Place,
+        /// The block executed after the sequence is created.
         target: BlockId,
     },
 }
@@ -341,6 +383,23 @@ mod tests {
         assert_eq!(copy.ty(&function), Some(Type::TokenSequence));
         assert_eq!(copy.to_string(), "copy %1");
         assert_eq!(Operand::Copy(LocalId::new(2).into()).ty(&function), None);
+    }
+
+    #[test]
+    fn splice_terminators_name_their_literal() {
+        let terminator = Terminator::splice(
+            SpliceLiteral::new(2),
+            vec![Constant::I32(1).into()],
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(1),
+        );
+        assert_eq!(terminator.span, None);
+        assert!(matches!(
+            terminator.kind,
+            TerminatorKind::Splice { literal, .. } if literal == SpliceLiteral::new(2)
+        ));
+        assert_eq!(SpliceLiteral::new(2).index(), 2);
+        assert_eq!(SpliceLiteral::new(2).to_string(), "literal2");
     }
 
     #[test]

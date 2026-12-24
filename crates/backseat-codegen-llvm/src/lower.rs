@@ -525,7 +525,8 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
 /// Whether `function` involves a compile-time-only type, `TokenSequence` (decision 0016, §2) or
 /// `Type` (decision 0020, §6): its return type, a parameter or another local has the type, or a
 /// statement or terminator uses a constant of it; or whether it calls an intrinsic, which is
-/// compile-time-only (decision 0015, §5). Such a function is lowered with a body that traps.
+/// compile-time-only (decision 0015, §5), or splices (decision 0021, §5). Such a function is
+/// lowered with a body that traps.
 fn is_compile_time_only(function: &Function) -> bool {
     let is_tokens = |operand: &Operand| {
         matches!(
@@ -551,7 +552,7 @@ fn is_compile_time_only(function: &Function) -> bool {
                         TerminatorKind::Call { callee, args, .. } => {
                             is_tokens(callee) || args.iter().any(is_tokens)
                         }
-                        TerminatorKind::Intrinsic { .. } => true,
+                        TerminatorKind::Intrinsic { .. } | TerminatorKind::Splice { .. } => true,
                     })
         })
 }
@@ -711,6 +712,13 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
             TerminatorKind::Intrinsic { intrinsic, .. } => {
                 return Err(internal(format!(
                     "the call of the intrinsic {intrinsic} cannot be lowered"
+                )));
+            }
+            // A function that splices creates a token sequence and is lowered
+            // as a trap.
+            TerminatorKind::Splice { literal, .. } => {
+                return Err(internal(format!(
+                    "the splice of {literal} cannot be lowered"
                 )));
             }
         }

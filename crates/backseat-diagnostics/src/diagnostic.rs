@@ -236,6 +236,21 @@ impl Diagnostic {
         self
     }
 
+    /// The diagnostic with the span of every label, the primary label and
+    /// the secondary labels, replaced by `map` of it. Used where a stage
+    /// reports positions that a later step maps to the source, such as the
+    /// tokens of a token sequence that come from several places.
+    #[must_use]
+    pub fn map_spans(mut self, mut map: impl FnMut(Span) -> Span) -> Self {
+        if let Some(label) = &mut self.primary_label {
+            label.span = map(label.span);
+        }
+        for label in &mut self.secondary_labels {
+            label.span = map(label.span);
+        }
+        self
+    }
+
     /// The severity.
     #[must_use]
     pub const fn severity(&self) -> Severity {

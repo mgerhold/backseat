@@ -1185,6 +1185,7 @@ mod path;
 mod resolve;
 mod runtime;
 mod scope;
+mod splice;
 mod tokens;
 mod ty;
 mod typeck;
@@ -1201,4 +1202,5 @@ pub use environment::Environment;
 pub use evaluation::{
     Canceled, EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError,
 };
+pub use tokens::SequenceToken;
 pub use ty::Type;

@@ -195,6 +195,11 @@ pub(crate) struct Construction {
     /// its next injection is inserted (decision
     /// 0014-transactions-and-compile-time-blocks, §8, step 3).
     last_injected: Cell<Option<DeclId>>,
+    /// The spans of the tokens of each injected declaration that lie
+    /// outside its own span, taken over from other literals (decision
+    /// 0021-reflection, §8), so that diagnostics there get the injection
+    /// labels too.
+    foreign_spans: RefCell<HashMap<DeclId, Vec<Span>>>,
     /// The constructed program and the outcomes of all blocks, once the
     /// action has run to its end.
     finished: OnceLock<(Ast, Vec<BlockOutcome>)>,
@@ -240,6 +245,25 @@ impl Construction {
     /// injected.
     pub(crate) fn set_last_injected(&self, decl: DeclId) {
         self.last_injected.set(Some(decl));
+    }
+
+    /// Records the spans `spans` of the tokens of the injected declaration
+    /// `decl` that lie outside its own span.
+    pub(crate) fn set_foreign_spans(&self, decl: DeclId, spans: Vec<Span>) {
+        if !spans.is_empty() {
+            self.foreign_spans.borrow_mut().insert(decl, spans);
+        }
+    }
+
+    /// The spans of the tokens of the injected declaration `decl` that lie
+    /// outside its own span (see
+    /// [`set_foreign_spans`](Self::set_foreign_spans)).
+    pub(crate) fn foreign_spans(&self, decl: DeclId) -> Vec<Span> {
+        self.foreign_spans
+            .borrow()
+            .get(&decl)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Applies `edit` to the program store while the action runs, or
@@ -487,7 +511,7 @@ fn detached_diagnostics(
     block: ComptimeBlockId,
 ) -> Result<Vec<Diagnostic>, Canceled> {
     let program = db.program_now();
-    let injected = injected_functions(program, Some(block));
+    let injected = injected_functions(db, Some(block));
     if injected.is_empty() {
         return Ok(Vec::new());
     }

@@ -239,7 +239,12 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                 // The operand of a `comptime` expression is a compile-time
                 // context.
                 Some(Expr::Comptime { .. }) => walk.skip_children(),
-                Some(Expr::TokenSequence(_)) => body.operations.push(Operation::Literal(id)),
+                // The literal is reported; its splices are not reported
+                // again (decision 0021-reflection, §4).
+                Some(Expr::TokenSequence(_)) => {
+                    body.operations.push(Operation::Literal(id));
+                    walk.skip_children();
+                }
                 Some(Expr::Name(_)) => {
                     if let Some(Definition::BuiltinType(_) | Definition::Class(_)) =
                         db.resolve_name_now(id)

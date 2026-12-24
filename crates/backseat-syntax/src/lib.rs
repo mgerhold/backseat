@@ -857,6 +857,7 @@ mod expression;
 mod lexer;
 mod literal;
 mod operator;
+mod origin;
 mod parser;
 mod syntax_kind;
 
@@ -867,8 +868,9 @@ pub use literal::IntLiteralDigits;
 pub use operator::{
     Associativity, Fixity, Operator, OperatorEnvironment, OperatorForm, Precedence,
 };
+pub use origin::{SpanMap, TokenOrigin};
 pub use parser::{
     Fragment, Parse, parse, parse_members, parse_structure, parse_tokens, parse_with_environment,
-    parse_with_splices,
+    parse_with_origins, parse_with_splices,
 };
 pub use syntax_kind::SyntaxKind;

@@ -114,10 +114,10 @@ use backseat_ast::{
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{
-    EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Refusal, Stopped,
-    TokenSequenceHandle, Value,
+    EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Refusal, SpliceLiteral,
+    Stopped, TokenSequenceHandle, Value,
 };
-use backseat_ir::{FuncId, Function};
+use backseat_ir::{Constant, FuncId, Function};
 
 use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
 use crate::chain::chain_note;
@@ -130,6 +130,7 @@ use crate::resolve::{callable_name, node_span, with_primary};
 use crate::scope::{
     Anchor, Context, Owner, field_types, header_types, is_called, program_functions, site_expr,
 };
+use crate::splice;
 use crate::ty::{Callable, Type};
 use crate::typeck::owner_roots;
 use crate::walk::{ExprWalk, WalkEvent};
@@ -2797,6 +2798,17 @@ impl Host for SemaHost<'_> {
     /// [`inject::inject`]) and records why it rejects a request.
     fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
         inject::inject(self.db, self.block, tokens, call).map_err(|failure| self.refuse(failure))
+    }
+
+    /// Creates the token sequence of an evaluation of a literal with
+    /// splices (see [`splice::splice`]) and records why it rejects a
+    /// request.
+    fn splice(
+        &self,
+        literal: SpliceLiteral,
+        values: &[Constant],
+    ) -> Result<TokenSequenceHandle, HostError> {
+        splice::splice(self.db, literal, values).map_err(|failure| self.refuse(failure))
     }
 }
 

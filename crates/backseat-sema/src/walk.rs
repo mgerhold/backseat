@@ -30,7 +30,8 @@ pub(crate) enum WalkEvent {
 /// children of an expression are visited in source order: the callee of a
 /// call, then its arguments; the operand of a `comptime` expression; the
 /// expressions of the statements of an unsafe block, then its tail
-/// (decision 0017-first-output-slice, §5). A `comptime let` statement in an
+/// (decision 0017-first-output-slice, §5); the expressions of the splices
+/// of a token-sequence literal (decision 0021-reflection, §4). A `comptime let` statement in an
 /// unsafe block, which the parser rejects and lowering never produces, is
 /// not visited. An ID
 /// that does not denote an expression of the AST (from erroneous source) is
@@ -105,15 +106,26 @@ impl Iterator for ExprWalk<'_> {
                             .extend(children.iter().rev().map(|&child| WalkEvent::Enter(child)));
                     }
                 }
-                // The splices of a literal are checked by #335 and anonymous
-                // classes by #337; until then, they have no children in the
-                // walk. The left side of a path is a type position, which the
-                // scopes walk as an owner of its own.
+                // The expressions of the splices of a literal, in source order
+                // (decision 0021-reflection, §4); the splices of a nested
+                // literal are tokens of this one.
+                Some(Expr::TokenSequence(tokens)) => {
+                    self.pending.extend(
+                        tokens
+                            .splices()
+                            .iter()
+                            .rev()
+                            .map(|splice| WalkEvent::Enter(splice.expr())),
+                    );
+                }
+                // Anonymous classes are checked by #337; until then, they
+                // have no children in the walk. The left side of a path is a
+                // type position, which the scopes walk as an owner of its
+                // own.
                 Some(
                     Expr::IntLiteral(_)
                     | Expr::Name(_)
                     | Expr::Unit
-                    | Expr::TokenSequence(_)
                     | Expr::Path { .. }
                     | Expr::Class(_)
                     | Expr::Error,
@@ -232,6 +244,25 @@ mod tests {
         assert_eq!(
             trace("unsafe { 1; }", |_| false),
             ["> unsafe { 1; }", "> 1", "< 1", "< unsafe { 1; }"]
+        );
+    }
+
+    #[test]
+    fn a_walk_visits_the_splices_of_a_literal_but_not_those_of_a_nested_one() {
+        assert_eq!(
+            trace("`{ $(f(1)) `{ $(2) }` $(3) }`", |_| false),
+            [
+                "> `{ $(f(1)) `{ $(2) }` $(3) }`",
+                "> f(1)",
+                "> f",
+                "< f",
+                "> 1",
+                "< 1",
+                "< f(1)",
+                "> 3",
+                "< 3",
+                "< `{ $(f(1)) `{ $(2) }` $(3) }`",
+            ]
         );
     }
 

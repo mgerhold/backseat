@@ -33,8 +33,6 @@ use backseat_interpreter::{Capability, EvaluationError, Refusal, TokenSequenceHa
 use backseat_ir::Intrinsic;
 use backseat_syntax::SyntaxKind;
 
-use backseat_ast::Expr;
-
 use crate::database::Database;
 use crate::evaluation::with_frame_labels;
 use crate::resolve::with_primary;
@@ -50,6 +48,9 @@ const MALFORMED_ARGUMENT: &str = "E0047";
 /// Code of the diagnostic for `inject` executed by a run that is not a
 /// compile-time block's.
 const INJECT_OUTSIDE_BLOCK: &str = "E0049";
+/// Code of the diagnostic for a value that cannot be spliced into a token
+/// sequence.
+pub(crate) const CANNOT_BE_SPLICED: &str = "E0057";
 
 /// Why the host rejected a request of an intrinsic with
 /// [`Refusal::Rejected`]: the record from which the failed evaluation's
@@ -88,6 +89,14 @@ pub(crate) enum Rejection {
     /// (decision 0016-token-sequences-and-inject, §5, §6). Every problem of
     /// the first failing check, in source order.
     Injection(Vec<InjectionProblem>),
+    /// The value of the splice at `splice` is a negative `I32`, which
+    /// cannot be spliced (`E0057`; decision 0021-reflection, §6).
+    NegativeSplice {
+        /// The value.
+        value: i32,
+        /// The span of the splice, from `$(` to `)`.
+        splice: Span,
+    },
 }
 
 /// A problem of the tokens of an `inject` call: its diagnostic with the
@@ -135,11 +144,13 @@ pub(crate) fn read_env(db: &Database, name: TokenSequenceHandle) -> Result<i32, 
 
 /// The name of the variable that the token sequence `handle` holds: its only
 /// token that is not trivia, if it is an identifier (decision
-/// 0016-token-sequences-and-inject, §1); `None` for any other sequence.
+/// 0016-token-sequences-and-inject, §1); `None` for any other sequence. A
+/// literal and a created sequence are read alike (decision 0021-reflection,
+/// §7).
 ///
 /// # Errors
 ///
-/// Returns an internal error if the handle refers to no literal.
+/// Returns an internal error if the handle refers to no sequence.
 fn variable_name(
     db: &Database,
     handle: TokenSequenceHandle,
@@ -150,12 +161,9 @@ fn variable_name(
             None,
         )
     };
-    let literal = db.token_sequence_literal(handle).ok_or_else(internal)?;
-    let Some(Expr::TokenSequence(tokens)) = db.program_now().expr(literal) else {
-        return Err(internal());
-    };
-    let mut tokens = tokens
-        .tokens()
+    let sequence = db.sequence(handle).ok_or_else(internal)?;
+    let mut tokens = sequence
+        .tokens
         .iter()
         .filter(|token| !token.kind().is_trivia());
     Ok(match (tokens.next(), tokens.next()) {
@@ -208,7 +216,9 @@ pub(crate) fn denied_diagnostic(
 /// which failed the evaluation or block run at `site` with `error`:
 /// `E0046` or `E0047` for `read_env` (decision 0015-capability-gate, §10),
 /// `E0049` or the problems of the injected tokens for `inject` (decision
-/// 0016-token-sequences-and-inject, §10).
+/// 0016-token-sequences-and-inject, §10), `E0057` for a negative value
+/// spliced (decision 0021-reflection, §6), labeled on the splice and
+/// followed by the call-stack labels and the site.
 ///
 /// The value of a variable is never shown: environment variables often hold
 /// secrets, and diagnostics end up in logs.
@@ -275,6 +285,20 @@ pub(crate) fn rejected_diagnostics(
                 .into_iter()
                 .map(|problem| injection_diagnostic(db, site, error, problem))
                 .collect();
+        }
+        Rejection::NegativeSplice { value, splice } => {
+            let mut diagnostic = with_frame_labels(
+                db,
+                Diagnostic::error(format!("a negative value cannot be spliced: `{value}`"))
+                    .with_code(CANNOT_BE_SPLICED)
+                    .with_primary_label_message(splice, "cannot be spliced"),
+                &error.stack,
+            );
+            if let Some(site) = site {
+                diagnostic =
+                    diagnostic.with_secondary_label(site, "evaluated at compile time here");
+            }
+            diagnostic.with_help("the language has no unary minus yet")
         }
     };
     vec![diagnostic]

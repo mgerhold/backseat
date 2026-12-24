@@ -32,9 +32,17 @@ pub enum Provenance {
         /// the call is in a helper.
         call: Span,
         /// The span of the node's tokens inside the token-sequence literal,
-        /// if the sequence has source text; always `Some` in Milestone 3a,
-        /// where every token sequence is a literal.
+        /// if the sequence has source text. For tokens with different
+        /// origins (decision 0021, §8), it runs from the first token's span
+        /// to the last token's span if both lie in the same literal and in
+        /// order, and is the first token's span otherwise; `None` if none
+        /// of the node's tokens has a span.
         span: Option<Span>,
+        /// The splice `$(…)` through which the node's first token came into
+        /// the injected token sequence (decision 0021, §8): the splice that
+        /// created it or the last one that took it over, from `$(` to `)`;
+        /// `None` if the token is written in the injected literal.
+        splice: Option<Span>,
     },
 }
 
@@ -52,6 +60,22 @@ impl Provenance {
         match self {
             Self::Source(span) => Some(*span),
             Self::Injected { span, .. } => *span,
+        }
+    }
+
+    /// The splice `$(…)` through which the first token of an injected node
+    /// came into the injected token sequence (decision 0021, §8), or `None`
+    /// for a node written in source or written in the injected literal.
+    ///
+    /// A check of a name, for example, can point out that the name comes
+    /// from this splice: for a token created by the splice, the node's span
+    /// is the splice's span, and for a token taken over from another
+    /// sequence, it is the token's span in its own literal.
+    #[must_use]
+    pub const fn splice(&self) -> Option<Span> {
+        match self {
+            Self::Source(_) => None,
+            Self::Injected { splice, .. } => *splice,
         }
     }
 
@@ -96,14 +120,19 @@ mod tests {
             block,
             call: span(0, 9),
             span: Some(span(3, 5)),
+            splice: None,
         };
         assert_eq!(injected.span(), Some(span(3, 5)));
         assert_eq!(injected.injection(), Some((block, span(0, 9))));
+        assert_eq!(injected.splice(), None);
         let without_text = Provenance::Injected {
             block,
             call: span(0, 9),
             span: None,
+            splice: Some(span(6, 8)),
         };
         assert_eq!(without_text.span(), None);
+        assert_eq!(without_text.splice(), Some(span(6, 8)));
+        assert_eq!(Provenance::Source(span(1, 2)).splice(), None);
     }
 }

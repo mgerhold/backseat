@@ -10,7 +10,7 @@ use crate::id::{BlockId, FuncId, LocalId};
 use crate::instruction::{Operand, Place, StatementKind, TerminatorKind};
 use crate::intrinsic::Intrinsic;
 use crate::program::{Function, LocalDecl, Program, Signature, position};
-use crate::ty::{Constant, Type};
+use crate::ty::{Constant, SpliceLiteral, Type};
 
 /// Position of an instruction within a basic block.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -170,6 +170,21 @@ pub enum ValidationError {
         /// Type of the argument.
         found: Type,
     },
+    /// A value of a splice has a type that cannot be spliced (decision
+    /// 0021-reflection, §6): only `I32`, `TokenSequence` and `Type` can.
+    #[error(
+        "{location}: value {index} of the splice of {literal} has type {found}, which cannot be spliced"
+    )]
+    SpliceValueType {
+        /// The splice terminator.
+        location: Location,
+        /// The literal of the splice terminator.
+        literal: SpliceLiteral,
+        /// Zero-based position of the value.
+        index: usize,
+        /// Type of the value.
+        found: Type,
+    },
 }
 
 impl Program {
@@ -188,6 +203,9 @@ impl Program {
     ///   type. A call of an intrinsic passes one argument per parameter of
     ///   the intrinsic, each of the parameter's type, and its destination has
     ///   the intrinsic's return type.
+    /// - The values of a splice terminator are each an `I32`, a
+    ///   `TokenSequence` or a `Type`, and its destination is a
+    ///   `TokenSequence`.
     ///
     /// # Errors
     ///
@@ -358,6 +376,15 @@ impl<'a> Validator<'a> {
                     self.intrinsic(function, location, *intrinsic, args, *destination);
                     self.target(function, location, *target);
                 }
+                TerminatorKind::Splice {
+                    literal,
+                    args,
+                    destination,
+                    target,
+                } => {
+                    self.splice(function, location, *literal, args, *destination);
+                    self.target(function, location, *target);
+                }
             }
         }
     }
@@ -369,6 +396,31 @@ impl<'a> Validator<'a> {
             self.errors
                 .push(ValidationError::UnknownBlock { location, target });
         }
+    }
+
+    /// Validates the splice terminator of `literal` with the values `args`
+    /// whose sequence is stored in `destination`.
+    fn splice(
+        &mut self,
+        function: &Function,
+        location: Location,
+        literal: SpliceLiteral,
+        args: &[Operand],
+        destination: Place,
+    ) {
+        for (index, arg) in args.iter().enumerate() {
+            if let Some(found) = self.operand(function, location, *arg)
+                && !matches!(found, Type::I32 | Type::TokenSequence | Type::Type)
+            {
+                self.errors.push(ValidationError::SpliceValueType {
+                    location,
+                    literal,
+                    index,
+                    found,
+                });
+            }
+        }
+        self.store(function, location, destination, Some(Type::TokenSequence));
     }
 
     /// Validates a call of the intrinsic `intrinsic` with `args` whose

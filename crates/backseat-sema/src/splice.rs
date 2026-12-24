@@ -1,0 +1,183 @@
+//! The host's side of splicing (decision 0021-reflection, §5–§8): the
+//! evaluation of a token-sequence literal with splices `$(…)`.
+//!
+//! When the interpreter executes the splice terminator of a literal, the
+//! BIR has already evaluated the literal's splices from left to right. The
+//! host then
+//!
+//! 1. resolves the [`SpliceLiteral`] to the literal of the program as it
+//!    stands;
+//! 2. takes the literal's tokens in order, trivia included, and replaces
+//!    each of its splices, from `$(` to the matching `)`, by the tokens of
+//!    its value (§6): an `I32` of 0 or more is one integer token in
+//!    decimal, a token sequence its tokens, a named type one identifier
+//!    token with its name. A splice adds no trivia of its own, and the
+//!    tokens are never joined with their neighbors: `` `{ x$(1) }` `` gives
+//!    the two tokens `x` and `1`;
+//! 3. gives each token its origin (§8): a token written in the literal its
+//!    span, a token that the splice creates the splice's span, and a token
+//!    taken over from a sequence its own origin (a token without a span
+//!    gets the splice's span);
+//! 4. records the new sequence, with the closer `` }` `` of the literal as
+//!    its end, in the table of created sequences of the input revision
+//!    (§7) and returns its new handle.
+//!
+//! A negative `I32` cannot be spliced (`E0057`, the language has no unary
+//! minus yet): the host rejects the request with [`Refusal::Rejected`] and
+//! records why. Values of other types never reach the host, since type
+//! checking rejects them (`E0057`); they are internal errors here.
+//!
+//! Creating a sequence edits nothing and is not logged, so every
+//! compile-time run may splice.
+
+use backseat_ast::{Expr, ExprId};
+use backseat_base::Span;
+use backseat_interpreter::{Refusal, SpliceLiteral, TokenSequenceHandle};
+use backseat_ir::Constant;
+use backseat_syntax::{SyntaxKind, TokenOrigin};
+
+use crate::database::{Database, type_name};
+use crate::intrinsics::{IntrinsicFailure, Rejection};
+use crate::resolve::node_span;
+use crate::tokens::{Sequence, SequenceToken, closer_span};
+
+/// Serves the evaluation of the literal with splices `literal` with the
+/// values `values` of its splices (see the [module documentation](self)).
+///
+/// # Errors
+///
+/// Returns the refusal of a request that the host does not serve: a
+/// [`Refusal::Rejected`] for a negative `I32`, with its reason, or an
+/// internal error for a violated invariant (a reference without a literal,
+/// a value count that differs from the splice count, a value that type
+/// checking rejects, a type without a name, or a full table).
+pub(crate) fn splice(
+    db: &Database,
+    literal: SpliceLiteral,
+    values: &[Constant],
+) -> Result<TokenSequenceHandle, IntrinsicFailure> {
+    let internal = |description: String| (Refusal::Internal(description), None);
+    let id = db
+        .splice_literal(literal)
+        .ok_or_else(|| internal(format!("the splice of {literal} has no literal")))?;
+    let Some(Expr::TokenSequence(contents)) = db.program_now().expr(id) else {
+        return Err(internal(format!("the splice of {literal} has no literal")));
+    };
+    let literal_span = node_span(db, id.into())
+        .ok_or_else(|| internal(format!("the literal of {literal} has no span")))?;
+    if contents.splices().len() != values.len() {
+        return Err(internal(format!(
+            "the literal of {literal} has {} splices, but {} values were passed",
+            contents.splices().len(),
+            values.len()
+        )));
+    }
+    let mut splices = contents.splices().iter().zip(values);
+    let mut tokens = Vec::new();
+    let mut written = contents.tokens().iter();
+    // The depth of the nested literals that the next token is in; their
+    // splices are tokens of this literal.
+    let mut nested: usize = 0;
+    while let Some(token) = written.next() {
+        match token.kind() {
+            SyntaxKind::TokensOpen => nested = nested.saturating_add(1),
+            SyntaxKind::TokensClose => nested = nested.saturating_sub(1),
+            SyntaxKind::SpliceOpen if nested == 0 => {
+                let Some((splice, value)) = splices.next() else {
+                    return Err(internal(format!(
+                        "the literal of {literal} has more splices than its AST"
+                    )));
+                };
+                skip_splice(&mut written);
+                let splice = splice.provenance().span().ok_or_else(|| {
+                    internal(format!("a splice of the literal of {literal} has no span"))
+                })?;
+                tokens.extend(spliced(db, id, *value, splice, literal_span)?);
+                continue;
+            }
+            _ => {}
+        }
+        tokens.push(SequenceToken::new(
+            token.kind(),
+            token.text(),
+            TokenOrigin::written(token.span(), literal_span),
+        ));
+    }
+    let sequence = Sequence {
+        tokens: tokens.into(),
+        end: Some(closer_span(literal_span)),
+    };
+    db.created_sequences()
+        .add(sequence)
+        .ok_or_else(|| internal("all handles of created token sequences are in use".to_owned()))
+}
+
+/// Skips the tokens of a splice up to and including the `)` that matches
+/// its `$(`, which `tokens` has just returned (decision 0021-reflection,
+/// §4): `(`, `$(` and `)` count, and a token-sequence literal inside the
+/// splice counts as one unit.
+fn skip_splice<'token>(tokens: &mut impl Iterator<Item = &'token backseat_ast::Token>) {
+    let mut open: usize = 1;
+    let mut nested: usize = 0;
+    for token in tokens {
+        match token.kind() {
+            SyntaxKind::TokensOpen => nested = nested.saturating_add(1),
+            SyntaxKind::TokensClose => nested = nested.saturating_sub(1),
+            SyntaxKind::LParen | SyntaxKind::SpliceOpen if nested == 0 => {
+                open = open.saturating_add(1);
+            }
+            SyntaxKind::RParen if nested == 0 => {
+                open = open.saturating_sub(1);
+                if open == 0 {
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The tokens that the value `value` of the splice at `splice` of the
+/// literal `literal` at `literal_span` gives (decision 0021-reflection,
+/// §6).
+///
+/// # Errors
+///
+/// Rejects a negative `I32`; a value of another type that cannot be
+/// spliced, a token sequence or a type that the host does not know, and a
+/// type without a name are internal errors.
+fn spliced(
+    db: &Database,
+    literal: ExprId,
+    value: Constant,
+    splice: Span,
+    literal_span: Span,
+) -> Result<Vec<SequenceToken>, IntrinsicFailure> {
+    let internal = |description: String| (Refusal::Internal(description), None);
+    let created = |kind, text: String| {
+        vec![SequenceToken::new(
+            kind,
+            text,
+            TokenOrigin::created(splice, literal_span),
+        )]
+    };
+    match value {
+        Constant::I32(value) if value < 0 => Err((
+            Refusal::Rejected,
+            Some(Rejection::NegativeSplice { value, splice }),
+        )),
+        Constant::I32(value) => Ok(created(SyntaxKind::IntLiteral, value.to_string())),
+        Constant::TokenSequence(handle) => db
+            .sequence(handle)
+            .map(|sequence| sequence.taken_over(splice, literal_span))
+            .ok_or_else(|| internal(format!("the token sequence {handle} is unknown"))),
+        Constant::Type(handle) => db
+            .type_for_handle(handle)
+            .and_then(|ty| type_name(db.program_now(), &ty))
+            .map(|name| created(SyntaxKind::Ident, name))
+            .ok_or_else(|| internal(format!("the type {handle} has no name"))),
+        Constant::Unit | Constant::Function(_) => Err(internal(format!(
+            "the value {value} of a splice of {literal:?} cannot be spliced"
+        ))),
+    }
+}

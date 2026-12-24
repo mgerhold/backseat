@@ -28,7 +28,12 @@
 //!   at a target block, and the call of an [`Intrinsic`] (decision record
 //!   0015-capability-gate, §2), which does the same for a built-in operation
 //!   of the host: `%2 = intrinsic read_env(copy %1) on_return bb1`. An
-//!   intrinsic is not a function and has no [`FuncId`].
+//!   intrinsic is not a function and has no [`FuncId`]. The evaluation of a
+//!   token-sequence literal with splices (decision record 0021-reflection,
+//!   §5) is a terminator of its own, which names the literal by an opaque
+//!   [`SpliceLiteral`] and passes the values of the splices to the host:
+//!   `%3 = splice literal0(const 1: I32, copy %2) on_return bb2`. It is no
+//!   intrinsic, so that no name in source code denotes it.
 //! - Types ([`Type`]) are `I32`, the unit type `Unit` (decision record
 //!   0013-compile-time-blocks, §4), whose only value is the constant
 //!   `const unit`, the compile-time-only type `TokenSequence` (decision
@@ -151,5 +156,5 @@ pub use instruction::{
 };
 pub use intrinsic::Intrinsic;
 pub use program::{CapacityError, Entry, ExternFunction, Function, LocalDecl, Program, Signature};
-pub use ty::{Constant, TokenSequenceHandle, Type, TypeHandle};
+pub use ty::{Constant, SpliceLiteral, TokenSequenceHandle, Type, TypeHandle};
 pub use validate::{Location, Position, ValidationError};

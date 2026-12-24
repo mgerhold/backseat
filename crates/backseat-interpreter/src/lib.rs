@@ -48,12 +48,27 @@
 //! A token sequence (decision 0016, `docs/decisions/0016-token-sequences-and-inject.md`,
 //! §2) is a compile-time-only value that the host owns. The interpreter
 //! sees it only as a [`TokenSequenceHandle`]: the constant of a
-//! token-sequence literal evaluates to [`Value::TokenSequence`] with the
-//! constant's handle, which the interpreter copies like any other value and
-//! never looks into. No host method creates or resolves a sequence: the
-//! host chose the handle when it built the BIR, and it resolves the handle
+//! token-sequence literal without splices evaluates to
+//! [`Value::TokenSequence`] with the constant's handle, which the
+//! interpreter copies like any other value and never looks into. The host
+//! chose that handle when it built the BIR, and it resolves the handle
 //! itself where it receives one back. A handle is never transferred to
 //! native code.
+//!
+//! A literal with splices `$(…)` (decision 0021, `docs/decisions/0021-reflection.md`,
+//! §5) is no constant: the BIR evaluates the expressions of its splices
+//! from left to right, then executes the terminator
+//! [`TerminatorKind::Splice`](backseat_ir::TerminatorKind::Splice), which
+//! names the literal by an opaque [`SpliceLiteral`]. Executing it costs one
+//! step and pushes no frame, like an intrinsic: the evaluator converts the
+//! values of the splices to [`Constant`](backseat_ir::Constant)s (the
+//! conversion is total) and calls [`Host::splice`], which creates a new
+//! sequence on every evaluation and returns its handle; the evaluator
+//! stores it in the terminator's destination. If the host refuses, for
+//! example a negative `I32`, which cannot be spliced, the innermost stack
+//! entry has no function and the span of the terminator, as for an
+//! intrinsic. The splice operation is no intrinsic, so that no name in
+//! source code denotes it.
 //!
 //! # Types
 //!
@@ -170,6 +185,11 @@ pub use value::Value;
 /// re-exported from `backseat-ir` so that a host can name it without
 /// depending on BIR's other types.
 pub use backseat_ir::TokenSequenceHandle;
+
+/// The reference to a token-sequence literal with splices (decision 0021
+/// §5) that [`Host::splice`] receives, re-exported from `backseat-ir` so
+/// that a host can name it without depending on BIR's other types.
+pub use backseat_ir::SpliceLiteral;
 
 /// The handle of a type that the host owns (decision 0020 §6), re-exported
 /// from `backseat-ir` so that a host can name it without depending on BIR's

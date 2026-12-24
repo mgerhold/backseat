@@ -11,7 +11,9 @@ use crate::id::FuncId;
 /// A token sequence exists only during compile-time execution. BIR and the
 /// interpreter see it only through this handle: they copy it, never look
 /// into it, and pass it back to the host, which resolves it. Semantic
-/// analysis assigns one handle per token-sequence literal.
+/// analysis assigns one handle per token-sequence literal without splices,
+/// and the host creates a new sequence, with a handle of its own, each time
+/// a literal with splices is evaluated (decision 0021-reflection, §7).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct TokenSequenceHandle(u32);
 
@@ -33,6 +35,40 @@ impl TokenSequenceHandle {
 impl fmt::Display for TokenSequenceHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "tokens{}", self.0)
+    }
+}
+
+/// An opaque reference to a token-sequence literal with splices (decision
+/// 0021-reflection, §5), named by the terminator
+/// [`TerminatorKind::Splice`](crate::TerminatorKind::Splice) that evaluates
+/// it.
+///
+/// Like a [`TokenSequenceHandle`], BIR and the interpreter never look into
+/// it: the interpreter passes it to the host with the values of the
+/// literal's splices, and the host maps it to the literal. It is not a
+/// value: no constant, local or operand has it, so source code cannot name
+/// it. Semantic analysis keeps the table and chooses the numbers.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct SpliceLiteral(u32);
+
+impl SpliceLiteral {
+    /// Creates the reference with the number `index`, chosen by the host.
+    #[must_use]
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    /// The number of the reference, as chosen by the host.
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// Formats the reference as `literal<n>`, e.g. `literal0`.
+impl fmt::Display for SpliceLiteral {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "literal{}", self.0)
     }
 }
 
@@ -119,7 +155,7 @@ pub enum Constant {
     /// The unit value, the only value of [`Type::Unit`].
     Unit,
     /// A token sequence owned by the host, the value of a token-sequence
-    /// literal, of type [`Type::TokenSequence`].
+    /// literal without splices, of type [`Type::TokenSequence`].
     TokenSequence(TokenSequenceHandle),
     /// A type owned by the host, the value of a name that denotes a type,
     /// of type [`Type::Type`].

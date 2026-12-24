@@ -17,10 +17,10 @@ use backseat_interpreter::{
     HostError, InternalError, Refusal, Stopped, TokenSequenceHandle, Value, evaluate,
 };
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, Statement,
-    Terminator, TerminatorKind, Type,
+    BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, SpliceLiteral,
+    Statement, Terminator, TerminatorKind, Type,
 };
-use common::{ENTRY, span, unsupported};
+use common::{ENTRY, span, unsupported, unsupported_splice};
 
 /// A host over a fixed table of functions and refusals, which records the requests.
 #[derive(Default)]
@@ -61,6 +61,13 @@ impl Host for TestHost {
     }
     fn inject(&self, _tokens: TokenSequenceHandle, _call: Option<Span>) -> Result<(), HostError> {
         Err(unsupported(Intrinsic::Inject).into())
+    }
+    fn splice(
+        &self,
+        _literal: SpliceLiteral,
+        _values: &[Constant],
+    ) -> Result<TokenSequenceHandle, HostError> {
+        Err(unsupported_splice().into())
     }
 }
 
@@ -154,6 +161,13 @@ impl Host for EntryCountingHost {
     }
     fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
         self.inner.inject(tokens, call)
+    }
+    fn splice(
+        &self,
+        literal: SpliceLiteral,
+        values: &[Constant],
+    ) -> Result<TokenSequenceHandle, HostError> {
+        self.inner.splice(literal, values)
     }
 }
 
@@ -897,6 +911,13 @@ impl Host for BlockingHost {
     }
     fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
         self.inner.inject(tokens, call)
+    }
+    fn splice(
+        &self,
+        literal: SpliceLiteral,
+        values: &[Constant],
+    ) -> Result<TokenSequenceHandle, HostError> {
+        self.inner.splice(literal, values)
     }
 }
 

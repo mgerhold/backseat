@@ -10,6 +10,7 @@ use crate::cst::{self, AstNode as _, BackseatLanguage, ClassBody, SourceFile, Sy
 use crate::delimiter::{Delimiter, GroupMatch, match_group};
 use crate::expression::{MAX_EXPRESSION_DEPTH, parse_expressions};
 use crate::lexer::{Lexed, TextTooLargeError, Token, lex};
+use crate::origin::{Origins, SpanMap, TokenOrigin};
 use crate::{OperatorEnvironment, SyntaxKind};
 
 /// The result of parsing a source text: the lossless CST and the lexical and
@@ -23,11 +24,11 @@ use crate::{OperatorEnvironment, SyntaxKind};
 /// in the file.
 #[derive(Clone, Debug)]
 pub struct Parse {
-    /// The parsed file, which the diagnostic spans refer to.
-    file: FileId,
-    /// The offset in the file at which the parsed text starts: `0` for a
-    /// whole file, the start of the first token for [`parse_tokens`].
-    offset: TextSize,
+    /// The parsed file and the mapping from the CST's ranges to spans in
+    /// it: the offset at which the parsed text starts (`0` for a whole
+    /// file, the start of the first token for [`parse_tokens`]), or the
+    /// origins of the tokens for [`parse_with_origins`].
+    map: SpanMap,
     /// The root of the CST, a [`SyntaxKind::SourceFile`] node.
     green: GreenNode,
     /// The lexical and syntax diagnostics, ordered by the start of their
@@ -39,7 +40,7 @@ impl Parse {
     /// The file that was parsed; the diagnostic spans refer to it.
     #[must_use]
     pub const fn file(&self) -> FileId {
-        self.file
+        self.map.file()
     }
 
     /// The offset in the [file](Self::file) at which the parsed text
@@ -49,10 +50,28 @@ impl Parse {
     /// The ranges of the CST's nodes and tokens are relative to this
     /// offset, as Rowan's ranges always start at `0`; adding it gives their
     /// range in the file. The spans of the [diagnostics](Self::diagnostics)
-    /// are ranges in the file already.
+    /// are ranges in the file already. For [`parse_with_origins`], whose
+    /// tokens need not be contiguous, the offset is `0` and
+    /// [`span`](Self::span) maps a range to its span.
     #[must_use]
     pub const fn offset(&self) -> TextSize {
-        self.offset
+        self.map.offset()
+    }
+
+    /// The span in the [file](Self::file) of `range`, a range of the CST,
+    /// or `None` if it has none (see [`SpanMap::span`]): the range moved by
+    /// the [offset](Self::offset), or for [`parse_with_origins`] the span
+    /// derived from the origins of its tokens (decision 0021, §8).
+    #[must_use]
+    pub fn span(&self, range: TextRange) -> Option<Span> {
+        self.map.span(range)
+    }
+
+    /// The mapping from the CST's ranges to spans in the file, for a
+    /// consumer that keeps it apart from the parse.
+    #[must_use]
+    pub fn span_map(&self) -> SpanMap {
+        self.map.clone()
     }
 
     /// Combines `green`, a CST of `file` whose text starts at `offset` in
@@ -71,9 +90,34 @@ impl Parse {
                 .map(|label| label.span().range().start())
         });
         Self {
-            file,
-            offset,
+            map: SpanMap::contiguous(file, offset),
             green,
+            diagnostics: diagnostics.into_iter().collect(),
+        }
+    }
+
+    /// The parse with the CST's ranges mapped by `map` instead of the
+    /// offset, and every label of its diagnostics mapped by it; a label
+    /// without a span keeps the range in the CST (see
+    /// [`parse_with_origins`]).
+    fn with_map(self, map: SpanMap) -> Self {
+        let mut diagnostics: Vec<Diagnostic> = self
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                diagnostic
+                    .clone()
+                    .map_spans(|span| map.span(span.range()).unwrap_or(span))
+            })
+            .collect();
+        diagnostics.sort_by_key(|diagnostic| {
+            diagnostic
+                .primary_label()
+                .map(|label| label.span().range().start())
+        });
+        Self {
+            map,
+            green: self.green,
             diagnostics: diagnostics.into_iter().collect(),
         }
     }
@@ -277,7 +321,61 @@ pub fn parse_members<'text>(
     ))
 }
 
-/// What [`parse_with_splices`] parses a text as.
+/// Parses tokens that need not be contiguous in a file, each with its
+/// origin (decision 0021, §8), as `fragment`: the tokens of a token sequence
+/// that a splice created, which compile-time code injects.
+///
+/// It works like [`parse_tokens`] (for [`Fragment::Declarations`]) or
+/// [`parse_members`] (for [`Fragment::Members`]): the tokens are given as
+/// they were lexed, each with its kind and text, trivia included, and are
+/// not lexed again, so tokens side by side stay separate tokens (decision
+/// 0021, §5). Instead of an offset, the CST's ranges are mapped to spans by
+/// the origins of the tokens ([`Parse::span`]): the [offset](Parse::offset)
+/// is `0`, and the spans of the diagnostics are mapped the same way, so
+/// they point at the tokens' origins. `end` is the span that stands for the
+/// end of the tokens, for example the closer `` }` `` of the literal whose
+/// evaluation created them: a diagnostic at the end of the tokens is
+/// labeled at its start. A label none of whose tokens has a span, and a
+/// label at the end without `end`, keeps its range in the CST.
+///
+/// # Errors
+///
+/// Returns a [`TextTooLargeError`] if the tokens are longer than
+/// `u32::MAX` bytes, the maximum size of a source file.
+pub fn parse_with_origins<'text>(
+    file: FileId,
+    tokens: impl IntoIterator<Item = (SyntaxKind, &'text str, TokenOrigin)>,
+    end: Option<Span>,
+    fragment: Fragment,
+) -> Result<Parse, TextTooLargeError> {
+    let mut origins = Vec::new();
+    let (text, relative) = token_text(
+        TextSize::new(0),
+        tokens.into_iter().map(|(kind, text, origin)| {
+            origins.push(origin);
+            (kind, text)
+        }),
+    )?;
+    let lexed = Lexed::from_tokens(&text, relative);
+    let level = match fragment {
+        Fragment::Declarations => Level::Top,
+        Fragment::Members => Level::Class { anonymous: false },
+    };
+    let parse = parse_expressions(
+        &structure(file, TextSize::new(0), &lexed, level, false),
+        &OperatorEnvironment::core(),
+        false,
+    );
+    let tokens = lexed
+        .tokens()
+        .iter()
+        .map(|token| token.range())
+        .zip(origins)
+        .collect();
+    Ok(parse.with_map(SpanMap::with_origins(file, Origins::new(tokens, end))))
+}
+
+/// What [`parse_with_splices`] and [`parse_with_origins`] parse a text as.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fragment {
     /// The declarations of a source file, as [`parse`] parses them.

@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use backseat_base::Span;
 use backseat_ir::{
-    BlockId, FuncId, Function, Intrinsic, LocalId, Operand, Place, StatementKind, TerminatorKind,
+    BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, Place, SpliceLiteral,
+    StatementKind, TerminatorKind,
 };
 
 use crate::error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError, Stopped};
@@ -252,7 +253,48 @@ impl Evaluator<'_> {
                 self.current.statement = 0;
                 Ok(None)
             }
+            TerminatorKind::Splice {
+                literal,
+                args,
+                destination,
+                target,
+            } => {
+                let value = self.splice(*literal, args, terminator.span)?;
+                self.current.store(destination.local(), value)?;
+                self.current.block = *target;
+                self.current.statement = 0;
+                Ok(None)
+            }
         }
+    }
+
+    /// Executes the evaluation of the token-sequence literal with splices
+    /// `literal` by the splice terminator with `span` and the values `args`
+    /// of its splices (decision 0021 §5): the host creates the sequence and
+    /// returns its handle. It pushes no frame.
+    ///
+    /// If the host refuses, the innermost stack entry has no function and
+    /// the span of the terminator, as for an intrinsic.
+    fn splice(
+        &self,
+        literal: SpliceLiteral,
+        args: &[Operand],
+        span: Option<Span>,
+    ) -> Result<Value, Failure> {
+        let values = args
+            .iter()
+            .map(|&arg| self.current.operand(arg).map(Constant::from))
+            .collect::<Result<Vec<Constant>, InternalError>>()?;
+        self.host
+            .splice(literal, &values)
+            .map(Value::TokenSequence)
+            .map_err(|error| Failure {
+                halt: halt(error),
+                call: Some(FrameInfo {
+                    function: None,
+                    call_span: span,
+                }),
+            })
     }
 
     /// Executes the call of the intrinsic `intrinsic` with `args` by the
