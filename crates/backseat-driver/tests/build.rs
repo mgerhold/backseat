@@ -1,9 +1,13 @@
 //! End-to-end tests of building executables through the driver API: source → parse → AST →
 //! `Database::bir` → `backseat_codegen_llvm::lower_program` (with the LLVM verifier) → object →
-//! link with `clang -fuse-ld=lld` (decision 0006-entry-point-and-linking), followed by running
-//! the executable.
+//! link, followed by running the executable. Builds use the default target
+//! `x86_64-unknown-linux-musl`, linked statically with `ld.lld` (decision
+//! 0023-portable-executables), unless a test names `x86_64-unknown-linux-gnu`, which links with
+//! `clang -fuse-ld=lld` (decision 0006-entry-point-and-linking).
 //!
-//! The tests need `clang` and `ld.lld` on `PATH`, as provided by the Nix dev shell. Every build
+//! The tests need `clang` and `ld.lld` on `PATH` and the musl directory in `BACKSEAT_MUSL_DIR`,
+//! as provided by the Nix dev shell; [`empty_root_runs_only_the_static_executable`] also needs
+//! `unshare` and unprivileged user namespaces, like the fixture tests. Every build
 //! writes into a fresh temporary directory and puts its own temporary files under a separate,
 //! initially empty directory, so the tests can check that nothing is left behind. Executables are
 //! run with a timeout. The linked executables are inspected with a minimal ELF64 reader in this
@@ -17,7 +21,7 @@ use std::time::{Duration, Instant};
 use backseat_base::Target;
 use backseat_driver::{
     BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage, InterpretOutcome,
-    LinkerDriver,
+    LinkerDriver, Lld, musl_dir_from_environment,
 };
 use tempfile::TempDir;
 
@@ -30,6 +34,21 @@ const RECURSION: &str =
 
 /// The longest time an executable built by a test may run.
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The directory with the musl C library, from `BACKSEAT_MUSL_DIR` (set by the Nix dev shell).
+fn musl_dir() -> PathBuf {
+    musl_dir_from_environment()
+        .expect("BACKSEAT_MUSL_DIR is not set; run the tests in the Nix dev shell (`nix develop`)")
+}
+
+/// The default build options (default target `x86_64-unknown-linux-musl`, default linkers) with
+/// the musl directory of the environment.
+fn default_options() -> BuildOptions {
+    BuildOptions {
+        musl_dir: Some(musl_dir()),
+        ..BuildOptions::default()
+    }
+}
 
 /// A source file and the directories of one build: the output directory, which holds the
 /// source file, and the root of the driver's temporary directories.
@@ -61,12 +80,12 @@ impl Project {
         self.dir.path().join(name)
     }
 
-    /// Build options with the default linker driver that write the executable to `output`.
+    /// The [default options](default_options) that write the executable to `output`.
     fn options(&self, output: impl Into<PathBuf>) -> BuildOptions {
         BuildOptions {
             output: Some(output.into()),
             temp_root: Some(self.temp_root.path().to_owned()),
-            ..BuildOptions::default()
+            ..default_options()
         }
     }
 
@@ -98,11 +117,21 @@ impl Project {
     }
 }
 
-/// Builds `text` and returns the project and the path of the executable `program`.
+/// Builds `text` for the default target and returns the project and the path of the executable
+/// `program`.
 fn build_executable(text: &str) -> (Project, PathBuf) {
+    build_executable_for(text, backseat_driver::DEFAULT_TARGET)
+}
+
+/// Builds `text` for `target` and returns the project and the path of the executable `program`.
+fn build_executable_for(text: &str, target: Target) -> (Project, PathBuf) {
     let project = Project::new("program.bs", text);
     let output = project.path("program");
-    let outcome = project.build(&project.options(&output)).unwrap();
+    let options = BuildOptions {
+        target,
+        ..project.options(&output)
+    };
+    let outcome = project.build(&options).unwrap();
     assert_eq!(outcome, BuildOutcome::Executable(output.clone()));
     project.assert_temp_root_empty();
     (project, output)
@@ -194,12 +223,19 @@ fn build_and_run_example(name: &str) -> (Compilation, Option<i32>, String) {
 /// Builds the source file `source` into a fresh directory, runs the executable and returns the
 /// compilation, the exit code and the standard output.
 fn build_and_run(source: &Path) -> (Compilation, Option<i32>, String) {
+    build_and_run_for(source, backseat_driver::DEFAULT_TARGET)
+}
+
+/// Builds the source file `source` for `target` into a fresh directory, runs the executable and
+/// returns the compilation, the exit code and the standard output.
+fn build_and_run_for(source: &Path, target: Target) -> (Compilation, Option<i32>, String) {
     let dir = TempDir::new().unwrap();
     let output = dir.path().join("program");
     let options = BuildOptions {
+        target,
         output: Some(output.clone()),
         temp_root: Some(dir.path().to_owned()),
-        ..BuildOptions::default()
+        ..default_options()
     };
     let compilation = Compilation::load(source).unwrap();
 
@@ -535,8 +571,9 @@ fn dynamic_entries(elf: &[u8], segments: &[Segment]) -> Vec<(u64, u64)> {
 }
 
 #[test]
-fn executable_is_pie_linked_against_libc_without_runpath() {
-    let (_project, executable) = build_executable(REFERENCE_PROGRAM);
+fn gnu_executable_is_pie_linked_against_libc_without_runpath() {
+    let (_project, executable) =
+        build_executable_for(REFERENCE_PROGRAM, Target::x86_64_unknown_linux_gnu());
     let elf = std::fs::read(&executable).unwrap();
 
     assert_eq!(&elf[..4], b"\x7fELF", "ELF magic");
@@ -578,6 +615,103 @@ fn executable_is_pie_linked_against_libc_without_runpath() {
         .map(|&(_, offset)| string_at(&elf, strtab + to_usize(offset)))
         .collect();
     assert_eq!(needed, ["libc.so.6"]);
+}
+
+#[test]
+fn musl_executable_is_static_pie_without_interpreter_or_libraries() {
+    // The default target links a static position-independent executable (decision 0023, §4):
+    // no program interpreter, no shared library, no `RUNPATH`; only the dynamic section that
+    // `rcrt1.o` needs to relocate the executable itself.
+    let (_project, executable) = build_executable(REFERENCE_PROGRAM);
+    let elf = std::fs::read(&executable).unwrap();
+
+    assert_eq!(&elf[..4], b"\x7fELF", "ELF magic");
+    assert_eq!(u16_at(&elf, 0x10), ET_DYN, "e_type of a PIE");
+    assert_eq!(u16_at(&elf, 0x12), EM_X86_64, "e_machine");
+    let segments = segments(&elf);
+    assert!(
+        segments.iter().all(|segment| segment.kind != PT_INTERP),
+        "a static executable has no program interpreter"
+    );
+    let entries = dynamic_entries(&elf, &segments);
+    assert!(
+        entries
+            .iter()
+            .all(|(tag, _)| ![DT_NEEDED, DT_RUNPATH, DT_RPATH].contains(tag)),
+        "unexpected DT_NEEDED/RUNPATH/RPATH entries"
+    );
+    let flags = entries
+        .iter()
+        .find(|(tag, _)| *tag == DT_FLAGS_1)
+        .map_or(0, |&(_, value)| value);
+    assert_ne!(flags & DF_1_PIE, 0, "DT_FLAGS_1 contains DF_1_PIE");
+}
+
+#[test]
+fn musl_relinks_are_byte_identical() {
+    let (_first, first_executable) = build_executable(REFERENCE_PROGRAM);
+    let (_second, second_executable) = build_executable(REFERENCE_PROGRAM);
+    assert_eq!(
+        std::fs::read(&first_executable).unwrap(),
+        std::fs::read(&second_executable).unwrap()
+    );
+}
+
+#[test]
+fn gnu_target_builds_the_reference_programs() {
+    // Smoke test of the dynamic option (decision 0023, §1): `answer` and `hi` on
+    // `x86_64-unknown-linux-gnu`, linked with `clang` as in decision 0006.
+    let gnu = Target::x86_64_unknown_linux_gnu();
+    let (_, status, _) = build_and_run_for(&example("answer.bs"), gnu);
+    assert_eq!(status, Some(42));
+    let (_, status, stdout) = build_and_run_for(&example("hi.bs"), gnu);
+    assert_eq!(status, Some(0));
+    assert_eq!(stdout, "Hi\n");
+}
+
+/// Runs the executable `program` with `unshare` as `/program` in a new root directory that
+/// contains nothing else: no `/nix`, no `/lib`, no `/usr`. The new user and mount namespaces let
+/// an unprivileged user change the root directory. Returns the exit status and the standard
+/// output and standard error.
+fn run_in_empty_root(program: &Path) -> (ExitStatus, String, String) {
+    let root = TempDir::new().unwrap();
+    std::fs::copy(program, root.path().join("program")).unwrap();
+    let output = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount", "--root"])
+        .arg(root.path())
+        .arg("/program")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (
+        output.status,
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn empty_root_runs_only_the_static_executable() {
+    // The acceptance check of decision 0023: a musl executable runs where nothing but itself
+    // exists, so it does not depend on the Nix store or any other file of the build machine.
+    let (_project, executable) = build_executable(include_str!("../../../examples/hi.bs"));
+    let (status, stdout, stderr) = run_in_empty_root(&executable);
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(stdout, "Hi\n");
+
+    // Control: the dynamic executable of the gnu target cannot start there, because its
+    // program interpreter in the Nix store is missing. This shows that the root is empty.
+    let (_project, executable) = build_executable_for(
+        include_str!("../../../examples/hi.bs"),
+        Target::x86_64_unknown_linux_gnu(),
+    );
+    let (status, stdout, stderr) = run_in_empty_root(&executable);
+    assert!(!status.success(), "{stdout}");
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.contains("No such file or directory"),
+        "unshare reports the missing interpreter: {stderr}"
+    );
 }
 
 #[test]
@@ -629,9 +763,12 @@ fn failed_compile_time_evaluation_returns_diagnostics_and_writes_nothing() {
 fn syntax_error_stops_before_llvm_and_linking() {
     let project = Project::new("broken.bs", "function main() ~> I32 { 42\n");
     let compilation = Compilation::load(&project.source).unwrap();
-    // A missing linker driver would fail the build if the driver tried to link.
+    // Missing linkers and a missing musl directory would fail the build if the driver tried
+    // to link.
     let options = BuildOptions {
         linker: LinkerDriver::new(project.path("no-such-linker")),
+        lld: Lld::new(project.path("no-such-lld")),
+        musl_dir: None,
         ..project.options(project.path("broken"))
     };
 
@@ -650,6 +787,7 @@ fn missing_linker_path_is_structured_error() {
     let linker = project.path("missing").join("clang");
     let output = project.path("answer");
     let options = BuildOptions {
+        target: Target::x86_64_unknown_linux_gnu(),
         linker: LinkerDriver::new(&linker),
         ..project.options(&output)
     };
@@ -675,6 +813,7 @@ fn missing_linker_path_is_structured_error() {
 fn missing_linker_name_is_structured_error() {
     let project = Project::new("answer.bs", REFERENCE_PROGRAM);
     let options = BuildOptions {
+        target: Target::x86_64_unknown_linux_gnu(),
         linker: LinkerDriver::new("backseat-test-no-such-linker-driver"),
         ..project.options(project.path("answer"))
     };
@@ -689,31 +828,130 @@ fn missing_linker_name_is_structured_error() {
 }
 
 #[test]
+fn missing_lld_is_structured_error() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    let output = project.path("answer");
+    for lld in [
+        project.path("missing").join("ld.lld"),
+        PathBuf::from("backseat-test-no-such-lld"),
+    ] {
+        let options = BuildOptions {
+            lld: Lld::new(&lld),
+            ..project.options(&output)
+        };
+
+        let error = project.build(&options).unwrap_err();
+
+        assert!(
+            matches!(&error, DriverError::LldNotFound { program } if *program == lld),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "linker `{}` not found; install LLD or set BACKSEAT_LLD",
+                lld.display()
+            )
+        );
+        assert_eq!(error.code().as_str(), "E0032");
+        assert!(!output.exists());
+        project.assert_temp_root_empty();
+    }
+}
+
+#[test]
+fn missing_musl_dir_is_structured_error() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    let output = project.path("answer");
+    let options = BuildOptions {
+        musl_dir: None,
+        ..project.options(&output)
+    };
+
+    let error = project.build(&options).unwrap_err();
+
+    assert!(
+        matches!(&error, DriverError::MuslDirNotSet { target } if *target == Target::x86_64_unknown_linux_musl()),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the target `x86_64-unknown-linux-musl` needs the musl C library; set BACKSEAT_MUSL_DIR \
+         to the directory with its `rcrt1.o`, `crti.o`, `crtn.o` and `libc.a`"
+    );
+    assert_eq!(error.code().as_str(), "E0032");
+    assert_eq!(project.files(), ["answer.bs"]);
+    project.assert_temp_root_empty();
+
+    // The glibc target does not need it.
+    let options = BuildOptions {
+        target: Target::x86_64_unknown_linux_gnu(),
+        ..options
+    };
+    assert_eq!(
+        project.build(&options).unwrap(),
+        BuildOutcome::Executable(output.clone())
+    );
+    assert_eq!(run(&output).code(), Some(42));
+}
+
+#[test]
+fn musl_dir_without_the_c_library_is_a_linker_error() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    let output = project.path("answer");
+    let empty = TempDir::new().unwrap();
+    let options = BuildOptions {
+        musl_dir: Some(empty.path().to_owned()),
+        ..project.options(&output)
+    };
+
+    let error = project.build(&options).unwrap_err();
+
+    let DriverError::LinkerFailed { stderr, .. } = &error else {
+        panic!("unexpected error: {error:?}");
+    };
+    let start_object = empty.path().join("rcrt1.o");
+    assert!(
+        stderr.contains(&start_object.display().to_string()),
+        "the linker names the missing file: {stderr}"
+    );
+    assert_eq!(error.code().as_str(), "E0033");
+    assert!(!output.exists());
+    project.assert_temp_root_empty();
+}
+
+#[test]
 fn unexecutable_linker_is_spawn_error() {
     let project = Project::new("answer.bs", REFERENCE_PROGRAM);
     // A directory cannot be executed.
     let linker = project.path("linker-dir");
     std::fs::create_dir(&linker).unwrap();
-    let options = BuildOptions {
-        linker: LinkerDriver::new(&linker),
-        ..project.options(project.path("answer"))
-    };
+    for options in [
+        BuildOptions {
+            target: Target::x86_64_unknown_linux_gnu(),
+            linker: LinkerDriver::new(&linker),
+            ..project.options(project.path("answer"))
+        },
+        BuildOptions {
+            lld: Lld::new(&linker),
+            ..project.options(project.path("answer"))
+        },
+    ] {
+        let error = project.build(&options).unwrap_err();
 
-    let error = project.build(&options).unwrap_err();
-
-    let DriverError::LinkerSpawn { program, source } = &error else {
-        panic!("unexpected error: {error:?}");
-    };
-    assert_eq!(program, linker.as_os_str());
-    assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
-    assert!(
-        error.to_string().starts_with(&format!(
-            "cannot run the linker driver `{}`: ",
-            linker.display()
-        )),
-        "{error}"
-    );
-    project.assert_temp_root_empty();
+        let DriverError::LinkerSpawn { program, source } = &error else {
+            panic!("unexpected error: {error:?}");
+        };
+        assert_eq!(program, linker.as_os_str());
+        assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("cannot run the linker `{}`: ", linker.display())),
+            "{error}"
+        );
+        project.assert_temp_root_empty();
+    }
 }
 
 #[test]
@@ -721,29 +959,48 @@ fn linker_failure_reports_command_status_and_stderr() {
     let project = Project::new("answer.bs", REFERENCE_PROGRAM);
     // LLD cannot create the output in a directory that does not exist.
     let output = project.path("missing-directory").join("answer");
+    for (target, prefix, suffix) in [
+        (
+            Target::x86_64_unknown_linux_musl(),
+            "ld.lld -static -pie --no-dynamic-linker -o ".to_owned(),
+            "crtn.o",
+        ),
+        (
+            Target::x86_64_unknown_linux_gnu(),
+            "clang --target=x86_64-unknown-linux-gnu -fuse-ld=lld -pie -o ".to_owned(),
+            ".o",
+        ),
+    ] {
+        let options = BuildOptions {
+            target,
+            ..project.options(&output)
+        };
+        let error = project.build(&options).unwrap_err();
+        check_linker_failure(&project, &error, &output, &prefix, suffix);
+    }
+}
 
-    let error = project.build(&project.options(&output)).unwrap_err();
-
+/// Checks that `error` is the linker failure of building `project` into `output`, whose command
+/// starts with `prefix` and ends with `suffix`.
+fn check_linker_failure(
+    project: &Project,
+    error: &DriverError,
+    output: &Path,
+    prefix: &str,
+    suffix: &str,
+) {
     let DriverError::LinkerFailed {
         command,
         status,
         stderr,
-    } = &error
+    } = error
     else {
         panic!("unexpected error: {error:?}");
     };
     assert!(!status.success());
-    assert!(
-        command.starts_with("clang --target=x86_64-unknown-linux-gnu -fuse-ld=lld -pie -o "),
-        "{command}"
-    );
+    assert!(command.starts_with(prefix), "{command}");
     assert!(command.contains(&output.display().to_string()), "{command}");
-    assert!(
-        Path::new(command)
-            .extension()
-            .is_some_and(|extension| extension == "o"),
-        "{command}"
-    );
+    assert!(command.ends_with(suffix), "{command}");
     assert!(
         stderr.contains(&output.display().to_string()),
         "the linker's stderr names the output: {stderr}"
@@ -813,11 +1070,11 @@ fn existing_output_is_replaced() {
 
 #[test]
 fn default_output_path_is_derived_from_source_name() {
-    // A missing linker driver keeps the build from writing the default output `./answer` into the
+    // A missing linker keeps the build from writing the default output `./answer` into the
     // working directory; the failure happens after the output path was derived and checked.
     let project = Project::new("answer.bs", REFERENCE_PROGRAM);
     let options = BuildOptions {
-        linker: LinkerDriver::new(project.path("no-such-linker")),
+        lld: Lld::new(project.path("no-such-linker")),
         output: None,
         ..project.options(PathBuf::new())
     };
@@ -825,7 +1082,7 @@ fn default_output_path_is_derived_from_source_name() {
     let error = project.build(&options).unwrap_err();
 
     assert!(
-        matches!(error, DriverError::LinkerNotFound { .. }),
+        matches!(error, DriverError::LldNotFound { .. }),
         "{error:?}"
     );
     project.assert_temp_root_empty();

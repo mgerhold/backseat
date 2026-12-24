@@ -215,6 +215,37 @@ fn dumps_llvm_ir_of_reference_program() {
 }
 
 #[test]
+fn dumps_llvm_ir_for_the_selected_target() {
+    // The default target is `x86_64-unknown-linux-musl` (decision 0023); `--target` selects
+    // the other one, and the two dumps differ only in the triple: the data layout is the same.
+    let musl = dump_reference_program("llvm-ir");
+    let gnu = dump_program(
+        "answer.bs",
+        REFERENCE_PROGRAM,
+        &["llvm-ir", "--target", "x86_64-unknown-linux-gnu"],
+    );
+    assert_eq!(
+        dump_program(
+            "answer.bs",
+            REFERENCE_PROGRAM,
+            &["llvm-ir", "--target", "x86_64-unknown-linux-musl"],
+        ),
+        musl
+    );
+    assert!(
+        musl.contains("target triple = \"x86_64-unknown-linux-musl\"\n"),
+        "{musl}"
+    );
+    assert_eq!(
+        gnu,
+        musl.replace(
+            "target triple = \"x86_64-unknown-linux-musl\"",
+            "target triple = \"x86_64-unknown-linux-gnu\""
+        )
+    );
+}
+
+#[test]
 fn dumps_bir_of_comptime_answer_program() {
     insta::assert_snapshot!(dump_example(COMPTIME_ANSWER_EXAMPLE, &["bir"]));
 }

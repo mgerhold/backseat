@@ -16,7 +16,7 @@ Milestone 0 (project infrastructure), Milestone 1 ([first native executable](doc
 ### Prerequisites
 
 - x86-64 Linux.
-- [Nix](https://nixos.org/download/) with flakes enabled (`experimental-features = nix-command flakes` in `nix.conf`). Nix provides the whole toolchain: Rust, LLVM, Clang and LLD in the versions pinned by [decision 0001](docs/decisions/0001-toolchain-versions.md), and Node.js with npm for the VS Code extension. No system Rust, LLVM or Node.js is needed.
+- [Nix](https://nixos.org/download/) with flakes enabled (`experimental-features = nix-command flakes` in `nix.conf`). Nix provides the whole toolchain: Rust, LLVM, Clang, LLD and the musl C library in the versions pinned by [decision 0001](docs/decisions/0001-toolchain-versions.md), and Node.js with npm for the VS Code extension. No system Rust, LLVM or Node.js is needed.
 - Optional: [direnv](https://direnv.net/) with [nix-direnv](https://github.com/nix-community/nix-direnv), to enter the environment automatically.
 
 ### Entering the environment
@@ -56,7 +56,7 @@ cargo run -q -p backseat-cli -- build examples/answer.bs -o target/answer
 echo $?   # 42
 ```
 
-`build` links with `clang` and `ld.lld` from the environment.
+`build` produces a static executable for the default target `x86_64-unknown-linux-musl`, which runs on any x86-64 Linux system, also without Nix ([decision 0023](docs/decisions/0023-portable-executables.md)). It links with `ld.lld` and the musl C library in `BACKSEAT_MUSL_DIR`, both provided by the development environment. `--target x86_64-unknown-linux-gnu` links a dynamic executable against glibc with `clang` instead ([decision 0006](docs/decisions/0006-entry-point-and-linking.md)); inside Nix it runs only where the Nix store is present.
 
 ### Compile-time examples
 

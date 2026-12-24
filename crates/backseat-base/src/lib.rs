@@ -96,5 +96,5 @@ pub use line_index::{
 };
 pub use source::{AddFileError, FileId, SourceFile, SourceMap};
 pub use span::{Span, SpanError};
-pub use target::{Endianness, Target, UnsupportedTargetError};
+pub use target::{Endianness, Libc, Target, UnsupportedTargetError};
 pub use text_size::{TextRange, TextSize};

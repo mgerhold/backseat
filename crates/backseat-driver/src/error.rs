@@ -14,14 +14,16 @@ use backseat_ir::Type;
 use backseat_sema::{BirBuildError, Canceled, EvaluationInternalError};
 use backseat_syntax::TextTooLargeError;
 
-use crate::config::LINKER_OVERRIDE_VARIABLE;
+use backseat_base::Target;
+
+use crate::config::{LINKER_OVERRIDE_VARIABLE, LLD_OVERRIDE_VARIABLE, MUSL_DIR_VARIABLE};
 
 /// A compilation could not be carried out.
 ///
 /// Errors in the program (syntax and semantic errors) are not reported as a `DriverError`
 /// but as diagnostics (see [`Compilation::diagnostics`](crate::Compilation::diagnostics)).
 /// A `DriverError` means that the input could not be read, the output could not be produced,
-/// the linker driver is missing or failed, or the compiler has a bug ([`DriverError::Internal`]).
+/// the linker or the musl C library is missing, linking failed, or the compiler has a bug ([`DriverError::Internal`]).
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DriverError {
@@ -90,24 +92,45 @@ pub enum DriverError {
         /// The program that was tried (a program name looked up on `PATH`, or a path).
         program: OsString,
     },
-    /// The linker driver could not be started for a reason other than a missing program, e.g.
-    /// missing permissions.
-    #[error("cannot run the linker driver `{}`: {source}", program.display())]
+    /// The LLD linker, which links executables for a musl target, does not exist (decision
+    /// 0023-portable-executables, §3).
+    #[error(
+        "linker `{}` not found; install LLD or set {LLD_OVERRIDE_VARIABLE}",
+        program.display()
+    )]
+    LldNotFound {
+        /// The program that was tried (a program name looked up on `PATH`, or a path).
+        program: OsString,
+    },
+    /// The build is for a musl target, but no directory with the musl C library is configured
+    /// ([`BuildOptions::musl_dir`](crate::BuildOptions::musl_dir) is `None`, e.g. because
+    /// `BACKSEAT_MUSL_DIR` is not set; decision 0023-portable-executables, §3).
+    #[error(
+        "the target `{target}` needs the musl C library; set {MUSL_DIR_VARIABLE} to the \
+         directory with its `rcrt1.o`, `crti.o`, `crtn.o` and `libc.a`"
+    )]
+    MuslDirNotSet {
+        /// The target of the build.
+        target: Target,
+    },
+    /// The linker driver or the LLD linker could not be started for a reason other than a
+    /// missing program, e.g. missing permissions.
+    #[error("cannot run the linker `{}`: {source}", program.display())]
     LinkerSpawn {
         /// The program that was tried.
         program: OsString,
         /// The underlying I/O error.
         source: io::Error,
     },
-    /// The linker driver ran but did not succeed.
+    /// The linker driver or the LLD linker ran but did not succeed.
     #[error("linking failed ({status}): {command}\n{stderr}")]
     LinkerFailed {
         /// The linker command line, for display (arguments separated by spaces, non-UTF-8
         /// characters replaced).
         command: String,
-        /// The exit status of the linker driver.
+        /// The exit status of the linker.
         status: ExitStatus,
-        /// The standard error output of the linker driver (non-UTF-8 bytes replaced).
+        /// The standard error output of the linker (non-UTF-8 bytes replaced).
         stderr: String,
     },
     /// The compiler violated one of its own invariants. This is a compiler bug, not a problem of
@@ -128,7 +151,7 @@ const SOURCE_LIMIT: &str = "E0029";
 const INVALID_OUTPUT_PATH: &str = "E0030";
 /// An output or temporary file cannot be written.
 const UNWRITABLE_OUTPUT: &str = "E0031";
-/// The linker driver cannot be run.
+/// The linker cannot be run, or a part of the toolchain that linking needs is not configured.
 const LINKER_UNAVAILABLE: &str = "E0032";
 /// The linker driver ran but failed.
 const LINKING_FAILED: &str = "E0033";
@@ -148,7 +171,10 @@ impl DriverError {
             Self::Source(_) => SOURCE_LIMIT,
             Self::NoOutputName { .. } | Self::OutputIsInput { .. } => INVALID_OUTPUT_PATH,
             Self::CreateTempDir { .. } | Self::WriteObject { .. } => UNWRITABLE_OUTPUT,
-            Self::LinkerNotFound { .. } | Self::LinkerSpawn { .. } => LINKER_UNAVAILABLE,
+            Self::LinkerNotFound { .. }
+            | Self::LldNotFound { .. }
+            | Self::MuslDirNotSet { .. }
+            | Self::LinkerSpawn { .. } => LINKER_UNAVAILABLE,
             Self::LinkerFailed { .. } => LINKING_FAILED,
             Self::Internal(_) => INTERNAL_COMPILER_ERROR,
         };
@@ -259,6 +285,18 @@ mod tests {
             (
                 DriverError::LinkerNotFound {
                     program: "clang".into(),
+                },
+                "E0032",
+            ),
+            (
+                DriverError::LldNotFound {
+                    program: "ld.lld".into(),
+                },
+                "E0032",
+            ),
+            (
+                DriverError::MuslDirNotSet {
+                    target: Target::x86_64_unknown_linux_musl(),
                 },
                 "E0032",
             ),

@@ -16,10 +16,10 @@
 
 use std::io::Write;
 
-use backseat_base::{SourceMap, Target};
+use backseat_base::SourceMap;
 use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer, Severity};
 use backseat_driver::{
-    BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage, LinkerDriver,
+    BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage,
 };
 
 use crate::args::{self, BuildArgs, CheckArgs, DumpArgs};
@@ -60,8 +60,9 @@ pub(crate) fn check(args: &CheckArgs, color: ColorMode, out: &mut impl Write) ->
 }
 
 /// Runs `backseat build`: loads the file, renders its diagnostics to `out` and, if it has no
-/// errors, builds the executable with the linker driver selected by the environment
-/// ([`LinkerDriver::from_environment`]). Nothing but diagnostics and errors is written.
+/// errors, builds the executable for the target of `--target` with the linkers and the musl
+/// directory selected by the environment ([`BuildOptions::from_environment`]: `BACKSEAT_LINKER`,
+/// `BACKSEAT_LLD`, `BACKSEAT_MUSL_DIR`). Nothing but diagnostics and errors is written.
 pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) -> Outcome {
     let compilation = match Compilation::load(&args.file) {
         Ok(compilation) => compilation,
@@ -73,9 +74,9 @@ pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) ->
     };
     render_diagnostics(&compilation, diagnostics, color, out);
     let options = BuildOptions {
-        linker: LinkerDriver::from_environment(),
+        target: args.target,
         output: args.output.clone(),
-        ..BuildOptions::default()
+        ..BuildOptions::from_environment()
     };
     match compilation.build(&options) {
         Ok(BuildOutcome::Executable(_)) => Outcome::Success,
@@ -95,8 +96,8 @@ pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) ->
 /// file with errors, which still fails with the summary after the diagnostics. BIR and LLVM IR
 /// need a file without errors; otherwise nothing is written to `out`. With `--comptime` (only
 /// accepted for BIR), the compile-time evaluation units follow the BIR
-/// ([`DumpStage::BirWithComptime`]). LLVM IR is lowered for the default target
-/// `x86_64-unknown-linux-gnu`.
+/// ([`DumpStage::BirWithComptime`]). LLVM IR is lowered for the target of `--target` (default
+/// `x86_64-unknown-linux-musl`).
 ///
 /// If `out` is closed early (a broken pipe, e.g. `backseat dump cst a.bs | head`), the rest of
 /// the dump is dropped quietly and the outcome is the one the command would otherwise have. Any
@@ -118,7 +119,7 @@ pub(crate) fn dump(
     };
     render_diagnostics(&compilation, &diagnostics, color, err);
     let mut outcome = Outcome::Success;
-    match compilation.dump(stage, Target::x86_64_unknown_linux_gnu()) {
+    match compilation.dump(stage, args.target) {
         Ok(DumpOutcome::Text(text)) => {
             let written = out.write_all(text.as_bytes()).and_then(|()| out.flush());
             if let Some(message) = write_error_message(written) {

@@ -62,8 +62,9 @@ fn initialize_x86() {
 /// # Settings
 ///
 /// The target machine is created with the object settings of
-/// `docs/decisions/0006-entry-point-and-linking.md` (§5) for the initial
-/// `x86_64-unknown-linux-gnu` target:
+/// `docs/decisions/0006-entry-point-and-linking.md` (§5), which hold for both supported targets,
+/// `x86_64-unknown-linux-musl` and `x86_64-unknown-linux-gnu` (decision
+/// 0023-portable-executables); the targets differ only in their triple:
 ///
 /// - CPU: the generic baseline [`CPU`] (`x86-64`), with no extra target features
 ///   ([`FEATURES`] is empty). Nothing is derived from the host CPU.
@@ -291,6 +292,23 @@ mod tests {
         );
         assert_eq!(machine.machine.get_cpu().to_str(), Ok("x86-64"));
         assert_eq!(machine.machine.get_feature_string().to_str(), Ok(""));
+    }
+
+    #[test]
+    fn musl_machine_has_musl_triple_and_the_same_data_layout() {
+        let musl = TargetMachine::new(Target::x86_64_unknown_linux_musl()).unwrap();
+        let gnu = x86_64_linux_machine();
+
+        assert_eq!(musl.target(), Target::x86_64_unknown_linux_musl());
+        assert_eq!(
+            musl.machine.get_triple().as_str().to_str(),
+            Ok("x86_64-unknown-linux-musl")
+        );
+        assert_eq!(musl.machine.get_cpu().to_str(), Ok("x86-64"));
+        assert_eq!(
+            musl.machine.get_target_data().get_data_layout().as_str(),
+            gnu.machine.get_target_data().get_data_layout().as_str()
+        );
     }
 
     #[test]

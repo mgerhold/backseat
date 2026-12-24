@@ -258,7 +258,9 @@ impl Compilation {
     ///
     /// The pipeline is: checked BIR, LLVM lowering (including the LLVM verifier), object
     /// emission to memory, writing the object to a fresh temporary directory and linking it
-    /// (decision 0006-entry-point-and-linking, §5–§8). If the file has errors, it stops before
+    /// (decision 0006-entry-point-and-linking, §5–§8): statically against musl with `ld.lld`
+    /// for a musl target, dynamically against glibc with the linker driver for a glibc target
+    /// (decision 0023-portable-executables). If the file has errors, it stops before
     /// any LLVM work and returns [`BuildOutcome::HasErrors`]; the diagnostics are available from
     /// [`diagnostics`](Self::diagnostics), also after a successful build (e.g. warnings).
     ///
@@ -275,8 +277,10 @@ impl Compilation {
     /// - [`DriverError::OutputIsInput`] if the output path is the source file itself.
     /// - [`DriverError::CreateTempDir`] or [`DriverError::WriteObject`] if the object file cannot
     ///   be written.
-    /// - [`DriverError::LinkerNotFound`], [`DriverError::LinkerSpawn`] or
-    ///   [`DriverError::LinkerFailed`] if linking fails.
+    /// - [`DriverError::MuslDirNotSet`] for a musl target without
+    ///   [`BuildOptions::musl_dir`].
+    /// - [`DriverError::LinkerNotFound`], [`DriverError::LldNotFound`],
+    ///   [`DriverError::LinkerSpawn`] or [`DriverError::LinkerFailed`] if linking fails.
     /// - [`DriverError::Internal`] for a compiler bug in BIR construction, LLVM lowering or
     ///   object emission, and if semantic analysis was canceled ([`InternalError::Canceled`],
     ///   see [`set_execution_policy`](Self::set_execution_policy)).
@@ -307,7 +311,7 @@ impl Compilation {
             path: object.clone(),
             source,
         })?;
-        link(&options.linker, options.target, &object, &output)?;
+        link(options, &object, &output)?;
         // Dropping `temp_dir` removes it on every path above. Removal is best effort: a
         // leftover directory under the temporary directory does not fail a successful build.
         drop(temp_dir);
