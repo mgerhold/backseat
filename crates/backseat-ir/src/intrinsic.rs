@@ -26,11 +26,33 @@ pub enum Intrinsic {
     /// block whose run calls it (decision 0016-token-sequences-and-inject,
     /// §3). Only a compile-time block's run may call it.
     Inject,
+    /// `field_count(type: Type) ~> I32`: the number of fields of the type
+    /// introduced so far; a type that is not a class has none (decision
+    /// 0021-reflection, §1).
+    FieldCount,
+    /// `FieldType(type: Type, index: I32) ~> Type`: the fixed type of the
+    /// field at `index` of the type (decision 0021-reflection, §1).
+    FieldType,
+    /// `field_name(type: Type, index: I32) ~> TokenSequence`: a new token
+    /// sequence holding the name of the field at `index` of the type
+    /// (decision 0021-reflection, §1).
+    FieldName,
+    /// `same_type(first: Type, second: Type) ~> I32`: `1` if both are the
+    /// same type, `0` otherwise (decision 0021-reflection, §1). The
+    /// interpreter compares the handles itself; the host serves nothing.
+    SameType,
 }
 
 impl Intrinsic {
     /// Every intrinsic, in declaration order.
-    pub const ALL: [Self; 2] = [Self::ReadEnv, Self::Inject];
+    pub const ALL: [Self; 6] = [
+        Self::ReadEnv,
+        Self::Inject,
+        Self::FieldCount,
+        Self::FieldType,
+        Self::FieldName,
+        Self::SameType,
+    ];
 
     /// The intrinsic whose [name](Self::name) is `name`, or `None` if no
     /// intrinsic has that name.
@@ -48,6 +70,10 @@ impl Intrinsic {
         match self {
             Self::ReadEnv => "read_env",
             Self::Inject => "inject",
+            Self::FieldCount => "field_count",
+            Self::FieldType => "FieldType",
+            Self::FieldName => "field_name",
+            Self::SameType => "same_type",
         }
     }
 
@@ -56,6 +82,9 @@ impl Intrinsic {
     pub const fn params(self) -> &'static [Type] {
         match self {
             Self::ReadEnv | Self::Inject => &[Type::TokenSequence],
+            Self::FieldCount => &[Type::Type],
+            Self::FieldType | Self::FieldName => &[Type::Type, Type::I32],
+            Self::SameType => &[Type::Type, Type::Type],
         }
     }
 
@@ -63,8 +92,10 @@ impl Intrinsic {
     #[must_use]
     pub const fn return_type(self) -> Type {
         match self {
-            Self::ReadEnv => Type::I32,
+            Self::ReadEnv | Self::FieldCount | Self::SameType => Type::I32,
             Self::Inject => Type::Unit,
+            Self::FieldType => Type::Type,
+            Self::FieldName => Type::TokenSequence,
         }
     }
 }
@@ -94,6 +125,23 @@ mod tests {
         assert_eq!(Intrinsic::Inject.to_string(), "inject");
         assert_eq!(Intrinsic::Inject.params(), [Type::TokenSequence]);
         assert_eq!(Intrinsic::Inject.return_type(), Type::Unit);
+    }
+
+    #[test]
+    fn the_reflection_intrinsics_have_the_signatures_of_decision_0021() {
+        assert_eq!(Intrinsic::FieldCount.name(), "field_count");
+        assert_eq!(Intrinsic::FieldCount.params(), [Type::Type]);
+        assert_eq!(Intrinsic::FieldCount.return_type(), Type::I32);
+        assert_eq!(Intrinsic::FieldType.name(), "FieldType");
+        assert_eq!(Intrinsic::FieldType.params(), [Type::Type, Type::I32]);
+        assert_eq!(Intrinsic::FieldType.return_type(), Type::Type);
+        assert_eq!(Intrinsic::FieldName.name(), "field_name");
+        assert_eq!(Intrinsic::FieldName.params(), [Type::Type, Type::I32]);
+        assert_eq!(Intrinsic::FieldName.return_type(), Type::TokenSequence);
+        assert_eq!(Intrinsic::SameType.name(), "same_type");
+        assert_eq!(Intrinsic::SameType.params(), [Type::Type, Type::Type]);
+        assert_eq!(Intrinsic::SameType.return_type(), Type::I32);
+        assert_eq!(Intrinsic::from_name("field_type"), None);
     }
 
     #[test]

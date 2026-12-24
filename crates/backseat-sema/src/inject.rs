@@ -15,18 +15,21 @@
 //!    result points at the origin of its tokens;
 //! 3. checks the result, all of it before it inserts anything, and rejects
 //!    the call with every problem of the first failing check: syntax errors
-//!    (their own codes), injected compile-time blocks and, until #336,
-//!    injected classes (`E0023`), tokens without a declaration (`E0021`),
-//!    then names already declared by an attached function, extern function
-//!    or class or earlier in the same call (`E0004`);
-//! 4. lowers the functions and extern functions (decision
-//!    0017-first-output-slice, §3) into the program store with
+//!    (their own codes), injected compile-time blocks, also inside an
+//!    injected class (`E0023`), tokens without a declaration or member
+//!    (`E0021`), then names already declared by an attached declaration or
+//!    earlier in the same call, or, for the members that a block of a class
+//!    injects, by a member of the class in its current state (`E0004`);
+//! 4. lowers the declarations (decision 0017-first-output-slice, §3), or
+//!    the members of the block's class, into the program store with
 //!    `Provenance::Injected` (the block, the span of the call, the spans of
 //!    the tokens and the splice of each node's first token), records the
 //!    spans of their tokens that lie outside their own spans, taken over
 //!    from other literals, so that diagnostics there get the injection
 //!    labels too, and inserts them, in their order, after the block and
-//!    after the declarations that the block injected before, inside the
+//!    after the declarations or members that the block injected before
+//!    ([`Ast::insert_member`](backseat_ast::Ast::insert_member) for
+//!    members), inside the
 //!    block's transaction, and advances the internal revision of the
 //!    construction, so that the rest of the run sees the new declarations
 //!    (decision 0014-transactions-and-compile-time-blocks, §5).
@@ -40,17 +43,21 @@
 
 use std::collections::HashMap;
 
-use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId, DeclPosition, lower_injected};
+use backseat_ast::{
+    Ast, AstError, ClassId, ComptimeBlockId, DeclId, DeclPosition, FieldId, MemberId, NodeId,
+    lower_injected, lower_members,
+};
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{Refusal, TokenSequenceHandle};
 use backseat_syntax::cst::{self, AstNode as _};
 use backseat_syntax::{Fragment, Parse, not_supported_yet, parse_with_origins};
 
-use crate::construct::block_keyword_span;
+use crate::construct::{Injection, block_keyword_span};
 use crate::database::Database;
 use crate::intrinsics::{InjectionProblem, IntrinsicFailure, Rejection};
 use crate::resolve::DUPLICATE_DEFINITION;
+use crate::scope::{block_class, field_types};
 
 /// Code of the diagnostic for an unexpected token, here the end of tokens
 /// without a declaration.
@@ -76,7 +83,7 @@ pub(crate) fn inject(
     block: Option<ComptimeBlockId>,
     handle: TokenSequenceHandle,
     call: Option<Span>,
-) -> Result<(), IntrinsicFailure> {
+) -> Result<Vec<FieldId>, IntrinsicFailure> {
     let rejected = |rejection| (Refusal::Rejected, Some(rejection));
     let internal = |description: String| (Refusal::Internal(description), None);
     let Some(block) = block.filter(|&block| db.evaluation_state().only_runs(block)) else {
@@ -87,8 +94,12 @@ pub(crate) fn inject(
         .sequence(handle)
         .ok_or_else(|| internal(format!("the token sequence {handle} is unknown")))?;
     let closer = sequence.end;
+    let class = block_class(db.program_now(), block);
     if sequence.tokens.is_empty() {
-        return Err(rejected(Rejection::Injection(vec![empty(closer)])));
+        return Err(rejected(Rejection::Injection(vec![empty(
+            closer,
+            class.is_some(),
+        )])));
     }
     let file = sequence
         .tokens
@@ -103,31 +114,21 @@ pub(crate) fn inject(
             .iter()
             .map(|token| (token.kind(), token.text(), token.origin())),
         closer,
-        Fragment::Declarations,
+        if class.is_some() {
+            Fragment::Members
+        } else {
+            Fragment::Declarations
+        },
     )
     .map_err(|error| internal(error.to_string()))?;
-    let problems = check(&parse, closer, call);
+    let problems = check(&parse, closer, call, class.is_some());
     if !problems.is_empty() {
         return Err(rejected(Rejection::Injection(problems)));
     }
-    let construction = db.construction();
-    let anchor = construction
-        .last_injected()
-        .unwrap_or(DeclId::ComptimeBlock(block));
-    let inserted = construction.with_program_store(|ast| -> Result<_, AstError> {
-        let duplicates = duplicates(ast, &parse, call);
-        if !duplicates.is_empty() {
-            return Ok(Err(duplicates));
-        }
-        let mut anchor = anchor;
-        // Injected classes are refused by `check` until #336.
-        let decls = lower_injected(&parse, ast, block, call)?;
-        for &decl in &decls {
-            ast.insert_decl(decl, DeclPosition::After(anchor))?;
-            anchor = decl;
-        }
-        Ok(Ok((anchor, decls)))
-    });
+    let inserted = class.map_or_else(
+        || inject_decls(db, block, &parse, call),
+        |class| inject_members(db, (block, class), &parse, call),
+    );
     match inserted {
         None => Err(internal(
             "a compile-time block runs without a program store".to_owned(),
@@ -136,23 +137,134 @@ pub(crate) fn inject(
             "the injection cannot edit the program store: {error}"
         ))),
         Some(Ok(Err(duplicates))) => Err(rejected(Rejection::Injection(duplicates))),
-        Some(Ok(Ok((last, decls)))) => {
-            // The functions and extern functions are lowered in their order
-            // in the CST.
-            let nodes = parse.source_file().syntax().children().filter(|node| {
-                cst::Function::can_cast(node.kind()) || cst::ExternDecl::can_cast(node.kind())
-            });
-            for (decl, node) in decls.into_iter().zip(nodes) {
-                construction.set_foreign_spans(decl, foreign_spans(&parse, &node));
-            }
-            construction.set_last_injected(last);
+        Some(Ok(Ok(fields))) => {
             // The namespace changed: nothing derived before the injection is
             // read after it (decision 0014-transactions-and-compile-time-blocks,
             // §5, §8, step 4).
             db.advance_internal_revision();
-            Ok(())
+            Ok(fields)
         }
     }
+}
+
+/// The result of an edit of the program store by an injection: `None`
+/// without a store, an error of the store, the duplicates that reject the
+/// call, or the fields inserted, whose types are fixed next.
+type Inserted = Option<Result<Result<Vec<FieldId>, Vec<InjectionProblem>>, AstError>>;
+
+/// Inserts the declarations of `parse`, injected by `block` with the call
+/// `call`, into the file root after the block and the declarations that it
+/// injected before, unless one is a duplicate.
+fn inject_decls(db: &Database, block: ComptimeBlockId, parse: &Parse, call: Span) -> Inserted {
+    let construction = db.construction();
+    let anchor = match construction.last_injected() {
+        Some(Injection::Decl(decl)) => decl,
+        Some(Injection::Member(_)) | None => DeclId::ComptimeBlock(block),
+    };
+    let inserted = construction.with_program_store(|ast| -> Result<_, AstError> {
+        let duplicates = duplicates(ast, parse, call);
+        if !duplicates.is_empty() {
+            return Ok(Err(duplicates));
+        }
+        let mut anchor = anchor;
+        let decls = lower_injected(parse, ast, block, call)?;
+        for &decl in &decls {
+            ast.insert_decl(decl, DeclPosition::After(anchor))?;
+            anchor = decl;
+        }
+        let fields: Vec<FieldId> = decls
+            .iter()
+            .flat_map(|&decl| match decl {
+                DeclId::Class(class) => field_types(ast, class)
+                    .into_iter()
+                    .map(|(field, _)| field)
+                    .collect(),
+                DeclId::Function(_) | DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => {
+                    Vec::new()
+                }
+            })
+            .collect();
+        Ok(Ok((anchor, decls, fields)))
+    })?;
+    Some(inserted.map(|inserted| {
+        inserted.map(|(last, decls, fields)| {
+            // The functions, extern functions and classes are lowered in
+            // their order in the CST.
+            let nodes = parse.source_file().syntax().children().filter(|node| {
+                cst::Function::can_cast(node.kind())
+                    || cst::ExternDecl::can_cast(node.kind())
+                    || cst::Class::can_cast(node.kind())
+            });
+            for (&decl, node) in decls.iter().zip(nodes) {
+                construction.set_foreign_spans(decl.into(), foreign_spans(parse, &node));
+            }
+            construction.set_last_injected(Injection::Decl(last));
+            fields
+        })
+    }))
+}
+
+/// Inserts the members of `parse`, injected by the class-level block
+/// `block` of `class` with the call `call`, into the class after the block
+/// and the members that it injected before (decision 0021-reflection,
+/// §11), unless one is a duplicate of a member introduced so far (§12).
+fn inject_members(
+    db: &Database,
+    (block, class): (ComptimeBlockId, ClassId),
+    parse: &Parse,
+    call: Span,
+) -> Inserted {
+    let construction = db.construction();
+    let introduced = |name: &str| {
+        let ast = db.program_now();
+        db.member_now(class, name).and_then(|member| {
+            let ident = match member {
+                MemberId::Field(field) => ast.field(field)?.name(),
+                MemberId::Function(function) => ast.function(function)?.name(),
+                MemberId::ComptimeBlock(_) => None,
+            }?;
+            Some(First {
+                span: ident.provenance().span(),
+                call: ident.provenance().injection().map(|(_, call)| call),
+                field: matches!(member, MemberId::Field(_)),
+            })
+        })
+    };
+    let duplicates = member_duplicates(parse.members().as_ref(), parse, call, &introduced);
+    if !duplicates.is_empty() {
+        return Some(Ok(Err(duplicates)));
+    }
+    let anchor = match construction.last_injected() {
+        Some(Injection::Member(member)) => member,
+        Some(Injection::Decl(_)) | None => MemberId::ComptimeBlock(block),
+    };
+    let inserted = construction.with_program_store(|ast| -> Result<_, AstError> {
+        let mut anchor = anchor;
+        let members = lower_members(parse, ast, block, call)?;
+        for &member in &members {
+            ast.insert_member(class, member, Some(anchor))?;
+            anchor = member;
+        }
+        Ok((anchor, members))
+    })?;
+    Some(inserted.map(|(last, members)| {
+        let nodes = parse
+            .members()
+            .into_iter()
+            .flat_map(|body| body.members())
+            .filter(|member| !matches!(member, cst::Member::ComptimeBlock(_)));
+        for (&member, node) in members.iter().zip(nodes) {
+            construction.set_foreign_spans(member.into(), foreign_spans(parse, node.syntax()));
+        }
+        construction.set_last_injected(Injection::Member(last));
+        Ok(members
+            .into_iter()
+            .filter_map(|member| match member {
+                MemberId::Field(field) => Some(field),
+                MemberId::Function(_) | MemberId::ComptimeBlock(_) => None,
+            })
+            .collect())
+    }))
 }
 
 /// `diagnostics`, the diagnostics of the analysis of the constructed
@@ -170,21 +282,34 @@ pub(crate) fn with_injection_labels(
     label_injected(db, &injected, diagnostics)
 }
 
-/// An injected function or extern function: the spans of its tokens (its
+/// An injected declaration or class member: the spans of its tokens (its
 /// own span, then the runs of its tokens taken over from other literals,
 /// decision 0021-reflection, §8), the block that injected it and the span of
 /// the `inject` call.
 pub(crate) type Injected = (Vec<Span>, ComptimeBlockId, Span);
 
-/// The functions and extern functions attached to the file root of the
-/// program as it stands that were injected, by the block `by` if it is
-/// given, in their order in the root.
+/// The declarations attached to the file root of the program as it stands
+/// and the members of its classes that were injected, by the block `by` if
+/// it is given, in their order.
 pub(crate) fn injected_functions(db: &Database, by: Option<ComptimeBlockId>) -> Vec<Injected> {
     let ast = db.program_now();
-    ast.decls()
+    let nodes = ast
+        .decls()
         .filter(|decl| !matches!(decl, DeclId::ComptimeBlock(_)))
-        .filter_map(|decl| {
-            let provenance = ast.provenance(decl)?;
+        .flat_map(|decl| {
+            let members = match decl {
+                DeclId::Class(class) => ast
+                    .class(class)
+                    .map_or_else(Vec::new, |class| class.members().to_vec()),
+                DeclId::Function(_) | DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => {
+                    Vec::new()
+                }
+            };
+            std::iter::once(NodeId::from(decl)).chain(members.into_iter().map(NodeId::from))
+        });
+    nodes
+        .filter_map(|node| {
+            let provenance = ast.provenance(node)?;
             let (block, call) = provenance.injection()?;
             if by.is_some_and(|by| by != block) {
                 return None;
@@ -192,7 +317,7 @@ pub(crate) fn injected_functions(db: &Database, by: Option<ComptimeBlockId>) -> 
             let spans = provenance
                 .span()
                 .into_iter()
-                .chain(db.construction().foreign_spans(decl))
+                .chain(db.construction().foreign_spans(node))
                 .collect::<Vec<_>>();
             (!spans.is_empty()).then_some((spans, block, call))
         })
@@ -282,10 +407,12 @@ pub(crate) fn injected_at(injected: &[Injected], label: Span) -> Option<&Injecte
 
 /// The problems of the parsed tokens `parse` other than duplicates, of the
 /// first failing check: the syntax diagnostics, or the injected
-/// compile-time blocks, or the missing declaration (labeled on the closer
-/// of the literal, `closer`). A label without a span is put on the `inject`
-/// call `call`.
-fn check(parse: &Parse, closer: Option<Span>, call: Span) -> Vec<InjectionProblem> {
+/// compile-time blocks, also those in the body of an injected class
+/// (decision 0021-reflection, §11, §13), or the missing declaration or
+/// member, `in_class` for tokens injected into a class (labeled on the
+/// closer of the literal, `closer`). A label without a span is put on the
+/// `inject` call `call`.
+fn check(parse: &Parse, closer: Option<Span>, call: Span, in_class: bool) -> Vec<InjectionProblem> {
     if !parse.diagnostics().is_empty() {
         return parse
             .diagnostics()
@@ -296,9 +423,10 @@ fn check(parse: &Parse, closer: Option<Span>, call: Span) -> Vec<InjectionProble
             })
             .collect();
     }
-    let source_file = parse.source_file();
-    let blocks: Vec<InjectionProblem> = source_file
-        .comptime_blocks()
+    let blocks: Vec<InjectionProblem> = parse
+        .syntax()
+        .descendants()
+        .filter_map(cst::ComptimeBlock::cast)
         .map(|block| {
             let keyword = block
                 .comptime_kw()
@@ -316,104 +444,213 @@ fn check(parse: &Parse, closer: Option<Span>, call: Span) -> Vec<InjectionProble
     if !blocks.is_empty() {
         return blocks;
     }
-    // Until #336 (owner preference 5 on #333).
-    let classes: Vec<InjectionProblem> = source_file
-        .classes()
-        .map(|class| {
-            let keyword = class
-                .class_kw()
-                .map_or_else(|| class.syntax().text_range(), |token| token.text_range());
-            InjectionProblem {
-                diagnostic: not_supported_yet(
-                    "injecting classes is not supported yet",
-                    parse.span(keyword).unwrap_or(call),
-                ),
-                call_label: TOKENS_INJECTED_HERE,
-            }
+    let is_empty = if in_class {
+        parse
+            .members()
+            .is_none_or(|body| body.members().next().is_none())
+    } else {
+        parse.source_file().syntax().children().all(|node| {
+            !cst::Function::can_cast(node.kind())
+                && !cst::ExternDecl::can_cast(node.kind())
+                && !cst::Class::can_cast(node.kind())
         })
-        .collect();
-    if !classes.is_empty() {
-        return classes;
-    }
-    if source_file.functions().next().is_none() && source_file.extern_decls().next().is_none() {
-        return vec![empty(closer)];
+    };
+    if is_empty {
+        return vec![empty(closer, in_class)];
     }
     Vec::new()
 }
 
-/// The problem of tokens without a declaration, labeled on the closer of
+/// The problem of tokens without a declaration, or without a member if
+/// `in_class` (decision 0021-reflection, §11, §17), labeled on the closer of
 /// the literal, `closer`.
-fn empty(closer: Option<Span>) -> InjectionProblem {
-    let diagnostic = Diagnostic::error("expected `function`, found the end of the token sequence")
-        .with_code(UNEXPECTED_TOKEN);
+fn empty(closer: Option<Span>, in_class: bool) -> InjectionProblem {
+    let (expected, help) = if in_class {
+        ("a member", "inject one or more fields or static functions")
+    } else {
+        ("a declaration", "inject one or more declarations")
+    };
+    let diagnostic = Diagnostic::error(format!(
+        "expected {expected}, found the end of the token sequence"
+    ))
+    .with_code(UNEXPECTED_TOKEN);
     let diagnostic = match closer {
-        Some(closer) => diagnostic.with_primary_label_message(closer, "expected `function`"),
+        Some(closer) => {
+            diagnostic.with_primary_label_message(closer, format!("expected {expected}"))
+        }
         None => diagnostic,
     };
     InjectionProblem {
-        diagnostic: diagnostic.with_help("inject one or more function declarations"),
+        diagnostic: diagnostic.with_help(help),
         call_label: TOKENS_INJECTED_HERE,
     }
 }
 
-/// The duplicates among the functions and extern functions of `parse`
-/// (decision 0016-token-sequences-and-inject, §6; decision
-/// 0017-first-output-slice, §6): each one whose name a function, extern
-/// function or class attached to the file root of `ast` declares, or an
-/// earlier one of the same call. Names of the built-in scope are no
-/// duplicates. A function that collides with a class is reported with the
-/// neutral message of owner preference 3 on #333. A name without a span is
-/// labeled on the `inject` call `call`.
+/// The name that an injected name repeats: the span of its name, the span
+/// of its `inject` call if it was injected, and whether it is a field.
+#[derive(Clone, Copy)]
+struct First {
+    /// The span of the name.
+    span: Option<Span>,
+    /// The span of the `inject` call that injected it, or `None` if it is
+    /// written.
+    call: Option<Span>,
+    /// Whether it names a field (rather than a function or a class).
+    field: bool,
+}
+
+/// The duplicate `E0004` for the injected name `name` at `span`, which
+/// `first` already has, with the message `message` and the labels of the
+/// one rule for duplicates (owner preference 5 on #336): "injected again
+/// here" on the name; "first injected here" or "first declared here" for
+/// a field and "first defined here" for a function or a class on the first
+/// one, with "injected here" on its `inject` call if that is another call
+/// than `call`.
+fn duplicate_problem(message: String, span: Span, first: First, call: Span) -> InjectionProblem {
+    let mut diagnostic = Diagnostic::error(message)
+        .with_code(DUPLICATE_DEFINITION)
+        .with_primary_label_message(span, "injected again here");
+    let first_label = match (first.call, first.field) {
+        (Some(_), _) => "first injected here",
+        (None, true) => "first declared here",
+        (None, false) => "first defined here",
+    };
+    if let Some(span) = first.span {
+        diagnostic = diagnostic.with_secondary_label(span, first_label);
+    }
+    if let Some(first_call) = first.call.filter(|&first_call| first_call != call) {
+        diagnostic = diagnostic.with_secondary_label(first_call, INJECTED_HERE);
+    }
+    InjectionProblem {
+        diagnostic,
+        call_label: INJECTED_HERE,
+    }
+}
+
+/// The duplicates among the functions, extern functions and classes of
+/// `parse` (decision 0016-token-sequences-and-inject, §6; decision
+/// 0017-first-output-slice, §6; decision 0021-reflection, §13): each one
+/// whose name a function, extern function or class attached to the file
+/// root of `ast` declares, or an earlier one of the same call; and the
+/// duplicate members of each injected class. Names of the built-in scope
+/// are no duplicates. A function that collides with a class is reported
+/// with the neutral message of owner preference 3 on #333. A name without
+/// a span is labeled on the `inject` call `call`.
 fn duplicates(ast: &Ast, parse: &Parse, call: Span) -> Vec<InjectionProblem> {
-    // The span of the first declaration of each name, and whether it is a
-    // class.
-    let mut declared: HashMap<String, (Option<Span>, bool)> = HashMap::new();
+    // The first declaration of each name, and whether it is a class.
+    let mut declared: HashMap<String, (First, bool)> = HashMap::new();
     for decl in ast.decls() {
         if let Some(name) = ast.decl_name(decl) {
-            declared
-                .entry(name.text().to_owned())
-                .or_insert_with(|| (name.provenance().span(), matches!(decl, DeclId::Class(_))));
+            declared.entry(name.text().to_owned()).or_insert_with(|| {
+                (
+                    First {
+                        span: name.provenance().span(),
+                        call: name.provenance().injection().map(|(_, call)| call),
+                        field: false,
+                    },
+                    matches!(decl, DeclId::Class(_)),
+                )
+            });
         }
     }
     let source_file = parse.source_file();
     let mut names: Vec<_> = source_file
         .functions()
-        .filter_map(|function| function.name())
+        .filter_map(|function| Some((function.name()?, false)))
         .chain(
             source_file
                 .extern_decls()
-                .filter_map(|function| function.name()),
+                .filter_map(|function| Some((function.name()?, false))),
+        )
+        .chain(
+            source_file
+                .classes()
+                .filter_map(|class| Some((class.name()?, true))),
         )
         .collect();
-    names.sort_by_key(|name| name.text_range().start());
+    names.sort_by_key(|(name, _)| name.text_range().start());
     let mut problems = Vec::new();
-    for name in names {
+    for (name, is_class) in names {
         let span = parse.span(name.text_range()).unwrap_or(call);
-        match declared.get(name.text()) {
-            Some(&(first, is_class)) => {
-                let message = if is_class {
-                    format!("the name `{}` is defined more than once", name.text())
-                } else {
-                    format!("function `{}` is defined more than once", name.text())
-                };
-                let mut diagnostic = Diagnostic::error(message)
-                    .with_code(DUPLICATE_DEFINITION)
-                    .with_primary_label_message(span, "injected again here");
-                if let Some(first) = first {
-                    diagnostic = diagnostic.with_secondary_label(first, "first defined here");
-                }
-                if is_class {
-                    diagnostic = diagnostic.with_help("rename one of them");
-                }
-                problems.push(InjectionProblem {
-                    diagnostic,
-                    call_label: INJECTED_HERE,
-                });
+        let text = name.text();
+        if let Some(&(first, first_is_class)) = declared.get(text) {
+            let message = match (first_is_class, is_class) {
+                (false, false) => format!("function `{text}` is defined more than once"),
+                (true, true) => format!("class `{text}` is defined more than once"),
+                _ => format!("the name `{text}` is defined more than once"),
+            };
+            let mut problem = duplicate_problem(message, span, first, call);
+            if first_is_class != is_class {
+                problem.diagnostic = problem.diagnostic.with_help("rename one of them");
             }
-            None => {
-                declared.insert(name.text().to_owned(), (Some(span), false));
-            }
+            problems.push(problem);
+        } else {
+            let first = First {
+                span: Some(span),
+                call: Some(call),
+                field: false,
+            };
+            declared.insert(text.to_owned(), (first, is_class));
         }
+    }
+    for class in source_file.classes() {
+        problems.extend(member_duplicates(
+            class.body().as_ref(),
+            parse,
+            call,
+            &|_| None,
+        ));
+    }
+    problems
+}
+
+/// The duplicates among the members `body` of `parse` (decision
+/// 0021-reflection, §12, §13): each member whose name `introduced` gives a
+/// member introduced so far, or an earlier member of the same call has.
+/// Two fields are a duplicate field, two static functions a duplicate
+/// static function, and a field and a static function are reported with
+/// the neutral message of owner preference 3 on #333.
+fn member_duplicates(
+    body: Option<&cst::ClassBody>,
+    parse: &Parse,
+    call: Span,
+    introduced: &dyn Fn(&str) -> Option<First>,
+) -> Vec<InjectionProblem> {
+    let mut earlier: HashMap<String, First> = HashMap::new();
+    let mut problems = Vec::new();
+    for member in body.into_iter().flat_map(cst::ClassBody::members) {
+        let (name, field) = match &member {
+            cst::Member::Field(field) => (field.name(), true),
+            cst::Member::Function(function) => (function.name(), false),
+            cst::Member::ComptimeBlock(_) => continue,
+        };
+        let Some(name) = name else {
+            continue;
+        };
+        let text = name.text();
+        let span = parse.span(name.text_range()).unwrap_or(call);
+        let first = earlier.get(text).copied().or_else(|| introduced(text));
+        let Some(first) = first else {
+            earlier.insert(
+                text.to_owned(),
+                First {
+                    span: Some(span),
+                    call: Some(call),
+                    field,
+                },
+            );
+            continue;
+        };
+        let message = match (first.field, field) {
+            (true, true) => format!("field `{text}` is declared more than once"),
+            (false, false) => format!("static function `{text}` is defined more than once"),
+            _ => format!("the name `{text}` is defined more than once"),
+        };
+        let mut problem = duplicate_problem(message, span, first, call);
+        if first.field != field {
+            problem.diagnostic = problem.diagnostic.with_help("rename one of them");
+        }
+        problems.push(problem);
     }
     problems
 }

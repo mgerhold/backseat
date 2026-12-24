@@ -1,0 +1,9 @@
+# The reference program `examples/reflect.bs` (decision 0021-reflection, Examples): the
+# class-level block injects `seen`, whose splice counts the fields introduced so far (`x`), so
+# `main` returns 1. The run is also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

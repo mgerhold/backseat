@@ -197,40 +197,62 @@ fn injections_follow_the_block_and_its_earlier_injections_in_order() {
 }
 
 #[test]
-fn an_injected_class_is_not_supported_yet() {
-    // Inserting injected classes is #336's; until then, an injection that contains a class is
-    // refused with `E0023` instead of dropping the class silently (owner preference 5 on #333).
+fn an_injected_class_joins_the_program_with_its_static_functions_at_its_position() {
+    // Decision 0021-reflection, §13: an injected class is complete on insertion, and its
+    // static functions are numbered at its position.
     let analyzed = Analyzed::new(
         "class Point { x: I32; }\n\
-         comptime {\n    inject(`{ class Early { a: I32; } function c() ~> I32 { 2 } }`);\n}\n\
+         comptime {\n    inject(`{ class Early { a: I32; function two() ~> I32 { 2 } } \
+         function c() ~> I32 { 2 } }`);\n}\n\
+         function main() ~> I32 { Early::two() }\n",
+    );
+    assert_eq!(analyzed.db.diagnostics().unwrap(), []);
+    assert_eq!(
+        Analyzed::names(analyzed.program()),
+        ["class Point", "comptime", "class Early", "c", "main"]
+    );
+    let main = analyzed.function("main");
+    assert_eq!(analyzed.db.interpret(main).unwrap(), Ok(Value::I32(2)));
+}
+
+#[test]
+fn a_block_in_an_injected_class_is_not_supported_yet() {
+    let analyzed = Analyzed::new(
+        "comptime {\n    inject(`{ class Early { a: I32; comptime { } } }`);\n}\n\
          function main() ~> I32 { 0 }\n",
     );
     assert_eq!(analyzed.codes(), ["E0023"]);
     let diagnostic = analyzed.single();
     assert_eq!(
         diagnostic.message(),
-        "injecting classes is not supported yet"
+        "injecting compile-time blocks is not supported yet"
     );
     assert_eq!(
         analyzed.primary(diagnostic),
-        ("class", "not supported yet".to_owned())
+        ("comptime", "not supported yet".to_owned())
+    );
+    // The block is rolled back: the class does not join the program.
+    assert_eq!(Analyzed::names(analyzed.program()), ["comptime", "main"]);
+}
+
+#[test]
+fn duplicate_members_of_an_injected_class_reject_the_call() {
+    let analyzed = Analyzed::new(
+        "comptime {\n    inject(`{ class Early { a: I32; a: I32; } }`);\n}\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    assert_eq!(analyzed.codes(), ["E0004"]);
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.message(), "field `a` is declared more than once");
+    assert_eq!(
+        analyzed.primary(diagnostic),
+        ("a", "injected again here".to_owned())
     );
     assert_eq!(
-        analyzed.secondary(diagnostic),
-        [
-            (
-                "inject(`{ class Early { a: I32; } function c() ~> I32 { 2 } }`)",
-                "these tokens are injected here"
-            ),
-            ("comptime", "evaluated at compile time here"),
-        ]
+        diagnostic.secondary_labels()[0].message(),
+        "first injected here"
     );
-    // The block is rolled back: neither the class nor the function joins the program.
-    assert_eq!(
-        Analyzed::names(analyzed.program()),
-        ["class Point", "comptime", "main"]
-    );
-    insta::assert_snapshot!(analyzed.rendered());
+    assert_eq!(Analyzed::names(analyzed.program()), ["comptime", "main"]);
 }
 
 #[test]
@@ -384,16 +406,13 @@ fn an_empty_sequence_is_rejected_at_its_closer() {
         assert_eq!(diagnostic.code().unwrap().as_str(), "E0021");
         assert_eq!(
             diagnostic.message(),
-            "expected `function`, found the end of the token sequence"
+            "expected a declaration, found the end of the token sequence"
         );
         assert_eq!(
             analyzed.primary(diagnostic),
-            ("}`", "expected `function`".to_owned())
+            ("}`", "expected a declaration".to_owned())
         );
-        assert_eq!(
-            diagnostic.help(),
-            ["inject one or more function declarations"]
-        );
+        assert_eq!(diagnostic.help(), ["inject one or more declarations"]);
     }
     let analyzed =
         Analyzed::new("comptime {\n    inject(`{ }`);\n}\nfunction main() ~> I32 { 0 }\n");
@@ -475,7 +494,7 @@ fn duplicates_count_earlier_injections_and_the_same_call_but_not_built_in_names(
     assert_eq!(analyzed.codes(), ["E0004"]);
     let diagnostic = &analyzed.db.diagnostics().unwrap()[0];
     let first = &diagnostic.secondary_labels()[0];
-    assert_eq!(first.message(), "first defined here");
+    assert_eq!(first.message(), "first injected here");
     assert!(
         first.span().range().start() < diagnostic.primary_label().unwrap().span().range().start()
     );

@@ -10,7 +10,7 @@
 //! journal keeps the arena lengths at [`Ast::begin`] to tell them apart.
 
 use super::{Ast, AstError, ExprSlot};
-use crate::id::{DeclId, ExprId, ExternFunctionId, FunctionId, NodeId};
+use crate::id::{ClassId, DeclId, ExprId, ExternFunctionId, FunctionId, MemberId, NodeId};
 use crate::node::Ident;
 
 /// The result of [`Ast::roll_back`].
@@ -23,6 +23,12 @@ pub struct RolledBack {
     /// They stay in the store with their IDs, subtrees and provenance and
     /// can be inspected through the getters of the [`Ast`].
     pub detached: Vec<DeclId>,
+    /// The members that the transaction had attached to classes with
+    /// [`Ast::insert_member`] and that the rollback detached, in the order
+    /// of their insertion.
+    ///
+    /// They stay in the store with their IDs, subtrees and provenance.
+    pub detached_members: Vec<MemberId>,
 }
 
 /// The journal of an active transaction.
@@ -103,6 +109,16 @@ pub(super) enum Change {
         /// The inserted declaration.
         decl: DeclId,
         /// Its index in the file root after the insert.
+        index: usize,
+    },
+    /// [`Ast::insert_member`] attached `member` at `index` of the members
+    /// of `class`.
+    MemberInserted {
+        /// The class.
+        class: ClassId,
+        /// The inserted member.
+        member: MemberId,
+        /// Its index among the members of the class after the insert.
         index: usize,
     },
     /// [`Ast::remove_decl`] detached `decl` from `index` of the file root.
@@ -233,6 +249,21 @@ impl Ast {
     pub fn roll_back(&mut self) -> Result<RolledBack, AstError> {
         let journal = self.journal.take().ok_or(AstError::NoTransaction)?;
         let attached = self.items.clone();
+        let detached_members = journal
+            .changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::MemberInserted { member, .. } => Some(*member),
+                Change::DeclInserted { .. }
+                | Change::DeclRemoved { .. }
+                | Change::DeclReplaced { .. }
+                | Change::FunctionRenamed { .. }
+                | Change::ExternFunctionRenamed { .. }
+                | Change::DeclMoved { .. }
+                | Change::ExprReplaced { .. }
+                | Change::ExprMoved { .. } => None,
+            })
+            .collect();
         for change in journal.changes.into_iter().rev() {
             self.undo(change)?;
         }
@@ -240,7 +271,10 @@ impl Ast {
             .into_iter()
             .filter(|decl| !self.items.contains(decl))
             .collect();
-        Ok(RolledBack { detached })
+        Ok(RolledBack {
+            detached,
+            detached_members,
+        })
     }
 
     /// Whether a transaction is active.
@@ -281,6 +315,23 @@ impl Ast {
             Change::DeclInserted { decl, index } => {
                 self.remove_item(index, decl)?;
                 self.set_parent(decl.into(), None)
+            }
+            Change::MemberInserted {
+                class,
+                member,
+                index,
+            } => {
+                let node = self
+                    .classes
+                    .get_mut(class.index())
+                    .ok_or_else(|| AstError::UnknownNode { node: class.into() })?;
+                if node.members().get(index) != Some(&member) {
+                    return Err(AstError::Detached {
+                        node: member.into(),
+                    });
+                }
+                node.members_mut().remove(index);
+                self.set_parent(member.into(), None)
             }
             Change::DeclRemoved { decl, index } => {
                 self.insert_item(index, decl)?;

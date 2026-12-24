@@ -12,7 +12,8 @@ use std::fmt;
 use super::transaction::Change;
 use super::{Ast, AstError};
 use crate::id::{
-    BlockId, DeclId, ExprId, ExternFunctionId, FunctionId, NodeId, StmtId, TypeExprId,
+    BlockId, ClassId, DeclId, ExprId, ExternFunctionId, FunctionId, MemberId, NodeId, StmtId,
+    TypeExprId,
 };
 use crate::node::{Expr, Ident, TypeExpr};
 
@@ -137,6 +138,60 @@ impl Ast {
         self.items.insert(index, decl);
         self.set_parent(decl.into(), Some(NodeId::Root))?;
         self.record(Change::DeclInserted { decl, index });
+        Ok(())
+    }
+
+    /// Attaches a detached member to the declared or anonymous class
+    /// `class`, directly after its member `after` (decision 0021-reflection,
+    /// §11: an injection into a class), or at the start of its members with
+    /// `None`.
+    ///
+    /// The member keeps its ID and its subtree. A rollback detaches it again
+    /// and reports it in [`RolledBack::detached_members`](super::RolledBack::detached_members).
+    ///
+    /// # Errors
+    ///
+    /// - [`AstError::NoTransaction`] if no transaction is active;
+    /// - [`AstError::UnknownNode`] if `class` or `member` does not exist;
+    /// - [`AstError::Attached`] if `member` is attached;
+    /// - [`AstError::Detached`] if `after` is not a member of `class`.
+    pub fn insert_member(
+        &mut self,
+        class: ClassId,
+        member: MemberId,
+        after: Option<MemberId>,
+    ) -> Result<(), AstError> {
+        self.require_transaction()?;
+        if self.parent_of(member.into())?.is_some() {
+            return Err(AstError::Attached {
+                node: member.into(),
+            });
+        }
+        let node = self
+            .classes
+            .get(class.index())
+            .ok_or_else(|| AstError::UnknownNode { node: class.into() })?;
+        let index = match after {
+            None => 0,
+            Some(anchor) => {
+                node.members()
+                    .iter()
+                    .position(|&existing| existing == anchor)
+                    .ok_or_else(|| AstError::Detached {
+                        node: anchor.into(),
+                    })?
+                    + 1
+            }
+        };
+        if let Some(node) = self.classes.get_mut(class.index()) {
+            node.members_mut().insert(index, member);
+        }
+        self.set_parent(member.into(), Some(class.into()))?;
+        self.record(Change::MemberInserted {
+            class,
+            member,
+            index,
+        });
         Ok(())
     }
 

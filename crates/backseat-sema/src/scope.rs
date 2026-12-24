@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
     Ast, Binding, BindingId, Block, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, FieldId,
-    Function, FunctionId, MemberId, NodeId, Param, ParamId, Stmt, TypeExpr, TypeExprId,
+    Function, FunctionId, MemberId, NodeId, Param, ParamId, Provenance, Stmt, TypeExpr, TypeExprId,
 };
 
 use crate::database::{Database, Definition};
@@ -44,23 +44,34 @@ pub(crate) struct FileScope {
     members: HashMap<ClassId, Members>,
 }
 
-/// The member namespace of one declared class.
+/// The member namespace of one declared class in its state at one point of
+/// the construction (decision 0021-reflection, §10).
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Members {
-    /// The first member of each name, in member order.
+    /// The first member of each name in the state, in member order.
     by_name: HashMap<String, MemberId>,
-    /// Whether the class has a class-level compile-time block, which is not
-    /// supported yet (`E0023`).
-    has_block: bool,
+    /// The fields in the state, in member order, without duplicates: the
+    /// fields that the reflection intrinsics count and return.
+    fields: Vec<FieldId>,
+    /// The first class-level block of the class that has not finished, if
+    /// there is one: the written members after it are not in the state.
+    pending: Option<ComptimeBlockId>,
+    /// Whether the class has written fields after `pending`.
+    fields_after: bool,
 }
 
 impl FileScope {
-    /// Collects the declarations of `ast` and the members of its classes.
-    pub(crate) fn build(ast: &Ast) -> Self {
+    /// Collects the declarations of `ast` and the members of its classes,
+    /// each in its state at this point of the construction: `finished`
+    /// tells whether a class-level block has finished (decision
+    /// 0021-reflection, §10).
+    pub(crate) fn build(ast: &Ast, finished: &dyn Fn(ComptimeBlockId) -> bool) -> Self {
         let mut scope = Self::default();
         for decl in ast.decls() {
             if let DeclId::Class(id) = decl {
-                scope.members.insert(id, Members::collect(ast, id));
+                scope
+                    .members
+                    .insert(id, Members::collect(ast, id, finished));
             }
             let Some(name) = ast.decl_name(decl) else {
                 continue;
@@ -91,7 +102,8 @@ impl FileScope {
         &self.declared
     }
 
-    /// The first member named `name` of the class `class`, if any.
+    /// The first member named `name` of the class `class` in its state, if
+    /// any.
     pub(crate) fn member(&self, class: ClassId, name: &str) -> Option<MemberId> {
         self.members.get(&class)?.by_name.get(name).copied()
     }
@@ -105,39 +117,117 @@ impl FileScope {
         }
     }
 
-    /// Whether the class `class` has a class-level compile-time block.
-    pub(crate) fn has_block(&self, class: ClassId) -> bool {
+    /// The fields of the class `class` in its state, in member order; none
+    /// for a type that is not a declared class of the file root.
+    pub(crate) fn fields(&self, class: ClassId) -> &[FieldId] {
         self.members
             .get(&class)
-            .is_some_and(|members| members.has_block)
+            .map_or(&[], |members| members.fields.as_slice())
+    }
+
+    /// The first class-level block of the class `class` that has not
+    /// finished, if there is one.
+    pub(crate) fn pending_block(&self, class: ClassId) -> Option<ComptimeBlockId> {
+        self.members.get(&class).and_then(|members| members.pending)
+    }
+
+    /// The first class-level block of the class `class` that has not
+    /// finished, if the class has written fields after it, which are not
+    /// introduced yet.
+    pub(crate) fn fields_pending_on(&self, class: ClassId) -> Option<ComptimeBlockId> {
+        self.members
+            .get(&class)
+            .filter(|members| members.fields_after)
+            .and_then(|members| members.pending)
     }
 }
 
 impl Members {
-    /// Collects the member namespace of the class `class` of `ast`.
-    fn collect(ast: &Ast, class: ClassId) -> Self {
+    /// Collects the member namespace of the class `class` of `ast` in its
+    /// state: its written members up to its first block that has not
+    /// finished, and its injected members; a member whose name an earlier
+    /// member in the state has is a duplicate and not part of it (decision
+    /// 0021-reflection, §10, §12).
+    fn collect(ast: &Ast, class: ClassId, finished: &dyn Fn(ComptimeBlockId) -> bool) -> Self {
         let mut members = Self::default();
         let Some(node) = ast.class(class) else {
             return members;
         };
         for &member in node.members() {
+            let written = ast
+                .provenance(NodeId::from(member))
+                .and_then(Provenance::injection)
+                .is_none();
             let name = match member {
                 MemberId::Field(field) => ast.field(field).and_then(backseat_ast::Field::name),
                 MemberId::Function(function) => ast.function(function).and_then(Function::name),
-                MemberId::ComptimeBlock(_) => {
-                    members.has_block = true;
+                MemberId::ComptimeBlock(block) => {
+                    if members.pending.is_none() && !finished(block) {
+                        members.pending = Some(block);
+                    }
                     None
                 }
             };
-            if let Some(name) = name {
-                members
-                    .by_name
-                    .entry(name.text().to_owned())
-                    .or_insert(member);
+            if written && members.pending.is_some() {
+                if let MemberId::Field(_) = member {
+                    members.fields_after = true;
+                }
+                continue;
+            }
+            let Some(name) = name else {
+                continue;
+            };
+            if members.by_name.contains_key(name.text()) {
+                continue;
+            }
+            members.by_name.insert(name.text().to_owned(), member);
+            if let MemberId::Field(field) = member {
+                members.fields.push(field);
             }
         }
         members
     }
+}
+
+/// The compile-time blocks of `ast` in the order of the construction walk
+/// (decision 0021-reflection, §9): the blocks of the file root and the
+/// class-level blocks of its declared classes, in source order.
+pub(crate) fn all_blocks(ast: &Ast) -> Vec<ComptimeBlockId> {
+    let mut blocks = Vec::new();
+    for decl in ast.decls() {
+        match decl {
+            DeclId::ComptimeBlock(block) => blocks.push(block),
+            DeclId::Class(class) => blocks.extend(class_blocks(ast, class)),
+            DeclId::Function(_) | DeclId::ExternFunction(_) => {}
+        }
+    }
+    blocks
+}
+
+/// The class-level blocks of the declared class `class` of `ast`, in member
+/// order.
+pub(crate) fn class_blocks(ast: &Ast, class: ClassId) -> Vec<ComptimeBlockId> {
+    ast.class(class)
+        .filter(|class| !class.is_anonymous())
+        .map_or_else(Vec::new, |class| {
+            class
+                .members()
+                .iter()
+                .filter_map(|&member| match member {
+                    MemberId::ComptimeBlock(block) => Some(block),
+                    MemberId::Field(_) | MemberId::Function(_) => None,
+                })
+                .collect()
+        })
+}
+
+/// The declared class whose class-level block `block` is, or `None` for a
+/// block of the file root.
+pub(crate) fn block_class(ast: &Ast, block: ComptimeBlockId) -> Option<ClassId> {
+    let NodeId::Class(class) = ast.parent(block)? else {
+        return None;
+    };
+    Some(class)
 }
 
 /// The functions of the program `ast` with a body, in the order of the
@@ -440,28 +530,44 @@ impl BodyScopes {
                             MemberId::Function(function) => {
                                 scopes.function(db, function, Some(class));
                             }
-                            // Class-level blocks are not supported yet
-                            // (`E0023`); their bodies are not resolved.
-                            MemberId::ComptimeBlock(_) => {}
+                            // A class-level block, with `This` in scope.
+                            MemberId::ComptimeBlock(block) => {
+                                scopes.block(db, block, Some(class));
+                            }
                         }
                     }
                 }
                 DeclId::ComptimeBlock(_) => {}
             }
         }
-        for (id, comptime) in ast.comptime_blocks() {
-            if let Some(block) = ast.block(comptime.body()) {
-                scopes.owner_list.push(Owner::Block(id));
-                scopes.body(
-                    db,
-                    block,
-                    (Owner::Block(id), None),
-                    Context::CompileTime,
-                    &HashMap::new(),
-                );
-            }
+        for (id, _) in ast.comptime_blocks() {
+            scopes.block(db, id, None);
         }
         scopes
+    }
+
+    /// Resolves the names of the body of the compile-time block `id`, a
+    /// class-level block of `class` if it is given.
+    fn block(&mut self, db: &Database, id: ComptimeBlockId, class: Option<ClassId>) {
+        let ast = db.program_now();
+        let Some(block) = ast
+            .comptime_block(id)
+            .and_then(|comptime| ast.block(comptime.body()))
+        else {
+            return;
+        };
+        let owner = Owner::Block(id);
+        self.owner_list.push(owner);
+        if let Some(class) = class {
+            self.classes.insert(owner, class);
+        }
+        self.body(
+            db,
+            block,
+            (owner, class),
+            Context::CompileTime,
+            &HashMap::new(),
+        );
     }
 
     /// Resolves the names of the header and the body of the function

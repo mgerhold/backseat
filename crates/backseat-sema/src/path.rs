@@ -287,10 +287,5 @@ fn check_name(db: &Database, left: TypeExprId, name: &Ident) -> Option<Diagnosti
             name.text()
         ));
     }
-    if db.class_has_block_now(class) {
-        diagnostic = diagnostic.with_note(format!(
-            "class `{type_name}` has a compile-time block, which is not supported yet"
-        ));
-    }
     Some(diagnostic)
 }

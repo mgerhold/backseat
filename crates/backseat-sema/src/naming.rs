@@ -26,8 +26,8 @@
 //! and causes no follow-up diagnostic.
 
 use backseat_ast::{
-    BindingId, Block, ClassId, DeclId, ExprId, ExternFunctionId, FunctionId, Ident, MemberId,
-    ParamListId, Stmt,
+    BindingId, Block, ClassId, DeclId, ExprId, ExternFunctionId, FieldId, FunctionId, Ident,
+    MemberId, ParamListId, Stmt,
 };
 use backseat_diagnostics::Diagnostic;
 use backseat_syntax::SyntaxKind;
@@ -160,22 +160,29 @@ fn check_class(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic>)
         ));
     }
     for &member in node.members() {
-        let MemberId::Field(field) = member else {
-            continue;
-        };
-        let Some(field) = ast.field(field) else {
-            continue;
-        };
-        let Some(name) = field.name() else {
-            continue;
-        };
-        let rule = if db.resolve_type_now(field.ty()).is_error() {
-            Rule::Unchecked
-        } else {
-            Rule::Lower(None)
-        };
-        diagnostics.extend(check_name(name, &format!("field `{}`", name.text()), rule));
+        if let MemberId::Field(field) = member {
+            diagnostics.extend(check_field(db, field));
+        }
     }
+}
+
+/// The diagnostic of the naming convention for the field `field`, if its
+/// name violates it: a field is lowercase, unless its type has an error.
+pub(crate) fn check_field(db: &Database, field: FieldId) -> Vec<Diagnostic> {
+    let Some(field) = db.program_now().field(field) else {
+        return Vec::new();
+    };
+    let Some(name) = field.name() else {
+        return Vec::new();
+    };
+    let rule = if db.resolve_type_now(field.ty()).is_error() {
+        Rule::Unchecked
+    } else {
+        Rule::Lower(None)
+    };
+    check_name(name, &format!("field `{}`", name.text()), rule)
+        .into_iter()
+        .collect()
 }
 
 /// Checks the parameters of the parameter list `params`, whose types the

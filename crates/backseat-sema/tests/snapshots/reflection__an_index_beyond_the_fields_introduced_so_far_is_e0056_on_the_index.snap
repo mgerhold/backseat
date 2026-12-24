@@ -1,0 +1,15 @@
+---
+source: crates/backseat-sema/tests/reflection.rs
+expression: analyzed.rendered()
+---
+[E0056] Error: field index 1 is out of range for `P`, which has 1 field so far
+   ╭─[ reflection.bs:1:46 ]
+   │
+ 1 │ class P { x: I32; comptime { FieldType(This, 1); } y: I32; }
+   │                   ────┬───                   ┬  
+   │                       ╰───────────────────────── evaluated at compile time here
+   │                                              │  
+   │                                              ╰── out of range
+   │ 
+   │ Note: a class is built in source order; fields written after `comptime@1:19` are not introduced yet
+───╯

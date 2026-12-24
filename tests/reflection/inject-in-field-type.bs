@@ -1,0 +1,12 @@
+function Emit() ~> Type {
+    inject(`{ function f() ~> Unit { } }`);
+    I32
+}
+
+class P {
+    x: Emit();
+}
+
+function main() ~> I32 {
+    0
+}

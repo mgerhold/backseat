@@ -108,14 +108,14 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use backseat_ast::{
-    AstError, BindingId, ComptimeBlockId, DeclId, Expr, ExprId, FunctionId, MemberId, Stmt, StmtId,
-    TypeExpr, TypeExprId, comptime_name,
+    AstError, BindingId, ComptimeBlockId, DeclId, Expr, ExprId, FieldId, FunctionId, MemberId,
+    Stmt, StmtId, TypeExpr, TypeExprId, comptime_name,
 };
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{
     EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Refusal, SpliceLiteral,
-    Stopped, TokenSequenceHandle, Value,
+    Stopped, TokenSequenceHandle, TypeHandle, Value,
 };
 use backseat_ir::{Constant, FuncId, Function};
 
@@ -134,6 +134,10 @@ use crate::splice;
 use crate::ty::{Callable, Type};
 use crate::typeck::owner_roots;
 use crate::walk::{ExprWalk, WalkEvent};
+
+pub(crate) mod fields;
+
+pub(crate) use fields::fix_at_root as fix_field_at_root;
 
 /// Code of the diagnostic for an evaluation that depends on its own result.
 const EVALUATION_CYCLE: &str = "E0041";
@@ -439,11 +443,6 @@ impl Sites {
                 if self.fields.contains(&type_expr) || self.nested.contains_key(&type_expr))
     }
 
-    /// Whether the type position `type_expr` of a field is a site.
-    pub(crate) fn is_field(&self, type_expr: TypeExprId) -> bool {
-        self.fields.contains(&type_expr)
-    }
-
     /// The evaluation that the left side `type_expr` of a path is evaluated
     /// as part of, if it is evaluated without a unit of its own.
     pub(crate) fn anchor(&self, type_expr: TypeExprId) -> Option<Anchor> {
@@ -470,6 +469,9 @@ enum Activity {
     /// 0014-transactions-and-compile-time-blocks, §3): a root of the stack
     /// that counts as one level of nesting and is never deferred.
     Run(ComptimeBlockId),
+    /// Fixing the type of a field (decision 0021-reflection, §2, §9; see
+    /// [`fields`]).
+    Fix(FieldId),
 }
 
 /// The identity of one entry of the active stack, unique within a
@@ -813,7 +815,7 @@ impl EvaluationState {
             .iter()
             .filter_map(|active| match active.activity {
                 Activity::Evaluate(site) => Some(site),
-                Activity::Build(_) | Activity::Run(_) => None,
+                Activity::Build(_) | Activity::Run(_) | Activity::Fix(_) => None,
             })
             .collect()
     }
@@ -867,7 +869,7 @@ impl EvaluationState {
             .iter()
             .filter_map(|active| match active.activity {
                 Activity::Build(function) => func_id(db, function),
-                Activity::Evaluate(_) | Activity::Run(_) => None,
+                Activity::Evaluate(_) | Activity::Run(_) | Activity::Fix(_) => None,
             })
             .collect();
         let step = match closing {
@@ -1418,13 +1420,7 @@ pub(crate) fn ensure_decls(db: &Database, decls: &[DeclId]) -> Result<(), Cancel
                     for &member in members {
                         match member {
                             MemberId::Field(field) => {
-                                let Some(field) = ast.field(field) else {
-                                    continue;
-                                };
-                                ensure_owner(db, Owner::TypePosition(field.ty()))?;
-                                if db.sites().is_field(field.ty()) {
-                                    evaluate(db, EvaluationSite::Type(field.ty()))?;
-                                }
+                                fields::fix(db, field)?;
                             }
                             MemberId::Function(function) => {
                                 ensure_owner(db, Owner::Function(function))?;
@@ -2731,6 +2727,16 @@ struct SemaHost<'db> {
 }
 
 impl<'db> SemaHost<'db> {
+    /// Fixes the type of the field `field` for a request of the run; a
+    /// fixing that stops is recorded in [`stop`](Self::stop).
+    fn fix(&self, field: FieldId) -> Result<Type, HostError> {
+        fields::fix(self.db, field).map_err(|stop| {
+            let error = fields::stop_error(&stop);
+            self.stop.replace(Some(stop));
+            error
+        })
+    }
+
     /// A host for one run with the nesting limit `limit` that serves the
     /// functions of `db`.
     fn new(db: &'db Database, limit: Option<u32>) -> Self {
@@ -2825,9 +2831,41 @@ impl Host for SemaHost<'_> {
     }
 
     /// Serves `inject` for the block whose run the host serves (see
-    /// [`inject::inject`]) and records why it rejects a request.
+    /// [`inject::inject`]) and records why it rejects a request; then fixes
+    /// the types of the inserted fields in member order (decision
+    /// 0021-reflection, §11, §13).
     fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
-        inject::inject(self.db, self.block, tokens, call).map_err(|failure| self.refuse(failure))
+        let inserted = inject::inject(self.db, self.block, tokens, call)
+            .map_err(|failure| self.refuse(failure))?;
+        for field in inserted {
+            self.fix(field)?;
+        }
+        Ok(())
+    }
+
+    /// Serves `field_count` (see [`fields::field_count`]).
+    fn field_count(&self, ty: TypeHandle) -> Result<i32, HostError> {
+        fields::field_count(self.db, ty)
+    }
+
+    /// Serves `FieldType`: the fixed type of the field, fixed now if it is
+    /// not yet (see [`fields`]); a field whose type has an error fails the
+    /// run without a diagnostic of its own (decision 0021-reflection, §2).
+    fn field_type(&self, ty: TypeHandle, index: i32) -> Result<TypeHandle, HostError> {
+        let field = fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+        let ty = self.fix(field)?;
+        if ty.is_error() {
+            return Err(Refusal::HasErrors.into());
+        }
+        self.db
+            .type_handle(&ty)
+            .ok_or_else(|| Refusal::Internal("the type table is full".to_owned()).into())
+    }
+
+    /// Serves `field_name` (see [`fields::field_name`]).
+    fn field_name(&self, ty: TypeHandle, index: i32) -> Result<TokenSequenceHandle, HostError> {
+        let field = fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+        fields::field_name(self.db, field)
     }
 
     /// Creates the token sequence of an evaluation of a literal with

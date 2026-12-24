@@ -280,6 +280,22 @@ fn inject_examples_build_and_exit_with_42() {
 }
 
 #[test]
+fn reflect_example_builds_and_exits_with_1() {
+    // The reference program of Milestone 3b (#336, decision 0021): the class-level block
+    // injects `Point::seen`, whose splice counted the one field introduced so far. `seen` is
+    // `fn0`, numbered in member order at its class's position, and `main` is `fn1` (§11).
+    let (compilation, status, _) = build_and_run_example("reflect.bs");
+    assert_eq!(status, Some(1));
+    let bir = bir(&compilation);
+    assert!(
+        bir.contains("function fn0 Point::seen() ~> I32 { // injected by comptime@4:5 at 5:9\n"),
+        "{bir}"
+    );
+    let main = bir_of_main(&compilation);
+    assert!(main.contains("%0 = call const fn0()"), "{main}");
+}
+
+#[test]
 fn first_output_example_prints_hi_and_exits_with_0() {
     // The reference program of Milestone 3a.1 (roadmap §5.1.1, criterion 1; decision 0017,
     // Examples): `putchar` is linked against the C library, and its output is flushed when the

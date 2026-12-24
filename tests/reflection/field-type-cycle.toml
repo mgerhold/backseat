@@ -1,0 +1,11 @@
+# A field type that depends on itself (decision 0021-reflection, §2, "Cycles").
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0041"
+message = "compile-time evaluation depends on its own result"
+line = 1
+column = 14

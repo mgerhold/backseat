@@ -53,7 +53,7 @@ use backseat_syntax::{SyntaxKind, TokenOrigin};
 
 use crate::database::Database;
 use crate::resolve::node_span;
-use crate::scope::program_functions;
+use crate::scope::{all_blocks, program_functions};
 use crate::walk::{ExprWalk, WalkEvent};
 
 /// The bit of the handle of a created sequence; the handles of literals
@@ -100,7 +100,11 @@ impl TokenSequences {
         let bodies = program_functions(ast)
             .into_iter()
             .filter_map(|function| Some(ast.function(function)?.body()))
-            .chain(ast.comptime_blocks().map(|(_, block)| block.body()));
+            .chain(
+                all_blocks(ast)
+                    .into_iter()
+                    .filter_map(|block| Some(ast.comptime_block(block)?.body())),
+            );
         for body in bodies {
             let Some(block) = ast.block(body) else {
                 continue;

@@ -659,8 +659,46 @@ fn dumps_cst_of_reflect_program() {
 #[test]
 fn dumps_ast_of_reflect_program() {
     // The class with its fields and compile-time block, the splice of the literal with its
-    // expression, and the path in `main` with its type position (#331).
-    insta::assert_snapshot!(dump_program("reflect.bs", REFLECT_PROGRAM, &["ast"]));
+    // expression, and the path in `main` with its type position (#331); the block committed, and
+    // the injected `seen` follows it with its origin (#336).
+    let dump = dump_program("reflect.bs", REFLECT_PROGRAM, &["ast"]);
+    insta::assert_snapshot!(dump);
+    assert!(
+        dump.contains("function: fn1 @ 72..147 injected by comptime@4:5 at 5:9"),
+        "{dump}"
+    );
+}
+
+#[test]
+fn dumps_bir_of_reflect_program() {
+    // `Point::seen` is `fn0` and `main` is `fn1` (decision 0021 §11); `seen` returns the spliced
+    // `1` (#336).
+    let dump = dump_program("reflect.bs", REFLECT_PROGRAM, &["bir"]);
+    insta::assert_snapshot!(dump);
+    assert!(
+        dump.contains("function fn0 Point::seen() ~> I32 {"),
+        "{dump}"
+    );
+    assert!(dump.contains("function fn1 main() ~> I32 {"), "{dump}");
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_of_reflect_program() {
+    // The class-level block is a unit with the intrinsic `field_count`, the splice and `inject`
+    // (#336).
+    let dump = dump_program("reflect.bs", REFLECT_PROGRAM, &["bir", "--comptime"]);
+    insta::assert_snapshot!(dump);
+    assert!(dump.contains("function comptime@4:5() ~> Unit {"), "{dump}");
+    assert!(
+        dump.contains("intrinsic field_count(const Point: Type)"),
+        "{dump}"
+    );
+}
+
+#[test]
+fn dumps_llvm_ir_of_reflect_program() {
+    // The injected static function is an internal function named by its path (#336).
+    insta::assert_snapshot!(dump_program("reflect.bs", REFLECT_PROGRAM, &["llvm-ir"]));
 }
 
 /// A program whose header type positions call compile-time functions that return a `Type`

@@ -340,8 +340,11 @@
 //! 0014-transactions-and-compile-time-blocks, §3, §4, §7) when the first
 //! query of a revision needs the program, and every query that reads the
 //! program runs it to its end first. The **program store** starts as a copy
-//! of the input ([`Database::program`]); then every compile-time block of the
-//! input runs in source order, each in its own AST transaction:
+//! of the input ([`Database::program`]); then the program is constructed in
+//! source order (decision 0021-reflection, §9): every compile-time block,
+//! module-level or of a class, runs in the walk order of all blocks, each in
+//! its own AST transaction, and each field's type is fixed when the
+//! construction reaches it (see [Class construction](#class-construction)):
 //!
 //! 1. **Check:** the block's body is resolved and type-checked. If the block
 //!    has syntax errors of its own or its check reports an error, it is not
@@ -366,9 +369,11 @@
 //! compile time here", with the call stack as for an evaluation. A run that
 //! fails because a function it needs has errors or is on a compile-time
 //! cycle reports nothing of its own: the cause is reported where it is, and
-//! the outcome keeps the `E0005` diagnostics of the checks of the functions
-//! whose BIR the run requested ([`BlockOutcome::kept_diagnostics`], decision
-//! 0016-token-sequences-and-inject, §8). An internal error of a run is the
+//! the outcome keeps the diagnostics of the functions whose BIR the run
+//! requested and of the evaluations it needed
+//! ([`BlockOutcome::kept_diagnostics`], decision
+//! 0016-token-sequences-and-inject, §8, and decision 0021-reflection, §12;
+//! see [Kept diagnostics](#kept-diagnostics)). An internal error of a run is the
 //! internal error [`BirBuildError::Block`] of the program.
 //!
 //! The outcomes are a record, not derived results: within a revision each
@@ -412,8 +417,10 @@
 //!
 //! # Injection
 //!
-//! The intrinsic `inject(TokenSequence) ~> Unit` adds function and extern
-//! declarations to the program (decision 0016-token-sequences-and-inject, §5–§8). It is
+//! The intrinsic `inject(TokenSequence) ~> Unit` adds declarations
+//! (functions, extern functions and classes) to the program, or, from a
+//! block of a class, fields and static functions to that class (decision
+//! 0016-token-sequences-and-inject, §5–§8, decision 0021-reflection, §9). It is
 //! compile-time-only like `read_env` (`E0048` when reachable at runtime)
 //! and can only be executed while a compile-time block runs, also from a
 //! function that the block calls; elsewhere, in a `comptime` expression or
@@ -425,14 +432,17 @@
 //!    (see [Splices](#splices)), so that a syntax error keeps the code of
 //!    its stage and is labeled where the token was written;
 //! 2. refuses an empty sequence (`E0021` at its closing `` }` ``) and a
-//!    compile-time block among the tokens (`E0023`);
-//! 3. refuses a function or extern function whose name an attached function
-//!    or extern function of the program or an earlier one of the same call
-//!    already has (`E0004`); built-in names are not duplicates, the injected
-//!    declaration shadows them;
-//! 4. lowers the declarations ([`backseat_ast::lower_injected`]) with
-//!    [`Provenance::Injected`](backseat_ast::Provenance::Injected) and
-//!    inserts them after the block, or after the block's latest injection.
+//!    compile-time block among the tokens, also inside an injected class
+//!    (`E0023`);
+//! 3. refuses a declaration whose name an attached declaration of the
+//!    program or an earlier one of the same call already has, and a member
+//!    whose name its class already has in its current state (`E0004`);
+//!    built-in names are not duplicates, the injected declaration shadows
+//!    them;
+//! 4. lowers the declarations ([`backseat_ast::lower_injected`]) or members
+//!    with [`Provenance::Injected`](backseat_ast::Provenance::Injected) and
+//!    inserts them after the block, or after the block's latest injection;
+//!    the fields of injected classes are fixed after the block commits.
 //!
 //! A refused call inserts nothing and fails the block's run, which rolls
 //! back every injection of the block (all or nothing). An injected extern
@@ -443,17 +453,28 @@
 //! injecting call ("injected here") and block ("injected by this
 //! compile-time block").
 //!
-//! **Kept `E0005`s:** after the last block, the kept diagnostics of every
-//! failed block ([`BlockOutcome::kept_diagnostics`]) whose name a later
-//! block injects are reported, with the note "injected only by a later
-//! compile-time block; blocks run in source order", the later block labeled
-//! "injected by this later compile-time block", the failed block labeled
-//! "needed when this compile-time block runs" and the help "move that block
-//! before this one". So is an `E0005` in a block's own body. Any other kept
-//! diagnostic is dropped: a block's run sees the injections of the earlier
-//! blocks and its own, and a failed block's injections are rolled back, so
-//! its name is still undeclared in the constructed program, whose analysis
-//! reports it.
+//! # Kept diagnostics
+//!
+//! Every diagnostic of code that a block or a field type requested while
+//! the program was incomplete is kept (decision 0021-reflection, §12, owner
+//! preference 2 on #336): by the block's outcome
+//! ([`BlockOutcome::kept_diagnostics`]) or the field's record. After the
+//! last block, each one is reported once, labeled "needed when this
+//! compile-time block runs" on the block's `comptime` or "needed when this
+//! type is fixed" on the field type, unless the analysis of the constructed
+//! program reports the same code at the same primary span. A kept
+//! diagnostic is rendered against the constructed program (owner preference
+//! 4): an `E0005` or `E0006` whose name a later block injects gets the note
+//! "injected only by a later compile-time block; blocks run in source
+//! order", the later block labeled "injected by this later compile-time
+//! block" and the help "move that block before this one" (``move that block
+//! before `P` `` in a field type); an `E0059` for a static function written
+//! after an unfinished block of its class gets the note ``a class is built
+//! in source order: `later` is written after `comptime@2:5`, which had not
+//! finished``, the label "written after the block" and the help "move it
+//! before the block"; any other one gets the notes of the final analysis
+//! (``use `This::helper()` ``, `` `y` is a field of `P`, not a static
+//! function ``).
 //!
 //! # Token sequences
 //!
@@ -606,8 +627,9 @@
 //!   there. Calling a class is `E0011` with the note ``classes have no
 //!   constructors yet``.
 //! - **Fields:** any type may be a field's type. A field type with a call is
-//!   an evaluation site `type@L:C`, evaluated after construction once per
-//!   revision; the errors of every field type are reported. A field is never
+//!   an evaluation site `type@L:C`, evaluated once per revision when the
+//!   construction fixes it (see [Class construction](#class-construction));
+//!   the errors of every field type are reported. A field is never
 //!   found by a plain name (`E0005` with a note inside its class).
 //! - **Static functions** are functions of the program (see
 //!   [`Database::function_name`] for their qualified name `Point::seen`),
@@ -632,9 +654,6 @@
 //!   function is `E0059`. A path that is not called is `E0023`, and so is a
 //!   left side that is not known in advance in the body of a compile-time-only
 //!   function (rule 39).
-//! - **Not yet** (until #336): a class-level compile-time block is `E0023`
-//!   and neither checked nor run, and an injection that contains a class is
-//!   refused with `E0023`.
 //!
 //! **No cascades:** nothing is reported for the error type. A callee with
 //! the error type produces neither "not callable" nor an argument count
@@ -648,6 +667,29 @@
 //! call of a function whose signature has an error makes the caller's BIR
 //! unavailable without a diagnostic of its own (decision
 //! 0017-first-output-slice, §11).
+//!
+//! # Class construction
+//!
+//! A class is built in source order (decision 0021-reflection, §9–§11;
+//! #336):
+//!
+//! - **Blocks of a class** run in the walk order of all blocks, with `This`
+//!   in scope; their injections are members of the class, inserted after
+//!   the block. While a block runs, the class has the members written before
+//!   its first unfinished block and every member injected so far; the
+//!   members written after it are introduced when the block finishes.
+//! - **Field types** are fixed in member order when the construction
+//!   reaches them, or earlier by the first block or field type that asks
+//!   for them, which fixes every earlier field first. A field type that
+//!   asks for its own field or a later one of its class is a cycle
+//!   (`E0041`, ``needs the type of field `b` ``, note `cycle: type@2:8 →
+//!   type@3:8 → type@2:8`). A fixed type and its diagnostics are recorded
+//!   and survive the construction's internal revisions; `inject` in a field
+//!   type is `E0049`.
+//! - **Reflection:** `field_count(T)`, `FieldType(T, i)` and
+//!   `field_name(T, i)` answer from the class's current state, `0` fields
+//!   for any other type; an index out of range is `E0056`. `same_type(A, B)`
+//!   compares type values in the interpreter.
 //!
 //! # Naming convention
 //!
@@ -774,9 +816,9 @@
 //!
 //! | Code | Problem | Message | Primary label | Secondary label |
 //! | --- | --- | --- | --- | --- |
-//! | `E0004` | Duplicate function or extern function, in any combination (decision 0017-first-output-slice, §6) | ``function `f` is defined more than once`` (help: `functions cannot be overloaded; rename one of them`) | the duplicate's name: "duplicate definition" | the first declaration's name: "first defined here" |
-//! | `E0004` | Duplicate parameter, also of an extern declaration (decision 0017-first-output-slice, §2) | ``parameter `a` is declared more than once`` | the duplicate's name: "duplicate parameter" | the first parameter's name: "first declared here" |
-//! | `E0004` | Duplicate class, or a class and a function or extern function (decision 0020-classes-and-type-values, §1) | ``class `P` is defined more than once``; across kinds ``the name `P` is defined more than once`` (help: `rename one of them`) | the duplicate's name: "duplicate definition" | the first declaration's name: "first defined here" |
+//! | `E0004` | Duplicate function or extern function, in any combination (decision 0017-first-output-slice, §6) | ``function `f` is defined more than once`` (help: `functions cannot be overloaded; rename one of them`) | the duplicate's name: "declared again here" ("injected again here" if injected) | the first declaration's name: "first defined here" ("first injected here" if injected) |
+//! | `E0004` | Duplicate parameter, also of an extern declaration (decision 0017-first-output-slice, §2) | ``parameter `a` is declared more than once`` | the duplicate's name: "declared again here" | the first parameter's name: "first declared here" |
+//! | `E0004` | Duplicate class, or a class and a function or extern function (decision 0020-classes-and-type-values, §1) | ``class `P` is defined more than once``; across kinds ``the name `P` is defined more than once`` (help: `rename one of them`) | the duplicate's name: "declared again here" ("injected again here" if injected) | the first declaration's name: "first defined here" ("first injected here" if injected) |
 //! | `E0004` | Duplicate member of a class | ``field `x` is declared more than once`` (labels "duplicate field", "first declared here"), ``static function `f` is defined more than once`` (help: `functions cannot be overloaded; rename one of them`), for a field and a static function ``the name `x` is defined more than once`` (help: `rename one of them`) | the duplicate's name | the first member's name |
 //! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` (note for `This` outside every class: `` `This` is only available inside a class ``; help for a static function of the enclosing class: ``use `This::helper()` ``; note for a field of it: `` `x` is a field of `Counter`; a static function has no object whose fields it could read ``) | the name | |
 //! | `E0006` | Unknown type name, of a parameter, the return type, a field or the left side of a path | ``unknown type `i32` `` (note for `This` outside every class: `` `This` is only available inside a class ``) | the type name | |
@@ -806,11 +848,10 @@
 //! | `E0039` | Transfer of a value that is not `I32` to runtime | ``cannot transfer a value of type function `answer` to runtime``, ``cannot transfer a value of type `Unit` to runtime``, ``cannot transfer a value of type `TokenSequence` to runtime``, ``cannot transfer a value of type `Type` to runtime`` (note: ``only values of type `I32` can be transferred to runtime``) | the `comptime` expression: "evaluated at compile time" | |
 //! | `E0007` | Type position with a call whose value is not a type (see [Type values](#type-values)) | ``expected a type, found a value of type `I32` ``, ``expected a type, found function `f` `` | the type position: "evaluated at compile time here" | |
 //! | `E0007` | Left side of a path that is not a type (see [Classes and paths](#classes-and-paths)) | ``expected a type, found function `answer` ``, ``expected a type, found a value of type `I32` `` | the left side | |
-//! | `E0059` | Path whose left side has no such static function | ``type `I32` has no static functions`` (note: `only classes have static functions`), ``no static function `seen` in class `Point` `` (note if a field has the name: `` `x` is a field of `Point`, not a static function ``; note if the class has a compile-time block: ``class `Point` has a compile-time block, which is not supported yet``) | the name after `::`: ``not a static function of `Point` `` | |
+//! | `E0059` | Path whose left side has no such static function | ``type `I32` has no static functions`` (note: `only classes have static functions`), ``no static function `seen` in class `Point` `` (note if a field has the name: `` `x` is a field of `Point`, not a static function ``) | the name after `::`: ``not a static function of `Point` `` | |
 //! | `E0023` | Anonymous class in an expression or a field type (until #337) | `anonymous classes are not supported yet` (not for an anonymous class with a syntax error of its own) | the `class` keyword: "not supported yet" | |
 //! | `E0023` | Path that is not called | `paths that are not called are not supported yet` | the path: "not called" | |
 //! | `E0023` | Left side of a path in the body of a compile-time-only function that is not known in advance (rule 39) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the function is called`) | the left side: "not known before the function is called" | |
-//! | `E0023` | Compile-time block of a class (until #336) | `class-level compile-time blocks are not supported yet` | the `comptime`: "not supported yet" | |
 //! | `E0057` | Splice of a value of type `Unit`, a function or an extern function (decision 0021-reflection, §6; see [Splices](#splices)) | ``a value of type `Unit` cannot be spliced into a token sequence``, ``the function `main` cannot be spliced into a token sequence`` (note: ``only `I32`, `TokenSequence` and named types can be spliced``) | the splice from `$(` to its `)`: "cannot be spliced" | |
 //! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
 //! | `E0051` | Call of an extern function outside an unsafe context (decision 0017-first-output-slice, §4, §11) | ``call of the unsafe function `putchar` requires an `unsafe` block`` (note: `the compiler cannot check what a C function does`; help: ``wrap the call in `unsafe { … }` ``) | the call: "call of an unsafe function" | the `unsafe` of the extern declaration: "declared unsafe here" (none if it is missing, `E0052`) |
@@ -833,10 +874,11 @@
 //!
 //! | Code | Problem | Message | Primary label | Secondary labels |
 //! | --- | --- | --- | --- | --- |
-//! | `E0041` | An evaluation depends on its own result (cycle) | `compile-time evaluation depends on its own result` (note: ``cycle: f → g → f``) | the cycle's first evaluation in source order: the text of the first step, ``needs the checked body of `g` `` | each further step on the call that requested the body, the last one ``needs the checked body of `f`, which is still being checked``; a step through a header site on the call that needs the signature: ``needs the signature of `f` `` (note: ``cycle: type@2:15 → Pick → type@2:15``) |
+//! | `E0041` | An evaluation depends on its own result (cycle) | `compile-time evaluation depends on its own result` (note: ``cycle: f → g → f``) | the cycle's first evaluation in source order: the text of the first step, ``needs the checked body of `g` `` | each further step on the call that requested the body, the last one ``needs the checked body of `f`, which is still being checked``; a step through a header site on the call that needs the signature: ``needs the signature of `f` `` (note: ``cycle: type@2:15 → Pick → type@2:15``); a step through a field type on that type: ``needs the type of field `b` `` |
 //! | `E0042` | An evaluation or a block's run exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be an endless loop or a very long computation`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0043` | An evaluation or a block's run exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0044` | An evaluation or a block's run is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, from a block `nesting: comptime@7:1 → f0 → f1 (3 levels)`; help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | |
+//! | `E0056` | `FieldType` or `field_name` with an index out of range (decision 0021-reflection, §1, §10) | ``field index 2 is out of range for `P`, which has 2 fields`` (`has no fields`, `has 1 field`; `so far` while the class has an unfinished block, with a note naming the block if written fields follow it; note `only classes have fields` for another type) | the index argument: "out of range" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
 //! | `E0057` | An evaluation or a block's run spliced a negative `I32` (decision 0021-reflection, §6; see [Splices](#splices)) | ``a negative value cannot be spliced: `-3` `` (help: `the language has no unary minus yet`) | the splice from `$(` to its `)`: "cannot be spliced" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
 //! | `E0050` | An evaluation or a block's run called an extern function (see [Extern functions](#extern-functions)) | `` `putchar` can't be called at compile time `` (note: `extern functions run only in the native program; the compile-time interpreter cannot call C functions`; help: `call it only from code that runs at runtime`) | the extern call: "called at compile time here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
 //!
@@ -860,10 +902,9 @@
 //! | Code | Problem | Message | Primary label |
 //! | --- | --- | --- | --- |
 //! | `E0021`–`E0025`, `E0037` | A syntax error in the injected tokens | the stage's message, e.g. ``expected `~>`, found `I32` `` | the offending token inside the literal, the stage's label |
-//! | `E0021` | An empty token sequence | ``expected `function`, found the end of the token sequence`` (help: `inject one or more function declarations`) | the closing `` }` ``: ``expected `function` `` |
+//! | `E0021` | An empty token sequence | `expected a declaration, found the end of the token sequence` (help: `inject one or more declarations`); from a block of a class `expected a member, …` (help: `inject one or more fields or static functions`) | the closing `` }` ``: "expected a declaration", "expected a member" |
 //! | `E0023` | An injected compile-time block | `injecting compile-time blocks is not supported yet` (help: `call the block's code from the injecting block instead`) | the injected `comptime`: "not supported yet" |
-//! | `E0004` | An injected function whose name is already declared | ``function `answer` is defined more than once``; for a class ``the name `Point` is defined more than once`` (help: `rename one of them`) (secondary label on the existing name: "first defined here") | the injected name: "injected again here" |
-//! | `E0023` | An injection that contains a class (until #336) | `injecting classes is not supported yet` | the injected `class`: "not supported yet" |
+//! | `E0004` | An injected declaration or member whose name is already declared | ``function `answer` is defined more than once``, ``field `x` is declared more than once``; across kinds ``the name `Point` is defined more than once`` (help: `rename one of them`) (secondary label on the existing name: "first injected here" with "injected here" on its call if it was injected, else "first declared here" or "first defined here") | the injected name: "injected again here" |
 //! | `E0049` | `inject` outside a block's run | `` `inject` can only be called while a compile-time block runs `` (note: ``only compile-time blocks among the declarations can inject declarations; `comptime` expressions and `comptime let` cannot``; help: ``call it from a `comptime { … }` block``) | the call: "called outside a compile-time block" |
 //!
 //! Messages quote literals and expressions with their source text, as
@@ -1279,6 +1320,7 @@ mod environment;
 mod evaluation;
 mod inject;
 mod intrinsics;
+mod kept;
 mod naming;
 mod path;
 mod resolve;

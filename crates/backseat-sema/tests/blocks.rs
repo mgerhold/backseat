@@ -341,7 +341,11 @@ fn a_cycle_in_a_block_run_is_reported_once_where_it_is() {
     let outcome = analyzed.outcome();
     assert!(failed(outcome), "{outcome:#?}");
     assert_eq!(outcome.diagnostics(), []);
-    assert_eq!(outcome.kept_diagnostics(), []);
+    // The cycle is kept, but reported once: the analysis of the constructed program
+    // reports it at the same place (owner preference 2 on #336).
+    let kept = outcome.kept_diagnostics();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].code().unwrap().as_str(), "E0041");
     assert_eq!(analyzed.codes(), ["E0041"]);
 }
 

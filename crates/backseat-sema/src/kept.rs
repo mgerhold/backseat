@@ -1,0 +1,321 @@
+//! The report of the kept diagnostics after the last block (decision
+//! 0016-token-sequences-and-inject, §8; decision 0021-reflection, §14; owner
+//! preferences 2 and 4 on #336).
+//!
+//! A block that fails or is not performed, and the fixing of a field's
+//! type, keep every error diagnostic of the code they requested (functions,
+//! header sites, evaluations nested in them). After the last block, the
+//! analysis of the constructed program reports each kept diagnostic unless
+//! it reports the same diagnostic (code and primary label) itself, with the
+//! label "needed when this compile-time block runs" on the block's
+//! `comptime` or "needed when this type is fixed" on the field's type
+//! position.
+//!
+//! Each reported diagnostic of a block's outcome or a field's fixing, kept
+//! or its own, is rendered against the constructed program:
+//!
+//! - an `E0005` or `E0006` whose name now denotes a declaration injected by
+//!   a later block, or an `E0059` whose name now denotes a static function
+//!   injected by a later block of its class, gets the note "injected only by
+//!   a later compile-time block; blocks run in source order", the label
+//!   "injected by this later compile-time block" and the help "move that
+//!   block before this one" (for a field's type: ``move that block before
+//!   `P` ``);
+//! - an `E0059` whose name now denotes a written static function of the
+//!   class gets the note ``a class is built in source order: `later` is
+//!   written after `comptime@2:5`, which had not finished``, the label
+//!   "written after the block" on the function's name and the help "move it
+//!   before the block";
+//! - the ordinary notes and helps of the constructed program are added: an
+//!   `E0059` whose name now denotes a field gets the note `` `y` is a field
+//!   of `P`, not a static function ``, and an `E0005` whose name now denotes
+//!   a member of the enclosing class gets its help or note.
+
+use std::collections::HashSet;
+
+use backseat_ast::{
+    ClassId, ComptimeBlockId, Expr, ExprId, FunctionId, MemberId, NodeId, TypeExprId,
+};
+use backseat_base::Span;
+use backseat_diagnostics::{Diagnostic, DiagnosticCode, PrimaryLabel};
+
+use crate::construct::{BlockOutcome, block_keyword_span, block_name};
+use crate::database::{Database, type_name};
+use crate::path::left_type;
+use crate::resolve::{UNRESOLVED_NAME, member_hint, node_span};
+use crate::scope::{all_blocks, field_types};
+use crate::ty::Type;
+use crate::walk::{ExprWalk, WalkEvent};
+
+/// Code of the diagnostic for a type name that is not declared.
+const UNKNOWN_TYPE: &str = "E0006";
+/// Code of the diagnostic for a path that names no static function.
+const NO_STATIC_FUNCTION: &str = "E0059";
+
+/// Where a diagnostic of a block's outcome or a field's fixing comes from.
+#[derive(Clone, Copy)]
+struct Origin {
+    /// The number of blocks that had finished before the block ran or the
+    /// type was fixed.
+    point: usize,
+    /// For a kept diagnostic, the span and text of the label on what needed
+    /// it: the block's `comptime` or the field's type position.
+    needed: Option<(Span, &'static str)>,
+    /// The class of the field whose type was fixed.
+    class: Option<ClassId>,
+}
+
+/// Adds the diagnostics of the blocks' `outcomes` and of the fixings of the
+/// field types of the constructed program to `diagnostics`, the
+/// diagnostics of its analysis: each rendered against the program, and the
+/// kept ones unless `diagnostics` has them (see the
+/// [module documentation](self)).
+pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut Vec<Diagnostic>) {
+    let reported: HashSet<(Option<&str>, Option<Span>)> = diagnostics
+        .iter()
+        .map(|diagnostic| (code(diagnostic), primary_span(diagnostic)))
+        .collect();
+    let mut added: Vec<Diagnostic> = Vec::new();
+    let mut seen: HashSet<(Option<Span>, String)> = HashSet::new();
+    let mut add_kept = |diagnostic: &Diagnostic, origin: Origin, added: &mut Vec<Diagnostic>| {
+        if reported.contains(&(code(diagnostic), primary_span(diagnostic))) {
+            return;
+        }
+        if seen.insert((primary_span(diagnostic), diagnostic.message().to_owned())) {
+            added.push(render(db, diagnostic.clone(), origin));
+        }
+    };
+    for (point, outcome) in outcomes.iter().enumerate() {
+        let origin = Origin {
+            point,
+            needed: None,
+            class: None,
+        };
+        for diagnostic in outcome.diagnostics() {
+            added.push(render(db, diagnostic.clone(), origin));
+        }
+        let needed = block_keyword_span(db, outcome.block())
+            .map(|span| (span, "needed when this compile-time block runs"));
+        for diagnostic in outcome.kept_diagnostics() {
+            add_kept(diagnostic, Origin { needed, ..origin }, &mut added);
+        }
+    }
+    let ast = db.program_now();
+    for (class, _) in ast.classes() {
+        for (field, type_expr) in field_types(ast, class) {
+            let Some(record) = db.construction().field_record(field) else {
+                continue;
+            };
+            let origin = Origin {
+                point: record.point,
+                needed: None,
+                class: Some(class),
+            };
+            for diagnostic in record.diagnostics {
+                added.push(render(db, diagnostic, origin));
+            }
+            let needed = node_span(db, type_expr.into())
+                .map(|span| (span, "needed when this type is fixed"));
+            for diagnostic in &record.kept {
+                add_kept(diagnostic, Origin { needed, ..origin }, &mut added);
+            }
+        }
+    }
+    diagnostics.extend(added);
+}
+
+/// The code of `diagnostic`, if it has one.
+fn code(diagnostic: &Diagnostic) -> Option<&str> {
+    diagnostic.code().map(DiagnosticCode::as_str)
+}
+
+/// The span of the primary label of `diagnostic`, if it has one.
+fn primary_span(diagnostic: &Diagnostic) -> Option<Span> {
+    diagnostic.primary_label().map(PrimaryLabel::span)
+}
+
+/// `diagnostic` rendered against the constructed program (see the
+/// [module documentation](self)).
+fn render(db: &Database, mut diagnostic: Diagnostic, origin: Origin) -> Diagnostic {
+    let Some(span) = primary_span(&diagnostic) else {
+        return diagnostic;
+    };
+    let name = db.source_text_of(span).unwrap_or_default().to_owned();
+    match code(&diagnostic) {
+        Some(UNRESOLVED_NAME | UNKNOWN_TYPE) => {
+            let injector = db
+                .declaration_now(&name)
+                .and_then(|decl| injector(db, NodeId::from(decl)))
+                .filter(|&block| is_later(db, block, origin.point));
+            if let Some(injector) = injector {
+                let help = match (code(&diagnostic), origin.class) {
+                    (Some(UNKNOWN_TYPE), Some(class)) => {
+                        let class = type_name(db.program_now(), &Type::Class(class))
+                            .unwrap_or_else(|| "?".to_owned());
+                        format!("move that block before `{class}`")
+                    }
+                    _ => "move that block before this one".to_owned(),
+                };
+                diagnostic = injected_later(db, diagnostic, injector, &help);
+            } else if code(&diagnostic) == Some(UNRESOLVED_NAME)
+                && let Some(expr) = expr_at(db, span)
+            {
+                diagnostic = member_hint(db, diagnostic, expr, &name);
+            }
+        }
+        Some(NO_STATIC_FUNCTION) => {
+            diagnostic = static_function(db, diagnostic, span, &name, origin);
+        }
+        _ => {}
+    }
+    match origin.needed {
+        Some((span, text)) => diagnostic.with_secondary_label(span, text),
+        None => diagnostic,
+    }
+}
+
+/// The `E0059` `diagnostic` at `span` for the name `name` after `::`,
+/// rendered against the constructed program.
+fn static_function(
+    db: &Database,
+    diagnostic: Diagnostic,
+    span: Span,
+    name: &str,
+    origin: Origin,
+) -> Diagnostic {
+    let class = path_left_at(db, span).and_then(|left| {
+        let Type::Class(class) = left_type(db, left) else {
+            return None;
+        };
+        Some(class)
+    });
+    let Some(class) = class else {
+        return diagnostic;
+    };
+    let ast = db.program_now();
+    let class_name = type_name(ast, &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
+    match db.member_now(class, name) {
+        Some(MemberId::Function(function)) => {
+            if let Some(injector) =
+                injector(db, function.into()).filter(|&block| is_later(db, block, origin.point))
+            {
+                return injected_later(db, diagnostic, injector, "move that block before this one");
+            }
+            written_after(db, diagnostic, (class, function), name, origin.point)
+        }
+        Some(MemberId::Field(_)) => {
+            let note = format!("`{name}` is a field of `{class_name}`, not a static function");
+            if diagnostic.notes().contains(&note) {
+                diagnostic
+            } else {
+                diagnostic.with_note(note)
+            }
+        }
+        Some(MemberId::ComptimeBlock(_)) | None => diagnostic,
+    }
+}
+
+/// The `E0059` `diagnostic` for the written static function `function` of
+/// `class`, which the class's state did not contain at `point`: the note,
+/// the label "written after the block" and the help of decision
+/// 0021-reflection, §14.
+fn written_after(
+    db: &Database,
+    diagnostic: Diagnostic,
+    (class, function): (ClassId, FunctionId),
+    name: &str,
+    point: usize,
+) -> Diagnostic {
+    let blocks = all_blocks(db.ast());
+    let pending = crate::scope::class_blocks(db.program_now(), class)
+        .into_iter()
+        .find(|block| {
+            blocks
+                .iter()
+                .position(|earlier| earlier == block)
+                .is_some_and(|position| position >= point)
+        });
+    let Some(pending) = pending else {
+        return diagnostic;
+    };
+    let mut diagnostic = diagnostic.with_note(format!(
+        "a class is built in source order: `{name}` is written after `{}`, which had not finished",
+        block_name(db, pending)
+    ));
+    if let Some(span) = db
+        .program_now()
+        .function(function)
+        .and_then(backseat_ast::Function::name)
+        .and_then(|name| name.provenance().span())
+    {
+        diagnostic = diagnostic.with_secondary_label(span, "written after the block");
+    }
+    diagnostic.with_help("move it before the block")
+}
+
+/// `diagnostic` for a name that the later block `injector` injected: the
+/// label on that block, the note and the help `help` (decision
+/// 0016-token-sequences-and-inject, §8).
+fn injected_later(
+    db: &Database,
+    mut diagnostic: Diagnostic,
+    injector: ComptimeBlockId,
+    help: &str,
+) -> Diagnostic {
+    if let Some(span) = block_keyword_span(db, injector) {
+        diagnostic =
+            diagnostic.with_secondary_label(span, "injected by this later compile-time block");
+    }
+    diagnostic
+        .with_note("injected only by a later compile-time block; blocks run in source order")
+        .with_help(help)
+}
+
+/// The block that injected the node `node` of the constructed program, if
+/// it was injected.
+fn injector(db: &Database, node: NodeId) -> Option<ComptimeBlockId> {
+    db.program_now()
+        .provenance(node)?
+        .injection()
+        .map(|(block, _)| block)
+}
+
+/// Whether the block `block` had not finished when `point` blocks had.
+fn is_later(db: &Database, block: ComptimeBlockId, point: usize) -> bool {
+    all_blocks(db.ast())
+        .iter()
+        .position(|&earlier| earlier == block)
+        .is_some_and(|position| position >= point)
+}
+
+/// The expression of the constructed program whose span is `span`, if
+/// there is one in a body or a type position.
+fn expr_at(db: &Database, span: Span) -> Option<ExprId> {
+    let ast = db.program_now();
+    db.body_scopes().all_roots().find_map(|root| {
+        ExprWalk::new(ast, root).find_map(|event| {
+            let WalkEvent::Enter(id) = event else {
+                return None;
+            };
+            (node_span(db, id.into()) == Some(span)).then_some(id)
+        })
+    })
+}
+
+/// The left side of the path of the constructed program whose name after
+/// `::` is at `span`.
+fn path_left_at(db: &Database, span: Span) -> Option<TypeExprId> {
+    let ast = db.program_now();
+    db.body_scopes().all_roots().find_map(|root| {
+        ExprWalk::new(ast, root).find_map(|event| match event {
+            WalkEvent::Enter(id) => match ast.expr(id) {
+                Some(Expr::Path {
+                    left,
+                    name: Some(name),
+                }) if name.provenance().span() == Some(span) => Some(*left),
+                _ => None,
+            },
+            WalkEvent::Exit(_) => None,
+        })
+    })
+}

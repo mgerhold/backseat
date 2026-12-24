@@ -2,7 +2,7 @@
 source: crates/backseat-sema/tests/inject.rs
 expression: analyzed.rendered()
 ---
-[E0021] Error: expected `function`, found the end of the token sequence
+[E0021] Error: expected a declaration, found the end of the token sequence
    ╭─[ inject.bs:2:15 ]
    │
  1 │ comptime {
@@ -12,7 +12,7 @@ expression: analyzed.rendered()
    │     ──────┬────┬─  
    │           ╰──────── these tokens are injected here
    │                │   
-   │                ╰─── expected `function`
+   │                ╰─── expected a declaration
    │ 
-   │ Help: inject one or more function declarations
+   │ Help: inject one or more declarations
 ───╯

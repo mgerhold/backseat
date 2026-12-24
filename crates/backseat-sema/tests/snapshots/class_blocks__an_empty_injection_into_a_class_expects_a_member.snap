@@ -1,0 +1,18 @@
+---
+source: crates/backseat-sema/tests/class_blocks.rs
+expression: analyzed.rendered()
+---
+[E0021] Error: expected a member, found the end of the token sequence
+   ╭─[ class_blocks.bs:3:19 ]
+   │
+ 2 │     comptime {
+   │     ────┬───  
+   │         ╰───── evaluated at compile time here
+ 3 │         inject(`{ }`);
+   │         ──────┬────┬─  
+   │               ╰──────── these tokens are injected here
+   │                    │   
+   │                    ╰─── expected a member
+   │ 
+   │ Help: inject one or more fields or static functions
+───╯

@@ -1,0 +1,5 @@
+class P { a: FieldType(This, 0); }
+
+function main() ~> I32 {
+    0
+}

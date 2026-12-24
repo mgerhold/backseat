@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/class_blocks.rs
+expression: analyzed.rendered()
+---
+[E0059] Error: no static function `seen` in class `Point`
+   ╭─[ class_blocks.bs:3:15 ]
+   │
+ 3 │         This::seen();
+   │               ──┬─  
+   │                 ╰─── not a static function of `Point`
+   │ 
+ 6 │     comptime {
+   │     ────┬───  
+   │         ╰───── injected by this later compile-time block
+   │ 
+   │ Help: move that block before this one
+   │ 
+   │ Note: injected only by a later compile-time block; blocks run in source order
+───╯

@@ -1,0 +1,13 @@
+class Point {
+    comptime {
+        This::seen();
+    }
+
+    comptime {
+        inject(`{ function seen() ~> I32 { 1 } }`);
+    }
+}
+
+function main() ~> I32 {
+    0
+}

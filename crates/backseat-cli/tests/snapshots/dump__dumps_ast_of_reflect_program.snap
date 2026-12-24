@@ -6,7 +6,7 @@ file @ file #0 0..228
   class: class0 "Point" @ 0..181
     field: field0 "x" @ 18..25
       type: type0 name "I32" @ 21..24
-    comptime block: comptime0 comptime@4:5 @ 31..166
+    comptime block: comptime0 comptime@4:5 @ 31..166 committed
       body: block0 @ 40..166
         statement: stmt0 expression @ 50..160
           expression: expr5 call @ 50..159
@@ -40,6 +40,12 @@ file @ file #0 0..228
                     callee: expr1 name "field_count" @ 115..126
                     arguments: list @ 126..132
                       argument: expr2 name "This" @ 127..131
+    function: fn1 @ 72..147 injected by comptime@4:5 at 5:9
+      name: "seen" @ 81..85
+      params: params1 @ 85..87
+      return type: type4 name "I32" @ 91..94
+      body: block2 @ 95..147
+        tail: expr8 int 1 @ 113..133
     field: field1 "y" @ 172..179
       type: type1 name "I32" @ 175..178
   function: fn0 @ 183..227

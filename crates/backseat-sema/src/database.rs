@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use backseat_ast::{
-    Ast, BindingId, ClassId, DeclId, ExprId, ExternFunctionId, FunctionId, MemberId, ParamId,
-    TypeExpr, TypeExprId,
+    Ast, BindingId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
+    FunctionId, MemberId, NodeId, ParamId, TypeExpr, TypeExprId,
 };
 use backseat_base::{LineIndex, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
@@ -30,6 +30,7 @@ use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
 use crate::inject;
+use crate::kept;
 use crate::naming;
 use crate::resolve::{self, node_span};
 use crate::runtime;
@@ -913,10 +914,8 @@ impl Database {
             self.function_bir(id)?;
         }
         diagnostics.extend(self.analysis().evaluation.diagnostics());
+        kept::report(self, outcomes, &mut diagnostics);
         let mut diagnostics = inject::with_injection_labels(self, diagnostics);
-        for outcome in outcomes {
-            diagnostics.extend_from_slice(outcome.diagnostics());
-        }
         sort_by_position(&mut diagnostics);
         Ok(self
             .analysis()
@@ -1109,14 +1108,19 @@ impl Database {
                     for &member in members {
                         match member {
                             MemberId::Field(field) => units.extend(
-                                self.program_now()
-                                    .field(field)
-                                    .and_then(|field| state.unit(EvaluationSite::Type(field.ty()))),
+                                self.construction()
+                                    .field_record(field)
+                                    .and_then(|record| record.unit),
                             ),
                             MemberId::Function(function) => {
                                 units.extend(function_units(function));
                             }
-                            MemberId::ComptimeBlock(_) => {}
+                            MemberId::ComptimeBlock(block) => units.extend(
+                                outcomes
+                                    .iter()
+                                    .filter(|outcome| outcome.block() == block)
+                                    .filter_map(|outcome| outcome.unit().cloned()),
+                            ),
                         }
                     }
                 }
@@ -1348,10 +1352,25 @@ impl Database {
         self.scope().static_function(class, name)
     }
 
-    /// Whether the declared class `class` has a class-level compile-time
-    /// block, which is not supported yet.
-    pub(crate) fn class_has_block_now(&self, class: ClassId) -> bool {
-        self.scope().has_block(class)
+    /// The fields of the declared class `class` in its state as the program
+    /// stands now, in member order (decision 0021-reflection, §10); none for
+    /// a class that is not declared in the file root.
+    pub(crate) fn fields_now(&self, class: ClassId) -> &[FieldId] {
+        self.scope().fields(class)
+    }
+
+    /// The first unfinished class-level block of the declared class `class`
+    /// as the program stands now, if written fields after it are not
+    /// introduced yet (decision 0021-reflection, §2).
+    pub(crate) fn fields_pending_on_now(&self, class: ClassId) -> Option<ComptimeBlockId> {
+        self.scope().fields_pending_on(class)
+    }
+
+    /// The first class-level block of the declared class `class` that has
+    /// not finished as the program stands now, if there is one: the class
+    /// is not complete yet (decision 0021-reflection, §10).
+    pub(crate) fn pending_block_now(&self, class: ClassId) -> Option<ComptimeBlockId> {
+        self.scope().pending_block(class)
     }
 
     /// The name of the function `function` for diagnostics, dumps and
@@ -1376,6 +1395,13 @@ impl Database {
     /// site that is not memoized has the error type; it is then in progress
     /// on the active stack, on a cycle that fails it.
     pub(crate) fn resolve_type_now(&self, type_expr: TypeExprId) -> Type {
+        // The type of a field is fixed once (decision 0021-reflection, §9).
+        if let Some(NodeId::Field(field)) = self.program_now().parent(type_expr) {
+            return self
+                .construction()
+                .field_record(field)
+                .map_or(Type::Error, |record| record.ty);
+        }
         if site_expr(self.program_now(), type_expr).is_some() {
             return match self.memoized_value(EvaluationSite::Type(type_expr)) {
                 Some(Value::Type(handle)) => self.type_for_handle(handle).unwrap_or(Type::Error),
@@ -1882,9 +1908,10 @@ impl Database {
 
     /// The functions that the file declares (memoized).
     fn scope(&self) -> &FileScope {
-        self.analysis()
-            .scope
-            .get_or_init(|| FileScope::build(self.program_now()))
+        self.analysis().scope.get_or_init(|| {
+            let construction = self.construction();
+            FileScope::build(self.program_now(), &|block| construction.is_finished(block))
+        })
     }
 }
 
@@ -2057,9 +2084,10 @@ mod tests {
              function main() ~> I32 { 0 }\n",
         );
         db.program().unwrap();
-        // Two injections, a commit, a rollback and the end of the construction.
-        assert_eq!(db.derived.during_construction.current.get(), 5);
-        assert_eq!(analyses(&db).len(), 6);
+        // Two injections, a commit, a rollback, the end of each block (decision
+        // 0021-reflection, §10) and the end of the construction.
+        assert_eq!(db.derived.during_construction.current.get(), 7);
+        assert_eq!(analyses(&db).len(), 8);
         // The input revision is unchanged.
         assert_eq!(db.revision(), Revision::INITIAL);
     }
@@ -2114,9 +2142,9 @@ mod tests {
             .iter()
             .map(|analysis| analysis.evaluation.built_functions().contains(&probe))
             .collect();
-        // The two transactions, then the empty analyses after the second commit and after the
-        // end of the construction.
-        assert_eq!(built, [true, true, false, false]);
+        // Each transaction, then the empty analyses after its commit; after the end of the
+        // second block and after the end of the construction.
+        assert_eq!(built, [true, false, true, false, false, false]);
     }
 
     #[test]
