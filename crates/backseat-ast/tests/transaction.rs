@@ -12,7 +12,7 @@ mod common;
 use backseat_ast::{
     ArgumentList, Ast, AstError, Binding, Block, BlockId, Class, ComptimeBlock, ComptimeBlockId,
     DeclId, DeclPosition, Expr, ExprId, ExprSlot, ExternFunction, ExternFunctionId, Field,
-    Function, FunctionId, Ident, IntValue, NodeId, Param, ParamList, RolledBack, Stmt, StmtId,
+    Function, FunctionId, Ident, IntValue, MemberId, NodeId, Param, ParamList, RolledBack, Stmt, StmtId,
     TypeExpr, TypeExprId, lower,
 };
 use backseat_base::{LineIndex, SourceMap};
@@ -431,7 +431,10 @@ fn a_rollback_keeps_the_edits_of_earlier_committed_transactions() {
     ast.move_decl(fixture.a.into(), DeclPosition::End).unwrap();
     let rolled_back = ast.roll_back().unwrap();
     assert_eq!(ast, committed);
-    assert_eq!(rolled_back, RolledBack { detached: vec![] });
+    assert_eq!(rolled_back, RolledBack {
+            detached: vec![],
+            detached_members: vec![],
+        });
     assert_eq!(roots(&ast).last(), Some(&fixture.new));
 }
 
@@ -485,6 +488,72 @@ fn rollback_returns_the_declarations_the_transaction_attached() {
     ast.insert_decl(inner.into(), DeclPosition::End).unwrap();
     ast.commit().unwrap();
     assert_eq!(roots(&ast).last(), Some(&inner));
+}
+
+#[test]
+fn members_inserted_into_a_class_are_detached_by_a_rollback() {
+    let mut ast = program();
+    let before = ast.clone();
+    let (class, _) = ast.classes().next().unwrap();
+    let members = ast.class(class).unwrap().members().to_vec();
+    let field = |ast: &mut Ast, name: &str, value| {
+        let ty = ast
+            .alloc_type_expr(TypeExpr::Name("I32".into()), provenance(value))
+            .unwrap();
+        MemberId::from(
+            ast.alloc_field(
+                Field::new(Some(Ident::new(name, provenance(value))), ty),
+                provenance(value),
+            )
+            .unwrap(),
+        )
+    };
+    // Without a transaction, nothing is inserted.
+    let outside = field(&mut ast, "outside", 1);
+    assert_eq!(
+        ast.insert_member(class, outside, None),
+        Err(AstError::NoTransaction)
+    );
+
+    ast.begin().unwrap();
+    let first = field(&mut ast, "first", 2);
+    let second = field(&mut ast, "second", 3);
+    ast.insert_member(class, first, Some(members[0])).unwrap();
+    ast.insert_member(class, second, Some(first)).unwrap();
+    let mut expected = members.clone();
+    expected.splice(1..1, [first, second]);
+    assert_eq!(ast.class(class).unwrap().members(), expected);
+    assert_eq!(ast.parent(first), Some(class.into()));
+    // An attached member and an anchor of another class are refused.
+    assert_eq!(
+        ast.insert_member(class, first, None),
+        Err(AstError::Attached { node: first.into() })
+    );
+    let stray = field(&mut ast, "stray", 4);
+    assert_eq!(
+        ast.insert_member(class, stray, Some(outside)),
+        Err(AstError::Detached {
+            node: outside.into()
+        })
+    );
+    // At the start of the members.
+    ast.insert_member(class, stray, None).unwrap();
+    assert_eq!(ast.class(class).unwrap().members().first(), Some(&stray));
+
+    let rolled_back = ast.roll_back().unwrap();
+    assert_eq!(rolled_back.detached, []);
+    assert_eq!(rolled_back.detached_members, [first, second, stray]);
+    assert_eq!(ast.class(class).unwrap().members(), members);
+    assert_eq!(dump(&ast), dump(&before));
+    for member in [first, second, stray] {
+        assert_eq!(ast.parent(member), None);
+    }
+
+    // A commit keeps them.
+    ast.begin().unwrap();
+    ast.insert_member(class, first, None).unwrap();
+    ast.commit().unwrap();
+    assert_eq!(ast.class(class).unwrap().members().first(), Some(&first));
 }
 
 #[test]

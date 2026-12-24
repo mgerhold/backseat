@@ -345,6 +345,41 @@ impl Evaluator<'_> {
                     .map(|()| Value::Unit)
                     .map_err(|error| at_call(halt(error)))
             }
+            Intrinsic::FieldCount => {
+                let [Value::Type(ty)] = args[..] else {
+                    return Err(mismatch());
+                };
+                self.host
+                    .field_count(ty)
+                    .map(Value::I32)
+                    .map_err(|error| at_call(halt(error)))
+            }
+            Intrinsic::FieldType => {
+                let [Value::Type(ty), Value::I32(index)] = args[..] else {
+                    return Err(mismatch());
+                };
+                self.host
+                    .field_type(ty, index)
+                    .map(Value::Type)
+                    .map_err(|error| at_call(halt(error)))
+            }
+            Intrinsic::FieldName => {
+                let [Value::Type(ty), Value::I32(index)] = args[..] else {
+                    return Err(mismatch());
+                };
+                self.host
+                    .field_name(ty, index)
+                    .map(Value::TokenSequence)
+                    .map_err(|error| at_call(halt(error)))
+            }
+            // Handle equality is type identity (decision 0020 §6), so the
+            // interpreter answers without the host (decision 0021 §1).
+            Intrinsic::SameType => {
+                let [Value::Type(first), Value::Type(second)] = args[..] else {
+                    return Err(mismatch());
+                };
+                Ok(Value::I32(i32::from(first == second)))
+            }
         }
     }
 

@@ -38,7 +38,17 @@
 //! returned value in the terminator's destination (`unit` for `inject`) and
 //! continues at its target block. [`Host::inject`] also receives the span
 //! of the intrinsic terminator, the `inject` call, which the host records as
-//! the provenance of the injected declarations (decision 0016 §4). Every
+//! the provenance of the injected declarations (decision 0016 §4). The
+//! reflection intrinsics of decision 0021 (`docs/decisions/0021-reflection.md`,
+//! §1) are served alike: `field_count` calls [`Host::field_count`],
+//! `FieldType` calls [`Host::field_type`] and `field_name` calls
+//! [`Host::field_name`], each with the [`TypeHandle`] and, for the last two,
+//! the field index, which the interpreter never interprets. `same_type`
+//! needs no host: two handles denote the same type exactly when they are
+//! equal (decision 0020 §6), so the evaluator compares them and returns `1`
+//! or `0`. These three host methods have default implementations that
+//! refuse with [`Refusal::Internal`], the answer of a host without
+//! reflection (decision 0015 §5). Every
 //! external operation goes through such a host method, which checks the
 //! capability gate; the interpreter ignores the policy's
 //! [`capabilities`](ExecutionPolicy::capabilities), which are data.

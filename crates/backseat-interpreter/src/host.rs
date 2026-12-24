@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use backseat_base::Span;
-use backseat_ir::{Constant, FuncId, Function, SpliceLiteral, TokenSequenceHandle};
+use backseat_ir::{Constant, FuncId, Function, SpliceLiteral, TokenSequenceHandle, TypeHandle};
 
 use crate::policy::Capability;
 
@@ -86,6 +86,56 @@ pub trait Host {
         literal: SpliceLiteral,
         values: &[Constant],
     ) -> Result<TokenSequenceHandle, HostError>;
+
+    /// Serves the intrinsic `field_count` (decision 0021 §1): the number of
+    /// fields of the type `ty` introduced so far, `0` for a type that is not
+    /// a class.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`HostError`] if the host does not serve the request. The
+    /// default implementation is a host without reflection, which refuses
+    /// with [`Refusal::Internal`] (decision 0015 §5).
+    fn field_count(&self, ty: TypeHandle) -> Result<i32, HostError> {
+        let _ = ty;
+        Err(unsupported("field_count"))
+    }
+
+    /// Serves the intrinsic `FieldType` (decision 0021 §1): the fixed type
+    /// of the field at `index` of the type `ty`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`HostError`] if the host does not serve the request: an
+    /// index out of range is refused with [`Refusal::Rejected`], for which
+    /// the host records why, and a field whose type has an error with
+    /// [`Refusal::HasErrors`] (decision 0021 §2). The default implementation
+    /// refuses with [`Refusal::Internal`].
+    fn field_type(&self, ty: TypeHandle, index: i32) -> Result<TypeHandle, HostError> {
+        let _ = (ty, index);
+        Err(unsupported("FieldType"))
+    }
+
+    /// Serves the intrinsic `field_name` (decision 0021 §1): a new token
+    /// sequence that holds one identifier token, the name of the field at
+    /// `index` of the type `ty`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`HostError`] if the host does not serve the request: an
+    /// index out of range is refused with [`Refusal::Rejected`], for which
+    /// the host records why. The default implementation refuses with
+    /// [`Refusal::Internal`].
+    fn field_name(&self, ty: TypeHandle, index: i32) -> Result<TokenSequenceHandle, HostError> {
+        let _ = (ty, index);
+        Err(unsupported("field_name"))
+    }
+}
+
+/// The refusal of a host that does not support the intrinsic `name`
+/// (decision 0015 §5).
+fn unsupported(name: &str) -> HostError {
+    Refusal::Internal(format!("the host does not support the intrinsic `{name}`")).into()
 }
 
 /// Why the host did not serve a request (decision 0010 §4, amended by
