@@ -254,7 +254,14 @@ impl Ast {
             .iter()
             .filter_map(|change| match change {
                 Change::MemberInserted { member, .. } => Some(*member),
-                _ => None,
+                Change::DeclInserted { .. }
+                | Change::DeclRemoved { .. }
+                | Change::DeclReplaced { .. }
+                | Change::FunctionRenamed { .. }
+                | Change::ExternFunctionRenamed { .. }
+                | Change::DeclMoved { .. }
+                | Change::ExprReplaced { .. }
+                | Change::ExprMoved { .. } => None,
             })
             .collect();
         for change in journal.changes.into_iter().rev() {

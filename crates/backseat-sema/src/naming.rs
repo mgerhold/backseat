@@ -26,8 +26,8 @@
 //! and causes no follow-up diagnostic.
 
 use backseat_ast::{
-    BindingId, Block, ClassId, DeclId, ExprId, ExternFunctionId, FieldId, FunctionId, Ident, MemberId,
-    ParamListId, Stmt,
+    BindingId, Block, ClassId, DeclId, ExprId, ExternFunctionId, FieldId, FunctionId, Ident,
+    MemberId, ParamListId, Stmt,
 };
 use backseat_diagnostics::Diagnostic;
 use backseat_syntax::SyntaxKind;

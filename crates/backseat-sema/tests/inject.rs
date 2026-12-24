@@ -248,7 +248,10 @@ fn duplicate_members_of_an_injected_class_reject_the_call() {
         analyzed.primary(diagnostic),
         ("a", "injected again here".to_owned())
     );
-    assert_eq!(diagnostic.secondary_labels()[0].message(), "first injected here");
+    assert_eq!(
+        diagnostic.secondary_labels()[0].message(),
+        "first injected here"
+    );
     assert_eq!(Analyzed::names(analyzed.program()), ["comptime", "main"]);
 }
 

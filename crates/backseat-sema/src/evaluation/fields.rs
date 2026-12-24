@@ -102,6 +102,16 @@ pub(super) fn fix(db: &Database, field: FieldId) -> Result<Type, Stop> {
     Ok(record(db, field, ty, (diagnostics, kept, unit)))
 }
 
+/// The result of determining a field's type: the type, the diagnostics
+/// that belong to the field, the kept diagnostics of what it requested, and
+/// the evaluation unit of a site.
+type Determined = (
+    Type,
+    Vec<Diagnostic>,
+    Vec<Diagnostic>,
+    Option<std::rc::Rc<backseat_ir::Function>>,
+);
+
 /// The diagnostics of fixing a field: those within its type position, the
 /// kept ones of what the fixing requested, and the evaluation unit of a
 /// site.
@@ -135,12 +145,7 @@ fn record(db: &Database, field: FieldId, ty: Type, (diagnostics, kept, unit): Fi
 /// # Errors
 ///
 /// Returns the [`Stop`] of an evaluation that is canceled or deferred.
-fn determine(
-    db: &Database,
-    field: FieldId,
-    type_expr: TypeExprId,
-) -> Result<(Type, Vec<Diagnostic>, Vec<Diagnostic>, Option<std::rc::Rc<backseat_ir::Function>>), Stop>
-{
+fn determine(db: &Database, field: FieldId, type_expr: TypeExprId) -> Result<Determined, Stop> {
     if let Some(class) = field_class(db, field) {
         for earlier in earlier_fields(db, class, field) {
             fix(db, earlier)?;
@@ -159,10 +164,12 @@ fn determine(
         unit = memo.unit;
         match memo.result {
             Ok(Value::Type(handle)) => db.type_for_handle(handle).unwrap_or(Type::Error),
-            Ok(_) | Err(EvaluationFailure::NotPerformed | EvaluationFailure::Failed) => {
-                Type::Error
-            }
-            Err(EvaluationFailure::Internal(_)) => Type::Error,
+            Ok(_)
+            | Err(
+                EvaluationFailure::NotPerformed
+                | EvaluationFailure::Failed
+                | EvaluationFailure::Internal(_),
+            ) => Type::Error,
         }
     } else {
         check_type(db, type_expr, &mut own);
@@ -212,10 +219,10 @@ fn contains(outer: Span, inner: Span) -> bool {
 
 /// The declared class whose field `field` is.
 fn field_class(db: &Database, field: FieldId) -> Option<ClassId> {
-    match db.program_now().parent(field)? {
-        NodeId::Class(class) => Some(class),
-        _ => None,
-    }
+    let NodeId::Class(class) = db.program_now().parent(field)? else {
+        return None;
+    };
+    Some(class)
 }
 
 /// The fields of the state of the class `class` that come before the field
@@ -285,12 +292,17 @@ fn close_cycle(db: &Database, index: usize) {
     chain.extend(fields.first().map(|&field| unit(field)));
     let mut labels = Vec::new();
     for (position, &field) in fields.iter().enumerate() {
-        let next = fields.get(position.saturating_add(1)).or(fields.first());
+        let next = fields
+            .get(position.saturating_add(1))
+            .or_else(|| fields.first());
         let Some(&next) = next else {
             continue;
         };
         let text = if position.saturating_add(1) == fields.len() {
-            format!("needs the type of field `{}`, which is still being fixed", name(next))
+            format!(
+                "needs the type of field `{}`, which is still being fixed",
+                name(next)
+            )
         } else {
             format!("needs the type of field `{}`", name(next))
         };
@@ -344,9 +356,16 @@ pub(super) fn field_count(db: &Database, ty: TypeHandle) -> Result<i32, HostErro
 /// # Errors
 ///
 /// Returns the rejection of an index out of range.
-pub(super) fn field_at(db: &Database, ty: TypeHandle, index: i32) -> Result<FieldId, IntrinsicFailure> {
+pub(super) fn field_at(
+    db: &Database,
+    ty: TypeHandle,
+    index: i32,
+) -> Result<FieldId, IntrinsicFailure> {
     let (class, fields) = fields_of(db, ty);
-    if let Some(&field) = usize::try_from(index).ok().and_then(|index| fields.get(index)) {
+    if let Some(&field) = usize::try_from(index)
+        .ok()
+        .and_then(|index| fields.get(index))
+    {
         return Ok(field);
     }
     let type_name = db
@@ -397,14 +416,17 @@ pub(crate) fn index_argument(db: &Database, call: Span) -> Option<Span> {
     let ast = db.program_now();
     let scopes = db.body_scopes();
     let found = scopes.all_roots().find_map(|root| {
-        ExprWalk::new(ast, root).find_map(|event| match event {
-            WalkEvent::Enter(id) if node_span(db, id.into()) == Some(call) => {
-                match ast.expr(id) {
-                    Some(Expr::Call { args, .. }) => args.as_slice().get(1).copied(),
-                    _ => None,
-                }
+        ExprWalk::new(ast, root).find_map(|event| {
+            let WalkEvent::Enter(id) = event else {
+                return None;
+            };
+            if node_span(db, id.into()) != Some(call) {
+                return None;
             }
-            _ => None,
+            let Some(Expr::Call { args, .. }) = ast.expr(id) else {
+                return None;
+            };
+            args.as_slice().get(1).copied()
         })
     });
     found.and_then(|argument: ExprId| node_span(db, argument.into()))

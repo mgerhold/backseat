@@ -12,8 +12,8 @@ mod common;
 use backseat_ast::{
     ArgumentList, Ast, AstError, Binding, Block, BlockId, Class, ComptimeBlock, ComptimeBlockId,
     DeclId, DeclPosition, Expr, ExprId, ExprSlot, ExternFunction, ExternFunctionId, Field,
-    Function, FunctionId, Ident, IntValue, MemberId, NodeId, Param, ParamList, RolledBack, Stmt, StmtId,
-    TypeExpr, TypeExprId, lower,
+    Function, FunctionId, Ident, IntValue, MemberId, NodeId, Param, ParamList, RolledBack, Stmt,
+    StmtId, TypeExpr, TypeExprId, lower,
 };
 use backseat_base::{LineIndex, SourceMap};
 use common::{alloc_function, call, int, provenance, roots, tail};
@@ -431,10 +431,13 @@ fn a_rollback_keeps_the_edits_of_earlier_committed_transactions() {
     ast.move_decl(fixture.a.into(), DeclPosition::End).unwrap();
     let rolled_back = ast.roll_back().unwrap();
     assert_eq!(ast, committed);
-    assert_eq!(rolled_back, RolledBack {
+    assert_eq!(
+        rolled_back,
+        RolledBack {
             detached: vec![],
             detached_members: vec![],
-        });
+        }
+    );
     assert_eq!(roots(&ast).last(), Some(&fixture.new));
 }
 

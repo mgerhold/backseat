@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use backseat_ast::{
-    Ast, BindingId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId, FunctionId, MemberId, NodeId, ParamId,
-    TypeExpr, TypeExprId,
+    Ast, BindingId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
+    FunctionId, MemberId, NodeId, ParamId, TypeExpr, TypeExprId,
 };
 use backseat_base::{LineIndex, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
@@ -1908,14 +1908,10 @@ impl Database {
 
     /// The functions that the file declares (memoized).
     fn scope(&self) -> &FileScope {
-        self.analysis()
-            .scope
-            .get_or_init(|| {
-                let construction = self.construction();
-                FileScope::build(self.program_now(), &|block| {
-                    construction.is_finished(block)
-                })
-            })
+        self.analysis().scope.get_or_init(|| {
+            let construction = self.construction();
+            FileScope::build(self.program_now(), &|block| construction.is_finished(block))
+        })
     }
 }
 

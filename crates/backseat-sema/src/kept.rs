@@ -33,7 +33,9 @@
 
 use std::collections::HashSet;
 
-use backseat_ast::{ClassId, ComptimeBlockId, Expr, ExprId, FunctionId, MemberId, NodeId, TypeExprId};
+use backseat_ast::{
+    ClassId, ComptimeBlockId, Expr, ExprId, FunctionId, MemberId, NodeId, TypeExprId,
+};
 use backseat_base::Span;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, PrimaryLabel};
 
@@ -161,7 +163,9 @@ fn render(db: &Database, mut diagnostic: Diagnostic, origin: Origin) -> Diagnost
                 diagnostic = member_hint(db, diagnostic, expr, &name);
             }
         }
-        Some(NO_STATIC_FUNCTION) => diagnostic = static_function(db, diagnostic, span, &name, origin),
+        Some(NO_STATIC_FUNCTION) => {
+            diagnostic = static_function(db, diagnostic, span, &name, origin);
+        }
         _ => {}
     }
     match origin.needed {
@@ -179,16 +183,17 @@ fn static_function(
     name: &str,
     origin: Origin,
 ) -> Diagnostic {
-    let class = path_left_at(db, span).and_then(|left| match left_type(db, left) {
-            Type::Class(class) => Some(class),
-            _ => None,
-        });
+    let class = path_left_at(db, span).and_then(|left| {
+        let Type::Class(class) = left_type(db, left) else {
+            return None;
+        };
+        Some(class)
+    });
     let Some(class) = class else {
         return diagnostic;
     };
     let ast = db.program_now();
-    let class_name =
-        type_name(ast, &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
+    let class_name = type_name(ast, &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
     match db.member_now(class, name) {
         Some(MemberId::Function(function)) => {
             if let Some(injector) =
@@ -288,9 +293,11 @@ fn is_later(db: &Database, block: ComptimeBlockId, point: usize) -> bool {
 fn expr_at(db: &Database, span: Span) -> Option<ExprId> {
     let ast = db.program_now();
     db.body_scopes().all_roots().find_map(|root| {
-        ExprWalk::new(ast, root).find_map(|event| match event {
-            WalkEvent::Enter(id) if node_span(db, id.into()) == Some(span) => Some(id),
-            _ => None,
+        ExprWalk::new(ast, root).find_map(|event| {
+            let WalkEvent::Enter(id) = event else {
+                return None;
+            };
+            (node_span(db, id.into()) == Some(span)).then_some(id)
         })
     })
 }

@@ -919,7 +919,11 @@ function main() ~> I32 {
     );
     assert_eq!(
         primary(&analyzed, diagnostic),
-        ((6, 26), "}`".to_owned(), "expected a declaration".to_owned())
+        (
+            (6, 26),
+            "}`".to_owned(),
+            "expected a declaration".to_owned()
+        )
     );
 }
 

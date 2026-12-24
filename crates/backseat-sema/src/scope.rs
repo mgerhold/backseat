@@ -7,8 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
     Ast, Binding, BindingId, Block, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, FieldId,
-    Function, FunctionId, MemberId, NodeId, Param, ParamId, Provenance, Stmt, TypeExpr,
-    TypeExprId,
+    Function, FunctionId, MemberId, NodeId, Param, ParamId, Provenance, Stmt, TypeExpr, TypeExprId,
 };
 
 use crate::database::{Database, Definition};
@@ -70,7 +69,9 @@ impl FileScope {
         let mut scope = Self::default();
         for decl in ast.decls() {
             if let DeclId::Class(id) = decl {
-                scope.members.insert(id, Members::collect(ast, id, finished));
+                scope
+                    .members
+                    .insert(id, Members::collect(ast, id, finished));
             }
             let Some(name) = ast.decl_name(decl) else {
                 continue;
@@ -223,10 +224,10 @@ pub(crate) fn class_blocks(ast: &Ast, class: ClassId) -> Vec<ComptimeBlockId> {
 /// The declared class whose class-level block `block` is, or `None` for a
 /// block of the file root.
 pub(crate) fn block_class(ast: &Ast, block: ComptimeBlockId) -> Option<ClassId> {
-    match ast.parent(block)? {
-        NodeId::Class(class) => Some(class),
-        _ => None,
-    }
+    let NodeId::Class(class) = ast.parent(block)? else {
+        return None;
+    };
+    Some(class)
 }
 
 /// The functions of the program `ast` with a body, in the order of the

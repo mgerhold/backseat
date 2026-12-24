@@ -496,7 +496,12 @@ fn unresolved_name(db: &Database, id: ExprId, name: &str, span: Option<Span>) ->
 /// The `E0005` `diagnostic` for the name expression `id`, the name `name`,
 /// with the help or note for a member of the enclosing class with that
 /// name, if there is one in the program as it stands.
-pub(crate) fn member_hint(db: &Database, diagnostic: Diagnostic, id: ExprId, name: &str) -> Diagnostic {
+pub(crate) fn member_hint(
+    db: &Database,
+    diagnostic: Diagnostic,
+    id: ExprId,
+    name: &str,
+) -> Diagnostic {
     let scopes = db.body_scopes();
     let Some(class) = scopes.owner(id).and_then(|owner| scopes.class(owner)) else {
         return diagnostic;

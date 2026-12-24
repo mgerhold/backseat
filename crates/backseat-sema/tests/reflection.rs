@@ -6,6 +6,7 @@
 //! with reviewed `insta` snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
+#[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
 use std::collections::BTreeMap;
@@ -23,10 +24,7 @@ impl Analyzed {
 
     /// The result of interpreting `main`.
     fn main(&self) -> Value {
-        self.db
-            .interpret(self.function("main"))
-            .unwrap()
-            .unwrap()
+        self.db.interpret(self.function("main")).unwrap().unwrap()
     }
 
     /// The names of the program's evaluation units, in order.
@@ -76,7 +74,13 @@ fn same_type_compares_type_handles() {
          function main() ~> I32 { 0 }\n",
     );
     analyzed.assert_builds();
-    let run = |name| analyzed.db.interpret(analyzed.function(name)).unwrap().unwrap();
+    let run = |name| {
+        analyzed
+            .db
+            .interpret(analyzed.function(name))
+            .unwrap()
+            .unwrap()
+    };
     assert_eq!(run("same"), Value::I32(1));
     assert_eq!(run("other"), Value::I32(0));
 }
@@ -88,7 +92,7 @@ fn field_name_creates_a_sequence_that_read_env_accepts() {
          function main() ~> I32 { comptime read_env(field_name(P, 0)) }\n",
     );
     analyzed.db.set_execution_policy(ExecutionPolicy {
-        capabilities: [Capability::ReadEnv("port".to_owned())].into_iter().collect(),
+        capabilities: std::iter::once(Capability::ReadEnv("port".to_owned())).collect(),
         ..ExecutionPolicy::default()
     });
     analyzed.db.set_environment(Rc::new(BTreeMap::from([(
@@ -155,9 +159,8 @@ fn an_index_beyond_the_fields_introduced_so_far_is_e0056_on_the_index() {
 
 #[test]
 fn an_index_into_a_type_that_is_not_a_class_is_e0056_with_a_note() {
-    let analyzed = Analyzed::new(
-        "comptime {\n    field_name(I32, 0);\n}\nfunction main() ~> I32 { 0 }\n",
-    );
+    let analyzed =
+        Analyzed::new("comptime {\n    field_name(I32, 0);\n}\nfunction main() ~> I32 { 0 }\n");
     let diagnostic = analyzed.single();
     assert_eq!(
         diagnostic.message(),
@@ -190,7 +193,7 @@ fn a_negative_index_is_out_of_range() {
     );
     let mut analyzed = analyzed;
     analyzed.db.set_execution_policy(ExecutionPolicy {
-        capabilities: [Capability::ReadEnv("INDEX".to_owned())].into_iter().collect(),
+        capabilities: std::iter::once(Capability::ReadEnv("INDEX".to_owned())).collect(),
         ..ExecutionPolicy::default()
     });
     analyzed.db.set_environment(Rc::new(BTreeMap::from([(
@@ -267,7 +270,8 @@ function main() ~> I32 {
 
 #[test]
 fn a_field_type_that_depends_on_itself_is_e0041() {
-    let analyzed = Analyzed::new("class P { a: FieldType(This, 0); }\nfunction main() ~> I32 { 0 }\n");
+    let analyzed =
+        Analyzed::new("class P { a: FieldType(This, 0); }\nfunction main() ~> I32 { 0 }\n");
     let diagnostic = analyzed.single();
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0041");
     assert_eq!(analyzed.labels(diagnostic).0, (1, 14));
@@ -374,5 +378,8 @@ fn field_sites_and_class_level_blocks_are_units_in_source_order() {
     );
     analyzed.assert_builds();
     assert_eq!(analyzed.main(), Value::I32(1));
-    assert_eq!(analyzed.unit_names(), ["type@2:8", "comptime@3:5", "comptime@8:26"]);
+    assert_eq!(
+        analyzed.unit_names(),
+        ["type@2:8", "comptime@3:5", "comptime@8:26"]
+    );
 }

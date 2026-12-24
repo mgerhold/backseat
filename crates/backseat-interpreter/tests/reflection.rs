@@ -75,7 +75,10 @@ impl Host for ReflectingHost {
         Err(unsupported_splice().into())
     }
     fn field_count(&self, ty: TypeHandle) -> Result<i32, HostError> {
-        self.answer(format!("field_count({ty})"), if ty == POINT { 2 } else { 0 })
+        self.answer(
+            format!("field_count({ty})"),
+            if ty == POINT { 2 } else { 0 },
+        )
     }
     fn field_type(&self, ty: TypeHandle, index: i32) -> Result<TypeHandle, HostError> {
         self.answer(format!("FieldType({ty}, {index})"), I32)
@@ -92,11 +95,19 @@ fn calls(intrinsic: Intrinsic, args: Vec<Operand>, returns: Type) -> Function {
     function
         .add_block(BasicBlock::with_terminator(
             Vec::new(),
-            Terminator::intrinsic(intrinsic, args, LocalId::RETURN_PLACE.into(), BlockId::new(1)),
+            Terminator::intrinsic(
+                intrinsic,
+                args,
+                LocalId::RETURN_PLACE.into(),
+                BlockId::new(1),
+            ),
         ))
         .unwrap();
     function
-        .add_block(BasicBlock::with_terminator(Vec::new(), Terminator::return_()))
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::return_(),
+        ))
         .unwrap();
     function
 }
@@ -196,7 +207,12 @@ impl Host for PlainHost {
 #[test]
 fn the_default_host_methods_refuse_as_internal_errors() {
     for (intrinsic, args, returns, name) in [
-        (Intrinsic::FieldCount, vec![ty(POINT)], Type::I32, "field_count"),
+        (
+            Intrinsic::FieldCount,
+            vec![ty(POINT)],
+            Type::I32,
+            "field_count",
+        ),
         (
             Intrinsic::FieldType,
             vec![ty(POINT), i32(0)],
@@ -233,7 +249,11 @@ fn arguments_of_the_wrong_kind_are_internal_errors() {
     for (intrinsic, args, returns) in [
         (Intrinsic::FieldCount, vec![i32(1)], Type::I32),
         (Intrinsic::FieldType, vec![ty(POINT), ty(POINT)], Type::Type),
-        (Intrinsic::FieldName, vec![i32(0), i32(0)], Type::TokenSequence),
+        (
+            Intrinsic::FieldName,
+            vec![i32(0), i32(0)],
+            Type::TokenSequence,
+        ),
         (Intrinsic::SameType, vec![ty(POINT), i32(0)], Type::I32),
     ] {
         let Err(Stopped::Failed(error)) = run(&host, calls(intrinsic, args, returns)) else {

@@ -118,6 +118,7 @@
 //! | Method | Effect |
 //! | --- | --- |
 //! | [`Ast::insert_decl`] | attaches a detached declaration at a [`DeclPosition`] |
+//! | [`Ast::insert_member`] | attaches a detached member to a class, first or after one of its members |
 //! | [`Ast::remove_decl`] | detaches an attached declaration |
 //! | [`Ast::replace_decl`] | puts a detached declaration in the place of an attached one, which is detached |
 //! | [`Ast::rename_function`] | replaces the name of a function |

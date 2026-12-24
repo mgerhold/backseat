@@ -1,7 +1,10 @@
 //! The action "construct the program" (decision
-//! 0014-transactions-and-compile-time-blocks, §3, §4, §7): runs every
-//! compile-time block of the input once per revision, in source order, each
-//! in its own AST transaction, and records the outcome of each.
+//! 0014-transactions-and-compile-time-blocks, §3, §4, §7; decision
+//! 0021-reflection, §9): runs every compile-time block, module-level or of a
+//! class, once per revision in the walk order of all blocks, each in its own
+//! AST transaction, records the outcome of each, and fixes the type of each
+//! field when the walk reaches it, unless a block or an earlier field type
+//! already asked for it.
 //!
 //! # Steps of a block
 //!
@@ -34,11 +37,12 @@
 //!
 //! When a run fails, the diagnostics of the functions that the block itself
 //! injected are taken into its outcome before the rollback detaches them,
-//! and its other `E0005` diagnostics are kept for [`report_kept`]. So are
-//! the `E0005` diagnostics in the header sites that the block's check or
-//! run requested (owner preference on #332), also when the block is not
-//! performed because a function that it calls has a header site with
-//! errors.
+//! and the diagnostics of the other code that it requested are kept: those
+//! of the functions it built, of the header sites that its check or run
+//! requested (owner preference on #332) and of its nested evaluations, also
+//! when the block is not performed (owner preference 2 on #336). The fields
+//! fixed during a run record their types and diagnostics the same way;
+//! [`kept`](crate::kept) reports both after the last block.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -110,15 +114,17 @@ impl BlockOutcome {
         &self.diagnostics
     }
 
-    /// The `E0005` diagnostics of the checks of the functions whose BIR the
-    /// run of a failed block requested (decision
-    /// 0016-token-sequences-and-inject, §8), and of the header sites that
-    /// its check or run evaluated, also for a block that is not performed
-    /// because a function it calls has a header site with errors, except
-    /// those of the functions that the block injected. They are kept, not reported: the analysis
-    /// of the constructed program reports them at the same place. If a
-    /// later block injects the missing name, the construction reports them
-    /// with a note instead (see the [crate documentation](crate#injection)).
+    /// The error diagnostics of the code that the run of a failed block, or
+    /// the check of a block that is not performed, requested (decision
+    /// 0016-token-sequences-and-inject, §8, owner preference 2 on #336): of
+    /// the checks of the functions whose BIR it requested, of the header
+    /// sites it evaluated and of its nested evaluations, except those of the
+    /// code that the block injected and the block's own. They are not part
+    /// of [`BlockOutcome::diagnostics`]: after the last block, each one is
+    /// reported with the label "needed when this compile-time block runs"
+    /// unless the analysis of the constructed program reports the same code
+    /// at the same place (see the [crate
+    /// documentation](crate#kept-diagnostics)).
     #[must_use]
     pub fn kept_diagnostics(&self) -> &[Diagnostic] {
         &self.kept
@@ -331,9 +337,10 @@ impl Construction {
 
     /// The number of blocks that have finished so far.
     pub(crate) fn point(&self) -> usize {
-        self.finished
-            .get()
-            .map_or_else(|| self.outcomes.borrow().len(), |(_, outcomes)| outcomes.len())
+        self.finished.get().map_or_else(
+            || self.outcomes.borrow().len(),
+            |(_, outcomes)| outcomes.len(),
+        )
     }
 
     /// The record of the field `field`, if its type is fixed.
@@ -361,9 +368,13 @@ impl Construction {
     }
 
     /// If the field `field` is on a cycle of fixings, ends that and returns
-    /// the cycle's diagnostic if it reports it.
-    pub(crate) fn forget_cycle(&self, field: FieldId) -> Option<Option<Diagnostic>> {
-        self.cycles.borrow_mut().remove(&field)
+    /// the cycle's diagnostic if this field reports it (no diagnostic if
+    /// another field of the cycle does); `None` if it is on no cycle.
+    pub(crate) fn forget_cycle(&self, field: FieldId) -> Option<Vec<Diagnostic>> {
+        self.cycles
+            .borrow_mut()
+            .remove(&field)
+            .map(|diagnostic| diagnostic.into_iter().collect())
     }
 
     /// Ends the field records of a block's transaction: keeps them on

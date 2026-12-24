@@ -15,18 +15,21 @@
 //!    result points at the origin of its tokens;
 //! 3. checks the result, all of it before it inserts anything, and rejects
 //!    the call with every problem of the first failing check: syntax errors
-//!    (their own codes), injected compile-time blocks and, until #336,
-//!    injected classes (`E0023`), tokens without a declaration (`E0021`),
-//!    then names already declared by an attached function, extern function
-//!    or class or earlier in the same call (`E0004`);
-//! 4. lowers the functions and extern functions (decision
-//!    0017-first-output-slice, §3) into the program store with
+//!    (their own codes), injected compile-time blocks, also inside an
+//!    injected class (`E0023`), tokens without a declaration or member
+//!    (`E0021`), then names already declared by an attached declaration or
+//!    earlier in the same call, or, for the members that a block of a class
+//!    injects, by a member of the class in its current state (`E0004`);
+//! 4. lowers the declarations (decision 0017-first-output-slice, §3), or
+//!    the members of the block's class, into the program store with
 //!    `Provenance::Injected` (the block, the span of the call, the spans of
 //!    the tokens and the splice of each node's first token), records the
 //!    spans of their tokens that lie outside their own spans, taken over
 //!    from other literals, so that diagnostics there get the injection
 //!    labels too, and inserts them, in their order, after the block and
-//!    after the declarations that the block injected before, inside the
+//!    after the declarations or members that the block injected before
+//!    ([`Ast::insert_member`](backseat_ast::Ast::insert_member) for
+//!    members), inside the
 //!    block's transaction, and advances the internal revision of the
 //!    construction, so that the rest of the run sees the new declarations
 //!    (decision 0014-transactions-and-compile-time-blocks, §5).
@@ -122,10 +125,10 @@ pub(crate) fn inject(
     if !problems.is_empty() {
         return Err(rejected(Rejection::Injection(problems)));
     }
-    let inserted = match class {
-        Some(class) => inject_members(db, (block, class), &parse, call),
-        None => inject_decls(db, block, &parse, call),
-    };
+    let inserted = class.map_or_else(
+        || inject_decls(db, block, &parse, call),
+        |class| inject_members(db, (block, class), &parse, call),
+    );
     match inserted {
         None => Err(internal(
             "a compile-time block runs without a program store".to_owned(),
@@ -472,7 +475,9 @@ fn empty(closer: Option<Span>, in_class: bool) -> InjectionProblem {
     ))
     .with_code(UNEXPECTED_TOKEN);
     let diagnostic = match closer {
-        Some(closer) => diagnostic.with_primary_label_message(closer, format!("expected {expected}")),
+        Some(closer) => {
+            diagnostic.with_primary_label_message(closer, format!("expected {expected}"))
+        }
         None => diagnostic,
     };
     InjectionProblem {
@@ -568,31 +573,33 @@ fn duplicates(ast: &Ast, parse: &Parse, call: Span) -> Vec<InjectionProblem> {
     for (name, is_class) in names {
         let span = parse.span(name.text_range()).unwrap_or(call);
         let text = name.text();
-        match declared.get(text) {
-            Some(&(first, first_is_class)) => {
-                let message = match (first_is_class, is_class) {
-                    (false, false) => format!("function `{text}` is defined more than once"),
-                    (true, true) => format!("class `{text}` is defined more than once"),
-                    _ => format!("the name `{text}` is defined more than once"),
-                };
-                let mut problem = duplicate_problem(message, span, first, call);
-                if first_is_class != is_class {
-                    problem.diagnostic = problem.diagnostic.with_help("rename one of them");
-                }
-                problems.push(problem);
+        if let Some(&(first, first_is_class)) = declared.get(text) {
+            let message = match (first_is_class, is_class) {
+                (false, false) => format!("function `{text}` is defined more than once"),
+                (true, true) => format!("class `{text}` is defined more than once"),
+                _ => format!("the name `{text}` is defined more than once"),
+            };
+            let mut problem = duplicate_problem(message, span, first, call);
+            if first_is_class != is_class {
+                problem.diagnostic = problem.diagnostic.with_help("rename one of them");
             }
-            None => {
-                let first = First {
-                    span: Some(span),
-                    call: Some(call),
-                    field: false,
-                };
-                declared.insert(text.to_owned(), (first, is_class));
-            }
+            problems.push(problem);
+        } else {
+            let first = First {
+                span: Some(span),
+                call: Some(call),
+                field: false,
+            };
+            declared.insert(text.to_owned(), (first, is_class));
         }
     }
     for class in source_file.classes() {
-        problems.extend(member_duplicates(class.body().as_ref(), parse, call, &|_| None));
+        problems.extend(member_duplicates(
+            class.body().as_ref(),
+            parse,
+            call,
+            &|_| None,
+        ));
     }
     problems
 }

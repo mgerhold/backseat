@@ -6,6 +6,7 @@
 //! snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
+#[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
 use backseat_ast::{ClassId, FunctionId, MemberId};
@@ -34,10 +35,16 @@ impl Analyzed {
             .members()
             .iter()
             .map(|&member| match member {
-                MemberId::Field(field) => ast.field(field).unwrap().name().unwrap().text().to_owned(),
-                MemberId::Function(function) => {
-                    ast.function(function).unwrap().name().unwrap().text().to_owned()
+                MemberId::Field(field) => {
+                    ast.field(field).unwrap().name().unwrap().text().to_owned()
                 }
+                MemberId::Function(function) => ast
+                    .function(function)
+                    .unwrap()
+                    .name()
+                    .unwrap()
+                    .text()
+                    .to_owned(),
                 MemberId::ComptimeBlock(_) => "comptime".to_owned(),
             })
             .collect()
@@ -56,7 +63,7 @@ impl Analyzed {
                 {
                     Some(function)
                 }
-                _ => None,
+                MemberId::Field(_) | MemberId::Function(_) | MemberId::ComptimeBlock(_) => None,
             })
             .unwrap()
     }
@@ -290,7 +297,10 @@ function main() ~> I32 {
             (3, 15),
             vec![
                 ((10, 14), "written after the block".to_owned()),
-                ((6, 5), "needed when this compile-time block runs".to_owned()),
+                (
+                    (6, 5),
+                    "needed when this compile-time block runs".to_owned()
+                ),
             ]
         )
     );
@@ -430,7 +440,10 @@ fn an_empty_injection_into_a_class_expects_a_member() {
         diagnostic.primary_label().unwrap().message(),
         Some("expected a member")
     );
-    assert_eq!(analyzed.text(diagnostic.primary_label().unwrap().span()), "}`");
+    assert_eq!(
+        analyzed.text(diagnostic.primary_label().unwrap().span()),
+        "}`"
+    );
     assert_eq!(
         diagnostic.help(),
         ["inject one or more fields or static functions"]
@@ -550,7 +563,10 @@ fn an_injection_that_repeats_a_member_introduced_so_far_rolls_back() {
          }\n}\nfunction main() ~> I32 { 0 }\n",
     );
     let diagnostic = analyzed.single();
-    assert_eq!(diagnostic.message(), "the name `x` is defined more than once");
+    assert_eq!(
+        diagnostic.message(),
+        "the name `x` is defined more than once"
+    );
     assert_eq!(
         analyzed.labels(diagnostic),
         (
@@ -662,7 +678,10 @@ fn an_injected_class_name_is_checked_against_every_declaration() {
         "comptime {\n    inject(`{ class main { } }`);\n}\nfunction main() ~> I32 { 0 }\n",
     );
     let diagnostic = analyzed.single();
-    assert_eq!(diagnostic.message(), "the name `main` is defined more than once");
+    assert_eq!(
+        diagnostic.message(),
+        "the name `main` is defined more than once"
+    );
     assert_eq!(
         diagnostic.primary_label().unwrap().message(),
         Some("injected again here")

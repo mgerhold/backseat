@@ -108,8 +108,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use backseat_ast::{
-    AstError, BindingId, ComptimeBlockId, DeclId, Expr, ExprId, FieldId, FunctionId, MemberId, Stmt, StmtId,
-    TypeExpr, TypeExprId, comptime_name,
+    AstError, BindingId, ComptimeBlockId, DeclId, Expr, ExprId, FieldId, FunctionId, MemberId,
+    Stmt, StmtId, TypeExpr, TypeExprId, comptime_name,
 };
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
@@ -2822,8 +2822,7 @@ impl Host for SemaHost<'_> {
     /// not yet (see [`fields`]); a field whose type has an error fails the
     /// run without a diagnostic of its own (decision 0021-reflection, §2).
     fn field_type(&self, ty: TypeHandle, index: i32) -> Result<TypeHandle, HostError> {
-        let field =
-            fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+        let field = fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
         let ty = self.fix(field)?;
         if ty.is_error() {
             return Err(Refusal::HasErrors.into());
@@ -2835,8 +2834,7 @@ impl Host for SemaHost<'_> {
 
     /// Serves `field_name` (see [`fields::field_name`]).
     fn field_name(&self, ty: TypeHandle, index: i32) -> Result<TokenSequenceHandle, HostError> {
-        let field =
-            fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+        let field = fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
         fields::field_name(self.db, field)
     }
 
