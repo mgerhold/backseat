@@ -12,10 +12,10 @@
 //!    ([`backseat_syntax::parse_tokens`]);
 //! 3. checks the result, all of it before it inserts anything, and rejects
 //!    the call with every problem of the first failing check: syntax errors
-//!    (their own codes), injected compile-time blocks (`E0023`), tokens
-//!    without a declaration (`E0021`), then names already declared by an
-//!    attached function or extern function or earlier in the same call
-//!    (`E0004`);
+//!    (their own codes), injected compile-time blocks and, until #336,
+//!    injected classes (`E0023`), tokens without a declaration (`E0021`),
+//!    then names already declared by an attached function, extern function
+//!    or class or earlier in the same call (`E0004`);
 //! 4. lowers the functions and extern functions (decision
 //!    0017-first-output-slice, §3) into the program store with
 //!    `Provenance::Injected` (the block, the span of the call, the spans of
@@ -114,13 +114,9 @@ pub(crate) fn inject(
             return Ok(Err(duplicates));
         }
         let mut anchor = anchor;
-        // Injected classes are inserted by #336; until then, they stay
-        // detached.
+        // Injected classes are refused by `check` until #336.
         let decls = lower_injected(&parse, ast, block, call)?;
-        for decl in decls
-            .into_iter()
-            .filter(|decl| !matches!(decl, DeclId::Class(_)))
-        {
+        for decl in decls {
             ast.insert_decl(decl, DeclPosition::After(anchor))?;
             anchor = decl;
         }
@@ -258,6 +254,25 @@ fn check(parse: &Parse, closer: Option<Span>) -> Vec<InjectionProblem> {
     if !blocks.is_empty() {
         return blocks;
     }
+    // Until #336 (owner preference 5 on #333).
+    let classes: Vec<InjectionProblem> = source_file
+        .classes()
+        .map(|class| {
+            let keyword = class
+                .class_kw()
+                .map_or_else(|| class.syntax().text_range(), |token| token.text_range());
+            InjectionProblem {
+                diagnostic: not_supported_yet(
+                    "injecting classes is not supported yet",
+                    file_span(parse, keyword),
+                ),
+                call_label: TOKENS_INJECTED_HERE,
+            }
+        })
+        .collect();
+    if !classes.is_empty() {
+        return classes;
+    }
     if source_file.functions().next().is_none() && source_file.extern_decls().next().is_none() {
         return vec![empty(closer)];
     }
@@ -281,20 +296,21 @@ fn empty(closer: Option<Span>) -> InjectionProblem {
 
 /// The duplicates among the functions and extern functions of `parse`
 /// (decision 0016-token-sequences-and-inject, §6; decision
-/// 0017-first-output-slice, §6): each one whose name a function or extern
-/// function attached to the file root of `ast` declares, or an earlier one
-/// of the same call. Names of the built-in scope are no duplicates.
+/// 0017-first-output-slice, §6): each one whose name a function, extern
+/// function or class attached to the file root of `ast` declares, or an
+/// earlier one of the same call. Names of the built-in scope are no
+/// duplicates. A function that collides with a class is reported with the
+/// neutral message of owner preference 3 on #333.
 fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
-    let mut declared: HashMap<String, Option<Span>> = HashMap::new();
-    // Classes join the namespace with #333.
-    for name in ast
-        .decls()
-        .filter(|decl| !matches!(decl, DeclId::Class(_)))
-        .filter_map(|decl| ast.decl_name(decl))
-    {
-        declared
-            .entry(name.text().to_owned())
-            .or_insert_with(|| name.provenance().span());
+    // The span of the first declaration of each name, and whether it is a
+    // class.
+    let mut declared: HashMap<String, (Option<Span>, bool)> = HashMap::new();
+    for decl in ast.decls() {
+        if let Some(name) = ast.decl_name(decl) {
+            declared
+                .entry(name.text().to_owned())
+                .or_insert_with(|| (name.provenance().span(), matches!(decl, DeclId::Class(_))));
+        }
     }
     let source_file = parse.source_file();
     let mut names: Vec<_> = source_file
@@ -311,15 +327,20 @@ fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
     for name in names {
         let span = file_span(parse, name.text_range());
         match declared.get(name.text()) {
-            Some(first) => {
-                let mut diagnostic = Diagnostic::error(format!(
-                    "function `{}` is defined more than once",
-                    name.text()
-                ))
-                .with_code(DUPLICATE_DEFINITION)
-                .with_primary_label_message(span, "injected again here");
+            Some(&(first, is_class)) => {
+                let message = if is_class {
+                    format!("the name `{}` is defined more than once", name.text())
+                } else {
+                    format!("function `{}` is defined more than once", name.text())
+                };
+                let mut diagnostic = Diagnostic::error(message)
+                    .with_code(DUPLICATE_DEFINITION)
+                    .with_primary_label_message(span, "injected again here");
                 if let Some(first) = first {
-                    diagnostic = diagnostic.with_secondary_label(*first, "first defined here");
+                    diagnostic = diagnostic.with_secondary_label(first, "first defined here");
+                }
+                if is_class {
+                    diagnostic = diagnostic.with_help("rename one of them");
                 }
                 problems.push(InjectionProblem {
                     diagnostic,
@@ -327,7 +348,7 @@ fn duplicates(ast: &Ast, parse: &Parse) -> Vec<InjectionProblem> {
                 });
             }
             None => {
-                declared.insert(name.text().to_owned(), Some(span));
+                declared.insert(name.text().to_owned(), (Some(span), false));
             }
         }
     }

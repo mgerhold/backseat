@@ -1,0 +1,13 @@
+class Point {
+    function seen() ~> I32 {
+        This::helper()
+    }
+
+    function helper() ~> I32 {
+        20
+    }
+}
+
+function main() ~> I32 {
+    Point::seen()
+}

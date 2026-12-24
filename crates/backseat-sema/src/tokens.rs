@@ -11,7 +11,8 @@
 //!
 //! Handles are numbered in the order of the literals in the function
 //! bodies, then in the bodies of the compile-time blocks: the functions in
-//! declaration order, then the blocks in source order, each body in source
+//! declaration order (the static functions of a class at the class's
+//! position, in member order), then the blocks in source order, each body in source
 //! order (its statements, then its tail expression, each expression in a
 //! pre-order walk). Numbering the blocks after the functions keeps the
 //! handles of the functions independent of the blocks. The literals of the
@@ -28,6 +29,7 @@ use backseat_ast::{Ast, Expr, ExprId, Stmt};
 use backseat_interpreter::TokenSequenceHandle;
 
 use crate::database::Database;
+use crate::scope::program_functions;
 use crate::walk::{ExprWalk, WalkEvent};
 
 /// The handles of the token-sequence literals of an input.
@@ -58,9 +60,9 @@ impl TokenSequences {
     /// compile-time blocks of `ast` that has none yet, in the order of the
     /// [module documentation](self).
     fn add_bodies(&mut self, ast: &Ast) {
-        let bodies = ast
-            .functions()
-            .map(|(_, function)| function.body())
+        let bodies = program_functions(ast)
+            .into_iter()
+            .filter_map(|function| Some(ast.function(function)?.body()))
             .chain(ast.comptime_blocks().map(|(_, block)| block.body()));
         for body in bodies {
             let Some(block) = ast.block(body) else {

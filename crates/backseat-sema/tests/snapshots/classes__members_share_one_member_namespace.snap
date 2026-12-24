@@ -1,0 +1,41 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: analyzed.rendered()
+---
+[E0004] Error: field `x` is declared more than once
+   ╭─[ classes.bs:3:5 ]
+   │
+ 2 │     x: I32;
+   │     ┬  
+   │     ╰── first declared here
+ 3 │     x: Unit;
+   │     ┬  
+   │     ╰── duplicate field
+───╯
+
+[E0004] Error: the name `x` is defined more than once
+   ╭─[ classes.bs:4:14 ]
+   │
+ 2 │     x: I32;
+   │     ┬  
+   │     ╰── first defined here
+   │ 
+ 4 │     function x() ~> I32 { 0 }
+   │              ┬  
+   │              ╰── duplicate definition
+   │ 
+   │ Help: rename one of them
+───╯
+
+[E0004] Error: static function `f` is defined more than once
+   ╭─[ classes.bs:6:14 ]
+   │
+ 5 │     function f() ~> I32 { 0 }
+   │              ┬  
+   │              ╰── first defined here
+ 6 │     function f() ~> I32 { 1 }
+   │              ┬  
+   │              ╰── duplicate definition
+   │ 
+   │ Help: functions cannot be overloaded; rename one of them
+───╯

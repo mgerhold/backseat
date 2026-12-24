@@ -1,16 +1,18 @@
 //! Type checking: the types of expressions and the diagnostics of function
 //! bodies.
 //!
-//! Types are inferred bottom-up for every expression of one owner: a
-//! function body, the body of a compile-time block or a header type
-//! position ([`infer`], memoized by the database per owner). The
-//! diagnostics are then collected in one walk per body ([`check_body`]) or
-//! type position ([`check_type_position`]), which also reports the name
-//! resolution problems of the names in it.
+//! Types are inferred bottom-up for every expression of one root
+//! expression: a statement or the tail expression of a function body or of
+//! the body of a compile-time block, or the expression of a type position
+//! ([`infer`], memoized by the database per root). The diagnostics are then
+//! collected in one walk per root ([`check_root`]), which also reports the
+//! name resolution problems of the names in it, and gathered per body
+//! ([`check_body`]) or type position ([`check_type_position`]).
 //!
-//! The statements of a body are inferred and checked in source order before
-//! its tail expression, so the type of a binding (the type of its
-//! initializer) is known before any use of it. The type of a body is the
+//! The initializer of a binding is a root of its own that precedes every
+//! use of the binding, so the type of a binding (the type of its
+//! initializer) is known before any use of it, and the value of a binding
+//! on the left side of a path is evaluated before the root that uses it. The type of a body is the
 //! type of its tail expression, or `Unit` if it has none (decision
 //! 0013-compile-time-blocks, §3), and so is the type of an unsafe block
 //! (decision 0017-first-output-slice, §5).
@@ -18,14 +20,15 @@
 use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
-    ArgumentList, Block, ComptimeBlockId, Expr, ExprId, ExternFunction, Function, IntValue, NodeId,
-    Param, Stmt, TypeExprId,
+    ArgumentList, Block, ComptimeBlockId, Expr, ExprId, ExternFunction, Function, FunctionId,
+    IntValue, NodeId, Param, Stmt, TypeExprId,
 };
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
 
-use crate::database::{Database, Definition, span_owns_error};
+use crate::database::{Database, Definition, span_owns_error, type_name};
+use crate::path;
 use crate::resolve::{callable_name, callable_name_span, check_name_use, node_span, with_primary};
 use crate::scope::{Context, Owner, site_expr, type_position_expr};
 use crate::ty::{Callable, Type};
@@ -46,8 +49,7 @@ const MISMATCHED_TYPES: &str = "E0012";
 /// Code of the diagnostic for a body without a tail expression.
 const MISSING_TAIL_EXPRESSION: &str = "E0013";
 /// Code of the diagnostic for a construct that is not supported yet: in
-/// semantic analysis, paths and anonymous class expressions until #333 and
-/// #337.
+/// semantic analysis, anonymous class expressions until #337.
 const NOT_SUPPORTED: &str = "E0023";
 /// Code of the diagnostic for a transfer of a value that is not `I32` to
 /// runtime.
@@ -62,19 +64,20 @@ const UNSAFE_CALL: &str = "E0051";
 /// (decision 0005-milestone-1-grammar, §6).
 const MAX_LITERAL: u64 = 2_147_483_647;
 
-/// The types of the expressions of one owner, keyed by expression.
+/// The types of the expressions of one root expression, keyed by
+/// expression.
 pub(crate) type ExprTypes = HashMap<ExprId, Type>;
 
-/// Infers the type of every expression of `owner`: of a function body, the
-/// body of a compile-time block or a header type position.
+/// Infers the type of every expression of the root expression `root`: a
+/// statement or the tail expression of a body, or the expression of a type
+/// position.
 ///
-/// The signatures of the functions that the owner calls are read as they
-/// are memoized: the caller evaluates the header sites they need first.
-pub(crate) fn infer(db: &Database, owner: Owner) -> ExprTypes {
+/// The signatures of the functions that the root calls and the values of
+/// the left sides of its paths are read as they are memoized: the caller
+/// evaluates the sites they need first.
+pub(crate) fn infer(db: &Database, root: ExprId) -> ExprTypes {
     let mut types = ExprTypes::new();
-    for root in owner_roots(db, owner) {
-        infer_expr(db, root, &mut types);
-    }
+    infer_expr(db, root, &mut types);
     types
 }
 
@@ -98,7 +101,7 @@ pub(crate) fn owner_roots(db: &Database, owner: Owner) -> Vec<ExprId> {
 /// The root expressions of a body in source order: the initializer of each
 /// `comptime let` statement and the expression of each expression
 /// statement, then its tail expression.
-fn body_roots(db: &Database, block: &Block) -> Vec<ExprId> {
+pub(crate) fn body_roots(db: &Database, block: &Block) -> Vec<ExprId> {
     block
         .statements()
         .iter()
@@ -137,15 +140,15 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                 // A name that denotes a type is a value of type `Type`
                 // (decision 0020-classes-and-type-values, §6), in every
                 // context; its use at runtime is reported by `E0048`.
-                Some(Definition::BuiltinType(_)) => Type::Type,
+                Some(Definition::BuiltinType(_) | Definition::Class(_)) => Type::Type,
                 Some(Definition::ExternFunction(function)) => Type::ExternFunction(function),
                 // A binding used at runtime is reported by `check_body`. The
-                // initializer of a binding precedes every use of it, so its
-                // type is already inferred.
+                // initializer of a binding is a root that precedes every use
+                // of it, so its type is inferred first.
                 Some(Definition::Binding(binding)) if is_compile_time(db, id) => db
                     .body_scopes()
                     .initializer(binding)
-                    .and_then(|initializer| types.get(&initializer).cloned())
+                    .and_then(|initializer| db.type_of_now(initializer))
                     .unwrap_or(Type::Error),
                 // A parameter is a runtime value; one used at compile time is
                 // reported by `check_body`. Its type is its declared type,
@@ -171,9 +174,15 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                     })
                 })
             }
-            // Paths and anonymous classes are not supported yet (`E0023`,
-            // reported by `check_expr`) until #333 and #337.
-            Some(Expr::Path { .. } | Expr::Class(_) | Expr::Error) | None => Type::Error,
+            // A path is the static function that it names (decision
+            // 0020-classes-and-type-values, §8); its problems are reported
+            // by `check_expr`.
+            Some(Expr::Path { .. }) => {
+                path::path_function(db, id).map_or(Type::Error, Type::Function)
+            }
+            // Anonymous classes are not supported yet (`E0023`, reported by
+            // `check_expr`) until #337.
+            Some(Expr::Class(_) | Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -191,6 +200,7 @@ pub(crate) fn intrinsic_callee(db: &Database, callee: ExprId) -> Option<Intrinsi
             Definition::Function(_)
             | Definition::ExternFunction(_)
             | Definition::BuiltinType(_)
+            | Definition::Class(_)
             | Definition::Binding(_)
             | Definition::Param(_),
         )
@@ -239,6 +249,7 @@ fn comptime_type(db: &Database, id: ExprId, operand: Type) -> Type {
         Type::Unit
         | Type::TokenSequence
         | Type::Type
+        | Type::Class(_)
         | Type::Function(_)
         | Type::ExternFunction(_)
         | Type::Error => Type::Error,
@@ -255,55 +266,89 @@ fn in_range(value: &IntValue) -> bool {
     value.to_u64().is_some_and(|value| value <= MAX_LITERAL)
 }
 
-/// Reports the problems of the body of `function`: those of the
-/// expressions of its statements and of its tail expression with their
-/// subexpressions, a tail expression whose type is not the declared return
-/// type, and a missing tail expression in a function that does not return
-/// `Unit`.
+/// Reports the problems of the body of `function` (with ID `id`): those of
+/// its root expressions ([`Database::root_check_diagnostics`]), and a
+/// missing tail expression in a function that does not return `Unit`.
 ///
-/// The expression of an expression statement may have any type; its value
-/// is discarded (decision 0013-compile-time-blocks, §3).
-///
-/// Nothing is reported for an expression or a return type with the error
-/// type, which stands for an error that has already been reported.
-pub(crate) fn check_body(db: &Database, function: &Function, diagnostics: &mut Vec<Diagnostic>) {
+/// Nothing is reported for a return type with the error type, which stands
+/// for an error that has already been reported.
+pub(crate) fn check_body(
+    db: &Database,
+    id: FunctionId,
+    function: &Function,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     let Some(block) = db.program_now().block(function.body()) else {
         return;
     };
     for root in body_roots(db, block) {
-        check_expr(db, root, diagnostics);
+        diagnostics.extend_from_slice(db.root_check_diagnostics(root));
     }
-    let return_type = db.resolve_type_now(function.return_type());
-    let return_type_span = node_span(db, function.return_type().into());
-    let Some(tail) = block.tail() else {
-        // A body without a tail expression has type `Unit`.
-        if !return_type.is_error() && return_type != Type::Unit {
-            diagnostics.push(missing_tail_expression(
-                db,
-                function,
-                block,
-                &return_type,
-                return_type_span,
-            ));
-        }
+    if block.tail().is_some() {
         return;
-    };
-    let tail_type = db.type_of_now(tail).unwrap_or(Type::Error);
-    if !tail_type.is_error() && !return_type.is_error() && tail_type != return_type {
-        diagnostics.push(mismatched_types(
+    }
+    // A body without a tail expression has type `Unit`.
+    let return_type = return_type(db, id);
+    if !return_type.is_error() && return_type != Type::Unit {
+        diagnostics.push(missing_tail_expression(
             db,
-            tail,
-            &tail_type,
+            (id, function),
+            block,
             &return_type,
-            return_type_span,
+            node_span(db, function.return_type().into()),
         ));
     }
 }
 
-/// Reports the problems of the header type position `type_expr` if it is
-/// not a single name (decision 0020-classes-and-type-values, §7): those of
-/// its expression and subexpressions, which are in a compile-time context,
-/// and, for an evaluation site, a value that is not a type (`E0007`).
+/// The return type of the function `id` in its signature: the error type
+/// if it is erroneous or a class (`E0058`).
+fn return_type(db: &Database, id: FunctionId) -> Type {
+    db.function_signature_now(id)
+        .map_or(Type::Error, |signature| signature.return_type().clone())
+}
+
+/// Reports the problems of the root expression `root` and its
+/// subexpressions (see [`check_expr`]) and, if it is the tail expression of
+/// a function body, a type other than the declared return type.
+///
+/// The expression of an expression statement may have any type; its value
+/// is discarded (decision 0013-compile-time-blocks, §3). Nothing is
+/// reported for an expression or a return type with the error type, which
+/// stands for an error that has already been reported.
+pub(crate) fn check_root(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
+    check_expr(db, root, diagnostics);
+    let Some(Owner::Function(id)) = db.body_scopes().owner(root) else {
+        return;
+    };
+    let Some(function) = db.program_now().function(id) else {
+        return;
+    };
+    let is_tail = db
+        .program_now()
+        .block(function.body())
+        .is_some_and(|block| block.tail() == Some(root));
+    if !is_tail {
+        return;
+    }
+    let return_type = return_type(db, id);
+    let tail_type = db.type_of_now(root).unwrap_or(Type::Error);
+    if !tail_type.is_error() && !return_type.is_error() && tail_type != return_type {
+        diagnostics.push(mismatched_types(
+            db,
+            root,
+            &tail_type,
+            &return_type,
+            node_span(db, function.return_type().into()),
+        ));
+    }
+}
+
+/// Reports the problems of the type position `type_expr` if it is not a
+/// single name (decision 0020-classes-and-type-values, §7): those of its
+/// expression and subexpressions, which are in a compile-time context, a
+/// left side of a path that is not statically known in the body of a
+/// compile-time-only function (`E0023`, rule 39), and otherwise, for an
+/// evaluation site, a value that is not a type (`E0007`).
 ///
 /// A site whose expression has the error type has a reported error
 /// already.
@@ -315,15 +360,18 @@ pub(crate) fn check_type_position(
     let Some(root) = type_position_expr(db.program_now(), type_expr) else {
         return;
     };
-    check_expr(db, root, diagnostics);
-    if site_expr(db.program_now(), type_expr).is_none() {
+    let parameter_dependent = path::parameter_dependent(db, type_expr);
+    let rejected = parameter_dependent.is_some();
+    diagnostics.extend(parameter_dependent);
+    diagnostics.extend_from_slice(db.root_check_diagnostics(root));
+    if rejected || site_expr(db.program_now(), type_expr).is_none() {
         return;
     }
     let ty = db.type_of_now(root).unwrap_or(Type::Error);
     let found = match ty {
         Type::Type | Type::Error => return,
         Type::Function(_) | Type::ExternFunction(_) => describe(db, &ty),
-        Type::I32 | Type::Unit | Type::TokenSequence => {
+        Type::I32 | Type::Unit | Type::TokenSequence | Type::Class(_) => {
             format!("a value of type {}", describe(db, &ty))
         }
     };
@@ -356,7 +404,7 @@ pub(crate) fn check_block(
         return;
     };
     for root in body_roots(db, body) {
-        check_expr(db, root, diagnostics);
+        diagnostics.extend_from_slice(db.root_check_diagnostics(root));
     }
 }
 
@@ -428,16 +476,16 @@ fn with_unit_value_help(
 /// secondary label on the `;` says so.
 fn missing_tail_expression(
     db: &Database,
-    function: &Function,
+    (id, function): (FunctionId, &Function),
     block: &Block,
     return_type: &Type,
     return_type_span: Option<Span>,
 ) -> Diagnostic {
     let semicolon = removable_semicolon(db, block, return_type);
     let return_type = describe(db, return_type);
-    let function_name = function.name().map_or_else(
+    let function_name = db.function_name_now(id).map_or_else(
         || "the function".to_owned(),
-        |name| format!("function `{}`", name.text()),
+        |name| format!("function `{name}`"),
     );
     let mut diagnostic = with_primary(
         Diagnostic::error(format!(
@@ -542,15 +590,10 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             Some(Expr::Comptime { operand }) => {
                 diagnostics.extend(check_transfer(db, id, *operand));
             }
-            // Until #333 and #337 (owner preference on #332); the walk does
-            // not enter the left side of a path, so only the outermost path
-            // is reported. A path without a name is an error-recovery
-            // artifact, which the parser has reported.
-            Some(Expr::Path { name: Some(_), .. }) => diagnostics.push(with_primary(
-                Diagnostic::error("paths are not supported yet").with_code(NOT_SUPPORTED),
-                node_span(db, id.into()),
-                "not supported yet",
-            )),
+            // The walk does not enter the left side of a path, which is a
+            // type position of its own; its problems are reported with the
+            // path's.
+            Some(Expr::Path { .. }) => path::check(db, id, diagnostics),
             // An anonymous class with a syntax error of its own is reported
             // only by that error (owner review of #352).
             Some(Expr::Class(_)) if !has_syntax_error(db, id) => diagnostics.push(with_primary(
@@ -563,7 +606,6 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                 Expr::Unsafe { .. }
                 | Expr::Unit
                 | Expr::TokenSequence(_)
-                | Expr::Path { name: None, .. }
                 | Expr::Class(_)
                 | Expr::Error,
             )
@@ -596,6 +638,7 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
         Type::Unit
         | Type::TokenSequence
         | Type::Type
+        | Type::Class(_)
         | Type::Function(_)
         | Type::ExternFunction(_) => Some(
             with_primary(
@@ -638,20 +681,31 @@ fn check_call_through_binding(db: &Database, callee: ExprId) -> Option<Diagnosti
     ))
 }
 
-/// The diagnostic for a call of `callee` if its value is not a function.
+/// The diagnostic for a call of `callee` if its value is not a function,
+/// with a note for a class, which has no constructors yet (decision
+/// 0020-classes-and-type-values, §6).
 fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
     let ty = db.type_of_now(callee)?;
     match ty {
-        Type::I32 | Type::Unit | Type::TokenSequence | Type::Type => Some(with_primary(
-            Diagnostic::error(format!(
-                "`{}` of type {} is not callable",
-                quote(db, callee),
-                describe(db, &ty)
-            ))
-            .with_code(NOT_CALLABLE),
-            node_span(db, callee.into()),
-            "not a function",
-        )),
+        Type::I32 | Type::Unit | Type::TokenSequence | Type::Type | Type::Class(_) => {
+            let diagnostic = with_primary(
+                Diagnostic::error(format!(
+                    "`{}` of type {} is not callable",
+                    quote(db, callee),
+                    describe(db, &ty)
+                ))
+                .with_code(NOT_CALLABLE),
+                node_span(db, callee.into()),
+                "not a function",
+            );
+            let is_class = matches!(db.program_now().expr(callee), Some(Expr::Name(_)))
+                && matches!(db.resolve_name_now(callee), Some(Definition::Class(_)));
+            Some(if is_class {
+                diagnostic.with_note("classes have no constructors yet")
+            } else {
+                diagnostic
+            })
+        }
         Type::Function(_) | Type::ExternFunction(_) | Type::Error => None,
     }
 }
@@ -861,15 +915,20 @@ fn mismatched_arguments(
 }
 
 /// Describes a type for a diagnostic message: `` `I32` ``, `` `Unit` ``,
-/// `` `TokenSequence` ``, `` `Type` `` or ``function `answer` ``, also for
-/// an extern function.
-fn describe(db: &Database, ty: &Type) -> String {
+/// `` `TokenSequence` ``, `` `Type` ``, a class such as `` `Point` `` or
+/// ``function `answer` ``, also for an extern function, and qualified for a
+/// static function (``function `Point::seen` ``).
+pub(crate) fn describe(db: &Database, ty: &Type) -> String {
     match ty {
-        Type::I32 => "`I32`".to_owned(),
-        Type::Unit => "`Unit`".to_owned(),
-        Type::TokenSequence => "`TokenSequence`".to_owned(),
-        Type::Type => "`Type`".to_owned(),
-        Type::Function(_) | Type::ExternFunction(_) => ty
+        Type::I32 | Type::Unit | Type::TokenSequence | Type::Type | Type::Class(_) => {
+            type_name(db.program_now(), ty)
+                .map_or_else(|| "a class".to_owned(), |name| format!("`{name}`"))
+        }
+        Type::Function(function) => db.function_name_now(*function).map_or_else(
+            || "a function".to_owned(),
+            |name| format!("function `{name}`"),
+        ),
+        Type::ExternFunction(_) => ty
             .callable()
             .and_then(|function| callable_name(db, function))
             .map_or_else(

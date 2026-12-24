@@ -171,7 +171,11 @@ fn internal(message: impl Display) -> LoweringError {
 ///   calls it and returns its result. This wrapper is the only externally visible symbol that
 ///   the module defines (`docs/decisions/0006-entry-point-and-linking.md`, §1 and §3). Any renaming by LLVM (e.g.
 ///   `answer.1` for a second function named `answer`) is reported as
-///   [`LoweringError::SymbolRenamed`].
+///   [`LoweringError::SymbolRenamed`]. A static function of a class is such a function, named
+///   by its path, e.g. `define internal i32 @"Point::seen"()`; `::` cannot occur in the name
+///   of any other function or extern function, so it collides with none of them, and
+///   `Point::main` is not the Backseat `main`
+///   (`docs/decisions/0020-classes-and-type-values.md`, §13).
 /// - Each extern function becomes an LLVM declaration (no body) with external linkage, default
 ///   visibility and the C calling convention of the target, under its verbatim name, e.g.
 ///   `declare i32 @putchar(i32)` (`docs/decisions/0017-first-output-slice.md`, §6). `I32` is C

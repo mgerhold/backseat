@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/paths.rs
+expression: "units.join(\"\\n\")"
+---
+function type@9:8() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = call const fn0() on_return bb1
+    bb1:
+        return
+}
+
+function comptime@12:5() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn1() on_return bb1
+    bb1:
+        return
+}

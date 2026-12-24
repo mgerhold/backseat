@@ -6,7 +6,10 @@
 //! runtime contexts of each body: the expressions of expression statements
 //! and the tail expression, outside every `comptime` expression; the
 //! initializers of `comptime let` statements are compile-time contexts. A
-//! function is reachable at runtime if the graph reaches it. Each reachable
+//! function is reachable at runtime if the graph reaches it; a call through
+//! a path `Point::seen()` reaches the static function, and static functions
+//! are named by their path (decision 0020-classes-and-type-values, §13;
+//! owner preference 1 on #333). Each reachable
 //! function is reached by its shortest chain of runtime calls from `main`,
 //! found breadth-first, with the functions of each level in declaration
 //! order and the calls of each body in source order.
@@ -18,11 +21,12 @@
 //! - a call of a compile-time-only function, whose signature involves
 //!   `TokenSequence` or `Type`: its return type or the type of a parameter
 //!   (decision 0017-first-output-slice, §2; decision
-//!   0020-classes-and-type-values, §6);
+//!   0020-classes-and-type-values, §6), also a static function;
 //! - a token-sequence literal;
-//! - a type value expression: a name that denotes a type (decision
-//!   0020-classes-and-type-values, §6). Type positions are compile-time
-//!   contexts and no part of a body.
+//! - a type value expression: a name that denotes a type, also a class or
+//!   `This` (decision 0020-classes-and-type-values, §6). Type positions,
+//!   including the left sides of paths, are compile-time contexts and no
+//!   part of a body.
 //!
 //! Each compile-time-only operation in a runtime context of a reachable
 //! function is reported once as `E0048`, unless it lies in the argument
@@ -44,7 +48,9 @@ use backseat_ir::Intrinsic;
 
 use crate::chain::chain_note;
 use crate::database::{Database, Definition};
+use crate::path::path_function;
 use crate::resolve::{node_span, with_primary};
+use crate::scope::program_functions;
 use crate::ty::Type;
 use crate::typeck::intrinsic_callee;
 use crate::walk::{ExprWalk, WalkEvent};
@@ -107,11 +113,10 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
     let Some(Definition::Function(main)) = db.lookup_now("main") else {
         return Vec::new();
     };
-    let order: HashMap<FunctionId, usize> = db
-        .program_now()
-        .functions()
+    let order: HashMap<FunctionId, usize> = program_functions(db.program_now())
+        .into_iter()
         .enumerate()
-        .map(|(index, (id, _))| (id, index))
+        .map(|(index, id)| (id, index))
         .collect();
     let mut parents: HashMap<FunctionId, Edge> = HashMap::new();
     let mut reached: HashSet<FunctionId> = HashSet::from([main]);
@@ -147,7 +152,7 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
 /// Whether `function` is compile-time-only: its signature involves
 /// `TokenSequence` or `Type`, as its return type (decision 0016, §2) or as
 /// the type of a parameter (decision 0017, §2; decision 0020, §6).
-fn is_compile_time_only(db: &Database, function: FunctionId) -> bool {
+pub(crate) fn is_compile_time_only(db: &Database, function: FunctionId) -> bool {
     db.function_signature_now(function)
         .is_some_and(|signature| {
             signature.return_type().is_compile_time_only()
@@ -178,6 +183,7 @@ const fn compile_time_only_type(ty: &Type) -> &'static str {
         Type::TokenSequence
         | Type::I32
         | Type::Unit
+        | Type::Class(_)
         | Type::Function(_)
         | Type::ExternFunction(_)
         | Type::Error => "`TokenSequence`",
@@ -235,7 +241,9 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                 Some(Expr::Comptime { .. }) => walk.skip_children(),
                 Some(Expr::TokenSequence(_)) => body.operations.push(Operation::Literal(id)),
                 Some(Expr::Name(_)) => {
-                    if let Some(Definition::BuiltinType(_)) = db.resolve_name_now(id) {
+                    if let Some(Definition::BuiltinType(_) | Definition::Class(_)) =
+                        db.resolve_name_now(id)
+                    {
                         body.operations.push(Operation::TypeValue(id));
                     }
                 }
@@ -249,7 +257,17 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                         walk.skip_children();
                         continue;
                     }
-                    let Some(Definition::Function(called)) = db.resolve_name_now(*callee) else {
+                    // A function is called by its name or, for a static
+                    // function, by a path; the left side of a path is a
+                    // compile-time context.
+                    let called = match ast.expr(*callee) {
+                        Some(Expr::Path { .. }) => path_function(db, *callee),
+                        _ => match db.resolve_name_now(*callee) {
+                            Some(Definition::Function(called)) => Some(called),
+                            _ => None,
+                        },
+                    };
+                    let Some(called) = called else {
                         continue;
                     };
                     if is_compile_time_only(db, called) {
@@ -296,12 +314,11 @@ fn chain(parents: &HashMap<FunctionId, Edge>, function: FunctionId) -> Vec<(Edge
     chain
 }
 
-/// The name of `function` for a diagnostic, or `?` if it has none.
+/// The name of `function` for a diagnostic, qualified for a static
+/// function (`P::Make`), or `?` if it has none.
 fn function_name(db: &Database, function: FunctionId) -> String {
-    db.program_now()
-        .function(function)
-        .and_then(|function| function.name())
-        .map_or_else(|| "?".to_owned(), |name| name.text().to_owned())
+    db.function_name_now(function)
+        .unwrap_or_else(|| "?".to_owned())
 }
 
 /// The diagnostic `E0048` for `operation`, in the body of `function`, the

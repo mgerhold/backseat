@@ -1,0 +1,42 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: analyzed.rendered()
+---
+[E0004] Error: class `P` is defined more than once
+   ╭─[ classes.bs:2:7 ]
+   │
+ 1 │ class P { }
+   │       ┬  
+   │       ╰── first defined here
+ 2 │ class P { }
+   │       ┬  
+   │       ╰── duplicate definition
+───╯
+
+[E0004] Error: the name `P` is defined more than once
+   ╭─[ classes.bs:3:10 ]
+   │
+ 1 │ class P { }
+   │       ┬  
+   │       ╰── first defined here
+   │ 
+ 3 │ function P() ~> I32 { 0 }
+   │          ┬  
+   │          ╰── duplicate definition
+   │ 
+   │ Help: rename one of them
+───╯
+
+[E0004] Error: the name `P` is defined more than once
+   ╭─[ classes.bs:4:24 ]
+   │
+ 1 │ class P { }
+   │       ┬  
+   │       ╰── first defined here
+   │ 
+ 4 │ unsafe extern function P() ~> I32;
+   │                        ┬  
+   │                        ╰── duplicate definition
+   │ 
+   │ Help: rename one of them
+───╯

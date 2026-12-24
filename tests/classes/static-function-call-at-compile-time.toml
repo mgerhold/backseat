@@ -1,0 +1,8 @@
+# The same static function as in `static-function-call.bs`, called at compile time: the result
+# is the same as at runtime (decision 0020-classes-and-type-values, §13).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 20

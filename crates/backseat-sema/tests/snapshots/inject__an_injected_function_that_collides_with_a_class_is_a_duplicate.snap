@@ -1,0 +1,21 @@
+---
+source: crates/backseat-sema/tests/inject.rs
+expression: analyzed.rendered()
+---
+[E0004] Error: the name `Point` is defined more than once
+   ╭─[ inject.bs:3:24 ]
+   │
+ 1 │ class Point { }
+   │       ──┬──  
+   │         ╰──── first defined here
+ 2 │ comptime {
+   │ ────┬───  
+   │     ╰───── evaluated at compile time here
+ 3 │     inject(`{ function Point() ~> I32 { 2 } }`);
+   │     ─────────────────────┬─────────────────────  
+   │                          ╰─────────────────────── injected again here
+   │                          │                       
+   │                          ╰─────────────────────── injected here
+   │ 
+   │ Help: rename one of them
+───╯

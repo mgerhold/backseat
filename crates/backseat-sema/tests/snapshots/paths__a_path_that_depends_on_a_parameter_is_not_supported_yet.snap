@@ -1,0 +1,33 @@
+---
+source: crates/backseat-sema/tests/paths.rs
+expression: analyzed.rendered()
+---
+[E0023] Error: paths that depend on a parameter are not supported yet
+   ╭─[ paths.bs:8:5 ]
+   │
+ 8 │     t::get();
+   │     ┬  
+   │     ╰── not known before the function is called
+   │ 
+   │ Note: this type is only known when the function is called
+───╯
+
+[E0023] Error: paths that depend on a parameter are not supported yet
+   ╭─[ paths.bs:9:5 ]
+   │
+ 9 │     U::get();
+   │     ┬  
+   │     ╰── not known before the function is called
+   │ 
+   │ Note: this type is only known when the function is called
+───╯
+
+[E0023] Error: paths that depend on a parameter are not supported yet
+    ╭─[ paths.bs:10:5 ]
+    │
+ 10 │     pick(Inner)::get();
+    │     ─────┬─────  
+    │          ╰─────── not known before the function is called
+    │ 
+    │ Note: this type is only known when the function is called
+────╯

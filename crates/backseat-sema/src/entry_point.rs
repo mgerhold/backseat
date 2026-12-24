@@ -1,10 +1,12 @@
 //! Entry-point validation (decision 0006-entry-point-and-linking, §2).
 
+use backseat_ast::{DeclId, Function};
 use backseat_base::{Span, TextRange};
 use backseat_diagnostics::Diagnostic;
 
 use crate::database::{Database, Definition};
 use crate::resolve::{node_span, with_primary};
+use crate::scope::{class_of, program_functions};
 use crate::ty::Type;
 
 /// Code of the diagnostic for a file without a `main` function.
@@ -24,6 +26,10 @@ const MAIN_RETURN_TYPE: &str = "E0003";
 /// the parser reports only the missing `)` (decision 0005, §10), and its
 /// recovery may have turned the rest of the header into an erroneous
 /// parameter (#311).
+///
+/// A static function named `main` is no entry point either (decision
+/// 0020-classes-and-type-values, §4): a file whose only `main` functions are
+/// static has no entry point (`E0001`), with a note for each of them.
 ///
 /// An extern function named `main` (`E0053`, reported by name resolution) is
 /// no entry point, but a file whose `main` is extern reports no `E0001`
@@ -50,7 +56,10 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
             params
                 .into_iter()
                 .chain(return_type_diagnostic(
-                    &db.resolve_type_now(function.return_type()),
+                    // A class as the return type is `E0058`, and the
+                    // signature has the error type there.
+                    &db.function_signature_now(main)
+                        .map_or(Type::Error, |signature| signature.return_type().clone()),
                     node_span(db, function.return_type().into()),
                 ))
                 .collect()
@@ -61,6 +70,7 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
         // belong to bodies.
         Some(
             Definition::BuiltinType(_)
+            | Definition::Class(_)
             | Definition::Binding(_)
             | Definition::Param(_)
             | Definition::Intrinsic(_),
@@ -80,14 +90,30 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
                 .root_provenance()
                 .span()
                 .map(|span| Span::new(span.file(), TextRange::empty(span.range().end())));
-            vec![
-                with_primary(
-                    Diagnostic::error("no `main` function found").with_code(NO_MAIN),
-                    end_of_file,
-                    "expected a `main` function in this file",
-                )
-                .with_help("add `function main() ~> I32 { … }`"),
-            ]
+            let mut diagnostic = with_primary(
+                Diagnostic::error("no `main` function found").with_code(NO_MAIN),
+                end_of_file,
+                "expected a `main` function in this file",
+            );
+            // A static `main` is not the entry point (decision
+            // 0020-classes-and-type-values, §4): one note per static `main`,
+            // in source order (owner preference 7 on #333).
+            for function in program_functions(db.program_now()) {
+                let ast = db.program_now();
+                if let Some(class) = class_of(ast, function)
+                    && ast
+                        .function(function)
+                        .and_then(Function::name)
+                        .is_some_and(|name| name.text() == "main")
+                    && let Some(class) = ast.decl_name(DeclId::Class(class))
+                {
+                    let class = class.text();
+                    diagnostic = diagnostic.with_note(format!(
+                        "`{class}::main` is a static function of `{class}`, not the entry point"
+                    ));
+                }
+            }
+            vec![diagnostic.with_help("add `function main() ~> I32 { … }`")]
         }
     }
 }
@@ -103,6 +129,7 @@ fn return_type_diagnostic(return_type: &Type, span: Option<Span>) -> Option<Diag
         Type::Unit
         | Type::TokenSequence
         | Type::Type
+        | Type::Class(_)
         | Type::Function(_)
         | Type::ExternFunction(_) => Some(with_primary(
             Diagnostic::error("`main` must return `I32`").with_code(MAIN_RETURN_TYPE),

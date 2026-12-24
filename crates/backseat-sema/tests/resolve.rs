@@ -239,7 +239,9 @@ fn function_name_in_type_position_is_not_a_type() {
     let analyzed = Analyzed::new(text);
     let diagnostic = analyzed.single_diagnostic();
     assert!(
-        diagnostic.message().contains("`answer` is not a type"),
+        diagnostic
+            .message()
+            .contains("expected a type, found function `answer`"),
         "{diagnostic:?}"
     );
     assert_eq!(Analyzed::code(diagnostic), Some("E0007"));
@@ -272,7 +274,9 @@ fn a_function_named_i32_shadows_the_built_in_type() {
     assert_eq!(starts, [18, 48]);
     for diagnostic in diagnostics {
         assert!(
-            diagnostic.message().contains("`I32` is not a type"),
+            diagnostic
+                .message()
+                .contains("expected a type, found function `I32`"),
             "{diagnostic:?}"
         );
         assert_eq!(Analyzed::code(diagnostic), Some("E0007"));

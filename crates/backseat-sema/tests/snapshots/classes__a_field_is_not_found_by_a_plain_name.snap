@@ -1,0 +1,21 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `x` in this file
+   ╭─[ classes.bs:4:9 ]
+   │
+ 4 │         x
+   │         ┬  
+   │         ╰── not declared
+   │ 
+   │ Note: `x` is a field of `Counter`; a static function has no object whose fields it could read
+───╯
+
+[E0005] Error: cannot find `x` in this file
+   ╭─[ classes.bs:7:26 ]
+   │
+ 7 │ function main() ~> I32 { x }
+   │                          ┬  
+   │                          ╰── not declared
+───╯

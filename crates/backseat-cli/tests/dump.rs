@@ -697,3 +697,86 @@ fn dumps_llvm_ir_of_type_values_program() {
     // Functions involving `Type` exist only at compile time; natively they trap (#332).
     insta::assert_snapshot!(dump_program("types.bs", TYPE_VALUES_PROGRAM, &["llvm-ir"]));
 }
+
+/// A program with classes, static functions (one of them named `main`), a field site and paths
+/// at runtime, in a type position and inside `comptime` (#333).
+const CLASSES_PROGRAM: &str = "class Point {
+    x: I32;
+
+    function seen() ~> I32 {
+        This::helper()
+    }
+
+    function helper() ~> I32 {
+        41
+    }
+
+    function Me() ~> Type {
+        This
+    }
+
+    function Size() ~> Type {
+        I32
+    }
+
+    function main() ~> I32 {
+        1
+    }
+}
+
+class Wrapper {
+    value: Point::Me();
+}
+
+function f(x: Point::Size()) ~> I32 { x }
+
+function main() ~> I32 {
+    f(comptime Point::seen());
+    Point::seen()
+}
+";
+
+#[test]
+fn dumps_bir_of_classes_program() {
+    // Static functions are numbered at their class's position and shown with their path; the
+    // class is a type constant `const Point: Type` (#333).
+    let dump = dump_program("classes.bs", CLASSES_PROGRAM, &["bir"]);
+    insta::assert_snapshot!(dump);
+    for expected in [
+        "function fn0 Point::seen() ~> I32 {",
+        "function fn4 Point::main() ~> I32 {",
+        "const Point: Type",
+    ] {
+        assert!(dump.contains(expected), "{expected}:\n{dump}");
+    }
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_of_classes_program() {
+    // The field site, the header site with a path and the transfer are units in source order
+    // (#333).
+    let dump = dump_program("classes.bs", CLASSES_PROGRAM, &["bir", "--comptime"]);
+    insta::assert_snapshot!(dump);
+    for unit in ["type@26:12", "type@29:15", "comptime@32:7"] {
+        assert!(
+            dump.contains(&format!("function {unit}() ~> ")),
+            "{unit}:\n{dump}"
+        );
+    }
+}
+
+#[test]
+fn dumps_llvm_ir_of_classes_program() {
+    // Static functions are internal functions named by their path; `Point::main` does not
+    // collide with the wrapper `main`, and nothing else of a class reaches LLVM (#333).
+    let ir = dump_program("classes.bs", CLASSES_PROGRAM, &["llvm-ir"]);
+    insta::assert_snapshot!(ir);
+    for expected in [
+        "define internal i32 @\"Point::seen\"()",
+        "define internal i32 @\"Point::main\"()",
+        "define i32 @main()",
+    ] {
+        assert!(ir.contains(expected), "{expected}:\n{ir}");
+    }
+    assert!(!ir.contains("%Point"), "{ir}");
+}

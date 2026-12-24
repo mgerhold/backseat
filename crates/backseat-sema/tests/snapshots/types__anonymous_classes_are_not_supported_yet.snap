@@ -1,0 +1,27 @@
+---
+source: crates/backseat-sema/tests/types.rs
+expression: analyzed.rendered()
+---
+[E0023] Error: anonymous classes are not supported yet
+   ╭─[ types.bs:1:15 ]
+   │
+ 1 │ function g(x: class { }) ~> I32 { 0 }
+   │               ──┬──  
+   │                 ╰──── not supported yet
+───╯
+
+[E0023] Error: anonymous classes are not supported yet
+   ╭─[ types.bs:2:23 ]
+   │
+ 2 │ function h() ~> I32 { class { }; 0 }
+   │                       ──┬──  
+   │                         ╰──── not supported yet
+───╯
+
+[E0023] Error: anonymous classes are not supported yet
+   ╭─[ types.bs:3:22 ]
+   │
+ 3 │ class Outer { inner: class { x: I32; }; }
+   │                      ──┬──  
+   │                        ╰──── not supported yet
+───╯

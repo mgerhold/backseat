@@ -1,0 +1,13 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `helper2` in this file
+   ╭─[ classes.bs:9:27 ]
+   │
+ 9 │     function f() ~> I32 { helper2() }
+   │                           ───┬───  
+   │                              ╰───── not declared
+   │ 
+   │ Help: use `This::helper2()`
+───╯

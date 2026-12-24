@@ -1,0 +1,9 @@
+class P {
+    function main() ~> I32 {
+        3
+    }
+}
+
+function main() ~> I32 {
+    P::main()
+}

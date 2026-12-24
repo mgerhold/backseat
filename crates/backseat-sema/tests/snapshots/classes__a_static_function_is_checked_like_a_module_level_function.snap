@@ -1,0 +1,26 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: analyzed.rendered()
+---
+[E0012] Error: mismatched types: expected `Unit`, found `I32`
+   ╭─[ classes.bs:3:9 ]
+   │
+ 2 │     function f(x: I32) ~> Unit {
+   │                           ──┬─  
+   │                             ╰─── return type declared here
+ 3 │         x
+   │         ┬  
+   │         ╰── expected `Unit`, found `I32`
+───╯
+
+[E0012] Error: mismatched types: expected `I32`, found `Unit`
+   ╭─[ classes.bs:6:17 ]
+   │
+ 2 │     function f(x: I32) ~> Unit {
+   │                   ─┬─  
+   │                    ╰─── parameter declared here
+   │ 
+ 6 │         This::f(unit);
+   │                 ──┬─  
+   │                   ╰─── expected `I32`
+───╯

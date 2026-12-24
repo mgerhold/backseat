@@ -1,0 +1,58 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+function fn0 Point::seen() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn1() on_return bb1
+    bb1:
+        return
+}
+
+function fn1 Point::helper() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 41: I32
+        return
+}
+
+function fn2 Point::Me() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = const Point: Type
+        return
+}
+
+function fn3 Point::Size() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = const I32: Type
+        return
+}
+
+function fn4 Point::main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 1: I32
+        return
+}
+
+function fn5 f(%1: I32) ~> I32 {
+    local %0: I32 // return place
+    local %1: I32 // parameter x
+    bb0:
+        %0 = copy %1
+        return
+}
+
+function fn6 main() ~> I32 {
+    local %0: I32 // return place
+    local %1: I32
+    bb0:
+        %1 = call const fn5(const 41: I32) on_return bb1
+    bb1:
+        %0 = call const fn0() on_return bb2
+    bb2:
+        return
+}

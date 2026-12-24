@@ -166,7 +166,10 @@ fn a_function_named_token_sequence_shadows_the_type() {
     );
     let diagnostic = analyzed.single_diagnostic();
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0007");
-    assert_eq!(diagnostic.message(), "`TokenSequence` is not a type");
+    assert_eq!(
+        diagnostic.message(),
+        "expected a type, found function `TokenSequence`"
+    );
     assert_eq!(
         diagnostic.notes(),
         ["the function `TokenSequence` shadows the built-in type `TokenSequence`"]

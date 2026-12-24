@@ -79,10 +79,11 @@ use backseat_ir::{
 };
 
 use crate::construct::{BlockFailure, BlockResult, block_name};
-use crate::database::{Database, Definition};
+use crate::database::{Database, Definition, qualified_name};
 use crate::evaluation::{Canceled, EvaluationInternalError, EvaluationSite};
+use crate::path::path_function;
 use crate::resolve::node_span;
-use crate::scope::{Context, site_expr};
+use crate::scope::{Context, site_expr, static_functions};
 use crate::ty::{Callable, Type};
 use crate::typeck::intrinsic_callee;
 
@@ -328,22 +329,24 @@ impl ProgramTable {
         let mut ids = HashMap::new();
         let mut next: u32 = 0;
         let mut unit_index: u32 = 0;
-        for decl in ast.decls() {
-            let (callable, index) = match decl {
-                DeclId::Function(id) => (
-                    Callable::Function(id),
-                    if by_arena_index { id.index() } else { next },
-                ),
-                DeclId::ExternFunction(id) => (
-                    Callable::Extern(id),
-                    if by_arena_index {
-                        u32::MAX - id.index()
-                    } else {
-                        next
-                    },
-                ),
-                // Classes are checked and lowered by #333.
-                DeclId::Class(_) | DeclId::ComptimeBlock(_) => continue,
+        // The callables in the order of the table: the declarations of the
+        // file root, with the static functions of each declared class at the
+        // class's position, in member order (decision
+        // 0020-classes-and-type-values, §4).
+        let callables = ast.decls().flat_map(|decl| match decl {
+            DeclId::Function(id) => vec![Callable::Function(id)],
+            DeclId::ExternFunction(id) => vec![Callable::Extern(id)],
+            DeclId::Class(id) => static_functions(ast, id)
+                .into_iter()
+                .map(Callable::Function)
+                .collect(),
+            DeclId::ComptimeBlock(_) => Vec::new(),
+        });
+        for callable in callables {
+            let index = match callable {
+                Callable::Function(id) if by_arena_index => id.index(),
+                Callable::Extern(id) if by_arena_index => u32::MAX - id.index(),
+                Callable::Function(_) | Callable::Extern(_) => next,
             };
             if !by_arena_index || matches!(callable, Callable::Function(_)) {
                 unit_index = unit_index.max(
@@ -444,7 +447,9 @@ impl ProgramTable {
                 .callable_id(ty.callable()?)
                 .ok()
                 .map(backseat_ir::Type::Function),
-            Type::Error => None,
+            // Classes have no values (decision
+            // 0020-classes-and-type-values, §9).
+            Type::Class(_) | Type::Error => None,
         }
     }
 
@@ -621,8 +626,25 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
     }
     let mut program = Program::new();
     for decl in db.program_now().decls() {
-        let added = match decl {
-            DeclId::Function(id) => match db.function_bir(id)? {
+        let functions = match decl {
+            DeclId::Function(id) => vec![id],
+            // Nothing of a class but its static functions is lowered
+            // (decision 0020-classes-and-type-values, §4).
+            DeclId::Class(id) => static_functions(db.program_now(), id),
+            DeclId::ExternFunction(id) => {
+                let added = match extern_function(db, id) {
+                    Ok(function) => program.add_extern_function(function),
+                    Err(error) => return Ok(Err(error)),
+                };
+                if let Err(error) = added {
+                    return Ok(Err(error.into()));
+                }
+                continue;
+            }
+            DeclId::ComptimeBlock(_) => continue,
+        };
+        for id in functions {
+            let added = match db.function_bir(id)? {
                 CheckedFunctionBir::Built(function) => {
                     program.add_function(Function::clone(&function))
                 }
@@ -632,15 +654,10 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
                     }));
                 }
                 CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
-            },
-            DeclId::ExternFunction(id) => match extern_function(db, id) {
-                Ok(function) => program.add_extern_function(function),
-                Err(error) => return Ok(Err(error)),
-            },
-            DeclId::Class(_) | DeclId::ComptimeBlock(_) => continue,
-        };
-        if let Err(error) = added {
-            return Ok(Err(error.into()));
+            };
+            if let Err(error) = added {
+                return Ok(Err(error.into()));
+            }
         }
     }
     // The dump prints type constants by name (decision
@@ -709,7 +726,9 @@ impl<'db> Builder<'db> {
         let missing = || missing_node(id);
         let ast = self.db.program_now();
         let function = ast.function(id).ok_or_else(missing)?;
-        let name = function.name().ok_or_else(|| artifact(id))?;
+        // A static function is named with its path (decision
+        // 0020-classes-and-type-values, §13), which is also its symbol.
+        let name = qualified_name(ast, id).ok_or_else(|| artifact(id))?;
         let signature = self.db.function_signature_now(id).ok_or_else(missing)?;
         let return_type = self
             .table
@@ -737,7 +756,7 @@ impl<'db> Builder<'db> {
         let body = ast
             .block(function.body())
             .ok_or_else(|| missing_node(function.body()))?;
-        let mut built = Body::with_params(name.text(), params, return_type)?;
+        let mut built = Body::with_params(&name, params, return_type)?;
         for &statement in body.statements() {
             match self
                 .db
@@ -980,8 +999,9 @@ impl<'db> Builder<'db> {
                 Ok(Constant::TokenSequence(handle).into())
             }
             // Calls and unsafe blocks are built by `expr`, which never asks
-            // for their value. Paths and anonymous classes are checked by
-            // #333 and #337; until then, they are treated like errors.
+            // for their value. A path that is not called is not supported
+            // yet (`E0023`), and anonymous classes are checked by #337;
+            // until then, they are treated like errors.
             Expr::Call { .. }
             | Expr::Unsafe { .. }
             | Expr::Path { .. }
@@ -1032,10 +1052,10 @@ impl<'db> Builder<'db> {
             // A type name is a type value in every context (decision
             // 0020-classes-and-type-values, §6); its use at runtime is
             // reported by `E0048`, which is no error of the function.
-            Some(Definition::BuiltinType(ty)) => {
-                let handle = self
-                    .db
-                    .type_handle(&ty)
+            Some(definition @ (Definition::BuiltinType(_) | Definition::Class(_))) => {
+                let handle = definition
+                    .as_type()
+                    .and_then(|ty| self.db.type_handle(&ty))
                     .ok_or(BirBuildError::NameAsValue { expr })?;
                 Ok(Constant::Type(handle).into())
             }
@@ -1064,9 +1084,13 @@ impl<'db> Builder<'db> {
                 .map_or(Err(BirBuildError::IndirectCallee { expr }), |function| {
                     self.table.callable_id(function)
                 }),
-            // Paths are checked by #333; until then, they are treated like
-            // errors.
-            Some(Expr::Path { .. } | Expr::Error) => Err(artifact(expr)),
+            // A path names a static function (decision
+            // 0020-classes-and-type-values, §8).
+            Some(Expr::Path { .. }) => path_function(self.db, expr).map_or_else(
+                || Err(artifact(expr)),
+                |function| self.table.func_id(function),
+            ),
+            Some(Expr::Error) => Err(artifact(expr)),
             Some(
                 Expr::Class(_)
                 | Expr::Unsafe { .. }

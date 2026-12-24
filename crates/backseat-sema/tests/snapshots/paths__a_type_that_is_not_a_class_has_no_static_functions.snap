@@ -1,0 +1,13 @@
+---
+source: crates/backseat-sema/tests/paths.rs
+expression: analyzed.rendered()
+---
+[E0059] Error: type `I32` has no static functions
+   ╭─[ paths.bs:1:31 ]
+   │
+ 1 │ function main() ~> I32 { I32::x() }
+   │                               ┬  
+   │                               ╰── not a static function of `I32`
+   │ 
+   │ Note: only classes have static functions
+───╯

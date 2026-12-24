@@ -1,0 +1,34 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: program.dump()
+---
+function fn0 first() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 1: I32
+        return
+}
+
+function fn1 Point::seen() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 2: I32
+        return
+}
+
+function fn2 Point::main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 3: I32
+        return
+}
+
+extern function fn3 putchar(%1: I32) ~> I32;
+
+function fn4 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn1() on_return bb1
+    bb1:
+        return
+}

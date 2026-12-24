@@ -1,0 +1,51 @@
+---
+source: crates/backseat-sema/tests/paths.rs
+expression: analyzed.rendered()
+---
+[E0043] Error: compile-time evaluation exceeded the call depth limit of 1024
+   ╭─[ paths.bs:6:8 ]
+   │
+ 1 │ function Loop() ~> Type { Loop() }
+   │                           ───┬──  
+   │                              ╰──── in `Loop`, called here (1023 times)
+   │ 
+ 6 │     x: Loop()::f();
+   │        ───┬─┬─────  
+   │           ╰───────── in `Loop`, called here
+   │             │       
+   │             ╰─────── evaluated at compile time here
+   │ 
+   │ Help: this may be endless recursion
+───╯
+
+[E0043] Error: compile-time evaluation exceeded the call depth limit of 1024
+   ╭─[ paths.bs:9:5 ]
+   │
+ 1 │ function Loop() ~> Type { Loop() }
+   │                           ───┬──  
+   │                              ╰──── in `Loop`, called here (1023 times)
+   │ 
+ 9 │     comptime Loop()::f();
+   │     ──────────┬─┬───────  
+   │               ╰─────────── evaluated at compile time here
+   │                 │         
+   │                 ╰───────── in `Loop`, called here
+   │ 
+   │ Help: this may be endless recursion
+───╯
+
+[E0043] Error: compile-time evaluation exceeded the call depth limit of 1024
+    ╭─[ paths.bs:10:5 ]
+    │
+  1 │ function Loop() ~> Type { Loop() }
+    │                           ───┬──  
+    │                              ╰──── in `Loop`, called here (1023 times)
+    │ 
+ 10 │     Loop()::f()
+    │     ───┬──  
+    │        ╰──── evaluated at compile time here
+    │        │    
+    │        ╰──── in `Loop`, called here
+    │ 
+    │ Help: this may be endless recursion
+────╯

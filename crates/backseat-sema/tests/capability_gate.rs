@@ -760,7 +760,10 @@ fn an_intrinsic_as_a_return_type_reports_e0007() {
     let analyzed = Analyzed::new("function f() ~> read_env { 1 }\nfunction main() ~> I32 { 0 }\n");
     let diagnostic = analyzed.single_diagnostic();
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0007");
-    assert_eq!(diagnostic.message(), "`read_env` is not a type");
+    assert_eq!(
+        diagnostic.message(),
+        "expected a type, found intrinsic `read_env`"
+    );
     assert_eq!(
         analyzed.primary(diagnostic),
         ("read_env", "expected a type, found an intrinsic".to_owned())

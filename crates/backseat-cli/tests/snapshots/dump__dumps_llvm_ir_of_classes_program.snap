@@ -1,0 +1,103 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: ir
+---
+; ModuleID = 'classes.bs'
+source_filename = "classes.bs"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu"
+
+define internal i32 @"Point::seen"() {
+start:
+  %_0 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %call = call i32 @"Point::helper"()
+  store i32 %call, ptr %_0, align 4
+  br label %bb1
+
+bb1:                                              ; preds = %bb0
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define internal i32 @"Point::helper"() {
+start:
+  %_0 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  store i32 41, ptr %_0, align 4
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define internal void @"Point::Me"() {
+start:
+  call void @llvm.trap()
+  unreachable
+}
+
+define internal void @"Point::Size"() {
+start:
+  call void @llvm.trap()
+  unreachable
+}
+
+define internal i32 @"Point::main"() {
+start:
+  %_0 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  store i32 1, ptr %_0, align 4
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define internal i32 @f(i32 %arg1) {
+start:
+  %_0 = alloca i32, align 4
+  %_1 = alloca i32, align 4
+  store i32 %arg1, ptr %_1, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %copy = load i32, ptr %_1, align 4
+  store i32 %copy, ptr %_0, align 4
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+define internal i32 @backseat.main() {
+start:
+  %_0 = alloca i32, align 4
+  %_1 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %call = call i32 @f(i32 41)
+  store i32 %call, ptr %_1, align 4
+  br label %bb1
+
+bb1:                                              ; preds = %bb0
+  %call1 = call i32 @"Point::seen"()
+  store i32 %call1, ptr %_0, align 4
+  br label %bb2
+
+bb2:                                              ; preds = %bb1
+  %result = load i32, ptr %_0, align 4
+  ret i32 %result
+}
+
+; Function Attrs: cold noreturn nounwind memory(inaccessiblemem: write)
+declare void @llvm.trap() #0
+
+define i32 @main() {
+start:
+  %result = call i32 @backseat.main()
+  ret i32 %result
+}
+
+attributes #0 = { cold noreturn nounwind memory(inaccessiblemem: write) }

@@ -104,12 +104,12 @@
 //!   operation that was still in progress.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use backseat_ast::{
-    AstError, BindingId, ComptimeBlockId, DeclId, Expr, ExprId, FunctionId, Stmt, StmtId,
-    TypeExprId, comptime_name,
+    AstError, BindingId, ComptimeBlockId, DeclId, Expr, ExprId, FunctionId, MemberId, Stmt, StmtId,
+    TypeExpr, TypeExprId, comptime_name,
 };
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
@@ -125,8 +125,11 @@ use crate::construct::{block_keyword_span, block_name};
 use crate::database::{Database, span_owns_error};
 use crate::inject;
 use crate::intrinsics::{self, IntrinsicFailure, Rejection};
+use crate::path::{path_function, requires_static_left};
 use crate::resolve::{callable_name, node_span, with_primary};
-use crate::scope::{Context, Owner, header_types, site_expr};
+use crate::scope::{
+    Anchor, Context, Owner, field_types, header_types, is_called, program_functions, site_expr,
+};
 use crate::ty::{Callable, Type};
 use crate::typeck::owner_roots;
 use crate::walk::{ExprWalk, WalkEvent};
@@ -302,23 +305,33 @@ pub enum InterpretError {
     Internal(EvaluationInternalError),
 }
 
-/// The evaluation sites of all function bodies and headers of a file.
+/// The evaluation sites of all function bodies, headers and field types of
+/// a file, and the left sides of its paths that need an evaluation.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Sites {
     /// The sites of each function's body in source order: the binding of
-    /// each `comptime let` statement and the transfers in each expression
-    /// statement, then the transfers in its tail expression.
+    /// each `comptime let` statement, and the transfers and the left sides
+    /// of the paths in the runtime contexts of each expression statement,
+    /// then those of its tail expression.
     by_function: HashMap<FunctionId, Vec<EvaluationSite>>,
     /// The function whose body contains each site.
     functions: HashMap<EvaluationSite, FunctionId>,
     /// The `comptime let` statement that introduces each binding.
     bindings: HashMap<BindingId, StmtId>,
-    /// The header sites of each function and extern function, in source
-    /// order: the parameter types, then the return type.
+    /// The header sites of each function, static function and extern
+    /// function, in source order: the parameter types, then the return
+    /// type.
     by_callable: HashMap<Callable, Vec<EvaluationSite>>,
     /// The function or extern function whose header contains each header
     /// site.
     callables: HashMap<TypeExprId, Callable>,
+    /// The type of each field of a declared class that is a site (decision
+    /// 0020-classes-and-type-values, §7, rule 1).
+    fields: HashSet<TypeExprId>,
+    /// The left sides of called paths that contain a call and are evaluated
+    /// as part of another evaluation (owner preference 2 on #333), with that
+    /// evaluation.
+    nested: HashMap<TypeExprId, Anchor>,
 }
 
 impl Sites {
@@ -326,12 +339,12 @@ impl Sites {
     pub(crate) fn collect(db: &Database) -> Self {
         let ast = db.program_now();
         let mut sites = Self::default();
-        for decl in ast.decls() {
-            let callable = match decl {
-                DeclId::Function(id) => Callable::Function(id),
-                DeclId::ExternFunction(id) => Callable::Extern(id),
-                DeclId::Class(_) | DeclId::ComptimeBlock(_) => continue,
-            };
+        let functions = program_functions(ast);
+        let callables = functions
+            .iter()
+            .map(|&id| Callable::Function(id))
+            .chain(ast.extern_functions().map(|(id, _)| Callable::Extern(id)));
+        for callable in callables {
             let list: Vec<EvaluationSite> = header_types(ast, callable)
                 .into_iter()
                 .filter(|&type_expr| site_expr(ast, type_expr).is_some())
@@ -346,8 +359,26 @@ impl Sites {
                 sites.by_callable.insert(callable, list);
             }
         }
-        for (function, node) in ast.functions() {
-            let Some(block) = ast.block(node.body()) else {
+        for (class, _) in ast.classes() {
+            for (_, type_expr) in field_types(ast, class) {
+                if site_expr(ast, type_expr).is_some() {
+                    sites.fields.insert(type_expr);
+                }
+            }
+        }
+        for (type_expr, left) in db.body_scopes().lefts() {
+            if let Some(anchor) = left.anchor
+                && is_called(ast, left.path)
+                && site_expr(ast, type_expr).is_some()
+            {
+                sites.nested.insert(type_expr, anchor);
+            }
+        }
+        for function in functions {
+            let Some(block) = ast
+                .function(function)
+                .and_then(|function| ast.block(function.body()))
+            else {
                 continue;
             };
             let mut list = Vec::new();
@@ -397,10 +428,25 @@ impl Sites {
         }
     }
 
-    /// Whether `site` is an evaluation site of the input, of a body or a
-    /// header.
+    /// Whether `site` is an evaluation site of the input, of a body, a
+    /// header or a field, or a left side of a path that is evaluated as part
+    /// of another evaluation.
     pub(crate) fn contains(&self, site: EvaluationSite) -> bool {
-        self.function(site).is_some() || self.callable(site).is_some()
+        self.function(site).is_some()
+            || self.callable(site).is_some()
+            || matches!(site, EvaluationSite::Type(type_expr)
+                if self.fields.contains(&type_expr) || self.nested.contains_key(&type_expr))
+    }
+
+    /// Whether the type position `type_expr` of a field is a site.
+    pub(crate) fn is_field(&self, type_expr: TypeExprId) -> bool {
+        self.fields.contains(&type_expr)
+    }
+
+    /// The evaluation that the left side `type_expr` of a path is evaluated
+    /// as part of, if it is evaluated without a unit of its own.
+    pub(crate) fn anchor(&self, type_expr: TypeExprId) -> Option<Anchor> {
+        self.nested.get(&type_expr).copied()
     }
 
     /// The site of the `comptime let` statement that introduces `binding`.
@@ -1182,13 +1228,13 @@ fn ensure_signature(db: &Database, callable: Callable, call: Option<ExprId>) -> 
     Ok(())
 }
 
-/// Evaluates the header sites that type-checking `owner` needs (see
+/// Evaluates the sites that type-checking `owner` needs (see
 /// [header sites](self#header-sites)): those of the function's own header if
-/// `owner` is a function body, then those of every function and extern
-/// function that it calls by name, in the order of their first calls.
+/// `owner` is a function body, then those that each of its root
+/// expressions needs ([`ensure_root`]), in source order.
 ///
-/// Afterwards every header site that the owner's types depend on is
-/// memoized, or in progress on the active stack, on a cycle that fails it.
+/// Afterwards every site that the owner's types depend on is memoized, or
+/// in progress on the active stack, on a cycle that fails it.
 ///
 /// # Errors
 ///
@@ -1197,24 +1243,106 @@ fn ensure_owner(db: &Database, owner: Owner) -> Result<(), Stop> {
     if let Owner::Function(function) = owner {
         ensure_signature(db, Callable::Function(function), None)?;
     }
-    let ast = db.program_now();
     let mut seen = Vec::new();
     for root in owner_roots(db, owner) {
-        for event in ExprWalk::new(ast, root) {
-            if let WalkEvent::Enter(call) = event
-                && let Some(Expr::Call { callee, .. }) = ast.expr(call)
-                && let Some(callable) = db
-                    .body_scopes()
-                    .name(*callee)
-                    .and_then(crate::database::Definition::callable)
-                && !seen.contains(&callable)
-            {
-                seen.push(callable);
-                ensure_signature(db, callable, Some(call))?;
+        ensure_root(db, root, &mut seen)?;
+    }
+    Ok(())
+}
+
+/// Evaluates the sites that type-checking the root expression `root` needs:
+/// the header sites of every function and extern function that it calls by
+/// name and that is not in `seen` yet, in the order of their first calls,
+/// and for each called path the value of its left side ([`ensure_left`])
+/// and then the header sites of the static function that it names
+/// (decision 0020-classes-and-type-values, §8). The functions whose header
+/// sites were requested are added to `seen`.
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of an evaluation that is canceled or deferred.
+fn ensure_root(db: &Database, root: ExprId, seen: &mut Vec<Callable>) -> Result<(), Stop> {
+    let ast = db.program_now();
+    for event in ExprWalk::new(ast, root) {
+        let WalkEvent::Enter(call) = event else {
+            continue;
+        };
+        let Some(Expr::Call { callee, .. }) = ast.expr(call) else {
+            continue;
+        };
+        let callable = match ast.expr(*callee) {
+            Some(Expr::Path { left, .. }) => {
+                ensure_left(db, *left)?;
+                path_function(db, *callee).map(Callable::Function)
             }
+            _ => db
+                .body_scopes()
+                .name(*callee)
+                .and_then(crate::database::Definition::callable),
+        };
+        if let Some(callable) = callable
+            && !seen.contains(&callable)
+        {
+            seen.push(callable);
+            ensure_signature(db, callable, Some(call))?;
         }
     }
     Ok(())
+}
+
+/// Evaluates the value of the left side `left` of a called path, unless it
+/// must be statically known (rule 39, `E0023`): the site of the binding
+/// that it names, or its own site if it contains a call (decision
+/// 0020-classes-and-type-values, §7, rule 3). The signature of the function
+/// whose body contains it is requested first, since it decides whether the
+/// function is compile-time-only.
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of an evaluation that is canceled or deferred.
+fn ensure_left(db: &Database, left: TypeExprId) -> Result<(), Stop> {
+    let scopes = db.body_scopes();
+    if let Some(function) = scopes
+        .left(left)
+        .and_then(|left| scopes.body_function(left.parent))
+    {
+        ensure_signature(db, Callable::Function(function), None)?;
+    }
+    if requires_static_left(db, left) {
+        return Ok(());
+    }
+    let site = match db.program_now().type_expr(left) {
+        Some(TypeExpr::Name(_)) => match scopes.type_name(left) {
+            Some(crate::database::Definition::Binding(binding)) => db.binding_site(*binding),
+            _ => None,
+        },
+        Some(TypeExpr::Expr(_)) => Some(EvaluationSite::Type(left)),
+        Some(TypeExpr::Error) | None => None,
+    };
+    if let Some(site) = site.filter(|&site| db.sites().contains(site)) {
+        evaluate(db, site)?;
+    }
+    Ok(())
+}
+
+/// Evaluates the sites that type-checking the root expression of `expr`
+/// needs (see [`ensure_root`]), and the header sites of the function whose
+/// body contains it, as a root request (see [nesting](self#nesting)).
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if an evaluation is canceled.
+pub(crate) fn ensure_expr_at_root(db: &Database, expr: ExprId) -> Result<(), Canceled> {
+    let scopes = db.body_scopes();
+    let (Some(owner), Some(root)) = (scopes.owner(expr), scopes.root(expr)) else {
+        return Ok(());
+    };
+    at_root(db, None, || {
+        if let Owner::Function(function) = owner {
+            ensure_signature(db, Callable::Function(function), None)?;
+        }
+        ensure_root(db, root, &mut Vec::new())
+    })
 }
 
 /// Evaluates the header sites that type-checking `owner` needs (see
@@ -1250,10 +1378,10 @@ pub(crate) fn ensure_type_position(db: &Database, type_expr: TypeExprId) -> Resu
     evaluate_site(db, site).map(|_| ())
 }
 
-/// Evaluates every header site that the checks of the program need, as a
-/// root request: those that the functions and their bodies need (see
-/// [`ensure_owner`]) and those of the extern functions, in declaration
-/// order.
+/// Evaluates every site that the checks of the program need, as a root
+/// request: those that the functions and their bodies need (see
+/// [`ensure_owner`]), those of the extern functions, and the field sites and
+/// those that the static functions need, in declaration order.
 ///
 /// # Errors
 ///
@@ -1263,9 +1391,9 @@ pub(crate) fn ensure_all(db: &Database) -> Result<(), Canceled> {
     ensure_decls(db, &decls)
 }
 
-/// Evaluates the header sites of the functions and extern functions
-/// `decls` and of those their bodies call (see [`ensure_owner`]), as a root
-/// request.
+/// Evaluates the header sites of the functions, extern functions and
+/// classes `decls` and the sites that their bodies and fields need (see
+/// [`ensure_owner`]), as a root request.
 ///
 /// # Errors
 ///
@@ -1278,7 +1406,33 @@ pub(crate) fn ensure_decls(db: &Database, decls: &[DeclId]) -> Result<(), Cancel
                 DeclId::ExternFunction(function) => {
                     ensure_signature(db, Callable::Extern(function), None)?;
                 }
-                DeclId::Class(_) | DeclId::ComptimeBlock(_) => {}
+                // The field sites (decision 0020-classes-and-type-values,
+                // §7, rule 1) and the static functions, in member order.
+                DeclId::Class(class) => {
+                    let ast = db.program_now();
+                    let members = ast
+                        .class(class)
+                        .filter(|class| !class.is_anonymous())
+                        .map_or(&[][..], backseat_ast::Class::members);
+                    for &member in members {
+                        match member {
+                            MemberId::Field(field) => {
+                                let Some(field) = ast.field(field) else {
+                                    continue;
+                                };
+                                ensure_owner(db, Owner::TypePosition(field.ty()))?;
+                                if db.sites().is_field(field.ty()) {
+                                    evaluate(db, EvaluationSite::Type(field.ty()))?;
+                                }
+                            }
+                            MemberId::Function(function) => {
+                                ensure_owner(db, Owner::Function(function))?;
+                            }
+                            MemberId::ComptimeBlock(_) => {}
+                        }
+                    }
+                }
+                DeclId::ComptimeBlock(_) => {}
             }
         }
         Ok(())
@@ -1429,19 +1583,15 @@ fn perform(db: &Database, site: EvaluationSite, via: Option<Step>) -> Result<Sit
     let Some(function) = db.sites().function(site) else {
         return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
     };
-    // The site's own errors are found by type-checking the body.
-    ensure_owner(db, Owner::Function(function))?;
+    // The site's own errors are found by type-checking its root.
+    ensure_signature(db, Callable::Function(function), None)?;
+    if let Some(root) = site_root(db, site) {
+        ensure_root(db, root, &mut Vec::new())?;
+    }
     if db.has_own_syntax_errors(function) || site_has_own_errors(db, site) {
         return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
     }
-    for &earlier in db.sites().of(function) {
-        if earlier == site {
-            break;
-        }
-        // Earlier sites are inputs (bindings) or merely come first; their
-        // failures are reported where they occur.
-        evaluate(db, earlier)?;
-    }
+    evaluate_earlier(db, function, site)?;
     let limit = db.execution_policy().max_evaluation_nesting;
     if limit == 0 {
         report(db, too_deep_diagnostic(db, site, None));
@@ -1458,8 +1608,9 @@ fn perform(db: &Database, site: EvaluationSite, via: Option<Step>) -> Result<Sit
     run_site(db, site, id, unit, None)
 }
 
-/// Evaluates the header site `site` of the type position `type_expr`,
-/// requested by `via` (see [`perform`]).
+/// Evaluates the site `site` of the type position `type_expr`, a header
+/// site, a field site or a left side of a path, requested by `via` (see
+/// [`perform`]).
 ///
 /// The evaluation is on the active stack before the header sites that its
 /// type position needs are evaluated ([`ensure_owner`]), so that a request
@@ -1477,6 +1628,14 @@ fn perform_header(
     via: Option<Step>,
 ) -> Result<SiteMemo, Stop> {
     let state = db.evaluation_state();
+    // The left side of a path in a runtime context of a body comes after
+    // the earlier sites of the body, which may be the bindings it uses.
+    if let Some(function) = db.sites().function(site) {
+        if db.has_own_syntax_errors(function) {
+            return Ok(SiteMemo::failed(EvaluationFailure::NotPerformed));
+        }
+        evaluate_earlier(db, function, site)?;
+    }
     let limit = db.execution_policy().max_evaluation_nesting;
     if limit != 0 && u32::try_from(state.depth()).map_or(true, |depth| depth >= limit) {
         let window = state.evaluations();
@@ -1501,6 +1660,34 @@ fn perform_header(
         return Ok(SiteMemo::failed(EvaluationFailure::Failed));
     }
     run_site(db, site, id, unit, via)
+}
+
+/// Evaluates the sites of the body of `function` before `site`, in source
+/// order: they are inputs (bindings) or merely come first; their failures
+/// are reported where they occur.
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of an evaluation that is canceled or deferred.
+fn evaluate_earlier(db: &Database, function: FunctionId, site: EvaluationSite) -> Result<(), Stop> {
+    for &earlier in db.sites().of(function) {
+        if earlier == site {
+            break;
+        }
+        evaluate(db, earlier)?;
+    }
+    Ok(())
+}
+
+/// The root expression that contains the site `site` of a body: the root
+/// of its `comptime` expression or the initializer of its binding.
+fn site_root(db: &Database, site: EvaluationSite) -> Option<ExprId> {
+    let expr = match site {
+        EvaluationSite::Transfer(expr) => expr,
+        EvaluationSite::Binding(stmt) => db.program_now().stmt(stmt).map(Stmt::expr)?,
+        EvaluationSite::Type(type_expr) => site_expr(db.program_now(), type_expr)?,
+    };
+    db.body_scopes().root(expr)
 }
 
 /// Runs the unit `unit` of `site`, whose evaluation `id` is on top of the
@@ -2017,11 +2204,14 @@ fn report(db: &Database, diagnostic: Diagnostic) {
 }
 
 /// Appends the transfers in the runtime expression `root` to `sites`, in
-/// source order.
+/// source order, and the left side of each called path in a runtime
+/// context that contains a call (decision 0020-classes-and-type-values,
+/// §7, rule 3).
 ///
-/// A pre-order walk visits the transfers in source order. The operand of a
-/// transfer is a compile-time context, so it contains no further transfers
-/// and is skipped.
+/// A pre-order walk visits the transfers and paths in source order. The
+/// operand of a transfer is a compile-time context, so it contains no
+/// further transfers and is skipped; the walk does not enter the left side
+/// of a path.
 fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
     let ast = db.program_now();
     let mut walk = ExprWalk::new(ast, root);
@@ -2036,6 +2226,14 @@ fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
                 }
                 walk.skip_children();
             }
+            Some(Expr::Path { left, .. }) => {
+                if db.body_scopes().context(expr) == Some(Context::Runtime)
+                    && is_called(ast, expr)
+                    && site_expr(ast, *left).is_some()
+                {
+                    sites.push(EvaluationSite::Type(*left));
+                }
+            }
             Some(
                 Expr::Call { .. }
                 | Expr::Unsafe { .. }
@@ -2043,7 +2241,6 @@ fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
                 | Expr::Name(_)
                 | Expr::Unit
                 | Expr::TokenSequence(_)
-                | Expr::Path { .. }
                 | Expr::Class(_)
                 | Expr::Error,
             )
@@ -2054,10 +2251,10 @@ fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
 
 /// Whether `site` has errors of its own that are already reported: it has
 /// the error type (for example a transfer of a function, or a call of a
-/// function whose signature has errors), a header site's value is not a
+/// function whose signature has errors), a type position's value is not a
 /// type, or the site owns an error ([`span_owns_error`]) of the check of the
-/// function whose body contains it, of the check of its type position, or a
-/// syntax error.
+/// root expression that contains it, of the check of its type position, or
+/// a syntax error.
 fn site_has_own_errors(db: &Database, site: EvaluationSite) -> bool {
     let (expr, checks) = match site {
         EvaluationSite::Transfer(expr) => (Some(expr), None),
@@ -2073,24 +2270,22 @@ fn site_has_own_errors(db: &Database, site: EvaluationSite) -> bool {
     {
         return true;
     }
-    let Some(span) = site_span(db, site) else {
+    let Some(span) = own_span(db, site) else {
         return false;
     };
-    let checks = match (checks, db.sites().function(site)) {
-        (Some(checks), _) => checks,
-        (None, Some(function)) => db.own_check_diagnostics(function),
-        (None, None) => &[],
-    };
+    let checks = checks.unwrap_or_else(|| {
+        site_root(db, site).map_or(&[][..], |root| db.root_check_diagnostics(root))
+    });
     checks
         .iter()
         .chain(db.syntax_diagnostics().iter())
         .any(|diagnostic| span_owns_error(span, diagnostic))
 }
 
-/// The source span of `site`: the whole `comptime` expression of a transfer,
-/// the whole `comptime let` statement of a binding, or the type position of
-/// a header site.
-fn site_span(db: &Database, site: EvaluationSite) -> Option<Span> {
+/// The source span of `site` itself: the whole `comptime` expression of a
+/// transfer, the whole `comptime let` statement of a binding, or the type
+/// position of a type site.
+fn own_span(db: &Database, site: EvaluationSite) -> Option<Span> {
     match site {
         EvaluationSite::Transfer(expr) => node_span(db, expr.into()),
         EvaluationSite::Binding(stmt) => node_span(db, stmt.into()),
@@ -2098,13 +2293,41 @@ fn site_span(db: &Database, site: EvaluationSite) -> Option<Span> {
     }
 }
 
+/// The source span that labels `site` in diagnostics: its own span (see
+/// [`own_span`]), or for a left side of a path that is evaluated as part of
+/// another evaluation, the span of that evaluation (owner preference 2 on
+/// #333): its site, or the `comptime` keyword of a block.
+fn site_span(db: &Database, site: EvaluationSite) -> Option<Span> {
+    match anchor_of(db, site) {
+        Some(Anchor::Site(anchor)) => own_span(db, anchor),
+        Some(Anchor::Block(block)) => block_keyword_span(db, block),
+        None => own_span(db, site),
+    }
+}
+
+/// The evaluation that `site` is evaluated as part of, if it is a left side
+/// of a path without a unit of its own.
+fn anchor_of(db: &Database, site: EvaluationSite) -> Option<Anchor> {
+    match site {
+        EvaluationSite::Type(type_expr) => db.sites().anchor(type_expr),
+        EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => None,
+    }
+}
+
 /// The name of the unit of `site`: `comptime@L:C` for a site of a body and
-/// `type@L:C` for a header site, with the one-based line and column of the
+/// `type@L:C` for a type site, with the one-based line and column of the
 /// site's start (decision record 0010-interpreter-and-host-interface, §5;
-/// decision 0020-classes-and-type-values, §7).
+/// decision 0020-classes-and-type-values, §7). A left side of a path that
+/// is evaluated as part of another evaluation has the name of that
+/// evaluation (owner preference 2 on #333).
 fn unit_name(db: &Database, site: EvaluationSite) -> String {
+    match anchor_of(db, site) {
+        Some(Anchor::Site(anchor)) => return unit_name(db, anchor),
+        Some(Anchor::Block(block)) => return block_name(db, block),
+        None => {}
+    }
     let start =
-        site_span(db, site).and_then(|span| db.line_index()?.line_col(span.range().start()).ok());
+        own_span(db, site).and_then(|span| db.line_index()?.line_col(span.range().start()).ok());
     match site {
         EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => comptime_name(start),
         EvaluationSite::Type(_) => start.map_or_else(
@@ -2123,17 +2346,24 @@ fn func_id(db: &Database, function: FunctionId) -> Option<FuncId> {
 }
 
 /// The name of the BIR function `id` for a diagnostic: the name of the
-/// function or extern function, or the ID if it has none.
+/// function or extern function, qualified for a static function
+/// (`P::Make`), or the ID if it has none.
 fn function_name(db: &Database, id: FuncId) -> String {
-    db.declaration_of_now(id)
-        .and_then(|decl| db.program_now().decl_name(decl))
-        .map_or_else(|| id.to_string(), |name| name.text().to_owned())
+    let name = match db.declaration_of_now(id) {
+        Some(DeclId::Function(function)) => db.function_name_now(function),
+        Some(decl) => db
+            .program_now()
+            .decl_name(decl)
+            .map(|name| name.text().to_owned()),
+        None => None,
+    };
+    name.unwrap_or_else(|| id.to_string())
 }
 
-/// The name of the function `function` of the input, if it has one.
+/// The name of the function `function` of the input, qualified for a
+/// static function, if it has one.
 fn ast_function_name(db: &Database, function: FunctionId) -> Option<String> {
-    let name = db.program_now().function(function)?.name()?;
-    Some(name.text().to_owned())
+    db.function_name_now(function)
 }
 
 /// The diagnostic `E0042` or `E0043` (with `code` and `help`) for the

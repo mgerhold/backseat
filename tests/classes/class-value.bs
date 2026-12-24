@@ -1,0 +1,11 @@
+class Point {
+    x: I32;
+
+    function origin() ~> This {
+        0
+    }
+}
+
+function main() ~> I32 {
+    0
+}

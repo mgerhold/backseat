@@ -1,0 +1,12 @@
+# A static function named `main` is not the entry point (`E0001` with a note,
+# decision 0020-classes-and-type-values, §13).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0001"
+message = "no `main` function found"
+line = 6
+column = 1
