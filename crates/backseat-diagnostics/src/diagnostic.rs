@@ -356,6 +356,45 @@ mod tests {
     }
 
     #[test]
+    fn mapping_spans_replaces_the_span_of_every_label_and_keeps_the_rest() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", "function main() {}\n").unwrap();
+        let diagnostic = Diagnostic::error("mismatched types")
+            .with_primary_label_message(span(file, 0, 8), "here")
+            .with_secondary_label(span(file, 9, 13), "first")
+            .with_secondary_label(span(file, 14, 15), "second")
+            .with_note("a note");
+
+        let shifted =
+            diagnostic.map_spans(|span| Span::new(span.file(), span.range() + TextSize::new(100)));
+
+        assert_eq!(shifted.message(), "mismatched types");
+        let primary = shifted.primary_label().unwrap();
+        assert_eq!(primary.span(), span(file, 100, 108));
+        assert_eq!(primary.message(), Some("here"));
+        let spans: Vec<_> = shifted
+            .secondary_labels()
+            .iter()
+            .map(|label| (label.span(), label.message()))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (span(file, 109, 113), "first"),
+                (span(file, 114, 115), "second")
+            ]
+        );
+        assert_eq!(shifted.notes(), ["a note"]);
+    }
+
+    #[test]
+    fn mapping_the_spans_of_a_diagnostic_without_labels_changes_nothing() {
+        let diagnostic = Diagnostic::error("cannot find a linker");
+        let mapped = diagnostic.clone().map_spans(|_| unreachable!());
+        assert_eq!(mapped, diagnostic);
+    }
+
+    #[test]
     fn diagnostic_without_primary_label() {
         let diagnostic = Diagnostic::error("cannot find a linker")
             .with_note("searched the directories in `PATH`");

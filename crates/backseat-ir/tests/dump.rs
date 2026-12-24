@@ -5,7 +5,8 @@
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_ir::{
     BasicBlock, BlockId, Constant, ExternFunction, FuncId, Function, Intrinsic, LocalDecl, LocalId,
-    Operand, Program, Signature, Statement, Terminator, TokenSequenceHandle, Type, TypeHandle,
+    Operand, Program, Signature, SpliceLiteral, Statement, Terminator, TokenSequenceHandle, Type,
+    TypeHandle,
 };
 
 /// The BIR of the Milestone 1 reference program `examples/answer.bs`:
@@ -551,4 +552,38 @@ fn header_notes_end_the_lines_of_extern_functions() {
         )
     );
     assert_ne!(dump, program.dump());
+}
+
+#[test]
+fn splices_are_dumped_with_their_literal_and_values() {
+    // `function make(tokens: TokenSequence) ~> TokenSequence { `{ $(1) $(tokens) }` }`
+    // as the evaluation of the first literal with splices.
+    let mut make = Function::new("make", [Type::TokenSequence], Type::TokenSequence).unwrap();
+    make.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::splice(
+            SpliceLiteral::new(0),
+            vec![
+                Constant::I32(1).into(),
+                Operand::Copy(LocalId::new(1).into()),
+            ],
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    make.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let mut program = Program::new();
+    program.add_function(make).unwrap();
+
+    assert_eq!(program.validate(), Ok(()));
+    let dump = program.dump();
+    assert!(
+        dump.contains("        %0 = splice literal0(const 1: I32, copy %1) on_return bb1\n"),
+        "{dump}"
+    );
 }

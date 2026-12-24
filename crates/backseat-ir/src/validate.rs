@@ -612,7 +612,7 @@ mod tests {
     use super::*;
     use crate::instruction::{BasicBlock, Statement, Terminator};
     use crate::program::ExternFunction;
-    use crate::ty::TokenSequenceHandle;
+    use crate::ty::{TokenSequenceHandle, TypeHandle};
 
     /// `place = const 1: I32` as a statement.
     fn assign_one(place: LocalId) -> Statement {
@@ -1549,6 +1549,58 @@ mod tests {
             [ValidationError::UnknownBlock {
                 location: INTRINSIC,
                 target: BlockId::new(5),
+            }]
+        );
+    }
+
+    #[test]
+    fn splices_take_spliceable_values_and_store_a_token_sequence() {
+        let splice = |args, destination: LocalId| {
+            Terminator::splice(
+                SpliceLiteral::new(3),
+                args,
+                destination.into(),
+                BlockId::new(1),
+            )
+        };
+        let tokens = LocalId::new(1);
+        let spliceable = vec![
+            Constant::I32(4).into(),
+            Operand::Copy(tokens.into()),
+            Constant::Type(TypeHandle::new(0)).into(),
+        ];
+        let program = intrinsic_program(splice(spliceable, tokens));
+        assert_eq!(program.validate(), Ok(()));
+
+        let found = errors(&intrinsic_program(splice(
+            vec![Constant::I32(1).into(), Constant::Unit.into()],
+            tokens,
+        )));
+        assert_eq!(
+            found,
+            [ValidationError::SpliceValueType {
+                location: INTRINSIC,
+                literal: SpliceLiteral::new(3),
+                index: 1,
+                found: Type::Unit,
+            }]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            "fn0, bb0, terminator: value 1 of the splice of literal3 has type Unit, \
+             which cannot be spliced"
+        );
+        // The sequence can't be stored in the `I32` return place.
+        assert_eq!(
+            errors(&intrinsic_program(splice(
+                Vec::new(),
+                LocalId::RETURN_PLACE
+            ))),
+            [ValidationError::AssignmentTypeMismatch {
+                location: INTRINSIC,
+                place: LocalId::RETURN_PLACE.into(),
+                place_type: Type::I32,
+                value_type: Type::TokenSequence,
             }]
         );
     }
