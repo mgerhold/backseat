@@ -1,0 +1,12 @@
+# A return type that calls its own function needs the signature that it decides (decision 0020 §7,
+# #354): the header site depends on its own result, `E0041` at the type position.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0041"
+message = "compile-time evaluation depends on its own result"
+line = 1
+column = 20

@@ -517,6 +517,125 @@ fn a_header_site_that_calls_its_own_function_is_a_cycle() {
 }
 
 #[test]
+fn a_return_type_that_calls_its_own_function_is_a_cycle() {
+    // Regression test for #354: the call `Make()` has the error type while the return type of
+    // `Make` is in progress, which was taken for an error of the site, so the cycle was not
+    // reported and the build failed with `E0034`.
+    let analyzed = Analyzed::parse(
+        "types.bs",
+        "function Make() ~> Make() { I32 }\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0041");
+    assert_eq!(analyzed.labels(diagnostic), ((1, 20), Vec::new()));
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("needs the signature of `Make`")
+    );
+    assert_eq!(diagnostic.notes(), ["cycle: type@1:20 → type@1:20"]);
+    let [site] = header(&analyzed, analyzed.function("Make"))[..] else {
+        panic!("expected one type position");
+    };
+    assert_eq!(
+        analyzed.db.comptime_value(EvaluationSite::Type(site)),
+        Ok(Some(Err(EvaluationFailure::Failed)))
+    );
+    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn a_parameter_type_that_calls_its_own_function_is_a_cycle() {
+    // #354: the parameter's site needs the signature of its own function, whose other header
+    // site has no call.
+    let analyzed = Analyzed::parse(
+        "types.bs",
+        "function F(x: F(1)) ~> Type { I32 }\n\
+         function G(x: I32) ~> G(0) { I32 }\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    assert_eq!(analyzed.codes(), ["E0041", "E0041"]);
+    let notes: Vec<&[String]> = analyzed
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(backseat_diagnostics::Diagnostic::notes)
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            ["cycle: type@1:15 → type@1:15".to_owned()],
+            ["cycle: type@2:23 → type@2:23".to_owned()]
+        ]
+    );
+    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
+}
+
+#[test]
+fn return_types_that_call_each_others_functions_are_one_cycle() {
+    // #354: each site's call has the error type while the other site is in progress.
+    let analyzed = Analyzed::parse(
+        "types.bs",
+        "function A() ~> B() { I32 }\n\
+         function B() ~> A() { I32 }\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0041");
+    assert_eq!(
+        analyzed.labels(diagnostic),
+        (
+            (1, 17),
+            vec![((2, 17), "needs the signature of `A`".to_owned())]
+        )
+    );
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("needs the signature of `B`")
+    );
+    assert_eq!(
+        diagnostic.notes(),
+        ["cycle: type@1:17 → type@2:17 → type@1:17"]
+    );
+    assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn a_cycle_through_an_extern_header_site_names_the_extern_function() {
+    let analyzed = Analyzed::parse(
+        "types.bs",
+        "unsafe extern function g(x: Make()) ~> I32;\n\
+         function Make() ~> Type { unsafe { g(1) }; I32 }\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0041");
+    assert_eq!(
+        analyzed.labels(diagnostic),
+        (
+            (1, 29),
+            vec![((2, 36), "needs the signature of `g`".to_owned())]
+        )
+    );
+    assert_eq!(diagnostic.notes(), ["cycle: type@1:29 → Make → type@1:29"]);
+}
+
+#[test]
+fn a_site_with_its_own_error_on_a_cycle_reports_only_that_error() {
+    // #354: a reported error of the site itself takes precedence over the cycle, as for a site
+    // whose unit is built.
+    let analyzed = Analyzed::parse(
+        "types.bs",
+        "function Make() ~> Make(1) { I32 }\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    assert_eq!(analyzed.codes(), ["E0010"]);
+}
+
+#[test]
 fn a_cycle_closed_twice_is_reported_once_as_detected() {
     // Building `A` needs the signatures of `f` and `k`. The first closes the cycle through the
     // site of `f`; the second closes it again through the site of `k` and `B`. Both sites fail

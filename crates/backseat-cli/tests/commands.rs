@@ -46,6 +46,15 @@ const EXTERN_CALL_OUTSIDE_UNSAFE_BLOCK: &str =
 const LOWERCASE_TYPE_PRODUCING_FUNCTION: &str =
     include_str!("../../../tests/semantics/lowercase-type-producing-function.bs");
 
+/// The fixture `tests/semantics/self-referential-return-type.bs`: a return type that calls its
+/// own function (#354).
+const SELF_REFERENTIAL_RETURN_TYPE: &str =
+    include_str!("../../../tests/semantics/self-referential-return-type.bs");
+
+/// The static form of [`SELF_REFERENTIAL_RETURN_TYPE`] (#354).
+const SELF_REFERENTIAL_STATIC_RETURN_TYPE: &str = "class P {\n    function Make() ~> P::Make() { I32 }\n}\n\n\
+     function main() ~> I32 {\n    0\n}\n";
+
 /// Exit status for compile errors, I/O errors and linker failures.
 const EXIT_FAILURE: i32 = 1;
 
@@ -366,6 +375,40 @@ fn check_and_build_report_an_extern_call_at_compile_time() {
     assert_eq!(stdout(&build), "");
     assert_eq!(stderr(&build), error, "build and check report the same");
     assert_eq!(workspace.files(), ["shout.bs"]);
+}
+
+#[test]
+fn check_and_build_report_a_return_type_that_calls_its_own_function() {
+    // Regression test for #354: `check` reported nothing and `build` failed with the internal
+    // error `E0034`. Now both report the cycle `E0041` on the return type, the static function
+    // named qualified (#333; the snapshots are behavior: review every change by hand).
+    for (name, text, form) in [
+        (
+            "make.bs",
+            SELF_REFERENTIAL_RETURN_TYPE,
+            "self_referential_return_type",
+        ),
+        (
+            "static.bs",
+            SELF_REFERENTIAL_STATIC_RETURN_TYPE,
+            "self_referential_static_return_type",
+        ),
+    ] {
+        let workspace = Workspace::with_file(name, text);
+        let check = workspace.backseat(&["check", name]);
+        let error = assert_failure(
+            &check,
+            "E0041",
+            "compile-time evaluation depends on its own result",
+        );
+        assert!(!error.contains("E0034"), "{error}");
+        insta::assert_snapshot!(form, error);
+        let build = workspace.backseat(&["build", name]);
+        assert_eq!(build.status.code(), Some(EXIT_FAILURE));
+        assert_eq!(stdout(&build), "");
+        assert_eq!(stderr(&build), error, "build and check report the same");
+        assert_eq!(workspace.files(), [name]);
+    }
 }
 
 #[test]

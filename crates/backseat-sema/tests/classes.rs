@@ -466,6 +466,53 @@ fn static_functions_are_named_qualified() {
 }
 
 #[test]
+fn a_static_return_type_that_calls_its_own_function_is_a_cycle() {
+    // Regression test for #354, with the static function named qualified (#333), through its
+    // class and through `This`.
+    for text in ["P::Make()", "This::Make()"] {
+        let analyzed = Analyzed::new(&format!(
+            "class P {{ function Make() ~> {text} {{ I32 }} }}\n\
+             function main() ~> I32 {{ 0 }}\n"
+        ));
+        let diagnostic = analyzed.single();
+        assert_eq!(diagnostic.code().unwrap().as_str(), "E0041", "{text}");
+        assert_eq!(analyzed.labels(diagnostic), ((1, 30), Vec::new()));
+        assert_eq!(
+            diagnostic.primary_label().unwrap().message(),
+            Some("needs the signature of `P::Make`")
+        );
+        assert_eq!(diagnostic.notes(), ["cycle: type@1:30 → type@1:30"]);
+        assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
+    }
+}
+
+#[test]
+fn static_return_types_that_call_each_others_functions_are_one_cycle() {
+    let analyzed = Analyzed::new(
+        "class P {\n    function A() ~> P::B() { I32 }\n    function B() ~> P::A() { I32 }\n}\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0041");
+    assert_eq!(
+        analyzed.labels(diagnostic),
+        (
+            (2, 21),
+            vec![((3, 21), "needs the signature of `P::A`".to_owned())]
+        )
+    );
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("needs the signature of `P::B`")
+    );
+    assert_eq!(
+        diagnostic.notes(),
+        ["cycle: type@2:21 → type@3:21 → type@2:21"]
+    );
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
 fn a_static_main_is_not_the_entry_point() {
     let analyzed = Analyzed::new(
         "class P { function main() ~> I32 { 0 } }\n\
