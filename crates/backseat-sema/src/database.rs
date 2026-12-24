@@ -28,6 +28,7 @@ use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
 use crate::inject;
+use crate::naming;
 use crate::resolve::{self, node_span};
 use crate::runtime;
 use crate::scope::{
@@ -1647,8 +1648,8 @@ impl Database {
             .contains(&function)
     }
 
-    /// The diagnostics of name resolution, type checking and entry-point
-    /// validation, sorted like
+    /// The diagnostics of name resolution, type checking, the naming
+    /// convention and entry-point validation, sorted like
     /// [`semantic_diagnostics`](Self::semantic_diagnostics), which adds
     /// those of compile-time evaluation (memoized).
     ///
@@ -1665,6 +1666,12 @@ impl Database {
             }
             for (id, _) in self.program_now().classes() {
                 diagnostics.extend_from_slice(self.own_class_check_diagnostics(id));
+            }
+            // The naming convention is independent of the checks of the
+            // declarations: a violation does not give a function errors of
+            // its own (see `naming`).
+            for decl in naming_decls(self.program_now()) {
+                diagnostics.extend(naming::check_decl(self, decl));
             }
             // The diagnostics about a `main` function are part of its check;
             // the others belong to no declaration.
@@ -1864,6 +1871,21 @@ pub(crate) fn qualified_name(ast: &Ast, function: FunctionId) -> Option<String> 
         )),
         None => Some(name.to_owned()),
     }
+}
+
+/// The declarations of the program `ast` whose names the naming convention
+/// checks (see [`naming::check_decl`]): its functions, static functions
+/// included, extern functions and classes.
+pub(crate) fn naming_decls(ast: &Ast) -> Vec<DeclId> {
+    program_functions(ast)
+        .into_iter()
+        .map(DeclId::Function)
+        .chain(
+            ast.extern_functions()
+                .map(|(id, _)| DeclId::ExternFunction(id)),
+        )
+        .chain(ast.classes().map(|(id, _)| DeclId::Class(id)))
+        .collect()
 }
 
 /// Sorts `diagnostics` stably by the start of their primary label;

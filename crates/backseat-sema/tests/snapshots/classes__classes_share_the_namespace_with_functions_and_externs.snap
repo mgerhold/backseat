@@ -27,6 +27,18 @@ expression: analyzed.rendered()
    │ Help: rename one of them
 ───╯
 
+[E0055] Error: function `P` must start with a lowercase letter
+   ╭─[ classes.bs:3:10 ]
+   │
+ 3 │ function P() ~> I32 { 0 }
+   │          ┬  
+   │          ╰── expected a lowercase first letter
+   │ 
+   │ Help: rename it to `p`
+   │ 
+   │ Note: `P` returns `I32`, not `Type`
+───╯
+
 [E0004] Error: the name `P` is defined more than once
    ╭─[ classes.bs:4:24 ]
    │

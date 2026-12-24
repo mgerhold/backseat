@@ -131,8 +131,8 @@
 //! **Signatures** (decision 0017-first-output-slice, §2): the type of each
 //! parameter and the return type are resolved in the file's namespace, so
 //! an unknown name is `E0006` and a name that is not a type `E0007`.
-//! Parameter names are not visible in types: in `function f(I32: I32) ~>
-//! I32`, both types are the built-in type. Two parameters of one function
+//! Parameter names are not visible in types: in `function f(I32: Type) ~>
+//! I32`, the return type is the built-in type. Two parameters of one function
 //! with the same name are `E0004` at the later one; a parameter with the
 //! name of its function is no duplicate. [`Database::function_signature`]
 //! returns the parameter types and the return type, with [`Type::Error`]
@@ -232,8 +232,10 @@
 //! ([`Definition::Intrinsic`], decision 0015-capability-gate, §5) and will
 //! be replaced by the `core` library and the prelude. Since the file's
 //! functions are looked up first, a function named `I32`, `Unit` or
-//! `TokenSequence` shadows the built-in type, and `~> I32`, `~> Unit` or
-//! `~> TokenSequence` then reports that the name is not a type; a function
+//! `TokenSequence` (which returns `Type`, by the
+//! [naming convention](#naming-convention)) shadows the built-in type, and
+//! `~> I32`, `~> Unit` or `~> TokenSequence` then reports that the name is
+//! not a type; a function
 //! named `read_env` or `inject` shadows the intrinsic. Any other name is unresolved
 //! (`E0005`): there is no fallback that asks the host for an intrinsic it
 //! does not know (decision 0015, §5).
@@ -603,6 +605,46 @@
 //! unavailable without a diagnostic of its own (decision
 //! 0017-first-output-slice, §11).
 //!
+//! # Naming convention
+//!
+//! The naming convention is enforced as an error for both halves (`E0055`;
+//! decision 0019-milestone-3b-plan, §12, decision
+//! 0020-classes-and-type-values, §5, §10; #334). A name that denotes a type
+//! starts with an uppercase letter: a class, a function or static function
+//! whose return type is `Type`, a parameter of type `Type` and a `comptime
+//! let` binding whose initializer has type `Type` or is a function that
+//! returns `Type` (`comptime let F = Pick;`). Every other name starts with a
+//! lowercase letter: other functions, static functions, parameters and
+//! bindings, and every field, whatever its type.
+//!
+//! - **Case of a name:** the first character that is not `_` decides; it is
+//!   uppercase if it has the Unicode property `Uppercase` or is titlecase,
+//!   lowercase if it has the property `Lowercase`. A caseless deciding
+//!   character (`名前`), or none (`_1`), satisfies both rules.
+//! - **Exceptions:** extern function names (C symbols), the name of the
+//!   module-level `main` (whose signature `E0003` checks) and names whose
+//!   type has an error (an erroneous return type, parameter type, field type
+//!   or initializer, or a class as a parameter or return type, `E0058`) are
+//!   not checked. Injected declarations are checked like written ones.
+//! - **`This`:** a declaration named `This` (a class, a function, a static
+//!   function, an extern function, a field, a parameter or a binding) is
+//!   `E0055` with its own message. It is otherwise checked normally, and
+//!   outside a class its uses resolve to it.
+//! - **Help:** ``rename it to `Point` ``, with the deciding letter converted
+//!   by the full Unicode case mapping (`ß` becomes `SS`); if that gives a
+//!   keyword, `This` or the same name (a letter without the other case),
+//!   the help is `choose another name`, with a note that says why. A note
+//!   gives the reason wherever the type decides the case: `` `box` returns
+//!   `Type`, so it names a type ``, `` `Make` returns `I32`, not `Type` ``,
+//!   `` `X` has type `I32`, not `Type` ``, `` `A` holds an `I32`, not a
+//!   `Type` ``. Classes and fields have a fixed case and get no such note.
+//! - **Independence:** the convention is checked apart from the other checks
+//!   of a declaration, so a violation is no error of the function's own
+//!   ([`Database::function_bir`]): the function is still built and
+//!   evaluated, and nothing else is reported because of it. Independent
+//!   errors are all reported: `function P() ~> I32` beside `class P` is
+//!   `E0004` and `E0055`.
+//!
 //! # Capability gate
 //!
 //! The intrinsic `read_env(TokenSequence) ~> I32` reads an environment
@@ -694,6 +736,8 @@
 //! | `E0053` | `TokenSequence` in the signature of an extern function (§3) | ``type `TokenSequence` cannot be used in an extern function`` (note: `token sequences exist only at compile time`) | the type: "no C type" | |
 //! | `E0053` | `Type` in the signature of an extern function, also as the value of a type position (decision 0020-classes-and-type-values, §6) | ``type `Type` cannot be used in an extern function`` (note: `types exist only at compile time`) | the type: "no C type" | |
 //! | `E0054` | Parameter used in a compile-time context (decision 0017-first-output-slice, §2, §11), also on the left of a path | ``parameter `x` cannot be used at compile time`` (note: `a parameter has a value only while its function runs`; help: `pass the value as an argument of the function that is called at compile time`) | the name: "a runtime value" | the `comptime` of the `comptime` expression or `comptime let` that starts the context, or the path: "compile-time context starts here" |
+//! | `E0055` | A name that violates the naming convention (see [Naming convention](#naming-convention)); for a binding, once its initializer's type is known | ``class `point` must start with an uppercase letter``, ``field `X` must start with a lowercase letter``, ``static function `Make` must start with a lowercase letter``, ``parameter `t` of type `Type` must start with an uppercase letter``, ``binding `a` must start with an uppercase letter`` (help: ``rename it to `Point` ``, or `choose another name` with a note such as `` `unit` is a keyword ``; note where the type decides: `` `box` returns `Type`, so it names a type ``, `` `t` has type `Type` ``, `` `a` holds a `Type` ``, `` `f` holds the function `Pick`, which returns `Type` ``, `` `Make` returns `I32`, not `Type` ``, `` `X` has type `I32`, not `Type` ``, `` `A` holds an `I32`, not a `Type` ``, `` `F` holds the function `answer`, which does not return `Type` ``) | the name: "expected an uppercase first letter" or "expected a lowercase first letter" | |
+//! | `E0055` | A declaration named `This` (decision 0020-classes-and-type-values, §5) | `` the name `This` is reserved for the enclosing class `` (help: `choose another name`) | the name: "reserved name" | |
 //! | `E0058` | A class type as a parameter or return type of a function, static function or extern function, once the type position's value is known (decision 0020-classes-and-type-values, §9) | `class values are not supported yet` (note: `` `Point` is a class, and classes have no values yet ``; help: ``pass the class itself as a compile-time parameter `T: Type` ``) | the type position: "a class type" | |
 //!
 //! Type checking reports:
@@ -1181,6 +1225,7 @@ mod environment;
 mod evaluation;
 mod inject;
 mod intrinsics;
+mod naming;
 mod path;
 mod resolve;
 mod runtime;

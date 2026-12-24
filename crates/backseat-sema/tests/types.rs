@@ -709,15 +709,15 @@ fn header_site_e0005_kept_by_a_block_that_a_later_block_fixes() {
 
 #[test]
 fn header_sites_needed_by_a_signature_are_not_nested() {
-    // Building `P1` needs the signature of `f2`, whose site runs `P2`, whose build needs the
-    // signature of `f3`. These sites are needed to check a body, not evaluated inside the unit
+    // Building `P1` needs the signature of `F2`, whose site runs `P2`, whose build needs the
+    // signature of `F3`. These sites are needed to check a body, not evaluated inside the unit
     // that calls `P1`, so each is one level deep whatever order the queries take (#332).
     let text = "function main() ~> I32 { f1(7) }\n\
                 function f1(x: P1()) ~> I32 { x }\n\
-                function P1() ~> Type { f2(1) }\n\
-                function f2(x: P2()) ~> Type { I32 }\n\
-                function P2() ~> Type { f3(1) }\n\
-                function f3(x: P3()) ~> Type { I32 }\n\
+                function P1() ~> Type { F2(1) }\n\
+                function F2(x: P2()) ~> Type { I32 }\n\
+                function P2() ~> Type { F3(1) }\n\
+                function F3(x: P3()) ~> Type { I32 }\n\
                 function P3() ~> Type { I32 }\n";
     let mut analyzed = Analyzed::parse("types.bs", text);
     analyzed.db.set_execution_policy(ExecutionPolicy {
