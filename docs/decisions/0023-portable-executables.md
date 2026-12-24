@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* ([#93](https://github.com/mgerhold/backseat/issues/93)). The project owner answered the questions of this record after the research, before drafting: the comment "Owner preferences (after the research, 2026-12-24)" on #93. The column "Source" of the [overview](#overview) records where each rule comes from: "owner (n)" is decision n of that comment, "proposed" a rule that this record proposes. The record becomes *Accepted* when the owner approves it in the review of its pull request.
+*Accepted* (approved by the project owner, 2026-12-24, in the review of [PR #363](https://github.com/mgerhold/backseat/pull/363); [#93](https://github.com/mgerhold/backseat/issues/93)). In that review the owner also accepted the proposed details: `E0032` for missing toolchain configuration, the message "cannot run the linker", and no check of the musl directory's files before linking. The project owner answered the questions of this record after the research, before drafting: the comment "Owner preferences (after the research, 2026-12-24)" on #93. The column "Source" of the [overview](#overview) records where each rule comes from: "owner (n)" is decision n of that comment, "proposed" a rule that this record proposes.
 
 This record amends [decision 0006](0006-entry-point-and-linking.md) (§5, §6, §7, Consequences), the [architecture](../architecture/architecture.md) (§11 and §13) and the [development guide](../architecture/development.md) (§2, §4, §5, §6.1); see [§8](#8-amendments).
 
