@@ -1,5 +1,5 @@
 function main() ~> I32 {
-    class {
+    comptime let A = class {
         comptime { }
     };
     0

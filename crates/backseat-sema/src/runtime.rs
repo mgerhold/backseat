@@ -85,6 +85,9 @@ enum Operation {
     Literal(ExprId),
     /// The name `name`, which denotes a type, used as a value.
     TypeValue(ExprId),
+    /// The anonymous class expression `class` (decision
+    /// 0022-factories-and-identity, §2).
+    Class(ExprId),
 }
 
 /// What a runtime context of one body contains: its runtime calls of other
@@ -160,6 +163,19 @@ pub(crate) fn is_compile_time_only(db: &Database, function: FunctionId) -> bool 
         })
 }
 
+/// Whether the expression `expr` is part of the body of a compile-time-only
+/// function, whose `comptime` code is evaluated per call (decision
+/// 0022-factories-and-identity, §1): there, a parameter can be used at
+/// compile time (`E0054` is not reported), a binding at runtime (`E0038`)
+/// and `comptime e` has the type of `e` (`E0039`).
+pub(crate) fn in_compile_time_only(db: &Database, expr: ExprId) -> bool {
+    let scopes = db.body_scopes();
+    scopes
+        .owner(expr)
+        .and_then(|owner| scopes.body_function(owner))
+        .is_some_and(|function| is_compile_time_only(db, function))
+}
+
 /// The name and the type of the first parameter of `function` whose type
 /// is compile-time-only, if it has one with a name.
 fn compile_time_only_param(db: &Database, function: FunctionId) -> Option<(String, Type)> {
@@ -184,6 +200,7 @@ const fn compile_time_only_type(ty: &Type) -> &'static str {
         | Type::I32
         | Type::Unit
         | Type::Class(_)
+        | Type::Anonymous(_)
         | Type::Function(_)
         | Type::ExternFunction(_)
         | Type::Error => "`TokenSequence`",
@@ -286,12 +303,17 @@ fn runtime_body(db: &Database, function: FunctionId) -> RuntimeBody {
                         body.calls.push((id, called));
                     }
                 }
+                // The type positions of its members belong to the reported
+                // operation.
+                Some(Expr::Class(_)) => {
+                    body.operations.push(Operation::Class(id));
+                    walk.skip_children();
+                }
                 Some(
                     Expr::Unsafe { .. }
                     | Expr::IntLiteral(_)
                     | Expr::Unit
                     | Expr::Path { .. }
-                    | Expr::Class(_)
                     | Expr::Error,
                 )
                 | None => {}
@@ -363,6 +385,11 @@ fn diagnostic(
             Diagnostic::error("a type can only be used as a value at compile time"),
             node_span(db, name.into()),
             "used as a value at runtime here",
+        ),
+        Operation::Class(class) => with_primary(
+            Diagnostic::error("a class can only be created at compile time"),
+            crate::typeck::keyword_span(db, class.into(), "class"),
+            "created at runtime here",
         ),
     }
     .with_code(COMPILE_TIME_ONLY_AT_RUNTIME);
@@ -440,6 +467,9 @@ fn diagnostic(
         Operation::TypeValue(_) => {
             diagnostic.with_help("a type can be used in a type position or inside `comptime`")
         }
+        Operation::Class(_) => diagnostic.with_help(
+            "create it in a type position, inside `comptime`, or in a function that returns `Type`",
+        ),
     }
 }
 

@@ -673,8 +673,11 @@ fn a_cycle_closed_twice_is_reported_once_as_detected() {
 
 #[test]
 fn header_sites_nest_under_the_nesting_limit() {
-    // The site of `f` calls `Pick`, whose body evaluates a site that calls `Inner`, whose header
-    // site needs one more level.
+    // The site of `f` calls `Pick`, which calls `g`, whose header site calls `Inner`. Before
+    // #337, the `comptime let` of `Pick` was a site of its own, one more level, and the program
+    // was `E0044` with a nesting limit of 1. `Pick` is compile-time-only, so its `comptime let`
+    // is now evaluated per call, as part of the site of `f`, and is no level of its own (decision
+    // 0022-factories-and-identity, §1); the header site of `g` is evaluated at the root.
     let text = "function Inner() ~> Type { I32 }\n\
                 function g(x: Inner()) ~> I32 { x }\n\
                 function Pick() ~> Type { comptime let y = g(1); I32 }\n\
@@ -687,8 +690,7 @@ fn header_sites_nest_under_the_nesting_limit() {
         max_evaluation_nesting: 1,
         ..ExecutionPolicy::default()
     });
-    assert_eq!(analyzed.codes(), ["E0044"], "{}", analyzed.rendered());
-    insta::assert_snapshot!(analyzed.rendered());
+    assert_eq!(analyzed.codes(), [] as [&str; 0], "{}", analyzed.rendered());
 }
 
 #[test]

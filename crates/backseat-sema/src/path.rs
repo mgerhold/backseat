@@ -203,6 +203,7 @@ fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagno
     match definition {
         None => Some(unknown_type(name, span)),
         Some(Definition::BuiltinType(_) | Definition::Class(_)) => None,
+        Some(Definition::AnonymousThis(_)) => Some(anonymous_this_left(span)),
         Some(Definition::Function(_) | Definition::ExternFunction(_)) => Some(not_a_type(
             format!("function `{name}`"),
             "expected a type, found a function",
@@ -233,6 +234,19 @@ fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagno
     }
 }
 
+/// The diagnostic `E0023` for a path whose left side at `span` is the
+/// `This` of an anonymous class (decision 0022-factories-and-identity, §4,
+/// rule 39): the type is not known before the class is created.
+pub(crate) fn anonymous_this_left(span: Option<Span>) -> Diagnostic {
+    with_primary(
+        Diagnostic::error("paths that depend on a parameter are not supported yet")
+            .with_code(NOT_SUPPORTED),
+        span,
+        "not known before the class is created",
+    )
+    .with_note("this type is only known when the class is created")
+}
+
 /// The diagnostic `E0006` for the unknown type name `name` at `span`, with
 /// the note for `This` outside every class.
 pub(crate) fn unknown_type(name: &str, span: Option<Span>) -> Diagnostic {
@@ -254,7 +268,7 @@ pub(crate) fn unknown_type(name: &str, span: Option<Span>) -> Diagnostic {
 /// function.
 fn check_name(db: &Database, left: TypeExprId, name: &Ident) -> Option<Diagnostic> {
     let ty = left_type(db, left);
-    let type_name = crate::database::type_name(db.program_now(), &ty)?;
+    let type_name = crate::database::type_name(db, &ty)?;
     let span = name.provenance().span();
     let label = format!("not a static function of `{type_name}`");
     let Type::Class(class) = ty else {

@@ -16,6 +16,7 @@ use backseat_diagnostics::Diagnostic;
 use crate::builtins::{self, Builtin};
 use crate::database::{Database, Definition, type_name};
 use crate::path::{THIS_OUTSIDE_CLASS, unknown_type};
+use crate::runtime::in_compile_time_only;
 use crate::scope::{Context, THIS, class_of};
 use crate::ty::{Callable, Type};
 
@@ -88,10 +89,10 @@ fn check_class_values(
         .chain([return_type]);
     for type_expr in types {
         let ty = db.resolve_type_now(type_expr);
-        let Type::Class(_) = ty else {
+        if !ty.is_class() {
             continue;
-        };
-        let name = type_name(ast, &ty).unwrap_or_else(|| "?".to_owned());
+        }
+        let name = type_name(db, &ty).unwrap_or_else(|| "?".to_owned());
         diagnostics.push(
             with_primary(
                 Diagnostic::error("class values are not supported yet").with_code(CLASS_VALUE),
@@ -388,6 +389,7 @@ pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut
         Some(
             Definition::BuiltinType(_)
             | Definition::Class(_)
+            | Definition::AnonymousThis(_)
             | Definition::Binding(_)
             | Definition::Param(_),
         ) => {}
@@ -449,7 +451,9 @@ pub(crate) fn check_name_use(
             )
             .with_help(format!("call it: `{intrinsic}(…)`")),
         ),
-        Some(Definition::Binding(binding)) if context == Context::Runtime => {
+        Some(Definition::Binding(binding))
+            if context == Context::Runtime && !in_compile_time_only(db, id) =>
+        {
             let mut diagnostic = with_primary(
                 Diagnostic::error(format!(
                     "`{name}` is a compile-time-only binding and cannot be used at runtime"
@@ -465,7 +469,9 @@ pub(crate) fn check_name_use(
                 "transfer its value to runtime with `comptime {name}`"
             )))
         }
-        Some(Definition::Param(_)) if context == Context::CompileTime => {
+        Some(Definition::Param(_))
+            if context == Context::CompileTime && !in_compile_time_only(db, id) =>
+        {
             let start = scopes
                 .compile_time_start(id)
                 .and_then(|start| comptime_keyword_span(db, start));
@@ -509,8 +515,7 @@ pub(crate) fn member_hint(
     match db.member_now(class, name) {
         Some(MemberId::Function(_)) => diagnostic.with_help(format!("use `This::{name}()`")),
         Some(MemberId::Field(_)) => {
-            let class_name =
-                type_name(db.program_now(), &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
+            let class_name = type_name(db, &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
             diagnostic.with_note(format!(
                 "`{name}` is a field of `{class_name}`; a static function has no object whose \
                  fields it could read"

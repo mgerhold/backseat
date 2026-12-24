@@ -117,7 +117,7 @@ use backseat_interpreter::{
     EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Refusal, SpliceLiteral,
     Stopped, TokenSequenceHandle, TypeHandle, Value,
 };
-use backseat_ir::{Constant, FuncId, Function};
+use backseat_ir::{ClassLiteral, ClassStep, Constant, FuncId, Function};
 
 use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
 use crate::chain::chain_note;
@@ -1094,7 +1094,7 @@ fn build(db: &Database, function: FunctionId) -> Result<(BirMemo, Option<Vec<Fun
         }
     }
     if stopped.is_none() && !db.has_own_syntax_errors(function) {
-        for &site in db.sites().of(function) {
+        for &site in db.unit_sites(function) {
             let memo = match evaluate(db, site) {
                 Ok(memo) => memo,
                 Err(stop) => {
@@ -1830,6 +1830,7 @@ fn interpret_once(
     };
     let host = SemaHost::new(db, None);
     let result = backseat_interpreter::evaluate(&host, entry, db.execution_policy());
+    host.finish_creations();
     if let Some(stop) = host.stop.take() {
         return Err(stop);
     }
@@ -1966,7 +1967,9 @@ fn run_block_unit(
     let id = state.push(Activity::Run(block));
     let mut host = SemaHost::new(db, Some(limit));
     host.block = Some(block);
+    host.creation = crate::created::Run::new(Some(crate::created::Owner::Block(block)));
     let result = backseat_interpreter::evaluate(&host, built, policy);
+    host.finish_creations();
     state.pop(id);
     if let Some(stop) = host.stop.take() {
         state.abandon(id);
@@ -2081,8 +2084,10 @@ fn run(
     built: &mut Option<Rc<Function>>,
 ) -> Result<(Value, Served), Run> {
     let unit = Rc::clone(built.insert(Rc::new(bir::unit(db, site, unit).map_err(Run::Build)?)));
-    let host = SemaHost::new(db, Some(db.execution_policy().max_evaluation_nesting));
+    let mut host = SemaHost::new(db, Some(db.execution_policy().max_evaluation_nesting));
+    host.creation = crate::created::Run::new(Some(crate::created::Owner::Site(site)));
     let result = backseat_interpreter::evaluate(&host, unit, db.execution_policy());
+    host.finish_creations();
     if let Some(stop) = host.stop.take() {
         return Err(Run::Stop(stop));
     }
@@ -2724,6 +2729,9 @@ struct SemaHost<'db> {
     /// evaluation or a run of [`interpret`]; only a block's run can inject
     /// (decision 0014-transactions-and-compile-time-blocks, §8).
     block: Option<ComptimeBlockId>,
+    /// The creations of anonymous types by the run, with their owner
+    /// (decision 0022-factories-and-identity, §7).
+    creation: crate::created::Run,
 }
 
 impl<'db> SemaHost<'db> {
@@ -2748,7 +2756,14 @@ impl<'db> SemaHost<'db> {
             too_deep: Cell::default(),
             rejection: RefCell::default(),
             block: None,
+            creation: crate::created::Run::new(None),
         }
+    }
+
+    /// Abandons the creations of the run that have not ended: the run
+    /// failed or stopped (decision 0022-factories-and-identity, §3).
+    fn finish_creations(&self) {
+        self.db.creations().abandon(&self.creation);
     }
 
     /// The host error of the refused intrinsic request `failure`; the reason
@@ -2843,8 +2858,14 @@ impl Host for SemaHost<'_> {
         Ok(())
     }
 
-    /// Serves `field_count` (see [`fields::field_count`]).
+    /// Serves `field_count` (see [`fields::field_count`]); a created type
+    /// has the fields appended so far while it is created (decision
+    /// 0022-factories-and-identity, §3).
     fn field_count(&self, ty: TypeHandle) -> Result<i32, HostError> {
+        if let Some(created) = self.db.creations().get(ty) {
+            return i32::try_from(created.visible().fields.len())
+                .map_err(|_| Refusal::Internal("too many fields for an `I32`".to_owned()).into());
+        }
         fields::field_count(self.db, ty)
     }
 
@@ -2852,8 +2873,14 @@ impl Host for SemaHost<'_> {
     /// not yet (see [`fields`]); a field whose type has an error fails the
     /// run without a diagnostic of its own (decision 0021-reflection, §2).
     fn field_type(&self, ty: TypeHandle, index: i32) -> Result<TypeHandle, HostError> {
-        let field = fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
-        let ty = self.fix(field)?;
+        let ty = match crate::created::field_at(self.db, ty, index) {
+            Some(found) => found.map_err(|failure| self.refuse(failure))?.1,
+            None => {
+                let field =
+                    fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+                self.fix(field)?
+            }
+        };
         if ty.is_error() {
             return Err(Refusal::HasErrors.into());
         }
@@ -2864,8 +2891,26 @@ impl Host for SemaHost<'_> {
 
     /// Serves `field_name` (see [`fields::field_name`]).
     fn field_name(&self, ty: TypeHandle, index: i32) -> Result<TokenSequenceHandle, HostError> {
-        let field = fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+        let field = match crate::created::field_at(self.db, ty, index) {
+            Some(found) => found.map_err(|failure| self.refuse(failure))?.0,
+            None => fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?,
+        };
         fields::field_name(self.db, field)
+    }
+
+    /// Serves a step of the creation of a type by an anonymous class
+    /// expression (see [`crate::created`]) and records why it rejects a
+    /// request.
+    fn class(
+        &self,
+        literal: ClassLiteral,
+        step: ClassStep,
+        values: &[TypeHandle],
+    ) -> Result<TypeHandle, HostError> {
+        self.db
+            .creations()
+            .step(self.db, &self.creation, (literal, step), values)
+            .map_err(|failure| self.refuse(failure))
     }
 
     /// Creates the token sequence of an evaluation of a literal with

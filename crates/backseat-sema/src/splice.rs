@@ -40,6 +40,7 @@ use crate::database::{Database, type_name};
 use crate::intrinsics::{IntrinsicFailure, Rejection};
 use crate::resolve::node_span;
 use crate::tokens::{Sequence, SequenceToken, closer_span};
+use crate::ty::Type;
 
 /// Serves the evaluation of the literal with splices `literal` with the
 /// values `values` of its splices (see the [module documentation](self)).
@@ -173,7 +174,20 @@ fn spliced(
             .ok_or_else(|| internal(format!("the token sequence {handle} is unknown"))),
         Constant::Type(handle) => db
             .type_for_handle(handle)
-            .and_then(|ty| type_name(db.program_now(), &ty))
+            .map(|ty| match ty {
+                // An anonymous type has no name to splice (decision
+                // 0019-milestone-3b-plan, §15).
+                Type::Anonymous(_) => Err((
+                    Refusal::Rejected,
+                    Some(Rejection::AnonymousSplice {
+                        type_name: type_name(db, &ty).unwrap_or_else(|| "?".to_owned()),
+                        splice,
+                    }),
+                )),
+                ty => Ok(type_name(db, &ty)),
+            })
+            .transpose()?
+            .flatten()
             .map(|name| created(SyntaxKind::Ident, name))
             .ok_or_else(|| internal(format!("the type {handle} has no name"))),
         Constant::Unit | Constant::Function(_) => {

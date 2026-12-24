@@ -71,6 +71,7 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
         Some(
             Definition::BuiltinType(_)
             | Definition::Class(_)
+            | Definition::AnonymousThis(_)
             | Definition::Binding(_)
             | Definition::Param(_)
             | Definition::Intrinsic(_),
@@ -130,6 +131,7 @@ fn return_type_diagnostic(return_type: &Type, span: Option<Span>) -> Option<Diag
         | Type::TokenSequence
         | Type::Type
         | Type::Class(_)
+        | Type::Anonymous(_)
         | Type::Function(_)
         | Type::ExternFunction(_) => Some(with_primary(
             Diagnostic::error("`main` must return `I32`").with_code(MAIN_RETURN_TYPE),

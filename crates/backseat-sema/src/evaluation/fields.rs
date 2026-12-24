@@ -370,7 +370,7 @@ pub(super) fn field_at(
     }
     let type_name = db
         .type_for_handle(ty)
-        .and_then(|ty| type_name(db.program_now(), &ty))
+        .and_then(|ty| type_name(db, &ty))
         .unwrap_or_else(|| "?".to_owned());
     let pending = class.and_then(|class| db.fields_pending_on_now(class));
     let incomplete = class.is_some_and(|class| db.pending_block_now(class).is_some());

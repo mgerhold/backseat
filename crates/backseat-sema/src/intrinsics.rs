@@ -115,6 +115,21 @@ pub(crate) enum Rejection {
         /// The span of the splice, from `$(` to `)`.
         splice: Span,
     },
+    /// The value of the splice at `splice` is the anonymous type
+    /// `type_name`, which has no name to splice (`E0057`; decision
+    /// 0019-milestone-3b-plan, §15).
+    AnonymousSplice {
+        /// The printed name of the type, `class@L:C`.
+        type_name: String,
+        /// The span of the splice, from `$(` to `)`.
+        splice: Span,
+    },
+    /// The creation of an anonymous type failed (decision
+    /// 0022-factories-and-identity, §3): its diagnostic, `E0058` for a
+    /// class in a header or `E0061` for a type that contains itself, with
+    /// its primary label, to which the call-stack and site labels are
+    /// added.
+    Creation(Box<Diagnostic>),
 }
 
 /// A problem of the tokens of an `inject` call: its diagnostic with the
@@ -332,6 +347,30 @@ pub(crate) fn rejected_diagnostics(
                     diagnostic.with_secondary_label(site, "evaluated at compile time here");
             }
             diagnostic.with_help("the language has no unary minus yet")
+        }
+        Rejection::AnonymousSplice { type_name, splice } => {
+            let mut diagnostic = with_frame_labels(
+                db,
+                Diagnostic::error(format!(
+                    "the anonymous type `{type_name}` cannot be spliced: it has no name"
+                ))
+                .with_code(CANNOT_BE_SPLICED)
+                .with_primary_label_message(splice, "cannot be spliced"),
+                &error.stack,
+            );
+            if let Some(site) = site {
+                diagnostic =
+                    diagnostic.with_secondary_label(site, "evaluated at compile time here");
+            }
+            diagnostic
+        }
+        Rejection::Creation(diagnostic) => {
+            let mut diagnostic = with_frame_labels(db, *diagnostic, &error.stack);
+            if let Some(site) = site {
+                diagnostic =
+                    diagnostic.with_secondary_label(site, "evaluated at compile time here");
+            }
+            diagnostic
         }
         // Reported above.
         Rejection::FieldIndex { .. } => return Vec::new(),

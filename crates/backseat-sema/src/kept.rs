@@ -150,8 +150,8 @@ fn render(db: &Database, mut diagnostic: Diagnostic, origin: Origin) -> Diagnost
             if let Some(injector) = injector {
                 let help = match (code(&diagnostic), origin.class) {
                     (Some(UNKNOWN_TYPE), Some(class)) => {
-                        let class = type_name(db.program_now(), &Type::Class(class))
-                            .unwrap_or_else(|| "?".to_owned());
+                        let class =
+                            type_name(db, &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
                         format!("move that block before `{class}`")
                     }
                     _ => "move that block before this one".to_owned(),
@@ -192,8 +192,7 @@ fn static_function(
     let Some(class) = class else {
         return diagnostic;
     };
-    let ast = db.program_now();
-    let class_name = type_name(ast, &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
+    let class_name = type_name(db, &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
     match db.member_now(class, name) {
         Some(MemberId::Function(function)) => {
             if let Some(injector) =

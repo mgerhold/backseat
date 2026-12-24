@@ -22,6 +22,7 @@ use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, ProgramTab
 use crate::builtins::{self, Builtin};
 use crate::class;
 use crate::construct::{self, BlockOutcome, Construction};
+use crate::created::Creations;
 use crate::entry_point;
 use crate::environment::{Environment, EnvironmentInput};
 #[cfg(test)]
@@ -91,6 +92,11 @@ pub enum Definition {
     /// 0015-capability-gate, §5). It is no value: its name may only be the
     /// callee of a call.
     Intrinsic(Intrinsic),
+    /// `This` inside the anonymous class expression `ClassId` (decision
+    /// 0022-factories-and-identity, §3, §4): the type that the expression's
+    /// evaluation is creating, known only then. Used as an expression, it
+    /// is a value of type [`Type::Type`].
+    AnonymousThis(ClassId),
 }
 
 impl Definition {
@@ -102,7 +108,7 @@ impl Definition {
     #[must_use]
     pub const fn is_type(&self) -> bool {
         match self {
-            Self::BuiltinType(_) | Self::Class(_) => true,
+            Self::BuiltinType(_) | Self::Class(_) | Self::AnonymousThis(_) => true,
             Self::Function(_)
             | Self::ExternFunction(_)
             | Self::Binding(_)
@@ -119,19 +125,22 @@ impl Definition {
             Self::ExternFunction(function) => Some(Callable::Extern(*function)),
             Self::BuiltinType(_)
             | Self::Class(_)
+            | Self::AnonymousThis(_)
             | Self::Binding(_)
             | Self::Param(_)
             | Self::Intrinsic(_) => None,
         }
     }
 
-    /// The type that the name denotes, if it denotes a type: a built-in
-    /// type or a declared class.
+    /// The type that the name denotes, if it denotes a type known before
+    /// evaluation: a built-in type or a declared class. The `This` of an
+    /// anonymous class is known only while the class is created.
     pub(crate) fn as_type(&self) -> Option<Type> {
         match self {
             Self::BuiltinType(ty) => Some(ty.clone()),
             Self::Class(class) => Some(Type::Class(*class)),
-            Self::Function(_)
+            Self::AnonymousThis(_)
+            | Self::Function(_)
             | Self::ExternFunction(_)
             | Self::Binding(_)
             | Self::Param(_)
@@ -153,6 +162,15 @@ pub struct FunctionSignature {
 }
 
 impl FunctionSignature {
+    /// The signature with the parameter types `params` and the return type
+    /// `return_type`.
+    pub(crate) const fn new(params: Vec<Type>, return_type: Type) -> Self {
+        Self {
+            params,
+            return_type,
+        }
+    }
+
     /// The declared parameter types, in order; [`Type::Error`] for a
     /// parameter whose type is missing, unknown or not a type.
     #[must_use]
@@ -189,6 +207,11 @@ struct Derived {
     /// belongs to the input revision: it only grows, and the internal
     /// revisions, commits and rollbacks don't discard it.
     created: CreatedSequences,
+    /// The types that anonymous class expressions created and the creation
+    /// log (decision 0022-factories-and-identity, §3, §7). Like the type
+    /// table, they belong to the input revision and are not part of the
+    /// journal.
+    creations: Creations,
     /// The line index of the source text, or `None` if the text is too
     /// large to index.
     line_index: OnceLock<Option<LineIndex>>,
@@ -362,6 +385,17 @@ impl TypeTable {
             types.len().checked_sub(1)?
         };
         u32::try_from(index).ok().map(TypeHandle::new)
+    }
+
+    /// A new handle for a type that `make` builds from it, never shared
+    /// with another type: the handle of a type that an anonymous class
+    /// expression creates (decision 0022-factories-and-identity, §3), or
+    /// `None` if the table is full.
+    fn allocate(&self, make: &dyn Fn(TypeHandle) -> Type) -> Option<TypeHandle> {
+        let mut types = self.types.borrow_mut();
+        let handle = TypeHandle::new(u32::try_from(types.len()).ok()?);
+        types.push(make(handle));
+        Some(handle)
     }
 
     /// The type that `handle` denotes, or `None` if no type has the handle.
@@ -806,7 +840,7 @@ impl Database {
     /// handle. This query never evaluates or constructs anything.
     #[must_use]
     pub fn type_name(&self, handle: TypeHandle) -> Option<String> {
-        type_name(&self.ast, &self.type_for_handle(handle)?)
+        type_name(self, &self.type_for_handle(handle)?)
     }
 
     /// The token-sequence literal that `handle` refers to (decision
@@ -1037,7 +1071,7 @@ impl Database {
         site: EvaluationSite,
     ) -> Result<Option<Result<Value, EvaluationFailure>>, Canceled> {
         self.construct()?;
-        if !self.sites().contains(site) {
+        if !self.sites().contains(site) || !self.is_unit_site(site) {
             return Ok(None);
         }
         evaluation::evaluate_site(self, site).map(Some)
@@ -1079,7 +1113,7 @@ impl Database {
             self.sites()
                 .header(Callable::Function(function))
                 .iter()
-                .chain(self.sites().of(function))
+                .chain(self.unit_sites(function))
                 .filter_map(|&site| state.unit(site))
                 .collect::<Vec<_>>()
         };
@@ -1333,6 +1367,7 @@ impl Database {
             Definition::ExternFunction(id) => Some(DeclId::ExternFunction(id)),
             Definition::Class(id) => Some(DeclId::Class(id)),
             Definition::BuiltinType(_)
+            | Definition::AnonymousThis(_)
             | Definition::Binding(_)
             | Definition::Param(_)
             | Definition::Intrinsic(_) => None,
@@ -1419,11 +1454,7 @@ impl Database {
     /// §9).
     fn signature_type(&self, type_expr: TypeExprId) -> Type {
         let ty = self.resolve_type_now(type_expr);
-        if matches!(ty, Type::Class(_)) {
-            Type::Error
-        } else {
-            ty
-        }
+        if ty.is_class() { Type::Error } else { ty }
     }
 
     /// The signature of `function`, as the program stands now (see
@@ -1561,6 +1592,17 @@ impl Database {
         self.derived.types.handle(ty)
     }
 
+    /// A new handle for a created type that `make` builds from it (see
+    /// [`TypeTable::allocate`]).
+    pub(crate) fn allocate_type(&self, make: &dyn Fn(TypeHandle) -> Type) -> Option<TypeHandle> {
+        self.derived.types.allocate(make)
+    }
+
+    /// The created types and the creation log of the input revision.
+    pub(crate) fn creations(&self) -> &Creations {
+        &self.derived.creations
+    }
+
     /// Every type of the type table with its handle and name, in handle
     /// order.
     pub(crate) fn type_names(&self) -> Vec<(TypeHandle, String)> {
@@ -1568,7 +1610,7 @@ impl Database {
             .types
             .entries()
             .into_iter()
-            .filter_map(|(handle, ty)| Some((handle, type_name(&self.ast, &ty)?)))
+            .filter_map(|(handle, ty)| Some((handle, type_name(self, &ty)?)))
             .collect()
     }
 
@@ -1743,12 +1785,15 @@ impl Database {
     }
 
     /// The diagnostics of the compile-time-only operations that are
-    /// reachable at runtime (`E0048`, memoized). They are not errors of the
-    /// function containing the operation, so they are not part of
-    /// [`check_diagnostics`](Self::check_diagnostics).
+    /// reachable at runtime (`E0048`) and of the declared classes that
+    /// contain themselves (`E0061`, decision 0022-factories-and-identity,
+    /// §5), memoized. They are not errors of a function, so they are not
+    /// part of [`check_diagnostics`](Self::check_diagnostics); they are
+    /// found after the last block, in the constructed program.
     fn runtime_diagnostics(&self) -> &[Diagnostic] {
         self.analysis().runtime_diagnostics.get_or_init(|| {
             let mut diagnostics = runtime::diagnostics(self);
+            diagnostics.extend(crate::created::declared_cycles(self));
             sort_by_position(&mut diagnostics);
             diagnostics
         })
@@ -1798,6 +1843,26 @@ impl Database {
         self.analysis()
             .token_sequences
             .get_or_init(|| TokenSequences::collect(self))
+    }
+
+    /// The sites of the body of `function` that are evaluated as units of
+    /// their own: none for a compile-time-only function, whose `comptime`
+    /// code is evaluated per call (decision 0022-factories-and-identity,
+    /// §1), otherwise its sites in source order.
+    pub(crate) fn unit_sites(&self, function: FunctionId) -> &[EvaluationSite] {
+        if runtime::is_compile_time_only(self, function) {
+            return &[];
+        }
+        self.sites().of(function)
+    }
+
+    /// Whether the site `site` is evaluated as a unit of its own: not a
+    /// site in the body of a compile-time-only function (see
+    /// [`unit_sites`](Self::unit_sites)).
+    pub(crate) fn is_unit_site(&self, site: EvaluationSite) -> bool {
+        self.sites()
+            .function(site)
+            .is_none_or(|function| !runtime::is_compile_time_only(self, function))
     }
 
     /// The evaluation sites of the function bodies (memoized).
@@ -1863,6 +1928,9 @@ impl Database {
     ) -> Option<(&str, Option<Definition>)> {
         match self.program_now().type_expr(type_expr)? {
             TypeExpr::Name(name) => {
+                if let Some(definition) = self.body_scopes().member_name(type_expr) {
+                    return Some((name, definition.cloned()));
+                }
                 if self.body_scopes().left(type_expr).is_some() {
                     return Some((name, self.body_scopes().type_name(type_expr).cloned()));
                 }
@@ -1930,12 +1998,15 @@ pub(crate) fn span_owns_error(span: Span, diagnostic: &Diagnostic) -> bool {
         })
 }
 
-/// The name of the type `ty` of the program `ast` as diagnostics and dumps
-/// print it (decision 0020-classes-and-type-values, §11), or `None` if it
-/// has none: a function type, the error type, or a class without a name
-/// (from erroneous source).
-pub(crate) fn type_name(ast: &Ast, ty: &Type) -> Option<String> {
+/// The name of the type `ty` of the program of `db` as diagnostics and
+/// dumps print it (decision 0020-classes-and-type-values, §11; a created
+/// type `class@L:C#n`, decision 0022-factories-and-identity, §9), or `None`
+/// if it has none: a function type, the error type, or a class without a
+/// name (from erroneous source).
+pub(crate) fn type_name(db: &Database, ty: &Type) -> Option<String> {
+    let ast = db.program_now();
     match ty {
+        Type::Anonymous(handle) => db.creations().name(db, *handle, false),
         Type::I32 => Some("I32".to_owned()),
         Type::Unit => Some("Unit".to_owned()),
         Type::TokenSequence => Some("TokenSequence".to_owned()),

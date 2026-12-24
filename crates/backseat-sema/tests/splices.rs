@@ -196,7 +196,8 @@ fn a_block_injects_spliced_integers_sequences_and_type_names_that_main_calls() {
             ),
             TerminatorKind::Return
             | TerminatorKind::Call { .. }
-            | TerminatorKind::Intrinsic { .. } => None,
+            | TerminatorKind::Intrinsic { .. }
+            | TerminatorKind::Class { .. } => None,
         })
         .collect();
     assert_eq!(
@@ -514,9 +515,9 @@ function main() ~> I32 {
 #[test]
 fn a_binding_in_a_splice_at_runtime_is_e0038_and_a_parameter_at_compile_time_is_e0054() {
     let analyzed = analyze(
-        "function bound() ~> TokenSequence {
+        "function bound() ~> Unit {
     comptime let b = 1;
-    `{ $(b) }`
+    `{ $(b) }`;
 }
 
 function parameter(n: I32) ~> Unit {
@@ -528,6 +529,8 @@ function main() ~> I32 {
 }
 ",
     );
+    // `bound` is not compile-time-only: in a compile-time-only function, both would be valid
+    // (decision 0022-factories-and-identity, §11).
     assert_eq!(analyzed.codes(), ["E0038", "E0054"]);
     let [bound, parameter] = analyzed.db.diagnostics().unwrap() else {
         panic!("expected two diagnostics");

@@ -292,6 +292,17 @@ fn write_block(
             write_args(f, args, names)?;
             writeln!(f, ") on_return {target}")
         }
+        Some(TerminatorKind::Class {
+            literal,
+            step,
+            args,
+            destination,
+            target,
+        }) => {
+            write!(f, "        {destination} = class {step} {literal}(")?;
+            write_args(f, args, names)?;
+            writeln!(f, ") on_return {target}")
+        }
     }
 }
 

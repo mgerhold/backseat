@@ -1,6 +1,7 @@
 //! The semantic representation of types.
 
 use backseat_ast::{ClassId, DeclId, ExternFunctionId, FunctionId};
+use backseat_interpreter::TypeHandle;
 
 /// A type, as semantic analysis sees it.
 ///
@@ -46,6 +47,16 @@ pub enum Type {
     /// the signature has the error type there. It may be the type of a
     /// field, and its name used as an expression is a type value.
     Class(ClassId),
+    /// A type created by an evaluation of an anonymous class expression
+    /// (decision 0022-factories-and-identity, §2, §3), identified by its
+    /// handle: every evaluation creates a new type, unless the creation log
+    /// reuses the type of an earlier analysis (§7). It is printed
+    /// `class@L:C`, with `#n` if the expression created more than one type
+    /// (§9).
+    ///
+    /// Like a declared class, it has no values yet: it may be the type of a
+    /// field, and as a parameter type or return type it is `E0058`.
+    Anonymous(TypeHandle),
     /// The type of a bare function name: the function itself as a value.
     ///
     /// Each declared function has its own function type, identified by the
@@ -94,6 +105,7 @@ impl Type {
             // A class is reported as a class value (`E0058`) instead.
             Self::I32
             | Self::Class(_)
+            | Self::Anonymous(_)
             | Self::Function(_)
             | Self::ExternFunction(_)
             | Self::Error => true,
@@ -111,8 +123,16 @@ impl Type {
             | Self::TokenSequence
             | Self::Type
             | Self::Class(_)
+            | Self::Anonymous(_)
             | Self::Error => None,
         }
+    }
+
+    /// Whether this is a class type, declared or anonymous: a type with
+    /// fields and static functions, which has no values yet (decision
+    /// 0020-classes-and-type-values, §9).
+    pub(crate) const fn is_class(&self) -> bool {
+        matches!(self, Self::Class(_) | Self::Anonymous(_))
     }
 
     /// Whether values of this type exist only during compile-time

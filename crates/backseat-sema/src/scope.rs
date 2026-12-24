@@ -280,6 +280,77 @@ pub(crate) fn field_types(ast: &Ast, class: ClassId) -> Vec<(FieldId, TypeExprId
         })
 }
 
+/// The type positions of the members of the anonymous class `class` of
+/// `ast`, in member order, each with its member: the type of a field, the
+/// parameter types and then the return type of a static function (decision
+/// 0022-factories-and-identity, §3). None for a declared class.
+pub(crate) fn member_type_positions(ast: &Ast, class: ClassId) -> Vec<(MemberId, TypeExprId)> {
+    let Some(node) = ast.class(class).filter(|class| class.is_anonymous()) else {
+        return Vec::new();
+    };
+    let mut positions = Vec::new();
+    for &member in node.members() {
+        match member {
+            MemberId::Field(field) => {
+                if let Some(field) = ast.field(field) {
+                    positions.push((member, field.ty()));
+                }
+            }
+            MemberId::Function(function) => positions.extend(
+                header_types(ast, Callable::Function(function))
+                    .into_iter()
+                    .map(|type_expr| (member, type_expr)),
+            ),
+            MemberId::ComptimeBlock(_) => {}
+        }
+    }
+    positions
+}
+
+/// The static functions of the anonymous class `class` of `ast`, in member
+/// order; none for a declared class.
+pub(crate) fn anonymous_functions(ast: &Ast, class: ClassId) -> Vec<FunctionId> {
+    ast.class(class)
+        .filter(|class| class.is_anonymous())
+        .map_or_else(Vec::new, |class| {
+            class
+                .members()
+                .iter()
+                .filter_map(|&member| match member {
+                    MemberId::Function(function) => Some(function),
+                    MemberId::Field(_) | MemberId::ComptimeBlock(_) => None,
+                })
+                .collect()
+        })
+}
+
+/// The anonymous class expression whose static function `function` is, or
+/// `None` for another function.
+pub(crate) fn anonymous_class_of(ast: &Ast, function: FunctionId) -> Option<ClassId> {
+    let NodeId::Class(class) = ast.parent(function)? else {
+        return None;
+    };
+    ast.class(class)
+        .is_some_and(backseat_ast::Class::is_anonymous)
+        .then_some(class)
+}
+
+/// What `This` denotes at the node `node` of `ast` if the innermost class
+/// around it is an anonymous class expression: the type it creates
+/// (decision 0022-factories-and-identity, §4).
+pub(crate) fn anonymous_this(ast: &Ast, node: impl Into<NodeId>) -> Option<ClassId> {
+    let mut current = node.into();
+    loop {
+        if let NodeId::Class(class) = current {
+            return ast
+                .class(class)
+                .filter(|class| class.is_anonymous())
+                .map(|_| class);
+        }
+        current = ast.parent(current)?;
+    }
+}
+
 /// The declared class whose static function `function` is, or `None` for a
 /// function of the file root.
 pub(crate) fn class_of(ast: &Ast, function: FunctionId) -> Option<ClassId> {
@@ -366,13 +437,16 @@ pub(crate) fn type_position_expr(ast: &Ast, type_expr: TypeExprId) -> Option<Exp
 
 /// The expression of the type position `type_expr` of `ast` if the type
 /// position is an evaluation site: an expression that contains a call
-/// (decision 0020-classes-and-type-values, §7). A path that is not called
-/// and an anonymous class expression contain none.
+/// (decision 0020-classes-and-type-values, §7) or an anonymous class
+/// expression, which creates a type when it is evaluated (decision
+/// 0022-factories-and-identity, §2). A path that is not called contains
+/// neither.
 pub(crate) fn site_expr(ast: &Ast, type_expr: TypeExprId) -> Option<ExprId> {
     let expr = type_position_expr(ast, type_expr)?;
     ExprWalk::new(ast, expr)
         .any(|event| {
-            matches!(event, WalkEvent::Enter(id) if matches!(ast.expr(id), Some(Expr::Call { .. })))
+            matches!(event, WalkEvent::Enter(id)
+                if matches!(ast.expr(id), Some(Expr::Call { .. } | Expr::Class(_))))
         })
         .then_some(expr)
 }
@@ -471,6 +545,18 @@ pub(crate) struct BodyScopes {
     /// 0017-first-output-slice, §4): those inside an unsafe block, nested
     /// ones included.
     unsafe_exprs: HashSet<ExprId>,
+    /// What the single-name member type positions of the anonymous classes
+    /// denote, looked up in the scope of their class expression (decision
+    /// 0022-factories-and-identity, §4); `None` for an undeclared name.
+    member_names: HashMap<TypeExprId, Option<Definition>>,
+    /// The static functions of anonymous classes whose bodies are resolved
+    /// after the declarations, in the order their class expressions were
+    /// reached.
+    pending_functions: Vec<FunctionId>,
+    /// For each static function of an anonymous class, the parameters and
+    /// bindings of the enclosing code that its body cannot see, by name
+    /// (decision 0022-factories-and-identity, §4).
+    hidden: HashMap<FunctionId, HashMap<String, Definition>>,
 }
 
 /// The left side of a path (decision 0020-classes-and-type-values, §8): a
@@ -543,7 +629,31 @@ impl BodyScopes {
         for (id, _) in ast.comptime_blocks() {
             scopes.block(db, id, None);
         }
+        // The bodies of the static functions of anonymous classes, with
+        // those found in them; each class expression is reached once.
+        let mut next = 0;
+        while let Some(&function) = scopes.pending_functions.get(next) {
+            next = next.saturating_add(1);
+            scopes.anonymous_function(db, function);
+        }
         scopes
+    }
+
+    /// Resolves the names of the body of the static function `function` of
+    /// an anonymous class like the body of a function of the file root,
+    /// with `This` in scope (decision 0022-factories-and-identity, §4); its
+    /// header is resolved with its class expression.
+    fn anonymous_function(&mut self, db: &Database, function: FunctionId) {
+        let ast = db.program_now();
+        let Some(node) = ast.function(function) else {
+            return;
+        };
+        if let Some(block) = ast.block(node.body()) {
+            let params = params(ast, node);
+            let owner = Owner::Function(function);
+            self.owner_list.push(owner);
+            self.body(db, block, (owner, None), Context::Runtime, &params);
+        }
     }
 
     /// Resolves the names of the body of the compile-time block `id`, a
@@ -739,7 +849,7 @@ impl BodyScopes {
                 let start = start.or_else(|| outermost_comptime.map(NodeId::from));
                 match ast.expr(id) {
                     Some(Expr::Name(name)) => {
-                        if let Some(definition) = scope.resolve(db, name) {
+                        if let Some(definition) = scope.resolve(db, name, id.into()) {
                             if let Definition::Param(_) = definition
                                 && let Some(start) = start
                             {
@@ -766,7 +876,7 @@ impl BodyScopes {
                         );
                         match ast.type_expr(*left) {
                             Some(TypeExpr::Name(name)) => {
-                                if let Some(definition) = scope.resolve(db, name) {
+                                if let Some(definition) = scope.resolve(db, name, (*left).into()) {
                                     self.type_names.insert(*left, definition);
                                 }
                             }
@@ -781,12 +891,28 @@ impl BodyScopes {
                             Some(TypeExpr::Error) | None => {}
                         }
                     }
+                    // The single-name member type positions are resolved in
+                    // the scope of the class expression; the expressions of
+                    // the others are its children. The bodies of its static
+                    // functions are resolved later, without the names of
+                    // this scope (decision 0022-factories-and-identity, §4).
+                    Some(Expr::Class(class)) => {
+                        for (_, type_expr) in member_type_positions(ast, *class) {
+                            if let Some(TypeExpr::Name(name)) = ast.type_expr(type_expr) {
+                                let definition = scope.resolve(db, name, type_expr.into());
+                                self.member_names.insert(type_expr, definition);
+                            }
+                        }
+                        for function in anonymous_functions(ast, *class) {
+                            self.hidden.insert(function, scope.visible());
+                            self.pending_functions.push(function);
+                        }
+                    }
                     Some(
                         Expr::Call { .. }
                         | Expr::IntLiteral(_)
                         | Expr::Unit
                         | Expr::TokenSequence(_)
-                        | Expr::Class(_)
                         | Expr::Error,
                     )
                     | None => {}
@@ -913,6 +1039,20 @@ impl BodyScopes {
         self.unsafe_exprs.contains(&expr)
     }
 
+    /// What the single-name member type position `type_expr` of an
+    /// anonymous class denotes: `Some(None)` for an undeclared name, `None`
+    /// if `type_expr` is no such type position.
+    pub(crate) fn member_name(&self, type_expr: TypeExprId) -> Option<Option<&Definition>> {
+        self.member_names.get(&type_expr).map(Option::as_ref)
+    }
+
+    /// The parameter or binding named `name` of the code around the class
+    /// expression of the static function `function`, which its body cannot
+    /// see (decision 0022-factories-and-identity, §4).
+    pub(crate) fn hidden(&self, function: FunctionId, name: &str) -> Option<&Definition> {
+        self.hidden.get(&function)?.get(name)
+    }
+
     /// The node whose `comptime` starts the compile-time context of the
     /// name expression `expr`, which denotes a parameter: a `comptime`
     /// expression, a `comptime let` statement or a path. `None` if `expr` is
@@ -936,10 +1076,16 @@ struct Scope<'names, 'ast> {
 }
 
 impl Scope<'_, '_> {
-    /// What `name` denotes: `This` inside a class, then the bindings, then
-    /// the parameters, then the file's namespace and the built-in scope;
-    /// `None` if nothing declares it.
-    fn resolve(&self, db: &Database, name: &str) -> Option<Definition> {
+    /// What `name` at the node `at` denotes: `This` inside a class (the
+    /// innermost class around `at`, an anonymous one included), then the
+    /// bindings, then the parameters, then the file's namespace and the
+    /// built-in scope; `None` if nothing declares it.
+    fn resolve(&self, db: &Database, name: &str, at: NodeId) -> Option<Definition> {
+        if name == THIS
+            && let Some(class) = anonymous_this(db.program_now(), at)
+        {
+            return Some(Definition::AnonymousThis(class));
+        }
         self.this
             .filter(|_| name == THIS)
             .map(Definition::Class)
@@ -950,6 +1096,22 @@ impl Scope<'_, '_> {
             })
             .or_else(|| self.params.get(name).map(|&param| Definition::Param(param)))
             .or_else(|| db.lookup_now(name))
+    }
+
+    /// The bindings and parameters in scope by name, a binding before a
+    /// parameter of the same name.
+    fn visible(&self) -> HashMap<String, Definition> {
+        let mut visible: HashMap<String, Definition> = self
+            .params
+            .iter()
+            .map(|(&name, &param)| (name.to_owned(), Definition::Param(param)))
+            .collect();
+        visible.extend(
+            self.bindings
+                .iter()
+                .map(|(&name, &binding)| (name.to_owned(), Definition::Binding(binding))),
+        );
+        visible
     }
 }
 

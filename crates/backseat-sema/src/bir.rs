@@ -65,17 +65,19 @@
 //! including an error-recovery artifact of a syntax error in the AST, is an
 //! internal error ([`BirBuildError`]), never a panic.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use backseat_ast::{
-    ComptimeBlockId, DeclId, Expr, ExprId, ExternFunctionId, FunctionId, NodeId, ParamId, Stmt,
+    BindingId, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, ExternFunctionId, FunctionId,
+    MemberId, NodeId, ParamId, Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::Span;
 use backseat_ir::{
-    BasicBlock, BlockId, CapacityError, Constant, ExternFunction, FuncId, Function, Intrinsic,
-    LocalDecl, LocalId, Operand, Place, Program, Signature, Statement, StatementKind, Terminator,
-    TerminatorKind, ValidationError,
+    BasicBlock, BlockId, CapacityError, ClassStep, Constant, ExternFunction, FuncId, Function,
+    Intrinsic, LocalDecl, LocalId, Operand, Place, Program, Signature, Statement, StatementKind,
+    Terminator, TerminatorKind, ValidationError,
 };
 
 use crate::construct::{BlockFailure, BlockResult, block_name};
@@ -83,7 +85,8 @@ use crate::database::{Database, Definition, qualified_name};
 use crate::evaluation::{Canceled, EvaluationInternalError, EvaluationSite};
 use crate::path::path_function;
 use crate::resolve::node_span;
-use crate::scope::{Context, site_expr, static_functions};
+use crate::runtime::is_compile_time_only;
+use crate::scope::{Context, member_type_positions, site_expr, static_functions};
 use crate::ty::{Callable, Type};
 use crate::typeck::intrinsic_callee;
 
@@ -458,7 +461,7 @@ impl ProgramTable {
                 .map(backseat_ir::Type::Function),
             // Classes have no values (decision
             // 0020-classes-and-type-values, §9).
-            Type::Class(_) | Type::Error => None,
+            Type::Class(_) | Type::Anonymous(_) | Type::Error => None,
         }
     }
 
@@ -717,6 +720,17 @@ struct Builder<'db> {
     /// The local of each parameter of the function whose body is built;
     /// empty for a unit, which has no parameters.
     params: HashMap<ParamId, LocalId>,
+    /// The local that holds the type of each anonymous class expression
+    /// being built, which its `This` denotes (decision
+    /// 0022-factories-and-identity, §3).
+    this: RefCell<HashMap<ClassId, LocalId>>,
+    /// Whether the function whose body is built is compile-time-only: its
+    /// `comptime` code is evaluated per call, in its own BIR (decision
+    /// 0022-factories-and-identity, §1).
+    compile_time_only: bool,
+    /// The local of each `comptime let` binding of a compile-time-only
+    /// function's body.
+    bindings: RefCell<HashMap<BindingId, LocalId>>,
 }
 
 impl<'db> Builder<'db> {
@@ -727,6 +741,9 @@ impl<'db> Builder<'db> {
             db,
             table,
             params: HashMap::new(),
+            this: RefCell::default(),
+            compile_time_only: false,
+            bindings: RefCell::default(),
         }
     }
 
@@ -766,6 +783,7 @@ impl<'db> Builder<'db> {
             .block(function.body())
             .ok_or_else(|| missing_node(function.body()))?;
         let mut built = Body::with_params(&name, params, return_type)?;
+        self.compile_time_only = is_compile_time_only(self.db, id);
         for &statement in body.statements() {
             match self
                 .db
@@ -773,9 +791,27 @@ impl<'db> Builder<'db> {
                 .stmt(statement)
                 .ok_or_else(|| missing_node(statement))?
             {
-                // A `comptime let` statement leaves nothing in the runtime
-                // body: its value is memoized, and only later compile-time
-                // code uses it.
+                // In a compile-time-only function, a `comptime let` is
+                // evaluated per call into a local (decision
+                // 0022-factories-and-identity, §1).
+                Stmt::ComptimeLet {
+                    binding,
+                    initializer,
+                } if self.compile_time_only => {
+                    let ty = self
+                        .db
+                        .type_of_now(*initializer)
+                        .and_then(|ty| self.table.lower_type(&ty));
+                    let Some(ty) = ty else {
+                        return Err(self.untyped(*initializer));
+                    };
+                    let local = built.function.add_local(ty)?;
+                    self.expr(&mut built, *initializer, local.into())?;
+                    self.bindings.borrow_mut().insert(*binding, local);
+                }
+                // Elsewhere, a `comptime let` statement leaves nothing in the
+                // runtime body: its value is memoized, and only later
+                // compile-time code uses it.
                 Stmt::ComptimeLet { .. } => {}
                 Stmt::Expr { expr } => self.statement(&mut built, *expr)?,
             }
@@ -958,19 +994,132 @@ impl<'db> Builder<'db> {
                     span: self.span(expr),
                 })?;
             }
+            Expr::Class(class) => self.class(body, (expr, *class), destination)?,
+            // In a compile-time-only function, `comptime e` is evaluated per
+            // call: it is `e` (decision 0022-factories-and-identity, §1).
+            Expr::Comptime { operand } if self.compile_time_only => {
+                self.expr(body, *operand, destination)?;
+            }
             Expr::IntLiteral(_)
             | Expr::Name(_)
             | Expr::Comptime { .. }
             | Expr::Unit
             | Expr::TokenSequence(_)
             | Expr::Path { .. }
-            | Expr::Class(_)
             | Expr::Error => {
                 let value = self.value(expr, node)?;
                 body.assign(destination, value, self.span(expr));
             }
         }
         Ok(())
+    }
+
+    /// Appends the creation of a type by the anonymous class expression
+    /// `expr` of the class `class` into `destination` to `body` (decision
+    /// 0022-factories-and-identity, §3): the `begin` step into the local
+    /// that `This` denotes, a `member` step for each field and static
+    /// function in member order with the evaluated types of its type
+    /// positions, and the `end` step.
+    fn class(
+        &self,
+        body: &mut Body,
+        (expr, class): (ExprId, ClassId),
+        destination: Place,
+    ) -> Result<(), BuildFailure> {
+        let ast = self.db.program_now();
+        let node = ast.class(class).ok_or_else(|| missing_node(class))?;
+        let literal = self
+            .db
+            .creations()
+            .literal(class)
+            .ok_or_else(|| artifact(expr))?;
+        let span = self.span(expr);
+        let this = body.function.add_local(backseat_ir::Type::Type)?;
+        let step = |body: &mut Body, step, args, destination| -> Result<(), BuildFailure> {
+            let target = body.next_block()?;
+            body.finish(Terminator {
+                kind: TerminatorKind::Class {
+                    literal,
+                    step,
+                    args,
+                    destination,
+                    target,
+                },
+                span,
+            })?;
+            Ok(())
+        };
+        step(body, ClassStep::Begin, Vec::new(), this.into())?;
+        self.this.borrow_mut().insert(class, this);
+        let positions = member_type_positions(ast, class);
+        for (index, &member) in node.members().iter().enumerate() {
+            if let MemberId::ComptimeBlock(_) = member {
+                return Err(artifact(expr).into());
+            }
+            let mut args = vec![Operand::Copy(this.into())];
+            for &(_, type_expr) in positions.iter().filter(|(of, _)| *of == member) {
+                args.push(self.type_operand(body, type_expr)?);
+            }
+            let index = u32::try_from(index).map_err(|_| artifact(expr))?;
+            step(body, ClassStep::Member(index), args, this.into())?;
+        }
+        self.this.borrow_mut().remove(&class);
+        step(
+            body,
+            ClassStep::End,
+            vec![Operand::Copy(this.into())],
+            destination,
+        )
+    }
+
+    /// The operand of the member type position `type_expr` of an anonymous
+    /// class: the value of the definition of a single name, or of the
+    /// expression, appended to `body`.
+    fn type_operand(
+        &self,
+        body: &mut Body,
+        type_expr: TypeExprId,
+    ) -> Result<Operand, BuildFailure> {
+        match self.db.program_now().type_expr(type_expr) {
+            Some(TypeExpr::Name(_)) => {
+                let definition = self
+                    .db
+                    .resolve_type_name(type_expr)
+                    .and_then(|(_, definition)| definition)
+                    .ok_or_else(|| artifact(type_expr))?;
+                let NodeId::Class(class) = self
+                    .db
+                    .program_now()
+                    .parent(type_expr)
+                    .and_then(|member| self.db.program_now().parent(member))
+                    .and_then(|parent| match parent {
+                        NodeId::ParamList(_) => self
+                            .db
+                            .program_now()
+                            .parent(parent)
+                            .and_then(|function| self.db.program_now().parent(function)),
+                        NodeId::Function(_) => self.db.program_now().parent(parent),
+                        other => Some(other),
+                    })
+                    .ok_or_else(|| artifact(type_expr))?
+                else {
+                    return Err(artifact(type_expr).into());
+                };
+                let context = self
+                    .db
+                    .program_now()
+                    .parent(class)
+                    .and_then(|parent| match parent {
+                        NodeId::Expr(expr) => Some(self.context(expr)),
+                        _ => None,
+                    })
+                    .unwrap_or(Context::Runtime);
+                self.definition_value(definition, context)?
+                    .ok_or_else(|| artifact(type_expr).into())
+            }
+            Some(TypeExpr::Expr(expr)) => self.operand(body, *expr),
+            Some(TypeExpr::Error) | None => Err(artifact(type_expr).into()),
+        }
     }
 
     /// The operand of the argument `expr` of a call or of a splice: the
@@ -985,15 +1134,12 @@ impl<'db> Builder<'db> {
             .expr(expr)
             .ok_or_else(|| missing_node(expr))?;
         let evaluated = match node {
-            Expr::Call { .. } | Expr::Unsafe { .. } => true,
+            Expr::Call { .. } | Expr::Unsafe { .. } | Expr::Class(_) => true,
+            Expr::Comptime { .. } => self.compile_time_only,
             Expr::TokenSequence(tokens) => !tokens.splices().is_empty(),
-            Expr::IntLiteral(_)
-            | Expr::Name(_)
-            | Expr::Comptime { .. }
-            | Expr::Unit
-            | Expr::Path { .. }
-            | Expr::Class(_)
-            | Expr::Error => false,
+            Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Path { .. } | Expr::Error => {
+                false
+            }
         };
         if evaluated {
             let ty = self
@@ -1045,10 +1191,9 @@ impl<'db> Builder<'db> {
                     .ok_or(BirBuildError::MissingTokenSequenceHandle { expr })?;
                 Ok(Constant::TokenSequence(handle).into())
             }
-            // Calls and unsafe blocks are built by `expr`, which never asks
-            // for their value. A path that is not called is not supported
-            // yet (`E0023`), and anonymous classes are checked by #337;
-            // until then, they are treated like errors.
+            // Calls, unsafe blocks and class expressions are built by
+            // `expr`, which never asks for their value. A path that is not
+            // called is not supported yet (`E0023`).
             Expr::Call { .. }
             | Expr::Unsafe { .. }
             | Expr::Path { .. }
@@ -1067,24 +1212,49 @@ impl<'db> Builder<'db> {
     /// a runtime context, and a parameter none in a compile-time context or
     /// outside its function's body: type checking reports both.
     fn name_value(&self, expr: ExprId) -> Result<Operand, BuildFailure> {
-        match self.db.resolve_name_now(expr) {
-            Some(Definition::Function(function)) => {
-                Ok(Constant::Function(self.table.func_id(function)?).into())
+        let definition = self
+            .db
+            .resolve_name_now(expr)
+            .ok_or(BirBuildError::NameAsValue { expr })?;
+        self.definition_value(definition, self.context(expr))?
+            .ok_or_else(|| BirBuildError::NameAsValue { expr }.into())
+    }
+
+    /// The operand of a name that denotes `definition` in the context
+    /// `context` (see [`name_value`](Self::name_value)), or `None` for a
+    /// name that is no value there. The `This` of an anonymous class is the
+    /// local of the type being created.
+    fn definition_value(
+        &self,
+        definition: Definition,
+        context: Context,
+    ) -> Result<Option<Operand>, BuildFailure> {
+        Ok(Some(match definition {
+            Definition::Function(function) => {
+                Constant::Function(self.table.func_id(function)?).into()
             }
-            Some(Definition::ExternFunction(function)) => {
-                Ok(Constant::Function(self.table.callable_id(Callable::Extern(function))?).into())
+            Definition::ExternFunction(function) => {
+                Constant::Function(self.table.callable_id(Callable::Extern(function))?).into()
             }
-            Some(Definition::Param(param)) => {
-                let local = self
+            Definition::Param(param) => {
+                let Some(local) = self
                     .params
                     .get(&param)
-                    .filter(|_| self.context(expr) == Context::Runtime)
-                    .ok_or(BirBuildError::NameAsValue { expr })?;
-                Ok(Operand::Copy((*local).into()))
+                    .filter(|_| context == Context::Runtime || self.compile_time_only)
+                else {
+                    return Ok(None);
+                };
+                Operand::Copy((*local).into())
             }
-            Some(Definition::Binding(binding)) => {
-                if self.context(expr) != Context::CompileTime {
-                    return Err(BirBuildError::NameAsValue { expr }.into());
+            Definition::Binding(binding) if self.compile_time_only => {
+                match self.bindings.borrow().get(&binding) {
+                    Some(&local) => Operand::Copy(local.into()),
+                    None => return Ok(None),
+                }
+            }
+            Definition::Binding(binding) => {
+                if context != Context::CompileTime {
+                    return Ok(None);
                 }
                 let site = self
                     .db
@@ -1094,22 +1264,24 @@ impl<'db> Builder<'db> {
                     .db
                     .memoized_value(site)
                     .ok_or(BuildFailure::MissingValue)?;
-                Ok(Constant::from(value).into())
+                Constant::from(value).into()
             }
             // A type name is a type value in every context (decision
             // 0020-classes-and-type-values, §6); its use at runtime is
             // reported by `E0048`, which is no error of the function.
-            Some(definition @ (Definition::BuiltinType(_) | Definition::Class(_))) => {
-                let handle = definition
-                    .as_type()
-                    .and_then(|ty| self.db.type_handle(&ty))
-                    .ok_or(BirBuildError::NameAsValue { expr })?;
-                Ok(Constant::Type(handle).into())
+            Definition::BuiltinType(_) | Definition::Class(_) => {
+                let Some(handle) = definition.as_type().and_then(|ty| self.db.type_handle(&ty))
+                else {
+                    return Ok(None);
+                };
+                Constant::Type(handle).into()
             }
-            Some(Definition::Intrinsic(_)) | None => {
-                Err(BirBuildError::NameAsValue { expr }.into())
-            }
-        }
+            Definition::AnonymousThis(class) => match self.this.borrow().get(&class) {
+                Some(&local) => Operand::Copy(local.into()),
+                None => return Ok(None),
+            },
+            Definition::Intrinsic(_) => return Ok(None),
+        }))
     }
 
     /// The context of the expression `expr`; an expression outside every

@@ -673,7 +673,8 @@ fn an_injected_extern_declaration_is_checked_like_a_declaration_of_the_file() {
             TerminatorKind::Call { callee, .. } => Some(callee.to_string()),
             TerminatorKind::Return
             | TerminatorKind::Intrinsic { .. }
-            | TerminatorKind::Splice { .. } => None,
+            | TerminatorKind::Splice { .. }
+            | TerminatorKind::Class { .. } => None,
         })
         .collect();
     assert_eq!(callees, ["const fn0"]);

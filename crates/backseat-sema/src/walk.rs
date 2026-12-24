@@ -9,6 +9,8 @@
 
 use backseat_ast::{Ast, Expr, ExprId, Stmt};
 
+use crate::scope::{member_type_positions, type_position_expr};
+
 /// An event of an [`ExprWalk`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum WalkEvent {
@@ -31,7 +33,9 @@ pub(crate) enum WalkEvent {
 /// call, then its arguments; the operand of a `comptime` expression; the
 /// expressions of the statements of an unsafe block, then its tail
 /// (decision 0017-first-output-slice, §5); the expressions of the splices
-/// of a token-sequence literal (decision 0021-reflection, §4). A `comptime let` statement in an
+/// of a token-sequence literal (decision 0021-reflection, §4); the
+/// expressions of the member type positions of an anonymous class, in
+/// member order (decision 0022-factories-and-identity, §3). A `comptime let` statement in an
 /// unsafe block, which the parser rejects and lowering never produces, is
 /// not visited. An ID
 /// that does not denote an expression of the AST (from erroneous source) is
@@ -118,16 +122,25 @@ impl Iterator for ExprWalk<'_> {
                             .map(|splice| WalkEvent::Enter(splice.expr())),
                     );
                 }
-                // Anonymous classes are checked by #337; until then, they
-                // have no children in the walk. The left side of a path is a
-                // type position, which the scopes walk as an owner of its
-                // own.
+                // The expressions of the type positions of the members of an
+                // anonymous class, in member order: they are evaluated as
+                // part of its creation (decision 0022-factories-and-identity,
+                // §3). The bodies of its static functions are not.
+                Some(Expr::Class(class)) => {
+                    let children: Vec<ExprId> = member_type_positions(self.ast, *class)
+                        .into_iter()
+                        .filter_map(|(_, type_expr)| type_position_expr(self.ast, type_expr))
+                        .collect();
+                    self.pending
+                        .extend(children.iter().rev().map(|&child| WalkEvent::Enter(child)));
+                }
+                // The left side of a path is a type position, which the
+                // scopes walk as an owner of its own.
                 Some(
                     Expr::IntLiteral(_)
                     | Expr::Name(_)
                     | Expr::Unit
                     | Expr::Path { .. }
-                    | Expr::Class(_)
                     | Expr::Error,
                 )
                 | None => {}

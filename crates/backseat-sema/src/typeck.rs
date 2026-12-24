@@ -20,18 +20,19 @@
 use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
-    ArgumentList, Block, ComptimeBlockId, Expr, ExprId, ExternFunction, Function, FunctionId,
-    IntValue, NodeId, Param, Splice, Stmt, TypeExprId,
+    ArgumentList, Block, ClassId, ComptimeBlockId, Expr, ExprId, ExternFunction, Function,
+    FunctionId, IntValue, NodeId, Param, Splice, Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
 
-use crate::database::{Database, Definition, span_owns_error, type_name};
+use crate::database::{Database, Definition, type_name};
 use crate::intrinsics::CANNOT_BE_SPLICED;
 use crate::path;
 use crate::resolve::{callable_name, callable_name_span, check_name_use, node_span, with_primary};
-use crate::scope::{Context, Owner, site_expr, type_position_expr};
+use crate::runtime::in_compile_time_only;
+use crate::scope::{Context, Owner, member_type_positions, site_expr, type_position_expr};
 use crate::ty::{Callable, Type};
 use crate::walk::{ExprWalk, WalkEvent};
 
@@ -49,9 +50,6 @@ const NOT_CALLABLE: &str = "E0011";
 const MISMATCHED_TYPES: &str = "E0012";
 /// Code of the diagnostic for a body without a tail expression.
 const MISSING_TAIL_EXPRESSION: &str = "E0013";
-/// Code of the diagnostic for a construct that is not supported yet: in
-/// semantic analysis, anonymous class expressions until #337.
-const NOT_SUPPORTED: &str = "E0023";
 /// Code of the diagnostic for a transfer of a value that is not `I32` to
 /// runtime.
 const INELIGIBLE_TRANSFER: &str = "E0039";
@@ -141,23 +139,33 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                 // A name that denotes a type is a value of type `Type`
                 // (decision 0020-classes-and-type-values, §6), in every
                 // context; its use at runtime is reported by `E0048`.
-                Some(Definition::BuiltinType(_) | Definition::Class(_)) => Type::Type,
+                Some(
+                    Definition::BuiltinType(_)
+                    | Definition::Class(_)
+                    | Definition::AnonymousThis(_),
+                ) => Type::Type,
                 Some(Definition::ExternFunction(function)) => Type::ExternFunction(function),
                 // A binding used at runtime is reported by `check_body`. The
                 // initializer of a binding is a root that precedes every use
                 // of it, so its type is inferred first.
-                Some(Definition::Binding(binding)) if is_compile_time(db, id) => db
-                    .body_scopes()
-                    .initializer(binding)
-                    .and_then(|initializer| db.type_of_now(initializer))
-                    .unwrap_or(Type::Error),
+                Some(Definition::Binding(binding))
+                    if is_compile_time(db, id) || in_compile_time_only(db, id) =>
+                {
+                    db.body_scopes()
+                        .initializer(binding)
+                        .and_then(|initializer| db.type_of_now(initializer))
+                        .unwrap_or(Type::Error)
+                }
                 // A parameter is a runtime value; one used at compile time is
                 // reported by `check_body`. Its type is its declared type,
                 // the error type if that is erroneous.
-                Some(Definition::Param(param)) if !is_compile_time(db, id) => db
-                    .program_now()
-                    .param(param)
-                    .map_or(Type::Error, |param| db.resolve_type_now(param.ty())),
+                Some(Definition::Param(param))
+                    if !is_compile_time(db, id) || in_compile_time_only(db, id) =>
+                {
+                    db.program_now()
+                        .param(param)
+                        .map_or(Type::Error, |param| db.resolve_type_now(param.ty()))
+                }
                 // An intrinsic is no value; a call of it has the intrinsic's
                 // return type.
                 Some(Definition::Binding(_) | Definition::Param(_) | Definition::Intrinsic(_))
@@ -181,9 +189,10 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             Some(Expr::Path { .. }) => {
                 path::path_function(db, id).map_or(Type::Error, Type::Function)
             }
-            // Anonymous classes are not supported yet (`E0023`, reported by
-            // `check_expr`) until #337.
-            Some(Expr::Class(_) | Expr::Error) | None => Type::Error,
+            // An anonymous class expression creates a type (decision
+            // 0022-factories-and-identity, §2).
+            Some(Expr::Class(_)) => Type::Type,
+            Some(Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -202,6 +211,7 @@ pub(crate) fn intrinsic_callee(db: &Database, callee: ExprId) -> Option<Intrinsi
             | Definition::ExternFunction(_)
             | Definition::BuiltinType(_)
             | Definition::Class(_)
+            | Definition::AnonymousThis(_)
             | Definition::Binding(_)
             | Definition::Param(_),
         )
@@ -240,9 +250,11 @@ fn call_type(db: &Database, callee: Option<&Type>) -> Type {
 /// by the parser) and transparent: it has its operand's type. Otherwise it
 /// is a transfer to runtime, which only `I32` values can cross; the transfer
 /// of any other value, a `Unit` value, a token sequence or a type included
-/// (reported by [`check_body`]), has the error type.
+/// (reported by [`check_body`]), has the error type. In the body of a
+/// compile-time-only function, whose `comptime` code is evaluated per call,
+/// it has its operand's type (decision 0022-factories-and-identity, §1).
 fn comptime_type(db: &Database, id: ExprId, operand: Type) -> Type {
-    if is_compile_time(db, id) {
+    if is_compile_time(db, id) || in_compile_time_only(db, id) {
         return operand;
     }
     match operand {
@@ -251,6 +263,7 @@ fn comptime_type(db: &Database, id: ExprId, operand: Type) -> Type {
         | Type::TokenSequence
         | Type::Type
         | Type::Class(_)
+        | Type::Anonymous(_)
         | Type::Function(_)
         | Type::ExternFunction(_)
         | Type::Error => Type::Error,
@@ -372,7 +385,7 @@ pub(crate) fn check_type_position(
     let found = match ty {
         Type::Type | Type::Error => return,
         Type::Function(_) | Type::ExternFunction(_) => describe(db, &ty),
-        Type::I32 | Type::Unit | Type::TokenSequence | Type::Class(_) => {
+        Type::I32 | Type::Unit | Type::TokenSequence | Type::Class(_) | Type::Anonymous(_) => {
             format!("a value of type {}", describe(db, &ty))
         }
     };
@@ -543,8 +556,8 @@ fn closing_brace_span(db: &Database, function: &Function) -> Option<Span> {
 /// Reports the problems of the expression `root` and its subexpressions:
 /// unresolved names, intrinsics used as values, parameters used at compile
 /// time, out-of-range literals, calls of values that are not functions,
-/// wrong argument counts, arguments of the wrong type, and paths and
-/// anonymous class expressions, which are not supported yet.
+/// wrong argument counts, arguments of the wrong type, paths, and the
+/// member type positions of anonymous class expressions.
 ///
 /// The problems are reported in a pre-order walk, at the `Enter` event of
 /// each expression. The [`ExprWalk`] does not recurse, so deeply nested
@@ -595,14 +608,7 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             // type position of its own; its problems are reported with the
             // path's.
             Some(Expr::Path { .. }) => path::check(db, id, diagnostics),
-            // An anonymous class with a syntax error of its own is reported
-            // only by that error (owner review of #352).
-            Some(Expr::Class(_)) if !has_syntax_error(db, id) => diagnostics.push(with_primary(
-                Diagnostic::error("anonymous classes are not supported yet")
-                    .with_code(NOT_SUPPORTED),
-                keyword_span(db, id.into(), "class"),
-                "not supported yet",
-            )),
+            Some(Expr::Class(class)) => check_members(db, *class, diagnostics),
             Some(Expr::TokenSequence(tokens)) => {
                 diagnostics.extend(
                     tokens
@@ -611,8 +617,50 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                         .filter_map(|splice| check_splice(db, splice)),
                 );
             }
-            Some(Expr::Unsafe { .. } | Expr::Unit | Expr::Class(_) | Expr::Error) | None => {}
+            Some(Expr::Unsafe { .. } | Expr::Unit | Expr::Error) | None => {}
         }
+    }
+}
+
+/// Reports the problems of the member type positions of the anonymous
+/// class `class` that do not depend on values (decision
+/// 0022-factories-and-identity, §2): a single name that denotes no type
+/// (`E0006`, `E0007`) and an expression whose value is not a type
+/// (`E0007`). The names were looked up in the scope of the class
+/// expression (§4); the expressions are its children, checked with it.
+fn check_members(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic>) {
+    let ast = db.program_now();
+    for (_, type_expr) in member_type_positions(ast, class) {
+        let span = node_span(db, type_expr.into());
+        let found = match ast.type_expr(type_expr) {
+            Some(TypeExpr::Name(_)) => match db.resolve_type_name(type_expr) {
+                Some((_, Some(Definition::Binding(binding)))) => db
+                    .body_scopes()
+                    .initializer(binding)
+                    .and_then(|initializer| db.type_of_now(initializer)),
+                Some((_, Some(Definition::Param(param)))) => ast
+                    .param(param)
+                    .map(|param| db.resolve_type_now(param.ty())),
+                _ => {
+                    crate::resolve::check_type(db, type_expr, diagnostics);
+                    None
+                }
+            },
+            Some(TypeExpr::Expr(expr)) => db.type_of_now(*expr),
+            Some(TypeExpr::Error) | None => None,
+        };
+        let Some(found) = found.filter(|ty| !matches!(ty, Type::Type | Type::Error)) else {
+            continue;
+        };
+        let found = match found {
+            Type::Function(_) | Type::ExternFunction(_) => describe(db, &found),
+            _ => format!("a value of type {}", describe(db, &found)),
+        };
+        diagnostics.push(with_primary(
+            Diagnostic::error(format!("expected a type, found {found}")).with_code(NOT_A_TYPE),
+            span,
+            "expected a type",
+        ));
     }
 }
 
@@ -631,7 +679,7 @@ fn check_splice(db: &Database, splice: &Splice) -> Option<Diagnostic> {
                 describe(db, &ty)
             )
         }
-        Type::Unit | Type::Class(_) => format!(
+        Type::Unit | Type::Class(_) | Type::Anonymous(_) => format!(
             "a value of type {} cannot be spliced into a token sequence",
             describe(db, &ty)
         ),
@@ -644,15 +692,6 @@ fn check_splice(db: &Database, splice: &Splice) -> Option<Diagnostic> {
     Some(diagnostic.with_note("only `I32`, `TokenSequence` and named types can be spliced"))
 }
 
-/// Whether a syntax diagnostic lies within the expression `id`.
-fn has_syntax_error(db: &Database, id: ExprId) -> bool {
-    node_span(db, id.into()).is_some_and(|span| {
-        db.syntax_diagnostics()
-            .iter()
-            .any(|diagnostic| span_owns_error(span, diagnostic))
-    })
-}
-
 /// The diagnostic for the compile-time expression `id` with the operand
 /// `operand` if it transfers a value that is not `I32` to runtime (decision
 /// 0009-compile-time-expressions, §8).
@@ -660,7 +699,7 @@ fn has_syntax_error(db: &Database, id: ExprId) -> bool {
 /// A nested compile-time expression is in a compile-time context already and
 /// transfers nothing.
 fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnostic> {
-    if is_compile_time(db, id) {
+    if is_compile_time(db, id) || in_compile_time_only(db, id) {
         return None;
     }
     let ty = db.type_of_now(operand)?;
@@ -669,6 +708,7 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
         | Type::TokenSequence
         | Type::Type
         | Type::Class(_)
+        | Type::Anonymous(_)
         | Type::Function(_)
         | Type::ExternFunction(_) => Some(
             with_primary(
@@ -717,7 +757,12 @@ fn check_call_through_binding(db: &Database, callee: ExprId) -> Option<Diagnosti
 fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
     let ty = db.type_of_now(callee)?;
     match ty {
-        Type::I32 | Type::Unit | Type::TokenSequence | Type::Type | Type::Class(_) => {
+        Type::I32
+        | Type::Unit
+        | Type::TokenSequence
+        | Type::Type
+        | Type::Class(_)
+        | Type::Anonymous(_) => {
             let diagnostic = with_primary(
                 Diagnostic::error(format!(
                     "`{}` of type {} is not callable",
@@ -950,9 +995,13 @@ fn mismatched_arguments(
 /// static function (``function `Point::seen` ``).
 pub(crate) fn describe(db: &Database, ty: &Type) -> String {
     match ty {
-        Type::I32 | Type::Unit | Type::TokenSequence | Type::Type | Type::Class(_) => {
-            type_name(db.program_now(), ty)
-                .map_or_else(|| "a class".to_owned(), |name| format!("`{name}`"))
+        Type::I32
+        | Type::Unit
+        | Type::TokenSequence
+        | Type::Type
+        | Type::Class(_)
+        | Type::Anonymous(_) => {
+            type_name(db, ty).map_or_else(|| "a class".to_owned(), |name| format!("`{name}`"))
         }
         Type::Function(function) => db.function_name_now(*function).map_or_else(
             || "a function".to_owned(),
@@ -972,7 +1021,7 @@ pub(crate) fn describe(db: &Database, ty: &Type) -> String {
 /// The span of the keyword `keyword` that starts the node `node`: the
 /// start of its span if its source text starts with the keyword, otherwise
 /// (for a node without source text) its whole span.
-fn keyword_span(db: &Database, node: NodeId, keyword: &str) -> Option<Span> {
+pub(crate) fn keyword_span(db: &Database, node: NodeId, keyword: &str) -> Option<Span> {
     let span = node_span(db, node)?;
     if !db
         .source_text_of(span)
