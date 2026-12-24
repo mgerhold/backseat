@@ -41,21 +41,24 @@
 //! errors.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use backseat_ast::{Ast, AstError, ComptimeBlockId, DeclId, NodeId, Provenance, comptime_name};
+use backseat_ast::{
+    Ast, AstError, ComptimeBlockId, DeclId, FieldId, MemberId, NodeId, Provenance, comptime_name,
+};
 use backseat_base::{Span, TextRange, TextSize};
-use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
+use backseat_diagnostics::{Diagnostic, Severity};
 use backseat_ir::Function;
 
 use crate::database::{Database, naming_decls, span_owns_error};
 use crate::evaluation::{self, BlockRunResult, Canceled, EvaluationInternalError};
 use crate::inject::{injected_at, injected_functions, label_injected};
 use crate::naming;
-use crate::resolve::{UNRESOLVED_NAME, node_span};
+use crate::resolve::node_span;
 use crate::scope::Owner;
+use crate::ty::Type;
 use crate::typeck;
 
 /// The keyword that starts a compile-time block.
@@ -179,6 +182,45 @@ pub enum BlockFailure {
     Internal(EvaluationInternalError),
 }
 
+/// What the running block injected last, after which its next injection
+/// is inserted: a declaration of the file root, or a member of its class
+/// (decision 0021-reflection, §11).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Injection {
+    /// A declaration of the file root.
+    Decl(DeclId),
+    /// A member of the block's class.
+    Member(MemberId),
+}
+
+/// The record of a field's fixed type (decision 0021-reflection, §9).
+#[derive(Clone, Debug)]
+pub(crate) struct FieldRecord {
+    /// The fixed type, the error type if fixing it failed.
+    pub(crate) ty: Type,
+    /// The diagnostics of the fixing within the field's type position
+    /// (`E0006`, `E0007`, a failed evaluation, `E0041`), reported with the
+    /// constructed program.
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    /// The other diagnostics of the checks and evaluations that the fixing
+    /// requested, kept for the report after the last block (owner
+    /// preference 2 on #336).
+    pub(crate) kept: Vec<Diagnostic>,
+    /// The evaluation unit `type@L:C` of a site, if it was built.
+    pub(crate) unit: Option<Rc<Function>>,
+    /// The number of blocks that had finished when the type was fixed.
+    pub(crate) point: usize,
+}
+
+/// One step of the construction walk (decision 0021-reflection, §9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    /// Run a compile-time block.
+    Block(ComptimeBlockId),
+    /// Fix the type of a written field.
+    Field(FieldId),
+}
+
 /// The record of the action "construct the program" in one revision.
 #[derive(Default, Debug)]
 pub(crate) struct Construction {
@@ -195,12 +237,21 @@ pub(crate) struct Construction {
     /// The last declaration that the running block injected, after which
     /// its next injection is inserted (decision
     /// 0014-transactions-and-compile-time-blocks, §8, step 3).
-    last_injected: Cell<Option<DeclId>>,
-    /// The spans of the tokens of each injected declaration that lie
-    /// outside its own span, taken over from other literals (decision
+    last_injected: Cell<Option<Injection>>,
+    /// The spans of the tokens of each injected declaration or member that
+    /// lie outside its own span, taken over from other literals (decision
     /// 0021-reflection, §8), so that diagnostics there get the injection
     /// labels too.
-    foreign_spans: RefCell<HashMap<DeclId, Vec<Span>>>,
+    foreign_spans: RefCell<HashMap<NodeId, Vec<Span>>>,
+    /// The record of each field whose type is fixed (decision
+    /// 0021-reflection, §9).
+    fields: RefCell<HashMap<FieldId, FieldRecord>>,
+    /// While a block's transaction is active, the fields recorded in it,
+    /// whose records a rollback discards.
+    field_journal: RefCell<Option<Vec<FieldId>>>,
+    /// The fields on a cycle of fixings that are still being fixed, with
+    /// the diagnostic `E0041` at the one that reports it.
+    cycles: RefCell<HashMap<FieldId, Option<Diagnostic>>>,
     /// The constructed program and the outcomes of all blocks, once the
     /// action has run to its end.
     finished: OnceLock<(Ast, Vec<BlockOutcome>)>,
@@ -236,35 +287,95 @@ impl Construction {
             .map_or_else(|| self.outcomes.borrow().clone(), <[_]>::to_vec)
     }
 
-    /// The last declaration that the running block injected, if it injected
-    /// one.
-    pub(crate) const fn last_injected(&self) -> Option<DeclId> {
+    /// The last declaration or member that the running block injected, if
+    /// it injected one.
+    pub(crate) const fn last_injected(&self) -> Option<Injection> {
         self.last_injected.get()
     }
 
-    /// Records `decl` as the last declaration that the running block
-    /// injected.
-    pub(crate) fn set_last_injected(&self, decl: DeclId) {
-        self.last_injected.set(Some(decl));
+    /// Records `injection` as the last declaration or member that the
+    /// running block injected.
+    pub(crate) fn set_last_injected(&self, injection: Injection) {
+        self.last_injected.set(Some(injection));
     }
 
     /// Records the spans `spans` of the tokens of the injected declaration
-    /// `decl` that lie outside its own span.
-    pub(crate) fn set_foreign_spans(&self, decl: DeclId, spans: Vec<Span>) {
+    /// or member `node` that lie outside its own span.
+    pub(crate) fn set_foreign_spans(&self, node: NodeId, spans: Vec<Span>) {
         if !spans.is_empty() {
-            self.foreign_spans.borrow_mut().insert(decl, spans);
+            self.foreign_spans.borrow_mut().insert(node, spans);
         }
     }
 
-    /// The spans of the tokens of the injected declaration `decl` that lie
-    /// outside its own span (see
+    /// The spans of the tokens of the injected declaration or member `node`
+    /// that lie outside its own span (see
     /// [`set_foreign_spans`](Self::set_foreign_spans)).
-    pub(crate) fn foreign_spans(&self, decl: DeclId) -> Vec<Span> {
+    pub(crate) fn foreign_spans(&self, node: NodeId) -> Vec<Span> {
         self.foreign_spans
             .borrow()
-            .get(&decl)
+            .get(&node)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Whether the block `block` has finished: it has an outcome, or the
+    /// action has run to its end (decision 0021-reflection, §10).
+    pub(crate) fn is_finished(&self, block: ComptimeBlockId) -> bool {
+        self.finished.get().is_some()
+            || self
+                .outcomes
+                .borrow()
+                .iter()
+                .any(|outcome| outcome.block == block)
+    }
+
+    /// The number of blocks that have finished so far.
+    pub(crate) fn point(&self) -> usize {
+        self.finished
+            .get()
+            .map_or_else(|| self.outcomes.borrow().len(), |(_, outcomes)| outcomes.len())
+    }
+
+    /// The record of the field `field`, if its type is fixed.
+    pub(crate) fn field_record(&self, field: FieldId) -> Option<FieldRecord> {
+        self.fields.borrow().get(&field).cloned()
+    }
+
+    /// Records `record` for the field `field`, in the active transaction if
+    /// there is one.
+    pub(crate) fn record_field(&self, field: FieldId, record: FieldRecord) {
+        self.fields.borrow_mut().insert(field, record);
+        if let Some(journal) = self.field_journal.borrow_mut().as_mut() {
+            journal.push(field);
+        }
+    }
+
+    /// Records the fields `fields` as a cycle of fixings, with its
+    /// diagnostic at the first of them.
+    pub(crate) fn mark_cycle(&self, fields: &[FieldId], diagnostic: Diagnostic) {
+        let mut cycles = self.cycles.borrow_mut();
+        let mut diagnostic = Some(diagnostic);
+        for &field in fields {
+            cycles.entry(field).or_insert_with(|| diagnostic.take());
+        }
+    }
+
+    /// If the field `field` is on a cycle of fixings, ends that and returns
+    /// the cycle's diagnostic if it reports it.
+    pub(crate) fn forget_cycle(&self, field: FieldId) -> Option<Option<Diagnostic>> {
+        self.cycles.borrow_mut().remove(&field)
+    }
+
+    /// Ends the field records of a block's transaction: keeps them on
+    /// commit and discards them on rollback (decision 0021-reflection, §9).
+    fn end_field_records(&self, commit: bool) {
+        let journal = self.field_journal.borrow_mut().take().unwrap_or_default();
+        if !commit {
+            let mut fields = self.fields.borrow_mut();
+            for field in journal {
+                fields.remove(&field);
+            }
+        }
     }
 
     /// Applies `edit` to the program store while the action runs, or
@@ -325,23 +436,63 @@ pub(crate) fn construct(db: &Database) -> Result<(), Canceled> {
 fn run_blocks(db: &Database) -> Result<(), Canceled> {
     let construction = db.construction();
     construction.with_store(db, |_| ());
-    let done = construction.outcomes.borrow().len();
-    let blocks: Vec<ComptimeBlockId> = db.ast().comptime_blocks().map(|(id, _)| id).collect();
-    for &block in blocks.get(done..).unwrap_or_default() {
-        let outcome = run_block(db, block)?;
-        construction.outcomes.borrow_mut().push(outcome);
+    for step in walk(db.ast()) {
+        match step {
+            Step::Block(block) => {
+                if construction.is_finished(block) {
+                    continue;
+                }
+                let outcome = run_block(db, block)?;
+                construction.outcomes.borrow_mut().push(outcome);
+                // The block has finished: the state of its class moves on
+                // (decision 0021-reflection, §10).
+                db.advance_internal_revision();
+            }
+            Step::Field(field) => {
+                evaluation::fix_field_at_root(db, field)?;
+            }
+        }
     }
     let program = construction.store.borrow_mut().take().map_or_else(
         || db.ast().clone(),
         |store| Rc::try_unwrap(store).unwrap_or_else(|shared| (*shared).clone()),
     );
-    let outcomes = report_kept(db, &program, construction.outcomes.take());
+    let outcomes = construction.outcomes.take();
     // The action runs to its end once per revision; `finished` is empty.
     let _ = construction.finished.set((program, outcomes));
     // The analysis of the constructed program starts empty (see
     // `Database::program_now`); advancing keeps the chain consistent.
     db.advance_internal_revision();
     Ok(())
+}
+
+/// The steps of the construction walk of the input `ast` (decision
+/// 0021-reflection, §9): the declarations in source order, a module-level
+/// block run, a declared class walked in member order, each written field
+/// fixed and each class-level block run; functions and extern declarations
+/// are skipped.
+fn walk(ast: &Ast) -> Vec<Step> {
+    let mut steps = Vec::new();
+    for decl in ast.decls() {
+        match decl {
+            DeclId::ComptimeBlock(block) => steps.push(Step::Block(block)),
+            DeclId::Class(class) => {
+                let members = ast
+                    .class(class)
+                    .filter(|class| !class.is_anonymous())
+                    .map_or(&[][..], backseat_ast::Class::members);
+                for &member in members {
+                    match member {
+                        MemberId::Field(field) => steps.push(Step::Field(field)),
+                        MemberId::ComptimeBlock(block) => steps.push(Step::Block(block)),
+                        MemberId::Function(_) => {}
+                    }
+                }
+            }
+            DeclId::Function(_) | DeclId::ExternFunction(_) => {}
+        }
+    }
+    steps
 }
 
 /// Checks, runs and finishes the block `block` (see the
@@ -375,6 +526,7 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
         .any(|diagnostic| diagnostic.severity() == Severity::Error)
         || block_has_own_syntax_errors(db, block);
     if has_errors {
+        outcome.kept = kept_diagnostics(db, block, &outcome.diagnostics);
         return Ok(outcome);
     }
 
@@ -393,6 +545,7 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
     #[cfg(test)]
     construction.runs.borrow_mut().push(block);
     construction.last_injected.set(None);
+    construction.field_journal.replace(Some(Vec::new()));
     let run = evaluation::run_block(db, block, &name);
     outcome.unit = run.unit;
     let commit = matches!(run.result, BlockRunResult::Succeeded);
@@ -405,11 +558,10 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
             Err(Canceled) => canceled = true,
         }
     }
-    if matches!(
-        run.result,
-        BlockRunResult::Failed(_) | BlockRunResult::NotPerformed
-    ) {
-        outcome.kept = kept_diagnostics(db, block);
+    match &run.result {
+        BlockRunResult::Failed(own) => outcome.kept = kept_diagnostics(db, block, own),
+        BlockRunResult::NotPerformed => outcome.kept = kept_diagnostics(db, block, &[]),
+        BlockRunResult::Succeeded | BlockRunResult::Internal(_) | BlockRunResult::Canceled => {}
     }
     let finished = if commit {
         construction
@@ -420,6 +572,7 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
             .with_store(db, Ast::roll_back)
             .map(|rolled_back| rolled_back.detached)
     };
+    construction.end_field_records(commit);
     // Commit and rollback discard everything derived in the transaction
     // (decision 0014-transactions-and-compile-time-blocks, §5).
     db.advance_internal_revision();
@@ -451,18 +604,20 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
     Ok(outcome)
 }
 
-/// The `E0005` diagnostics of the checks of the functions whose BIR the
-/// run of the block `block` requested in the current internal revision
-/// (decision 0016-token-sequences-and-inject, §8), and of the header sites
-/// that its check or run evaluated, except those of the functions that the
-/// block injected, which [`detached_diagnostics`] reports.
+/// The error diagnostics of the checks of the functions whose BIR the run
+/// of the block `block` requested in the current internal revision, of the
+/// header sites that its check or run evaluated, and of the evaluations
+/// nested in its run, except those of the code that the block injected,
+/// which [`detached_diagnostics`] reports, and `own`, the block's own
+/// (owner preference 2 on #336, extending decision
+/// 0016-token-sequences-and-inject, §8).
 ///
 /// A request for a function with errors fails the run, so the functions
-/// with `E0005` diagnostics that a failed run requested are those built
-/// since its last injection, whose BIR the evaluation state of the current
-/// internal revision holds; likewise, a header site with errors is memoized
-/// as not performed.
-fn kept_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic> {
+/// with errors that a failed run requested are those built since its last
+/// injection, whose BIR the evaluation state of the current internal
+/// revision holds; likewise, a header site with errors is memoized as not
+/// performed.
+fn kept_diagnostics(db: &Database, block: ComptimeBlockId, own: &[Diagnostic]) -> Vec<Diagnostic> {
     let program = db.program_now();
     let not_injected = |node: NodeId| {
         program
@@ -470,6 +625,7 @@ fn kept_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic> {
             .and_then(Provenance::injection)
             .is_none_or(|(injector, _)| injector != block)
     };
+    let injected = injected_functions(db, Some(block));
     let state = db.evaluation_state();
     let mut functions = state.built_functions();
     functions.retain(|&function| not_injected(function.into()));
@@ -477,6 +633,7 @@ fn kept_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic> {
     let mut sites = state.evaluated_header_sites();
     sites.retain(|&type_expr| not_injected(type_expr.into()));
     sites.sort_unstable();
+    let evaluations = state.diagnostics();
     let mut kept: Vec<Diagnostic> = Vec::new();
     let checks = functions
         .into_iter()
@@ -485,9 +642,17 @@ fn kept_diagnostics(db: &Database, block: ComptimeBlockId) -> Vec<Diagnostic> {
             sites
                 .into_iter()
                 .flat_map(|type_expr| db.type_position_checks(type_expr)),
-        );
+        )
+        .chain(evaluations.iter().filter(|diagnostic| {
+            diagnostic
+                .primary_label()
+                .is_none_or(|label| injected_at(&injected, label.span()).is_none())
+        }));
     for diagnostic in checks {
-        if is_unresolved(diagnostic) && !kept.contains(diagnostic) {
+        if diagnostic.severity() == Severity::Error
+            && !kept.contains(diagnostic)
+            && !own.contains(diagnostic)
+        {
             kept.push(diagnostic.clone());
         }
     }
@@ -556,101 +721,6 @@ fn detached_diagnostics(
             }),
     );
     Ok(label_injected(db, &injected, diagnostics))
-}
-
-/// The outcomes `outcomes` of all blocks, with their `E0005` diagnostics
-/// resolved again in the constructed program `program` (decision
-/// 0016-token-sequences-and-inject, §8).
-///
-/// A diagnostic whose name the program declares by a function that a later
-/// block injected gets the note, a label on that block and the help; one
-/// kept from the check of a function also gets a label on the failing
-/// block, and is reported (added to the outcome's diagnostics). Otherwise a
-/// diagnostic of the block's body or about a function that the block
-/// injected is reported unchanged, and a kept one is dropped, because the
-/// final analysis reports it at the same place: a block's run sees the
-/// injections of the earlier blocks and its own (decision
-/// 0014-transactions-and-compile-time-blocks, §5), and those of a failed
-/// block are rolled back, so a name that is undeclared during the run and
-/// declared in the program was injected by a later block. A diagnostic
-/// kept by several blocks is reported once, by the first.
-fn report_kept(db: &Database, program: &Ast, mut outcomes: Vec<BlockOutcome>) -> Vec<BlockOutcome> {
-    let blocks: Vec<ComptimeBlockId> = outcomes.iter().map(BlockOutcome::block).collect();
-    let mut injectors: HashMap<&str, Option<ComptimeBlockId>> = HashMap::new();
-    for decl in program.decls() {
-        if let Some(name) = program.decl_name(decl) {
-            injectors.entry(name.text()).or_insert_with(|| {
-                program
-                    .provenance(NodeId::from(decl))
-                    .and_then(Provenance::injection)
-                    .map(|(block, _)| block)
-            });
-        }
-    }
-    let later = |index: usize, diagnostic: &Diagnostic| {
-        let name = diagnostic
-            .primary_label()
-            .and_then(|label| db.source_text_of(label.span()))?;
-        let injector = (*injectors.get(name)?)?;
-        let position = blocks.iter().position(|&block| block == injector)?;
-        (position > index).then_some(injector)
-    };
-    let mut reported: HashSet<(Option<Span>, String)> = HashSet::new();
-    for (index, outcome) in outcomes.iter_mut().enumerate() {
-        let failing = outcome.block;
-        for diagnostic in &mut outcome.diagnostics {
-            if is_unresolved(diagnostic)
-                && let Some(injector) = later(index, diagnostic)
-            {
-                *diagnostic = injected_later(db, diagnostic.clone(), injector, None);
-            }
-        }
-        for kept in &outcome.kept {
-            let Some(injector) = later(index, kept) else {
-                continue;
-            };
-            let key = (
-                kept.primary_label()
-                    .map(backseat_diagnostics::PrimaryLabel::span),
-                kept.message().to_owned(),
-            );
-            if reported.insert(key) {
-                outcome
-                    .diagnostics
-                    .push(injected_later(db, kept.clone(), injector, Some(failing)));
-            }
-        }
-    }
-    outcomes
-}
-
-/// Whether `diagnostic` is an `E0005` for a name that is not declared.
-fn is_unresolved(diagnostic: &Diagnostic) -> bool {
-    diagnostic.code().map(DiagnosticCode::as_str) == Some(UNRESOLVED_NAME)
-}
-
-/// The `E0005` diagnostic `diagnostic` for a name that the later block
-/// `injector` injects, with the note, the label on that block and the help
-/// of decision 0016-token-sequences-and-inject, §8, and, for a use in a
-/// function needed by the run of the block `failing`, a label on that
-/// block.
-fn injected_later(
-    db: &Database,
-    mut diagnostic: Diagnostic,
-    injector: ComptimeBlockId,
-    failing: Option<ComptimeBlockId>,
-) -> Diagnostic {
-    if let Some(span) = block_keyword_span(db, injector) {
-        diagnostic =
-            diagnostic.with_secondary_label(span, "injected by this later compile-time block");
-    }
-    if let Some(span) = failing.and_then(|block| block_keyword_span(db, block)) {
-        diagnostic =
-            diagnostic.with_secondary_label(span, "needed when this compile-time block runs");
-    }
-    diagnostic
-        .with_note("injected only by a later compile-time block; blocks run in source order")
-        .with_help("move that block before this one")
 }
 
 /// Whether the block `block` has syntax errors of its own: a syntax

@@ -219,17 +219,59 @@ fn check_params(db: &Database, params: ParamListId, diagnostics: &mut Vec<Diagno
 /// The diagnostic `E0004` for the parameter `name`, which has the name of
 /// the earlier parameter `first` of the same function.
 fn duplicate_param(name: &Ident, first: &Ident) -> Diagnostic {
-    let mut diagnostic = with_primary(
+    duplicate(
         Diagnostic::error(format!(
             "parameter `{}` is declared more than once",
             name.text()
-        ))
-        .with_code(DUPLICATE_DEFINITION),
+        )),
+        name,
+        Some(first),
+        "first declared here",
+    )
+}
+
+/// The diagnostic `E0004` with the message of `diagnostic` for the name
+/// `name`, which the earlier `first` already has, with the labels of the one
+/// rule for duplicates (owner preference 5 on #336, amending decision
+/// 0016-token-sequences-and-inject, §6, and decision 0021-reflection, §12):
+/// the primary label on `name`, "injected again here" if it was injected,
+/// else "declared again here"; the secondary label on `first`, "first
+/// injected here" (with "injected here" on its `inject` call) if it was
+/// injected, else `first_label`: "first declared here" for a field or a
+/// parameter, "first defined here" for a function or a class.
+pub(crate) fn duplicate(
+    diagnostic: Diagnostic,
+    name: &Ident,
+    first: Option<&Ident>,
+    first_label: &str,
+) -> Diagnostic {
+    let label = if name.provenance().injection().is_some() {
+        "injected again here"
+    } else {
+        "declared again here"
+    };
+    let mut diagnostic = with_primary(
+        diagnostic.with_code(DUPLICATE_DEFINITION),
         ident_span(name),
-        "duplicate parameter",
+        label,
     );
-    if let Some(span) = ident_span(first) {
-        diagnostic = diagnostic.with_secondary_label(span, "first declared here");
+    let Some(first) = first else {
+        return diagnostic;
+    };
+    match first.provenance().injection() {
+        Some((_, call)) => {
+            if let Some(span) = ident_span(first) {
+                diagnostic = diagnostic.with_secondary_label(span, "first injected here");
+            }
+            if name.provenance().injection().map(|(_, own)| own) != Some(call) {
+                diagnostic = diagnostic.with_secondary_label(call, "injected here");
+            }
+        }
+        None => {
+            if let Some(span) = ident_span(first) {
+                diagnostic = diagnostic.with_secondary_label(span, first_label);
+            }
+        }
     }
     diagnostic
 }
@@ -270,14 +312,12 @@ pub(crate) fn check_name(
             Some("rename one of them"),
         ),
     };
-    let mut diagnostic = with_primary(
-        Diagnostic::error(message).with_code(DUPLICATE_DEFINITION),
-        ident_span(name),
-        "duplicate definition",
+    let mut diagnostic = duplicate(
+        Diagnostic::error(message),
+        name,
+        db.program_now().decl_name(first),
+        "first defined here",
     );
-    if let Some(span) = db.program_now().decl_name(first).and_then(ident_span) {
-        diagnostic = diagnostic.with_secondary_label(span, "first defined here");
-    }
     if let Some(help) = help {
         diagnostic = diagnostic.with_help(help);
     }
@@ -306,34 +346,24 @@ pub(crate) fn check_member_name(
         MemberId::Function(function) => db.program_now().function(function)?.name(),
         MemberId::ComptimeBlock(_) => None,
     };
-    let (message, label, first_label, help) = match (first, member) {
-        (MemberId::Field(_), MemberId::Field(_)) => (
-            format!("field `{text}` is declared more than once"),
-            "duplicate field",
-            "first declared here",
-            None,
-        ),
+    let first_label = match first {
+        MemberId::Field(_) => "first declared here",
+        MemberId::Function(_) | MemberId::ComptimeBlock(_) => "first defined here",
+    };
+    let (message, help) = match (first, member) {
+        (MemberId::Field(_), MemberId::Field(_)) => {
+            (format!("field `{text}` is declared more than once"), None)
+        }
         (MemberId::Function(_), MemberId::Function(_)) => (
             format!("static function `{text}` is defined more than once"),
-            "duplicate definition",
-            "first defined here",
             Some("functions cannot be overloaded; rename one of them"),
         ),
         _ => (
             format!("the name `{text}` is defined more than once"),
-            "duplicate definition",
-            "first defined here",
             Some("rename one of them"),
         ),
     };
-    let mut diagnostic = with_primary(
-        Diagnostic::error(message).with_code(DUPLICATE_DEFINITION),
-        ident_span(name),
-        label,
-    );
-    if let Some(span) = first_name.and_then(ident_span) {
-        diagnostic = diagnostic.with_secondary_label(span, first_label);
-    }
+    let diagnostic = duplicate(Diagnostic::error(message), name, first_name, first_label);
     Some(match help {
         Some(help) => diagnostic.with_help(help),
         None => diagnostic,
@@ -460,6 +490,13 @@ fn unresolved_name(db: &Database, id: ExprId, name: &str, span: Option<Span>) ->
     if name == THIS {
         return diagnostic.with_note(THIS_OUTSIDE_CLASS);
     }
+    member_hint(db, diagnostic, id, name)
+}
+
+/// The `E0005` `diagnostic` for the name expression `id`, the name `name`,
+/// with the help or note for a member of the enclosing class with that
+/// name, if there is one in the program as it stands.
+pub(crate) fn member_hint(db: &Database, diagnostic: Diagnostic, id: ExprId, name: &str) -> Diagnostic {
     let scopes = db.body_scopes();
     let Some(class) = scopes.owner(id).and_then(|owner| scopes.class(owner)) else {
         return diagnostic;

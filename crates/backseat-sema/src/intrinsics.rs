@@ -89,6 +89,24 @@ pub(crate) enum Rejection {
     /// (decision 0016-token-sequences-and-inject, §5, §6). Every problem of
     /// the first failing check, in source order.
     Injection(Vec<InjectionProblem>),
+    /// The index `index` of `FieldType` or `field_name` is out of range for
+    /// the type `type_name` (`E0056`; decision 0021-reflection, §2).
+    FieldIndex {
+        /// The index.
+        index: i32,
+        /// The name of the type.
+        type_name: String,
+        /// The number of fields of the type introduced so far.
+        count: usize,
+        /// Whether the type is a class.
+        is_class: bool,
+        /// Whether the class has a class-level block that has not
+        /// finished, so that its fields are counted "so far".
+        incomplete: bool,
+        /// The name of the class's first unfinished block if written
+        /// fields after it are not introduced yet.
+        pending: Option<String>,
+    },
     /// The value of the splice at `splice` is a negative `I32`, which
     /// cannot be spliced (`E0057`; decision 0021-reflection, §6).
     NegativeSplice {
@@ -242,6 +260,21 @@ pub(crate) fn rejected_diagnostics(
             i32::MAX
         ))
     };
+    if let Some(diagnostic) = crate::evaluation::fields::out_of_range(&rejection) {
+        let call = intrinsic_call(error);
+        let argument = call
+            .and_then(|call| crate::evaluation::fields::index_argument(db, call))
+            .or(call);
+        let mut diagnostic = with_frame_labels(
+            db,
+            with_primary(diagnostic, argument.or(site), "out of range"),
+            &error.stack,
+        );
+        if let (Some(_), Some(site)) = (argument, site) {
+            diagnostic = diagnostic.with_secondary_label(site, "evaluated at compile time here");
+        }
+        return vec![diagnostic];
+    }
     let diagnostic = match rejection {
         Rejection::ArgumentForm { intrinsic } => refused_diagnostic(
             db,
@@ -300,6 +333,8 @@ pub(crate) fn rejected_diagnostics(
             }
             diagnostic.with_help("the language has no unary minus yet")
         }
+        // Reported above.
+        Rejection::FieldIndex { .. } => return Vec::new(),
     };
     vec![diagnostic]
 }

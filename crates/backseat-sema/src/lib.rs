@@ -1279,6 +1279,7 @@ mod environment;
 mod evaluation;
 mod inject;
 mod intrinsics;
+mod kept;
 mod naming;
 mod path;
 mod resolve;

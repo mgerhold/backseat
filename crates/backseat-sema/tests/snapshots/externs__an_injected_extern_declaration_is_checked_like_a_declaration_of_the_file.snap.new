@@ -1,0 +1,21 @@
+---
+source: crates/backseat-sema/tests/externs.rs
+assertion_line: 708
+expression: analyzed.rendered()
+---
+[E0004] Error: function `putchar` is defined more than once
+   ╭─[ externs.bs:2:45 ]
+   │
+ 1 │ function putchar() ~> I32 { 0 }
+   │          ───┬───  
+   │             ╰───── first defined here
+ 2 │ comptime { inject(`{ unsafe extern function putchar(c: I32) ~> I32; }`); }
+   │ ────┬───   ──────────────────────────────┬─────┬───────────────────────  
+   │     ╰──────────────────────────────────────────────────────────────────── evaluated at compile time here
+   │                                          │     │                         
+   │                                          ╰─────────────────────────────── injected here
+   │                                                │                         
+   │                                                ╰───────────────────────── injected again here
+   │ 
+   │ Help: functions cannot be overloaded; rename one of them
+───╯
