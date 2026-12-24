@@ -1,0 +1,19 @@
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+    }
+}
+
+function probe() ~> I32 {
+    comptime let A = Box(I32);
+    comptime same_type(A, A)
+}
+
+comptime {
+    probe();
+    inject(`{ function marker() ~> I32 { 0 } }`);
+}
+
+function main() ~> I32 {
+    probe()
+}

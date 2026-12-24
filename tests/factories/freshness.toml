@@ -1,0 +1,8 @@
+# The freshness fixture of decision 0019, §14: every evaluation of a class expression creates a
+# new type, so two calls of a factory give two types (decision 0022-factories-and-identity, §2).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0

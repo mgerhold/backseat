@@ -1,0 +1,11 @@
+class A {
+    b: B;
+}
+
+class B {
+    a: A;
+}
+
+function main() ~> I32 {
+    0
+}

@@ -1,0 +1,7 @@
+comptime {
+    inject(`{ function f() ~> I32 { field_count($(class { })) } }`);
+}
+
+function main() ~> I32 {
+    0
+}

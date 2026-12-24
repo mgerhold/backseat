@@ -1,0 +1,12 @@
+# A created type that contains itself fails its creation with `E0061` (decision
+# 0022-factories-and-identity, §5).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0061"
+message = "class `class@2:5` contains itself"
+line = 3
+column = 15

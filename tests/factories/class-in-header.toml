@@ -1,0 +1,12 @@
+# A class type in a header of a static function of an anonymous class is `E0058` at creation
+# (decision 0022-factories-and-identity, §3).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0058"
+message = "class values are not supported yet"
+line = 3
+column = 25

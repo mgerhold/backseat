@@ -1,0 +1,12 @@
+# The fields of an anonymous class are lowercase, also if their type depends on a value
+# (`E0055`, decision 0022-factories-and-identity, §2).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "field `Value` must start with a lowercase letter"
+line = 3
+column = 9

@@ -8,9 +8,9 @@
 use backseat_base::Target;
 use backseat_codegen_llvm::{LlvmContext, LoweringError, lower_program};
 use backseat_ir::{
-    BasicBlock, BlockId, Constant, ExternFunction, FuncId, Function, Intrinsic, LocalId, Operand,
-    Program, Signature, SpliceLiteral, Statement, Terminator, TokenSequenceHandle, Type,
-    TypeHandle,
+    BasicBlock, BlockId, ClassLiteral, ClassStep, Constant, ExternFunction, FuncId, Function,
+    Intrinsic, LocalId, Operand, Program, Signature, SpliceLiteral, Statement, Terminator,
+    TokenSequenceHandle, Type, TypeHandle,
 };
 
 /// Lowers `program` for `x86_64-unknown-linux-gnu` into a module named `test.bs` and returns
@@ -688,6 +688,46 @@ fn a_function_that_splices_is_lowered_as_a_trap() {
                 SpliceLiteral::new(0),
                 vec![Constant::I32(1).into()],
                 tokens.into(),
+                BlockId::new(1),
+            ),
+        ))
+        .unwrap();
+    count
+        .add_block(BasicBlock::with_terminator(
+            vec![Statement::assign(
+                LocalId::RETURN_PLACE.into(),
+                Constant::I32(1).into(),
+            )],
+            Terminator::return_(),
+        ))
+        .unwrap();
+    program.add_function(count).unwrap();
+    program.add_function(constant_function("main", 42)).unwrap();
+
+    let module = lower(&program).unwrap();
+    assert!(
+        module.contains(
+            "define internal i32 @count() {\nstart:\n  call void @llvm.trap()\n  unreachable\n}"
+        ),
+        "{module}"
+    );
+}
+
+#[test]
+fn a_function_that_creates_a_type_is_lowered_as_a_trap() {
+    // `count() ~> I32` creates `class { }` before it returns 1: a created type only exists at
+    // compile time (decision 0022-factories-and-identity, §2).
+    let mut program = Program::new();
+    let mut count = Function::new("count", [], Type::I32).unwrap();
+    let this = count.add_local(Type::Type).unwrap();
+    count
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::class(
+                ClassLiteral::new(0),
+                ClassStep::Begin,
+                Vec::new(),
+                this.into(),
                 BlockId::new(1),
             ),
         ))

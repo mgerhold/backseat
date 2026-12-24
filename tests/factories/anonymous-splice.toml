@@ -1,0 +1,11 @@
+# An anonymous type has no name to splice (`E0057`, decision 0019-milestone-3b-plan, §15).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0057"
+message = "the anonymous type `class@2:51` cannot be spliced: it has no name"
+line = 2
+column = 49

@@ -1,0 +1,12 @@
+function size(T: Type) ~> I32 {
+    comptime field_count(T)
+}
+
+class Point {
+    x: I32;
+    y: I32;
+}
+
+function main() ~> I32 {
+    comptime size(Point)
+}

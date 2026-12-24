@@ -1,0 +1,8 @@
+# Decision 0019, §14: `size` is valid since it is compile-time-only; its `comptime` code is
+# evaluated per call, where a parameter can be used (decision 0022-factories-and-identity, §1).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

@@ -189,7 +189,7 @@ pub enum ValidationError {
     /// 0022-factories-and-identity, §3), or the step has the wrong number of
     /// values: none for `begin`, one for `end`, at least one for `member`.
     #[error(
-        "{location}: the step `{step}` of the creation of {literal} has a value of type {found:?} or the wrong number of values"
+        "{location}: the step `{step}` of the creation of {literal} has a value that is not a `Type` or the wrong number of values"
     )]
     ClassValue {
         /// The class terminator.
@@ -1663,6 +1663,73 @@ mod tests {
                 place_type: Type::I32,
                 value_type: Type::TokenSequence,
             }]
+        );
+    }
+
+    #[test]
+    fn class_steps_take_types_and_store_a_type() {
+        let class = |step, args, destination: LocalId| {
+            Terminator::class(
+                ClassLiteral::new(1),
+                step,
+                args,
+                destination.into(),
+                BlockId::new(1),
+            )
+        };
+        let mut function = Function::new("Make", [], Type::Type).unwrap();
+        function
+            .add_block(BasicBlock::with_terminator(
+                Vec::new(),
+                class(
+                    ClassStep::Member(0),
+                    vec![
+                        Constant::Type(TypeHandle::new(4)).into(),
+                        Constant::Type(TypeHandle::new(0)).into(),
+                    ],
+                    LocalId::RETURN_PLACE,
+                ),
+            ))
+            .unwrap();
+        function
+            .add_block(BasicBlock::with_terminator(
+                Vec::new(),
+                Terminator::return_(),
+            ))
+            .unwrap();
+        let mut program = Program::new();
+        program.add_function(function).unwrap();
+        assert_eq!(program.validate(), Ok(()));
+
+        // A value that is not a type, a `begin` with values and an `end` without one.
+        for (step, args) in [
+            (ClassStep::End, vec![Constant::I32(1).into()]),
+            (
+                ClassStep::Begin,
+                vec![Constant::Type(TypeHandle::new(0)).into()],
+            ),
+            (ClassStep::End, Vec::new()),
+            (ClassStep::Member(2), Vec::new()),
+        ] {
+            let found = errors(&intrinsic_program(class(step, args, LocalId::new(1))));
+            assert!(
+                matches!(
+                    found.as_slice(),
+                    [ValidationError::ClassValue { step: found_step, .. }, ..]
+                        if *found_step == step
+                ),
+                "{found:?}"
+            );
+        }
+        let found = errors(&intrinsic_program(class(
+            ClassStep::End,
+            vec![Constant::I32(1).into()],
+            LocalId::new(1),
+        )));
+        assert_eq!(
+            found[0].to_string(),
+            "fn0, bb0, terminator: the step `end` of the creation of class1 has a value that is \
+             not a `Type` or the wrong number of values"
         );
     }
 

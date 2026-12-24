@@ -1,0 +1,9 @@
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+    }
+}
+
+function main() ~> I32 {
+    comptime same_type(Box(I32), Box(I32))
+}
