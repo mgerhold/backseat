@@ -286,7 +286,7 @@ fn a_missing_static_function_is_e0059_with_a_note_for_a_field() {
     );
     assert_eq!(
         analyzed.single().notes(),
-        ["`x` is a field of `Point`; fields have no values"]
+        ["`x` is a field of `Point`, not a static function"]
     );
     insta::assert_snapshot!(analyzed.rendered());
     let analyzed =

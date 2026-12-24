@@ -10,7 +10,7 @@ expression: analyzed.rendered()
    │            ╰───── evaluated at compile time here
 ───╯
 
-[E0007] Error: `answer` is not a type
+[E0007] Error: expected a type, found function `answer`
    ╭─[ classes.bs:5:8 ]
    │
  1 │ function answer() ~> I32 { 42 }

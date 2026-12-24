@@ -319,7 +319,7 @@ fn field_type_errors_are_reported_for_every_field() {
                 "expected a type, found a value of type `I32`",
                 (4, 8)
             ),
-            ("E0007", "`answer` is not a type", (5, 8)),
+            ("E0007", "expected a type, found function `answer`", (5, 8)),
             ("E0006", "unknown type `Pont`", (6, 8)),
             (
                 "E0043",

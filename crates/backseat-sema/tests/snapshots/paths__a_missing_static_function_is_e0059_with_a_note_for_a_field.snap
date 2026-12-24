@@ -9,5 +9,5 @@ expression: analyzed.rendered()
    │            ┬  
    │            ╰── not a static function of `Point`
    │ 
-   │ Note: `x` is a field of `Point`; fields have no values
+   │ Note: `x` is a field of `Point`, not a static function
 ───╯

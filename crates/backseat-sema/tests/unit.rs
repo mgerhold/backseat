@@ -430,7 +430,10 @@ fn a_function_named_unit_shadows_the_unit_type() {
     );
     let diagnostic = analyzed.single_diagnostic();
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0007");
-    assert_eq!(diagnostic.message(), "`Unit` is not a type");
+    assert_eq!(
+        diagnostic.message(),
+        "expected a type, found function `Unit`"
+    );
     assert_eq!(analyzed.primary(diagnostic), ((2, 17), "Unit"));
     assert_eq!(
         diagnostic.notes(),

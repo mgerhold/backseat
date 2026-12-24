@@ -283,7 +283,7 @@ fn check_name(db: &Database, left: TypeExprId, name: &Ident) -> Option<Diagnosti
     );
     if let Some(MemberId::Field(_)) = member {
         diagnostic = diagnostic.with_note(format!(
-            "`{}` is a field of `{type_name}`; fields have no values",
+            "`{}` is a field of `{type_name}`, not a static function",
             name.text()
         ));
     }

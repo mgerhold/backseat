@@ -366,7 +366,8 @@ pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut
                 return;
             };
             let mut diagnostic = with_primary(
-                Diagnostic::error(format!("`{name}` is not a type")).with_code(NOT_A_TYPE),
+                Diagnostic::error(format!("expected a type, found function `{name}`"))
+                    .with_code(NOT_A_TYPE),
                 span,
                 "expected a type, found a function",
             );
@@ -382,7 +383,8 @@ pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut
             diagnostics.push(diagnostic);
         }
         Some(Definition::Intrinsic(_)) => diagnostics.push(with_primary(
-            Diagnostic::error(format!("`{name}` is not a type")).with_code(NOT_A_TYPE),
+            Diagnostic::error(format!("expected a type, found intrinsic `{name}`"))
+                .with_code(NOT_A_TYPE),
             span,
             "expected a type, found an intrinsic",
         )),
