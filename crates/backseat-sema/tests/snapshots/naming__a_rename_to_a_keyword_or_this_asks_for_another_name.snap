@@ -1,0 +1,17 @@
+---
+source: crates/backseat-sema/tests/naming.rs
+expression: analyzed.rendered()
+---
+[E0055] Error: parameter `this` of type `Type` must start with an uppercase letter
+   ╭─[ naming.bs:1:12 ]
+   │
+ 1 │ function f(this: Type) ~> I32 { 0 }
+   │            ──┬─  
+   │              ╰─── expected an uppercase first letter
+   │ 
+   │ Help: choose another name
+   │ 
+   │ Note 1: `this` has type `Type`
+   │ 
+   │ Note 2: `This` is reserved for the enclosing class
+───╯

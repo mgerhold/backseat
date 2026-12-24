@@ -159,10 +159,11 @@ fn token_sequence_is_a_built_in_type() {
 
 #[test]
 fn a_function_named_token_sequence_shadows_the_type() {
+    // The function returns `Type`, so its uppercase name follows the naming convention (`E0055`).
     let analyzed = Analyzed::new(
-        "function TokenSequence() ~> I32 { 1 }\n\
+        "function TokenSequence() ~> Type { I32 }\n\
          function make() ~> TokenSequence { `{ x }` }\n\
-         function main() ~> I32 { TokenSequence() }",
+         function main() ~> I32 { 0 }",
     );
     let diagnostic = analyzed.single_diagnostic();
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0007");

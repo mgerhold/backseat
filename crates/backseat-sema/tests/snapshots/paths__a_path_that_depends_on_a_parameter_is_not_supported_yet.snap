@@ -5,7 +5,7 @@ expression: analyzed.rendered()
 [E0023] Error: paths that depend on a parameter are not supported yet
    ╭─[ paths.bs:8:5 ]
    │
- 8 │     t::get();
+ 8 │     T::get();
    │     ┬  
    │     ╰── not known before the function is called
    │ 
@@ -25,7 +25,7 @@ expression: analyzed.rendered()
 [E0023] Error: paths that depend on a parameter are not supported yet
     ╭─[ paths.bs:10:5 ]
     │
- 10 │     pick(Inner)::get();
+ 10 │     Pick(Inner)::get();
     │     ─────┬─────  
     │          ╰─────── not known before the function is called
     │ 

@@ -142,6 +142,12 @@ fn classes_share_the_namespace_with_functions_and_externs() {
         [
             ("E0004", "class `P` is defined more than once", (2, 7)),
             ("E0004", "the name `P` is defined more than once", (3, 10)),
+            // Owner preference 4 on #334: the naming convention is reported independently.
+            (
+                "E0055",
+                "function `P` must start with a lowercase letter",
+                (3, 10)
+            ),
             ("E0004", "the name `P` is defined more than once", (4, 24)),
         ]
     );
@@ -512,7 +518,8 @@ fn static_functions_are_numbered_at_their_class_position() {
 #[test]
 fn this_denotes_the_enclosing_class_everywhere_inside_it() {
     // In a field type, a header, a body as a type value and on the left of `::`; `This` is
-    // looked up before a parameter named `This`.
+    // looked up before a parameter named `This`, whose declaration is `E0055` but otherwise
+    // checked normally (decision 0020-classes-and-type-values, §5).
     let analyzed = Analyzed::new(
         "function Id(T: Type) ~> Type { T }\n\
          class Point {\n    me: This;\n    other: Id(This);\n    \
@@ -521,7 +528,14 @@ fn this_denotes_the_enclosing_class_everywhere_inside_it() {
          function one() ~> I32 { 1 }\n}\n\
          function main() ~> I32 { Point::seen(5) }\n",
     );
-    analyzed.assert_builds();
+    assert_eq!(
+        analyzed.reported(),
+        [(
+            "E0055",
+            "the name `This` is reserved for the enclosing class",
+            (6, 19)
+        )]
+    );
     let point = analyzed.class("Point");
     assert_eq!(
         analyzed

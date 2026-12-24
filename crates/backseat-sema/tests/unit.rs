@@ -425,8 +425,9 @@ fn transferring_a_unit_value_is_rejected() {
 
 #[test]
 fn a_function_named_unit_shadows_the_unit_type() {
+    // The function returns `Type`, so its uppercase name follows the naming convention (`E0055`).
     let analyzed = Analyzed::new(
-        "function Unit() ~> I32 { 1 }\nfunction f() ~> Unit { }\nfunction main() ~> I32 { 0 }",
+        "function Unit() ~> Type { I32 }\nfunction f() ~> Unit { }\nfunction main() ~> I32 { 0 }",
     );
     let diagnostic = analyzed.single_diagnostic();
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0007");

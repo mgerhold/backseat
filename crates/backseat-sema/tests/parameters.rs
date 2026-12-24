@@ -80,18 +80,36 @@ fn parameter_types_are_resolved_like_return_types() {
 
 #[test]
 fn parameter_names_are_not_visible_in_types() {
-    // Both types resolve to the built-in type, and the body's `I32` is the parameter.
-    let analyzed =
-        Analyzed::new("function f(I32: I32) ~> I32 { I32 }\nfunction main() ~> I32 { f(42) }");
+    // Both types resolve to the built-in types, and the body's `I32` is the parameter. The
+    // parameter has type `Type`, so its uppercase name follows the naming convention (`E0055`).
+    let analyzed = Analyzed::new(
+        "function f(I32: Type) ~> I32 { I32; 42 }\n\
+         function main() ~> I32 { comptime f(Unit) }",
+    );
     analyzed.assert_builds();
-    assert_eq!(analyzed.signature("f").params(), [Type::I32]);
+    let signature = analyzed.signature("f");
+    assert_eq!(signature.params(), [Type::Type]);
+    assert_eq!(signature.return_type(), &Type::I32);
+    let ast = analyzed.db.program().unwrap();
+    let body = ast
+        .block(ast.function(analyzed.function("f")).unwrap().body())
+        .unwrap();
+    let statement = ast.stmt(body.statements()[0]).unwrap().expr();
+    assert!(matches!(
+        analyzed.db.resolve_name(statement).unwrap(),
+        Some(Definition::Param(_))
+    ));
     assert_eq!(analyzed.interpret_main(), Ok(Value::I32(42)));
     // A later parameter's name does not shadow the type of an earlier or later one.
     let analyzed = Analyzed::new(
-        "function f(a: Unit, Unit: I32, b: Unit) ~> I32 { Unit }\n\
-         function main() ~> I32 { f(unit, 7, unit) }",
+        "function f(a: Unit, Unit: Type, b: Unit) ~> I32 { Unit; 7 }\n\
+         function main() ~> I32 { comptime f(unit, I32, unit) }",
     );
     analyzed.assert_builds();
+    assert_eq!(
+        analyzed.signature("f").params(),
+        [Type::Unit, Type::Type, Type::Unit]
+    );
     assert_eq!(analyzed.interpret_main(), Ok(Value::I32(7)));
 }
 

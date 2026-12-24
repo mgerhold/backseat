@@ -427,10 +427,12 @@ fn bindings_shadow_functions() {
 
 #[test]
 fn bindings_shadow_built_in_names_inside_the_body_only() {
-    let analyzed = Analyzed::main_body("comptime let I32 = 1;\n    comptime I32");
+    // The binding holds a `Type`, so its uppercase name follows the naming convention (`E0055`).
+    let analyzed =
+        Analyzed::main_body("comptime let I32 = Unit;\n    comptime let U = I32;\n    0");
     analyzed.assert_no_diagnostics();
     let (binding, _) = analyzed.statement(0);
-    let name = analyzed.operand(analyzed.tail());
+    let (_, name) = analyzed.statement(1);
     assert_eq!(
         analyzed.db.resolve_name(name).unwrap(),
         Some(Definition::Binding(binding))
@@ -448,7 +450,7 @@ fn bindings_shadow_built_in_names_inside_the_body_only() {
 
     // At runtime, the shadowing binding is reported as a binding, not as a
     // type used as a value.
-    let analyzed = Analyzed::main_body("comptime let I32 = 1;\n    I32");
+    let analyzed = Analyzed::main_body("comptime let I32 = Unit;\n    I32;\n    0");
     analyzed.assert_no_diagnostics_except("E0038");
 }
 

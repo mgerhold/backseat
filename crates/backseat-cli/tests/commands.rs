@@ -41,6 +41,11 @@ const EXTERN_CALL_AT_COMPILE_TIME: &str =
 const EXTERN_CALL_OUTSIDE_UNSAFE_BLOCK: &str =
     include_str!("../../../tests/semantics/extern-call-outside-unsafe-block.bs");
 
+/// The fixture `tests/semantics/lowercase-type-producing-function.bs`: a function that returns
+/// `Type` with a lowercase name (decision 0019 §14, rejected programs).
+const LOWERCASE_TYPE_PRODUCING_FUNCTION: &str =
+    include_str!("../../../tests/semantics/lowercase-type-producing-function.bs");
+
 /// Exit status for compile errors, I/O errors and linker failures.
 const EXIT_FAILURE: i32 = 1;
 
@@ -376,6 +381,21 @@ fn build_reports_a_call_outside_an_unsafe_block() {
     );
     insta::assert_snapshot!(error);
     assert_eq!(workspace.files(), ["outside.bs"]);
+}
+
+#[test]
+fn check_reports_a_name_that_violates_the_naming_convention() {
+    // `E0055` at the name, with the help that converts the first letter and the note with the
+    // reason (decision 0020 §10 and §15, #334; the snapshot is behavior: review every change by
+    // hand).
+    let workspace = Workspace::with_file("box.bs", LOWERCASE_TYPE_PRODUCING_FUNCTION);
+    let check = workspace.backseat(&["check", "box.bs"]);
+    let error = assert_failure(
+        &check,
+        "E0055",
+        "function `box` must start with an uppercase letter",
+    );
+    insta::assert_snapshot!(error);
 }
 
 #[test]
