@@ -41,6 +41,13 @@
         # See docs/decisions/0004-test-coverage.md.
         LLVM_COV = "${llvmPackages.llvm}/bin/llvm-cov";
         LLVM_PROFDATA = "${llvmPackages.llvm}/bin/llvm-profdata";
+
+        # The C runtime objects and the static C library (`rcrt1.o`, `crti.o`, `crtn.o`,
+        # `libc.a`) with which `backseat build` links static executables for the default target
+        # `x86_64-unknown-linux-musl` (decision 0023). musl is deliberately not in `packages`:
+        # there it would add its headers and libraries to the flags of the Nix compiler wrapper,
+        # which compiles for glibc.
+        BACKSEAT_MUSL_DIR = "${pkgs.musl}/lib";
       };
     };
 }
