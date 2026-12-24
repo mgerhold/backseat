@@ -52,16 +52,13 @@ pub(crate) const CONTAINS_ITSELF: &str = "E0061";
 const CLASS_VALUE: &str = "E0058";
 
 /// The unit that owns a creation (decision 0022-factories-and-identity,
-/// §7): an evaluation site, the run of a compile-time block, or a site in
-/// the body of a static function of an anonymous type, keyed by the type.
+/// §7): an evaluation site or the run of a compile-time block.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Owner {
     /// An evaluation site outside compile-time-only functions.
     Site(EvaluationSite),
     /// The run of a compile-time block.
     Block(ComptimeBlockId),
-    /// A site in a static function body of the anonymous type.
-    Instance(TypeHandle, EvaluationSite),
 }
 
 /// The state of a created type.
@@ -149,8 +146,6 @@ pub(crate) fn field_at(
 struct Entry {
     /// The class expression.
     class: ClassId,
-    /// The evaluated member types.
-    types: Vec<Vec<TypeHandle>>,
     /// The type.
     handle: TypeHandle,
 }
@@ -205,12 +200,11 @@ impl Creations {
     /// The reference of the class expression `class` in BIR.
     pub(crate) fn literal(&self, class: ClassId) -> Option<ClassLiteral> {
         let mut literals = self.literals.borrow_mut();
-        let index = match literals.iter().position(|&known| known == class) {
-            Some(index) => index,
-            None => {
-                literals.push(class);
-                literals.len().checked_sub(1)?
-            }
+        let index = if let Some(index) = literals.iter().position(|&known| known == class) {
+            index
+        } else {
+            literals.push(class);
+            literals.len().checked_sub(1)?
         };
         u32::try_from(index).ok().map(ClassLiteral::new)
     }
@@ -295,17 +289,16 @@ impl Creations {
         let logged = key
             .and_then(|key| self.log.borrow().get(&key).cloned())
             .filter(|entry| entry.class == class);
-        let (handle, recreation) = match logged {
-            Some(entry) => {
-                if let Some(created) = self.types.borrow_mut().get_mut(&entry.handle) {
-                    created.draft = Some(Members::default());
-                }
-                (entry.handle, true)
+        let (handle, recreation) = if let Some(entry) = logged {
+            if let Some(created) = self.types.borrow_mut().get_mut(&entry.handle) {
+                created.draft = Some(Members::default());
             }
-            None => {
+            (entry.handle, true)
+        } else {
+            {
                 let handle = db
                     .allocate_type(&|handle| Type::Anonymous(handle))
-                    .ok_or((Refusal::Internal("the type table is full".to_owned()), None))?;
+                    .ok_or_else(table_full)?;
                 self.types.borrow_mut().insert(
                     handle,
                     Created {
@@ -420,21 +413,21 @@ impl Creations {
             drop(table);
             let handle = db
                 .allocate_type(&|handle| Type::Anonymous(handle))
-                .ok_or((Refusal::Internal("the type table is full".to_owned()), None))?;
+                .ok_or_else(table_full)?;
             table = self.types.borrow_mut();
             table.insert(
                 handle,
                 Created {
                     class: created.class,
                     state: State::Complete,
-                    members: draft.clone(),
+                    members: draft,
                     draft: None,
                 },
             );
             handle
         } else {
             if let Some(created) = table.get_mut(&this) {
-                created.members = draft.clone();
+                created.members = draft;
             }
             this
         };
@@ -450,7 +443,6 @@ impl Creations {
                 key,
                 Entry {
                     class: created.class,
-                    types: draft.types,
                     handle,
                 },
             );
@@ -479,19 +471,15 @@ impl Creations {
 
     /// The printed name of the created type `handle` (decision
     /// 0022-factories-and-identity, §9): `class@L:C` at its class
-    /// expression's `class` keyword, with `#n` if the expression's source
-    /// position created several logged types, or always with `number`.
-    pub(crate) fn name(&self, db: &Database, handle: TypeHandle, number: bool) -> Option<String> {
+    /// expression's `class` keyword, with `#n` if the logged types of class
+    /// expressions at that source position are several.
+    pub(crate) fn name(&self, db: &Database, handle: TypeHandle) -> Option<String> {
         let created = self.get(handle)?;
         let position = class_position(db, created.class)?;
         let base = format!("class@{}", line_col(db, position));
         let ordered = self.ordered_at(db, position);
-        let index = ordered.iter().position(|&known| known == handle);
-        Some(match index {
-            Some(index) if number || ordered.len() > 1 => {
-                format!("{base}#{}", index.saturating_add(1))
-            }
-            None if number => format!("{base}#?"),
+        Some(match ordered.iter().position(|&known| known == handle) {
+            Some(index) if ordered.len() > 1 => format!("{base}#{}", index.saturating_add(1)),
             Some(_) | None => base,
         })
     }
@@ -500,63 +488,44 @@ impl Creations {
     /// `position`, of attached code, in the fixed order of decision
     /// 0022-factories-and-identity, §9.
     fn ordered_at(&self, db: &Database, position: (Span, TextSize)) -> Vec<TypeHandle> {
-        let mut entries: Vec<(Vec<u64>, TypeHandle)> = self
+        let mut entries: Vec<([u64; 3], TypeHandle)> = self
             .entries()
             .into_iter()
             .filter(|&(_, class, _)| {
                 is_attached(db, class) && class_position(db, class) == Some(position)
             })
-            .map(|(key, _, handle)| (self.order(db, key, 0), handle))
+            .map(|(key, _, handle)| (Self::order(db, key), handle))
             .collect();
         entries.sort();
         entries.into_iter().map(|(_, handle)| handle).collect()
     }
 
-    /// The key of the fixed order of the log entry `key`: the owning unit in
-    /// source order (a unit of an anonymous type after its type), then the
-    /// occurrence.
-    fn order(&self, db: &Database, (owner, occurrence): (Owner, u32), depth: usize) -> Vec<u64> {
-        let mut key = Vec::new();
-        let site_key = |site: EvaluationSite| {
-            let node: NodeId = match site {
-                EvaluationSite::Transfer(expr) => expr.into(),
-                EvaluationSite::Binding(stmt) => stmt.into(),
-                EvaluationSite::Type(type_expr) => type_expr.into(),
-            };
-            (
-                node_span(db, node)
-                    .map_or(u64::MAX, |span| u64::from(u32::from(span.range().start()))),
-                node_index(node),
-            )
-        };
-        match owner {
+    /// The key of the fixed order of the log entry `key` (decision
+    /// 0022-factories-and-identity, §9): the owning unit in source order,
+    /// copies of injected code by their injection, then the occurrence.
+    fn order(db: &Database, (owner, occurrence): (Owner, u32)) -> [u64; 3] {
+        let (start, index) = match owner {
             Owner::Site(site) => {
-                let (start, index) = site_key(site);
-                key.extend([start, index]);
+                let node: NodeId = match site {
+                    EvaluationSite::Transfer(expr) => expr.into(),
+                    EvaluationSite::Binding(stmt) => stmt.into(),
+                    EvaluationSite::Type(type_expr) => type_expr.into(),
+                };
+                (node_span(db, node), node_index(node))
             }
-            Owner::Block(block) => {
-                let start = crate::construct::block_keyword_span(db, block)
-                    .map_or(u64::MAX, |span| u64::from(u32::from(span.range().start())));
-                key.extend([start, u64::from(block.index())]);
-            }
-            Owner::Instance(ty, site) => {
-                let parent = (depth < 8)
-                    .then(|| {
-                        self.entries()
-                            .into_iter()
-                            .find(|&(_, _, handle)| handle == ty)
-                            .map(|(parent, _, _)| self.order(db, parent, depth.saturating_add(1)))
-                    })
-                    .flatten()
-                    .unwrap_or_else(|| vec![u64::MAX]);
-                key.extend(parent);
-                let (start, index) = site_key(site);
-                key.extend([start, index]);
-            }
-        }
-        key.push(u64::from(occurrence));
-        key
+            Owner::Block(block) => (
+                crate::construct::block_keyword_span(db, block),
+                u64::from(block.index()),
+            ),
+        };
+        let start = start.map_or(u64::MAX, |span| u64::from(u32::from(span.range().start())));
+        [start, index, u64::from(occurrence)]
     }
+}
+
+/// The refusal for a type table without free handles.
+fn table_full() -> IntrinsicFailure {
+    (Refusal::Internal("the type table is full".to_owned()), None)
 }
 
 /// The arena index of `node`, which orders copies of injected code by
@@ -566,7 +535,16 @@ fn node_index(node: NodeId) -> u64 {
         NodeId::Expr(id) => id.index(),
         NodeId::Stmt(id) => id.index(),
         NodeId::TypeExpr(id) => id.index(),
-        _ => 0,
+        NodeId::Root
+        | NodeId::Function(_)
+        | NodeId::ExternFunction(_)
+        | NodeId::ComptimeBlock(_)
+        | NodeId::Class(_)
+        | NodeId::Field(_)
+        | NodeId::ParamList(_)
+        | NodeId::Param(_)
+        | NodeId::Block(_)
+        | NodeId::Binding(_) => 0,
     })
 }
 
@@ -595,20 +573,10 @@ fn line_col(db: &Database, (_, offset): (Span, TextSize)) -> String {
 fn is_attached(db: &Database, class: ClassId) -> bool {
     let ast = db.program_now();
     let mut node = NodeId::from(class);
-    for _ in 0..10_000 {
-        match ast.parent(node) {
-            Some(parent) => node = parent,
-            None => {
-                return matches!(node, NodeId::Function(function)
-                    if ast.decls().any(|decl| decl == backseat_ast::DeclId::Function(function)))
-                    || matches!(node, NodeId::Class(declared)
-                        if ast.decls().any(|decl| decl == backseat_ast::DeclId::Class(declared)))
-                    || matches!(node, NodeId::ComptimeBlock(block)
-                        if ast.decls().any(|decl| decl == backseat_ast::DeclId::ComptimeBlock(block)));
-            }
-        }
+    while let Some(parent) = ast.parent(node) {
+        node = parent;
     }
-    false
+    node == NodeId::Root
 }
 
 /// The diagnostic `E0058` for the class type `ty` that the header type
@@ -637,7 +605,7 @@ fn class_in_header(
 
 /// The classes that a field of type `ty` holds directly: the type itself if
 /// it is a class, nothing otherwise.
-fn class_node(ty: &Type) -> Option<Node> {
+const fn class_node(ty: &Type) -> Option<Node> {
     match ty {
         Type::Class(class) => Some(Node::Declared(*class)),
         Type::Anonymous(handle) => Some(Node::Anonymous(*handle)),
@@ -822,4 +790,181 @@ pub(crate) fn containment_diagnostic(
     diagnostic
         .with_note(format!("cycle: {}", cycle.join(" → ")))
         .with_help("a field holds its value directly, so the class would have infinite size; remove the field")
+}
+
+#[cfg(test)]
+mod tests {
+    use backseat_ast::{DeclId, Stmt, lower};
+    use backseat_base::SourceMap;
+
+    use super::*;
+    use crate::Definition;
+
+    /// A database whose input is `text`.
+    fn database(text: &str) -> Database {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone())
+    }
+
+    /// The type bound by the first `comptime let` of the function named `name`.
+    fn bound(db: &Database, name: &str) -> TypeHandle {
+        let Some(Definition::Function(function)) = db.lookup_now(name) else {
+            panic!("`{name}` is not a function");
+        };
+        let ast = db.program_now();
+        let body = ast.block(ast.function(function).unwrap().body()).unwrap();
+        let statement = body
+            .statements()
+            .iter()
+            .copied()
+            .find(|&statement| matches!(ast.stmt(statement), Some(Stmt::ComptimeLet { .. })))
+            .unwrap();
+        match db.memoized_value(EvaluationSite::Binding(statement)) {
+            Some(backseat_interpreter::Value::Type(handle)) => handle,
+            other => panic!("expected a type, found {other:?}"),
+        }
+    }
+
+    /// The printed names of the logged types, sorted.
+    fn names(db: &Database) -> Vec<String> {
+        let mut names: Vec<String> = db
+            .creations()
+            .entries()
+            .into_iter()
+            .filter_map(|(_, _, handle)| db.creations().name(db, handle))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_analysis_after_an_injection_reuses_the_logged_type() {
+        // The identity fixture of decision 0019, §14, with the static function left out: both
+        // analyses of `probe` bind the same type to `A`, and one type is created.
+        let db = database(
+            "function Box(T: Type) ~> Type {
+    class { }
+}
+
+function probe() ~> I32 {
+    comptime let A = Box(I32);
+    comptime field_count(A)
+}
+
+comptime {
+    probe();
+    inject(`{ function marker() ~> I32 { 0 } }`);
+}
+
+function main() ~> I32 {
+    probe()
+}
+",
+        );
+        assert_eq!(db.diagnostics().unwrap(), []);
+        let handle = bound(&db, "probe");
+        assert_eq!(db.creations().count(), 1);
+        assert_eq!(db.type_for_handle(handle), Some(Type::Anonymous(handle)));
+        assert_eq!(names(&db), ["class@2:5"]);
+    }
+
+    #[test]
+    fn a_class_whose_reflected_class_grew_is_created_again() {
+        // During the block's run, `P` has one field, so the member is `Unit`; after the
+        // injection, two, so it is `Type`: the inputs differ, and a new type replaces the entry.
+        let db = database(
+            "class Q { a: I32; b: Unit; c: Type; }
+
+function Make() ~> Type {
+    class { m: FieldType(Q, field_count(P)); }
+}
+
+function probe() ~> I32 {
+    comptime let A = Make();
+    0
+}
+
+class P {
+    x: I32;
+    comptime {
+        probe();
+        inject(`{ y: I32; }`);
+    }
+}
+
+function main() ~> I32 {
+    probe()
+}
+",
+        );
+        assert_eq!(db.diagnostics().unwrap(), []);
+        let handle = bound(&db, "probe");
+        assert_eq!(db.creations().count(), 2);
+        let created = db.creations().get(handle).unwrap();
+        assert_eq!(created.state, State::Complete);
+        assert_eq!(created.members.fields.len(), 1);
+        assert_eq!(created.members.fields[0].1, Type::Type);
+        // The replaced entry is not numbered.
+        assert_eq!(names(&db), ["class@4:5"]);
+    }
+
+    #[test]
+    fn copies_of_an_injected_literal_are_numbered_by_their_injections() {
+        // Decision 0022, Examples: `First.inner` and `Second.inner`.
+        let db = database(
+            "function emit(name: TokenSequence) ~> Unit {
+    inject(`{ class $(name) { inner: class { }; } }`);
+}
+
+comptime {
+    emit(`{ First }`);
+    emit(`{ Second }`);
+}
+
+function main() ~> I32 {
+    0
+}
+",
+        );
+        assert_eq!(db.diagnostics().unwrap(), []);
+        let ast = db.program_now();
+        let inner = |class: &str| {
+            let Some(Definition::Class(class)) = db.lookup_now(class) else {
+                panic!("`{class}` is not a class");
+            };
+            let field = db.fields_now(class)[0];
+            let ty = db.construction().field_record(field).unwrap().ty;
+            crate::database::type_name(&db, &ty).unwrap()
+        };
+        assert!(ast.decls().any(|decl| matches!(decl, DeclId::Class(_))));
+        assert_eq!(inner("First"), "class@2:38#1");
+        assert_eq!(inner("Second"), "class@2:38#2");
+    }
+
+    #[test]
+    fn a_failed_creation_logs_nothing_and_its_type_is_failed() {
+        let db = database(
+            "function Make() ~> Type {
+    class { a: I32; b: FieldType(This, 1); }
+}
+
+function main() ~> I32 {
+    comptime field_count(Make())
+}
+",
+        );
+        assert_eq!(db.diagnostics().unwrap().len(), 1);
+        assert_eq!(db.creations().entries(), []);
+        let failed = db
+            .creations()
+            .types
+            .borrow()
+            .values()
+            .map(|created| created.state)
+            .collect::<Vec<_>>();
+        assert_ne!(failed, []);
+        assert!(failed.iter().all(|&state| state == State::Failed));
+    }
 }

@@ -271,6 +271,21 @@ fn check_name(db: &Database, left: TypeExprId, name: &Ident) -> Option<Diagnosti
     let type_name = crate::database::type_name(db, &ty)?;
     let span = name.provenance().span();
     let label = format!("not a static function of `{type_name}`");
+    // Interim (#337): the static functions of created types are not
+    // callable yet; see the pull request of #337.
+    if let Type::Anonymous(_) = ty {
+        return Some(
+            with_primary(
+                Diagnostic::error("static functions of anonymous classes cannot be called yet")
+                    .with_code(NOT_SUPPORTED),
+                span,
+                "not supported yet",
+            )
+            .with_note(format!(
+                "`{type_name}` is a type that an anonymous class created"
+            )),
+        );
+    }
     let Type::Class(class) = ty else {
         return Some(
             with_primary(

@@ -232,7 +232,9 @@ fn each_class_has_a_type_handle_keyed_by_its_declaration() {
          class B { a: Id(A); b: Id(B); c: A; }\n\
          function main() ~> I32 { 0 }\n",
     );
-    analyzed.assert_builds();
+    // `b` makes `B` contain itself (decision 0022-factories-and-identity, §5), which does not
+    // change its type.
+    assert_eq!(analyzed.codes(), ["E0061"]);
     let (a, b) = (analyzed.class("A"), analyzed.class("B"));
     let value = |field: &str| {
         let site = EvaluationSite::Type(analyzed.field_type("B", field));
@@ -261,14 +263,15 @@ fn each_class_has_a_type_handle_keyed_by_its_declaration() {
 
 #[test]
 fn a_field_may_have_any_type() {
-    // `This`, the class itself, another class, `Type` and built-in types (decision 0020 §3);
-    // self-containment is #337's.
+    // `This`, the class itself, another class, `Type` and built-in types (decision 0020 §3).
+    // A class that contains itself is `E0061` once, at its first field on the cycle (decision
+    // 0022-factories-and-identity, §5), which does not change the field types.
     let analyzed = Analyzed::new(
         "class Other { }\n\
          class Point { a: This; b: Point; c: Other; d: Type; e: I32; f: TokenSequence; }\n\
          function main() ~> I32 { 0 }\n",
     );
-    analyzed.assert_builds();
+    assert_eq!(analyzed.codes(), ["E0061"]);
     let point = analyzed.class("Point");
     let other = analyzed.class("Other");
     let types: Vec<Type> = ["a", "b", "c", "d", "e", "f"]
@@ -575,13 +578,17 @@ fn this_denotes_the_enclosing_class_everywhere_inside_it() {
          function one() ~> I32 { 1 }\n}\n\
          function main() ~> I32 { Point::seen(5) }\n",
     );
+    // `me` makes `Point` contain itself (decision 0022-factories-and-identity, §5).
     assert_eq!(
         analyzed.reported(),
-        [(
-            "E0055",
-            "the name `This` is reserved for the enclosing class",
-            (6, 19)
-        )]
+        [
+            ("E0061", "class `Point` contains itself", (3, 9)),
+            (
+                "E0055",
+                "the name `This` is reserved for the enclosing class",
+                (6, 19)
+            )
+        ]
     );
     let point = analyzed.class("Point");
     assert_eq!(

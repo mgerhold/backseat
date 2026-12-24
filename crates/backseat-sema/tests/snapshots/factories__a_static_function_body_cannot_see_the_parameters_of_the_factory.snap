@@ -1,0 +1,15 @@
+---
+source: crates/backseat-sema/tests/factories.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `T` in this file
+   ╭─[ factories.bs:6:34 ]
+   │
+ 6 │             comptime field_count(T)
+   │                                  ┬  
+   │                                  ╰── not declared
+   │ 
+   │ Help: reach the class through `This`, for example `FieldType(This, 0)`
+   │ 
+   │ Note: `T` is a parameter of `Box`, which the bodies of its class's static functions cannot see
+───╯

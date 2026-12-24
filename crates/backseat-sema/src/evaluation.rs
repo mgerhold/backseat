@@ -2873,13 +2873,12 @@ impl Host for SemaHost<'_> {
     /// not yet (see [`fields`]); a field whose type has an error fails the
     /// run without a diagnostic of its own (decision 0021-reflection, §2).
     fn field_type(&self, ty: TypeHandle, index: i32) -> Result<TypeHandle, HostError> {
-        let ty = match crate::created::field_at(self.db, ty, index) {
-            Some(found) => found.map_err(|failure| self.refuse(failure))?.1,
-            None => {
-                let field =
-                    fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
-                self.fix(field)?
-            }
+        let ty = if let Some(found) = crate::created::field_at(self.db, ty, index) {
+            found.map_err(|failure| self.refuse(failure))?.1
+        } else {
+            let field =
+                fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+            self.fix(field)?
         };
         if ty.is_error() {
             return Err(Refusal::HasErrors.into());

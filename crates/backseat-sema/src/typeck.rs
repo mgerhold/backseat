@@ -298,6 +298,7 @@ pub(crate) fn check_body(
     for root in body_roots(db, block) {
         diagnostics.extend_from_slice(db.root_check_diagnostics(root));
     }
+    check_anonymous_names(db, id, diagnostics);
     if block.tail().is_some() {
         return;
     }
@@ -311,6 +312,38 @@ pub(crate) fn check_body(
             &return_type,
             node_span(db, function.return_type().into()),
         ));
+    }
+}
+
+/// Reports the names that denote nothing in the bodies of the static
+/// functions of the anonymous classes in the body of `function` (`E0005`),
+/// once, when `function` is checked: they do not depend on values
+/// (decision 0022-factories-and-identity, §2).
+fn check_anonymous_names(db: &Database, function: FunctionId, diagnostics: &mut Vec<Diagnostic>) {
+    let ast = db.program_now();
+    let scopes = db.body_scopes();
+    for owner in scopes.owners() {
+        let Owner::Function(nested) = *owner else {
+            continue;
+        };
+        if crate::scope::anonymous_class_of(ast, nested).is_none()
+            || crate::scope::outermost_function(ast, nested) != Some(function)
+        {
+            continue;
+        }
+        let Some(block) = ast.function(nested).and_then(|node| ast.block(node.body())) else {
+            continue;
+        };
+        for root in body_roots(db, block) {
+            for event in ExprWalk::new(ast, root) {
+                if let WalkEvent::Enter(id) = event
+                    && let Some(Expr::Name(name)) = ast.expr(id)
+                    && scopes.name(id).is_none()
+                {
+                    diagnostics.extend(check_name_use(db, id, name, false));
+                }
+            }
+        }
     }
 }
 
@@ -654,7 +687,13 @@ fn check_members(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic
         };
         let found = match found {
             Type::Function(_) | Type::ExternFunction(_) => describe(db, &found),
-            _ => format!("a value of type {}", describe(db, &found)),
+            Type::I32
+            | Type::Unit
+            | Type::TokenSequence
+            | Type::Type
+            | Type::Class(_)
+            | Type::Anonymous(_)
+            | Type::Error => format!("a value of type {}", describe(db, &found)),
         };
         diagnostics.push(with_primary(
             Diagnostic::error(format!("expected a type, found {found}")).with_code(NOT_A_TYPE),

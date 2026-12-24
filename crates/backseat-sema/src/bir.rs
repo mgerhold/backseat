@@ -86,7 +86,7 @@ use crate::evaluation::{Canceled, EvaluationInternalError, EvaluationSite};
 use crate::path::path_function;
 use crate::resolve::node_span;
 use crate::runtime::is_compile_time_only;
-use crate::scope::{Context, member_type_positions, site_expr, static_functions};
+use crate::scope::{Context, anonymous_this, member_type_positions, site_expr, static_functions};
 use crate::ty::{Callable, Type};
 use crate::typeck::intrinsic_callee;
 
@@ -1087,34 +1087,27 @@ impl<'db> Builder<'db> {
                     .resolve_type_name(type_expr)
                     .and_then(|(_, definition)| definition)
                     .ok_or_else(|| artifact(type_expr))?;
-                let NodeId::Class(class) = self
-                    .db
-                    .program_now()
-                    .parent(type_expr)
-                    .and_then(|member| self.db.program_now().parent(member))
-                    .and_then(|parent| match parent {
-                        NodeId::ParamList(_) => self
-                            .db
-                            .program_now()
-                            .parent(parent)
-                            .and_then(|function| self.db.program_now().parent(function)),
-                        NodeId::Function(_) => self.db.program_now().parent(parent),
-                        other => Some(other),
-                    })
-                    .ok_or_else(|| artifact(type_expr))?
-                else {
-                    return Err(artifact(type_expr).into());
-                };
-                let context = self
-                    .db
-                    .program_now()
-                    .parent(class)
+                let ast = self.db.program_now();
+                // The context of the class expression whose member this is.
+                let context = anonymous_this(ast, type_expr)
+                    .and_then(|class| ast.parent(class))
                     .and_then(|parent| match parent {
                         NodeId::Expr(expr) => Some(self.context(expr)),
-                        _ => None,
+                        NodeId::Root
+                        | NodeId::Function(_)
+                        | NodeId::ExternFunction(_)
+                        | NodeId::ComptimeBlock(_)
+                        | NodeId::Class(_)
+                        | NodeId::Field(_)
+                        | NodeId::ParamList(_)
+                        | NodeId::Param(_)
+                        | NodeId::TypeExpr(_)
+                        | NodeId::Block(_)
+                        | NodeId::Stmt(_)
+                        | NodeId::Binding(_) => None,
                     })
                     .unwrap_or(Context::Runtime);
-                self.definition_value(definition, context)?
+                self.definition_value(&definition, context)?
                     .ok_or_else(|| artifact(type_expr).into())
             }
             Some(TypeExpr::Expr(expr)) => self.operand(body, *expr),
@@ -1216,7 +1209,7 @@ impl<'db> Builder<'db> {
             .db
             .resolve_name_now(expr)
             .ok_or(BirBuildError::NameAsValue { expr })?;
-        self.definition_value(definition, self.context(expr))?
+        self.definition_value(&definition, self.context(expr))?
             .ok_or_else(|| BirBuildError::NameAsValue { expr }.into())
     }
 
@@ -1226,10 +1219,10 @@ impl<'db> Builder<'db> {
     /// local of the type being created.
     fn definition_value(
         &self,
-        definition: Definition,
+        definition: &Definition,
         context: Context,
     ) -> Result<Option<Operand>, BuildFailure> {
-        Ok(Some(match definition {
+        Ok(Some(match *definition {
             Definition::Function(function) => {
                 Constant::Function(self.table.func_id(function)?).into()
             }

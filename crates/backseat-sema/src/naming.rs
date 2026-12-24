@@ -33,7 +33,7 @@ use backseat_diagnostics::Diagnostic;
 use backseat_syntax::SyntaxKind;
 
 use crate::database::{Database, FunctionSignature};
-use crate::scope::{THIS, class_of};
+use crate::scope::{THIS, anonymous_class_of, class_of, outermost_function};
 use crate::ty::Type;
 use crate::typeck::describe;
 
@@ -81,7 +81,10 @@ enum Rule {
 pub(crate) fn check_decl(db: &Database, decl: DeclId) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     match decl {
-        DeclId::Function(function) => check_function(db, function, &mut diagnostics),
+        DeclId::Function(function) => {
+            check_function(db, function, &mut diagnostics);
+            check_anonymous_classes(db, function, &mut diagnostics);
+        }
         DeclId::ExternFunction(function) => check_extern(db, function, &mut diagnostics),
         DeclId::Class(class) => check_class(db, class, &mut diagnostics),
         // The body of a compile-time block has no bindings (`E0023`).
@@ -98,7 +101,7 @@ fn check_function(db: &Database, id: FunctionId, diagnostics: &mut Vec<Diagnosti
         return;
     };
     let signature = db.function_signature_now(id);
-    let is_static = class_of(ast, id).is_some();
+    let is_static = class_of(ast, id).is_some() || anonymous_class_of(ast, id).is_some();
     if let Some(name) = function.name()
         && (is_static || name.text() != "main")
     {
@@ -162,6 +165,38 @@ fn check_class(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic>)
     for &member in node.members() {
         if let MemberId::Field(field) = member {
             diagnostics.extend(check_field(db, field));
+        }
+    }
+}
+
+/// Checks the members of the anonymous classes in the function `function`
+/// (decision 0022-factories-and-identity, §2): a field is lowercase, also if
+/// its type depends on a value, and a static function is checked like one
+/// of a declared class, by its return type if that is known before the
+/// class is created.
+fn check_anonymous_classes(db: &Database, function: FunctionId, diagnostics: &mut Vec<Diagnostic>) {
+    let ast = db.program_now();
+    for &class in db.body_scopes().anonymous_classes() {
+        let Some(node) = ast.class(class) else {
+            continue;
+        };
+        if outermost_function(ast, class) != Some(function) {
+            continue;
+        }
+        for &member in node.members() {
+            match member {
+                MemberId::Field(field) => {
+                    if let Some(name) = ast.field(field).and_then(backseat_ast::Field::name) {
+                        diagnostics.extend(check_name(
+                            name,
+                            &format!("field `{}`", name.text()),
+                            Rule::Lower(None),
+                        ));
+                    }
+                }
+                MemberId::Function(function) => check_function(db, function, diagnostics),
+                MemberId::ComptimeBlock(_) => {}
+            }
         }
     }
 }

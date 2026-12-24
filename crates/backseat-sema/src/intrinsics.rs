@@ -334,44 +334,26 @@ pub(crate) fn rejected_diagnostics(
                 .map(|problem| injection_diagnostic(db, site, error, problem))
                 .collect();
         }
-        Rejection::NegativeSplice { value, splice } => {
-            let mut diagnostic = with_frame_labels(
-                db,
-                Diagnostic::error(format!("a negative value cannot be spliced: `{value}`"))
-                    .with_code(CANNOT_BE_SPLICED)
-                    .with_primary_label_message(splice, "cannot be spliced"),
-                &error.stack,
-            );
-            if let Some(site) = site {
-                diagnostic =
-                    diagnostic.with_secondary_label(site, "evaluated at compile time here");
-            }
-            diagnostic.with_help("the language has no unary minus yet")
-        }
-        Rejection::AnonymousSplice { type_name, splice } => {
-            let mut diagnostic = with_frame_labels(
-                db,
-                Diagnostic::error(format!(
-                    "the anonymous type `{type_name}` cannot be spliced: it has no name"
-                ))
+        Rejection::NegativeSplice { value, splice } => with_stack_labels(
+            db,
+            site,
+            error,
+            Diagnostic::error(format!("a negative value cannot be spliced: `{value}`"))
                 .with_code(CANNOT_BE_SPLICED)
                 .with_primary_label_message(splice, "cannot be spliced"),
-                &error.stack,
-            );
-            if let Some(site) = site {
-                diagnostic =
-                    diagnostic.with_secondary_label(site, "evaluated at compile time here");
-            }
-            diagnostic
-        }
-        Rejection::Creation(diagnostic) => {
-            let mut diagnostic = with_frame_labels(db, *diagnostic, &error.stack);
-            if let Some(site) = site {
-                diagnostic =
-                    diagnostic.with_secondary_label(site, "evaluated at compile time here");
-            }
-            diagnostic
-        }
+        )
+        .with_help("the language has no unary minus yet"),
+        Rejection::AnonymousSplice { type_name, splice } => with_stack_labels(
+            db,
+            site,
+            error,
+            Diagnostic::error(format!(
+                "the anonymous type `{type_name}` cannot be spliced: it has no name"
+            ))
+            .with_code(CANNOT_BE_SPLICED)
+            .with_primary_label_message(splice, "cannot be spliced"),
+        ),
+        Rejection::Creation(diagnostic) => with_stack_labels(db, site, error, *diagnostic),
         // Reported above.
         Rejection::FieldIndex { .. } => return Vec::new(),
     };
@@ -398,6 +380,21 @@ fn injection_diagnostic(
         diagnostic = diagnostic.with_secondary_label(site, "evaluated at compile time here");
     }
     diagnostic
+}
+
+/// `diagnostic`, which has its primary label, with the call-stack labels of
+/// `error` and the label on the evaluation's `site`.
+fn with_stack_labels(
+    db: &Database,
+    site: Option<Span>,
+    error: &EvaluationError,
+    diagnostic: Diagnostic,
+) -> Diagnostic {
+    let diagnostic = with_frame_labels(db, diagnostic, &error.stack);
+    match site {
+        Some(site) => diagnostic.with_secondary_label(site, "evaluated at compile time here"),
+        None => diagnostic,
+    }
 }
 
 /// The span of the intrinsic call that failed with `error`: the innermost

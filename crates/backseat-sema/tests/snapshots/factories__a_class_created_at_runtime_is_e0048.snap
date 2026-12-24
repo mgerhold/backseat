@@ -1,0 +1,15 @@
+---
+source: crates/backseat-sema/tests/factories.rs
+expression: analyzed.rendered()
+---
+[E0048] Error: a class can only be created at compile time
+   ╭─[ factories.bs:2:5 ]
+   │
+ 2 │     class { };
+   │     ──┬──  
+   │       ╰──── created at runtime here
+   │ 
+   │ Help: create it in a type position, inside `comptime`, or in a function that returns `Type`
+   │ 
+   │ Note: runtime call chain: main
+───╯

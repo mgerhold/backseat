@@ -335,6 +335,21 @@ pub(crate) fn anonymous_class_of(ast: &Ast, function: FunctionId) -> Option<Clas
         .then_some(class)
 }
 
+/// The outermost function around the node `node`: the function of the
+/// program whose body or header contains it, or the node itself if it is
+/// such a function.
+pub(crate) fn outermost_function(ast: &Ast, node: impl Into<NodeId>) -> Option<FunctionId> {
+    let mut outermost = None;
+    let mut current = Some(node.into());
+    while let Some(node) = current {
+        if let NodeId::Function(found) = node {
+            outermost = Some(found);
+        }
+        current = ast.parent(node);
+    }
+    outermost
+}
+
 /// What `This` denotes at the node `node` of `ast` if the innermost class
 /// around it is an anonymous class expression: the type it creates
 /// (decision 0022-factories-and-identity, §4).
@@ -557,6 +572,8 @@ pub(crate) struct BodyScopes {
     /// bindings of the enclosing code that its body cannot see, by name
     /// (decision 0022-factories-and-identity, §4).
     hidden: HashMap<FunctionId, HashMap<String, Definition>>,
+    /// The anonymous class expressions in the order they were reached.
+    anonymous_classes: Vec<ClassId>,
 }
 
 /// The left side of a path (decision 0020-classes-and-type-values, §8): a
@@ -897,6 +914,7 @@ impl BodyScopes {
                     // functions are resolved later, without the names of
                     // this scope (decision 0022-factories-and-identity, §4).
                     Some(Expr::Class(class)) => {
+                        self.anonymous_classes.push(*class);
                         for (_, type_expr) in member_type_positions(ast, *class) {
                             if let Some(TypeExpr::Name(name)) = ast.type_expr(type_expr) {
                                 let definition = scope.resolve(db, name, type_expr.into());
@@ -1039,11 +1057,23 @@ impl BodyScopes {
         self.unsafe_exprs.contains(&expr)
     }
 
+    /// The anonymous class expressions of the bodies and type positions, in
+    /// the order they were reached.
+    pub(crate) fn anonymous_classes(&self) -> &[ClassId] {
+        &self.anonymous_classes
+    }
+
+    /// Whether `type_expr` is a single-name member type position of an
+    /// anonymous class, looked up in the scope of its class expression.
+    pub(crate) fn is_member_type(&self, type_expr: TypeExprId) -> bool {
+        self.member_names.contains_key(&type_expr)
+    }
+
     /// What the single-name member type position `type_expr` of an
-    /// anonymous class denotes: `Some(None)` for an undeclared name, `None`
-    /// if `type_expr` is no such type position.
-    pub(crate) fn member_name(&self, type_expr: TypeExprId) -> Option<Option<&Definition>> {
-        self.member_names.get(&type_expr).map(Option::as_ref)
+    /// anonymous class denotes, or `None` for an undeclared name or another
+    /// type position.
+    pub(crate) fn member_name(&self, type_expr: TypeExprId) -> Option<&Definition> {
+        self.member_names.get(&type_expr)?.as_ref()
     }
 
     /// The parameter or binding named `name` of the code around the class

@@ -496,7 +496,70 @@ fn unresolved_name(db: &Database, id: ExprId, name: &str, span: Option<Span>) ->
     if name == THIS {
         return diagnostic.with_note(THIS_OUTSIDE_CLASS);
     }
+    if let Some(diagnostic) = hidden_hint(db, &diagnostic, id, name) {
+        return diagnostic;
+    }
     member_hint(db, diagnostic, id, name)
+}
+
+/// The `E0005` `diagnostic` for the name expression `id`, the name `name`,
+/// in the body of a static function of an anonymous class, with the note
+/// that the name is a parameter or binding of the enclosing code, which the
+/// body cannot see (decision 0022-factories-and-identity, §4), if it is
+/// one. The help to reach the class through `This` is given only if the
+/// hidden name holds a type, where it applies (owner preference 2 on
+/// #337).
+fn hidden_hint(
+    db: &Database,
+    diagnostic: &Diagnostic,
+    id: ExprId,
+    name: &str,
+) -> Option<Diagnostic> {
+    let scopes = db.body_scopes();
+    let Some(crate::scope::Owner::Function(function)) = scopes.owner(id) else {
+        return None;
+    };
+    let ast = db.program_now();
+    let (kind, node, ty): (&str, NodeId, Option<Type>) = match scopes.hidden(function, name)? {
+        Definition::Param(param) => (
+            "a parameter",
+            (*param).into(),
+            ast.param(*param)
+                .map(|param| db.resolve_type_now(param.ty())),
+        ),
+        Definition::Binding(binding) => (
+            "a compile-time binding",
+            (*binding).into(),
+            scopes
+                .initializer(*binding)
+                .and_then(|initializer| db.type_of_now(initializer)),
+        ),
+        Definition::Function(_)
+        | Definition::ExternFunction(_)
+        | Definition::BuiltinType(_)
+        | Definition::Class(_)
+        | Definition::Intrinsic(_)
+        | Definition::AnonymousThis(_) => return None,
+    };
+    let mut current = node;
+    let owner = loop {
+        if let NodeId::Function(owner) = current {
+            break owner;
+        }
+        current = ast.parent(current)?;
+    };
+    let owner = db
+        .function_name_now(owner)
+        .unwrap_or_else(|| "?".to_owned());
+    let diagnostic = diagnostic.clone().with_note(format!(
+        "`{name}` is {kind} of `{owner}`, which the bodies of its class's static functions \
+         cannot see"
+    ));
+    Some(if ty == Some(Type::Type) {
+        diagnostic.with_help("reach the class through `This`, for example `FieldType(This, 0)`")
+    } else {
+        diagnostic
+    })
 }
 
 /// The `E0005` `diagnostic` for the name expression `id`, the name `name`,

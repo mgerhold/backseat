@@ -184,7 +184,14 @@ fn spliced(
                         splice,
                     }),
                 )),
-                ty => Ok(type_name(db, &ty)),
+                ty @ (Type::I32
+                | Type::Unit
+                | Type::TokenSequence
+                | Type::Type
+                | Type::Class(_)
+                | Type::Function(_)
+                | Type::ExternFunction(_)
+                | Type::Error) => Ok(type_name(db, &ty)),
             })
             .transpose()?
             .flatten()

@@ -1599,7 +1599,7 @@ impl Database {
     }
 
     /// The created types and the creation log of the input revision.
-    pub(crate) fn creations(&self) -> &Creations {
+    pub(crate) const fn creations(&self) -> &Creations {
         &self.derived.creations
     }
 
@@ -1928,8 +1928,8 @@ impl Database {
     ) -> Option<(&str, Option<Definition>)> {
         match self.program_now().type_expr(type_expr)? {
             TypeExpr::Name(name) => {
-                if let Some(definition) = self.body_scopes().member_name(type_expr) {
-                    return Some((name, definition.cloned()));
+                if self.body_scopes().is_member_type(type_expr) {
+                    return Some((name, self.body_scopes().member_name(type_expr).cloned()));
                 }
                 if self.body_scopes().left(type_expr).is_some() {
                     return Some((name, self.body_scopes().type_name(type_expr).cloned()));
@@ -2006,7 +2006,7 @@ pub(crate) fn span_owns_error(span: Span, diagnostic: &Diagnostic) -> bool {
 pub(crate) fn type_name(db: &Database, ty: &Type) -> Option<String> {
     let ast = db.program_now();
     match ty {
-        Type::Anonymous(handle) => db.creations().name(db, *handle, false),
+        Type::Anonymous(handle) => db.creations().name(db, *handle),
         Type::I32 => Some("I32".to_owned()),
         Type::Unit => Some("Unit".to_owned()),
         Type::TokenSequence => Some("TokenSequence".to_owned()),

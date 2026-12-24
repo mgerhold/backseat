@@ -348,21 +348,9 @@ fn function_name(db: &Database, function: FunctionId) -> String {
         .unwrap_or_else(|| "?".to_owned())
 }
 
-/// The diagnostic `E0048` for `operation`, in the body of `function`, the
-/// function at the end of `chain`, which starts at `main` (the function is
-/// `main` if the chain is empty).
-///
-/// The calls of the chain are secondary labels, innermost first, at most
-/// [`MAX_CHAIN_LABELS`]; a note names the whole chain, shortened like the
-/// chain of `E0044` if it has more than eight functions.
-fn diagnostic(
-    db: &Database,
-    main: FunctionId,
-    function: FunctionId,
-    operation: Operation,
-    chain: &[(Edge, FunctionId)],
-) -> Diagnostic {
-    let mut diagnostic = match operation {
+/// The message and the primary label of `E0048` for `operation`.
+fn primary(db: &Database, operation: Operation) -> Diagnostic {
+    match operation {
         Operation::Intrinsic { call, intrinsic } => with_primary(
             Diagnostic::error(format!("`{intrinsic}` can only be called at compile time")),
             node_span(db, call.into()),
@@ -392,7 +380,23 @@ fn diagnostic(
             "created at runtime here",
         ),
     }
-    .with_code(COMPILE_TIME_ONLY_AT_RUNTIME);
+}
+
+/// The diagnostic `E0048` for `operation`, in the body of `function`, the
+/// function at the end of `chain`, which starts at `main` (the function is
+/// `main` if the chain is empty).
+///
+/// The calls of the chain are secondary labels, innermost first, at most
+/// [`MAX_CHAIN_LABELS`]; a note names the whole chain, shortened like the
+/// chain of `E0044` if it has more than eight functions.
+fn diagnostic(
+    db: &Database,
+    main: FunctionId,
+    function: FunctionId,
+    operation: Operation,
+    chain: &[(Edge, FunctionId)],
+) -> Diagnostic {
+    let mut diagnostic = primary(db, operation).with_code(COMPILE_TIME_ONLY_AT_RUNTIME);
     for &(edge, callee) in chain.iter().rev().take(MAX_CHAIN_LABELS) {
         if let Some(span) = call_span(db, edge.call) {
             diagnostic = diagnostic.with_secondary_label(
