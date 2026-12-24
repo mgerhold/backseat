@@ -1,0 +1,9 @@
+# The block injects a sequence with splices (decision 0021 §5): `$(I32)` splices the name of a
+# type, `$(body())` takes over the tokens of another literal and `$(42)` creates an integer
+# literal. `main` calls the injected `answer`. The run is also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

@@ -1,0 +1,15 @@
+function body() ~> TokenSequence {
+    `{ missing() }`
+}
+
+comptime {
+    inject(`{
+        function answer() ~> I32 {
+            $(body())
+        }
+    }`);
+}
+
+function main() ~> I32 {
+    answer()
+}

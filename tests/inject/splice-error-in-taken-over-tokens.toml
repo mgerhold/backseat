@@ -1,0 +1,13 @@
+# The injected `answer` takes over the tokens of the literal in `body` (decision 0021 §5). Its
+# unresolved call is an ordinary `E0005` labeled at those tokens in `body`'s literal, with the
+# `inject` call and the block as provenance.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `missing` in this file"
+line = 2
+column = 8

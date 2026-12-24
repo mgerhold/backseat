@@ -1,0 +1,7 @@
+function make() ~> TokenSequence {
+    `{ $(main) }`
+}
+
+function main() ~> I32 {
+    0
+}

@@ -1,0 +1,19 @@
+function body() ~> TokenSequence {
+    `{ two() }`
+}
+
+comptime {
+    inject(`{
+        function answer() ~> $(I32) {
+            $(body())
+        }
+
+        function two() ~> I32 {
+            $(42)
+        }
+    }`);
+}
+
+function main() ~> I32 {
+    answer()
+}

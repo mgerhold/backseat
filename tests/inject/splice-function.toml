@@ -1,0 +1,12 @@
+# A splice of a function is `E0057` at type checking (decision 0021 §6), labeled at the splice:
+# a function has no token form.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0057"
+message = "the function `main` cannot be spliced into a token sequence"
+line = 2
+column = 8

@@ -1,0 +1,7 @@
+function emit() ~> Unit {
+    inject(`{ function g() ~> Unit { $(emit()) } }`);
+}
+
+function main() ~> I32 {
+    0
+}
