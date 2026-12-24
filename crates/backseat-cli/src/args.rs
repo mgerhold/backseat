@@ -7,6 +7,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use backseat_base::Target;
+use backseat_driver::DEFAULT_TARGET;
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
@@ -147,6 +149,13 @@ pub(crate) struct BuildArgs {
     /// without `.bs`, in the working directory].
     #[arg(short, long, value_name = "PATH")]
     pub(crate) output: Option<PathBuf>,
+
+    /// The target triple: `x86_64-unknown-linux-musl` (a static executable that runs on any
+    /// x86-64 Linux system; needs `ld.lld` and `BACKSEAT_MUSL_DIR`) or
+    /// `x86_64-unknown-linux-gnu` (dynamically linked against the toolchain's glibc; needs
+    /// `clang` and `ld.lld`)
+    #[arg(long, value_name = "TRIPLE", default_value_t = DEFAULT_TARGET)]
+    pub(crate) target: Target,
 }
 
 /// The arguments of `backseat dump`.
@@ -164,6 +173,11 @@ pub(crate) struct DumpArgs {
     /// the stage `bir`).
     #[arg(long)]
     pub(crate) comptime: bool,
+
+    /// The target triple for which the LLVM IR is lowered: `x86_64-unknown-linux-musl` or
+    /// `x86_64-unknown-linux-gnu`
+    #[arg(long, value_name = "TRIPLE", default_value_t = DEFAULT_TARGET)]
+    pub(crate) target: Target,
 }
 
 /// The `<STAGE>` argument of `backseat dump`.
@@ -291,6 +305,59 @@ mod tests {
             assert!(matches!(cli.command, Some(Command::Lsp(_))), "{args:?}");
         }
         assert!(Cli::try_parse_from(["backseat", "lsp", "--socket"]).is_err());
+    }
+
+    #[test]
+    fn build_and_dump_target_defaults_to_musl() {
+        let cli = Cli::try_parse_from(["backseat", "build", "a.bs"]).unwrap();
+        let Some(Command::Build(build)) = cli.command else {
+            panic!("not a build command: {cli:?}");
+        };
+        assert_eq!(build.target, Target::x86_64_unknown_linux_musl());
+        let cli = Cli::try_parse_from(["backseat", "dump", "llvm-ir", "a.bs"]).unwrap();
+        let Some(Command::Dump(dump)) = cli.command else {
+            panic!("not a dump command: {cli:?}");
+        };
+        assert_eq!(dump.target, Target::x86_64_unknown_linux_musl());
+    }
+
+    #[test]
+    fn build_and_dump_accept_every_supported_target() {
+        for &triple in Target::SUPPORTED_TRIPLES {
+            let cli =
+                Cli::try_parse_from(["backseat", "build", "a.bs", "--target", triple]).unwrap();
+            let Some(Command::Build(build)) = cli.command else {
+                panic!("not a build command: {cli:?}");
+            };
+            assert_eq!(build.target.triple(), triple);
+            let cli =
+                Cli::try_parse_from(["backseat", "dump", "llvm-ir", "a.bs", "--target", triple])
+                    .unwrap();
+            let Some(Command::Dump(dump)) = cli.command else {
+                panic!("not a dump command: {cli:?}");
+            };
+            assert_eq!(dump.target.triple(), triple);
+        }
+    }
+
+    #[test]
+    fn unsupported_target_is_a_usage_error_naming_the_supported_targets() {
+        for command in [&["build", "a.bs"][..], &["dump", "llvm-ir", "a.bs"]] {
+            let args = std::iter::once(&"backseat")
+                .chain(command)
+                .chain(&["--target", "aarch64-unknown-linux-gnu"]);
+            let error = Cli::try_parse_from(args).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ValueValidation, "{command:?}");
+            let message = error.to_string();
+            assert!(
+                message.contains(
+                    "supported target triples: x86_64-unknown-linux-musl, x86_64-unknown-linux-gnu"
+                ),
+                "{message}"
+            );
+        }
+        // `check` has no target: it generates no code.
+        assert!(Cli::try_parse_from(["backseat", "check", "a.bs", "--target", "x"]).is_err());
     }
 
     #[test]

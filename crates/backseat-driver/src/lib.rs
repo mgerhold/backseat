@@ -59,12 +59,15 @@
 //! # Configuration
 //!
 //! [`BuildOptions`] holds the [target](backseat_base::Target) (always explicit; the default is
-//! `x86_64-unknown-linux-gnu`, never the host), the [linker driver](LinkerDriver), the output
-//! path and the directory for temporary files. The driver reads no environment variable on its
-//! own, except `TMPDIR` through [`std::env::temp_dir`] for temporary files and the variables
-//! that its caller grants compile-time code (see below). The linker override
-//! `BACKSEAT_LINKER` of decision 0006 is read by [`LinkerDriver::from_environment`], which
-//! applications call to fill [`BuildOptions::linker`]; tests pass the linker driver explicitly.
+//! [`DEFAULT_TARGET`], `x86_64-unknown-linux-musl`, never the host), the
+//! [linker driver](LinkerDriver) for glibc targets, the [LLD linker](Lld) and the musl
+//! directory for musl targets, the output path and the directory for temporary files. The
+//! driver reads no environment variable on its own, except `TMPDIR` through
+//! [`std::env::temp_dir`] for temporary files and the variables that its caller grants
+//! compile-time code (see below). The variables of decisions 0006 and 0023 — `BACKSEAT_LINKER`,
+//! `BACKSEAT_LLD` and `BACKSEAT_MUSL_DIR` — are read by [`BuildOptions::from_environment`]
+//! (and [`LinkerDriver::from_environment`], [`Lld::from_environment`],
+//! [`musl_dir_from_environment`]), which applications call; tests pass the values explicitly.
 //!
 //! The [`ExecutionPolicy`] of compile-time evaluations (decision 0011-execution-policy, §2) is
 //! part of the compilation, not of [`BuildOptions`], because checking and dumping evaluate too:
@@ -108,20 +111,30 @@
 //!
 //! # Linking and output
 //!
-//! Linking and output follow `docs/decisions/0006-entry-point-and-linking.md` (§6–§8):
+//! Linking and output follow `docs/decisions/0006-entry-point-and-linking.md` (§6–§8) and
+//! `docs/decisions/0023-portable-executables.md`. The target's C library alone decides how the
+//! object file is linked:
 //!
-//! - The object file is linked with
-//!   `<linker> --target=<triple> -fuse-ld=lld -pie -o <output> <object>`, where the triple comes
-//!   from the target and the linker driver defaults to `clang` on `PATH`. The executable links
-//!   dynamically against glibc, which also defines the extern functions that the program calls
-//!   (decision 0017-first-output-slice, §6).
+//! - **musl** (`x86_64-unknown-linux-musl`, the default): a static position-independent
+//!   executable without a program interpreter, linked by `ld.lld` directly:
+//!   `<lld> -static -pie --no-dynamic-linker -o <output> <musl>/rcrt1.o <musl>/crti.o <object>
+//!   <musl>/libc.a <musl>/crtn.o`. The LLD linker defaults to `ld.lld` on `PATH`; `<musl>` is
+//!   [`BuildOptions::musl_dir`], without which the build fails with
+//!   [`DriverError::MuslDirNotSet`] naming `BACKSEAT_MUSL_DIR`. The executable runs on any
+//!   x86-64 Linux system; musl defines the extern functions that the program calls.
+//! - **glibc** (`x86_64-unknown-linux-gnu`): a dynamic executable, linked with
+//!   `<linker> --target=<triple> -fuse-ld=lld -pie -o <output> <object>`, where the linker
+//!   driver defaults to `clang` on `PATH`. The executable links dynamically against the
+//!   toolchain's glibc, which also defines the extern functions that the program calls
+//!   (decision 0017-first-output-slice, §6), and uses the toolchain's program interpreter.
 //! - The linker process inherits the environment without `NIX_LDFLAGS`, so that the Nix
 //!   `clang-wrapper` adds no `RUNPATH` that names the dev shell's directory. All other variables
 //!   are passed unchanged.
 //! - The linker's standard output and standard error are captured. A missing linker driver is
-//!   [`DriverError::LinkerNotFound`], naming the program and `BACKSEAT_LINKER`; a non-zero exit
-//!   status is [`DriverError::LinkerFailed`] with the command, the exit status and the standard
-//!   error output. This includes a called extern function that no linked library defines, which
+//!   [`DriverError::LinkerNotFound`], naming the program and `BACKSEAT_LINKER`, and a missing
+//!   LLD linker [`DriverError::LldNotFound`], naming the program and `BACKSEAT_LLD`; a non-zero
+//!   exit status is [`DriverError::LinkerFailed`] with the command, the exit status and the
+//!   standard error output. This includes a called extern function that no linked library defines, which
 //!   only the linker detects (`undefined symbol: …`).
 //! - The default output path is the source file's name without `.bs` in the current
 //!   working directory ([`default_output_path`]); [`BuildOptions::output`] overrides it. An
@@ -132,13 +145,10 @@
 //! # Example
 //!
 //! ```no_run
-//! use backseat_driver::{BuildOptions, BuildOutcome, Compilation, LinkerDriver};
+//! use backseat_driver::{BuildOptions, BuildOutcome, Compilation};
 //!
 //! let compilation = Compilation::load("examples/answer.bs")?;
-//! let options = BuildOptions {
-//!     linker: LinkerDriver::from_environment(),
-//!     ..BuildOptions::default()
-//! };
+//! let options = BuildOptions::from_environment();
 //! match compilation.build(&options)? {
 //!     BuildOutcome::Executable(path) => println!("built {}", path.display()),
 //!     BuildOutcome::HasErrors => {
@@ -158,7 +168,11 @@ mod interpret;
 mod link;
 
 pub use compilation::{BuildOutcome, Compilation, DumpOutcome, DumpStage, default_output_path};
-pub use config::{BuildOptions, DEFAULT_LINKER_DRIVER, LINKER_OVERRIDE_VARIABLE, LinkerDriver};
+pub use config::{
+    BuildOptions, DEFAULT_LINKER_DRIVER, DEFAULT_LLD, DEFAULT_TARGET, LINKER_OVERRIDE_VARIABLE,
+    LLD_OVERRIDE_VARIABLE, LinkerDriver, Lld, MUSL_DIR_VARIABLE, musl_dir_from_environment,
+    musl_dir_from_override,
+};
 pub use environment::ProcessEnvironment;
 pub use error::{DriverError, InternalError};
 pub use interpret::InterpretOutcome;
