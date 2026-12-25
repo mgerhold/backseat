@@ -390,7 +390,7 @@ export function add_fields(T: Type) ~> Unit {
 
 #### Deliverables
 
-- A project file that marks the root of a project; every `.bs` file below it is a module, named by its path; a single file passed to the compiler is an implicit root without imports.
+- A project file that marks the root of a project; every `.bs` file below it is a module, named by its path; a single file passed to the compiler is an implicit root without imports. *Proposed 2026-12-25 by [decision 0025](../decisions/0025-modules-imports-and-the-scheduler.md#3-the-module-tree):* the project file is `project.bs`, and the modules are the `.bs` files below `src/`.
 - Single-name imports (`import shapes::Point;`) and qualified paths absolute from the root (`shapes::Point::seen()`); `export` on functions, classes and extern functions.
 - Multi-file input through the driver, the CLI, the semantic database and the diagnostics renderer; a convention for multi-file fixtures.
 - Module lifecycle states (NotStarted, Processing, Finalized), construction module by module, finalize on demand and a diagnostic for a circular compile-time dependency across modules.

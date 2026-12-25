@@ -23,6 +23,8 @@ Amended 2026-12-14 (by [decision 0015](0015-capability-gate.md), [#201](https://
 
 Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](https://github.com/mgerhold/backseat/issues/321), approved by the project owner 2026-12-22): a `Memoize` miss is a nested evaluation with its own budgets and counts as one level of the nesting height; a miss abandoned by the deferral records nothing, and a failure from the nesting limit or a cancellation is not cached ([§1](#1-budgets); [decision 0022 §8](0022-factories-and-identity.md#8-memoize)). The other rules of this record stay valid.
 
+Amended 2026-12-25 (by [decision 0025](0025-modules-imports-and-the-scheduler.md), [#371](https://github.com/mgerhold/backseat/issues/371), *proposed*, pending the project owner's approval): the active stack continues across modules: a module constructed on demand inside a request counts each of its blocks as one level of `max_evaluation_nesting`, and `E0044`'s chain names the modules ([§1](#1-budgets); [decision 0025 §14](0025-modules-imports-and-the-scheduler.md#14-the-scheduler)).
+
 ## Context
 
 [Roadmap §4](../architecture/roadmap.md#4-milestone-2--compile-time-execution) asks for a minimal execution policy, instruction and call-depth budgets, and cancellation hooks suitable for IDE use. One of its acceptance criteria is that nonterminating evaluation is bounded by the configured budget and reports a recoverable diagnostic.
