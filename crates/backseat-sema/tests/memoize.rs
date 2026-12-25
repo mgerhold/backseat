@@ -454,13 +454,32 @@ fn a_miss_on_a_full_stack_outside_a_block_is_deferred() {
     // With three levels allowed, the chain fits.
     let analyzed = Analyzed::with_nesting(&program, 3);
     analyzed.assert_builds();
-    // A factory that calls itself with ever new keys nests without end.
-    let analyzed = Analyzed::with_nesting(
-        "function Grow(T: Type) ~> Type {\n    Memoize(Grow)(class { inner: T; })\n}\n\n\
-         function main() ~> I32 {\n    comptime same_type(Memoize(Grow)(I32), I32)\n}\n",
-        4,
+    // A factory that calls itself with ever new keys nests without end. Regression test for
+    // #368: the chain is reported once at the transfer, the outermost evaluation, with one
+    // level more than the limit allows, as for the run of a block.
+    let grow = "function Grow(T: Type) ~> Type {\n    Memoize(Grow)(class { inner: T; })\n}\n\n\
+                function main() ~> I32 {\n    comptime same_type(Memoize(Grow)(I32), I32)\n}\n";
+    let analyzed = Analyzed::with_nesting(grow, 4);
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0044");
+    assert_eq!(
+        diagnostic.message(),
+        "compile-time evaluation is nested more than 4 levels deep"
     );
-    assert_eq!(analyzed.codes(), ["E0044"]);
+    let (primary, secondary) = analyzed.labels(diagnostic);
+    assert_eq!(primary, (6, 5));
+    assert_eq!(secondary, Vec::<((u32, u32), String)>::new());
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("evaluated at compile time here")
+    );
+    assert_eq!(
+        diagnostic.notes(),
+        [
+            "nesting: main → Memoize(Grow) → Memoize(Grow) → Memoize(Grow) → Memoize(Grow) (5 levels)"
+        ]
+    );
+    insta::assert_snapshot!(Analyzed::new(grow).rendered());
 }
 
 #[test]

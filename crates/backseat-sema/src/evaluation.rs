@@ -75,6 +75,10 @@
 //!   is reported once with `E0044`, on its member that comes first in
 //!   source order, and all its members fail ([`long_cycle`]). A cycle that
 //!   fits on the stack is reported with `E0041` as above.
+//! - A chain of misses of memo entries with ever new keys never closes: once
+//!   more misses are deferred than the limit allows levels, the chain is
+//!   reported once with `E0044`, on the outermost evaluation of the root
+//!   request, and the deferred misses fail ([`endless_chain`]).
 //!
 //! # Abandoned operations
 //!
@@ -1643,7 +1647,7 @@ fn at_root<T>(
                 } else if too_many_misses(db, &pending) {
                     // A factory that calls itself with ever new keys
                     // nests without end; the chain is longer than the limit.
-                    long_cycle(db, pending.get(1..).unwrap_or_default());
+                    endless_chain(db, &pending);
                     pending.truncate(1);
                 } else {
                     pending.push(Pending {
@@ -1692,17 +1696,7 @@ fn memo_at_root(db: &Database, id: MemoId, call: Option<Span>) -> Result<(), Sto
 /// in source order, the same normalization as for `E0041`; every member is
 /// memoized as failed.
 fn long_cycle(db: &Database, pending: &[Pending]) {
-    // Each request, unless its window starts with it (an earlier site of
-    // its body may come first), then its window.
-    let mut walk: Vec<Work> = Vec::new();
-    for item in pending {
-        if let Some(work) = item.work
-            && item.window.first().copied().map(same_work) != Some(same_work(work))
-        {
-            walk.push(work);
-        }
-        walk.extend(item.window.iter().copied());
-    }
+    let walk = walk(pending);
     let Some((start, &first)) = walk
         .iter()
         .enumerate()
@@ -1729,14 +1723,64 @@ fn long_cycle(db: &Database, pending: &[Pending]) {
         Work::Memo(_, call) => call,
     };
     report(db, nesting_diagnostic_at(db, span, note));
+    fail_walk(db, walk);
+}
+
+/// Reports a chain of misses of memo entries that is longer than the
+/// nesting limit and never ends (see [`too_many_misses`]): `pending` are
+/// the pending requests from the root request to the last one.
+///
+/// The chain is reported once, with `E0044` on the outermost evaluation
+/// on the active stack of the root request, as for the run of a block: its
+/// note names the evaluations on that stack and the evaluation that was
+/// deferred from it, one level more than the limit allows. Every deferred
+/// evaluation is memoized as failed.
+fn endless_chain(db: &Database, pending: &[Pending]) {
+    let Some((root, deferred)) = pending.split_first() else {
+        return;
+    };
+    let mut names: Vec<String> = root.window.iter().map(|&work| work.name(db)).collect();
+    names.extend(
+        deferred
+            .first()
+            .and_then(|item| item.work)
+            .map(|work| work.name(db)),
+    );
+    let depth = u32::try_from(names.len()).unwrap_or(u32::MAX);
+    let note = format!("nesting: {} ({})", chain_note(&names, false), levels(depth));
+    let span = root.window.first().and_then(|&work| match work {
+        Work::Site(site) => site_span(db, site),
+        Work::Memo(_, call) => call,
+    });
+    report(db, nesting_diagnostic_at(db, span, note));
+    fail_walk(db, walk(deferred));
+}
+
+/// The walk along the pending requests `pending`: each request, unless its
+/// window starts with it (an earlier site of its body may come first), then
+/// its window.
+fn walk(pending: &[Pending]) -> Vec<Work> {
+    let mut walk: Vec<Work> = Vec::new();
+    for item in pending {
+        if let Some(work) = item.work
+            && item.window.first().copied().map(same_work) != Some(same_work(work))
+        {
+            walk.push(work);
+        }
+        walk.extend(item.window.iter().copied());
+    }
+    walk
+}
+
+/// Memoizes every evaluation of `walk` as failed, without a diagnostic of
+/// its own, so that the retry ends; the chain is reported by the caller.
+fn fail_walk(db: &Database, walk: Vec<Work>) {
     let state = db.evaluation_state();
     for work in walk {
         match work {
             Work::Site(site) => {
                 state.memoize_value(site, SiteMemo::failed(EvaluationFailure::Failed));
             }
-            // The entry fails without a diagnostic of its own, so that the
-            // retry ends; the chain is reported above.
             Work::Memo(id, _) => db.memos().fail(id, Vec::new()),
         }
     }
