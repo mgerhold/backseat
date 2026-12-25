@@ -1,0 +1,8 @@
+function Pick() ~> Type {
+    comptime let Chosen = I32;
+    Chosen
+}
+
+function main() ~> I32 {
+    comptime same_type(Pick(), I32)
+}

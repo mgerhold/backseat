@@ -1,0 +1,12 @@
+# A path whose left side is a parameter of a compile-time-only function is `E0023`: the type is only
+# known when the function is called (decision 0020-classes-and-type-values, §8, §15, rule 39; #341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "paths that depend on a parameter are not supported yet"
+line = 2
+column = 14

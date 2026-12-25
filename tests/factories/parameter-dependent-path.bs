@@ -1,0 +1,7 @@
+function call(T: Type) ~> I32 {
+    comptime T::get()
+}
+
+function main() ~> I32 {
+    0
+}
