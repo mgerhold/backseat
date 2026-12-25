@@ -1,0 +1,7 @@
+function Grow(T: Type) ~> Type {
+    Memoize(Grow)(class { inner: T; })
+}
+
+function main() ~> I32 {
+    comptime same_type(Memoize(Grow)(I32), I32)
+}

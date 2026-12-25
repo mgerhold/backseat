@@ -1265,6 +1265,10 @@
 //!   evaluations than the limit is reported once as `E0044` on its member
 //!   that comes first in source order, with the note
 //!   `nesting: a → b → c → a → … (more than 2 levels)`, instead of `E0041`.
+//!   A chain of `Memoize` misses with ever new keys that nests without end
+//!   (`Memoize(Grow)(class { inner: T; })` in `Grow`) is reported once as
+//!   `E0044` on the outermost evaluation, as for the run of a block, with
+//!   the note `nesting: main → Memoize(Grow) → … → Memoize(Grow) (65 levels)`.
 //! - **Budgets:** an evaluation that exhausts its step budget (`E0042`) or
 //!   exceeds the call-depth limit (`E0043`) is reported at its site, with
 //!   one secondary label per frame of the call stack, innermost first ("in
