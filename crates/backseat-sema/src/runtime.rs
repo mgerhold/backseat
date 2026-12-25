@@ -530,11 +530,10 @@ fn diagnostic(
             "call it in a type position, e.g. `x: {}`, or inside `comptime`",
             memoized_call(db, call)
         )),
-        Operation::Intrinsic { call, .. } => diagnostic.with_help(format!(
-            "call it from a compile-time block or a `comptime` expression, e.g. `comptime {}`",
-            compile_time_call(db, main, function, call)
-        )),
-        Operation::Call { callee, .. } => {
+        Operation::Intrinsic { call, intrinsic } => {
+            diagnostic.with_help(intrinsic_help(db, main, function, call, intrinsic))
+        }
+        Operation::Call { call, callee } => {
             let name = function_name(db, callee);
             let return_type = signature(db, callee)
                 .map(|signature| signature.return_type().clone())
@@ -552,16 +551,25 @@ fn diagnostic(
                     compile_time_only_type(&ty)
                 ));
             }
-            let args = if has_params(db, callee) { "…" } else { "" };
+            // A static function of a created type has no name that source
+            // code can write (`class@2:5::make`), so the help shows the call
+            // as written.
+            let written = match callee {
+                Callable::Created(..) => call_span(db, call)
+                    .and_then(|span| db.source_text_of(span))
+                    .unwrap_or("…")
+                    .to_owned(),
+                Callable::Function(_) | Callable::Extern(_) => {
+                    let args = if has_params(db, callee) { "…" } else { "" };
+                    format!("{name}({args})")
+                }
+            };
             if involves_only_type(db, callee) {
                 // Owner review of #352: a function that returns a type is
                 // called where a type is expected, or in compile-time code;
                 // one that only takes types, in compile-time code.
                 return diagnostic.with_help(if return_type == Some(Type::Type) {
-                    format!(
-                        "call it in a type position, e.g. `x: {name}({args})`, or inside \
-                         `comptime`"
-                    )
+                    type_position_help(&written)
                 } else {
                     "call it inside `comptime`".to_owned()
                 });
@@ -571,10 +579,7 @@ fn diagnostic(
             } else {
                 "value"
             };
-            diagnostic.with_help(format!(
-                "call it from a compile-time block or a `comptime let` initializer, \
-                 e.g. `comptime let {binding} = {name}({args});`"
-            ))
+            diagnostic.with_help(binding_help(binding, &written))
         }
         Operation::Literal(_) => {
             diagnostic.with_help("create it in a function that only compile-time code calls")
@@ -589,21 +594,60 @@ fn diagnostic(
     }
 }
 
-/// The call to put in a `comptime` expression instead of the intrinsic call
-/// `call` in the body of `function`, for the help of `E0048`: a call of
-/// `function` if it returns `I32`, has no parameters and is not `main`, so
-/// that its value can be transferred to runtime (`port()`), and otherwise
-/// the intrinsic call itself as written.
-fn compile_time_call(db: &Database, main: Callable, function: Callable, call: ExprId) -> String {
+/// The help of `E0048` for a function call `call` (as written in the help)
+/// that returns a type: it is called where a type is expected.
+fn type_position_help(call: &str) -> String {
+    format!("call it in a type position, e.g. `x: {call}`, or inside `comptime`")
+}
+
+/// The help of `E0048` for a function call `call` (as written in the help)
+/// whose value is bound to `binding` at compile time.
+fn binding_help(binding: &str, call: &str) -> String {
+    format!(
+        "call it from a compile-time block or a `comptime let` initializer, \
+         e.g. `comptime let {binding} = {call};`"
+    )
+}
+
+/// The help of `E0048` for the call `call` of `intrinsic` (neither `inject`
+/// nor `Memoize`) in the body of `function`: a `comptime` expression around
+/// a call of `function` if it is a declared function, returns `I32`, has no
+/// parameters and is not `main`, so that its value can be transferred to
+/// runtime (`comptime port()`); otherwise one around the intrinsic call
+/// itself if the intrinsic returns an `I32`, the only type that can be
+/// transferred; otherwise the help for a function call of its return type:
+/// a type position for `FieldType`, a `comptime let` for `field_name`.
+fn intrinsic_help(
+    db: &Database,
+    main: Callable,
+    function: Callable,
+    call: ExprId,
+    intrinsic: Intrinsic,
+) -> String {
     let returns_i32 =
         signature(db, function).is_some_and(|signature| *signature.return_type() == Type::I32);
-    if function != main && returns_i32 && !has_params(db, function) {
-        return format!("{}()", function_name(db, function));
-    }
-    call_span(db, call)
-        .and_then(|span| db.source_text_of(span))
-        .unwrap_or("…")
-        .to_owned()
+    let declared = matches!(function, Callable::Function(_));
+    let written = if declared && function != main && returns_i32 && !has_params(db, function) {
+        format!("{}()", function_name(db, function))
+    } else {
+        let written = call_span(db, call)
+            .and_then(|span| db.source_text_of(span))
+            .unwrap_or("…")
+            .to_owned();
+        match intrinsic.return_type() {
+            backseat_ir::Type::Type => return type_position_help(&written),
+            backseat_ir::Type::TokenSequence => return binding_help("tokens", &written),
+            // `read_env`, `field_count` and `same_type`; `inject` and
+            // `Memoize` have helps of their own.
+            backseat_ir::Type::I32
+            | backseat_ir::Type::Unit
+            | backseat_ir::Type::Function(_)
+            | backseat_ir::Type::Memoized(_) => written,
+        }
+    };
+    format!(
+        "call it from a compile-time block or a `comptime` expression, e.g. `comptime {written}`"
+    )
 }
 
 /// Whether the expression `expr` is a call of `Memoize`, whose value is a

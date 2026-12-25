@@ -9,7 +9,7 @@ expression: analyzed.rendered()
    │                          ──┬─  
    │                            ╰─── a class type
    │ 
-   │ Help: pass the class itself as a compile-time parameter `T: Type`
+   │ Help: return the class itself, with the return type `Type`
    │ 
    │ Note: `Point` is a class, and classes have no values yet
 ───╯

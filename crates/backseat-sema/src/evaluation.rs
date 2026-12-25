@@ -2227,7 +2227,7 @@ fn run_block_unit(
                         span,
                         &error,
                         STEP_BUDGET_EXHAUSTED,
-                        "this may be an endless loop or a very long computation",
+                        "this may be endless recursion or a very long computation",
                     )])
                 }
                 EvaluationErrorKind::CallDepthExceeded { .. } => {
@@ -2393,7 +2393,7 @@ fn failure(
                     site,
                     &error,
                     STEP_BUDGET_EXHAUSTED,
-                    "this may be an endless loop or a very long computation",
+                    "this may be endless recursion or a very long computation",
                 ),
             );
             EvaluationFailure::Failed
@@ -3490,7 +3490,7 @@ fn failed_miss(
             None,
             &error,
             STEP_BUDGET_EXHAUSTED,
-            "this may be an endless loop or a very long computation",
+            "this may be endless recursion or a very long computation",
         )],
         EvaluationErrorKind::CallDepthExceeded { .. } => vec![budget_diagnostic_at(
             db,

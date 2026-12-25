@@ -1,0 +1,31 @@
+---
+source: crates/backseat-sema/tests/helps.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `helper` in this file
+   ╭─[ helps.bs:9:9 ]
+   │
+ 9 │         helper(1)
+   │         ───┬──  
+   │            ╰──── not declared
+   │ 
+   │ Help: use `This::helper(…)`
+───╯
+
+[E0005] Error: cannot find `helper` in this file
+    ╭─[ helps.bs:13:9 ]
+    │
+ 13 │         helper;
+    │         ───┬──  
+    │            ╰──── not declared
+────╯
+
+[E0005] Error: cannot find `x` in this file
+    ╭─[ helps.bs:18:9 ]
+    │
+ 18 │         x;
+    │         ┬  
+    │         ╰── not declared
+    │ 
+    │ Note: `x` is a field of `Counter`; a compile-time block has no object whose fields it could read
+────╯

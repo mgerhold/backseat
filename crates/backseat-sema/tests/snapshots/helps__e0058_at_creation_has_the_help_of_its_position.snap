@@ -1,0 +1,39 @@
+---
+source: crates/backseat-sema/tests/helps.rs
+expression: analyzed.rendered()
+---
+[E0058] Error: class values are not supported yet
+    ╭─[ helps.bs:3:25 ]
+    │
+  3 │         function f() ~> This {
+    │                         ──┬─  
+    │                           ╰─── a class type
+    │ 
+ 18 │     comptime field_count(Make());
+    │     ──────────────┬─────────┬───  
+    │                   ╰─────────────── evaluated at compile time here
+    │                             │     
+    │                             ╰───── in `Make`, called here
+    │ 
+    │ Help: return the class itself, with the return type `Type`
+    │ 
+    │ Note: `class@2:5` is a class, and classes have no values yet
+────╯
+
+[E0058] Error: class values are not supported yet
+    ╭─[ helps.bs:11:23 ]
+    │
+ 11 │         function g(p: This) ~> I32 {
+    │                       ──┬─  
+    │                         ╰─── a class type
+    │ 
+ 19 │     comptime field_count(Take())
+    │     ──────────────┬─────────┬───  
+    │                   ╰─────────────── evaluated at compile time here
+    │                             │     
+    │                             ╰───── in `Take`, called here
+    │ 
+    │ Help: pass the class itself as a compile-time parameter `T: Type`
+    │ 
+    │ Note: `class@10:5` is a class, and classes have no values yet
+────╯

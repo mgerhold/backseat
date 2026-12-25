@@ -1,0 +1,43 @@
+---
+source: crates/backseat-sema/tests/helps.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `helper` in this file
+    ╭─[ helps.bs:2:22 ]
+    │
+  2 │     comptime let n = helper();
+    │                      ───┬──  
+    │                         ╰──── not declared
+    │ 
+ 12 │     comptime {
+    │     ────┬───  
+    │         ╰───── needed when this compile-time block runs
+    │ 
+ 27 │ comptime {
+    │ ────┬───  
+    │     ╰───── injected by this later compile-time block
+    │ 
+    │ Help: move that block before `R`
+    │ 
+    │ Note: injected only by a later compile-time block; blocks run in source order
+────╯
+
+[E0059] Error: no static function `made` in class `Q`
+    ╭─[ helps.bs:7:25 ]
+    │
+  7 │     comptime let n = Q::made();
+    │                         ──┬─  
+    │                           ╰─── not a static function of `Q`
+    │ 
+ 17 │ comptime {
+    │ ────┬───  
+    │     ╰───── needed when this compile-time block runs
+    │ 
+ 22 │     comptime {
+    │     ────┬───  
+    │         ╰───── injected by this later compile-time block
+    │ 
+    │ Help: move `Q` before this one
+    │ 
+    │ Note: injected only by a later compile-time block; blocks run in source order
+────╯

@@ -1,0 +1,35 @@
+---
+source: crates/backseat-sema/tests/helps.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `Make` in this file
+    ╭─[ helps.bs:2:8 ]
+    │
+  2 │     x: Make();
+    │        ──┬─  
+    │          ╰─── not declared
+    │ 
+ 13 │ comptime {
+    │ ────┬───  
+    │     ╰───── injected by this later compile-time block
+    │ 
+    │ Help: move that block before `P`
+    │ 
+    │ Note: injected only by a later compile-time block; blocks run in source order
+────╯
+
+[E0059] Error: no static function `Made` in class `Q`
+   ╭─[ helps.bs:6:14 ]
+   │
+ 6 │     y: This::Made();
+   │              ──┬─  
+   │                ╰─── not a static function of `Q`
+   │ 
+ 8 │     comptime {
+   │     ────┬───  
+   │         ╰───── injected by this later compile-time block
+   │ 
+   │ Help: move that block before the field `y`
+   │ 
+   │ Note: injected only by a later compile-time block; blocks run in source order
+───╯

@@ -1,0 +1,23 @@
+---
+source: crates/backseat-sema/tests/classes.rs
+expression: analyzed.rendered()
+---
+[E0058] Error: class values are not supported yet
+   ╭─[ classes.bs:2:29 ]
+   │
+ 2 │ unsafe extern function g(p: Point) ~> Point;
+   │                             ──┬──  
+   │                               ╰──── a class type
+   │ 
+   │ Note: `Point` is a class, and classes have no values yet
+───╯
+
+[E0058] Error: class values are not supported yet
+   ╭─[ classes.bs:2:39 ]
+   │
+ 2 │ unsafe extern function g(p: Point) ~> Point;
+   │                                       ──┬──  
+   │                                         ╰──── a class type
+   │ 
+   │ Note: `Point` is a class, and classes have no values yet
+───╯

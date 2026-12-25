@@ -18,9 +18,13 @@
 //!   a later block, or an `E0059` whose name now denotes a static function
 //!   injected by a later block of its class, gets the note "injected only by
 //!   a later compile-time block; blocks run in source order", the label
-//!   "injected by this later compile-time block" and the help "move that
-//!   block before this one" (for a field's type: ``move that block before
-//!   `P` ``);
+//!   "injected by this later compile-time block" and the help that moves
+//!   the block before what needed the name: "move that block before this
+//!   one" for a block, ``move that block before `P` `` for the type of a
+//!   field of `P` or a block of `P` that a block among the declarations
+//!   injected for, ``move that block before the field `x` `` for a field of
+//!   the class whose block injected it, and ``move `Q` before `P` `` if the
+//!   injecting block is a member of another class `Q`;
 //! - an `E0059` whose name now denotes a written static function of the
 //!   class gets the note ``a class is built in source order: `later` is
 //!   written after `comptime@2:5`, which had not finished``, the label
@@ -34,7 +38,7 @@
 use std::collections::HashSet;
 
 use backseat_ast::{
-    ClassId, ComptimeBlockId, Expr, ExprId, FunctionId, MemberId, NodeId, TypeExprId,
+    ClassId, ComptimeBlockId, Expr, ExprId, FieldId, FunctionId, MemberId, NodeId, TypeExprId,
 };
 use backseat_base::Span;
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, PrimaryLabel};
@@ -61,8 +65,17 @@ struct Origin {
     /// For a kept diagnostic, the span and text of the label on what needed
     /// it: the block's `comptime` or the field's type position.
     needed: Option<(Span, &'static str)>,
-    /// The class of the field whose type was fixed.
-    class: Option<ClassId>,
+    /// What ran: the block, or the field whose type was fixed.
+    needer: Needer,
+}
+
+/// What a diagnostic of a block's outcome or a field's fixing comes from.
+#[derive(Clone, Copy)]
+enum Needer {
+    /// The run of the block.
+    Block(ComptimeBlockId),
+    /// The fixing of the type of the field of the class.
+    Field(ClassId, FieldId),
 }
 
 /// Adds the diagnostics of the blocks' `outcomes` and of the fixings of the
@@ -89,7 +102,7 @@ pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut
         let origin = Origin {
             point,
             needed: None,
-            class: None,
+            needer: Needer::Block(outcome.block()),
         };
         for diagnostic in outcome.diagnostics() {
             added.push(render(db, diagnostic.clone(), origin));
@@ -109,7 +122,7 @@ pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut
             let origin = Origin {
                 point: record.point,
                 needed: None,
-                class: Some(class),
+                needer: Needer::Field(class, field),
             };
             for diagnostic in record.diagnostics {
                 added.push(render(db, diagnostic, origin));
@@ -148,15 +161,7 @@ fn render(db: &Database, mut diagnostic: Diagnostic, origin: Origin) -> Diagnost
                 .and_then(|decl| injector(db, NodeId::from(decl)))
                 .filter(|&block| is_later(db, block, origin.point));
             if let Some(injector) = injector {
-                let help = match (code(&diagnostic), origin.class) {
-                    (Some(UNKNOWN_TYPE), Some(class)) => {
-                        let class =
-                            type_name(db, &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
-                        format!("move that block before `{class}`")
-                    }
-                    _ => "move that block before this one".to_owned(),
-                };
-                diagnostic = injected_later(db, diagnostic, injector, &help);
+                diagnostic = injected_later(db, diagnostic, injector, origin.needer);
             } else if code(&diagnostic) == Some(UNRESOLVED_NAME)
                 && let Some(expr) = expr_at(db, span)
             {
@@ -198,7 +203,7 @@ fn static_function(
             if let Some(injector) =
                 injector(db, function.into()).filter(|&block| is_later(db, block, origin.point))
             {
-                return injected_later(db, diagnostic, injector, "move that block before this one");
+                return injected_later(db, diagnostic, injector, origin.needer);
             }
             written_after(db, diagnostic, (class, function), name, origin.point)
         }
@@ -253,13 +258,13 @@ fn written_after(
 }
 
 /// `diagnostic` for a name that the later block `injector` injected: the
-/// label on that block, the note and the help `help` (decision
-/// 0016-token-sequences-and-inject, §8).
+/// label on that block, the note and the help (decision
+/// 0016-token-sequences-and-inject, §8) of [`move_help`] for `needer`.
 fn injected_later(
     db: &Database,
     mut diagnostic: Diagnostic,
     injector: ComptimeBlockId,
-    help: &str,
+    needer: Needer,
 ) -> Diagnostic {
     if let Some(span) = block_keyword_span(db, injector) {
         diagnostic =
@@ -267,7 +272,50 @@ fn injected_later(
     }
     diagnostic
         .with_note("injected only by a later compile-time block; blocks run in source order")
-        .with_help(help)
+        .with_help(move_help(db, injector, needer))
+}
+
+/// The help that moves the later block `injector` before what needed its
+/// name, `needer`, where moving it applies: within a class, the block moves
+/// before the block that needed the name (``move that block before this
+/// one``) or before the field whose type needed it (``move that block
+/// before the field `x` ``); a block among the declarations moves before
+/// the block (``move that block before this one``) or before the class of
+/// that block or field (``move that block before `P` ``); a block of
+/// another class cannot leave its class, so the class moves (``move `Q`
+/// before `P` ``).
+fn move_help(db: &Database, injector: ComptimeBlockId, needer: Needer) -> String {
+    let ast = db.program_now();
+    let class_of_block = |block: ComptimeBlockId| match ast.parent(block) {
+        Some(NodeId::Class(class)) => Some(class),
+        _ => None,
+    };
+    let quoted = |class: ClassId| {
+        format!(
+            "`{}`",
+            type_name(db, &Type::Class(class)).unwrap_or_else(|| "?".to_owned())
+        )
+    };
+    let mover = class_of_block(injector);
+    let needing_class = match needer {
+        Needer::Block(block) => class_of_block(block),
+        Needer::Field(class, _) => Some(class),
+    };
+    if mover.is_some() && mover == needing_class {
+        return match needer {
+            Needer::Block(_) => "move that block before this one".to_owned(),
+            Needer::Field(_, field) => {
+                let name = ast
+                    .field(field)
+                    .and_then(|field| field.name())
+                    .map_or("?", |name| name.text());
+                format!("move that block before the field `{name}`")
+            }
+        };
+    }
+    let subject = mover.map_or_else(|| "that block".to_owned(), quoted);
+    let object = needing_class.map_or_else(|| "this one".to_owned(), quoted);
+    format!("move {subject} before {object}")
 }
 
 /// The block that injected the node `node` of the constructed program, if

@@ -1,0 +1,57 @@
+---
+source: crates/backseat-sema/tests/helps.rs
+expression: analyzed.rendered()
+---
+[E0048] Error: `field_count` can only be called at compile time
+    ╭─[ helps.bs:8:13 ]
+    │
+  8 │             field_count(P)
+    │             ───────┬──────  
+    │                    ╰──────── called at runtime here
+    │ 
+ 21 │     Box()::count()
+    │     ───────┬──────  
+    │            ╰──────── `class@6:5#2::count` is called at runtime here
+    │ 
+    │ Help: call it from a compile-time block or a `comptime` expression, e.g. `comptime field_count(P)`
+    │ 
+    │ Note: runtime call chain: main → class@6:5#2::count
+────╯
+
+[E0048] Error: `FieldType` can only be called at compile time
+    ╭─[ helps.bs:18:5 ]
+    │
+ 18 │     FieldType(P, 0);
+    │     ───────┬───────  
+    │            ╰───────── called at runtime here
+    │ 
+    │ Help: call it in a type position, e.g. `x: FieldType(P, 0)`, or inside `comptime`
+    │ 
+    │ Note: runtime call chain: main
+────╯
+
+[E0048] Error: `field_name` can only be called at compile time
+    ╭─[ helps.bs:19:5 ]
+    │
+ 19 │     field_name(P, 0);
+    │     ────────┬───────  
+    │             ╰───────── called at runtime here
+    │ 
+    │ Help: call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = field_name(P, 0);`
+    │ 
+    │ Note: runtime call chain: main
+────╯
+
+[E0048] Error: `class@6:5#1::tokens` can only be called at compile time
+    ╭─[ helps.bs:20:5 ]
+    │
+ 20 │     Box()::tokens();
+    │     ───────┬───────  
+    │            ╰───────── called at runtime here
+    │ 
+    │ Help: call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = Box()::tokens();`
+    │ 
+    │ Note 1: runtime call chain: main
+    │ 
+    │ Note 2: `class@6:5#1::tokens` returns a `TokenSequence`, which exists only at compile time
+────╯

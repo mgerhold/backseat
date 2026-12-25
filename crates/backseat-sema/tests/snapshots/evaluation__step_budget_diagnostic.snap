@@ -11,5 +11,5 @@ expression: analyzed.rendered()
    │                │    
    │                ╰──── in `g49`, called here
    │ 
-   │ Help: this may be an endless loop or a very long computation
+   │ Help: this may be endless recursion or a very long computation
 ───╯
