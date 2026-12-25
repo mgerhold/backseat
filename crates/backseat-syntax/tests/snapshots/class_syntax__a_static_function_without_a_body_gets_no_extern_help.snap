@@ -1,0 +1,9 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: "report(\"class P {\\n    function f() ~> I32;\\n}\\nfunction g() ~> I32;\\n\")"
+---
+[E0021] expected `{`, found `;` @ 2:24 ";"
+  label: expected `{`
+[E0021] expected `{`, found `;` @ 4:20 ";"
+  label: expected `{`
+  help: only extern functions are declared without a body: `unsafe extern function …;`

@@ -4,4 +4,3 @@ expression: "report(\"function f() ~> I32 { class { comptime f(); x: I32; } }\")
 ---
 [E0021] expected `{`, found `f` @ 1:40 "f"
   label: expected `{`
-  help: compile-time code among the members of a class is a block: `comptime { … }`
