@@ -1,0 +1,20 @@
+function Make(n: I32) ~> Type {
+    I32
+}
+
+class C {
+    x: I32;
+    y: Make(x);
+
+    function helper() ~> I32 {
+        1
+    }
+
+    comptime {
+        helper();
+    }
+}
+
+function main() ~> I32 {
+    0
+}

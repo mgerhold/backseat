@@ -462,7 +462,9 @@
 //! last block, each one is reported once, labeled "needed when this
 //! compile-time block runs" on the block's `comptime` or "needed when this
 //! type is fixed" on the field type, unless the analysis of the constructed
-//! program reports the same code at the same primary span. A kept
+//! program reports the same code at the same primary span; a diagnostic of
+//! a block's outcome or a field's fixing with the same code and primary
+//! span as a reported kept one is dropped for it (#375). A kept
 //! diagnostic is rendered against the constructed program (owner preference
 //! 4): an `E0005` or `E0006` whose name a later block injects gets the note
 //! "injected only by a later compile-time block; blocks run in source

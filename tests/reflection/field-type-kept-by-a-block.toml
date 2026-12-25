@@ -1,0 +1,19 @@
+# The `E0005` of `y`'s type is kept by the failed block and is a diagnostic of fixing `y`; it is
+# reported once, with the label "needed when this compile-time block runs" (#375).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `x` in this file"
+line = 7
+column = 13
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `helper` in this file"
+line = 14
+column = 9
