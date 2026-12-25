@@ -13,8 +13,8 @@ use crate::ty::Type;
 /// [`TerminatorKind::Intrinsic`](crate::TerminatorKind::Intrinsic), which the
 /// interpreter executes by calling the host method of the intrinsic, and
 /// which native code generation lowers as a trap. The set of intrinsics is
-/// fixed; each has a fixed signature ([`params`](Self::params),
-/// [`return_type`](Self::return_type)).
+/// fixed; each but [`Memoize`](Self::Memoize) has a fixed signature
+/// ([`params`](Self::params), [`return_type`](Self::return_type)).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Intrinsic {
     /// `read_env(name: TokenSequence) ~> I32`: the value of the environment
@@ -41,17 +41,30 @@ pub enum Intrinsic {
     /// same type, `0` otherwise (decision 0021-reflection, §1). The
     /// interpreter compares the handles itself; the host serves nothing.
     SameType,
+    /// `Memoize`: in source code, `Memoize(F)` names the memoized factory of
+    /// the function `F`, a constant of type
+    /// [`Type::Memoized`] that needs no intrinsic
+    /// call; in BIR, this intrinsic is a call of a memoized factory
+    /// (decision 0022-factories-and-identity, §8). Its first argument is the
+    /// factory, a [`Constant::Function`](crate::Constant::Function), and
+    /// the others are the arguments of the call, each of the type of the
+    /// factory's parameter (a `Type` or an `I32`); it returns the `Type`
+    /// that the memo table records for these arguments, calling the
+    /// factory on a miss. Its signature depends on the factory, so
+    /// [`params`](Self::params) is empty.
+    Memoize,
 }
 
 impl Intrinsic {
     /// Every intrinsic, in declaration order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ReadEnv,
         Self::Inject,
         Self::FieldCount,
         Self::FieldType,
         Self::FieldName,
         Self::SameType,
+        Self::Memoize,
     ];
 
     /// The intrinsic whose [name](Self::name) is `name`, or `None` if no
@@ -74,10 +87,13 @@ impl Intrinsic {
             Self::FieldType => "FieldType",
             Self::FieldName => "field_name",
             Self::SameType => "same_type",
+            Self::Memoize => "Memoize",
         }
     }
 
-    /// The types of the parameters, in order.
+    /// The types of the parameters, in order; none for
+    /// [`Memoize`](Self::Memoize), whose arguments depend on the memoized
+    /// factory.
     #[must_use]
     pub const fn params(self) -> &'static [Type] {
         match self {
@@ -85,6 +101,7 @@ impl Intrinsic {
             Self::FieldCount => &[Type::Type],
             Self::FieldType | Self::FieldName => &[Type::Type, Type::I32],
             Self::SameType => &[Type::Type, Type::Type],
+            Self::Memoize => &[],
         }
     }
 
@@ -94,7 +111,7 @@ impl Intrinsic {
         match self {
             Self::ReadEnv | Self::FieldCount | Self::SameType => Type::I32,
             Self::Inject => Type::Unit,
-            Self::FieldType => Type::Type,
+            Self::FieldType | Self::Memoize => Type::Type,
             Self::FieldName => Type::TokenSequence,
         }
     }
@@ -142,6 +159,14 @@ mod tests {
         assert_eq!(Intrinsic::SameType.params(), [Type::Type, Type::Type]);
         assert_eq!(Intrinsic::SameType.return_type(), Type::I32);
         assert_eq!(Intrinsic::from_name("field_type"), None);
+    }
+
+    #[test]
+    fn the_memo_intrinsic_returns_a_type_and_has_no_fixed_parameters() {
+        assert_eq!(Intrinsic::Memoize.name(), "Memoize");
+        assert_eq!(Intrinsic::Memoize.params(), []);
+        assert_eq!(Intrinsic::Memoize.return_type(), Type::Type);
+        assert_eq!(Intrinsic::from_name("memoize"), None);
     }
 
     #[test]

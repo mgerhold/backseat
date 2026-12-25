@@ -1,0 +1,9 @@
+# A memoized factory called through a `comptime let` binding (no `E0040`) and in a type position
+# shares its types with the direct calls of `Memoize(Box)` (decision 0022-factories-and-identity,
+# §8).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

@@ -302,7 +302,8 @@ impl Evaluator<'_> {
                 value @ (Value::I32(_)
                 | Value::Unit
                 | Value::TokenSequence(_)
-                | Value::Function(_)) => {
+                | Value::Function(_)
+                | Value::Memoized(_)) => {
                     return Err(InternalError::ClassValue { value }.into());
                 }
             }
@@ -431,6 +432,23 @@ impl Evaluator<'_> {
                 };
                 Ok(Value::I32(i32::from(first == second)))
             }
+            // A call of a memoized factory: the factory, then the key
+            // (decision 0022 §8).
+            Intrinsic::Memoize => {
+                let Some((Value::Function(factory), key)) = args.split_first() else {
+                    return Err(mismatch());
+                };
+                if !key
+                    .iter()
+                    .all(|value| matches!(value, Value::Type(_) | Value::I32(_)))
+                {
+                    return Err(mismatch());
+                }
+                self.host
+                    .memoize(*factory, key, span)
+                    .map(Value::Type)
+                    .map_err(|error| at_call(halt(error)))
+            }
         }
     }
 
@@ -460,7 +478,11 @@ impl Evaluator<'_> {
     ) -> Result<Frame, Failure> {
         let callee = match self.current.operand(callee)? {
             Value::Function(callee) => callee,
-            value @ (Value::I32(_) | Value::Unit | Value::TokenSequence(_) | Value::Type(_)) => {
+            value @ (Value::I32(_)
+            | Value::Unit
+            | Value::TokenSequence(_)
+            | Value::Type(_)
+            | Value::Memoized(_)) => {
                 return Err(InternalError::NotAFunction { callee: value }.into());
             }
         };

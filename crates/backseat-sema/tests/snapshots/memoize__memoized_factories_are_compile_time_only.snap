@@ -1,0 +1,66 @@
+---
+source: crates/backseat-sema/tests/memoize.rs
+expression: analyzed.rendered()
+---
+[E0048] Error: `Memoize` can only be called at compile time
+    ╭─[ memoize.bs:7:5 ]
+    │
+  7 │     Memoize(Box)(I32);
+    │     ────────┬────────  
+    │             ╰────────── called at runtime here
+    │ 
+ 19 │     helper()
+    │     ────┬───  
+    │         ╰───── `helper` is called at runtime here
+    │ 
+    │ Help: call it in a type position, e.g. `x: Memoize(Box)(I32)`, or inside `comptime`
+    │ 
+    │ Note: runtime call chain: main → helper
+────╯
+
+[E0048] Error: `Memoize` can only be called at compile time
+    ╭─[ memoize.bs:8:5 ]
+    │
+  8 │     Memoize(Box);
+    │     ──────┬─────  
+    │           ╰─────── called at runtime here
+    │ 
+ 19 │     helper()
+    │     ────┬───  
+    │         ╰───── `helper` is called at runtime here
+    │ 
+    │ Help: call it in a type position, e.g. `x: Memoize(Box)(…)`, or inside `comptime`
+    │ 
+    │ Note: runtime call chain: main → helper
+────╯
+
+[E0057] Error: a value of type `Memoize(Box)` cannot be spliced into a token sequence
+    ╭─[ memoize.bs:13:8 ]
+    │
+ 13 │     `{ $(SharedBox) }`
+    │        ──────┬─────  
+    │              ╰─────── cannot be spliced
+    │ 
+    │ Note: only `I32`, `TokenSequence` and named types can be spliced
+────╯
+
+[E0038] Error: `SharedBox` is a compile-time-only binding and cannot be used at runtime
+    ╭─[ memoize.bs:17:5 ]
+    │
+ 16 │     comptime let SharedBox = Memoize(Box);
+    │                  ────┬────  
+    │                      ╰────── bound at compile time here
+ 17 │     SharedBox;
+    │     ────┬────  
+    │         ╰────── used at runtime here
+────╯
+
+[E0039] Error: cannot transfer a value of type `Memoize(Box)` to runtime
+    ╭─[ memoize.bs:18:5 ]
+    │
+ 18 │     comptime SharedBox;
+    │     ─────────┬────────  
+    │              ╰────────── evaluated at compile time
+    │ 
+    │ Note: only values of type `I32` can be transferred to runtime
+────╯

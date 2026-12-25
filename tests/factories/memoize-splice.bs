@@ -1,0 +1,14 @@
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+    }
+}
+
+function tokens() ~> TokenSequence {
+    comptime let SharedBox = Memoize(Box);
+    `{ $(SharedBox) }`
+}
+
+function main() ~> I32 {
+    0
+}

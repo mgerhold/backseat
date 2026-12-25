@@ -31,6 +31,10 @@ pub enum Value {
     /// [`Constant::Function`] of type [`Type::Function`]. It carries no
     /// data beyond the ID.
     Function(FuncId),
+    /// The memoized factory of a function, the value of the constant
+    /// [`Constant::Memoized`] of type [`Type::Memoized`] (decision 0022 §8).
+    /// It carries no data beyond the ID.
+    Memoized(FuncId),
 }
 
 impl Value {
@@ -43,6 +47,7 @@ impl Value {
             Self::TokenSequence(_) => Type::TokenSequence,
             Self::Type(_) => Type::Type,
             Self::Function(function) => Type::Function(function),
+            Self::Memoized(function) => Type::Memoized(function),
         }
     }
 }
@@ -55,6 +60,7 @@ impl From<Constant> for Value {
             Constant::TokenSequence(handle) => Self::TokenSequence(handle),
             Constant::Type(handle) => Self::Type(handle),
             Constant::Function(function) => Self::Function(function),
+            Constant::Memoized(function) => Self::Memoized(function),
         }
     }
 }
@@ -67,6 +73,7 @@ impl From<Value> for Constant {
             Value::TokenSequence(handle) => Self::TokenSequence(handle),
             Value::Type(handle) => Self::Type(handle),
             Value::Function(function) => Self::Function(function),
+            Value::Memoized(function) => Self::Memoized(function),
         }
     }
 }
@@ -84,6 +91,7 @@ mod tests {
             Constant::TokenSequence(TokenSequenceHandle::new(5)),
             Constant::Type(TypeHandle::new(2)),
             Constant::Function(FuncId::new(3)),
+            Constant::Memoized(FuncId::new(3)),
         ] {
             let value = Value::from(constant);
             assert_eq!(Constant::from(value), constant);

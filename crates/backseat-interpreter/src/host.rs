@@ -10,6 +10,7 @@ use backseat_ir::{
 };
 
 use crate::policy::Capability;
+use crate::value::Value;
 
 /// The services the compiler provides to an evaluation (decision 0010 §4).
 ///
@@ -157,6 +158,30 @@ pub trait Host {
     ) -> Result<TypeHandle, HostError> {
         let _ = (literal, step, values);
         Err(Refusal::Internal("the host does not support class creation".to_owned()).into())
+    }
+
+    /// Serves a call of the memoized factory of `factory` with the
+    /// arguments `args`, each a `Type` or an `I32`, by the memo intrinsic
+    /// with the span `call` (decision 0022 §8): the type that the factory's
+    /// memo table records for the arguments, which the host computes on a
+    /// miss by evaluating the factory as a nested evaluation.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`HostError`] if the host does not serve the request: a
+    /// failed miss, or a key whose failure is cached, is refused with
+    /// [`Refusal::HasErrors`], and a call that re-enters a miss of the same
+    /// key with [`Refusal::Rejected`], for which the host records why. The
+    /// default implementation is a host without memoization, which refuses
+    /// with [`Refusal::Internal`].
+    fn memoize(
+        &self,
+        factory: FuncId,
+        args: &[Value],
+        call: Option<Span>,
+    ) -> Result<TypeHandle, HostError> {
+        let _ = (factory, args, call);
+        Err(unsupported("Memoize"))
     }
 }
 

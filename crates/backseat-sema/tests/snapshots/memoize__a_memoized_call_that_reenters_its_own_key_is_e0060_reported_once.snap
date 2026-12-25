@@ -1,0 +1,15 @@
+---
+source: crates/backseat-sema/tests/memoize.rs
+expression: analyzed.rendered()
+---
+[E0060] Error: the call of `Memoize(Again)` with `(I32)` depends on its own result
+   ╭─[ memoize.bs:2:5 ]
+   │
+ 2 │     Memoize(Again)(T)
+   │     ────────┬────────  
+   │             ╰────────── called again with the same key
+   │ 
+ 6 │     comptime same_type(Memoize(Again)(I32), I32)
+   │                        ─────────┬─────────  
+   │                                 ╰─────────── first called with `(I32)` here
+───╯

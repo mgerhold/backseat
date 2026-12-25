@@ -1,0 +1,15 @@
+function answer() ~> I32 {
+    42
+}
+
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+    }
+}
+
+function main() ~> I32 {
+    comptime let A = Memoize(answer);
+    comptime let B = Memoize(Memoize(Box));
+    0
+}

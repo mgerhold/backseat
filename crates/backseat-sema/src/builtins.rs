@@ -5,12 +5,14 @@
 //! prelude, so the types `I32`, `Unit` (decision 0013-compile-time-blocks,
 //! §4), `TokenSequence` (decision 0016-token-sequences-and-inject, §2) and
 //! `Type` (decision 0020-classes-and-type-values, §6) and the compiler
-//! intrinsics `read_env` (decision 0015-capability-gate, §5) and `inject`
-//! (decision 0016-token-sequences-and-inject, §3) are provided by this
-//! scope, which contains exactly these six entries. It is consulted only
-//! after the functions of the file, so a function named `I32`, `Unit`,
-//! `TokenSequence`, `Type`, `read_env` or `inject` shadows the
-//! built-in entry. The scope is not a language rule: it is replaced by the
+//! intrinsics (every [`Intrinsic`] by its name: `read_env`, decision
+//! 0015-capability-gate, §5; `inject`, decision
+//! 0016-token-sequences-and-inject, §3; the reflection intrinsics of
+//! decision 0021-reflection; and `Memoize`, decision
+//! 0022-factories-and-identity, §8) are provided by this scope, which
+//! contains exactly these entries. It is consulted only after the functions
+//! of the file, so a function with the name of a built-in type or
+//! intrinsic shadows the built-in entry. The scope is not a language rule: it is replaced by the
 //! `core` library and the prelude (language design record §19.1) when these
 //! exist, and nothing outside this module may know which names it contains.
 
@@ -45,7 +47,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_scope_contains_exactly_four_types_and_two_intrinsics() {
+    fn the_scope_contains_the_four_types_and_the_intrinsics() {
         assert_eq!(lookup("I32"), Some(Builtin::Type(Type::I32)));
         assert_eq!(lookup("Unit"), Some(Builtin::Type(Type::Unit)));
         assert_eq!(
@@ -71,6 +73,11 @@ mod tests {
             Some(Builtin::Intrinsic(Intrinsic::Inject))
         );
         assert_eq!(lookup("injekt"), None);
+        assert_eq!(
+            lookup("Memoize"),
+            Some(Builtin::Intrinsic(Intrinsic::Memoize))
+        );
+        assert_eq!(lookup("memoize"), None);
         assert_eq!(lookup(""), None);
     }
 }

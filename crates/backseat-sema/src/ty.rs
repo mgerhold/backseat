@@ -81,6 +81,13 @@ pub enum Type {
     /// signature is known since the type's creation and whose body is
     /// checked for that type. It is printed `class@L:C::name`.
     CreatedFunction(FunctionId, TypeHandle),
+    /// The type of a memoized factory `Memoize(F)` (decision
+    /// 0022-factories-and-identity, §8): the factory `F` with a memo table.
+    /// A call of a value of this type is checked against `F`'s signature and
+    /// returns `Type`. It is printed `Memoize(F)`.
+    ///
+    /// Like `Type`, its values exist only during compile-time execution.
+    Memoized(FunctionId),
     /// The type of something whose type could not be determined because of
     /// an error that has already been reported, such as an unknown type name
     /// or an error node of the AST.
@@ -106,7 +113,7 @@ impl Type {
     /// is reported elsewhere.
     pub(crate) const fn has_c_counterpart(&self, is_param: bool) -> bool {
         match self {
-            Self::TokenSequence | Self::Type => false,
+            Self::TokenSequence | Self::Type | Self::Memoized(_) => false,
             Self::Unit => !is_param,
             // A class is reported as a class value (`E0058`) instead.
             Self::I32
@@ -132,7 +139,28 @@ impl Type {
             | Self::Type
             | Self::Class(_)
             | Self::Anonymous(_)
+            | Self::Memoized(_)
             | Self::Error => None,
+        }
+    }
+
+    /// The function that a call of a value of this type calls: the
+    /// [function](Self::callable) itself, or the factory of a memoized
+    /// factory, whose signature its calls are checked against (decision
+    /// 0022-factories-and-identity, §8).
+    pub(crate) const fn called(&self) -> Option<Callable> {
+        match self {
+            Self::Memoized(function) => Some(Callable::Function(*function)),
+            Self::I32
+            | Self::Unit
+            | Self::TokenSequence
+            | Self::Type
+            | Self::Class(_)
+            | Self::Anonymous(_)
+            | Self::Function(_)
+            | Self::ExternFunction(_)
+            | Self::CreatedFunction(..)
+            | Self::Error => self.callable(),
         }
     }
 
@@ -145,10 +173,11 @@ impl Type {
 
     /// Whether values of this type exist only during compile-time
     /// execution: `TokenSequence` (decision 0016-token-sequences-and-inject,
-    /// §2) and `Type` (decision 0020-classes-and-type-values, §6). A
-    /// function whose signature involves such a type is compile-time-only.
+    /// §2), `Type` (decision 0020-classes-and-type-values, §6) and memoized
+    /// factories (decision 0022-factories-and-identity, §8). A function
+    /// whose signature involves such a type is compile-time-only.
     pub(crate) const fn is_compile_time_only(&self) -> bool {
-        matches!(self, Self::TokenSequence | Self::Type)
+        matches!(self, Self::TokenSequence | Self::Type | Self::Memoized(_))
     }
 }
 

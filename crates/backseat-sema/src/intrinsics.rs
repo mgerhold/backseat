@@ -130,6 +130,10 @@ pub(crate) enum Rejection {
     /// its primary label, to which the call-stack and site labels are
     /// added.
     Creation(Box<Diagnostic>),
+    /// A memoized call re-entered the miss of its own key (`E0060`;
+    /// decision 0022-factories-and-identity, §8); the misses in between
+    /// continue it to the miss of that key.
+    Reentry(Box<crate::memo::Reentry>),
 }
 
 /// A problem of the tokens of an `inject` call: its diagnostic with the
@@ -354,6 +358,11 @@ pub(crate) fn rejected_diagnostics(
             .with_primary_label_message(splice, "cannot be spliced"),
         ),
         Rejection::Creation(diagnostic) => with_stack_labels(db, site, error, *diagnostic),
+        // A re-entry outside a miss: the re-entered entry reports it.
+        Rejection::Reentry(reentry) => {
+            reentry.report(db, &error.stack);
+            return Vec::new();
+        }
         // Reported above.
         Rejection::FieldIndex { .. } => return Vec::new(),
     };

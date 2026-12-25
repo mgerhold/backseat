@@ -70,8 +70,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use backseat_ast::{
-    BindingId, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, ExternFunctionId, FunctionId,
-    MemberId, NodeId, ParamId, Stmt, TypeExpr, TypeExprId,
+    ArgumentList, BindingId, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, ExternFunctionId,
+    FunctionId, MemberId, NodeId, ParamId, Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::Span;
 use backseat_ir::{
@@ -83,6 +83,7 @@ use backseat_ir::{
 use crate::construct::{BlockFailure, BlockResult, block_name};
 use crate::database::{Database, Definition, qualified_name};
 use crate::evaluation::{self, Canceled, EvaluationInternalError, EvaluationSite};
+use crate::memoize;
 use crate::path::path_callable;
 use crate::resolve::node_span;
 use crate::runtime::is_compile_time_only;
@@ -530,6 +531,10 @@ impl ProgramTable {
                 .callable_id_in(db, ty.callable()?)
                 .ok()
                 .map(backseat_ir::Type::Function),
+            Type::Memoized(function) => self
+                .callable_id_in(db, Callable::Function(*function))
+                .ok()
+                .map(backseat_ir::Type::Memoized),
             // Classes have no values (decision
             // 0020-classes-and-type-values, §9).
             Type::Class(_) | Type::Anonymous(_) | Type::Error => None,
@@ -631,6 +636,36 @@ pub(crate) fn unit(
     let unit = builder.body(name, return_type, expr)?;
     table.validate(db, &unit, table.unit_id)?;
     Ok(unit)
+}
+
+/// Builds and validates the function that the miss of a memo entry runs
+/// (decision 0022-factories-and-identity, §8): a call of the factory
+/// `factory` with the constant arguments `args`, whose result it returns.
+/// The call has no span, so the factory's frame gets no call-stack label;
+/// the failed entry labels the first call of its key instead.
+pub(crate) fn memo_unit(
+    db: &Database,
+    factory: FuncId,
+    args: &[backseat_interpreter::Value],
+) -> Result<Function, BuildFailure> {
+    let table = db.program_table().as_ref().map_err(Clone::clone)?;
+    let mut body = Body::new("memo", backseat_ir::Type::Type)?;
+    let target = body.next_block()?;
+    body.finish(Terminator {
+        kind: TerminatorKind::Call {
+            callee: Constant::Function(factory).into(),
+            args: args.iter().map(|&arg| Constant::from(arg).into()).collect(),
+            destination: LocalId::RETURN_PLACE.into(),
+            target,
+        },
+        span: None,
+    })?;
+    body.finish(Terminator {
+        kind: TerminatorKind::Return,
+        span: None,
+    })?;
+    table.validate(db, &body.function, table.unit_id)?;
+    Ok(body.function)
 }
 
 /// Builds and validates the evaluation unit of the compile-time block
@@ -1097,6 +1132,84 @@ impl<'db> Builder<'db> {
         }
     }
 
+    /// Builds the call `expr`, whose callee and arguments are `call`, into
+    /// `destination`: a call of a function or an intrinsic, the memoized
+    /// factory `Memoize(F)` as a constant, or a call of a memoized factory
+    /// as the memo intrinsic.
+    fn call(
+        &self,
+        body: &mut Body,
+        expr: ExprId,
+        (callee, args): (ExprId, &ArgumentList),
+        destination: Place,
+    ) -> Result<(), BuildFailure> {
+        if args.is_malformed() {
+            return Err(artifact(expr).into());
+        }
+        // `Memoize(F)` is the memoized factory itself; its argument
+        // is not evaluated (decision 0022-factories-and-identity,
+        // §8).
+        if intrinsic_callee(self.db, callee) == Some(Intrinsic::Memoize) {
+            let factory = memoize::memoized_factory(self.db, args).ok_or_else(|| artifact(expr))?;
+            let factory = self.table.func_id(factory)?;
+            body.assign(destination, Constant::Memoized(factory), self.span(expr));
+            return Ok(());
+        }
+        // A call of a memoized factory is a call of the memo
+        // intrinsic with the factory as its first operand; the
+        // callee, whose value is the factory, is not evaluated.
+        let memoized = match self.db.type_of_now(callee) {
+            Some(Type::Memoized(factory)) => Some(self.table.func_id(factory)?),
+            _ => None,
+        };
+        // The callee of a function call is resolved before the
+        // arguments are built, so that a call of a function whose
+        // signature has errors is reported as such.
+        let callee = if let Some(factory) = memoized {
+            Callee::Memoized(factory)
+        } else if let Some(intrinsic) = intrinsic_callee(self.db, callee) {
+            Callee::Intrinsic(intrinsic)
+        } else {
+            let function = self.callee(callee)?;
+            if self.table.is_erroneous(self.db, function) {
+                return Err(BuildFailure::CalleeSignatureErrors);
+            }
+            Callee::Function(function)
+        };
+        let args = args
+            .iter()
+            .map(|&arg| self.operand(body, arg))
+            .collect::<Result<Vec<Operand>, BuildFailure>>()?;
+        let target = body.next_block()?;
+        let kind = match callee {
+            Callee::Intrinsic(intrinsic) => TerminatorKind::Intrinsic {
+                intrinsic,
+                args,
+                destination,
+                target,
+            },
+            Callee::Memoized(factory) => TerminatorKind::Intrinsic {
+                intrinsic: Intrinsic::Memoize,
+                args: std::iter::once(Constant::Function(factory).into())
+                    .chain(args)
+                    .collect(),
+                destination,
+                target,
+            },
+            Callee::Function(function) => TerminatorKind::Call {
+                callee: Operand::Constant(Constant::Function(function)),
+                args,
+                destination,
+                target,
+            },
+        };
+        body.finish(Terminator {
+            kind,
+            span: self.span(expr),
+        })?;
+        Ok(())
+    }
+
     /// Appends the evaluation of `expr` into `destination` to `body`.
     ///
     /// A literal, the token-sequence literal without splices included, is
@@ -1115,46 +1228,7 @@ impl<'db> Builder<'db> {
             .expr(expr)
             .ok_or_else(|| missing_node(expr))?;
         match node {
-            Expr::Call { callee, args } => {
-                if args.is_malformed() {
-                    return Err(artifact(expr).into());
-                }
-                // The callee of a function call is resolved before the
-                // arguments are built, so that a call of a function whose
-                // signature has errors is reported as such.
-                let callee = if let Some(intrinsic) = intrinsic_callee(self.db, *callee) {
-                    Callee::Intrinsic(intrinsic)
-                } else {
-                    let function = self.callee(*callee)?;
-                    if self.table.is_erroneous(self.db, function) {
-                        return Err(BuildFailure::CalleeSignatureErrors);
-                    }
-                    Callee::Function(function)
-                };
-                let args = args
-                    .iter()
-                    .map(|&arg| self.operand(body, arg))
-                    .collect::<Result<Vec<Operand>, BuildFailure>>()?;
-                let target = body.next_block()?;
-                let kind = match callee {
-                    Callee::Intrinsic(intrinsic) => TerminatorKind::Intrinsic {
-                        intrinsic,
-                        args,
-                        destination,
-                        target,
-                    },
-                    Callee::Function(function) => TerminatorKind::Call {
-                        callee: Operand::Constant(Constant::Function(function)),
-                        args,
-                        destination,
-                        target,
-                    },
-                };
-                body.finish(Terminator {
-                    kind,
-                    span: self.span(expr),
-                })?;
-            }
+            Expr::Call { callee, args } => self.call(body, expr, (*callee, args), destination)?,
             // An unsafe block has no representation in BIR: its statements
             // and tail are built in place, like those of a body (decision
             // 0017-first-output-slice, §5).
@@ -1549,6 +1623,9 @@ enum Callee {
     Intrinsic(Intrinsic),
     /// A function of the program.
     Function(FuncId),
+    /// The memo table of a factory (decision 0022-factories-and-identity,
+    /// §8).
+    Memoized(FuncId),
 }
 
 /// A BIR function under construction.

@@ -1,0 +1,85 @@
+---
+source: crates/backseat-sema/tests/memoize.rs
+expression: analyzed.rendered()
+---
+[E0060] Error: function `answer` cannot be memoized: it does not return `Type`
+    ╭─[ memoize.bs:14:30 ]
+    │
+ 14 │     comptime let A = Memoize(answer);
+    │                              ───┬──  
+    │                                 ╰──── returns `I32`
+────╯
+
+[E0060] Error: a memoized factory cannot be memoized again
+    ╭─[ memoize.bs:15:30 ]
+    │
+ 15 │     comptime let B = Memoize(Memoize(Box));
+    │                              ──────┬─────  
+    │                                    ╰─────── already a memoized factory
+    │ 
+    │ Help: memoize the function itself: `Memoize(Box)`
+────╯
+
+[E0060] Error: function `Pick` cannot be memoized: its parameter `flag` has type `TokenSequence`
+    ╭─[ memoize.bs:16:30 ]
+    │
+  9 │ function Pick(flag: TokenSequence) ~> Type {
+    │               ─────────┬─────────  
+    │                        ╰─────────── parameter declared here
+    │ 
+ 16 │     comptime let C = Memoize(Pick);
+    │                              ──┬─  
+    │                                ╰─── has a parameter of type `TokenSequence`
+────╯
+
+[E0060] Error: the intrinsic `FieldType` cannot be memoized
+    ╭─[ memoize.bs:17:30 ]
+    │
+ 17 │     comptime let D = Memoize(FieldType);
+    │                              ────┬────  
+    │                                  ╰────── an intrinsic
+────╯
+
+[E0060] Error: function `putchar` cannot be memoized: it does not return `Type`
+    ╭─[ memoize.bs:18:30 ]
+    │
+ 18 │     comptime let E = Memoize(putchar);
+    │                              ───┬───  
+    │                                 ╰───── returns `I32`
+────╯
+
+[E0060] Error: a memoized factory cannot be memoized again
+    ╭─[ memoize.bs:20:30 ]
+    │
+ 20 │     comptime let F = Memoize(SharedBox);
+    │                              ────┬────  
+    │                                  ╰────── a binding of `Memoize(Box)`
+    │ 
+    │ Help: memoize the function itself: `Memoize(Box)`
+────╯
+
+[E0060] Error: the argument of `Memoize` must name a function
+    ╭─[ memoize.bs:22:30 ]
+    │
+ 22 │     comptime let H = Memoize(G);
+    │                              ┬  
+    │                              ╰── a binding of function `Box`
+    │ 
+    │ Help: memoize the function itself: `Memoize(Box)`
+────╯
+
+[E0060] Error: the argument of `Memoize` must name a function
+    ╭─[ memoize.bs:23:30 ]
+    │
+ 23 │     comptime let I = Memoize(I32);
+    │                              ─┬─  
+    │                               ╰─── a value of type `Type`
+────╯
+
+[E0010] Error: intrinsic `Memoize` takes 1 argument but 2 arguments were supplied
+    ╭─[ memoize.bs:24:29 ]
+    │
+ 24 │     comptime let J = Memoize(answer, Box);
+    │                             ──────┬──────  
+    │                                   ╰──────── expected 1 argument
+────╯
