@@ -1,0 +1,12 @@
+# Decision 0022-factories-and-identity, Examples: a memoized call that re-enters the miss of its
+# own key is `E0060` at the inner call, reported once through the failed entry.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0060"
+message = "the call of `Memoize(Again)` with `(I32)` depends on its own result"
+line = 2
+column = 5

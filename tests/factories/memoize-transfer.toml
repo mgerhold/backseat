@@ -1,0 +1,19 @@
+# A memoized factory is compile-time-only: its binding at runtime is `E0038` and its transfer
+# `E0039` (decision 0022-factories-and-identity, §8).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0038"
+message = "`SharedBox` is a compile-time-only binding and cannot be used at runtime"
+line = 9
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0039"
+message = "cannot transfer a value of type `Memoize(Box)` to runtime"
+line = 10
+column = 5

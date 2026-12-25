@@ -29,12 +29,12 @@ use backseat_ir::Intrinsic;
 
 use crate::database::{Database, Definition, type_name};
 use crate::intrinsics::CANNOT_BE_SPLICED;
-use crate::path;
 use crate::resolve::{callable_name, callable_name_span, check_name_use, node_span, with_primary};
 use crate::runtime::in_compile_time_only;
 use crate::scope::{Context, Owner, member_type_positions, site_expr, type_position_expr};
 use crate::ty::{Callable, Type};
 use crate::walk::{ExprWalk, WalkEvent};
+use crate::{memoize, path};
 
 /// Code of the diagnostic for an integer literal outside the range of
 /// `I32`.
@@ -120,10 +120,15 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             continue;
         };
         let ty = match db.program_now().expr(id) {
-            Some(Expr::Call { callee, .. }) => intrinsic_callee(db, *callee).map_or_else(
-                || call_type(db, types.get(callee)),
-                |intrinsic| intrinsic_type(intrinsic.return_type()),
-            ),
+            // A call of `Memoize` has the type of the memoized factory
+            // (decision 0022-factories-and-identity, §8).
+            Some(Expr::Call { callee, args }) => match intrinsic_callee(db, *callee) {
+                Some(Intrinsic::Memoize) => {
+                    memoize::memoized_factory(db, args).map_or(Type::Error, Type::Memoized)
+                }
+                Some(intrinsic) => intrinsic_type(intrinsic.return_type()),
+                None => call_type(db, types.get(callee)),
+            },
             Some(Expr::Comptime { operand }) => {
                 comptime_type(db, id, types.get(operand).cloned().unwrap_or(Type::Error))
             }
@@ -225,18 +230,19 @@ const fn intrinsic_type(ty: backseat_ir::Type) -> Type {
         backseat_ir::Type::Unit => Type::Unit,
         backseat_ir::Type::TokenSequence => Type::TokenSequence,
         backseat_ir::Type::Type => Type::Type,
-        // No intrinsic takes or returns a function.
-        backseat_ir::Type::Function(_) => Type::Error,
+        // No intrinsic takes or returns a function or a memoized factory
+        // with a fixed signature.
+        backseat_ir::Type::Function(_) | backseat_ir::Type::Memoized(_) => Type::Error,
     }
 }
 
 /// The type of a call whose callee has the type `callee`: the return type
-/// of the called function or extern function, or the error type if the
-/// callee is not a function (reported by [`check_body`]) or has the error
-/// type.
+/// of the called function or extern function, `Type` for a memoized
+/// factory, or the error type if the callee is not a function (reported by
+/// [`check_body`]) or has the error type.
 fn call_type(db: &Database, callee: Option<&Type>) -> Type {
     callee
-        .and_then(Type::callable)
+        .and_then(Type::called)
         .and_then(|callable| db.callable_signature_now(callable))
         .map_or(Type::Error, |signature| signature.return_type().clone())
 }
@@ -265,6 +271,7 @@ fn comptime_type(db: &Database, id: ExprId, operand: Type) -> Type {
         | Type::Function(_)
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
+        | Type::Memoized(_)
         | Type::Error => Type::Error,
     }
 }
@@ -424,9 +431,12 @@ pub(crate) fn check_type_position(
         Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) => {
             describe(db, &ty)
         }
-        Type::I32 | Type::Unit | Type::TokenSequence | Type::Class(_) | Type::Anonymous(_) => {
-            format!("a value of type {}", describe(db, &ty))
-        }
+        Type::I32
+        | Type::Unit
+        | Type::TokenSequence
+        | Type::Class(_)
+        | Type::Anonymous(_)
+        | Type::Memoized(_) => format!("a value of type {}", describe(db, &ty)),
     };
     diagnostics.push(with_primary(
         Diagnostic::error(format!("expected a type, found {found}")).with_code(NOT_A_TYPE),
@@ -641,6 +651,15 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             }
             Some(Expr::Call { callee, args }) => {
                 callees.insert(*callee);
+                if intrinsic_callee(db, *callee) == Some(Intrinsic::Memoize) {
+                    // An intrinsic as the argument is `E0060`, not `E0008`.
+                    callees.extend(
+                        args.iter()
+                            .filter(|&&arg| intrinsic_callee(db, arg).is_some()),
+                    );
+                    memoize::check_arguments(db, args, diagnostics);
+                    continue;
+                }
                 if let Some(intrinsic) = intrinsic_callee(db, *callee) {
                     check_intrinsic_arguments(db, intrinsic, args, diagnostics);
                     continue;
@@ -711,6 +730,7 @@ fn check_members(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic
             | Type::Type
             | Type::Class(_)
             | Type::Anonymous(_)
+            | Type::Memoized(_)
             | Type::Error => format!("a value of type {}", describe(db, &found)),
         };
         diagnostics.push(with_primary(
@@ -723,7 +743,8 @@ fn check_members(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic
 
 /// The diagnostic `E0057` for the splice `splice` if the type of its
 /// expression alone rules its value out (decision 0021-reflection, §6):
-/// `Unit` or a function, also an extern function. `I32`, `TokenSequence`
+/// `Unit`, a function, also an extern function, or a memoized factory
+/// (decision 0022-factories-and-identity, §8). `I32`, `TokenSequence`
 /// and `Type` can be spliced (a negative `I32` is rejected when it is
 /// evaluated), and an expression of the error type has a reported error.
 fn check_splice(db: &Database, splice: &Splice) -> Option<Diagnostic> {
@@ -736,7 +757,7 @@ fn check_splice(db: &Database, splice: &Splice) -> Option<Diagnostic> {
                 describe(db, &ty)
             )
         }
-        Type::Unit | Type::Class(_) | Type::Anonymous(_) => format!(
+        Type::Unit | Type::Class(_) | Type::Anonymous(_) | Type::Memoized(_) => format!(
             "a value of type {} cannot be spliced into a token sequence",
             describe(db, &ty)
         ),
@@ -768,7 +789,8 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
         | Type::Anonymous(_)
         | Type::Function(_)
         | Type::ExternFunction(_)
-        | Type::CreatedFunction(..) => Some(
+        | Type::CreatedFunction(..)
+        | Type::Memoized(_) => Some(
             with_primary(
                 Diagnostic::error(format!(
                     "cannot transfer a value of type {} to runtime",
@@ -839,9 +861,11 @@ fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
                 diagnostic
             })
         }
-        Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) | Type::Error => {
-            None
-        }
+        Type::Function(_)
+        | Type::ExternFunction(_)
+        | Type::CreatedFunction(..)
+        | Type::Memoized(_)
+        | Type::Error => None,
     }
 }
 
@@ -902,7 +926,7 @@ fn check_function_arguments(
     let Some(callee_type) = db.type_of_now(callee) else {
         return;
     };
-    let Some(function) = callee_type.callable() else {
+    let Some(function) = callee_type.called() else {
         return;
     };
     if args.is_malformed() {
@@ -996,7 +1020,11 @@ fn check_intrinsic_arguments(
 /// `read_env` ``, which takes `param_count` arguments, a number other than
 /// the number of `args`. The primary label is on the argument list; the
 /// caller adds its own labels.
-fn wrong_argument_count(callee: &str, param_count: usize, args: &ArgumentList) -> Diagnostic {
+pub(crate) fn wrong_argument_count(
+    callee: &str,
+    param_count: usize,
+    args: &ArgumentList,
+) -> Diagnostic {
     let supplied = match args.len() {
         1 => "1 argument was supplied".to_owned(),
         count => format!("{count} arguments were supplied"),
@@ -1053,8 +1081,9 @@ fn mismatched_arguments(
 
 /// Describes a type for a diagnostic message: `` `I32` ``, `` `Unit` ``,
 /// `` `TokenSequence` ``, `` `Type` ``, a class such as `` `Point` `` or
-/// ``function `answer` ``, also for an extern function, and qualified for a
-/// static function (``function `Point::seen` ``).
+/// ``function `answer` ``, also for an extern function, qualified for a
+/// static function (``function `Point::seen` ``), and a memoized factory
+/// `` `Memoize(Box)` ``.
 pub(crate) fn describe(db: &Database, ty: &Type) -> String {
     match ty {
         Type::I32
@@ -1062,7 +1091,8 @@ pub(crate) fn describe(db: &Database, ty: &Type) -> String {
         | Type::TokenSequence
         | Type::Type
         | Type::Class(_)
-        | Type::Anonymous(_) => {
+        | Type::Anonymous(_)
+        | Type::Memoized(_) => {
             type_name(db, ty).map_or_else(|| "a class".to_owned(), |name| format!("`{name}`"))
         }
         Type::Function(function) => db.function_name_now(*function).map_or_else(

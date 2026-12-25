@@ -383,15 +383,17 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
             .iter()
             .map(|&ty| match ty {
                 Type::I32 => Ok(self.i32_type().into()),
-                Type::Unit | Type::TokenSequence | Type::Type | Type::Function(_) => {
-                    Err(unsupported(ty))
-                }
+                Type::Unit
+                | Type::TokenSequence
+                | Type::Type
+                | Type::Function(_)
+                | Type::Memoized(_) => Err(unsupported(ty)),
             })
             .collect::<Result<Vec<BasicMetadataTypeEnum<'ctx>>, _>>()?;
         let fn_type = match signature.return_type() {
             Type::I32 => self.i32_type().fn_type(&param_types, false),
             Type::Unit => self.context.void_type().fn_type(&param_types, false),
-            ty @ (Type::TokenSequence | Type::Type | Type::Function(_)) => {
+            ty @ (Type::TokenSequence | Type::Type | Type::Function(_) | Type::Memoized(_)) => {
                 return Err(unsupported(ty));
             }
         };
@@ -412,7 +414,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
     ) -> Result<Option<IntType<'ctx>>, LoweringError> {
         match ty {
             Type::I32 => Ok(Some(self.i32_type())),
-            Type::Unit | Type::TokenSequence | Type::Type => Ok(None),
+            Type::Unit | Type::TokenSequence | Type::Type | Type::Memoized(_) => Ok(None),
             Type::Function(_) => Err(LoweringError::UnsupportedSignature { function, ty }),
         }
     }
@@ -484,7 +486,11 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
                     .build_alloca(self.i32_type(), &local_name(local))
                     .map(Some)
                     .map_err(internal),
-                Type::Unit | Type::TokenSequence | Type::Type | Type::Function(_) => Ok(None),
+                Type::Unit
+                | Type::TokenSequence
+                | Type::Type
+                | Type::Function(_)
+                | Type::Memoized(_) => Ok(None),
             })
             .collect()
     }
@@ -522,8 +528,9 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
     }
 }
 
-/// Whether `function` involves a compile-time-only type, `TokenSequence` (decision 0016, §2) or
-/// `Type` (decision 0020, §6): its return type, a parameter or another local has the type, or a
+/// Whether `function` involves a compile-time-only type, `TokenSequence` (decision 0016, §2),
+/// `Type` (decision 0020, §6) or a memoized factory (decision 0022, §8): its return type, a
+/// parameter or another local has the type, or a
 /// statement or terminator uses a constant of it; or whether it calls an intrinsic, which is
 /// compile-time-only (decision 0015, §5), or splices (decision 0021, §5). Such a function is
 /// lowered with a body that traps.
@@ -531,12 +538,14 @@ fn is_compile_time_only(function: &Function) -> bool {
     let is_tokens = |operand: &Operand| {
         matches!(
             operand,
-            Operand::Constant(Constant::TokenSequence(_) | Constant::Type(_))
+            Operand::Constant(
+                Constant::TokenSequence(_) | Constant::Type(_) | Constant::Memoized(_)
+            )
         )
     };
     function
         .locals()
-        .any(|(_, decl)| matches!(decl.ty(), Type::TokenSequence | Type::Type))
+        .any(|(_, decl)| decl.ty().is_compile_time_only())
         || function.blocks().any(|(_, block)| {
             block
                 .statements
@@ -653,7 +662,8 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
                 Constant::Unit
                 | Constant::TokenSequence(_)
                 | Constant::Type(_)
-                | Constant::Function(_),
+                | Constant::Function(_)
+                | Constant::Memoized(_),
             ) => Err(internal(format!("{operand} is not an I32 value"))),
         }
     }

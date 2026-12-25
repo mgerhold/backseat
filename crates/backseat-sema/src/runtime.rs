@@ -275,6 +275,8 @@ const fn compile_time_only_type(ty: &Type) -> &'static str {
         | Type::Function(_)
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
+        // A memoized factory has no syntax as a parameter or return type.
+        | Type::Memoized(_)
         | Type::Error => "`TokenSequence`",
     }
 }
@@ -354,6 +356,17 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                     }
                 }
                 Some(Expr::Call { callee, .. }) => {
+                    // A call of `Memoize(F)` is a call of the memo intrinsic
+                    // (decision 0022-factories-and-identity, §8), reported
+                    // as one operation with its arguments.
+                    if is_memoize_call(db, *callee) {
+                        body.operations.push(Operation::Intrinsic {
+                            call: id,
+                            intrinsic: Intrinsic::Memoize,
+                        });
+                        walk.skip_children();
+                        continue;
+                    }
                     if let Some(intrinsic) = intrinsic_callee(db, *callee) {
                         // Its arguments belong to the reported operation.
                         body.operations.push(Operation::Intrinsic {
@@ -508,6 +521,15 @@ fn diagnostic(
             intrinsic: Intrinsic::Inject,
             ..
         } => diagnostic.with_help("call it from a `comptime { … }` block"),
+        // A memoized factory returns a type, so it is called where a type
+        // is expected (owner review of #352).
+        Operation::Intrinsic {
+            call,
+            intrinsic: Intrinsic::Memoize,
+        } => diagnostic.with_help(format!(
+            "call it in a type position, e.g. `x: {}`, or inside `comptime`",
+            memoized_call(db, call)
+        )),
         Operation::Intrinsic { call, .. } => diagnostic.with_help(format!(
             "call it from a compile-time block or a `comptime` expression, e.g. `comptime {}`",
             compile_time_call(db, main, function, call)
@@ -582,6 +604,35 @@ fn compile_time_call(db: &Database, main: Callable, function: Callable, call: Ex
         .and_then(|span| db.source_text_of(span))
         .unwrap_or("…")
         .to_owned()
+}
+
+/// Whether the expression `expr` is a call of `Memoize`, whose value is a
+/// memoized factory.
+fn is_memoize_call(db: &Database, expr: ExprId) -> bool {
+    matches!(
+        db.program_now().expr(expr),
+        Some(Expr::Call { callee, .. }) if intrinsic_callee(db, *callee) == Some(Intrinsic::Memoize)
+    )
+}
+
+/// The call of a memoized factory for the help of `E0048` on the `Memoize`
+/// operation `call`: the call as written if it calls the factory
+/// (`Memoize(Box)(I32)`), otherwise the call of `Memoize` with an argument
+/// list appended (`Memoize(Box)(…)`, or `()` for a factory without
+/// parameters).
+fn memoized_call(db: &Database, call: ExprId) -> String {
+    let text = call_span(db, call)
+        .and_then(|span| db.source_text_of(span))
+        .unwrap_or("…");
+    let Some(Expr::Call { callee, args }) = db.program_now().expr(call) else {
+        return text.to_owned();
+    };
+    if is_memoize_call(db, *callee) {
+        return text.to_owned();
+    }
+    let has_params = crate::memoize::memoized_factory(db, args)
+        .is_none_or(|factory| has_params(db, Callable::Function(factory)));
+    format!("{text}({})", if has_params { "…" } else { "" })
 }
 
 /// The source span of the call `call`, if it has one.

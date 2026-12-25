@@ -92,6 +92,15 @@
 //! [`Constant`](backseat_ir::Constant) stays total. A type value is never
 //! transferred to native code.
 //!
+//! # Memoized factories
+//!
+//! A memoized factory (decision 0022, `docs/decisions/0022-factories-and-identity.md`,
+//! §8) is the value [`Value::Memoized`] of a function, which the interpreter
+//! copies like a function reference. A call of it is the memo intrinsic
+//! [`Intrinsic::Memoize`](backseat_ir::Intrinsic::Memoize) with the factory
+//! and the arguments, which the interpreter passes to [`Host::memoize`]: the
+//! host keeps the memo table and evaluates the factory on a miss.
+//!
 //! # Execution policy
 //!
 //! Every evaluation runs with an [`ExecutionPolicy`] (decision 0011,

@@ -1,0 +1,12 @@
+# `Memoize` is compile-time-only (`E0048`, decision 0019-milestone-3b-plan, §15); the call of the
+# memoized factory is reported as one operation.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "`Memoize` can only be called at compile time"
+line = 8
+column = 5

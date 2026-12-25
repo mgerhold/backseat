@@ -661,6 +661,22 @@
 //!   and units as they stand at the end of the analysis: a name is recorded
 //!   as a marker when the diagnostic is created and rendered when the
 //!   diagnostics are reported, so a later creation that adds `#n` is shown.
+//! - **`Memoize`** (§8, #338): `Memoize(Box)` has the compile-time-only type
+//!   `Memoize(Box)`, which names the factory; its argument must name a
+//!   function that returns `Type` and whose parameters are `Type` or `I32`,
+//!   otherwise it is `E0060` (a path is `E0023` only). A call of a memoized
+//!   factory, directly or through a `comptime let` binding (no `E0040`), is
+//!   checked against the factory and returns `Type`; in BIR it is the
+//!   intrinsic `Memoize` with the factory as its first operand. The memo
+//!   table of the input revision maps each key (the arguments) to an entry:
+//!   a hit returns the recorded type and creates nothing; a miss runs the
+//!   factory as a nested evaluation that owns its creations and counts as one
+//!   level of nesting. A failed miss is cached with its diagnostic, which is
+//!   reported once with ``first called with `(I32)` here`` on the key's first
+//!   call in the fixed order; a failure from the nesting limit, a
+//!   cancellation or a cycle is not cached. A call that re-enters a running
+//!   miss of its own key is `E0060`, reported once per cycle. The types of a
+//!   memo entry are numbered at the first call of its key.
 //!
 //! # Classes and paths
 //!
@@ -908,7 +924,8 @@
 //! | `E0023` | Path that is not called | `paths that are not called are not supported yet` | the path: "not called" | |
 //! | `E0023` | Left side of a path in the body of a compile-time-only function that is not known in advance (rule 39) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the function is called`) | the left side: "not known before the function is called" | |
 //! | `E0057` | Splice of a value of type `Unit`, a function or an extern function (decision 0021-reflection, §6; see [Splices](#splices)) | ``a value of type `Unit` cannot be spliced into a token sequence``, ``the function `main` cannot be spliced into a token sequence`` (note: ``only `I32`, `TokenSequence` and named types can be spliced``) | the splice from `$(` to its `)`: "cannot be spliced" | |
-//! | `E0040` | Call of a function through a compile-time-only binding | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
+//! | `E0060` | Argument of `Memoize` that is no memoizable factory (decision 0022-factories-and-identity, §8) | ``function `answer` cannot be memoized: it does not return `Type` ``, ``function `Pick` cannot be memoized: its parameter `flag` has type `TokenSequence` ``, ``the intrinsic `FieldType` cannot be memoized``, ``a memoized factory cannot be memoized again``, ``the argument of `Memoize` must name a function`` (help, where the argument holds a function or a memoized factory: ``memoize the function itself: `Memoize(Box)` ``) | the argument: ``returns `I32` ``, ``has a parameter of type `TokenSequence` ``, "an intrinsic", "already a memoized factory", ``a binding of function `Box` `` | the parameter: "parameter declared here" |
+//! | `E0040` | Call of a function through a compile-time-only binding (not a binding of a memoized factory) | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
 //! | `E0051` | Call of an extern function outside an unsafe context (decision 0017-first-output-slice, §4, §11) | ``call of the unsafe function `putchar` requires an `unsafe` block`` (note: `the compiler cannot check what a C function does`; help: ``wrap the call in `unsafe { … }` ``) | the call: "call of an unsafe function" | the `unsafe` of the extern declaration: "declared unsafe here" (none if it is missing, `E0052`) |
 //!
 //! The runtime call graph reports (see [Token sequences](#token-sequences)):
@@ -919,6 +936,7 @@
 //! | `E0048` | A type used as a value reachable at runtime (see [Type values](#type-values)) | `a type can only be used as a value at compile time` (note: the runtime call chain; help: ``a type can be used in a type position or inside `comptime` ``) | the name: "used as a value at runtime here" | as above |
 //! | `E0048` | A token-sequence literal reachable at runtime | `a token sequence can only be created at compile time` (note: the runtime call chain; help: `create it in a function that only compile-time code calls`) | the literal: "created at runtime here" | as above |
 //! | `E0048` | A call of an intrinsic reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is not `main`, has no parameters and returns `I32`, otherwise the call itself) | the call: "called at runtime here" | as above |
+//! | `E0048` | A call of `Memoize` or of a memoized factory reachable at runtime, one operation for `Memoize(Box)(I32)` | `` `Memoize` can only be called at compile time`` (note: the runtime call chain; help: ``call it in a type position, e.g. `x: Memoize(Box)(I32)`, or inside `comptime` ``) | the call: "called at runtime here" | as above |
 //! | `E0048` | A call of `inject` reachable at runtime | `` `inject` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a `comptime { … }` block``) | the call: "called at runtime here" | as above |
 //! | `E0048` | An anonymous class expression reachable at runtime (see [Anonymous classes and factories](#anonymous-classes-and-factories)) | `a class can only be created at compile time` (note: the runtime call chain; help: ``create it in a type position, inside `comptime`, or in a function that returns `Type` ``) | the `class` keyword: "created at runtime here" | the calls of the chain |
 //!
@@ -946,6 +964,7 @@
 //! | `E0058` | A class type in a header of a static function of a created type (decision 0022-factories-and-identity, §3) | `class values are not supported yet` | the type position: "a class type" |
 //! | `E0057` | An evaluation or a block's run spliced an anonymous type (decision 0019-milestone-3b-plan, §15) | ``the anonymous type `class@3:5` cannot be spliced: it has no name`` | the splice: "cannot be spliced" |
 //! | `E0057` | An evaluation or a block's run spliced a negative `I32` (decision 0021-reflection, §6; see [Splices](#splices)) | ``a negative value cannot be spliced: `-3` `` (help: `the language has no unary minus yet`) | the splice from `$(` to its `)`: "cannot be spliced" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
+//! | `E0060` | A memoized call re-enters the running miss of its own key (decision 0022-factories-and-identity, §8), reported once per cycle | ``the call of `Memoize(Again)` with `(I32)` depends on its own result`` (note for a cycle through several entries: ``cycle: Memoize(B)(I32) → Memoize(A)(I32) → Memoize(B)(I32)``) | the cycle's call first in source order: "called again with the same key" | the other calls of the cycle, ``calls `Memoize(A)` with `(I32)` ``; the call-stack labels; ``first called with `(I32)` here`` |
 //! | `E0050` | An evaluation or a block's run called an extern function (see [Extern functions](#extern-functions)) | `` `putchar` can't be called at compile time `` (note: `extern functions run only in the native program; the compile-time interpreter cannot call C functions`; help: `call it only from code that runs at runtime`) | the extern call: "called at compile time here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
 //!
 //! The capability gate reports (see [Capability gate](#capability-gate)); the
@@ -1389,6 +1408,8 @@ mod inject;
 mod instance;
 mod intrinsics;
 mod kept;
+mod memo;
+mod memoize;
 mod naming;
 mod path;
 mod resolve;

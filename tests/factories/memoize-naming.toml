@@ -1,0 +1,12 @@
+# A binding that holds a memoized factory names a type, so it is uppercase (`E0055`, decision
+# 0019-milestone-3b-plan, §12; #334).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "binding `sharedBox` must start with an uppercase letter"
+line = 8
+column = 18

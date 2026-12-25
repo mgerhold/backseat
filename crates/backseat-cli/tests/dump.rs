@@ -277,6 +277,34 @@ fn dumps_bir_with_comptime_units_of_a_factory() {
     insta::assert_snapshot!(dump);
 }
 
+/// A memoized factory, called directly, through a binding of a compile-time-only function and
+/// in a type position (decision 0022-factories-and-identity, §8, §10).
+const MEMOIZE_PROGRAM: &str = "function Box(T: Type) ~> Type {\n    class {\n        value: T;\n    \
+                               }\n}\n\n\
+                               function Shared() ~> Type {\n    comptime let SharedBox = Memoize(Box);\n    \
+                               SharedBox(I32)\n}\n\n\
+                               class Holder {\n    boxed: Memoize(Box)(I32);\n}\n\n\
+                               function main() ~> I32 {\n    \
+                               comptime let SharedBox = Memoize(Box);\n    \
+                               comptime same_type(SharedBox(I32), Shared())\n}\n";
+
+#[test]
+fn dumps_bir_of_a_memoized_factory() {
+    // The binding's value is printed by its type, `const Memoize(Box)`, and a call of it is the
+    // memo intrinsic with the factory as its first operand.
+    insta::assert_snapshot!(dump_program("memoize.bs", MEMOIZE_PROGRAM, &["bir"]));
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_of_a_memoized_factory() {
+    // The memo entry's miss is no unit of the dump (decision 0022, §10).
+    insta::assert_snapshot!(dump_program(
+        "memoize.bs",
+        MEMOIZE_PROGRAM,
+        &["bir", "--comptime"]
+    ));
+}
+
 #[test]
 fn dumps_bir_of_comptime_let_program() {
     insta::assert_snapshot!(dump_example(COMPTIME_LET_EXAMPLE, &["bir"]));

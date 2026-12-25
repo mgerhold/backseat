@@ -185,6 +185,17 @@ pub enum ValidationError {
         /// Type of the value.
         found: Type,
     },
+    /// The first argument of a call of the memo intrinsic
+    /// [`Intrinsic::Memoize`] is not a constant function whose parameters
+    /// are each a `Type` or an `I32` and that returns `Type` (decision
+    /// 0022-factories-and-identity, §8).
+    #[error("{location}: the first argument of intrinsic Memoize is not a memoizable factory")]
+    MemoFactory {
+        /// The call.
+        location: Location,
+        /// Type of the first argument, if there is one and its type is known.
+        found: Option<Type>,
+    },
     /// A value of a step of a class creation is not a `Type` (decision
     /// 0022-factories-and-identity, §3), or the step has the wrong number of
     /// values: none for `begin`, one for `end`, at least one for `member`.
@@ -218,7 +229,10 @@ impl Program {
     ///   one argument per parameter of the callee, each of the parameter's
     ///   type. A call of an intrinsic passes one argument per parameter of
     ///   the intrinsic, each of the parameter's type, and its destination has
-    ///   the intrinsic's return type.
+    ///   the intrinsic's return type; a call of the memo intrinsic passes a
+    ///   factory, a function constant whose parameters are each a `Type` or
+    ///   an `I32` and that returns `Type`, then one argument per parameter
+    ///   of the factory, and stores a `Type`.
     /// - The values of a splice terminator are each an `I32`, a
     ///   `TokenSequence` or a `Type`, and its destination is a
     ///   `TokenSequence`.
@@ -494,6 +508,10 @@ impl<'a> Validator<'a> {
         args: &[Operand],
         destination: Place,
     ) {
+        if intrinsic == Intrinsic::Memoize {
+            self.memo(function, location, args, destination);
+            return;
+        }
         let arg_types: Vec<Option<Type>> = args
             .iter()
             .map(|arg| self.operand(function, location, *arg))
@@ -531,44 +549,55 @@ impl<'a> Validator<'a> {
         );
     }
 
-    /// Validates a call of `callee` with `args` whose return value is stored
-    /// in `destination`.
-    fn call(
+    /// Validates a call of the memo intrinsic with `args`, the factory and
+    /// its arguments, whose type is stored in `destination` (decision
+    /// 0022-factories-and-identity, §8).
+    fn memo(
         &mut self,
         function: &Function,
         location: Location,
-        callee: Operand,
         args: &[Operand],
         destination: Place,
     ) {
-        let callee_type = self.operand(function, location, callee);
         let arg_types: Vec<Option<Type>> = args
             .iter()
             .map(|arg| self.operand(function, location, *arg))
             .collect();
-        let callee = match callee_type {
-            Some(Type::Function(callee)) => callee,
-            // A copy of an unknown local was reported by `operand`.
-            None => {
-                self.place_type(function, location, destination);
-                return;
-            }
-            Some(callee_type @ (Type::I32 | Type::Unit | Type::TokenSequence | Type::Type)) => {
-                self.errors.push(ValidationError::NotCallable {
-                    location,
-                    callee_type,
-                });
-                self.place_type(function, location, destination);
-                return;
-            }
+        let factory = match args.first() {
+            Some(&Operand::Constant(Constant::Function(factory))) => Some(factory),
+            Some(Operand::Constant(_) | Operand::Copy(_)) | None => None,
         };
-        let Some(signature) = self.callees.signature(callee) else {
-            // A function constant of an unknown function was reported by
-            // `operand`.
-            self.place_type(function, location, destination);
-            return;
-        };
-        let param_types = signature.params();
+        let signature = factory
+            .and_then(|factory| Some((factory, self.callees.signature(factory)?)))
+            .filter(|(_, signature)| {
+                signature.return_type() == Type::Type
+                    && signature
+                        .params()
+                        .iter()
+                        .all(|&param| matches!(param, Type::Type | Type::I32))
+            });
+        match signature {
+            Some((factory, signature)) => {
+                let keys = arg_types.get(1..).unwrap_or_default();
+                self.arguments(location, factory, signature.params(), keys);
+            }
+            None => self.errors.push(ValidationError::MemoFactory {
+                location,
+                found: arg_types.first().copied().flatten(),
+            }),
+        }
+        self.store(function, location, destination, Some(Type::Type));
+    }
+
+    /// Validates the types `arg_types` of the arguments of a call of
+    /// `callee`, whose parameters have the types `param_types`.
+    fn arguments(
+        &mut self,
+        location: Location,
+        callee: FuncId,
+        param_types: &[Type],
+        arg_types: &[Option<Type>],
+    ) {
         if param_types.len() == arg_types.len() {
             for (index, (&found, &expected)) in arg_types.iter().zip(param_types).enumerate() {
                 if let Some(found) = found
@@ -591,6 +620,52 @@ impl<'a> Validator<'a> {
                 found: arg_types.len(),
             });
         }
+    }
+
+    /// Validates a call of `callee` with `args` whose return value is stored
+    /// in `destination`.
+    fn call(
+        &mut self,
+        function: &Function,
+        location: Location,
+        callee: Operand,
+        args: &[Operand],
+        destination: Place,
+    ) {
+        let callee_type = self.operand(function, location, callee);
+        let arg_types: Vec<Option<Type>> = args
+            .iter()
+            .map(|arg| self.operand(function, location, *arg))
+            .collect();
+        let callee = match callee_type {
+            Some(Type::Function(callee)) => callee,
+            // A copy of an unknown local was reported by `operand`.
+            None => {
+                self.place_type(function, location, destination);
+                return;
+            }
+            Some(
+                callee_type @ (Type::I32
+                | Type::Unit
+                | Type::TokenSequence
+                | Type::Type
+                | Type::Memoized(_)),
+            ) => {
+                self.errors.push(ValidationError::NotCallable {
+                    location,
+                    callee_type,
+                });
+                self.place_type(function, location, destination);
+                return;
+            }
+        };
+        let Some(signature) = self.callees.signature(callee) else {
+            // A function constant of an unknown function was reported by
+            // `operand`.
+            self.place_type(function, location, destination);
+            return;
+        };
+        self.arguments(location, callee, signature.params(), &arg_types);
         self.store(
             function,
             location,
@@ -609,7 +684,9 @@ impl<'a> Validator<'a> {
         operand: Operand,
     ) -> Option<Type> {
         match operand {
-            Operand::Constant(Constant::Function(callee)) if !self.callees.contains(callee) => {
+            Operand::Constant(Constant::Function(callee) | Constant::Memoized(callee))
+                if !self.callees.contains(callee) =>
+            {
                 self.errors.push(ValidationError::UnknownFunction {
                     location,
                     function: callee,
@@ -621,7 +698,8 @@ impl<'a> Validator<'a> {
                 | Constant::Unit
                 | Constant::TokenSequence(_)
                 | Constant::Type(_)
-                | Constant::Function(_),
+                | Constant::Function(_)
+                | Constant::Memoized(_),
             ) => {}
         }
         operand.ty(function)
@@ -1806,5 +1884,171 @@ mod tests {
         let mut program = Program::new();
         program.add_function(function).unwrap();
         assert_eq!(program.validate(), Ok(()));
+    }
+
+    /// A program of the factory `fn0` `Box(%1: Type) ~> Type` and the
+    /// function `fn1` returning `Type`, whose entry block ends with
+    /// `terminator`, followed by `bb1`, which returns. `fn1` has a local
+    /// `%1: Memoize(fn0)` holding `const Memoize(fn0)`.
+    fn memo_program(factory: &Signature, terminator: Terminator) -> Program {
+        let mut program = Program::new();
+        let mut box_ = Function::new(
+            "Box",
+            factory.params().iter().copied(),
+            factory.return_type(),
+        )
+        .unwrap();
+        box_.add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::return_(),
+        ))
+        .unwrap();
+        program.add_function(box_).unwrap();
+        let mut caller = Function::new("caller", [], Type::Type).unwrap();
+        let memoized = caller.add_local(Type::Memoized(FuncId::new(0))).unwrap();
+        caller
+            .add_block(BasicBlock::with_terminator(
+                vec![Statement::assign(
+                    memoized.into(),
+                    Constant::Memoized(FuncId::new(0)).into(),
+                )],
+                terminator,
+            ))
+            .unwrap();
+        caller
+            .add_block(BasicBlock::with_terminator(
+                Vec::new(),
+                Terminator::return_(),
+            ))
+            .unwrap();
+        program.add_function(caller).unwrap();
+        program
+    }
+
+    #[test]
+    fn memo_calls_pass_a_factory_and_its_arguments_and_store_a_type() {
+        let memo = |args: Vec<Operand>| {
+            Terminator::intrinsic(
+                Intrinsic::Memoize,
+                args,
+                LocalId::RETURN_PLACE.into(),
+                BlockId::new(1),
+            )
+        };
+        let location = Location {
+            function: FuncId::new(1),
+            block: BlockId::ENTRY,
+            position: Position::Terminator,
+        };
+        let factory = Signature::new([Type::Type], Type::Type);
+        let valid = memo(vec![
+            Constant::Function(FuncId::new(0)).into(),
+            Constant::Type(TypeHandle::new(0)).into(),
+        ]);
+        assert_eq!(memo_program(&factory, valid).validate(), Ok(()));
+
+        // The arguments are checked against the factory's parameters.
+        let found = errors(&memo_program(
+            &factory,
+            memo(vec![
+                Constant::Function(FuncId::new(0)).into(),
+                Constant::I32(1).into(),
+            ]),
+        ));
+        assert_eq!(
+            found,
+            [ValidationError::ArgumentTypeMismatch {
+                location,
+                callee: FuncId::new(0),
+                index: 0,
+                expected: Type::Type,
+                found: Type::I32,
+            }]
+        );
+        let found = errors(&memo_program(
+            &factory,
+            memo(vec![Constant::Function(FuncId::new(0)).into()]),
+        ));
+        assert_eq!(
+            found,
+            [ValidationError::ArgumentCountMismatch {
+                location,
+                callee: FuncId::new(0),
+                expected: 1,
+                found: 0,
+            }]
+        );
+
+        // The first argument must be a constant factory that returns `Type` and takes types
+        // and integers only.
+        for (signature, first) in [
+            (factory.clone(), None),
+            (factory.clone(), Some(Operand::Copy(LocalId::new(1).into()))),
+            (factory.clone(), Some(Constant::I32(0).into())),
+            (
+                Signature::new([Type::Type], Type::I32),
+                Some(Constant::Function(FuncId::new(0)).into()),
+            ),
+            (
+                Signature::new([Type::Unit], Type::Type),
+                Some(Constant::Function(FuncId::new(0)).into()),
+            ),
+        ] {
+            let args = first.into_iter().collect();
+            let program = memo_program(&signature, memo(args));
+            let found = errors(&program);
+            assert!(
+                matches!(found.as_slice(), [ValidationError::MemoFactory { location: at, .. }] if *at == location),
+                "{found:?}"
+            );
+        }
+        let found = errors(&memo_program(&factory, memo(vec![Constant::I32(0).into()])));
+        assert_eq!(
+            found[0].to_string(),
+            "fn1, bb0, terminator: the first argument of intrinsic Memoize is not a memoizable \
+             factory"
+        );
+        assert_eq!(
+            found,
+            [ValidationError::MemoFactory {
+                location,
+                found: Some(Type::I32),
+            }]
+        );
+    }
+
+    #[test]
+    fn memoized_factories_of_unknown_functions_and_their_calls_are_rejected() {
+        let mut function = Function::new("f", [], Type::Unit).unwrap();
+        let local = function.add_local(Type::Memoized(FuncId::new(3))).unwrap();
+        function
+            .add_block(BasicBlock::with_terminator(
+                vec![Statement::assign(
+                    local.into(),
+                    Constant::Memoized(FuncId::new(3)).into(),
+                )],
+                Terminator::new(TerminatorKind::Call {
+                    callee: Operand::Copy(local.into()),
+                    args: Vec::new(),
+                    destination: LocalId::RETURN_PLACE.into(),
+                    target: BlockId::ENTRY,
+                }),
+            ))
+            .unwrap();
+        let mut program = Program::new();
+        program.add_function(function).unwrap();
+        assert_eq!(
+            errors(&program),
+            [
+                ValidationError::UnknownFunction {
+                    location: statement(0),
+                    function: FuncId::new(3),
+                },
+                ValidationError::NotCallable {
+                    location: INTRINSIC,
+                    callee_type: Type::Memoized(FuncId::new(3)),
+                },
+            ]
+        );
     }
 }

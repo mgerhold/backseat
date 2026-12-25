@@ -198,9 +198,30 @@ pub enum Type {
     /// of a call with an operand of this type is known statically. Values of
     /// this type carry no data; it is not a function pointer type.
     Function(FuncId),
+    /// The compile-time-only type `Memoize(F)` of a memoized factory
+    /// (decision 0022-factories-and-identity, §8), the value of a
+    /// [`Constant::Memoized`]: the factory `F` with its memo table. The type
+    /// names the factory, so a call of a value of this type is known
+    /// statically: it is the memo intrinsic
+    /// [`Intrinsic::Memoize`](crate::Intrinsic::Memoize) with the factory as
+    /// its first operand. Values of this type carry no data. Like
+    /// [`Type::Type`], it has no runtime representation.
+    Memoized(FuncId),
 }
 
-/// Formats the type, e.g. `I32`, `TokenSequence`, `Type` or `function fn0`.
+impl Type {
+    /// Whether values of this type exist only during compile-time
+    /// execution: `TokenSequence`, `Type` and memoized factories. Native
+    /// code generation lowers every function that involves such a type with
+    /// a body that traps.
+    #[must_use]
+    pub const fn is_compile_time_only(self) -> bool {
+        matches!(self, Self::TokenSequence | Self::Type | Self::Memoized(_))
+    }
+}
+
+/// Formats the type, e.g. `I32`, `TokenSequence`, `Type`, `function fn0` or
+/// `Memoize(fn0)`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -209,6 +230,7 @@ impl fmt::Display for Type {
             Self::TokenSequence => f.write_str("TokenSequence"),
             Self::Type => f.write_str("Type"),
             Self::Function(function) => write!(f, "function {function}"),
+            Self::Memoized(function) => write!(f, "Memoize({function})"),
         }
     }
 }
@@ -228,6 +250,9 @@ pub enum Constant {
     Type(TypeHandle),
     /// A reference to a function of the program, e.g. the callee of a call.
     Function(FuncId),
+    /// The memoized factory `Memoize(F)` of the function `F` (decision
+    /// 0022-factories-and-identity, §8), of type [`Type::Memoized`].
+    Memoized(FuncId),
 }
 
 impl Constant {
@@ -240,6 +265,7 @@ impl Constant {
             Self::TokenSequence(_) => Type::TokenSequence,
             Self::Type(_) => Type::Type,
             Self::Function(function) => Type::Function(function),
+            Self::Memoized(function) => Type::Memoized(function),
         }
     }
 }
@@ -248,8 +274,10 @@ impl Constant {
 /// `const 42: I32`, as `const unit` for the unit value, as
 /// `const <handle>` for token sequences, e.g. `const tokens0`, as
 /// `const <handle>: Type` for types, e.g. `const type0: Type` (a dump with
-/// type names shows `const I32: Type`), and as `const <function>` for
-/// function references, e.g. `const fn0`.
+/// type names shows `const I32: Type`), as `const <function>` for
+/// function references, e.g. `const fn0`, and as `const Memoize(<function>)`
+/// for memoized factories, e.g. `const Memoize(fn0)` (a dump with function
+/// names shows `const Memoize(Box)`).
 impl fmt::Display for Constant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -258,6 +286,7 @@ impl fmt::Display for Constant {
             Self::TokenSequence(handle) => write!(f, "const {handle}"),
             Self::Type(handle) => write!(f, "const {handle}: {}", Type::Type),
             Self::Function(function) => write!(f, "const {function}"),
+            Self::Memoized(function) => write!(f, "const Memoize({function})"),
         }
     }
 }
@@ -298,6 +327,25 @@ mod tests {
             "const type4: Type"
         );
         assert_eq!(Type::Type.to_string(), "Type");
+        assert_eq!(
+            Constant::Memoized(FuncId::new(1)).to_string(),
+            "const Memoize(fn1)"
+        );
+        assert_eq!(Type::Memoized(FuncId::new(1)).to_string(), "Memoize(fn1)");
+        assert_eq!(
+            Constant::Memoized(FuncId::new(1)).ty(),
+            Type::Memoized(FuncId::new(1))
+        );
+    }
+
+    #[test]
+    fn token_sequences_types_and_memoized_factories_are_compile_time_only() {
+        assert!(Type::TokenSequence.is_compile_time_only());
+        assert!(Type::Type.is_compile_time_only());
+        assert!(Type::Memoized(FuncId::new(0)).is_compile_time_only());
+        assert!(!Type::I32.is_compile_time_only());
+        assert!(!Type::Unit.is_compile_time_only());
+        assert!(!Type::Function(FuncId::new(0)).is_compile_time_only());
     }
 
     #[test]

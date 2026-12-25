@@ -192,13 +192,14 @@ fn spliced(
                 | Type::Function(_)
                 | Type::ExternFunction(_)
                 | Type::CreatedFunction(..)
+                | Type::Memoized(_)
                 | Type::Error) => Ok(type_name(db, &ty)),
             })
             .transpose()?
             .flatten()
             .map(|name| created(SyntaxKind::Ident, name))
             .ok_or_else(|| internal(format!("the type {handle} has no name"))),
-        Constant::Unit | Constant::Function(_) => {
+        Constant::Unit | Constant::Function(_) | Constant::Memoized(_) => {
             Err(internal(format!("the value `{value}` cannot be spliced")))
         }
     }

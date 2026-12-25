@@ -1,0 +1,7 @@
+function Again(T: Type) ~> Type {
+    Memoize(Again)(T)
+}
+
+function main() ~> I32 {
+    comptime same_type(Memoize(Again)(I32), I32)
+}

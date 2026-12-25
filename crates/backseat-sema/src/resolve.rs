@@ -465,6 +465,15 @@ pub(crate) fn check_name_use(
             if let Some(span) = node_span(db, (*binding).into()) {
                 diagnostic = diagnostic.with_secondary_label(span, "bound at compile time here");
             }
+            // A memoized factory cannot be transferred (`E0039`), so the
+            // help does not apply to it.
+            let memoized = scopes
+                .initializer(*binding)
+                .and_then(|initializer| db.type_of_now(initializer))
+                .is_some_and(|ty| matches!(ty, Type::Memoized(_)));
+            if memoized {
+                return Some(diagnostic);
+            }
             Some(diagnostic.with_help(format!(
                 "transfer its value to runtime with `comptime {name}`"
             )))

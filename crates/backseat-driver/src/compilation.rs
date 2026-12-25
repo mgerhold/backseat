@@ -443,7 +443,8 @@ impl Compilation {
                 value @ (Value::Unit
                 | Value::TokenSequence(_)
                 | Value::Type(_)
-                | Value::Function(_)),
+                | Value::Function(_)
+                | Value::Memoized(_)),
             ) => Err(InternalError::MainResult { ty: value.ty() }.into()),
             Err(InterpretError::NotPerformed) => Ok(InterpretOutcome::NotPerformed),
             Err(InterpretError::Failed(error)) => match error.kind {
@@ -536,8 +537,18 @@ impl Compilation {
         text.push_str("\n// compile-time evaluation units\n");
         for unit in units {
             text.push('\n');
-            // Type constants are printed by the names of their types.
-            text.push_str(&unit.dump_with_type_names(|handle| self.database.type_name(handle)));
+            // Type constants are printed by the names of their types, and
+            // memoized factories by the names of their functions.
+            text.push_str(&unit.dump_with_names(
+                |handle| self.database.type_name(handle),
+                |id| {
+                    self.database
+                        .function_of(id)
+                        .ok()
+                        .flatten()
+                        .and_then(|function| self.database.function_name(function).ok().flatten())
+                },
+            ));
         }
         Ok(())
     }

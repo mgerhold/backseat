@@ -217,6 +217,10 @@ struct Derived {
     /// The BIR function IDs of the static functions of created types
     /// (decision 0022-factories-and-identity, §6).
     created_functions: CreatedFunctions,
+    /// The memo tables of memoized factories and the use log (decision
+    /// 0022-factories-and-identity, §8). Like the creation log, they belong
+    /// to the input revision and are not part of the journal.
+    memos: crate::memo::Memos,
     /// The names that the markers of diagnostics and unit names stand for
     /// (see [`crate::instance`]).
     markers: Markers,
@@ -1028,6 +1032,9 @@ impl Database {
             evaluation::created_bir(self, function, handle)?;
         }
         diagnostics.extend(self.analysis().evaluation.diagnostics());
+        // The failures of memo entries are reported once, whichever
+        // analysis missed (decision 0022-factories-and-identity, §8).
+        diagnostics.extend(self.memos().diagnostics(self));
         diagnostics.extend(self.instance_diagnostics());
         kept::report(self, outcomes, &mut diagnostics);
         let diagnostics = inject::with_injection_labels(self, diagnostics);
@@ -1949,6 +1956,11 @@ impl Database {
         &self.derived.creations
     }
 
+    /// The memo tables of memoized factories (see [`crate::memo`]).
+    pub(crate) const fn memos(&self) -> &crate::memo::Memos {
+        &self.derived.memos
+    }
+
     /// Every type of the type table with its handle and name, in handle
     /// order.
     pub(crate) fn type_names(&self) -> Vec<(TypeHandle, String)> {
@@ -2388,7 +2400,8 @@ pub(crate) fn span_owns_error(span: Span, diagnostic: &Diagnostic) -> bool {
 
 /// The name of the type `ty` of the program of `db` as diagnostics and
 /// dumps print it (decision 0020-classes-and-type-values, §11; a created
-/// type `class@L:C#n`, decision 0022-factories-and-identity, §9), or `None`
+/// type `class@L:C#n`, decision 0022-factories-and-identity, §9; a memoized
+/// factory `Memoize(Box)`, §8), or `None`
 /// if it has none: a function type, the error type, or a class without a
 /// name (from erroneous source).
 pub(crate) fn type_name(db: &Database, ty: &Type) -> Option<String> {
@@ -2400,6 +2413,7 @@ pub(crate) fn type_name(db: &Database, ty: &Type) -> Option<String> {
         Type::TokenSequence => Some("TokenSequence".to_owned()),
         Type::Type => Some("Type".to_owned()),
         Type::Class(class) => Some(ast.decl_name(DeclId::Class(*class))?.text().to_owned()),
+        Type::Memoized(function) => Some(format!("Memoize({})", qualified_name(ast, *function)?)),
         Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) | Type::Error => {
             None
         }

@@ -43,6 +43,7 @@ use backseat_ir::{ClassLiteral, ClassStep};
 use crate::database::{Database, FunctionSignature};
 use crate::evaluation::EvaluationSite;
 use crate::intrinsics::{IntrinsicFailure, Rejection};
+use crate::memo::MemoId;
 use crate::resolve::{node_span, with_primary};
 use crate::ty::Type;
 
@@ -52,8 +53,9 @@ pub(crate) const CONTAINS_ITSELF: &str = "E0061";
 const CLASS_VALUE: &str = "E0058";
 
 /// The unit that owns a creation (decision 0022-factories-and-identity,
-/// §7): an evaluation site, the run of a compile-time block, or a site in
-/// the body of a static function of a created type, for that type.
+/// §7): an evaluation site, the run of a compile-time block, a site in the
+/// body of a static function of a created type, for that type, or a memo
+/// entry (§8).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Owner {
     /// An evaluation site outside compile-time-only functions.
@@ -63,6 +65,9 @@ pub(crate) enum Owner {
     /// A site in the body of a static function of the created type, keyed
     /// by the type and the site (§6).
     Instance(TypeHandle, EvaluationSite),
+    /// The miss of a memo entry, keyed by the factory and the arguments
+    /// (§8): its creations don't advance the caller's occurrence.
+    Memo(MemoId),
 }
 
 /// The state of a created type.
@@ -174,6 +179,9 @@ pub(crate) struct Run {
     pub(crate) owner: Option<Owner>,
     /// The occurrence of the next creation.
     next: std::cell::Cell<u32>,
+    /// The number of the next memoized call of the run (see
+    /// [`crate::memo`]).
+    memo_calls: std::cell::Cell<u32>,
     /// The creations that have begun and not ended, innermost last.
     open: RefCell<Vec<Open>>,
 }
@@ -185,6 +193,16 @@ impl Run {
             owner,
             ..Self::default()
         }
+    }
+
+    /// The key of the next memoized call of the run in the use log, with
+    /// the run's occurrence count at the call, or `None` for a run that is
+    /// not a unit.
+    pub(crate) fn next_memo_call(&self) -> Option<((Owner, u32), u32)> {
+        let owner = self.owner?;
+        let call = self.memo_calls.get();
+        self.memo_calls.set(call.saturating_add(1));
+        Some(((owner, call), self.next.get()))
     }
 }
 
@@ -538,7 +556,8 @@ impl Creations {
             .entries()
             .into_iter()
             .filter(|&(_, class, _)| {
-                is_attached(db, class) && class_position(db, class) == Some(position)
+                crate::memo::is_attached(db, class.into())
+                    && class_position(db, class) == Some(position)
             })
             .map(|(key, _, handle)| (self.order(db, key), handle))
             .collect();
@@ -547,19 +566,34 @@ impl Creations {
     }
 
     /// The key of the fixed order of the log entry `key` (decision
-    /// 0022-factories-and-identity, §9): the owning unit in source order,
-    /// copies of injected code by their injection, then the occurrence.
-    ///
-    /// A site in the body of a static function of a created type is ordered
-    /// by its type's order, then by the site (§9), so its key extends the
-    /// key of the type's own entry.
+    /// 0022-factories-and-identity, §9): the owning unit
+    /// ([`unit_key`](Self::unit_key)), then the occurrence. Occurrence `k`
+    /// is `2k + 1`, so that the creations of a memo entry, ordered at the
+    /// first call of its key with the occurrence count `c` there as `2c`,
+    /// come after the unit's earlier creations and before its later ones
+    /// (rule 3).
     fn order(&self, db: &Database, (owner, occurrence): (Owner, u32)) -> Vec<u64> {
+        let mut key = self.unit_key(db, owner, &mut Vec::new());
+        key.push(u64::from(occurrence).saturating_mul(2).saturating_add(1));
+        key
+    }
+
+    /// The key of the fixed order of the unit `owner`, without an
+    /// occurrence: the unit in source order, copies of injected code by
+    /// their injection. A site in the body of a static function of a
+    /// created type is ordered by its type's order, then by the site (§9),
+    /// so its key extends the key of the type's own entry; a memo entry is
+    /// ordered at the first call of its key, or last if no call in
+    /// attached code used it. The entries in `visiting` are being ordered
+    /// already (see [`crate::memo::Memos::first_use`]).
+    pub(crate) fn unit_key(
+        &self,
+        db: &Database,
+        owner: Owner,
+        visiting: &mut Vec<MemoId>,
+    ) -> Vec<u64> {
         let site_key = |site: EvaluationSite| {
-            let node: NodeId = match site {
-                EvaluationSite::Transfer(expr) => expr.into(),
-                EvaluationSite::Binding(stmt) => stmt.into(),
-                EvaluationSite::Type(type_expr) => type_expr.into(),
-            };
+            let node = crate::memo::site_node(site);
             (node_span(db, node), node_index(node))
         };
         let position = |start: Option<Span>| {
@@ -568,19 +602,20 @@ impl Creations {
         match owner {
             Owner::Site(site) => {
                 let (start, index) = site_key(site);
-                vec![position(start), index, u64::from(occurrence)]
+                vec![position(start), index]
             }
             Owner::Block(block) => vec![
                 position(crate::construct::block_keyword_span(db, block)),
                 u64::from(block.index()),
-                u64::from(occurrence),
             ],
             Owner::Instance(handle, site) => {
                 let mut key = self.type_order(db, handle);
                 let (start, index) = site_key(site);
-                key.extend([position(start), index, u64::from(occurrence)]);
+                key.extend([position(start), index]);
                 key
             }
+            Owner::Memo(id) => crate::memo::owner_key(db, owner, visiting)
+                .unwrap_or_else(|| vec![u64::MAX, u64::from(id.index())]),
         }
     }
 
@@ -659,17 +694,6 @@ fn line_col(db: &Database, (_, offset): (Span, TextSize)) -> String {
         .map_or_else(|| "?:?".to_owned(), |line_col| line_col.to_string())
 }
 
-/// Whether the class expression `class` is part of the program, not of a
-/// detached subtree.
-fn is_attached(db: &Database, class: ClassId) -> bool {
-    let ast = db.program_now();
-    let mut node = NodeId::from(class);
-    while let Some(parent) = ast.parent(node) {
-        node = parent;
-    }
-    node == NodeId::Root
-}
-
 /// The diagnostic `E0058` for the class type `ty` that the header type
 /// position `position` of a static function of an anonymous class evaluated
 /// to at creation (decision 0022-factories-and-identity, §3).
@@ -707,6 +731,7 @@ const fn class_node(ty: &Type) -> Option<Node> {
         | Type::Function(_)
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
+        | Type::Memoized(_)
         | Type::Error => None,
     }
 }

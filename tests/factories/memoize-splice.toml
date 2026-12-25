@@ -1,0 +1,12 @@
+# A memoized factory cannot be spliced (`E0057` at type checking, decision
+# 0022-factories-and-identity, §8).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0057"
+message = "a value of type `Memoize(Box)` cannot be spliced into a token sequence"
+line = 9
+column = 8

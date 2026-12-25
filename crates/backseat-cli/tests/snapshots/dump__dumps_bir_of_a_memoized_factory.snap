@@ -1,0 +1,34 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"memoize.bs\", MEMOIZE_PROGRAM, &[\"bir\"])"
+---
+function fn0 Box(%1: Type) ~> Type {
+    local %0: Type // return place
+    local %1: Type // parameter T
+    local %2: Type
+    bb0:
+        %2 = class begin class0() on_return bb1
+    bb1:
+        %2 = class member 0 class0(copy %2, copy %1) on_return bb2
+    bb2:
+        %0 = class end class0(copy %2) on_return bb3
+    bb3:
+        return
+}
+
+function fn1 Shared() ~> Type {
+    local %0: Type // return place
+    local %1: Memoize(Box)
+    bb0:
+        %1 = const Memoize(Box)
+        %0 = intrinsic Memoize(const fn0, const I32: Type) on_return bb1
+    bb1:
+        return
+}
+
+function fn2 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 1: I32
+        return
+}
