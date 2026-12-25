@@ -1,0 +1,16 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0060] Error: the call of `Memoize(Again)` with `(I32)` depends on its own result
+   ╭─[ again.bs:2:5 ]
+   │
+ 2 │     Memoize(Again)(T)
+   │     ────────┬────────  
+   │             ╰────────── called again with the same key
+   │ 
+ 6 │     comptime same_type(Memoize(Again)(I32), I32)
+   │                        ─────────┬─────────  
+   │                                 ╰─────────── first called with `(I32)` here
+───╯
+Error: could not compile `again.bs` due to 1 error

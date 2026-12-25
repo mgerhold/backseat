@@ -1,0 +1,10 @@
+class Point {
+    function seen() ~> I32 {
+        1
+    }
+}
+
+function main() ~> I32 {
+    comptime let f = Point::seen;
+    0
+}

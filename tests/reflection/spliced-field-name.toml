@@ -1,0 +1,12 @@
+# A spliced name in injected code (decision 0021-reflection, §8, Examples): `field_name` creates the
+# token `x` without a span, so the error in the injected code is labeled at the `$(…)` (#341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `x` in this file"
+line = 5
+column = 44

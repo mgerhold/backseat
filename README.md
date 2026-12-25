@@ -9,7 +9,17 @@ Backseat is a compiled, statically typed systems programming language with first
 
 ## Status
 
-Milestone 0 (project infrastructure), Milestone 1 ([first native executable](docs/architecture/roadmap.md#3-milestone-1--first-native-executable)), Milestone 2 ([compile-time execution](docs/architecture/roadmap.md#4-milestone-2--compile-time-execution)), Milestone 3a ([injection, transactions and the capability gate](docs/architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate)), Milestone 3a.1 ([first output](docs/architecture/roadmap.md#511-milestone-3a1--first-output)) and Milestone 3a.2 ([editor integration](docs/architecture/roadmap.md#512-milestone-3a2--editor-integration)) are complete. The compiler translates a single `.bs` file through a lossless CST, an AST, the typed intermediate representation BIR and LLVM IR into a native x86-64 Linux executable. The supported language subset is deliberately minimal: the type `I32`, integer literals, functions, calls, implicit tail-expression returns and comments ([decision 0005](docs/decisions/0005-milestone-1-grammar.md)); the entry point is `main()`, whose return value becomes the exit status ([decision 0006](docs/decisions/0006-entry-point-and-linking.md)). Since Milestone 2, `comptime <expression>` and `comptime let <name> = <expression>;` evaluate ordinary functions at compile time ([decision 0009](docs/decisions/0009-compile-time-expressions.md)): an interpreter executes the same checked BIR that the native backend compiles, and the `I32` result enters the program as a constant. Compile-time evaluation is bounded by an execution policy (step budget, call-depth and nesting limits) and reports exceeded limits and evaluation cycles as diagnostics ([decision 0010](docs/decisions/0010-interpreter-and-host-interface.md), [decision 0011](docs/decisions/0011-execution-policy.md)); every fixture that is run natively is also interpreted and compared (differential tests). Since Milestone 3a, the first slice of metaprogramming ([Milestone 3](docs/architecture/roadmap.md#5-milestone-3--metaprogramming-proof-of-concept)), compile-time blocks `comptime { … }` among the declarations of a file run expression statements (of the new unit type `Unit`) and inject declarations from token sequences `` `{ … }` `` with `inject` ([decision 0013](docs/decisions/0013-compile-time-blocks.md), [decision 0016](docs/decisions/0016-token-sequences-and-inject.md)). Each block runs in an AST transaction: a block that fails rolls back everything it injected, and queries never see results of an earlier transaction state ([decision 0014](docs/decisions/0014-transactions-and-compile-time-blocks.md)). Compile-time code reaches host resources only through capabilities that the driver API grants explicitly ([decision 0015](docs/decisions/0015-capability-gate.md)). Since Milestone 3a.1, programs can print text ([decision 0017](docs/decisions/0017-first-output-slice.md)): functions take parameters `name: Type`, at runtime and at compile time; `unsafe extern function putchar(c: I32) ~> I32;` declares a function of the C library, which is called inside an `unsafe { … }` block and linked under its own name. The compile-time interpreter cannot call C functions: such a call at compile time is an error (`E0050`), and the differential tests check only the native result, including the standard output, of a program whose interpretation reaches one. The `backseat` CLI checks, builds, dumps and formats programs and runs a basic language server (syntax diagnostics, document symbols and formatting). Since Milestone 3a.2, a VS Code extension in [`editors/vscode/`](editors/vscode/) starts the language server for `.bs` files, formats documents through it, highlights the syntax with a TextMate grammar and builds and runs the current file with the command "Backseat: Build and Run" ([decision 0018](docs/decisions/0018-editor-integration.md), [Editor integration](#editor-integration-vs-code)). Next are types as values, reflection, classes and factories ([Milestone 3b](docs/architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)), planned in [decision 0019](docs/decisions/0019-milestone-3b-plan.md).
+The compiler translates a single `.bs` file through a lossless CST, an AST and the typed intermediate representation BIR into a native x86-64 Linux executable, and runs compile-time code with an interpreter that executes the same checked BIR. Completed milestones:
+
+- **Milestone 0** ([project infrastructure](docs/architecture/roadmap.md#2-milestone-0--project-infrastructure)): the Cargo workspace, the pinned Nix environment, CI, the fixture harness, the lints and the coverage gate ([decision 0001](docs/decisions/0001-toolchain-versions.md), [decision 0002](docs/decisions/0002-test-fixture-conventions.md), [decision 0003](docs/decisions/0003-workspace-lints.md), [decision 0004](docs/decisions/0004-test-coverage.md)).
+- **Milestone 1** ([first native executable](docs/architecture/roadmap.md#3-milestone-1--first-native-executable)): the type `I32`, integer literals, functions, calls, implicit tail-expression returns and comments; the entry point `main()`, whose return value becomes the exit status; the CLI with `check`, `build`, `dump`, `fmt` and a basic language server ([decision 0005](docs/decisions/0005-milestone-1-grammar.md), [decision 0006](docs/decisions/0006-entry-point-and-linking.md), [decision 0007](docs/decisions/0007-lsp-library.md), [decision 0008](docs/decisions/0008-formatting-rules.md)).
+- **Milestone 2** ([compile-time execution](docs/architecture/roadmap.md#4-milestone-2--compile-time-execution)): `comptime <expression>` and `comptime let <name> = <expression>;` evaluate ordinary functions at compile time, bounded by an execution policy (step budget, call-depth and nesting limits); every fixture that is run natively is also interpreted and compared (differential tests) ([decision 0009](docs/decisions/0009-compile-time-expressions.md), [decision 0010](docs/decisions/0010-interpreter-and-host-interface.md), [decision 0011](docs/decisions/0011-execution-policy.md)).
+- **Milestone 3a** ([injection, transactions and the capability gate](docs/architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate)): compile-time blocks `comptime { … }` inject declarations from token sequences `` `{ … }` `` with `inject`; each block runs in an AST transaction that a failure rolls back; compile-time code reaches host resources only through capabilities that the driver API grants ([decision 0012](docs/decisions/0012-milestone-3-slices.md), [decision 0013](docs/decisions/0013-compile-time-blocks.md), [decision 0014](docs/decisions/0014-transactions-and-compile-time-blocks.md), [decision 0015](docs/decisions/0015-capability-gate.md), [decision 0016](docs/decisions/0016-token-sequences-and-inject.md)).
+- **Milestone 3a.1** ([first output](docs/architecture/roadmap.md#511-milestone-3a1--first-output)): parameters, and C functions such as `putchar` declared with `unsafe extern function` and called in `unsafe { … }` blocks; the interpreter cannot call them, so such a call at compile time is an error ([decision 0017](docs/decisions/0017-first-output-slice.md)).
+- **Milestone 3a.2** ([editor integration](docs/architecture/roadmap.md#512-milestone-3a2--editor-integration)): a VS Code extension that starts the language server, formats documents, highlights the syntax and builds and runs the current file ([decision 0018](docs/decisions/0018-editor-integration.md), [below](#editor-integration-vs-code)).
+- **Milestone 3b** ([types as values, reflection, classes and factories](docs/architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)): types are compile-time values of type `Type`; classes have fields, static functions called as `Point::seen()` and class-level compile-time blocks, but no instances yet; a class is built in source order, so a block sees only the members written before it; the reflection intrinsics `field_count`, `FieldType`, `field_name` and `same_type`; `$(…)` splices compile-time values into token sequences; compile-time-only functions that return an anonymous `class { … }` are factories, each call of which creates a fresh type, and `Memoize(F)` shares one type per argument; the naming convention is enforced as an error ([decision 0019](docs/decisions/0019-milestone-3b-plan.md), [decision 0020](docs/decisions/0020-classes-and-type-values.md), [decision 0021](docs/decisions/0021-reflection.md), [decision 0022](docs/decisions/0022-factories-and-identity.md), [below](#reflection-and-factories)). Since [decision 0023](docs/decisions/0023-portable-executables.md), `build` produces static executables by default.
+
+Next are modules, imports, lifecycle hooks, the scheduler and semantic IDE features ([Milestone 3c](docs/architecture/roadmap.md#53-milestone-3c--modules-imports-hooks-the-scheduler-and-ide-features)), planned in [decision 0024](docs/decisions/0024-milestone-3c-plan.md).
 
 ## Getting started
 
@@ -124,6 +134,74 @@ function print(c: I32) ~> Unit {
 
 Calling such a function at compile time, for example in a compile-time block `comptime { print(72); }`, is `E0050`, which shows the call chain to `putchar`. The fixtures [`tests/codegen/hi`](tests/codegen/hi.bs), [`tests/codegen/print`](tests/codegen/print.bs) and [`tests/codegen/pick`](tests/codegen/pick.bs) (parameters at runtime and at compile time) and the rejected programs in [`tests/semantics/`](tests/semantics/), [`tests/comptime/`](tests/comptime/) and [`tests/syntax/`](tests/syntax/) show more cases.
 
+### Reflection and factories
+
+The reference program of Milestone 3b, [`examples/reflect.bs`](examples/reflect.bs), injects a static function into a class that is still being built ([roadmap §5.2](docs/architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)):
+
+```text
+class Point {
+    x: I32;
+
+    comptime {
+        inject(`{
+            function seen() ~> I32 {
+                $(field_count(This))
+            }
+        }`);
+    }
+
+    y: I32;
+}
+
+function main() ~> I32 {
+    Point::seen()
+}
+```
+
+The class-level compile-time block sees the field `x`, which is written before it, but not `y` ([decision 0021 §9](docs/decisions/0021-reflection.md#9-construction-order)). `field_count(This)` is therefore 1, and the splice `$(…)` puts that value into the static function `seen`, which `inject` inserts into `Point` after the block. `main` calls it at runtime; no class value exists in the executable:
+
+```sh
+cargo run -q -p backseat-cli -- build examples/reflect.bs
+./reflect
+echo $?   # 1
+cargo run -q -p backseat-cli -- dump bir examples/reflect.bs
+# function fn0 Point::seen() ~> I32 { // injected by comptime@4:5 at 5:9
+```
+
+[`examples/factories.bs`](examples/factories.bs) shows fresh types and sharing ([decision 0022](docs/decisions/0022-factories-and-identity.md)). `Box` returns `Type`, so it is a compile-time-only function and its name is uppercase; each call creates a new anonymous class:
+
+```text
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+    }
+}
+
+function fresh() ~> I32 {
+    comptime same_type(Box(I32), Box(I32))
+}
+
+function shared() ~> I32 {
+    comptime same_type(Memoize(Box)(I32), Memoize(Box)(I32))
+}
+
+function main() ~> I32 {
+    shared()
+}
+```
+
+The two direct calls in `fresh` create two distinct types, so `same_type` is 0. `Memoize(Box)` records the type of the first call with the argument `I32` and returns it for the second, so `shared` returns 1, which `main` returns. The language has no operators yet, so the BIR dump shows both results as constants:
+
+```sh
+cargo run -q -p backseat-cli -- build examples/factories.bs
+./factories
+echo $?   # 1
+cargo run -q -p backseat-cli -- dump bir examples/factories.bs
+# in `fresh`: %0 = const 0: I32; in `shared`: %0 = const 1: I32
+```
+
+The fixtures in [`tests/classes/`](tests/classes/), [`tests/reflection/`](tests/reflection/) and [`tests/factories/`](tests/factories/) show more cases with their diagnostics, for example a field index out of range (`E0056`), a value that cannot be spliced (`E0057`), a class used as a parameter type (`E0058`), a missing static function (`E0059`), an argument that cannot be memoized (`E0060`) and a class that contains itself (`E0061`).
+
 ### Using the CLI
 
 In the commands below, `backseat` stands for the built executable `target/debug/backseat` (after `cargo build`) or for `cargo run -q -p backseat-cli --`.
@@ -139,11 +217,11 @@ backseat fmt program.bs...              # format in place (--check: only report)
 backseat lsp                            # language server over stdin and stdout
 ```
 
-`backseat lsp` speaks the Language Server Protocol over stdin and stdout, so the VS Code extension ([below](#editor-integration-vs-code)) or an editor with a generic LSP client can start it for `.bs` files; it reports syntax diagnostics, lists functions and extern declarations as document symbols and formats documents like `backseat fmt`. The global option `--color auto|always|never` controls colored diagnostics. Exit statuses: 0 success, 1 compile, I/O or link errors (for `fmt` also files with syntax errors and, with `--check`, files that would be reformatted), 2 usage errors. The details of every command are in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling).
+`backseat lsp` speaks the Language Server Protocol over stdin and stdout, so the VS Code extension ([below](#editor-integration-vs-code)) or an editor with a generic LSP client can start it for `.bs` files; it reports syntax diagnostics, lists functions, extern declarations and classes (with their fields and static functions) as document symbols and formats documents like `backseat fmt`. The global option `--color auto|always|never` controls colored diagnostics. Exit statuses: 0 success, 1 compile, I/O or link errors (for `fmt` also files with syntax errors and, with `--check`, files that would be reformatted), 2 usage errors. The details of every command are in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling).
 
 ### Editor integration (VS Code)
 
-The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions and extern declarations in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords, literals, comments, the built-in types and functions and the contents of token sequences, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is distributed as a local `.vsix` only; it is not published to the Marketplace ([decision 0018](docs/decisions/0018-editor-integration.md)).
+The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions, extern declarations and classes with their members in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords, literals, comments, the built-in types and functions, `This` and `::`, the contents of token sequences and the splices in them as embedded code, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is distributed as a local `.vsix` only; it is not published to the Marketplace ([decision 0018](docs/decisions/0018-editor-integration.md)).
 
 The extension needs the `backseat` executable. Install it from the repository root inside the environment, or build it with `cargo build` and use the setting below:
 
@@ -160,7 +238,7 @@ npm run package                                   # writes backseat-0.1.0.vsix
 code --install-extension backseat-0.1.0.vsix
 ```
 
-The setting `backseat.server.path` names the `backseat` executable that the extension starts with `lsp` and uses for "Backseat: Build and Run". The default `backseat` is looked up on the `PATH`; an absolute path is used as it is, and another relative path, such as `target/debug/backseat` after `cargo build`, is resolved against the workspace folder. Changing it restarts the language server; "Backseat: Restart Language Server" restarts it by hand, for example after rebuilding the compiler. Since `build` links with `clang` and `ld.lld`, "Backseat: Build and Run" needs them on the `PATH` of the terminal: use the environment there (direnv loads it when the terminal enters the repository) or start VS Code from `nix develop`. If the server cannot be started, the extension shows an error with the configured path and an "Open Settings" action. The BrightScript extension also uses `.bs`; with both installed, set `"files.associations": {"*.bs": "backseat"}`. The extension's [README](editors/vscode/README.md) describes the features, the npm scripts and the settings in detail.
+The setting `backseat.server.path` names the `backseat` executable that the extension starts with `lsp` and uses for "Backseat: Build and Run". The default `backseat` is looked up on the `PATH`; an absolute path is used as it is, and another relative path, such as `target/debug/backseat` after `cargo build`, is resolved against the workspace folder. Changing it restarts the language server; "Backseat: Restart Language Server" restarts it by hand, for example after rebuilding the compiler. Since `build` links with `ld.lld` and the musl C library in `BACKSEAT_MUSL_DIR`, "Backseat: Build and Run" needs both in the terminal: use the environment there (direnv loads it when the terminal enters the repository) or start VS Code from `nix develop`. If the server cannot be started, the extension shows an error with the configured path and an "Open Settings" action. The BrightScript extension also uses `.bs`; with both installed, set `"files.associations": {"*.bs": "backseat"}`. The extension's [README](editors/vscode/README.md) describes the features, the npm scripts and the settings in detail.
 
 ### Contributing
 

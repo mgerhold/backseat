@@ -56,6 +56,33 @@ const SELF_REFERENTIAL_RETURN_TYPE: &str =
 const SELF_REFERENTIAL_STATIC_RETURN_TYPE: &str = "class P {\n    function Make() ~> P::Make() { I32 }\n}\n\n\
      function main() ~> I32 {\n    0\n}\n";
 
+/// The fixture `tests/reflection/static-function-injected-later.bs`: a class-level block calls a
+/// static function that only a later block of the class injects (decision 0021, Examples).
+const STATIC_FUNCTION_INJECTED_LATER: &str =
+    include_str!("../../../tests/reflection/static-function-injected-later.bs");
+
+/// The fixture `tests/reflection/static-function-written-after-block.bs`: a class-level block
+/// calls a static function written after it (decision 0021, Examples).
+const STATIC_FUNCTION_WRITTEN_AFTER_BLOCK: &str =
+    include_str!("../../../tests/reflection/static-function-written-after-block.bs");
+
+/// The fixture `tests/factories/contains-itself.bs`: two declared classes that contain each
+/// other (decision 0022, Examples).
+const CONTAINS_ITSELF: &str = include_str!("../../../tests/factories/contains-itself.bs");
+
+/// The fixture `tests/factories/created-type-contains-itself.bs`: a created type whose field
+/// has the type `This` (decision 0022 §5).
+const CREATED_TYPE_CONTAINS_ITSELF: &str =
+    include_str!("../../../tests/factories/created-type-contains-itself.bs");
+
+/// The fixture `tests/factories/memoize-reentry.bs`: a memoized call that re-enters the miss of
+/// its own key (decision 0022, Examples).
+const MEMOIZE_REENTRY: &str = include_str!("../../../tests/factories/memoize-reentry.bs");
+
+/// The fixture `tests/reflection/spliced-field-name.bs`: an error at a token that a splice
+/// created without a span (decision 0021, Examples).
+const SPLICED_FIELD_NAME: &str = include_str!("../../../tests/reflection/spliced-field-name.bs");
+
 /// Exit status for compile errors, I/O errors and linker failures.
 const EXIT_FAILURE: i32 = 1;
 
@@ -440,6 +467,101 @@ fn check_reports_a_name_that_violates_the_naming_convention() {
         "E0055",
         "function `box` must start with an uppercase letter",
     );
+    insta::assert_snapshot!(error);
+}
+
+/// Runs `check` and `build` on `text` as the file `name`, asserts that both fail with the same
+/// error `code` containing `message` and write nothing, and returns the error.
+fn check_and_build_fail_alike(name: &str, text: &str, code: &str, message: &str) -> String {
+    let workspace = Workspace::with_file(name, text);
+    let check = workspace.backseat(&["check", name]);
+    let error = assert_failure(&check, code, message);
+    let build = workspace.backseat(&["build", name]);
+    assert_eq!(build.status.code(), Some(EXIT_FAILURE));
+    assert_eq!(stdout(&build), "");
+    assert_eq!(stderr(&build), error, "build and check report the same");
+    assert_eq!(workspace.files(), [name]);
+    error
+}
+
+#[test]
+fn check_and_build_report_a_static_function_of_a_later_block_or_written_later() {
+    // `E0059` with the hint of decision 0021 §14: the label on the later block, the note and the
+    // help; for a static function written after the block, the label on it, the note and the
+    // help (#341; the snapshots are behavior: review every change by hand).
+    for (name, text, form, function) in [
+        (
+            "later.bs",
+            STATIC_FUNCTION_INJECTED_LATER,
+            "static_function_injected_later",
+            "seen",
+        ),
+        (
+            "written.bs",
+            STATIC_FUNCTION_WRITTEN_AFTER_BLOCK,
+            "static_function_written_after_block",
+            "later",
+        ),
+    ] {
+        let error = check_and_build_fail_alike(
+            name,
+            text,
+            "E0059",
+            &format!("no static function `{function}` in class `Point`"),
+        );
+        insta::assert_snapshot!(form, error);
+    }
+}
+
+#[test]
+fn check_and_build_report_a_class_that_contains_itself() {
+    // `E0061` with its chain: for declared classes the label on each further field of the cycle
+    // and the note with the cycle; for a created type the call-stack and site labels (decision
+    // 0022 §5, §11; #341; the snapshots are behavior: review every change by hand).
+    for (name, text, form, class) in [
+        ("cycle.bs", CONTAINS_ITSELF, "contains_itself", "A"),
+        (
+            "created.bs",
+            CREATED_TYPE_CONTAINS_ITSELF,
+            "created_type_contains_itself",
+            "class@2:5",
+        ),
+    ] {
+        let error = check_and_build_fail_alike(
+            name,
+            text,
+            "E0061",
+            &format!("class `{class}` contains itself"),
+        );
+        insta::assert_snapshot!(form, error);
+    }
+}
+
+#[test]
+fn check_and_build_report_a_memoized_call_that_reenters_its_own_key() {
+    // `E0060` at the inner call, with the label on the call that first used the key (decision
+    // 0022 §8, §11; #341; the snapshot is behavior: review every change by hand).
+    let error = check_and_build_fail_alike(
+        "again.bs",
+        MEMOIZE_REENTRY,
+        "E0060",
+        "the call of `Memoize(Again)` with `(I32)` depends on its own result",
+    );
+    insta::assert_snapshot!(error);
+}
+
+#[test]
+fn check_and_build_label_an_error_at_a_spliced_token_at_the_splice() {
+    // The token `x` that `field_name` created has no span, so the error in the injected code is
+    // labeled at the `$(…)`, with the injection labels (decision 0021 §8; #341; the snapshot is
+    // behavior: review every change by hand).
+    let error = check_and_build_fail_alike(
+        "spliced.bs",
+        SPLICED_FIELD_NAME,
+        "E0005",
+        "cannot find `x` in this file",
+    );
+    assert!(error.contains("spliced.bs:5:44"), "{error}");
     insta::assert_snapshot!(error);
 }
 

@@ -1,0 +1,20 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0061] Error: class `A` contains itself
+   ╭─[ cycle.bs:2:8 ]
+   │
+ 2 │     b: B;
+   │        ┬  
+   │        ╰── contains `B`
+   │ 
+ 6 │     a: A;
+   │        ┬  
+   │        ╰── `B` contains `A` here
+   │ 
+   │ Help: a field holds its value directly, so the class would have infinite size; remove the field
+   │ 
+   │ Note: cycle: A.b → B.a → A
+───╯
+Error: could not compile `cycle.bs` due to 1 error

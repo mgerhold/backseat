@@ -1,0 +1,13 @@
+class P {
+    function Make() ~> Type {
+        I32
+    }
+}
+
+class Q {
+    value: P::Make();
+}
+
+function main() ~> I32 {
+    comptime same_type(FieldType(Q, 0), I32)
+}

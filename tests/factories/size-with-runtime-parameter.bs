@@ -1,0 +1,7 @@
+function size(t: I32) ~> I32 {
+    comptime field_count(t)
+}
+
+function main() ~> I32 {
+    size(1)
+}

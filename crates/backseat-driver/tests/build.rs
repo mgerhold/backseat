@@ -332,6 +332,41 @@ fn reflect_example_builds_and_exits_with_1() {
 }
 
 #[test]
+fn factories_example_builds_and_exits_with_1() {
+    // The example of Milestone 3b for factories (#341, decision 0022): two direct calls of `Box`
+    // create two types, so `fresh` returns the constant 0; two calls of `Memoize(Box)` with equal
+    // arguments share one type, so `shared` returns the constant 1, which `main` returns.
+    let (compilation, status, _) = build_and_run_example("factories.bs");
+    assert_eq!(status, Some(1));
+    let bir = bir(&compilation);
+    for (function, constant) in [("fresh", 0), ("shared", 1)] {
+        let (_, body) = bir.split_once(&format!(" {function}() ~> I32 {{")).unwrap();
+        let (body, _) = body.split_once("\n}\n").unwrap();
+        assert!(
+            body.contains(&format!("%0 = const {constant}: I32")),
+            "{function}: {body}"
+        );
+        assert!(!body.contains("call"), "{function}: {body}");
+    }
+}
+
+#[test]
+fn example_fixtures_are_copies_of_the_examples() {
+    // The fixtures that build, run and interpret the examples of Milestone 3b (decision 0002)
+    // must not drift from the examples that the README describes.
+    for (name, fixture_name) in [
+        ("reflect.bs", "reflection/reflect"),
+        ("factories.bs", "factories/factories"),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(example(name)).unwrap(),
+            std::fs::read_to_string(fixture(fixture_name)).unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn first_output_example_prints_hi_and_exits_with_0() {
     // The reference program of Milestone 3a.1 (roadmap §5.1.1, criterion 1; decision 0017,
     // Examples): `putchar` is linked against the C library, and its output is flushed when the

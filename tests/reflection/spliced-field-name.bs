@@ -1,0 +1,11 @@
+class P {
+    x: I32;
+
+    comptime {
+        inject(`{ function seen() ~> I32 { $(field_name(This, 0)) } }`);
+    }
+}
+
+function main() ~> I32 {
+    0
+}

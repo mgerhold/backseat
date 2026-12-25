@@ -1,0 +1,22 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0061] Error: class `class@2:5` contains itself
+   ╭─[ created.bs:3:15 ]
+   │
+ 3 │         next: This;
+   │               ──┬─  
+   │                 ╰─── contains `class@2:5`
+   │ 
+ 8 │     comptime field_count(Make())
+   │     ──────────────┬─────────┬───  
+   │                   ╰─────────────── evaluated at compile time here
+   │                             │     
+   │                             ╰───── in `Make`, called here
+   │ 
+   │ Help: a field holds its value directly, so the class would have infinite size; remove the field
+   │ 
+   │ Note: cycle: class@2:5.next → class@2:5
+───╯
+Error: could not compile `created.bs` due to 1 error

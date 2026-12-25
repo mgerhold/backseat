@@ -1,0 +1,25 @@
+function Pick(flag: TokenSequence) ~> Type {
+    I32
+}
+
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+    }
+}
+
+class Point {
+    function Make() ~> Type {
+        I32
+    }
+}
+
+function main() ~> I32 {
+    comptime let A = Memoize(Pick);
+    comptime let B = Memoize(FieldType);
+    comptime let C = Memoize(I32);
+    comptime let D = Memoize(Point::Make);
+    comptime let Shared = Box;
+    comptime let E = Memoize(Shared);
+    0
+}

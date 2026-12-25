@@ -1,0 +1,8 @@
+# `E0038` is not reported in a compile-time-only function, whose `comptime` code is evaluated per
+# call: `Chosen` is used outside `comptime` (decision 0022-factories-and-identity, §1, §11; #341).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

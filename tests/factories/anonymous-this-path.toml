@@ -1,0 +1,9 @@
+# Paths on the `This` of an anonymous class in the bodies of its static functions are valid, also in
+# the compile-time-only `Me` (decision 0022-factories-and-identity, Examples, "A path with an
+# anonymous `This`"; #337, #341).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

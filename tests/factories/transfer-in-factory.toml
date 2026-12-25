@@ -1,0 +1,8 @@
+# `E0039` is not reported in a compile-time-only function, where `comptime I32` has the type `Type`
+# (decision 0022-factories-and-identity, §1, §11; #341).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

@@ -1,0 +1,13 @@
+# An injected member that repeats a member introduced so far is `E0004` at the injected name, and
+# the block rolls back (decision 0021-reflection, §12, Diagnostics); `duplicate-written-member` is
+# the opposite order (#341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "field `x` is declared more than once"
+line = 5
+column = 19

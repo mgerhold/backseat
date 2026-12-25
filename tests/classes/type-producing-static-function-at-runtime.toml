@@ -1,0 +1,13 @@
+# A static function that returns `Type` is compile-time-only, so a call reachable at runtime is
+# `E0048` (decision 0020-classes-and-type-values, Examples, "A type position with a path call";
+# #341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "`P::Make` can only be called at compile time"
+line = 8
+column = 5
