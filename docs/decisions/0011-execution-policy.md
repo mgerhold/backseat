@@ -23,6 +23,8 @@ Amended 2026-12-14 (by [decision 0015](0015-capability-gate.md), [#201](https://
 
 Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](https://github.com/mgerhold/backseat/issues/321), approved by the project owner 2026-12-22): a `Memoize` miss is a nested evaluation with its own budgets and counts as one level of the nesting height; a miss abandoned by the deferral records nothing, and a failure from the nesting limit or a cancellation is not cached ([§1](#1-budgets); [decision 0022 §8](0022-factories-and-identity.md#8-memoize)). The other rules of this record stay valid.
 
+Amended 2026-12-25 (by [#373](https://github.com/mgerhold/backseat/issues/373), approved by the project owner in the review of [PR #376](https://github.com/mgerhold/backseat/pull/376)): the help of `E0042` reads "this may be endless recursion or a very long computation", because the language has no loops yet; it is revisited when loops are added ([§6](#6-diagnostics)).
+
 ## Context
 
 [Roadmap §4](../architecture/roadmap.md#4-milestone-2--compile-time-execution) asks for a minimal execution policy, instruction and call-depth budgets, and cancellation hooks suitable for IDE use. One of its acceptance criteria is that nonterminating evaluation is bounded by the configured budget and reports a recoverable diagnostic.
@@ -132,7 +134,7 @@ Milestone 2 has no loops and no branches. Every call graph is a chain, so any re
 
 ### 6. Diagnostics
 
-- **`E0042`** (owner): "compile-time evaluation exceeded its budget of 10000000 steps", with the budget of the policy in use. Help: "this may be an endless loop or a very long computation". It becomes reachable with the default policy once loops or branching calls exist.
+- **`E0042`** (owner): "compile-time evaluation exceeded its budget of 10000000 steps", with the budget of the policy in use. Help: "this may be an endless loop or a very long computation" (since the amendment of 2026-12-25: "this may be endless recursion or a very long computation", as the language has no loops yet). It becomes reachable with the default policy once loops or branching calls exist.
 - **`E0043`** (owner): "compile-time evaluation exceeded the call depth limit of 1024", with the limit of the policy in use. Help: "this may be endless recursion".
 - **`E0044`** (owner, amendment of 2026-12-11, #162): "compile-time evaluation is nested more than 64 levels deep", with the limit of the policy in use; for a limit of 1 the text reads "more than 1 level deep", and the level count in the note is singular for one level as well (amended 2026-12-13, editorial, #171). The primary label is on the failing site: "evaluated at compile time here". A note names the function containing each evaluation of the chain, at most 8 of them (a longer chain shows the first three, "…" and the last), with the number of levels: "nesting: f6 → f7 → f8 → … → f70 (65 levels)". For a cycle longer than the limit, the note follows the cycle from the reported member back to it: "nesting: a → b → c → a → … (more than 2 levels)". Help: "a function evaluated at compile time evaluates further compile-time code".
 
