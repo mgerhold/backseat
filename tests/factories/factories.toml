@@ -1,0 +1,10 @@
+# The example `examples/factories.bs` (#341): two direct calls of the factory `Box` create two
+# types, so `fresh` returns 0; two calls of `Memoize(Box)` with equal arguments share one type, so
+# `shared` returns 1, which `main` returns (decision 0022-factories-and-identity, §8, Examples).
+# The run is also interpreted (differential check).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

@@ -1,0 +1,12 @@
+# The rejected program of decision 0019, §14: the body of `compile-time-only-size` in a function
+# with a runtime parameter is `E0054` (#341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0054"
+message = "parameter `t` cannot be used at compile time"
+line = 2
+column = 26

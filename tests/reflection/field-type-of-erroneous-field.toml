@@ -1,0 +1,12 @@
+# `FieldType` on a field whose type has an error fails without a diagnostic of its own: the only
+# diagnostic is the `E0006` of the field type (decision 0021-reflection, §2, Examples; #341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0006"
+message = "unknown type `Nope`"
+line = 2
+column = 8

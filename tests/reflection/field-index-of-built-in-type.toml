@@ -1,0 +1,12 @@
+# Reflection on a type that is not a class: `I32` has no fields (`E0056` with the note `only classes
+# have fields`, decision 0021-reflection, §2, Diagnostics; #341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0056"
+message = "field index 0 is out of range for `I32`, which has no fields"
+line = 2
+column = 41

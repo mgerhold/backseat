@@ -1,0 +1,8 @@
+# A memoized factory without parameters has an empty key, so every call returns the same type: a
+# singleton (decision 0022-factories-and-identity, §8; #341).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

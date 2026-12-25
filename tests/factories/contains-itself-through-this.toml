@@ -1,0 +1,12 @@
+# A declared class whose field has the type `This` contains itself (`E0061`, decision
+# 0022-factories-and-identity, §5, Examples; #341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0061"
+message = "class `Node` contains itself"
+line = 2
+column = 11

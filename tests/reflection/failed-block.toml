@@ -1,0 +1,13 @@
+# A failed block (decision 0021-reflection, Examples, "A failed block"): `FieldType(This, 5)` fails
+# with `E0056` after the injection of `y`, so the block rolls back. It counts as finished, so the
+# second block runs and injects `count`, which `main` calls without a further diagnostic (#341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0056"
+message = "field index 5 is out of range for `P`, which has 2 fields so far"
+line = 6
+column = 25

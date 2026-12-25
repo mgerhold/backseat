@@ -1,0 +1,11 @@
+# An intrinsic in a type position is `E0007` (decision 0020-classes-and-type-values, §15; #341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0007"
+message = "expected a type, found intrinsic `read_env`"
+line = 1
+column = 15

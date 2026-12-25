@@ -1,0 +1,13 @@
+class Counter {
+    function helper() ~> I32 {
+        1
+    }
+
+    function twice() ~> I32 {
+        helper()
+    }
+}
+
+function main() ~> I32 {
+    Counter::twice()
+}

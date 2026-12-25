@@ -1,0 +1,13 @@
+# An empty injection at the module level is `E0021` at the closer of the token sequence, with the
+# changed message (decision 0021-reflection, §17, Diagnostics; #341); in a class it is
+# `reflection/empty-member-injection`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a declaration, found the end of the token sequence"
+line = 2
+column = 15

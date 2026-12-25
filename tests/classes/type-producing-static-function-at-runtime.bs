@@ -1,0 +1,10 @@
+class P {
+    function Make() ~> Type {
+        I32
+    }
+}
+
+function main() ~> I32 {
+    P::Make();
+    0
+}

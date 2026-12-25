@@ -1,0 +1,7 @@
+function f(x: I32) ~> I32 {
+    x::g()
+}
+
+function main() ~> I32 {
+    f(1)
+}

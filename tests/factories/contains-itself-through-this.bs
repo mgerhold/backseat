@@ -1,0 +1,7 @@
+class Node {
+    next: This;
+}
+
+function main() ~> I32 {
+    0
+}

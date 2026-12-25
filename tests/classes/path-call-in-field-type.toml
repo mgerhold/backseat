@@ -1,0 +1,8 @@
+# A field type with a path call is a site that calls the static function `P::Make` at compile time
+# (decision 0020-classes-and-type-values, §7, Examples, "A type position with a path call"; #341).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

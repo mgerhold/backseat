@@ -1,0 +1,13 @@
+# There is no member scope: a static function of the enclosing class is reached through `This::`
+# (`E0005` with a help, decision 0020-classes-and-type-values, Examples, "Lookup inside a class";
+# #341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `helper` in this file"
+line = 7
+column = 9

@@ -1,0 +1,20 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0059] Error: no static function `seen` in class `Point`
+   ╭─[ later.bs:3:15 ]
+   │
+ 3 │         This::seen();
+   │               ──┬─  
+   │                 ╰─── not a static function of `Point`
+   │ 
+ 6 │     comptime {
+   │     ────┬───  
+   │         ╰───── injected by this later compile-time block
+   │ 
+   │ Help: move that block before this one
+   │ 
+   │ Note: injected only by a later compile-time block; blocks run in source order
+───╯
+Error: could not compile `later.bs` due to 1 error

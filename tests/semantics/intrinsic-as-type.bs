@@ -1,0 +1,7 @@
+function f(x: read_env) ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    0
+}
