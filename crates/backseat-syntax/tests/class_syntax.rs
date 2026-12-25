@@ -472,6 +472,35 @@ fn member_entry_point_reports_invalid_members() {
 }
 
 #[test]
+fn a_static_function_without_a_body_gets_no_extern_help() {
+    // An extern declaration in a class is not supported yet, so the help to declare an extern
+    // function applies only among the declarations of a file (#373).
+    let (_, parse) = parsed("class P {\n    function f() ~> I32;\n}\nfunction g() ~> I32;\n");
+    let helps: Vec<(&str, Vec<String>)> = parse
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| (diagnostic.message(), diagnostic.help().to_vec()))
+        .collect();
+    assert_eq!(
+        helps,
+        [
+            ("expected `{`, found `;`", Vec::new()),
+            (
+                "expected `{`, found `;`",
+                vec![
+                    "only extern functions are declared without a body: \
+                     `unsafe extern function …;`"
+                        .to_owned()
+                ]
+            ),
+        ]
+    );
+    insta::assert_snapshot!(report(
+        "class P {\n    function f() ~> I32;\n}\nfunction g() ~> I32;\n"
+    ));
+}
+
+#[test]
 fn member_entry_point_over_no_tokens() {
     let mut sources = SourceMap::new();
     let (_, parse) = members_of(&mut sources, "");

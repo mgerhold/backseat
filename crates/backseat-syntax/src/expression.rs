@@ -13,7 +13,7 @@ use crate::delimiter::{GroupMatch, match_group};
 use crate::lexer::{Lexed, Token};
 use crate::operator::{OperatorEnvironment, OperatorForm};
 use crate::parser::{
-    Level, Parse, UNEXPECTED_SPLICE_LABEL, file_span, quote, raw, structure,
+    Level, Parse, Tokens, UNEXPECTED_SPLICE_LABEL, file_span, quote, raw, structure,
     unexpected_splice_unlabeled,
 };
 
@@ -734,6 +734,7 @@ impl GroupParser<'_> {
             &lexed,
             Level::Class { anonymous: true },
             self.splices,
+            Tokens::Written,
         );
         let (parse, height) =
             parse_expressions_at(&members, self.environment, levels, self.splices);

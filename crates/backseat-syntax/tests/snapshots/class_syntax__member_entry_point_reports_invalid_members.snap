@@ -61,10 +61,10 @@ ClassBody@0..64
 --- diagnostics ---
 [E0021] expected a member, found `42` @ 1:1 "42"
   label: expected a member
-  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+  help: a member is a field `name: Type;` or a `function`
 [E0021] expected a member, found `}` @ 1:4 "}"
   label: expected a member
-  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+  help: a member is a field `name: Type;` or a `function`
 [E0023] access modifiers are not supported yet @ 1:6 "public"
   label: not supported yet
   help: members are private by default once classes have instances; remove `public`
@@ -75,4 +75,4 @@ ClassBody@0..64
   label: not supported yet
 [E0021] expected a member, found `` }` `` @ 3:1 "}`"
   label: expected a member
-  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+  help: a member is a field `name: Type;` or a `function`

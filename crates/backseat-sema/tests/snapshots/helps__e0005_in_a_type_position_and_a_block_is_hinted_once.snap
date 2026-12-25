@@ -1,0 +1,23 @@
+---
+source: crates/backseat-sema/tests/helps.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `x` in this file
+    ╭─[ helps.bs:12:26 ]
+    │
+ 12 │     function f() ~> Make(x) {
+    │                          ┬  
+    │                          ╰── not declared
+    │ 
+    │ Note: `x` is a field of `C`; a type position has no object whose fields it could read
+────╯
+
+[E0005] Error: cannot find `helper` in this file
+    ╭─[ helps.bs:17:9 ]
+    │
+ 17 │         helper();
+    │         ───┬──  
+    │            ╰──── not declared
+    │ 
+    │ Help: use `This::helper()`
+────╯

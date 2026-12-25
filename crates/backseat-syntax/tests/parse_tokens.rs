@@ -107,6 +107,60 @@ fn syntax_errors_are_labeled_at_the_tokens_in_the_file() {
     );
 }
 
+/// The helps of each diagnostic of parsing the first literal of `text`.
+fn helps(text: &str) -> Vec<Vec<String>> {
+    let mut sources = SourceMap::new();
+    let (span, start, tokens) = contents(&mut sources, text);
+    let parse = parse_tokens(
+        span.file(),
+        start,
+        tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+    )
+    .unwrap();
+    parse
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.help().to_vec())
+        .collect()
+}
+
+#[test]
+fn helps_in_injected_tokens_do_not_suggest_a_compile_time_block() {
+    // An injected compile-time block is not supported (decision 0016, §5), so the helps leave it
+    // out (#373); in a file, they name it.
+    assert_eq!(
+        helps("comptime { inject(`{ 42 }`); }"),
+        [vec![
+            "a declaration starts with `function`, `unsafe extern function` or `class`".to_owned()
+        ]]
+    );
+    assert_eq!(
+        helps("comptime { inject(`{ comptime 42 }`); }"),
+        [Vec::<String>::new()]
+    );
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", "42\ncomptime 42").unwrap();
+    let parse = parse(file, "42\ncomptime 42").unwrap();
+    let file_helps: Vec<Vec<String>> = parse
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.help().to_vec())
+        .collect();
+    assert_eq!(
+        file_helps,
+        [
+            vec![
+                "a declaration starts with `function`, `unsafe extern function`, `class` or \
+                 `comptime`"
+                    .to_owned()
+            ],
+            vec![
+                "compile-time code among the declarations is a block: `comptime { … }`".to_owned()
+            ],
+        ]
+    );
+}
+
 #[test]
 fn secondary_labels_are_in_the_file_too() {
     let mut sources = SourceMap::new();

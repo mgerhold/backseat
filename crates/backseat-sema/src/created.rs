@@ -696,7 +696,8 @@ fn line_col(db: &Database, (_, offset): (Span, TextSize)) -> String {
 
 /// The diagnostic `E0058` for the class type `ty` that the header type
 /// position `position` of a static function of an anonymous class evaluated
-/// to at creation (decision 0022-factories-and-identity, §3).
+/// to at creation (decision 0022-factories-and-identity, §3), with the help
+/// for a parameter type or for the return type.
 fn class_in_header(
     db: &Database,
     position: backseat_ast::TypeExprId,
@@ -711,7 +712,10 @@ fn class_in_header(
     .with_note(format!(
         "`{name}` is a class, and classes have no values yet"
     ))
-    .with_help("pass the class itself as a compile-time parameter `T: Type`");
+    .with_help(crate::resolve::class_value_help(matches!(
+        db.program_now().parent(position),
+        Some(NodeId::Param(_))
+    )));
     (
         Refusal::Rejected,
         Some(Rejection::Creation(Box::new(diagnostic))),

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use backseat_ast::{
-    ClassId, DeclId, ExprId, ExternFunction, ExternFunctionId, Function, FunctionId, Ident,
+    ClassId, DeclId, Expr, ExprId, ExternFunction, ExternFunctionId, Function, FunctionId, Ident,
     MemberId, NodeId, ParamListId, TypeExprId,
 };
 use backseat_base::{Span, TextRange, TextSize};
@@ -67,7 +67,13 @@ pub(crate) fn check_declaration(
     }
     check_params(db, function.params(), diagnostics);
     check_type(db, function.return_type(), diagnostics);
-    check_class_values(db, function.params(), function.return_type(), diagnostics);
+    check_class_values(
+        db,
+        function.params(),
+        function.return_type(),
+        false,
+        diagnostics,
+    );
 }
 
 /// Reports each parameter type of `params` and the return type
@@ -75,35 +81,53 @@ pub(crate) fn check_declaration(
 /// 0020-classes-and-type-values, §9): classes have no values yet. The type
 /// positions are known when the check runs: the header sites are evaluated
 /// before.
+///
+/// The help names the fix for the position (see [`class_value_help`]); an
+/// extern declaration (`is_extern`) gets none, as `Type` has no C
+/// counterpart (`E0053`).
 fn check_class_values(
     db: &Database,
     params: ParamListId,
     return_type: TypeExprId,
+    is_extern: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let ast = db.program_now();
     let types = ast
         .params(params)
         .iter()
-        .filter_map(|&param| ast.param(param).map(backseat_ast::Param::ty))
-        .chain([return_type]);
-    for type_expr in types {
+        .filter_map(|&param| ast.param(param).map(|param| (param.ty(), true)))
+        .chain([(return_type, false)]);
+    for (type_expr, is_param) in types {
         let ty = db.resolve_type_now(type_expr);
         if !ty.is_class() {
             continue;
         }
         let name = type_name(db, &ty).unwrap_or_else(|| "?".to_owned());
-        diagnostics.push(
-            with_primary(
-                Diagnostic::error("class values are not supported yet").with_code(CLASS_VALUE),
-                node_span(db, type_expr.into()),
-                "a class type",
-            )
-            .with_note(format!(
-                "`{name}` is a class, and classes have no values yet"
-            ))
-            .with_help("pass the class itself as a compile-time parameter `T: Type`"),
-        );
+        let diagnostic = with_primary(
+            Diagnostic::error("class values are not supported yet").with_code(CLASS_VALUE),
+            node_span(db, type_expr.into()),
+            "a class type",
+        )
+        .with_note(format!(
+            "`{name}` is a class, and classes have no values yet"
+        ));
+        diagnostics.push(if is_extern {
+            diagnostic
+        } else {
+            diagnostic.with_help(class_value_help(is_param))
+        });
+    }
+}
+
+/// The help of `E0058` for a class type as the type of a parameter
+/// (`is_param`) or as the return type of a function or static function: the
+/// class itself is passed or returned as a value of type `Type`.
+pub(crate) const fn class_value_help(is_param: bool) -> &'static str {
+    if is_param {
+        "pass the class itself as a compile-time parameter `T: Type`"
+    } else {
+        "return the class itself, with the return type `Type`"
     }
 }
 
@@ -147,7 +171,13 @@ pub(crate) fn check_extern_declaration(
     }
     check_type(db, function.return_type(), diagnostics);
     diagnostics.extend(check_c_type(db, function.return_type(), false));
-    check_class_values(db, function.params(), function.return_type(), diagnostics);
+    check_class_values(
+        db,
+        function.params(),
+        function.return_type(),
+        true,
+        diagnostics,
+    );
 }
 
 /// The diagnostic `E0053` for the type expression `type_expr` of an extern
@@ -465,13 +495,15 @@ pub(crate) fn check_name_use(
             if let Some(span) = node_span(db, (*binding).into()) {
                 diagnostic = diagnostic.with_secondary_label(span, "bound at compile time here");
             }
-            // A memoized factory cannot be transferred (`E0039`), so the
-            // help does not apply to it.
-            let memoized = scopes
+            // Only an `I32` can be transferred (`E0039`), so the help
+            // applies only to a binding of that type (#366): not to a
+            // `Type`, a `TokenSequence`, `Unit`, a function or a memoized
+            // factory.
+            let transferable = scopes
                 .initializer(*binding)
                 .and_then(|initializer| db.type_of_now(initializer))
-                .is_some_and(|ty| matches!(ty, Type::Memoized(_)));
-            if memoized {
+                .is_some_and(|ty| ty == Type::I32);
+            if !transferable {
                 return Some(diagnostic);
             }
             Some(diagnostic.with_help(format!(
@@ -484,7 +516,7 @@ pub(crate) fn check_name_use(
             let start = scopes
                 .compile_time_start(id)
                 .and_then(|start| comptime_keyword_span(db, start));
-            Some(parameter_at_compile_time(name, span, start))
+            Some(parameter_at_compile_time(name, span, start, true))
         }
         Some(_) => None,
     }
@@ -573,7 +605,13 @@ fn hidden_hint(
 
 /// The `E0005` `diagnostic` for the name expression `id`, the name `name`,
 /// with the help or note for a member of the enclosing class with that
-/// name, if there is one in the program as it stands.
+/// name, if there is one in the program as it stands, unless the
+/// diagnostic already has it (a kept diagnostic is rendered again).
+///
+/// The help to use `This::` is given only where the name is called, as a
+/// path that is not called is not supported yet; it keeps the call's
+/// arguments as `…`. The note on a field names the code that has no object:
+/// a static function, a compile-time block or a type position.
 pub(crate) fn member_hint(
     db: &Database,
     diagnostic: Diagnostic,
@@ -581,17 +619,50 @@ pub(crate) fn member_hint(
     name: &str,
 ) -> Diagnostic {
     let scopes = db.body_scopes();
-    let Some(class) = scopes.owner(id).and_then(|owner| scopes.class(owner)) else {
+    let Some(owner) = scopes.owner(id) else {
+        return diagnostic;
+    };
+    let Some(class) = scopes.class(owner) else {
         return diagnostic;
     };
     match db.member_now(class, name) {
-        Some(MemberId::Function(_)) => diagnostic.with_help(format!("use `This::{name}()`")),
+        Some(MemberId::Function(_)) => {
+            let ast = db.program_now();
+            let args = if let Some(NodeId::Expr(parent)) = ast.parent(id)
+                && let Some(Expr::Call { callee, args }) = ast.expr(parent)
+                && *callee == id
+            {
+                Some(args.is_empty())
+            } else {
+                None
+            };
+            let help = match args {
+                Some(true) => format!("use `This::{name}()`"),
+                Some(false) => format!("use `This::{name}(…)`"),
+                None => return diagnostic,
+            };
+            if diagnostic.help().contains(&help) {
+                diagnostic
+            } else {
+                diagnostic.with_help(help)
+            }
+        }
         Some(MemberId::Field(_)) => {
             let class_name = type_name(db, &Type::Class(class)).unwrap_or_else(|| "?".to_owned());
-            diagnostic.with_note(format!(
-                "`{name}` is a field of `{class_name}`; a static function has no object whose \
-                 fields it could read"
-            ))
+            let code = match owner {
+                crate::scope::Owner::Function(_) => "a static function",
+                crate::scope::Owner::Block(_) => "a compile-time block",
+                crate::scope::Owner::TypePosition(_) => "a type position",
+            };
+            let note = format!(
+                "`{name}` is a field of `{class_name}`; {code} has no object whose fields it \
+                 could read"
+            );
+            if diagnostic.notes().contains(&note) {
+                diagnostic
+            } else {
+                diagnostic.with_note(note)
+            }
         }
         Some(MemberId::ComptimeBlock(_)) | None => diagnostic,
     }
@@ -602,10 +673,15 @@ pub(crate) fn member_hint(
 /// 0017-first-output-slice, §2): in a `comptime` operand, a `comptime let`
 /// initializer or the left side of a path (decision
 /// 0020-classes-and-type-values, §8).
+///
+/// The help to pass the value as an argument is given only if `as_value`,
+/// for a parameter used as a value: on the left side of a path, a type is
+/// expected, and no value passed along makes the path valid (#369).
 pub(crate) fn parameter_at_compile_time(
     name: &str,
     span: Option<Span>,
     start: Option<Span>,
+    as_value: bool,
 ) -> Diagnostic {
     let mut diagnostic = with_primary(
         Diagnostic::error(format!("parameter `{name}` cannot be used at compile time"))
@@ -616,9 +692,14 @@ pub(crate) fn parameter_at_compile_time(
     if let Some(start) = start {
         diagnostic = diagnostic.with_secondary_label(start, "compile-time context starts here");
     }
-    diagnostic
-        .with_note("a parameter has a value only while its function runs")
-        .with_help("pass the value as an argument of the function that is called at compile time")
+    let diagnostic = diagnostic.with_note("a parameter has a value only while its function runs");
+    if as_value {
+        diagnostic.with_help(
+            "pass the value as an argument of the function that is called at compile time",
+        )
+    } else {
+        diagnostic
+    }
 }
 
 /// The span of the keyword `comptime` that starts the node `start`, a
