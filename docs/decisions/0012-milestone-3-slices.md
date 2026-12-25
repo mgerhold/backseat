@@ -8,6 +8,8 @@ Amended 2026-12-22 (by [decision 0019](0019-milestone-3b-plan.md), [#315](https:
 
 The column "Source" in the overview records where each answer came from.
 
+Amended 2026-12-24 (by [decision 0024](0024-milestone-3c-plan.md), [#364](https://github.com/mgerhold/backseat/issues/364), *accepted* 2026-12-25): the deliverables of Milestone 3c are refined in roadmap §5.3, which is split into three sequential sub-slices, 3c.1, 3c.2 and 3c.3, each validated by one of the criteria C8, C9 and C10 with its own fixtures ([decision 0024 §1](0024-milestone-3c-plan.md#1-roadmap-sub-slices-and-records)), as the [Consequences](#consequences) anticipated; C8–C10 keep their texts.
+
 ## Context
 
 [Roadmap §5](../architecture/roadmap.md#5-milestone-3--metaprogramming-proof-of-concept) lists nine deliverables and eleven acceptance criteria for Milestone 3. Together they cover most of the metaprogramming model:
