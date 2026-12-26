@@ -242,6 +242,47 @@ fn a_field_type_that_needs_a_function_written_after_the_block_keeps_its_diagnost
 }
 
 #[test]
+fn a_field_type_diagnostic_that_a_block_kept_is_reported_once() {
+    // Regression test for #375: the `E0005` of `y`'s type is both kept by the block and a
+    // diagnostic of fixing `y`; it is reported once, as the kept one with its label. The `E0005`
+    // in `f`'s return type has the same code at another place and stays.
+    let analyzed = Analyzed::new(
+        "function Make(n: I32) ~> Type { I32 }\n\
+         class C {\n    x: I32;\n    y: Make(x);\n    function helper() ~> I32 { 1 }\n    \
+         function f() ~> Make(x) { 0 }\n    comptime { helper(); }\n}\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    let places: Vec<_> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.code().unwrap().as_str(),
+                analyzed.labels(diagnostic),
+            )
+        })
+        .collect();
+    assert_eq!(
+        places,
+        [
+            (
+                "E0005",
+                (
+                    (4, 13),
+                    vec![(
+                        (7, 5),
+                        "needed when this compile-time block runs".to_owned()
+                    )]
+                )
+            ),
+            ("E0005", ((6, 26), vec![])),
+            ("E0005", ((7, 16), vec![])),
+        ]
+    );
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
 fn a_path_through_the_class_name_sees_the_same_state() {
     let analyzed = Analyzed::new(&WRITTEN_AFTER.replace("This::later", "Point::later"));
     let diagnostic = analyzed.single();

@@ -9,7 +9,9 @@
 //! it reports the same diagnostic (code and primary label) itself, with the
 //! label "needed when this compile-time block runs" on the block's
 //! `comptime` or "needed when this type is fixed" on the field's type
-//! position.
+//! position. A diagnostic that is both kept and one of the own diagnostics
+//! of a block's outcome or a field's fixing (same code and primary label)
+//! is reported once, as the kept one with its label.
 //!
 //! Each reported diagnostic of a block's outcome or a field's fixing, kept
 //! or its own, is rendered against the constructed program:
@@ -80,22 +82,25 @@ enum Needer {
 
 /// Adds the diagnostics of the blocks' `outcomes` and of the fixings of the
 /// field types of the constructed program to `diagnostics`, the
-/// diagnostics of its analysis: each rendered against the program, and the
-/// kept ones unless `diagnostics` has them (see the
+/// diagnostics of its analysis: each rendered against the program, the
+/// kept ones unless `diagnostics` has them, and the own ones unless a kept
+/// one with the same code and primary label is added (see the
 /// [module documentation](self)).
 pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut Vec<Diagnostic>) {
     let reported: HashSet<(Option<&str>, Option<Span>)> = diagnostics
         .iter()
         .map(|diagnostic| (code(diagnostic), primary_span(diagnostic)))
         .collect();
-    let mut added: Vec<Diagnostic> = Vec::new();
+    // Each diagnostic with its origin and whether it is kept, in report
+    // order.
+    let mut found: Vec<(Diagnostic, Origin, bool)> = Vec::new();
     let mut seen: HashSet<(Option<Span>, String)> = HashSet::new();
-    let mut add_kept = |diagnostic: &Diagnostic, origin: Origin, added: &mut Vec<Diagnostic>| {
+    let mut add_kept = |diagnostic: &Diagnostic, origin: Origin, found: &mut Vec<_>| {
         if reported.contains(&(code(diagnostic), primary_span(diagnostic))) {
             return;
         }
         if seen.insert((primary_span(diagnostic), diagnostic.message().to_owned())) {
-            added.push(render(db, diagnostic.clone(), origin));
+            found.push((diagnostic.clone(), origin, true));
         }
     };
     for (point, outcome) in outcomes.iter().enumerate() {
@@ -105,12 +110,12 @@ pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut
             needer: Needer::Block(outcome.block()),
         };
         for diagnostic in outcome.diagnostics() {
-            added.push(render(db, diagnostic.clone(), origin));
+            found.push((diagnostic.clone(), origin, false));
         }
         let needed = block_keyword_span(db, outcome.block())
             .map(|span| (span, "needed when this compile-time block runs"));
         for diagnostic in outcome.kept_diagnostics() {
-            add_kept(diagnostic, Origin { needed, ..origin }, &mut added);
+            add_kept(diagnostic, Origin { needed, ..origin }, &mut found);
         }
     }
     let ast = db.program_now();
@@ -125,16 +130,40 @@ pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut
                 needer: Needer::Field(class, field),
             };
             for diagnostic in record.diagnostics {
-                added.push(render(db, diagnostic, origin));
+                found.push((diagnostic, origin, false));
             }
             let needed = node_span(db, type_expr.into())
                 .map(|span| (span, "needed when this type is fixed"));
             for diagnostic in &record.kept {
-                add_kept(diagnostic, Origin { needed, ..origin }, &mut added);
+                add_kept(diagnostic, Origin { needed, ..origin }, &mut found);
             }
         }
     }
-    diagnostics.extend(added);
+    // A kept diagnostic that is also an own one of a block's outcome or a
+    // field's fixing (#375) is reported once, as the kept one with its
+    // label on what needed it.
+    let kept: HashSet<(Option<String>, Span)> = found
+        .iter()
+        .filter(|(_, _, is_kept)| *is_kept)
+        .filter_map(|(diagnostic, _, _)| key(diagnostic))
+        .collect();
+    diagnostics.extend(
+        found
+            .into_iter()
+            .filter(|(diagnostic, _, is_kept)| {
+                *is_kept || key(diagnostic).is_none_or(|key| !kept.contains(&key))
+            })
+            .map(|(diagnostic, origin, _)| render(db, diagnostic, origin)),
+    );
+}
+
+/// The code and the span of the primary label of `diagnostic`, if it has a
+/// primary label.
+fn key(diagnostic: &Diagnostic) -> Option<(Option<String>, Span)> {
+    Some((
+        code(diagnostic).map(str::to_owned),
+        primary_span(diagnostic)?,
+    ))
 }
 
 /// The code of `diagnostic`, if it has one.
