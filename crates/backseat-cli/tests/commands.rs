@@ -71,7 +71,7 @@ const STATIC_FUNCTION_WRITTEN_AFTER_BLOCK: &str =
 const CONTAINS_ITSELF: &str = include_str!("../../../tests/factories/contains-itself.bs");
 
 /// The fixture `tests/factories/created-type-contains-itself.bs`: a created type whose field
-/// has the type `This` (decision 0022 §5).
+/// has the type `Self` (decision 0022 §5).
 const CREATED_TYPE_CONTAINS_ITSELF: &str =
     include_str!("../../../tests/factories/created-type-contains-itself.bs");
 

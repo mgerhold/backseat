@@ -9,5 +9,5 @@ expression: analyzed.rendered()
    │                           ───┬───  
    │                              ╰───── not declared
    │ 
-   │ Help: use `This::helper2()`
+   │ Help: use `Self::helper2()`
 ───╯

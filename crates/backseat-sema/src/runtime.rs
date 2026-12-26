@@ -24,7 +24,7 @@
 //!   0020-classes-and-type-values, §6), also a static function;
 //! - a token-sequence literal;
 //! - a type value expression: a name that denotes a type, also a class or
-//!   `This` (decision 0020-classes-and-type-values, §6). Type positions,
+//!   `Self` (decision 0020-classes-and-type-values, §6). Type positions,
 //!   including the left sides of paths, are compile-time contexts and no
 //!   part of a body.
 //!
@@ -349,7 +349,7 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                     if let Some(
                         Definition::BuiltinType(_)
                         | Definition::Class(_)
-                        | Definition::AnonymousThis(_),
+                        | Definition::AnonymousSelf(_),
                     ) = db.resolve_name_now(id)
                     {
                         body.operations.push(Operation::TypeValue(id));

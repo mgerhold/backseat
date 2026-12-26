@@ -7,7 +7,7 @@ class Outer {
     x: Box(Box(I32));
 
     comptime {
-        inject(`{ y: $(FieldType(This, 0)); `{ $(nested) }` }`);
+        inject(`{ y: $(FieldType(Self, 0)); `{ $(nested) }` }`);
     }
 
     function get(p: P::Make()) ~> Outer(I32)::Make() {
@@ -57,7 +57,7 @@ file @ file #0 0..437
                 token: SpliceOpen "$(" @ 73..75
                 token: Ident "FieldType" @ 75..84
                 token: LParen "(" @ 84..85
-                token: Ident "This" @ 85..89
+                token: Ident "Self" @ 85..89
                 token: Comma "," @ 89..90
                 token: Whitespace " " @ 90..91
                 token: IntLiteral "0" @ 91..92
@@ -77,7 +77,7 @@ file @ file #0 0..437
                   expression: expr9 call @ 75..93
                     callee: expr6 name "FieldType" @ 75..84
                     arguments: list @ 84..93
-                      argument: expr7 name "This" @ 85..89
+                      argument: expr7 name "Self" @ 85..89
                       argument: expr8 int 0 @ 91..92
     function: fn0 @ 128..218
       name: "get" @ 137..140

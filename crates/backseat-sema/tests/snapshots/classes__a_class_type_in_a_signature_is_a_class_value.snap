@@ -5,7 +5,7 @@ expression: analyzed.rendered()
 [E0058] Error: class values are not supported yet
    ╭─[ classes.bs:2:26 ]
    │
- 2 │     function origin() ~> This {
+ 2 │     function origin() ~> Self {
    │                          ──┬─  
    │                            ╰─── a class type
    │ 

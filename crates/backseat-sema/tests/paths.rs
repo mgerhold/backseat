@@ -1,6 +1,6 @@
 //! Tests of paths `Left::name(…)` at the level of the [`Database`] (decision
 //! 0020-classes-and-type-values, §7 rule 3, §8, §11; issue #333): calls of static functions
-//! through a name, `This`, a binding or a site on the left, chains, nested left sides, the checks
+//! through a name, `Self`, a binding or a site on the left, chains, nested left sides, the checks
 //! of the call (`E0010`, `E0012`), the errors of the left side (`E0006`, `E0007`, `E0054`) and
 //! of the name after `::` (`E0059`), paths that are not called and paths that depend on a
 //! parameter (`E0023`). ASTs are built by parsing and lowering source text; rendered
@@ -54,9 +54,9 @@ impl Analyzed {
 // --- Calls through paths -------------------------------------------------------------------
 
 #[test]
-fn this_and_the_class_name_both_resolve() {
+fn self_and_the_class_name_both_resolve() {
     let analyzed = Analyzed::new(
-        "class Point {\n    function a() ~> I32 { This::helper() }\n    \
+        "class Point {\n    function a() ~> I32 { Self::helper() }\n    \
          function b() ~> I32 { Point::helper() }\n    \
          function helper() ~> I32 { 7 }\n}\n\
          function main() ~> I32 { Point::a(); Point::b() }\n",
@@ -290,11 +290,11 @@ fn a_missing_static_function_is_e0059_with_a_note_for_a_field() {
     );
     insta::assert_snapshot!(analyzed.rendered());
     let analyzed =
-        Analyzed::new("class Point { }\nfunction main() ~> I32 { This::f(); Point::seen() }\n");
+        Analyzed::new("class Point { }\nfunction main() ~> I32 { Self::f(); Point::seen() }\n");
     assert_eq!(
         analyzed.reported(),
         [
-            ("E0006", "unknown type `This`", (2, 26)),
+            ("E0006", "unknown type `Self`", (2, 26)),
             (
                 "E0059",
                 "no static function `seen` in class `Point`",
@@ -351,10 +351,10 @@ fn a_path_that_is_not_called_is_not_supported_yet() {
 fn a_path_that_depends_on_a_parameter_is_not_supported_yet() {
     // Rule 39: in the body of a compile-time-only function, the left side must be known in
     // advance; a parameter, a `comptime let` binding or a call there is `E0023`. A built-in type,
-    // a declared class and `This` are fine.
+    // a declared class and `Self` are fine.
     let analyzed = Analyzed::new(
         "class Inner {\n    function get() ~> I32 { 7 }\n    \
-         function me(T: Type) ~> I32 { This::get() }\n}\n\
+         function me(T: Type) ~> I32 { Self::get() }\n}\n\
          function Pick(T: Type) ~> Type { T }\n\
          function g(T: Type) ~> I32 {\n    comptime let U = Inner;\n    T::get();\n    \
          U::get();\n    Pick(Inner)::get();\n    Inner::get()\n}\n\

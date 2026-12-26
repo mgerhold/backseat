@@ -200,7 +200,7 @@ const REFLECT: &str = include_str!("../../../examples/reflect.bs");
 #[test]
 fn fmt_formats_classes() {
     // The reference program with its literal on one line and its class and field compressed.
-    let compressed = "class Point{x:I32;\ncomptime { inject(`{ function seen() ~> I32 { $(field_count(This)) } }`); }\ny : I32 ;}\nfunction main() ~> I32 { Point :: seen() }";
+    let compressed = "class Point{x:I32;\ncomptime { inject(`{ function seen() ~> I32 { $(field_count(Self)) } }`); }\ny : I32 ;}\nfunction main() ~> I32 { Point :: seen() }";
     let workspace = Workspace::with_files(&[("reflect.bs", compressed)]);
     let error = assert_failure(&workspace.backseat(&["fmt", "--check", "reflect.bs"]));
     assert_eq!(error, "[E0035] Error: `reflect.bs` would be reformatted\n");

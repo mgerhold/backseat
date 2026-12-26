@@ -1,4 +1,4 @@
-class P { a: FieldType(This, 0); }
+class P { a: FieldType(Self, 0); }
 
 function main() ~> I32 {
     0

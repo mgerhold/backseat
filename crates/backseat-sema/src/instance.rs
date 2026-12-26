@@ -6,7 +6,7 @@
 //!
 //! A static function of an anonymous class exists once per type that the
 //! class created: its signature is the one evaluated at the type's creation,
-//! and its body is checked, evaluated and built for that type, with `This`
+//! and its body is checked, evaluated and built for that type, with `Self`
 //! denoting it. The database keeps one analysis per created type for the
 //! bodies of its static functions, next to the analysis of the program
 //! (see `Database::with_instance`); everything else is shared.

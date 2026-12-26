@@ -164,7 +164,7 @@ function main() ~> I32 {
 
 #[test]
 fn e0005_names_the_member_for_the_case_at_hand() {
-    // The help to use `This::` keeps the call's arguments as `…` and is left out where the name
+    // The help to use `Self::` keeps the call's arguments as `…` and is left out where the name
     // is not called (a path that is not called is `E0023`); the note on a field names the code
     // that has no object, a compile-time block here, and is given once although the block's
     // diagnostic is rendered again after the last block.
@@ -198,7 +198,7 @@ function main() ~> I32 {
     assert_eq!(analyzed.codes(), ["E0005"; 3]);
     assert_eq!(
         analyzed.helps(),
-        [vec!["use `This::helper(…)`".to_owned()], vec![], vec![]]
+        [vec!["use `Self::helper(…)`".to_owned()], vec![], vec![]]
     );
     let notes: Vec<&[String]> = analyzed
         .db
@@ -233,7 +233,7 @@ fn the_help_moves_a_later_block_before_what_needed_its_name() {
 }
 
 class Q {
-    y: This::Made();
+    y: Self::Made();
 
     comptime {
         inject(`{ function Made() ~> Type { I32 } }`);
@@ -320,7 +320,7 @@ fn e0058_at_creation_has_the_help_of_its_position() {
     let analyzed = Analyzed::new(
         "function Make() ~> Type {
     class {
-        function f() ~> This {
+        function f() ~> Self {
             0
         }
     }
@@ -328,7 +328,7 @@ fn e0058_at_creation_has_the_help_of_its_position() {
 
 function Take() ~> Type {
     class {
-        function g(p: This) ~> I32 {
+        function g(p: Self) ~> I32 {
             0
         }
     }
@@ -384,7 +384,7 @@ function main() ~> I32 {
     assert_eq!(analyzed.codes(), ["E0005", "E0005"]);
     assert_eq!(
         analyzed.helps(),
-        [vec![], vec!["use `This::helper()`".to_owned()]]
+        [vec![], vec!["use `Self::helper()`".to_owned()]]
     );
     assert_eq!(
         analyzed.db.diagnostics().unwrap()[0].notes(),

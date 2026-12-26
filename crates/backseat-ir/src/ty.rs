@@ -111,7 +111,7 @@ impl fmt::Display for ClassLiteral {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ClassStep {
     /// Step 1: the host allocates the type, in the state *being created*,
-    /// and returns its handle, which `This` denotes from now on. It takes
+    /// and returns its handle, which `Self` denotes from now on. It takes
     /// no values.
     Begin,
     /// Step 2, once per member in member order: the host appends the member

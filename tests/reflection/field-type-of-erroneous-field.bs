@@ -2,8 +2,8 @@ class P {
     a: Nope;
 
     comptime {
-        inject(`{ function size() ~> I32 { $(field_count(This)) } }`);
-        FieldType(This, 0);
+        inject(`{ function size() ~> I32 { $(field_count(Self)) } }`);
+        FieldType(Self, 0);
     }
 }
 

@@ -8,7 +8,7 @@ expression: error
  4 │     comptime {
    │     ────┬───  
    │         ╰───── injected by this compile-time block
- 5 │         inject(`{ function seen() ~> I32 { $(field_name(This, 0)) } }`);
+ 5 │         inject(`{ function seen() ~> I32 { $(field_name(Self, 0)) } }`);
    │         ───────────────────────────────┬──────────────┬────────────────  
    │                                        ╰───────────────────────────────── injected here
    │                                                       │                  

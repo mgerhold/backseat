@@ -3,11 +3,11 @@ class P {
 
     comptime {
         inject(`{ y: I32; }`);
-        FieldType(This, 5);
+        FieldType(Self, 5);
     }
 
     comptime {
-        inject(`{ function count() ~> I32 { $(field_count(This)) } }`);
+        inject(`{ function count() ~> I32 { $(field_count(Self)) } }`);
     }
 }
 

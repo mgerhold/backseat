@@ -5,7 +5,7 @@ expression: analyzed.rendered()
 [E0041] Error: compile-time evaluation depends on its own result
    ╭─[ reflection.bs:2:8 ]
    │
- 2 │     a: FieldType(This, 1);
+ 2 │     a: FieldType(Self, 1);
    │        ─────────┬────────  
    │                 ╰────────── needs the type of field `b`
  3 │     b: I32;

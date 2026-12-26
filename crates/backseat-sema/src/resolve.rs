@@ -15,9 +15,9 @@ use backseat_diagnostics::Diagnostic;
 
 use crate::builtins::{self, Builtin};
 use crate::database::{Database, Definition, type_name};
-use crate::path::{THIS_OUTSIDE_CLASS, unknown_type};
+use crate::path::{SELF_OUTSIDE_CLASS, unknown_type};
 use crate::runtime::in_compile_time_only;
-use crate::scope::{Context, THIS, class_of};
+use crate::scope::{Context, SELF, class_of};
 use crate::ty::{Callable, Type};
 
 /// Code of the diagnostic for a duplicate definition: a function, an extern
@@ -419,7 +419,7 @@ pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut
         Some(
             Definition::BuiltinType(_)
             | Definition::Class(_)
-            | Definition::AnonymousThis(_)
+            | Definition::AnonymousSelf(_)
             | Definition::Binding(_)
             | Definition::Param(_),
         ) => {}
@@ -523,10 +523,10 @@ pub(crate) fn check_name_use(
 }
 
 /// The diagnostic `E0005` for the name expression `id` with the text
-/// `name` at `span`, which is not declared: with the note for `This`
+/// `name` at `span`, which is not declared: with the note for `Self`
 /// outside every class (decision 0020-classes-and-type-values, §5), or,
 /// for the name of a member of the enclosing class, which a plain name does
-/// not find (§4; owner preference 6 on #333), the help to use `This::` for
+/// not find (§4; owner preference 6 on #333), the help to use `Self::` for
 /// a static function and the note on fields for a field.
 fn unresolved_name(db: &Database, id: ExprId, name: &str, span: Option<Span>) -> Diagnostic {
     let diagnostic = with_primary(
@@ -534,8 +534,8 @@ fn unresolved_name(db: &Database, id: ExprId, name: &str, span: Option<Span>) ->
         span,
         "not declared",
     );
-    if name == THIS {
-        return diagnostic.with_note(THIS_OUTSIDE_CLASS);
+    if name == SELF {
+        return diagnostic.with_note(SELF_OUTSIDE_CLASS);
     }
     if let Some(diagnostic) = hidden_hint(db, &diagnostic, id, name) {
         return diagnostic;
@@ -547,7 +547,7 @@ fn unresolved_name(db: &Database, id: ExprId, name: &str, span: Option<Span>) ->
 /// in the body of a static function of an anonymous class, with the note
 /// that the name is a parameter or binding of the enclosing code, which the
 /// body cannot see (decision 0022-factories-and-identity, §4), if it is
-/// one. The help to reach the class through `This` is given only if the
+/// one. The help to reach the class through `Self` is given only if the
 /// hidden name holds a type, where it applies (owner preference 2 on
 /// #337).
 fn hidden_hint(
@@ -580,7 +580,7 @@ fn hidden_hint(
         | Definition::BuiltinType(_)
         | Definition::Class(_)
         | Definition::Intrinsic(_)
-        | Definition::AnonymousThis(_) => return None,
+        | Definition::AnonymousSelf(_) => return None,
     };
     let mut current = node;
     let owner = loop {
@@ -597,7 +597,7 @@ fn hidden_hint(
          cannot see"
     ));
     Some(if ty == Some(Type::Type) {
-        diagnostic.with_help("reach the class through `This`, for example `FieldType(This, 0)`")
+        diagnostic.with_help("reach the class through `Self`, for example `FieldType(Self, 0)`")
     } else {
         diagnostic
     })
@@ -608,7 +608,7 @@ fn hidden_hint(
 /// name, if there is one in the program as it stands, unless the
 /// diagnostic already has it (a kept diagnostic is rendered again).
 ///
-/// The help to use `This::` is given only where the name is called, as a
+/// The help to use `Self::` is given only where the name is called, as a
 /// path that is not called is not supported yet; it keeps the call's
 /// arguments as `…`. The note on a field names the code that has no object:
 /// a static function, a compile-time block or a type position.
@@ -637,8 +637,8 @@ pub(crate) fn member_hint(
                 None
             };
             let help = match args {
-                Some(true) => format!("use `This::{name}()`"),
-                Some(false) => format!("use `This::{name}(…)`"),
+                Some(true) => format!("use `Self::{name}()`"),
+                Some(false) => format!("use `Self::{name}(…)`"),
                 None => return diagnostic,
             };
             if diagnostic.help().contains(&help) {

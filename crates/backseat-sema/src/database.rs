@@ -37,7 +37,7 @@ use crate::naming;
 use crate::resolve::{self, node_span};
 use crate::runtime;
 use crate::scope::{
-    BodyScopes, FileScope, Owner, THIS, anonymous_class_of, anonymous_functions, class_of,
+    BodyScopes, FileScope, Owner, SELF, anonymous_class_of, anonymous_functions, class_of,
     enclosing_class, program_functions, site_expr,
 };
 use crate::tokens::{CreatedSequences, Sequence, SequenceToken, TokenSequences};
@@ -78,7 +78,7 @@ pub enum Definition {
     /// it is a value of type [`Type::Type`].
     BuiltinType(Type),
     /// A class declared in the file (decision 0020-classes-and-type-values,
-    /// §1): the class itself, which a name of it or `This` inside it
+    /// §1): the class itself, which a name of it or `Self` inside it
     /// denotes (§5). It shares the namespace with the functions and extern
     /// functions and takes precedence over the built-in scope. Used as an
     /// expression, it is a value of type [`Type::Type`].
@@ -94,11 +94,11 @@ pub enum Definition {
     /// 0015-capability-gate, §5). It is no value: its name may only be the
     /// callee of a call.
     Intrinsic(Intrinsic),
-    /// `This` inside the anonymous class expression `ClassId` (decision
+    /// `Self` inside the anonymous class expression `ClassId` (decision
     /// 0022-factories-and-identity, §3, §4): the type that the expression's
     /// evaluation is creating, known only then. Used as an expression, it
     /// is a value of type [`Type::Type`].
-    AnonymousThis(ClassId),
+    AnonymousSelf(ClassId),
 }
 
 impl Definition {
@@ -110,7 +110,7 @@ impl Definition {
     #[must_use]
     pub const fn is_type(&self) -> bool {
         match self {
-            Self::BuiltinType(_) | Self::Class(_) | Self::AnonymousThis(_) => true,
+            Self::BuiltinType(_) | Self::Class(_) | Self::AnonymousSelf(_) => true,
             Self::Function(_)
             | Self::ExternFunction(_)
             | Self::Binding(_)
@@ -127,7 +127,7 @@ impl Definition {
             Self::ExternFunction(function) => Some(Callable::Extern(*function)),
             Self::BuiltinType(_)
             | Self::Class(_)
-            | Self::AnonymousThis(_)
+            | Self::AnonymousSelf(_)
             | Self::Binding(_)
             | Self::Param(_)
             | Self::Intrinsic(_) => None,
@@ -135,13 +135,13 @@ impl Definition {
     }
 
     /// The type that the name denotes, if it denotes a type known before
-    /// evaluation: a built-in type or a declared class. The `This` of an
+    /// evaluation: a built-in type or a declared class. The `Self` of an
     /// anonymous class is known only while the class is created.
     pub(crate) fn as_type(&self) -> Option<Type> {
         match self {
             Self::BuiltinType(ty) => Some(ty.clone()),
             Self::Class(class) => Some(Type::Class(*class)),
-            Self::AnonymousThis(_)
+            Self::AnonymousSelf(_)
             | Self::Function(_)
             | Self::ExternFunction(_)
             | Self::Binding(_)
@@ -1483,7 +1483,7 @@ impl Database {
     ///
     /// While a type is set, the types, checks and evaluations of the bodies
     /// of its class's static functions are those of that type, kept in an
-    /// analysis of their own, and `This` there denotes the type; a body of
+    /// analysis of their own, and `Self` there denotes the type; a body of
     /// another function is analyzed as always. The evaluation and the build
     /// of a function set the type that their function needs, or none.
     pub(crate) fn with_instance<T>(
@@ -1696,7 +1696,7 @@ impl Database {
             Definition::ExternFunction(id) => Some(DeclId::ExternFunction(id)),
             Definition::Class(id) => Some(DeclId::Class(id)),
             Definition::BuiltinType(_)
-            | Definition::AnonymousThis(_)
+            | Definition::AnonymousSelf(_)
             | Definition::Binding(_)
             | Definition::Param(_)
             | Definition::Intrinsic(_) => None,
@@ -2320,7 +2320,7 @@ impl Database {
     ///
     /// The left side of a path in a body is resolved with the names in scope
     /// at the path ([`BodyScopes::type_name`]); every other type position
-    /// with the file's namespace and, inside a class, `This` (decision
+    /// with the file's namespace and, inside a class, `Self` (decision
     /// 0020-classes-and-type-values, §5), which is looked up first.
     pub(crate) fn resolve_type_name(
         &self,
@@ -2334,11 +2334,11 @@ impl Database {
                 if self.body_scopes().left(type_expr).is_some() {
                     return Some((name, self.body_scopes().type_name(type_expr).cloned()));
                 }
-                let this = (name == THIS)
+                let self_type = (name == SELF)
                     .then(|| enclosing_class(self.program_now(), type_expr))
                     .flatten()
                     .map(Definition::Class);
-                Some((name, this.or_else(|| self.lookup_now(name))))
+                Some((name, self_type.or_else(|| self.lookup_now(name))))
             }
             // A type position with a call is a site; one with a path that is
             // not called is not supported yet (`E0023`); one with an anonymous

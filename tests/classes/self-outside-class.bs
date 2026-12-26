@@ -1,4 +1,4 @@
-function f(x: This) ~> I32 {
+function f(x: Self) ~> I32 {
     0
 }
 

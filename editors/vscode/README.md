@@ -13,7 +13,7 @@ The extension is distributed only as a local `.vsix` file for now; it is not pub
   - integer literals such as `42`, `1_000` and `0xff`;
   - line comments `//` and nesting block comments `/* */`;
   - the built-in types `I32`, `Unit`, `TokenSequence` and `Type`, the built-in functions `inject` and `read_env` and the reflection intrinsics `field_count`, `field_name`, `same_type`, `FieldType` and `Memoize`;
-  - `This`, the enclosing class;
+  - `Self`, the enclosing class;
   - function names in declarations, such as `answer` in `function answer()`, also in extern declarations and classes, and class names in declarations, such as `Point` in `class Point`;
   - token sequences: the delimiters `` `{ `` and `` }` ``, and their contents as Backseat code, so nested token sequences are highlighted too;
   - splices `$(…)` inside token sequences, as embedded Backseat code with the delimiters `$(` and `)`; the `)` of a call inside the splice does not end it, an unclosed splice ends at the `` }` `` of its token sequence, and `$(` outside a token sequence or `$ (` with a space is not a splice.

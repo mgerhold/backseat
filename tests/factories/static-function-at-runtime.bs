@@ -4,11 +4,11 @@ function Box(T: Type) ~> Type {
         other: T;
 
         function count() ~> I32 {
-            comptime field_count(This)
+            comptime field_count(Self)
         }
 
         function twice() ~> I32 {
-            This::count()
+            Self::count()
         }
     }
 }

@@ -1,4 +1,4 @@
-# A declared class whose field has the type `This` contains itself (`E0061`, decision
+# A declared class whose field has the type `Self` contains itself (`E0061`, decision
 # 0022-factories-and-identity, §5, Examples; #341).
 
 [compile]

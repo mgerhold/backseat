@@ -3,7 +3,7 @@
 //! the problems of paths.
 //!
 //! The left side of a path is a type position in a compile-time context: a
-//! name (`Point`, `This`, a `comptime let` binding), a call or a chain. Its
+//! name (`Point`, `Self`, a `comptime let` binding), a call or a chain. Its
 //! value is known by name resolution for a name and after the evaluation of
 //! the site for a call (§7, rule 3), so the problems that depend on it
 //! (`E0059`) are reported only then. The name after `::` is looked up among
@@ -11,17 +11,17 @@
 //!
 //! In the body of a compile-time-only function, the left side must be known
 //! before any call (rule 39, owner review 1 on #319): a built-in type, a
-//! declared class or `This`. A parameter, a binding or a call there is
+//! declared class or `Self`. A parameter, a binding or a call there is
 //! `E0023`, and the path has the error type.
 //!
 //! The left side may denote a type that an anonymous class expression
 //! created (decision 0022-factories-and-identity, §6): the path then names
 //! the static function for that type, whose signature was evaluated at the
 //! type's creation. In the body of a static function of an anonymous class,
-//! `This` denotes the created type for which the body is analyzed, so it is
+//! `Self` denotes the created type for which the body is analyzed, so it is
 //! statically known there (§4, amended 2026-12-24, #337 owner preference
 //! 1); in the field types and headers of the class, the type does not exist
-//! yet, and a path on `This` is `E0023`.
+//! yet, and a path on `Self` is `E0023`.
 
 use backseat_ast::{ClassId, Expr, ExprId, Ident, MemberId, TypeExpr, TypeExprId};
 use backseat_base::Span;
@@ -31,7 +31,7 @@ use backseat_interpreter::Value;
 use crate::database::{Database, Definition};
 use crate::resolve::{node_span, parameter_at_compile_time, with_primary};
 use crate::runtime::is_compile_time_only;
-use crate::scope::{Owner, THIS, anonymous_class_of, anonymous_functions, is_called, site_expr};
+use crate::scope::{Owner, SELF, anonymous_class_of, anonymous_functions, is_called, site_expr};
 use crate::ty::{Callable, Type};
 
 /// Code of the diagnostic for a type name that is not declared.
@@ -43,8 +43,8 @@ const NOT_SUPPORTED: &str = "E0023";
 /// Code of the diagnostic for a path that names no static function.
 const NO_STATIC_FUNCTION: &str = "E0059";
 
-/// The note of the diagnostics for `This` outside every class.
-pub(crate) const THIS_OUTSIDE_CLASS: &str = "`This` is only available inside a class";
+/// The note of the diagnostics for `Self` outside every class.
+pub(crate) const SELF_OUTSIDE_CLASS: &str = "`Self` is only available inside a class";
 
 /// The type that the left side `left` of a path denotes, or the error type
 /// if it denotes none: if it is erroneous, not a type, not known yet (a
@@ -57,8 +57,8 @@ pub(crate) fn left_type(db: &Database, left: TypeExprId) -> Type {
     match db.program_now().type_expr(left) {
         Some(TypeExpr::Name(_)) => match db.resolve_type_name(left) {
             Some((_, Some(Definition::Binding(binding)))) => binding_type(db, binding),
-            Some((_, Some(Definition::AnonymousThis(class)))) => {
-                created_this(db, left, class).map_or(Type::Error, Type::Anonymous)
+            Some((_, Some(Definition::AnonymousSelf(class)))) => {
+                created_self(db, left, class).map_or(Type::Error, Type::Anonymous)
             }
             Some((_, Some(definition))) => definition.as_type().unwrap_or(Type::Error),
             Some((_, None)) | None => Type::Error,
@@ -82,11 +82,11 @@ fn binding_type(db: &Database, binding: backseat_ast::BindingId) -> Type {
     }
 }
 
-/// The created type that the `This` of the anonymous class expression
+/// The created type that the `Self` of the anonymous class expression
 /// `class` denotes at the left side `left` of a path: the type for which
 /// the body of a static function of the class is analyzed now, if `left` is
 /// in such a body (see [`Database::instance_of`]).
-fn created_this(
+fn created_self(
     db: &Database,
     left: TypeExprId,
     class: ClassId,
@@ -96,11 +96,11 @@ fn created_this(
     (anonymous_class_of(db.program_now(), function) == Some(class)).then_some(handle)
 }
 
-/// Whether the `This` of the anonymous class expression `class` at the left
+/// Whether the `Self` of the anonymous class expression `class` at the left
 /// side `left` of a path is known: `left` is in the body of a static
 /// function of the class, which is analyzed per created type (decision
 /// 0022-factories-and-identity, §4, §6).
-fn is_known_this(db: &Database, left: TypeExprId, class: ClassId) -> bool {
+fn is_known_self(db: &Database, left: TypeExprId, class: ClassId) -> bool {
     db.body_scopes()
         .body_function(Owner::TypePosition(left))
         .and_then(|function| anonymous_class_of(db.program_now(), function))
@@ -169,11 +169,11 @@ pub(crate) fn requires_static_left(db: &Database, left: TypeExprId) -> bool {
 }
 
 /// Whether the left side `left` of a path is statically known: a name that
-/// denotes a built-in type, a declared class or `This` (rule 39).
+/// denotes a built-in type, a declared class or `Self` (rule 39).
 fn is_statically_known(db: &Database, left: TypeExprId) -> bool {
     match db.resolve_type_name(left) {
         Some((_, Some(Definition::BuiltinType(_) | Definition::Class(_)))) => true,
-        Some((_, Some(Definition::AnonymousThis(class)))) => is_known_this(db, left, class),
+        Some((_, Some(Definition::AnonymousSelf(class)))) => is_known_self(db, left, class),
         Some(_) | None => false,
     }
 }
@@ -274,8 +274,8 @@ fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagno
     match definition {
         None => Some(unknown_type(name, span)),
         Some(Definition::BuiltinType(_) | Definition::Class(_)) => None,
-        Some(Definition::AnonymousThis(class)) => {
-            (!is_known_this(db, left, class)).then(|| anonymous_this_left(span))
+        Some(Definition::AnonymousSelf(class)) => {
+            (!is_known_self(db, left, class)).then(|| anonymous_self_left(span))
         }
         Some(Definition::Function(_) | Definition::ExternFunction(_)) => Some(not_a_type(
             format!("function `{name}`"),
@@ -308,9 +308,9 @@ fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagno
 }
 
 /// The diagnostic `E0023` for a path whose left side at `span` is the
-/// `This` of an anonymous class (decision 0022-factories-and-identity, §4,
+/// `Self` of an anonymous class (decision 0022-factories-and-identity, §4,
 /// rule 39): the type is not known before the class is created.
-pub(crate) fn anonymous_this_left(span: Option<Span>) -> Diagnostic {
+pub(crate) fn anonymous_self_left(span: Option<Span>) -> Diagnostic {
     with_primary(
         Diagnostic::error("paths that depend on a parameter are not supported yet")
             .with_code(NOT_SUPPORTED),
@@ -321,15 +321,15 @@ pub(crate) fn anonymous_this_left(span: Option<Span>) -> Diagnostic {
 }
 
 /// The diagnostic `E0006` for the unknown type name `name` at `span`, with
-/// the note for `This` outside every class.
+/// the note for `Self` outside every class.
 pub(crate) fn unknown_type(name: &str, span: Option<Span>) -> Diagnostic {
     let diagnostic = with_primary(
         Diagnostic::error(format!("unknown type `{name}`")).with_code(UNKNOWN_TYPE),
         span,
         "not a declared or built-in type",
     );
-    if name == THIS {
-        diagnostic.with_note(THIS_OUTSIDE_CLASS)
+    if name == SELF {
+        diagnostic.with_note(SELF_OUTSIDE_CLASS)
     } else {
         diagnostic
     }

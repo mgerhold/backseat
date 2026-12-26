@@ -1,6 +1,6 @@
 class Point {
     function seen() ~> I32 {
-        This::helper()
+        Self::helper()
     }
 
     function helper() ~> I32 {

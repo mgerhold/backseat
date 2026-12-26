@@ -1,4 +1,4 @@
-// SYNTAX TEST "source.backseat" "classes, access keywords, This, paths, Type and the reflection intrinsics"
+// SYNTAX TEST "source.backseat" "classes, access keywords, Self, paths, Type and the reflection intrinsics"
 
 class Point {
 // <----- storage.type.class.backseat
@@ -6,10 +6,10 @@ class Point {
     x: I32;
 //  ^ - entity.name
 //     ^^^ support.type.builtin.backseat
-    public y: This;
+    public y: Self;
 //  ^^^^^^ storage.modifier.backseat
 //         ^ - entity.name
-//            ^^^^ variable.language.this.backseat
+//            ^^^^ variable.language.self.backseat
     private protected z: Type;
 //  ^^^^^^^ storage.modifier.backseat
 //          ^^^^^^^^^ storage.modifier.backseat
@@ -20,8 +20,8 @@ class Point {
     function seen() ~> I32 {
 //  ^^^^^^^^ storage.type.function.backseat
 //           ^^^^ entity.name.function.backseat
-        This::count()
-//      ^^^^ variable.language.this.backseat
+        Self::count()
+//      ^^^^ variable.language.self.backseat
 //          ^^ keyword.operator.path.backseat
 //            ^^^^^ - support
     }
@@ -44,8 +44,8 @@ function main() ~> I32 {
 //         ^^^^ - entity.name.function
 }
 
-// Keywords, `This`, `Type` and the intrinsics are whole tokens; a single `:` is not a path.
-classes publicly Thisness Types field_counts Memoized x: I32;
+// Keywords, `Self`, `Type` and the intrinsics are whole tokens; a single `:` is not a path.
+classes publicly Selfness Types field_counts Memoized x: I32;
 // <------- - storage.type.class.backseat
 //      ^^^^^^^^ - storage.modifier
 //               ^^^^^^^^ - variable.language
@@ -53,3 +53,8 @@ classes publicly Thisness Types field_counts Memoized x: I32;
 //                              ^^^^^^^^^^^^ - support.function
 //                                           ^^^^^^^^ - support.function
 //                                                    ^^ - keyword.operator.path
+
+// `This` and the receiver `self` are ordinary names (#379).
+This self
+// <---- - variable.language
+//   ^^^^ - variable.language

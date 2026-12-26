@@ -249,7 +249,7 @@ typed_node!(
 typed_node!(
     /// A splice ([`SyntaxKind::Splice`], decision 0021, §4) in a
     /// token-sequence literal: `$(`, an expression and `)`, e.g.
-    /// `$(field_count(This))`.
+    /// `$(field_count(Self))`.
     Splice
 );
 

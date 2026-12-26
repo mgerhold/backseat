@@ -1,6 +1,6 @@
 class Point {
     comptime {
-        This::later();
+        Self::later();
     }
 
     function later() ~> I32 {

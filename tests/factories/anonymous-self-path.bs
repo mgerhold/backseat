@@ -5,15 +5,15 @@ function Counter() ~> Type {
         }
 
         function again() ~> I32 {
-            This::one()
+            Self::one()
         }
 
         function Me() ~> Type {
-            This::Same()
+            Self::Same()
         }
 
         function Same() ~> Type {
-            This
+            Self
         }
     }
 }
