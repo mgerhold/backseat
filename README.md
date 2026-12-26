@@ -145,7 +145,7 @@ class Point {
     comptime {
         inject(`{
             function seen() ~> I32 {
-                $(field_count(This))
+                $(field_count(Self))
             }
         }`);
     }
@@ -158,7 +158,7 @@ function main() ~> I32 {
 }
 ```
 
-The class-level compile-time block sees the field `x`, which is written before it, but not `y` ([decision 0021 §9](docs/decisions/0021-reflection.md#9-construction-order)). `field_count(This)` is therefore 1, and the splice `$(…)` puts that value into the static function `seen`, which `inject` inserts into `Point` after the block. `main` calls it at runtime; no class value exists in the executable:
+The class-level compile-time block sees the field `x`, which is written before it, but not `y` ([decision 0021 §9](docs/decisions/0021-reflection.md#9-construction-order)). `field_count(Self)` is therefore 1, and the splice `$(…)` puts that value into the static function `seen`, which `inject` inserts into `Point` after the block. `main` calls it at runtime; no class value exists in the executable:
 
 ```sh
 cargo run -q -p backseat-cli -- build examples/reflect.bs
@@ -221,7 +221,7 @@ backseat lsp                            # language server over stdin and stdout
 
 ### Editor integration (VS Code)
 
-The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions, extern declarations and classes with their members in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords, literals, comments, the built-in types and functions, `This` and `::`, the contents of token sequences and the splices in them as embedded code, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is distributed as a local `.vsix` only; it is not published to the Marketplace ([decision 0018](docs/decisions/0018-editor-integration.md)).
+The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions, extern declarations and classes with their members in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords, literals, comments, the built-in types and functions, `Self` and `::`, the contents of token sequences and the splices in them as embedded code, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is distributed as a local `.vsix` only; it is not published to the Marketplace ([decision 0018](docs/decisions/0018-editor-integration.md)).
 
 The extension needs the `backseat` executable. Install it from the repository root inside the environment, or build it with `cargo build` and use the setting below:
 

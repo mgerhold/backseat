@@ -2,17 +2,19 @@
 
 ## Status
 
-*Accepted* (approved by the project owner, 2026-12-22, [#315](https://github.com/mgerhold/backseat/issues/315)). The project owner answered the planning questions of this record before drafting (2026-12-22, #315, section "Owner decisions (2026-12-22)" of the issue; the answers are numbered 1–15 there). In the review of PR [#318](https://github.com/mgerhold/backseat/pull/318) (#315, comment "Owner preferences (review of PR #318, decision 0019)"), the owner decided that the identity after an injection is checked by a `backseat-sema` test and a `dump bir` snapshot (1), accepted the rules for compile-time-only functions of [§8](#8-factories) (2) and the naming details of [§12](#12-naming-convention) (3), decided that a class has no member scope and its members are reached through `This::` (4), and accepted all other proposed rules (5). The column "Source" in the overview records where each rule comes from: "owner (n)" is answer n on #315, "owner (review n)" answer n of the review; "proposed" marks a rule proposed by this record and accepted by the owner with it. All spellings are provisional unless a rule says otherwise (#315).
+*Accepted* (approved by the project owner, 2026-12-22, [#315](https://github.com/mgerhold/backseat/issues/315)). The project owner answered the planning questions of this record before drafting (2026-12-22, #315, section "Owner decisions (2026-12-22)" of the issue; the answers are numbered 1–15 there). In the review of PR [#318](https://github.com/mgerhold/backseat/pull/318) (#315, comment "Owner preferences (review of PR #318, decision 0019)"), the owner decided that the identity after an injection is checked by a `backseat-sema` test and a `dump bir` snapshot (1), accepted the rules for compile-time-only functions of [§8](#8-factories) (2) and the naming details of [§12](#12-naming-convention) (3), decided that a class has no member scope and its members are reached through `Self::` (4), and accepted all other proposed rules (5). The column "Source" in the overview records where each rule comes from: "owner (n)" is answer n on #315, "owner (review n)" answer n of the review; "proposed" marks a rule proposed by this record and accepted by the owner with it. All spellings are provisional unless a rule says otherwise (#315).
 
 This record plans the milestone (owner 1). It fixes the scope and the rules that the plan cannot leave open. The details of each topic are decided by three topic records, written by later tasks ([Consequences](#consequences)): classes and type values, reflection, and factories and identity. Where this record and a topic record differ, the topic record amends this one explicitly.
 
 This record amends the roadmap (§5 and §5.2, and the note of §5.1 on the source-level edit API), [decision 0012](0012-milestone-3-slices.md) (the deliverables of 3b), [decision 0014](0014-transactions-and-compile-time-blocks.md) (blocks as scheduled actions §3), [decision 0016](0016-token-sequences-and-inject.md) (out-of-scope interpolation, the handle per literal §2, what may be injected §4), [decision 0017](0017-first-output-slice.md) (`E0054`, §2 and §11) and the [language design record](../language/language-design-decisions.md) (naming §2.1 and §2.3, §10, §13, §16); see [§16](#16-amendments). Each amended record has a dated note in its Status; the design record has notes in the amended sections.
 
-Amended 2026-12-22 (by [decision 0020](0020-classes-and-type-values.md), [#319](https://github.com/mgerhold/backseat/issues/319), approved by the project owner 2026-12-22): the intrinsics that produce types are spelled `FieldType` and `Memoize` instead of `field_type` and `memoize` (§5, §9, §14, §15; [decision 0020 §10](0020-classes-and-type-values.md#10-naming-convention)); type positions also accept path calls such as `P::Make()` and anonymous class expressions such as `class { x: I32; }`, and each type position that contains a call or an anonymous class expression is one evaluation site `type@L:C` (§4, §11, Grammar; [decision 0020 §7](0020-classes-and-type-values.md#7-type-positions)); `This` outside a class in a type position is `E0006` (§2; [decision 0020 §5](0020-classes-and-type-values.md#5-this)); the representation of types is fixed (§3; [decision 0020 §6](0020-classes-and-type-values.md#6-the-type-type-and-type-values)); a static function of an anonymous class has the symbol `class@L:C#n::name` (§11; [decision 0020 §4](0020-classes-and-type-values.md#4-static-functions)). The other rules of this record stay valid.
+Amended 2026-12-22 (by [decision 0020](0020-classes-and-type-values.md), [#319](https://github.com/mgerhold/backseat/issues/319), approved by the project owner 2026-12-22): the intrinsics that produce types are spelled `FieldType` and `Memoize` instead of `field_type` and `memoize` (§5, §9, §14, §15; [decision 0020 §10](0020-classes-and-type-values.md#10-naming-convention)); type positions also accept path calls such as `P::Make()` and anonymous class expressions such as `class { x: I32; }`, and each type position that contains a call or an anonymous class expression is one evaluation site `type@L:C` (§4, §11, Grammar; [decision 0020 §7](0020-classes-and-type-values.md#7-type-positions)); `Self` outside a class in a type position is `E0006` (§2; [decision 0020 §5](0020-classes-and-type-values.md#5-self)); the representation of types is fixed (§3; [decision 0020 §6](0020-classes-and-type-values.md#6-the-type-type-and-type-values)); a static function of an anonymous class has the symbol `class@L:C#n::name` (§11; [decision 0020 §4](0020-classes-and-type-values.md#4-static-functions)). The other rules of this record stay valid.
 
 Amended 2026-12-22 (by [decision 0021](0021-reflection.md), [#320](https://github.com/mgerhold/backseat/issues/320), approved by the project owner 2026-12-22): `$(` is one token instead of a `$` directly followed by `(` (§6, Grammar; [decision 0021 §3](0021-reflection.md#3-the-splice-token)); spliced tokens point to the `$(…)`, tokens taken over from a sequence keep their spans, and a taken-over token without a span gets the splice's span (§5, §6; [decision 0021 §8](0021-reflection.md#8-provenance-of-spliced-tokens)); the types of a class's fields are fixed once, in source order during construction or earlier at a request, and a class has one state that every run sees (§7; [decision 0021 §9](0021-reflection.md#9-construction-order), [decision 0021 §10](0021-reflection.md#10-the-state-of-a-partially-built-class)); `E0056` also for types that are not classes, and the messages of `E0056` and `E0057` (§5, §15; [decision 0021 §2](0021-reflection.md#2-errors-of-the-intrinsics), [decision 0021 §6](0021-reflection.md#6-what-may-be-spliced)). The other rules of this record stay valid.
 
 Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](https://github.com/mgerhold/backseat/issues/321), approved by the project owner 2026-12-22): a creation belongs to the **innermost unit** (a site, a block run, a site of an anonymous type's static function keyed by (type, site), or a memo entry), not the outermost evaluation, and a logged type is reused only if the class expression and the evaluated member types are the same, otherwise a new type replaces the entry (§10; [decision 0022 §7](0022-factories-and-identity.md#7-the-creation-log)); a class type as a field's type is allowed unless the class then contains itself by value, the new error `E0061` (§3, §15; [§5](0022-factories-and-identity.md#5-self-containing-classes)); the creation order of anonymous types and factories as any compile-time-only function returning `Type` (§8; [§1](0022-factories-and-identity.md#1-compile-time-only-functions), [§3](0022-factories-and-identity.md#3-creating-an-anonymous-type)); the argument form and type of `Memoize`, zero-parameter factories, misses as nested evaluations, cached failures, and re-entry and `Memoize(Memoize(F))` as `E0060` (§9, §15; [§8](0022-factories-and-identity.md#8-memoize)); only static functions of anonymous types reachable at runtime from `main` are part of the program (§11; [§6](0022-factories-and-identity.md#6-static-functions-of-anonymous-classes)). The other rules of this record stay valid.
+
+Amended 2026-12-26 (owner decision, [#379](https://github.com/mgerhold/backseat/issues/379), reverses [#156](https://github.com/mgerhold/backseat/issues/156)): the enclosing type is spelled `Self` and the instance receiver `self`, instead of `This` and `this` ([language design record §2.2](../language/language-design-decisions.md#22-receiver-syntax)). `Self` keeps exactly the rules that `This` had (§2, [decision 0020 §5](0020-classes-and-type-values.md#5-self)): a name, not a keyword, reserved for the enclosing class, with the same diagnostics and codes. `This` is an ordinary name again, and `self` stays one until receivers come with instances (Milestone 5). The receivers of §17 are spelled `self`, `self@` and `self@mutable`. The rules and examples of this record use the new spelling. The other rules of this record stay valid.
 
 ## Context
 
@@ -83,15 +85,15 @@ Guiding principle, as in decisions 0005, 0009, 0013 and 0017: **accept the small
   - a **class-level compile-time block** `comptime { … }`, with the rules of module-level blocks (decision 0013 §2: expression statements, no bindings), named `comptime@L:C` like them.
 - **Not members in 3b** (proposed): nested classes, extern declarations and access modifiers (`public`, `private`, `protected`); each is "not supported yet" (`E0023`). Members are private by default in the design (§6), but without instances and without modules there is nothing that access control could protect yet.
 - **Namespace** (proposed): classes share the namespace of the file with functions and extern declarations (decision 0005 §5, decision 0017 §6); a class and a function with the same name are `E0004`. The members of one class share one member namespace: two fields, two static functions or a field and a static function with the same name are `E0004` (design record §2.1: "Member names must resolve unambiguously").
-- **Lookup inside a class** (owner, review 4): a plain name inside a class (in a static function's body, a block or a field type) does **not** find the class's members; it is looked up as in a module-level function (bindings, parameters, the file's declarations, the built-in scope). Members are reached through a path, inside the class preferably `This::helper()` ([§11](#11-static-calls-and-code-generation)); `Point::helper()` is valid as well. One lookup rule avoids a member scope whose fields would be names without values. A future linter flags `Point::…` inside `class Point` and suggests `This::…` ([§17](#17-out-of-scope)).
-- **`This`** (design record §2.1; proposed resolution): inside a class, the name `This` denotes the enclosing class, as a value of type `Type` and in type positions. It is a name, not a keyword: outside a class it is an unresolved name (`E0005`, with the note `` `This` is only available inside a class ``). In an anonymous class ([§8](#8-factories)) it denotes the anonymous class.
+- **Lookup inside a class** (owner, review 4): a plain name inside a class (in a static function's body, a block or a field type) does **not** find the class's members; it is looked up as in a module-level function (bindings, parameters, the file's declarations, the built-in scope). Members are reached through a path, inside the class preferably `Self::helper()` ([§11](#11-static-calls-and-code-generation)); `Point::helper()` is valid as well. One lookup rule avoids a member scope whose fields would be names without values. A future linter flags `Point::…` inside `class Point` and suggests `Self::…` ([§17](#17-out-of-scope)).
+- **`Self`** (design record §2.1; proposed resolution): inside a class, the name `Self` denotes the enclosing class, as a value of type `Type` and in type positions. It is a name, not a keyword: outside a class it is an unresolved name (`E0005`, with the note `` `Self` is only available inside a class ``). In an anonymous class ([§8](#8-factories)) it denotes the anonymous class.
 - **Injection into a class** (owner 6, 7; proposed scope): `inject` called during the run of a class-level block inserts into that class, after the block and after the members that its run injected before (the originating call site of decision 0016 §7, now a class block). The tokens are parsed as **class members**: fields and static functions. Injected compile-time blocks are rejected as at the module level (`E0023`, decision 0016 §4); nested classes and extern declarations are not members.
 - **Injected classes** (proposed; amends decision 0016 §4): at the module level, `inject` may generate class declarations, as it may generate functions and extern declarations (decision 0017 §3). The reason of decision 0017's review (B) applies: a class has a name and a provenance like a function, and rejecting it needs a reason of its own. A compile-time block inside an injected class is rejected like an injected module-level block (`E0023`). The module-level companion fixture needs it ([§14](#14-reference-program-and-companion-fixtures)).
 
 ### 3. The type `Type`
 
 - **Spelling** (owner 3): the type of types is `Type`, a name of the built-in scope next to `I32`, `Unit` and `TokenSequence`, looked up like them (decision 0005 §5): a declared class named `Type` takes precedence. Example: `function Box(T: Type) ~> Type`.
-- **Type values** (proposed): a name that denotes a type (a built-in type, a class, `This`, a compile-time name holding a type) is, used as an expression, a **value of type `Type`**. This amends `E0008` ("a name in an expression denotes a type, not a value"), which stays for intrinsics that are not called. `Type` itself is a type, so `Type` is a value of type `Type`.
+- **Type values** (proposed): a name that denotes a type (a built-in type, a class, `Self`, a compile-time name holding a type) is, used as an expression, a **value of type `Type`**. This amends `E0008` ("a name in an expression denotes a type, not a value"), which stays for intrinsics that are not called. `Type` itself is a type, so `Type` is a value of type `Type`.
 - **Compile-time-only** (owner 8, proposed details): `Type` values exist only during compile-time execution, like `TokenSequence` values (decision 0016 §2):
   - a function whose **signature involves `Type`** (a parameter or the return type) is **compile-time-only** (owner 8), like one whose signature involves `TokenSequence`;
   - a `Type` value used in a runtime context of a function reachable at runtime is a **compile-time-only operation**, reported by `E0048` (extended), as are calls of the new intrinsics and anonymous class expressions;
@@ -101,7 +103,7 @@ Guiding principle, as in decisions 0005, 0009, 0013 and 0017: **accept the small
 
 ### 4. Type positions
 
-- **What may stand there** (owner 4): a **name**, including a compile-time name that holds a type (a `comptime let` binding, a factory parameter `T: Type`, `This`), or a **compile-time call** that returns a type, such as `x: Box(I32)` or `memoize(Box)(I32)`.
+- **What may stand there** (owner 4): a **name**, including a compile-time name that holds a type (a `comptime let` binding, a factory parameter `T: Type`, `Self`), or a **compile-time call** that returns a type, such as `x: Box(I32)` or `memoize(Box)(I32)`.
 - **Where** (proposed): the type of a field, of a parameter and the return type; the left side of `::` ([§11](#11-static-calls-and-code-generation)). There are no type annotations on bindings yet. Parameter names stay invisible in the types of their own header (decision 0017 §2), so `function F(T: Type) ~> Box(T)` is `E0005` at the second `T`; types that depend on parameters are not part of 3b.
 - **Compile-time contexts** (design record §10: "Type positions are implicitly compile-time contexts"; proposed details):
   - A type position in a declaration (a field of a declared class, a header, the left side of a `::` in a function body) is an **evaluation site** of its own, evaluated once per (internal) revision like a `comptime` expression (decision 0010 §5).
@@ -132,14 +134,14 @@ Guiding principle, as in decisions 0005, 0009, 0013 and 0017: **accept the small
 
 ### 6. Splicing
 
-- **Form** (owner 6, provisional spelling): inside a token-sequence literal, `$(expression)` **splices** a compile-time value into the sequence: ``inject(`{ function seen() ~> I32 { $(field_count(This)) } }`)``.
+- **Form** (owner 6, provisional spelling): inside a token-sequence literal, `$(expression)` **splices** a compile-time value into the sequence: ``inject(`{ function seen() ~> I32 { $(field_count(Self)) } }`)``.
 - **Recognition** (proposed, provisional): a `$` token directly followed by `(`, without trivia between them, inside the contents of a literal starts a splice; the splice ends at the matching `)`. A `$` not followed by `(` stays an ordinary token of the sequence. A splice belongs to the **innermost** literal that contains it: a splice inside a nested literal is evaluated when that nested literal is evaluated, not when the outer one is. Outside literals, `$` is an unexpected token as today.
 - **Evaluation** (proposed): the expression of a splice is parsed by the expression stage and checked in the scope of the literal: it sees the parameters and bindings that the literal sees, under the same rules (a `comptime let` binding used in a splice in a runtime context is still `E0038`, except in compile-time-only functions, [§8](#8-factories)). A literal evaluates its splices from left to right **each time it is evaluated**, so a literal with splices creates a new token sequence on every evaluation (a host action; amends the "one handle per literal" rule of decision 0016 §2 for such literals; literals without splices keep it).
 - **What may be spliced** (proposed, provisional until hygiene in Milestone 4):
 
   | Value | Spliced as |
   | --- | --- |
-  | `I32` | one integer literal token, in decimal: `$(field_count(This))` with 1 fields gives `1`. A negative value is `E0057`: the language has no unary minus. |
+  | `I32` | one integer literal token, in decimal: `$(field_count(Self))` with 1 fields gives `1`. A negative value is `E0057`: the language has no unary minus. |
   | `TokenSequence` | its tokens, inserted as they are (this is concatenation); their spans and provenance are kept |
   | `Type` of a **named** type (a declared class, a built-in type) | one identifier token holding the type's name, resolved at the injection site like every injected name (decision 0016 §9, no hygiene) |
   | `Type` of an **anonymous** type ([§8](#8-factories)) | `E0057`: it has no name that the injection site could resolve |
@@ -151,7 +153,7 @@ Guiding principle, as in decisions 0005, 0009, 0013 and 0017: **accept the small
 
 ### 7. "Introduced so far"
 
-- **A class** (owner 7) is built **sequentially** (design record [§16](../language/language-design-decisions.md#16-classes-modules-and-lifecycle-hooks)): a class-level block sees the members written **before** it, plus the members that **earlier** blocks of the class and its own run so far injected. In `class P { x: I32; comptime { … field_count(This) … } y: I32; }` the block sees `x`, not `y`.
+- **A class** (owner 7) is built **sequentially** (design record [§16](../language/language-design-decisions.md#16-classes-modules-and-lifecycle-hooks)): a class-level block sees the members written **before** it, plus the members that **earlier** blocks of the class and its own run so far injected. In `class P { x: I32; comptime { … field_count(Self) … } y: I32; }` the block sees `x`, not `y`.
 - **The module** (owner 7) keeps [decision 0016 §8](0016-token-sequences-and-inject.md#8-order-and-visibility): a block sees **all written declarations** of the file plus what earlier blocks, and its own run so far, injected.
 - **Order of runs** (proposed; amends decision 0014 §3): the action "construct the program" runs **every compile-time block of the input, module-level and class-level, in source order**, each in its own transaction. A class-level block inside a class runs at its position in the file.
 - **A class seen from elsewhere** (proposed): while the program is constructed, the state of a class is its written members up to its first block that has not run yet, plus what its blocks that have run injected. A class without blocks is complete from the start. After the last block, every class is complete. So a module-level block written before `class P` sees `P` with `x` only, and one written after it sees `x`, the injections of `P`'s block and `y`.
@@ -236,7 +238,7 @@ class Point {
     x: I32;
 
     comptime {
-        inject(`{ function seen() ~> I32 { $(field_count(This)) } }`);
+        inject(`{ function seen() ~> I32 { $(field_count(Self)) } }`);
     }
 
     y: I32;
@@ -247,7 +249,7 @@ function main() ~> I32 {
 }
 ```
 
-- **Construction:** the only block is `Point`'s. It sees `x`, not `y` ([§7](#7-introduced-so-far)); `field_count(This)` is `1`, spliced as the token `1`; `inject` inserts `function seen() ~> I32 { 1 }` into `Point` after the block.
+- **Construction:** the only block is `Point`'s. It sees `x`, not `y` ([§7](#7-introduced-so-far)); `field_count(Self)` is `1`, spliced as the token `1`; `inject` inserts `function seen() ~> I32 { 1 }` into `Point` after the block.
 - **Checking:** after the last block `Point` has the fields `x` and `y` and the static function `seen`. `Point::seen()` resolves to it and has type `I32`.
 - **Native code:** `Point::seen` is an ordinary internal function returning 1; `main` calls it; no class value exists.
 - **Run:** exit status `1` (owner 15); the differential run gives the same.
@@ -326,7 +328,7 @@ The program exits with status 1 whether or not the type is reused: a type value 
 
 #### Rejected programs
 
-- `class P { x: I32; comptime { field_type(This, 1); } y: I32; }`: `E0056` at `1`, since `P` has 1 field so far.
+- `class P { x: I32; comptime { field_type(Self, 1); } y: I32; }`: `E0056` at `1`, since `P` has 1 field so far.
 - `function main() ~> I32 { comptime I32 }`: `E0039`, a `Type` value cannot be transferred to runtime.
 - `function size(T: Type) ~> I32 { comptime field_count(T) }` is valid, since `size` is compile-time-only; the same body in `function size(t: I32) ~> I32` is `E0054`.
 - `function box(T: Type) ~> Type { class { } }`: `E0055` at `box`, which produces a type.
@@ -344,7 +346,7 @@ The program exits with status 1 whether or not the type is reused: a type value 
 | `E0059` | semantic, name resolution | a path names no static function of the class | ``no static function `seen` in class `Point` `` | the name after `::` | `Point::x()` with a field `x` |
 | `E0060` | semantic, type checking | the argument of `memoize` is not a memoizable factory | ``function `answer` cannot be memoized: it does not return `Type` `` | the argument | `memoize(answer)` |
 
-**Existing codes with extended meanings** (proposed): `E0004` (classes, members); `E0005` (`This` outside a class, with a note); `E0007` (a call in a type position that is not a type); `E0008` (no longer reported for type names, which are `Type` values); `E0010` and `E0012` (the new intrinsics); `E0023` (nested classes, members that are not supported, blocks in anonymous classes, paths that are not called, injected blocks in classes); `E0039` (a `Type` value transferred to runtime); `E0048` (`Type` values, anonymous class expressions, the reflection intrinsics and `memoize` reachable at runtime); `E0054` (no longer for compile-time-only functions).
+**Existing codes with extended meanings** (proposed): `E0004` (classes, members); `E0005` (`Self` outside a class, with a note); `E0007` (a call in a type position that is not a type); `E0008` (no longer reported for type names, which are `Type` values); `E0010` and `E0012` (the new intrinsics); `E0023` (nested classes, members that are not supported, blocks in anonymous classes, paths that are not called, injected blocks in classes); `E0039` (a `Type` value transferred to runtime); `E0048` (`Type` values, anonymous class expressions, the reflection intrinsics and `memoize` reachable at runtime); `E0054` (no longer for compile-time-only functions).
 
 ### 16. Amendments
 
@@ -362,13 +364,13 @@ Each amended record has a dated note in its Status that links the section of thi
 ### 17. Out of scope
 
 - **Instances and class values:** construction, field access, initialization, class-typed parameters and return types (`E0058`); Milestone 5.
-- **Methods with receivers** (`this`, `this@`, `this@mutable`); with instances.
+- **Methods with receivers** (`self`, `self@`, `self@mutable`); with instances.
 - **`Bool` and operators**, including comparisons and unary minus: `same_type` returns `I32`.
 - **The reflection handle hierarchy** (`MetaInfo`, `ClassInfo`, `FieldInfo`, `ModuleInfo`), `reflect(…)`, `TypeOf` and `ReturnTypeOf`.
 - **The source-level edit API** ([§13](#13-the-source-level-edit-api)).
 - **`std` paths** (`std::comptime::memoize`): no standard library.
 - **Universal function call syntax:** an open question tracked by [#316](https://github.com/mgerhold/backseat/issues/316); not part of 3b.
-- **Lints:** a future linter flags `Point::…` inside `class Point` and suggests `This::…` (owner, review 4). This is future lint work, not a task of 3b.
+- **Lints:** a future linter flags `Point::…` inside `class Point` and suggests `Self::…` (owner, review 4). This is future lint work, not a task of 3b.
 - **Lifecycle hooks, modules and multi-file programs** (Milestone 3c), **hygiene** (Milestone 4), inheritance, concepts and access modifiers.
 
 ### Grammar
@@ -393,7 +395,7 @@ token_sequence  = "`{" , { token | splice } , "}`" ;
 splice          = "$(" , expression , ")" ;                  (* "$" directly followed by "(" *)
 ```
 
-- **Keywords and tokens** (proposed): `class` becomes a keyword; `::` a two-character token. `Type` and `This` are names, not keywords.
+- **Keywords and tokens** (proposed): `class` becomes a keyword; `::` a two-character token. `Type` and `Self` are names, not keywords.
 - **Structural stage** (proposed): `class` is a synchronization point at the top level; a class body is parsed structurally (its members are declarations), and the arguments of a call in a type position are a token group that the expression stage parses.
 
 ## Alternatives
@@ -427,13 +429,13 @@ The owner chose among options on #315; the alternatives below are the options th
 
 - **Documents changed with this record:** the roadmap (§5, §5.1, §5.2), the README's "next" sentence and the book's summary. Notes in decisions 0009, 0012, 0014, 0016 and 0017 and in the language design record (§2.1, §2.3, §10, §13, §15, §16) record the amendments; development §6.1 follows with the implementing tasks.
 - **Topic records** (written next; each starts with owner questions, as for 0013–0016):
-  1. **Classes and type values:** class syntax and members, `Type` and type values, type positions as evaluation sites, `This`, `::` and paths, class values (`E0058`), static functions and their symbols, the naming convention (`E0055`, `E0059`), formatting (an amendment of decision 0008), dumps and document symbols.
+  1. **Classes and type values:** class syntax and members, `Type` and type values, type positions as evaluation sites, `Self`, `::` and paths, class values (`E0058`), static functions and their symbols, the naming convention (`E0055`, `E0059`), formatting (an amendment of decision 0008), dumps and document symbols.
   2. **Reflection:** the intrinsics (`E0056`), splicing (`E0057`), class-level blocks in the construction order, injection into classes and injected classes, the state of a partially built class. Depends on 1.
   3. **Factories and identity:** anonymous class expressions, compile-time-only functions (the `E0054` and `E0038` amendments, evaluation per call), the creation log, `memoize` (`E0060`, the `E0040` amendment). Depends on 1.
 - **Proposed implementation tasks** (the epic, stories and tasks are created after the topic records are accepted, #315). Every task adds its diagnostics, tests and documentation:
   1. **Syntax:** `class` and `::`; class declarations, fields, members and their recovery; type positions with calls; paths; anonymous class expressions; splices in token sequences; the lossless corpus. Depends on records 1–3.
   2. **AST:** the new nodes with IDs and provenance, lowering, the AST dump. Depends on 1.
-  3. **Classes and type values in sema:** `Type` and type handles in the interpreter, type positions as sites, classes in the namespace, `This`, paths, static functions in BIR and LLVM with generated symbols, `E0055`, `E0058`, `E0059` and the extended existing codes. Depends on 2.
+  3. **Classes and type values in sema:** `Type` and type handles in the interpreter, type positions as sites, classes in the namespace, `Self`, paths, static functions in BIR and LLVM with generated symbols, `E0055`, `E0058`, `E0059` and the extended existing codes. Depends on 2.
   4. **Splicing:** splice evaluation, host-created token sequences, `E0057`. Depends on 3.
   5. **Class-level blocks and reflection:** blocks in the construction order, injection into classes and injected classes, the intrinsics, `E0056`, the reference program `examples/reflect.bs` and the module-half fixture. Depends on 3 and 4.
   6. **Factories and identity:** anonymous class expressions, compile-time-only parameters, the creation log, `memoize`, `E0060`; the freshness, memoize and identity fixtures and the identity test. Depends on 3; its fixtures need 4.

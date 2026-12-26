@@ -35,8 +35,8 @@
 | Binding | `let` |
 | Mutable binding | `let mutable` |
 | Mutable qualifier | `mutable` |
-| Current object | `this` |
-| Current enclosing class/type | `This` |
+| Current object | `self` |
+| Current enclosing class/type | `Self` |
 | Immutable reference expression | `value@` |
 | Mutable reference expression | `value@mutable` |
 | Immutable reference type | `T@` |
@@ -58,23 +58,25 @@
 
 ### 2.2 Receiver syntax
 
-The enclosing class/type is spelled `This`, matching the name of the current object `this` (owner decision, 2026-12-04, [#156](https://github.com/mgerhold/backseat/issues/156); earlier versions of this record used `Self`).
+The enclosing class/type is spelled `Self`, matching the name of the current object `self`: `self` denotes the explicit instance receiver, `Self` the enclosing type (owner decision, 2026-12-26, [#379](https://github.com/mgerhold/backseat/issues/379)). Because the receiver can be borrowed or consumed, `self` expresses the instance itself without implying pointer or reference semantics; the capitalization separates the instance from its type.
+
+> **History:** earlier versions of this record used `Self`; the owner decision of 2026-12-04 ([#156](https://github.com/mgerhold/backseat/issues/156)) renamed it to `This`, matching a current object `this`. The owner decision of 2026-12-26 ([#379](https://github.com/mgerhold/backseat/issues/379)) reverses #156: the spellings are `self` and `Self` again, everywhere in this record. Milestone 3b implemented `This` ([decision 0020 §5](../decisions/0020-classes-and-type-values.md#5-self)); since #379, `Self` has exactly its rules and `This` is an ordinary name.
 
 Instance methods explicitly declare their receiver. A method without a receiver is static.
 
 ```rust
 class Counter {
-    function read(this@) ~> I32 { /* ... */ }
-    function increment(this@mutable) { /* ... */ }
-    function consume(this) { /* ... */ }
+    function read(self@) ~> I32 { /* ... */ }
+    function increment(self@mutable) { /* ... */ }
+    function consume(self) { /* ... */ }
 
-    function create() ~> This { /* static method */ }
+    function create() ~> Self { /* static method */ }
 }
 ```
 
-- `this` consumes the receiver by value.
-- `this@` borrows it immutably.
-- `this@mutable` borrows it mutably.
+- `self` consumes the receiver by value.
+- `self@` borrows it immutably.
+- `self@mutable` borrows it mutably.
 - Ordinary calls do **not** silently borrow or dereference values to fit a receiver or parameter.
 - Some **library-defined operators**, including a callable-object invocation operator, may deliberately expand to code that performs borrowing.
 
@@ -111,8 +113,8 @@ class Counter {
 - Explicit postfix operations are used to make those actions visible:
 
 ```rust
-person@.greet();          // method with this@ receiver
-person@mutable.update();  // method with this@mutable receiver
+person@.greet();          // method with self@ receiver
+person@mutable.update();  // method with self@mutable receiver
 let name = person_ref!.name;
 ```
 
@@ -136,7 +138,7 @@ let name = person_ref!.name;
 - Objects may be **declared before full initialization**, including under immutable bindings.
 - Fields can be initialized one by one in declaration order. Already initialized fields may be used safely before the whole object is complete.
 - Instance methods require a **fully initialized receiver**.
-- Constructors are **ordinary static functions** returning `This`; object construction uses a `This { field: value }`-style initializer.
+- Constructors are **ordinary static functions** returning `Self`; object construction uses a `Self { field: value }`-style initializer.
 - Inherited bases must be explicitly initialized before fields, in their required order.
 - Initialization order is fixed by declarations and must be respected by the initializer.
 - Destruction runs in the **reverse of initialization order**, including base subobjects.
@@ -184,7 +186,7 @@ class Resource {
 - Reference return types may be **covariant** when the subtype relationship permits it.
 - If unrelated inheritance paths contribute competing overrides of the same original virtual method, the most-derived class must explicitly resolve the conflict.
 - An explicitly qualified base-method call **bypasses dynamic dispatch**.
-- Virtual methods may borrow their receivers (`this@`, `this@mutable`) but **cannot consume `this`**.
+- Virtual methods may borrow their receivers (`self@`, `self@mutable`) but **cannot consume `self`**.
 
 ## 7. Thin references, virtual references, and runtime type checking
 
@@ -413,7 +415,7 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 - Compile-time hooks may observe and customize **class and module lifecycle events**.
 - Hook registration is **explicit opt-in**, using compile-time library calls and reflected class/module handles rather than magic implicit behavior.
 - Hooks execute in their **registration order** and apply only to **future events**, not retrospectively.
-- A class is built **sequentially**: each compile-time block sees declarations already introduced, and `reflect(This)` can inspect a **partially built** class.
+- A class is built **sequentially**: each compile-time block sees declarations already introduced, and `reflect(Self)` can inspect a **partially built** class.
 - Module reflection tracks lifecycle state, conceptually **NotStarted → Processing → Finalized**.
 - A module has a dedicated **early initialization phase**; exact preamble syntax is not yet fixed.
 - All modules are discovered first. Each module initializes **exactly once**, in an **unspecified order**; **all module initialization completes before ordinary processing** starts.
@@ -445,8 +447,8 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 export class Point {
     x: I32; // private by default
 
-    public function get_x(this@) ~> I32 {
-        this!.x
+    public function get_x(self@) ~> I32 {
+        self!.x
     }
 }
 
@@ -621,7 +623,7 @@ The following are explicitly **not** settled simply by this document:
 
 ### 25.4 Language features under consideration
 
-- **Universal function call syntax (UFCS).** *Open* ([#316](https://github.com/mgerhold/backseat/issues/316)). `x.f(a)` would mean `f(x, a)` when the type of `x` has no member `f`. No decided rule rules it out: without overloading ([§2.1](#21-core-spellings)) a call never chooses among several `f`s; explicit receivers and the absence of implicit borrowing ([§2.2](#22-receiver-syntax), [§4](#4-references-and-borrowing)) make `person@.greet()` mean `greet(person@)` with the borrow visible in both spellings; and with type values ([§10](#10-type-expressions-type-factories-and-inference), [§13](#13-reflection-and-type-inspection)) `This.field_count()` would read as `field_count(This)`. Open design points:
+- **Universal function call syntax (UFCS).** *Open* ([#316](https://github.com/mgerhold/backseat/issues/316)). `x.f(a)` would mean `f(x, a)` when the type of `x` has no member `f`. No decided rule rules it out: without overloading ([§2.1](#21-core-spellings)) a call never chooses among several `f`s; explicit receivers and the absence of implicit borrowing ([§2.2](#22-receiver-syntax), [§4](#4-references-and-borrowing)) make `person@.greet()` mean `greet(person@)` with the borrow visible in both spellings; and with type values ([§10](#10-type-expressions-type-factories-and-inference), [§13](#13-reflection-and-type-inspection)) `Self.field_count()` would read as `field_count(Self)`. Open design points:
   1. **Lookup order:** when both a member and a free function `f` exist, "member wins" is robust; "ambiguity is an error" matches §2.1, but a new free function elsewhere could then break existing calls.
   2. **Metaprogramming:** an injection can add a member `f` after `x.f()` resolved to a free function, so the resolution depends on the *absence* of that member. Dependency tracking has to record "no member `f`" and diagnose a later change; ordinary name lookup with injections needs the same mechanism.
   3. **Dynamic dispatch:** concept-provided callable names share the method namespace ([§7.1](#71-concept-constrained-dynamic-references)); a UFCS call never dispatches dynamically.
@@ -632,7 +634,7 @@ The following are explicitly **not** settled simply by this document:
 - **Nested classes.** *Open* ([#343](https://github.com/mgerhold/backseat/issues/343)). `class Outer { class Inner { … } }` would declare a class among the members of a class. Milestone 3b reports it as "not supported yet" (`E0023`, [decision 0020 §1](../decisions/0020-classes-and-type-values.md#1-class-declarations)); a named class in a function body or block is a syntax error. 3b can approximate a nested type with a static function that returns an anonymous class, used as `Outer::Inner()` in a type position, so a nested class would mainly add the uncalled path `Outer::Inner`. Open design points:
   1. **Paths:** an uncalled path such as `Outer::Inner` is `E0023` in 3b; a nested class would make it a valid type position.
   2. **Reflection and the sequential rule:** whether `Inner` is a member that reflection, the member order and `inject` see; injecting a nested class is `E0023` in 3b ([decision 0021](../decisions/0021-reflection.md)).
-  3. **`This` and names:** inside `Inner`, `This` is `Inner`; whether `Inner` names `Outer` and its static functions unqualified or only through `Outer::`.
+  3. **`Self` and names:** inside `Inner`, `Self` is `Inner`; whether `Inner` names `Outer` and its static functions unqualified or only through `Outer::`.
   4. **Self-containment:** `E0061` ([decision 0022](../decisions/0022-factories-and-identity.md)) across nesting, e.g. `Outer` with a field of type `Inner` and `Inner` with a field of type `Outer`.
   5. **Visibility:** private nested types need the class access modifiers ([§6](#6-classes-members-and-inheritance)), and public signatures must not expose inaccessible types ([§17](#17-modules-imports-visibility-and-tests)).
 
