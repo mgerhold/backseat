@@ -1,0 +1,9 @@
+# Decision 0022-factories-and-identity, Examples, "Creation order": `This` sees the fields appended
+# so far, so `FieldType(This, 0)` in the second field is the type of `a`; `creation-order` asks for
+# the second field instead (#341).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

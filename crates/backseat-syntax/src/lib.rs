@@ -283,7 +283,9 @@
 //!   synchronization points; or the end of the file) form one error node
 //!   with one diagnostic, "expected a declaration, found …", labeled on the
 //!   first stray token, with the help that a declaration starts with
-//!   `function`, `unsafe extern function`, `class` or `comptime`. If the
+//!   `function`, `unsafe extern function`, `class` or `comptime` (without
+//!   `comptime` in injected tokens, where a compile-time block is not
+//!   supported, decision 0016, §5). If the
 //!   first stray token is an access keyword, the help is that access
 //!   modifiers apply to class members instead; if it is a `$(`, the
 //!   diagnostic is "unexpected `$(`", with the help that a splice is only
@@ -291,7 +293,8 @@
 //! - **Compile-time blocks:** a `comptime` at the top level that is not
 //!   followed by `{` is reported as "expected `{`, found …" on the token
 //!   after it, with the help that compile-time code among the declarations
-//!   is a block; the `comptime` and the tokens up to the next
+//!   is a block (none in injected tokens); the `comptime` and the tokens up
+//!   to the next
 //!   synchronization point form one error node. If that token is the next
 //!   declaration's keyword or the end of the file, the label is empty,
 //!   right after `comptime`.
@@ -308,7 +311,9 @@
 //!   wherever it stands, see the type positions and bodies below. Among the
 //!   members:
 //!   - a token that cannot start a member is "expected a member, found …",
-//!     with the help that names the kinds of members; it and the tokens up
+//!     with the help that names the kinds of members (without compile-time
+//!     blocks in an anonymous class and in injected members, where they are
+//!     not supported); it and the tokens up
 //!     to the next `;` (included), member keyword or `}` form one error
 //!     node; braces and literals in it are skipped as units;
 //!   - access keywords before a member are reported once, on the first, as
@@ -319,7 +324,8 @@
 //!     level; a nested class is "nested classes are not supported yet"
 //!     (`E0023`) on `class`, and it, its name and its braces form one error
 //!     node; a `comptime` without `{` is reported like at the top level,
-//!     with the help that compile-time code among the members is a block;
+//!     with the help that compile-time code among the members is a block
+//!     (none in an anonymous class and in injected members);
 //!   - a field reports only its first problem ("expected `:`", "expected a
 //!     type name", "expected `;`") and skips to the next `;`, member keyword
 //!     or `}`; a `=` where the `;` is expected gets the help that fields have
@@ -357,7 +363,8 @@
 //!   function ends before that token (a synchronization point or the end of
 //!   the file), the label is empty and directly after the function's last
 //!   token. A `;` where the `{` is expected gets the help that only extern
-//!   functions are declared without a body. `unsafe function` is reported
+//!   functions are declared without a body, at the top level only: in a
+//!   class, an extern declaration is not supported yet. `unsafe function` is reported
 //!   as "unsafe functions are not supported yet" on `function`, separately
 //!   from the header's first problem; the `unsafe` stays in the function.
 //! - **Extern declarations** follow the same recovery with the items

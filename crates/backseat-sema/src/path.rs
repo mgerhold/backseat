@@ -290,7 +290,7 @@ fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagno
                 .body_scopes()
                 .left(left)
                 .and_then(|left| crate::resolve::comptime_keyword_span(db, left.start));
-            Some(parameter_at_compile_time(name, span, start))
+            Some(parameter_at_compile_time(name, span, start, false))
         }
         Some(Definition::Binding(binding)) => {
             let ty = db

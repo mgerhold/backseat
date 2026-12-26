@@ -1,0 +1,16 @@
+class P {
+    x: I32;
+    x: I32;
+
+    function seen() ~> I32 {
+        1
+    }
+
+    function seen() ~> I32 {
+        2
+    }
+}
+
+function main() ~> I32 {
+    0
+}

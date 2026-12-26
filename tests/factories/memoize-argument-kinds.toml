@@ -1,0 +1,41 @@
+# Further arguments of `Memoize` that are not memoizable factories (`E0060`, decision
+# 0022-factories-and-identity, §8, §11): a parameter of another type, an intrinsic, a type and a
+# binding of a function; a path is only `E0023` (#338, answer 1; #341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0060"
+message = "function `Pick` cannot be memoized: its parameter `flag` has type `TokenSequence`"
+line = 18
+column = 30
+
+[[diagnostics]]
+severity = "error"
+code = "E0060"
+message = "the intrinsic `FieldType` cannot be memoized"
+line = 19
+column = 30
+
+[[diagnostics]]
+severity = "error"
+code = "E0060"
+message = "the argument of `Memoize` must name a function"
+line = 20
+column = 30
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "paths that are not called are not supported yet"
+line = 21
+column = 30
+
+[[diagnostics]]
+severity = "error"
+code = "E0060"
+message = "the argument of `Memoize` must name a function"
+line = 23
+column = 30

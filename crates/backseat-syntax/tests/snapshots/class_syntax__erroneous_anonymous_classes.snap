@@ -6,7 +6,6 @@ expression: "report(&bodies(&[\"class { comptime { } x: I32; }\", \"class { comp
   label: not supported yet
 [E0021] expected `{`, found `f` @ 2:41 "f"
   label: expected `{`
-  help: compile-time code among the members of a class is a block: `comptime { … }`
 [E0021] expected `{`, found `}` @ 3:30 "}"
   label: expected `{`
   help: an anonymous class is written `class { … }`

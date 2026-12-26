@@ -646,9 +646,10 @@ fn a_class_type_in_a_signature_is_a_class_value() {
         diagnostic.notes(),
         ["`Point` is a class, and classes have no values yet"]
     );
+    // A return type is not a parameter: the help returns the class itself (#373).
     assert_eq!(
         diagnostic.help(),
-        ["pass the class itself as a compile-time parameter `T: Type`"]
+        ["return the class itself, with the return type `Type`"]
     );
     insta::assert_snapshot!(analyzed.rendered());
     let analyzed = Analyzed::new(
@@ -662,6 +663,35 @@ fn a_class_type_in_a_signature_is_a_class_value() {
         Analyzed::primary_label_message(analyzed.single()),
         "a class type"
     );
+    assert_eq!(
+        analyzed.single().help(),
+        ["pass the class itself as a compile-time parameter `T: Type`"]
+    );
+}
+
+#[test]
+fn a_class_value_in_an_extern_declaration_has_no_help() {
+    // `T: Type` and `~> Type` are `E0053` in an extern declaration, so no help applies (#373).
+    let analyzed = Analyzed::new(
+        "class Point { }\n\
+         unsafe extern function g(p: Point) ~> Point;\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    assert_eq!(
+        analyzed.reported(),
+        [
+            ("E0058", "class values are not supported yet", (2, 29)),
+            ("E0058", "class values are not supported yet", (2, 39)),
+        ]
+    );
+    for diagnostic in analyzed.db.diagnostics().unwrap() {
+        assert_eq!(
+            diagnostic.notes(),
+            ["`Point` is a class, and classes have no values yet"]
+        );
+        assert_eq!(diagnostic.help(), Vec::<String>::new());
+    }
+    insta::assert_snapshot!(analyzed.rendered());
 }
 
 #[test]

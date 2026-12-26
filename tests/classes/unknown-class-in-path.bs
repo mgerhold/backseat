@@ -1,0 +1,9 @@
+class Point {
+    function seen() ~> I32 {
+        1
+    }
+}
+
+function main() ~> I32 {
+    Pont::seen()
+}

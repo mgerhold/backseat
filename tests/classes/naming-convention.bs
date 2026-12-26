@@ -1,0 +1,15 @@
+class point {
+    X: I32;
+
+    function Make() ~> I32 {
+        0
+    }
+}
+
+function size(t: Type) ~> I32 {
+    comptime field_count(t)
+}
+
+function main() ~> I32 {
+    0
+}

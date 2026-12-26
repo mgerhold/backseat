@@ -1,0 +1,8 @@
+# Anonymous classes in type positions: `inner` has an anonymous type with one field (decision
+# 0020-classes-and-type-values, Examples, "An anonymous class in a type position"; #341).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

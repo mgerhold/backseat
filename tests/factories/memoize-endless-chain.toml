@@ -1,0 +1,13 @@
+# A factory that calls itself with ever new keys nests without end: the chain of misses is
+# reported once as `E0044`, at the outermost evaluation (decision 0022-factories-and-identity,
+# §8; #368).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0044"
+message = "compile-time evaluation is nested more than 64 levels deep"
+line = 6
+column = 5

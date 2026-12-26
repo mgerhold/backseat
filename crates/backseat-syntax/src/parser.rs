@@ -237,7 +237,14 @@ pub fn parse_with_environment(
 /// bytes, the maximum size of a source file.
 pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeError> {
     let lexed = lex(file, text)?;
-    Ok(structure(file, TextSize::new(0), &lexed, Level::Top, false))
+    Ok(structure(
+        file,
+        TextSize::new(0),
+        &lexed,
+        Level::Top,
+        false,
+        Tokens::Written,
+    ))
 }
 
 /// Parses a run of tokens from inside the file `file` as a source file.
@@ -277,7 +284,7 @@ pub fn parse_tokens<'text>(
     let (text, relative) = token_text(start, tokens)?;
     let lexed = Lexed::from_tokens(&text, relative);
     Ok(parse_expressions(
-        &structure(file, start, &lexed, Level::Top, false),
+        &structure(file, start, &lexed, Level::Top, false, Tokens::Injected),
         &OperatorEnvironment::core(),
         false,
     ))
@@ -315,6 +322,7 @@ pub fn parse_members<'text>(
             &lexed,
             Level::Class { anonymous: false },
             false,
+            Tokens::Injected,
         ),
         &OperatorEnvironment::core(),
         false,
@@ -362,7 +370,14 @@ pub fn parse_with_origins<'text>(
         Fragment::Members => Level::Class { anonymous: false },
     };
     let parse = parse_expressions(
-        &structure(file, TextSize::new(0), &lexed, level, false),
+        &structure(
+            file,
+            TextSize::new(0),
+            &lexed,
+            level,
+            false,
+            Tokens::Injected,
+        ),
         &OperatorEnvironment::core(),
         false,
     );
@@ -419,7 +434,7 @@ pub fn parse_with_splices(
         Fragment::Members => Level::Class { anonymous: false },
     };
     Ok(parse_expressions(
-        &structure(file, TextSize::new(0), &lexed, level, true),
+        &structure(file, TextSize::new(0), &lexed, level, true, Tokens::Written),
         &OperatorEnvironment::core(),
         true,
     ))
@@ -468,12 +483,17 @@ pub(crate) fn token_text<'text>(
 /// is a source file; otherwise it is a run of class members, the root a
 /// [`SyntaxKind::ClassBody`] node without braces. With `splices`, a splice
 /// is a unit where a name or a type may stand (see [`parse_with_splices`]).
+/// `tokens` tells whether the text is written in the file or injected,
+/// where a compile-time block is not supported (decision 0016, §5), so the
+/// helps do not suggest one; the same holds for the members of an anonymous
+/// class (decision 0022, §2).
 pub(crate) fn structure(
     file: FileId,
     offset: TextSize,
     lexed: &Lexed<'_>,
     level: Level,
     splices: bool,
+    tokens: Tokens,
 ) -> Parse {
     let mut parser = Parser {
         file,
@@ -489,6 +509,7 @@ pub(crate) fn structure(
         level,
         depth: 0,
         splices,
+        tokens,
     };
     if level == Level::Top {
         parser.source_file();
@@ -699,6 +720,21 @@ struct Parser<'lexed, 'src> {
     /// Whether a splice `$(…)` is a unit where a name or a type may stand
     /// (see [`parse_with_splices`]).
     splices: bool,
+    /// Whether the tokens are written in the file or injected (see
+    /// [`structure`]).
+    tokens: Tokens,
+}
+
+/// Whether the tokens that the structural parser parses are written in the
+/// file or injected by compile-time code, where a compile-time block is not
+/// supported (decision 0016, §5).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tokens {
+    /// Tokens of the file, also those of a token-sequence literal that is
+    /// formatted.
+    Written,
+    /// Tokens injected by compile-time code.
+    Injected,
 }
 
 /// Where the structural parser is: among the declarations of a file or
@@ -806,9 +842,11 @@ impl Parser<'_, '_> {
             let help = if is_access_keyword(first.kind()) {
                 // Decision 0020, §2.
                 "access modifiers apply to class members"
-            } else {
+            } else if self.blocks() {
                 "a declaration starts with `function`, `unsafe extern function`, `class` or \
                  `comptime`"
+            } else {
+                "a declaration starts with `function`, `unsafe extern function` or `class`"
             };
             Diagnostic::error(format!(
                 "expected a declaration, found {}",
@@ -819,6 +857,14 @@ impl Parser<'_, '_> {
             .with_help(help)
         };
         self.diagnostics.push(diagnostic);
+    }
+
+    /// Whether a compile-time block is supported among the declarations or
+    /// members being parsed: not in injected tokens or an anonymous class
+    /// (decision 0016, §5; decision 0022, §2). The helps suggest a block
+    /// only where it is.
+    fn blocks(&self) -> bool {
+        self.tokens == Tokens::Written && self.level != Level::Class { anonymous: true }
     }
 
     /// Adds the tokens up to the start of the next declaration or the end of
@@ -883,10 +929,15 @@ impl Parser<'_, '_> {
         let diagnostic = if next.is_some_and(|token| token.kind() == SyntaxKind::SpliceOpen) {
             unexpected_splice(self.span(range))
         } else {
-            Diagnostic::error(message)
+            let diagnostic = Diagnostic::error(message)
                 .with_code(codes::UNEXPECTED_TOKEN)
-                .with_primary_label_message(self.span(range), "expected `{`")
-                .with_help(help)
+                .with_primary_label_message(self.span(range), "expected `{`");
+            // Where a block is not supported, writing one does not help.
+            if self.blocks() {
+                diagnostic.with_help(help)
+            } else {
+                diagnostic
+            }
         };
         self.diagnostics.push(diagnostic);
     }
@@ -1161,6 +1212,7 @@ impl Parser<'_, '_> {
             level: Level::Class { anonymous: true },
             depth: self.depth + 1,
             splices: self.splices,
+            tokens: self.tokens,
         };
         members.start_node(SyntaxKind::ClassBody);
         Err(members.unclosed_members())
@@ -1368,10 +1420,12 @@ impl Parser<'_, '_> {
                     ))
                     .with_code(codes::UNEXPECTED_TOKEN)
                     .with_primary_label_message(span, "expected a member")
-                    .with_help(
+                    .with_help(if self.blocks() {
                         "a member is a field `name: Type;`, a `function` or a `comptime { … }` \
-                         block",
-                    )
+                         block"
+                    } else {
+                        "a member is a field `name: Type;` or a `function`"
+                    })
                 };
                 self.diagnostics.push(diagnostic);
             }
@@ -2239,7 +2293,12 @@ impl Parser<'_, '_> {
             diagnostic = diagnostic.with_help(UNIT_TYPE_HELP);
         } else if item == Item::Semicolon && found == Some(SyntaxKind::LBrace) {
             diagnostic = diagnostic.with_help("extern functions are declared without a body");
-        } else if item == Item::LBrace && found == Some(SyntaxKind::Semicolon) {
+        } else if item == Item::LBrace
+            && found == Some(SyntaxKind::Semicolon)
+            && self.level == Level::Top
+        {
+            // In a class, an extern declaration is not supported yet, so
+            // the help applies only among the declarations of a file.
             diagnostic = diagnostic.with_help(
                 "only extern functions are declared without a body: `unsafe extern function …;`",
             );

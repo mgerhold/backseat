@@ -1,0 +1,13 @@
+class P { }
+
+class P { }
+
+function Q() ~> Type {
+    I32
+}
+
+class Q { }
+
+function main() ~> I32 {
+    0
+}

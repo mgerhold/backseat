@@ -1,0 +1,20 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0059] Error: no static function `later` in class `Point`
+   ╭─[ written.bs:3:15 ]
+   │
+ 3 │         This::later();
+   │               ──┬──  
+   │                 ╰──── not a static function of `Point`
+   │ 
+ 6 │     function later() ~> I32 {
+   │              ──┬──  
+   │                ╰──── written after the block
+   │ 
+   │ Help: move it before the block
+   │ 
+   │ Note: a class is built in source order: `later` is written after `comptime@2:5`, which had not finished
+───╯
+Error: could not compile `written.bs` due to 1 error

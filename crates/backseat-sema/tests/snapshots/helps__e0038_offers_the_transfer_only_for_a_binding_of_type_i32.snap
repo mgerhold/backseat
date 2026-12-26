@@ -1,0 +1,65 @@
+---
+source: crates/backseat-sema/tests/helps.rs
+expression: analyzed.rendered()
+---
+[E0038] Error: `T` is a compile-time-only binding and cannot be used at runtime
+    ╭─[ helps.bs:11:5 ]
+    │
+  6 │     comptime let T = I32;
+    │                  ┬  
+    │                  ╰── bound at compile time here
+    │ 
+ 11 │     T;
+    │     ┬  
+    │     ╰── used at runtime here
+────╯
+
+[E0038] Error: `tokens` is a compile-time-only binding and cannot be used at runtime
+    ╭─[ helps.bs:12:5 ]
+    │
+  7 │     comptime let tokens = `{ a }`;
+    │                  ───┬──  
+    │                     ╰──── bound at compile time here
+    │ 
+ 12 │     tokens;
+    │     ───┬──  
+    │        ╰──── used at runtime here
+────╯
+
+[E0038] Error: `nothing` is a compile-time-only binding and cannot be used at runtime
+    ╭─[ helps.bs:13:5 ]
+    │
+  8 │     comptime let nothing = unit;
+    │                  ───┬───  
+    │                     ╰───── bound at compile time here
+    │ 
+ 13 │     nothing;
+    │     ───┬───  
+    │        ╰───── used at runtime here
+────╯
+
+[E0038] Error: `f` is a compile-time-only binding and cannot be used at runtime
+    ╭─[ helps.bs:14:5 ]
+    │
+  9 │     comptime let f = answer;
+    │                  ┬  
+    │                  ╰── bound at compile time here
+    │ 
+ 14 │     f;
+    │     ┬  
+    │     ╰── used at runtime here
+────╯
+
+[E0038] Error: `n` is a compile-time-only binding and cannot be used at runtime
+    ╭─[ helps.bs:15:5 ]
+    │
+ 10 │     comptime let n = 1;
+    │                  ┬  
+    │                  ╰── bound at compile time here
+    │ 
+ 15 │     n
+    │     ┬  
+    │     ╰── used at runtime here
+    │ 
+    │ Help: transfer its value to runtime with `comptime n`
+────╯

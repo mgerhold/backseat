@@ -1,0 +1,7 @@
+function Unique() ~> Type {
+    class { }
+}
+
+function main() ~> I32 {
+    comptime same_type(Memoize(Unique)(), Memoize(Unique)())
+}

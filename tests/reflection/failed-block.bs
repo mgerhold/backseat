@@ -1,0 +1,16 @@
+class P {
+    x: I32;
+
+    comptime {
+        inject(`{ y: I32; }`);
+        FieldType(This, 5);
+    }
+
+    comptime {
+        inject(`{ function count() ~> I32 { $(field_count(This)) } }`);
+    }
+}
+
+function main() ~> I32 {
+    P::count()
+}

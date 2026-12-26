@@ -1,0 +1,17 @@
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+    }
+}
+
+function fresh() ~> I32 {
+    comptime same_type(Box(I32), Box(I32))
+}
+
+function shared() ~> I32 {
+    comptime same_type(Memoize(Box)(I32), Memoize(Box)(I32))
+}
+
+function main() ~> I32 {
+    shared()
+}

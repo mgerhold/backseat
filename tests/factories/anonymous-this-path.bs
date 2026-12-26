@@ -1,0 +1,28 @@
+function Counter() ~> Type {
+    class {
+        function one() ~> I32 {
+            1
+        }
+
+        function again() ~> I32 {
+            This::one()
+        }
+
+        function Me() ~> Type {
+            This::Same()
+        }
+
+        function Same() ~> Type {
+            This
+        }
+    }
+}
+
+function probe() ~> I32 {
+    comptime let C = Counter();
+    comptime same_type(C::Me(), C)
+}
+
+function main() ~> I32 {
+    probe()
+}

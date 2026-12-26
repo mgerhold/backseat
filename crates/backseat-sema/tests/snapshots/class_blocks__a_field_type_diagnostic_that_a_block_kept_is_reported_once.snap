@@ -1,0 +1,37 @@
+---
+source: crates/backseat-sema/tests/class_blocks.rs
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `x` in this file
+   ╭─[ class_blocks.bs:4:13 ]
+   │
+ 4 │     y: Make(x);
+   │             ┬  
+   │             ╰── not declared
+   │ 
+ 7 │     comptime { helper(); }
+   │     ────┬───  
+   │         ╰───── needed when this compile-time block runs
+   │ 
+   │ Note: `x` is a field of `C`; a type position has no object whose fields it could read
+───╯
+
+[E0005] Error: cannot find `x` in this file
+   ╭─[ class_blocks.bs:6:26 ]
+   │
+ 6 │     function f() ~> Make(x) { 0 }
+   │                          ┬  
+   │                          ╰── not declared
+   │ 
+   │ Note: `x` is a field of `C`; a type position has no object whose fields it could read
+───╯
+
+[E0005] Error: cannot find `helper` in this file
+   ╭─[ class_blocks.bs:7:16 ]
+   │
+ 7 │     comptime { helper(); }
+   │                ───┬──  
+   │                   ╰──── not declared
+   │ 
+   │ Help: use `This::helper()`
+───╯

@@ -1,0 +1,15 @@
+---
+source: crates/backseat-sema/tests/memoize.rs
+expression: "Analyzed::new(grow).rendered()"
+---
+[E0044] Error: compile-time evaluation is nested more than 64 levels deep
+   ╭─[ memoize.bs:6:5 ]
+   │
+ 6 │     comptime same_type(Memoize(Grow)(I32), I32)
+   │     ─────────────────────┬─────────────────────  
+   │                          ╰─────────────────────── evaluated at compile time here
+   │ 
+   │ Help: a function evaluated at compile time evaluates further compile-time code
+   │ 
+   │ Note: nesting: main → Memoize(Grow) → Memoize(Grow) → … → Memoize(Grow) (65 levels)
+───╯

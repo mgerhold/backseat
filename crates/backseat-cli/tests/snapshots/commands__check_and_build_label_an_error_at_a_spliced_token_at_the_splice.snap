@@ -1,0 +1,19 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: error
+---
+[E0005] Error: cannot find `x` in this file
+   ╭─[ spliced.bs:5:44 ]
+   │
+ 4 │     comptime {
+   │     ────┬───  
+   │         ╰───── injected by this compile-time block
+ 5 │         inject(`{ function seen() ~> I32 { $(field_name(This, 0)) } }`);
+   │         ───────────────────────────────┬──────────────┬────────────────  
+   │                                        ╰───────────────────────────────── injected here
+   │                                                       │                  
+   │                                                       ╰────────────────── not declared
+   │ 
+   │ Note: `x` is a field of `P`; a static function has no object whose fields it could read
+───╯
+Error: could not compile `spliced.bs` due to 1 error

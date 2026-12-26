@@ -1,0 +1,11 @@
+class Outer {
+    inner: class {
+        x: I32;
+    };
+
+    other: class { };
+}
+
+function main() ~> I32 {
+    comptime field_count(FieldType(Outer, 0))
+}

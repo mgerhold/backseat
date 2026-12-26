@@ -1,0 +1,35 @@
+# The naming convention for the members of a class and for a parameter of type `Type` (`E0055`,
+# decision 0020-classes-and-type-values, §10, §15): a class is uppercase, a field and a static
+# function that does not return `Type` are lowercase, and a parameter of type `Type` is uppercase
+# (#341).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "class `point` must start with an uppercase letter"
+line = 1
+column = 7
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "field `X` must start with a lowercase letter"
+line = 2
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "static function `Make` must start with a lowercase letter"
+line = 4
+column = 14
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "parameter `t` of type `Type` must start with an uppercase letter"
+line = 9
+column = 15
