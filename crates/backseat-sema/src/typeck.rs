@@ -147,7 +147,7 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                 Some(
                     Definition::BuiltinType(_)
                     | Definition::Class(_)
-                    | Definition::AnonymousThis(_),
+                    | Definition::AnonymousSelf(_),
                 ) => Type::Type,
                 Some(Definition::ExternFunction(function)) => Type::ExternFunction(function),
                 // A binding used at runtime is reported by `check_body`. The
@@ -214,7 +214,7 @@ pub(crate) fn intrinsic_callee(db: &Database, callee: ExprId) -> Option<Intrinsi
             | Definition::ExternFunction(_)
             | Definition::BuiltinType(_)
             | Definition::Class(_)
-            | Definition::AnonymousThis(_)
+            | Definition::AnonymousSelf(_)
             | Definition::Binding(_)
             | Definition::Param(_),
         )

@@ -1,7 +1,7 @@
 class Point {
     x: I32;
 
-    function origin() ~> This {
+    function origin() ~> Self {
         0
     }
 }

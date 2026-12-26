@@ -1,4 +1,4 @@
-# `This` names the enclosing class and is unknown outside a class (`E0006` with a note,
+# `Self` names the enclosing class and is unknown outside a class (`E0006` with a note,
 # decision 0020-classes-and-type-values, §5).
 
 [compile]
@@ -7,6 +7,6 @@ outcome = "failure"
 [[diagnostics]]
 severity = "error"
 code = "E0006"
-message = "unknown type `This`"
+message = "unknown type `Self`"
 line = 1
 column = 15

@@ -223,8 +223,8 @@ cases! {
 
     /// The reference program of decision 0021, §15, before and after.
     decision_example_reference_program:
-        "class Point {\n    x: I32;\n\n    comptime {\n        inject(`{ function seen() ~> I32 { $(field_count(This)) } }`);\n    }\n\n    y: I32;\n}\n\nfunction main() ~> I32 {\n    Point::seen()\n}\n"
-        => "class Point {\n    x: I32;\n\n    comptime {\n        inject(`{\n            function seen() ~> I32 {\n                $(field_count(This))\n            }\n        }`);\n    }\n\n    y: I32;\n}\n\nfunction main() ~> I32 {\n    Point::seen()\n}\n";
+        "class Point {\n    x: I32;\n\n    comptime {\n        inject(`{ function seen() ~> I32 { $(field_count(Self)) } }`);\n    }\n\n    y: I32;\n}\n\nfunction main() ~> I32 {\n    Point::seen()\n}\n"
+        => "class Point {\n    x: I32;\n\n    comptime {\n        inject(`{\n            function seen() ~> I32 {\n                $(field_count(Self))\n            }\n        }`);\n    }\n\n    y: I32;\n}\n\nfunction main() ~> I32 {\n    Point::seen()\n}\n";
     /// The example "A spliced name" of decision 0021, §15.
     decision_example_spliced_name:
         "function mirror(T: Type) ~> TokenSequence {\n    `{ $(field_name(T, 0)): I32; function $(field_name(T, 0))() ~> I32 { 0 } }`\n}\n"
@@ -618,7 +618,7 @@ const REFLECT_COMPRESSED: &str = "class Point {
     x: I32;
 
     comptime {
-        inject(`{ function seen() ~> I32 { $(field_count(This)) } }`);
+        inject(`{ function seen() ~> I32 { $(field_count(Self)) } }`);
     }
 
     y: I32;
@@ -672,12 +672,12 @@ class Q {
     }
 
     function twice() ~> I32 {
-        This::helper()
+        Self::helper()
     }
 }
 ",
     "class Point {
-    function origin() ~> This {
+    function origin() ~> Self {
         0
     }
 }
@@ -707,7 +707,7 @@ function main() ~> I32 {
 const DECISION_0021_EXAMPLES: &[&str] = &[
     "class Point {
     comptime {
-        This::later();
+        Self::later();
     }
 
     function later() ~> I32 {
@@ -717,7 +717,7 @@ const DECISION_0021_EXAMPLES: &[&str] = &[
 ",
     "class Point {
     comptime {
-        This::seen();
+        Self::seen();
     }
 
     comptime {
@@ -730,11 +730,11 @@ const DECISION_0021_EXAMPLES: &[&str] = &[
 
     comptime {
         inject(`{ y: I32; }`);
-        FieldType(This, 5);
+        FieldType(Self, 5);
     }
 
     comptime {
-        inject(`{ function count() ~> I32 { $(field_count(This)) } }`);
+        inject(`{ function count() ~> I32 { $(field_count(Self)) } }`);
     }
 }
 ",
@@ -742,8 +742,8 @@ const DECISION_0021_EXAMPLES: &[&str] = &[
     a: Nope;
 
     comptime {
-        inject(`{ function size() ~> I32 { $(field_count(This)) } }`);
-        FieldType(This, 0);
+        inject(`{ function size() ~> I32 { $(field_count(Self)) } }`);
+        FieldType(Self, 0);
     }
 }
 ",
@@ -751,7 +751,7 @@ const DECISION_0021_EXAMPLES: &[&str] = &[
     x: I32;
 
     comptime {
-        inject(`{ function seen() ~> I32 { $(field_name(This, 0)) } }`);
+        inject(`{ function seen() ~> I32 { $(field_name(Self, 0)) } }`);
     }
 }
 ",
@@ -792,13 +792,13 @@ fn decision_examples_are_formatted_idempotently() {
         inject(`{
             y: I32;
         }`);
-        FieldType(This, 5);
+        FieldType(Self, 5);
     }
 
     comptime {
         inject(`{
             function count() ~> I32 {
-                $(field_count(This))
+                $(field_count(Self))
             }
         }`);
     }
@@ -864,7 +864,7 @@ const TEMPLATES: &[&[&str]] = &[
         "$(",
         "field_count",
         "(",
-        "This",
+        "Self",
         ")",
         ")",
         "}",

@@ -5,7 +5,7 @@ expression: analyzed.rendered()
 [E0048] Error: a type can only be used as a value at compile time
     ╭─[ factories.bs:4:13 ]
     │
-  4 │             This;
+  4 │             Self;
     │             ──┬─  
     │               ╰─── used as a value at runtime here
     │ 

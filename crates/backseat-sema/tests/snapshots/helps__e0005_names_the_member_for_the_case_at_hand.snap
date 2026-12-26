@@ -9,7 +9,7 @@ expression: analyzed.rendered()
    │         ───┬──  
    │            ╰──── not declared
    │ 
-   │ Help: use `This::helper(…)`
+   │ Help: use `Self::helper(…)`
 ───╯
 
 [E0005] Error: cannot find `helper` in this file

@@ -5,7 +5,7 @@ expression: error
 [E0059] Error: no static function `later` in class `Point`
    ╭─[ written.bs:3:15 ]
    │
- 3 │         This::later();
+ 3 │         Self::later();
    │               ──┬──  
    │                 ╰──── not a static function of `Point`
    │ 

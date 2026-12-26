@@ -2,7 +2,7 @@
 //! 0020-classes-and-type-values, §1, §3–§6, §9, §13, §15; issue #333): classes and their members
 //! in the namespace (`E0004`), class types and their handles, fields and their sites, static
 //! functions (lookup, checking, results at runtime and at compile time, qualified names, `E0048`,
-//! static `main`, the program table), `This`, class values (`E0058`) and calling a class
+//! static `main`, the program table), `Self`, class values (`E0058`) and calling a class
 //! (`E0011`); class-level compile-time blocks are tested in `class_blocks.rs`. ASTs are built by
 //! parsing and lowering source text; rendered diagnostics are compared with reviewed `insta`
 //! snapshots in `tests/snapshots/`.
@@ -263,12 +263,12 @@ fn each_class_has_a_type_handle_keyed_by_its_declaration() {
 
 #[test]
 fn a_field_may_have_any_type() {
-    // `This`, the class itself, another class, `Type` and built-in types (decision 0020 §3).
+    // `Self`, the class itself, another class, `Type` and built-in types (decision 0020 §3).
     // A class that contains itself is `E0061` once, at its first field on the cycle (decision
     // 0022-factories-and-identity, §5), which does not change the field types.
     let analyzed = Analyzed::new(
         "class Other { }\n\
-         class Point { a: This; b: Point; c: Other; d: Type; e: I32; f: TokenSequence; }\n\
+         class Point { a: Self; b: Point; c: Other; d: Type; e: I32; f: TokenSequence; }\n\
          function main() ~> I32 { 0 }\n",
     );
     assert_eq!(analyzed.codes(), ["E0061"]);
@@ -397,7 +397,7 @@ fn a_plain_name_inside_a_class_does_not_find_its_members() {
         "function helper() ~> I32 { 1 }\n\
          class Counter {\n    function helper() ~> I32 { 2 }\n    \
          function outer() ~> I32 { helper() }\n    \
-         function inner() ~> I32 { This::helper() }\n}\n\
+         function inner() ~> I32 { Self::helper() }\n}\n\
          class Lonely {\n    function helper2() ~> I32 { 3 }\n    \
          function f() ~> I32 { helper2() }\n}\n\
          function main() ~> I32 { Counter::outer() }\n",
@@ -407,7 +407,7 @@ fn a_plain_name_inside_a_class_does_not_find_its_members() {
         analyzed.reported(),
         [("E0005", "cannot find `helper2` in this file", (9, 27))]
     );
-    assert_eq!(analyzed.single().help(), ["use `This::helper2()`"]);
+    assert_eq!(analyzed.single().help(), ["use `Self::helper2()`"]);
     let outer = analyzed.static_function("Counter", "outer");
     let inner = analyzed.static_function("Counter", "inner");
     assert_eq!(analyzed.db.interpret(outer).unwrap(), Ok(Value::I32(1)));
@@ -419,7 +419,7 @@ fn a_plain_name_inside_a_class_does_not_find_its_members() {
 fn a_static_function_is_checked_like_a_module_level_function() {
     let analyzed = Analyzed::new(
         "class P {\n    function f(x: I32) ~> Unit {\n        x\n    }\n    \
-         function g() ~> I32 {\n        This::f(unit);\n        1\n    }\n}\n\
+         function g() ~> I32 {\n        Self::f(unit);\n        1\n    }\n}\n\
          function main() ~> I32 { P::g() }\n",
     );
     assert_eq!(analyzed.codes(), ["E0012", "E0012"]);
@@ -430,7 +430,7 @@ fn a_static_function_is_checked_like_a_module_level_function() {
 #[test]
 fn static_functions_give_the_same_results_at_runtime_and_at_compile_time() {
     let analyzed = Analyzed::new(
-        "class Point {\n    function seen() ~> I32 { This::helper() }\n    \
+        "class Point {\n    function seen() ~> I32 { Self::helper() }\n    \
          function helper() ~> I32 { 20 }\n}\n\
          function runtime() ~> I32 { Point::seen() }\n\
          function compile_time() ~> I32 { comptime Point::seen() }\n\
@@ -471,8 +471,8 @@ fn static_functions_are_named_qualified() {
 #[test]
 fn a_static_return_type_that_calls_its_own_function_is_a_cycle() {
     // Regression test for #354, with the static function named qualified (#333), through its
-    // class and through `This`.
-    for text in ["P::Make()", "This::Make()"] {
+    // class and through `Self`.
+    for text in ["P::Make()", "Self::Make()"] {
         let analyzed = Analyzed::new(&format!(
             "class P {{ function Make() ~> {text} {{ I32 }} }}\n\
              function main() ~> I32 {{ 0 }}\n"
@@ -563,18 +563,18 @@ fn static_functions_are_numbered_at_their_class_position() {
     insta::assert_snapshot!(program.dump());
 }
 
-// --- `This` --------------------------------------------------------------------------------
+// --- `Self` --------------------------------------------------------------------------------
 
 #[test]
-fn this_denotes_the_enclosing_class_everywhere_inside_it() {
-    // In a field type, a header, a body as a type value and on the left of `::`; `This` is
-    // looked up before a parameter named `This`, whose declaration is `E0055` but otherwise
+fn self_denotes_the_enclosing_class_everywhere_inside_it() {
+    // In a field type, a header, a body as a type value and on the left of `::`; `Self` is
+    // looked up before a parameter named `Self`, whose declaration is `E0055` but otherwise
     // checked normally (decision 0020-classes-and-type-values, §5).
     let analyzed = Analyzed::new(
         "function Id(T: Type) ~> Type { T }\n\
-         class Point {\n    me: This;\n    other: Id(This);\n    \
-         function Me() ~> Type { This }\n    \
-         function seen(This: I32) ~> I32 { This::one() }\n    \
+         class Point {\n    me: Self;\n    other: Id(Self);\n    \
+         function Me() ~> Type { Self }\n    \
+         function seen(Self: I32) ~> I32 { Self::one() }\n    \
          function one() ~> I32 { 1 }\n}\n\
          function main() ~> I32 { Point::seen(5) }\n",
     );
@@ -585,7 +585,7 @@ fn this_denotes_the_enclosing_class_everywhere_inside_it() {
             ("E0061", "class `Point` contains itself", (3, 9)),
             (
                 "E0055",
-                "the name `This` is reserved for the enclosing class",
+                "the name `Self` is reserved for the enclosing class",
                 (6, 19)
             )
         ]
@@ -606,23 +606,23 @@ fn this_denotes_the_enclosing_class_everywhere_inside_it() {
 }
 
 #[test]
-fn this_outside_every_class_is_reported_with_a_note() {
+fn self_outside_every_class_is_reported_with_a_note() {
     let analyzed = Analyzed::new(
-        "function f(x: This) ~> I32 { This; 0 }\n\
-         function main() ~> I32 { This::g() }\n",
+        "function f(x: Self) ~> I32 { Self; 0 }\n\
+         function main() ~> I32 { Self::g() }\n",
     );
     assert_eq!(
         analyzed.reported(),
         [
-            ("E0006", "unknown type `This`", (1, 15)),
-            ("E0005", "cannot find `This` in this file", (1, 30)),
-            ("E0006", "unknown type `This`", (2, 26)),
+            ("E0006", "unknown type `Self`", (1, 15)),
+            ("E0005", "cannot find `Self` in this file", (1, 30)),
+            ("E0006", "unknown type `Self`", (2, 26)),
         ]
     );
     for diagnostic in analyzed.db.diagnostics().unwrap() {
         assert_eq!(
             diagnostic.notes(),
-            ["`This` is only available inside a class"]
+            ["`Self` is only available inside a class"]
         );
     }
     insta::assert_snapshot!(analyzed.rendered());
@@ -632,9 +632,9 @@ fn this_outside_every_class_is_reported_with_a_note() {
 
 #[test]
 fn a_class_type_in_a_signature_is_a_class_value() {
-    // The examples of decision 0020, §9: `origin() ~> This` at 2:26 and `f(p: Point)` at 1:15.
+    // The examples of decision 0020, §9: `origin() ~> Self` at 2:26 and `f(p: Point)` at 1:15.
     let analyzed = Analyzed::new(
-        "class Point {\n    function origin() ~> This {\n        0\n    }\n}\n\
+        "class Point {\n    function origin() ~> Self {\n        0\n    }\n}\n\
          function main() ~> I32 { 0 }\n",
     );
     assert_eq!(

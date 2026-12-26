@@ -1,6 +1,6 @@
 function Counter() ~> Type {
     class {
-        a: This::Same();
+        a: Self::Same();
 
         function Same() ~> Type {
             I32

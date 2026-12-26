@@ -178,7 +178,7 @@ fn blocks_of_the_file_and_of_classes_run_in_source_order() {
 const WRITTEN_AFTER: &str = "\
 class Point {
     comptime {
-        This::later();
+        Self::later();
     }
 
     function later() ~> I32 {
@@ -284,7 +284,7 @@ fn a_field_type_diagnostic_that_a_block_kept_is_reported_once() {
 
 #[test]
 fn a_path_through_the_class_name_sees_the_same_state() {
-    let analyzed = Analyzed::new(&WRITTEN_AFTER.replace("This::later", "Point::later"));
+    let analyzed = Analyzed::new(&WRITTEN_AFTER.replace("Self::later", "Point::later"));
     let diagnostic = analyzed.single();
     assert_eq!(analyzed.labels(diagnostic).0, (3, 16));
     assert_eq!(diagnostic.help(), ["move it before the block"]);
@@ -295,7 +295,7 @@ fn a_static_function_injected_by_a_later_block_is_e0059_with_the_later_block_hin
     let analyzed = Analyzed::new(
         "class Point {
     comptime {
-        This::seen();
+        Self::seen();
     }
 
     comptime {
@@ -340,11 +340,11 @@ fn a_kept_e0059_from_a_function_gets_the_hint_and_the_needed_label() {
     let analyzed = Analyzed::new(
         "class Point {
     function helper() ~> I32 {
-        This::later()
+        Self::later()
     }
 
     comptime {
-        This::helper();
+        Self::helper();
     }
 
     function later() ~> I32 {
@@ -379,7 +379,7 @@ fn a_kept_diagnostic_about_a_field_gets_the_note_of_the_constructed_program() {
     // `y` is a field written after the block: no order hint (it is no static function), but the
     // ordinary note of the constructed program (owner preference 4 on #336).
     let analyzed = Analyzed::new(
-        "class P {\n    comptime {\n        This::y();\n    }\n    y: I32;\n}\n\
+        "class P {\n    comptime {\n        Self::y();\n    }\n    y: I32;\n}\n\
          function main() ~> I32 { 0 }\n",
     );
     let diagnostic = analyzed.single();
@@ -401,11 +401,11 @@ fn a_failed_block_counts_as_finished() {
 
     comptime {
         inject(`{ y: I32; }`);
-        FieldType(This, 5);
+        FieldType(Self, 5);
     }
 
     comptime {
-        inject(`{ function count() ~> I32 { $(field_count(This)) } }`);
+        inject(`{ function count() ~> I32 { $(field_count(Self)) } }`);
     }
 }
 
@@ -482,10 +482,10 @@ fn members_are_inserted_after_the_block_and_its_earlier_injections() {
 }
 
 #[test]
-fn this_in_an_injected_member_denotes_the_class() {
+fn self_in_an_injected_member_denotes_the_class() {
     let analyzed = Analyzed::new(
         "class P {\n    comptime {\n        \
-         inject(`{ function one() ~> I32 { 1 } function two() ~> I32 { This::one() } }`);\n    \
+         inject(`{ function one() ~> I32 { 1 } function two() ~> I32 { Self::one() } }`);\n    \
          }\n}\nfunction main() ~> I32 { P::two() }\n",
     );
     analyzed.assert_builds();
@@ -674,7 +674,7 @@ fn an_injection_that_repeats_an_earlier_injection_of_the_run_rolls_back() {
 #[test]
 fn a_member_written_after_a_rolled_back_injection_is_no_duplicate() {
     let analyzed = Analyzed::new(
-        "class P {\n    comptime {\n        inject(`{ y: I32; }`);\n        FieldType(This, 3);\n    }\n\
+        "class P {\n    comptime {\n        inject(`{ y: I32; }`);\n        FieldType(Self, 3);\n    }\n\
          \n    y: I32;\n}\nfunction count() ~> I32 { comptime field_count(P) }\n\
          function main() ~> I32 { 0 }\n",
     );
@@ -808,7 +808,7 @@ fn members_injected_by_a_rolled_back_block_are_still_reported() {
     let analyzed = Analyzed::new(
         "class Q {\n    comptime {\n        \
          inject(`{ wrong: Nope; function Worse() ~> I32 { gone() } }`);\n        \
-         FieldType(This, 7);\n    }\n}\nfunction main() ~> I32 { 0 }\n",
+         FieldType(Self, 7);\n    }\n}\nfunction main() ~> I32 { 0 }\n",
     );
     assert_eq!(analyzed.codes(), ["E0006", "E0055", "E0005", "E0056"]);
     assert!(analyzed.rolled_back(0));

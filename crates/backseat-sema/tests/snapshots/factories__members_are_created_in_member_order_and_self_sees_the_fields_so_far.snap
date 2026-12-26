@@ -5,7 +5,7 @@ expression: analyzed.rendered()
 [E0056] Error: field index 1 is out of range for `class@2:5`, which has 1 field so far
    ╭─[ factories.bs:4:28 ]
    │
- 4 │         b: FieldType(This, 1);
+ 4 │         b: FieldType(Self, 1);
    │                            ┬  
    │                            ╰── out of range
    │ 

@@ -1,11 +1,11 @@
 // SYNTAX TEST "source.backseat" "splices in token sequences"
 
 comptime {
-    inject(`{ x: $(field_count(This)); }`);
+    inject(`{ x: $(field_count(Self)); }`);
 //               ^^ punctuation.section.embedded.splice.begin.backseat
 //               ^^^^^^^^^^^^^^^^^^^^ meta.embedded.token-sequence.backseat meta.embedded.splice.backseat
 //                 ^^^^^^^^^^^ support.function.builtin.backseat
-//                             ^^^^ variable.language.this.backseat
+//                             ^^^^ variable.language.self.backseat
 //                                 ^ - punctuation.section.embedded.splice.end.backseat
 //                                  ^ punctuation.section.embedded.splice.end.backseat
 //                                   ^ - meta.embedded.splice.backseat

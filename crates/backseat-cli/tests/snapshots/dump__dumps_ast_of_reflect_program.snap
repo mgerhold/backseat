@@ -29,7 +29,7 @@ file @ file #0 0..228
                 token: SpliceOpen "$(" @ 113..115
                 token: Ident "field_count" @ 115..126
                 token: LParen "(" @ 126..127
-                token: Ident "This" @ 127..131
+                token: Ident "Self" @ 127..131
                 token: RParen ")" @ 131..132
                 token: RParen ")" @ 132..133
                 token: Whitespace "\n            " @ 133..146
@@ -39,7 +39,7 @@ file @ file #0 0..228
                   expression: expr3 call @ 115..132
                     callee: expr1 name "field_count" @ 115..126
                     arguments: list @ 126..132
-                      argument: expr2 name "This" @ 127..131
+                      argument: expr2 name "Self" @ 127..131
     function: fn1 @ 72..147 injected by comptime@4:5 at 5:9
       name: "seen" @ 81..85
       params: params1 @ 85..87

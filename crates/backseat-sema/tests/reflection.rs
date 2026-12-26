@@ -131,7 +131,7 @@ fn a_declared_function_takes_precedence_over_an_intrinsic() {
 fn an_index_beyond_the_fields_introduced_so_far_is_e0056_on_the_index() {
     // Decision 0019, §14: the rejected program.
     let analyzed = Analyzed::new(
-        "class P { x: I32; comptime { FieldType(This, 1); } y: I32; }\n\
+        "class P { x: I32; comptime { FieldType(Self, 1); } y: I32; }\n\
          function main() ~> I32 { 0 }\n",
     );
     let diagnostic = analyzed.single();
@@ -215,8 +215,8 @@ fn field_type_on_an_erroneous_field_fails_without_a_diagnostic_of_its_own() {
     a: Nope;
 
     comptime {
-        inject(`{ function size() ~> I32 { $(field_count(This)) } }`);
-        FieldType(This, 0);
+        inject(`{ function size() ~> I32 { $(field_count(Self)) } }`);
+        FieldType(Self, 0);
     }
 }
 
@@ -241,7 +241,7 @@ fn a_spliced_field_name_resolves_at_the_injection_site() {
     x: I32;
 
     comptime {
-        inject(`{ function seen() ~> I32 { $(field_name(This, 0)) } }`);
+        inject(`{ function seen() ~> I32 { $(field_name(Self, 0)) } }`);
     }
 }
 
@@ -271,7 +271,7 @@ function main() ~> I32 {
 #[test]
 fn a_field_type_that_depends_on_itself_is_e0041() {
     let analyzed =
-        Analyzed::new("class P { a: FieldType(This, 0); }\nfunction main() ~> I32 { 0 }\n");
+        Analyzed::new("class P { a: FieldType(Self, 0); }\nfunction main() ~> I32 { 0 }\n");
     let diagnostic = analyzed.single();
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0041");
     assert_eq!(analyzed.labels(diagnostic).0, (1, 14));
@@ -283,7 +283,7 @@ fn a_field_type_that_depends_on_itself_is_e0041() {
 fn a_field_type_that_asks_for_a_later_field_is_e0041_in_strict_order() {
     // Owner preference 1 on #336: fixing `b` first fixes `a`, which is in progress.
     let analyzed = Analyzed::new(
-        "class P {\n    a: FieldType(This, 1);\n    b: I32;\n}\nfunction main() ~> I32 { 0 }\n",
+        "class P {\n    a: FieldType(Self, 1);\n    b: I32;\n}\nfunction main() ~> I32 { 0 }\n",
     );
     let diagnostic = analyzed.single();
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0041");
@@ -371,7 +371,7 @@ fn field_sites_and_class_level_blocks_are_units_in_source_order() {
     // `a` is fixed when the walk reaches it, before the block runs; `dump bir --comptime` lists
     // the units in source order (decision 0021-reflection, §9).
     let analyzed = Analyzed::new(
-        "class P {\n    a: Pick(field_count(This));\n    comptime {\n        \
+        "class P {\n    a: Pick(field_count(Self));\n    comptime {\n        \
          inject(`{ b: I32; }`);\n    }\n}\n\
          function Pick(n: I32) ~> Type { I32 }\n\
          function main() ~> I32 { comptime same_type(FieldType(P, 0), I32) }\n",

@@ -265,7 +265,7 @@ class Point {
     x: I32;
 
     comptime {
-        inject(`{ function seen() ~> I32 { $(field_count(This)) } }`);
+        inject(`{ function seen() ~> I32 { $(field_count(Self)) } }`);
     }
 
     y: I32;
@@ -276,7 +276,7 @@ function main() ~> I32 {
 }
 ```
 
-The compile-time block sees the field `x`, which is written before it, but not `y`, so `field_count(This)` is 1. The block splices that value into the static function `seen`, which it injects into `Point`. Expected workflow:
+The compile-time block sees the field `x`, which is written before it, but not `y`, so `field_count(Self)` is 1. The block splices that value into the static function `seen`, which it injects into `Point`. Expected workflow:
 
 ```sh
 backseat build examples/reflect.bs

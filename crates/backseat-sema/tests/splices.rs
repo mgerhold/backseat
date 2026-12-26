@@ -546,11 +546,11 @@ function main() ~> I32 {
 }
 
 #[test]
-fn this_in_a_splice_denotes_the_class() {
+fn self_in_a_splice_denotes_the_class() {
     let analyzed = analyze(
         "class Point {
     function name() ~> TokenSequence {
-        `{ $(This) }`
+        `{ $(Self) }`
     }
 
     function five() ~> I32 {

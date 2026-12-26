@@ -17,7 +17,7 @@
 //!   signature) and names whose type has an error are not checked. A type
 //!   that depends on a parameter is not known statically and is not checked
 //!   either (owner preference 1 on #334).
-//! - **`This`:** declaring anything named `This` is `E0055` with its own
+//! - **`Self`:** declaring anything named `Self` is `E0055` with its own
 //!   message, also an extern function.
 //!
 //! The diagnostics are independent of the other checks: they are not part
@@ -33,12 +33,12 @@ use backseat_diagnostics::Diagnostic;
 use backseat_syntax::SyntaxKind;
 
 use crate::database::{Database, FunctionSignature};
-use crate::scope::{THIS, anonymous_class_of, class_of, outermost_decl};
+use crate::scope::{SELF, anonymous_class_of, class_of, outermost_decl};
 use crate::ty::Type;
 use crate::typeck::describe;
 
 /// Code of the diagnostic for a name that violates the naming convention or
-/// declares `This`.
+/// declares `Self`.
 const NAMING_CONVENTION: &str = "E0055";
 
 /// The help when the mechanical rename gives no valid name.
@@ -48,8 +48,8 @@ const CHOOSE_ANOTHER_NAME: &str = "choose another name";
 /// splice (owner preference 2 on #334).
 const FROM_SPLICE: &str = "the name comes from this splice";
 
-/// The note on `This`, which is reserved.
-const THIS_RESERVED: &str = "the name `This` is reserved for the enclosing class";
+/// The note on `Self`, which is reserved.
+const SELF_RESERVED: &str = "the name `Self` is reserved for the enclosing class";
 
 /// The case of a name, decided by its first character that is not `_`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,7 +69,7 @@ enum Rule {
     /// The name starts with a lowercase letter; the note gives the reason
     /// if the name's type decides it (owner preference 5 on #334).
     Lower(Option<String>),
-    /// The name's case is not checked; only `This` is reported.
+    /// The name's case is not checked; only `Self` is reported.
     Unchecked,
 }
 
@@ -128,7 +128,7 @@ fn check_function(db: &Database, id: FunctionId, diagnostics: &mut Vec<Diagnosti
     }
 }
 
-/// Checks the extern function `id`: its name only for `This`, since it is a
+/// Checks the extern function `id`: its name only for `Self`, since it is a
 /// C symbol, written verbatim (decision 0017-first-output-slice, §6), and
 /// its parameters.
 fn check_extern(db: &Database, id: ExternFunctionId, diagnostics: &mut Vec<Diagnostic>) {
@@ -324,12 +324,12 @@ fn with_article(described: &str) -> String {
 }
 
 /// The diagnostic `E0055` for the declared name `name`, described as
-/// `subject` (``class `point` ``), if it is `This` or violates `rule`.
+/// `subject` (``class `point` ``), if it is `Self` or violates `rule`.
 fn check_name(name: &Ident, subject: &str, rule: Rule) -> Option<Diagnostic> {
     let text = name.text();
     let span = name.provenance().span();
-    if text == THIS {
-        let diagnostic = Diagnostic::error(THIS_RESERVED)
+    if text == SELF {
+        let diagnostic = Diagnostic::error(SELF_RESERVED)
             .with_code(NAMING_CONVENTION)
             .with_help(CHOOSE_ANOTHER_NAME);
         let diagnostic = match span {
@@ -392,11 +392,11 @@ fn with_splice(name: &Ident, diagnostic: Diagnostic) -> Diagnostic {
 }
 
 /// Why the mechanical rename `renamed` of `name` is no valid name, if it is
-/// not: it is `This`, a keyword, or the name itself (a deciding character
+/// not: it is `Self`, a keyword, or the name itself (a deciding character
 /// without the other case).
 fn rename_problem(name: &Ident, renamed: &str) -> Option<String> {
-    if renamed == THIS {
-        return Some(format!("`{THIS}` is reserved for the enclosing class"));
+    if renamed == SELF {
+        return Some(format!("`{SELF}` is reserved for the enclosing class"));
     }
     if is_keyword(name, renamed) {
         return Some(format!("`{renamed}` is a keyword"));

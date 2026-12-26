@@ -10,6 +10,8 @@ Amended 2026-12-24 (owner preferences on [#336](https://github.com/mgerhold/back
 
 Amended 2026-12-24 (by [decision 0024](0024-milestone-3c-plan.md), [#364](https://github.com/mgerhold/backseat/issues/364), *accepted* 2026-12-25): a class is complete only after its event "class complete", raised when construction has passed its written members and blocks; the members that its hooks inject are added then, each hook in its own transaction. Until then its state follows [§10](#10-the-state-of-a-partially-built-class); "a class without blocks is complete from the start" holds only for a class to which no hook applies ([decision 0024 §9](0024-milestone-3c-plan.md#9-hooks), [§16](0024-milestone-3c-plan.md#16-conflicts-with-existing-decisions)). The other rules of this record stay valid.
 
+Amended 2026-12-26 (owner decision, [#379](https://github.com/mgerhold/backseat/issues/379), reverses [#156](https://github.com/mgerhold/backseat/issues/156)): the enclosing type is spelled `Self` and the instance receiver `self`, instead of `This` and `this` ([language design record §2.2](../language/language-design-decisions.md#22-receiver-syntax)). `Self` keeps exactly the rules that `This` had ([decision 0020 §5](0020-classes-and-type-values.md#5-self)): a name, not a keyword, reserved for the enclosing class, with the same diagnostics and codes. `This` is an ordinary name again, and `self` stays one until receivers come with instances (Milestone 5). The rules and examples of this record use the new spelling. The other rules of this record stay valid.
+
 ## Context
 
 Milestone 3b ([roadmap §5.2](../architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)) must show criterion **C3**: "Reflection observes the declarations introduced so far in a partially constructed class or module." Decision 0019 planned the surface (four intrinsics, splicing `$(…)`, sequential classes); decision 0020 fixed classes, `Type`, type positions, paths and the naming convention. This record decides the part that makes the reference program `examples/reflect.bs` run:
@@ -19,7 +21,7 @@ class Point {
     x: I32;
 
     comptime {
-        inject(`{ function seen() ~> I32 { $(field_count(This)) } }`);
+        inject(`{ function seen() ~> I32 { $(field_count(Self)) } }`);
     }
 
     y: I32;
@@ -115,7 +117,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017, 0019 and 0020: **acce
   - **Fields written later** (proposed): if the class has written fields after its first unfinished block ([§10](#10-the-state-of-a-partially-built-class)), the note ``a class is built in source order; fields written after `comptime@4:5` are not introduced yet`` names that block.
   - **Wording** (owner, #336 (3), 2026-12-24): the count is "has no fields" for 0, "has 1 field" and "has 2 fields" otherwise; "so far" is added only while the class is incomplete (it has a block that has not finished), so a complete class reads ``field index 2 is out of range for `P`, which has 2 fields``.
 - **A field whose type has an error** (owner #320 (6)): `FieldType` on a field whose fixed type is the error type (`a: Nope;`, a failed site, a cycle) **fails the evaluation without a diagnostic of its own**, and a block rolls back. Only the field's own error is shown. Proposed mechanism: the host returns `HostError::HasErrors`, which decisions 0010 §8 and 0014 §7 already define as a failure without a diagnostic. `field_count` still counts the field, and `field_name` still returns its name.
-- **Cycles** (owner #320 (review 1); mechanism proposed): fixing a field's type can request the type of a field that is being fixed (`class P { a: FieldType(This, 0); }`). The active stack of decision 0010 §7 gains the entry *fixing the type of field f*; a request for a field whose entry is on the stack closes a cycle. It is reported once as **`E0041`** ("compile-time evaluation depends on its own result"), with the primary label on the type position of the field that is first in source order and the chain of sites as the note (`cycle: type@1:14 → type@1:14`). The fields on the cycle get the error type.
+- **Cycles** (owner #320 (review 1); mechanism proposed): fixing a field's type can request the type of a field that is being fixed (`class P { a: FieldType(Self, 0); }`). The active stack of decision 0010 §7 gains the entry *fixing the type of field f*; a request for a field whose entry is on the stack closes a cycle. It is reported once as **`E0041`** ("compile-time evaluation depends on its own result"), with the primary label on the type position of the field that is first in source order and the chain of sites as the note (`cycle: type@1:14 → type@1:14`). The fields on the cycle get the error type.
 
 ### 3. The splice token
 
@@ -134,7 +136,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017, 0019 and 0020: **acce
 - **Context** (0019 §6; proposed wording): a splice has the context of **its literal**. It sees the bindings and parameters that the literal sees, under the same rules:
   - in a compile-time context (a block, the operand of `comptime`, a `comptime let` initializer), a `comptime` inside the splice is nested (`E0037`);
   - in a runtime context of a function, a parameter may be used in a splice (it is not a compile-time context, so `E0054` does not apply), and a `comptime let` binding used in it is `E0038`, except in compile-time-only functions (0019 §8);
-  - inside a class (a class-level block or a static function), `This` in a splice denotes the class (0020 §5).
+  - inside a class (a class-level block or a static function), `Self` in a splice denotes the class (0020 §5).
 - **Checking** (proposed): the splice's expression is type-checked with the literal's function or block. A literal reachable at runtime is still `E0048` (decision 0016 §2); its splices are not reported again.
 - **AST** (proposed): the literal node keeps its tokens (decision 0016 §1) and gains, for each splice, a child expression node with the splice's span; node names are chosen by the AST task. The AST dump shows the splices as children of the literal.
 
@@ -163,7 +165,7 @@ The table of 0019 §6, provisional until hygiene in Milestone 4:
 
 | Value | Spliced as | Error |
 | --- | --- | --- |
-| `I32`, 0 or more | one integer literal token in decimal, without separators: `$(field_count(This))` with 1 field gives `1` | — |
+| `I32`, 0 or more | one integer literal token in decimal, without separators: `$(field_count(Self))` with 1 field gives `1` | — |
 | `I32`, negative | — | `E0057` at evaluation: the language has no unary minus |
 | `TokenSequence` | its tokens, as they are (concatenation), trivia included; each keeps its origin ([§8](#8-provenance-of-spliced-tokens)) | — |
 | `Type` of a **named** type (a declared class, a built-in type) | one identifier token holding the type's name, resolved at the injection site like every injected name (decision 0016 §9) | — |
@@ -218,18 +220,18 @@ Decision 0014 §3 runs every block of the input in source order; decision 0019 �
 - **Fixing inside a transaction** (proposed): when a field's type is fixed during a block's run (an early request, or a field injected by that run), the record belongs to the block's transaction: it is kept when the block commits and discarded when it rolls back. After a rollback, construction fixes a written field again when it reaches it, in the program without the rolled-back injections. Whether a type that the discarded evaluation created is reused is record 3's question (the creation log and its reuse, #321).
 - **Kept diagnostics** (proposed; as 0016 §8 for blocks): fixing a field's type can request functions whose check fails because a name is not introduced yet. The record keeps the `E0005`, `E0006` and `E0059` diagnostics of those checks, and the hints of [§14](#14-names-that-are-not-introduced-yet) report them after the last block, with the secondary label ``needed when this type is fixed`` on the field's type position.
   - *Amended 2026-12-24* (owner, #336 (2)): the record keeps **every** diagnostic of the code that fixing the type requested (functions, header sites, nested evaluations), not only `E0005`, `E0006` and `E0059`; see [§14](#14-names-that-are-not-introduced-yet).
-- **Strict member order** (owner, #336 (1), 2026-12-24): fields are always fixed in member order. A field type that asks for the type of its own field or of a later field of the same class (`a: FieldType(This, 1);` before `b: I32;`) closes a cycle through the earlier field that is still being fixed: `E0041`, with the note naming the requested field's type position too, `cycle: type@2:8 → type@3:8 → type@2:8`.
+- **Strict member order** (owner, #336 (1), 2026-12-24): fields are always fixed in member order. A field type that asks for the type of its own field or of a later field of the same class (`a: FieldType(Self, 1);` before `b: I32;`) closes a cycle through the earlier field that is still being fixed: `E0041`, with the note naming the requested field's type position too, `cycle: type@2:8 → type@3:8 → type@2:8`.
 - **Static function headers** (0020 §7, unchanged): the sites in the headers of static functions are evaluated when the signature is first needed, as for module-level functions.
 - **Units** (0020 §13): the evaluation of a field site is the unit `type@L:C`; `dump bir --comptime` lists the units of field sites and of class-level blocks with the other units in source order.
 
 ### 10. The state of a partially built class
 
-- **One state per class** (proposed; 0019 §7): at each point of the construction, a declared class has one state, which every run sees alike, whether it names the class `This` or `Point`:
+- **One state per class** (proposed; 0019 §7): at each point of the construction, a declared class has one state, which every run sees alike, whether it names the class `Self` or `Point`:
   - its **written members up to its first block that has not finished**, all written members if there is none;
   - plus the members injected by its **committed** blocks and, while one of its blocks runs, by that run so far.
 
   The state only grows. A class without blocks is complete from the start (0019 §7). After the last block, every class is complete. A written member that is a duplicate is never part of the state ([§12](#12-duplicates-in-a-class)).
-- **Seen from its own blocks** (0019 §7, owner #320 (2)): while a class-level block runs, its class has the members written before it plus earlier injections, which is the **sequential rule**. It covers **all members**, static functions too: a path `This::later()` or `Point::later()` to a static function written after the running block finds nothing, `E0059` ([§14](#14-names-that-are-not-introduced-yet)).
+- **Seen from its own blocks** (0019 §7, owner #320 (2)): while a class-level block runs, its class has the members written before it plus earlier injections, which is the **sequential rule**. It covers **all members**, static functions too: a path `Self::later()` or `Point::later()` to a static function written after the running block finds nothing, `E0059` ([§14](#14-names-that-are-not-introduced-yet)).
 - **Seen from its field types:** a field's type is fixed in the state at that point, so a field before the first block sees the written members up to that block, also those after the field; fields after a block see that block's injections.
 - **Seen from elsewhere** (0019 §7): a module-level block written before `class P`, a block of another class, or a function checked during either, sees `P` in its current state: `P` with the members up to its first block before that block runs, and more after.
 - **Field types** of the members in the state are fixed or fixed on request ([§9](#9-construction-order)).
@@ -249,7 +251,7 @@ Decision 0014 §3 runs every block of the input in source order; decision 0019 �
 - **Position** (0019 §2): the members are inserted in their order **after the block and after the members that its run injected before**.
 - **Field types** (proposed): after inserting the members of one call, the host fixes the types of the inserted fields in member order ([§9](#9-construction-order)), as part of serving the call. A field's type position sees the class with all members of the call. An error in it (`E0006`, `E0007`, a failed site) is an error in injected code: it does not reject the call (decision 0014 §7); the field has the error type, and the diagnostic is reported with the constructed program, or kept in the block's outcome if the block rolls back (decision 0014 §7).
 - **`FuncId` order** (proposed; 0020 §4 left it to this record): during construction, a static function's `FuncId` is its arena index, as for every function (decision 0014 §6). The constructed program numbers its functions in declaration order: the declarations of the file root in order, and the static functions of a class at the class's position in **member order**, so an injected static function is numbered after the static functions before its block and before those after it. In the reference program, `Point::seen` is `fn0` and `main` is `fn1`.
-- **Provenance** (decision 0016 §4): injected members have `Provenance::Injected` with the class-level block, the `inject` call and their span ([§8](#8-provenance-of-spliced-tokens)). `This` in injected members denotes the class (0020 §5).
+- **Provenance** (decision 0016 §4): injected members have `Provenance::Injected` with the class-level block, the `inject` call and their span ([§8](#8-provenance-of-spliced-tokens)). `Self` in injected members denotes the class (0020 §5).
 
 ### 12. Duplicates in a class
 
@@ -288,7 +290,7 @@ A run that needs a member or declaration that construction has not introduced ye
 *Amended 2026-12-24* (owner, #336 (2) and (4)), replacing the list `E0005`, `E0006`, `E0059` and the case "Otherwise" below:
 
 - **Keep all** (#336 (2)): every diagnostic of code that a block requested (the check of its body, the functions whose BIR its run requested, header sites, nested evaluations and field types) or that fixing a field's type requested is kept, and reported after the last block with the label "needed when this compile-time block runs" on the block's `comptime` or "needed when this type is fixed" on the field's type position, unless the analysis of the constructed program reports the same code at the same primary span. A block never fails silently; this covers, for example, an `E0056` that only exists while a class is incomplete.
-- **Rendered on the constructed program** (#336 (4)): a kept diagnostic gets the order hints below only if its name now denotes something of the expected kind, and it always gets the notes and helps that the constructed program would give, such as `` `y` is a field of `P`, not a static function `` or ``use `This::helper()` ``.
+- **Rendered on the constructed program** (#336 (4)): a kept diagnostic gets the order hints below only if its name now denotes something of the expected kind, and it always gets the notes and helps that the constructed program would give, such as `` `y` is a field of `P`, not a static function `` or ``use `Self::helper()` ``.
 - For `E0059`, the later block of the first case is a block of the class; the case "a module-level block that injected the class" cannot occur, because the left side of the path is then an unknown type (`E0006`).
 
 - **Kept** (proposed, extends decision 0016 §8): the outcome of a block that is not performed or fails, and the record of a field's type ([§9](#9-construction-order)), keep every `E0005`, `E0006` and `E0059` from the check of the block's body and from the checks of the functions that the run requested.
@@ -327,7 +329,7 @@ These rules amend [decision 0008 §4](0008-formatting-rules.md#4-function-declar
       comptime {
           inject(`{
               function seen() ~> I32 {
-                  $(field_count(This))
+                  $(field_count(Self))
               }
           }`);
       }
@@ -396,7 +398,7 @@ These rules amend [decision 0008 §4](0008-formatting-rules.md#4-function-declar
   | Element | Example | Scope |
   | --- | --- | --- |
   | Splice delimiters | `$(` and its `)` | `punctuation.section.embedded.splice.begin.backseat`, `…end.backseat` |
-  | Splice | `$(field_count(This))` | `meta.embedded.splice.backseat`, containing the Backseat rules |
+  | Splice | `$(field_count(Self))` | `meta.embedded.splice.backseat`, containing the Backseat rules |
 
 - **Balanced parentheses** (proposed): inside a splice, a rule for parentheses (`(` to `)`, including itself and `$self`) keeps the `)` of a call from ending the splice; a literal inside a splice nests through `$self`.
 - **Only in literals** (proposed): `$(` outside a literal is not highlighted as a splice; `$ (` is never one.
@@ -455,7 +457,7 @@ Each amended record has a dated note in its Status that links the section of thi
 
 | Code | Stage | Problem | Message | Primary label | Further labels, note, help | Example |
 | --- | --- | --- | --- | --- | --- | --- |
-| `E0056` | semantic, evaluation | field index out of range (new) | ``field index 2 is out of range for `Point`, which has 1 field so far``; ``field index 0 is out of range for `I32`, which has no fields`` | the index argument | call-stack labels, site label; note for non-classes: `only classes have fields`; note when fields are written later: ``a class is built in source order; fields written after `comptime@4:5` are not introduced yet`` | `class P { x: I32; comptime { FieldType(This, 1); } y: I32; }`, label at 1:46 |
+| `E0056` | semantic, evaluation | field index out of range (new) | ``field index 2 is out of range for `Point`, which has 1 field so far``; ``field index 0 is out of range for `I32`, which has no fields`` | the index argument | call-stack labels, site label; note for non-classes: `only classes have fields`; note when fields are written later: ``a class is built in source order; fields written after `comptime@4:5` are not introduced yet`` | `class P { x: I32; comptime { FieldType(Self, 1); } y: I32; }`, label at 1:46 |
 | `E0057` | semantic, type checking | a value whose type cannot be spliced (new) | ``a value of type `Unit` cannot be spliced into a token sequence`` | the splice `$(…)` | note: ``only `I32`, `TokenSequence` and named types can be spliced`` | ``inject(`{ function f() ~> Unit { $(unit) } }`)`` |
 | `E0057` | semantic, evaluation | a negative `I32` or an anonymous type spliced (new) | ``a negative value cannot be spliced: `-3` ``; ``the anonymous type `class@3:5` cannot be spliced: it has no name`` | the splice `$(…)` | call-stack labels, site label; help for `I32`: `the language has no unary minus yet` | `` `{ $(read_env(`{ N }`)) }` `` with `N=-3` |
 | `E0004` | injection; semantic, construction | a member injected into a class repeats a member introduced so far; a written member repeats an injected one (extended) | ``field `y` is declared more than once``; ``static function `seen` is defined more than once`` | the injected name: "injected again here"; the written name: "declared again here" | the first member: "first declared here" or "first injected here"; injection labels | [§12](#12-duplicates-in-a-class) |
@@ -467,7 +469,7 @@ Each amended record has a dated note in its Status that links the section of thi
 | `E0021` | syntax | `$(` outside a literal; an empty splice (new messages) | ``unexpected `$(` ``; ``expected an expression, found `)` `` | the token | help: ``a splice `$(…)` is only allowed inside a token-sequence literal`` | `function main() ~> I32 { $(1) }` |
 | `E0022` | syntax | unclosed splice (extended) | ``unclosed `$(` `` | the `$(`: "this splice is never closed" | help: ``add `)` to close the splice`` | `` `{ $(f( }` `` |
 | `E0023` | injection | a block, nested class, extern declaration or access modifier injected into a class (extended) | as decision 0016 §10 and 0020 §2 | as there | injection labels | ``class P { comptime { inject(`{ comptime { } }`); } }`` |
-| `E0041` | semantic, construction | the type of a field depends on itself (extended) | `compile-time evaluation depends on its own result` | the type position first in source order | note: ``cycle: type@1:14 → type@1:14`` | `class P { a: FieldType(This, 0); }` |
+| `E0041` | semantic, construction | the type of a field depends on itself (extended) | `compile-time evaluation depends on its own result` | the type position first in source order | note: ``cycle: type@1:14 → type@1:14`` | `class P { a: FieldType(Self, 0); }` |
 | `E0049` | semantic, evaluation | `inject` executed while a field's type is fixed (extended) | as decision 0016 §10 | as there | as there | `class P { x: Emit(); }` with `Emit` calling `inject` |
 
 - **No diagnostic of their own:** `FieldType` on a field whose type has an error ([§2](#2-errors-of-the-intrinsics), owner #320 (6)), and every failure through `HasErrors` or `Cycle` (decision 0014 §7).
@@ -499,8 +501,8 @@ injected_members = member , { member } ;               (* class-level block: fie
 **The reference program** `examples/reflect.bs`, in its formatted form ([§15](#15-formatting-and-highlighting)):
 
 1. **Lexer:** line 7 contains `$(` at 7:17; the splice runs to the `)` at 7:36.
-2. **Parsing:** the class has the members `x`, `comptime@4:5` and `y`. The literal's contents stay tokens; its splice is parsed as the call `field_count(This)`.
-3. **Construction** (§9): the root is `[class Point, main]`. The walk reaches `x` and fixes its type, the name `I32`. It reaches `comptime@4:5`: the body is checked (`This` is `Point`; the splice has type `I32`, which can be spliced; `inject` takes a `TokenSequence`), and it runs. The splice calls `Host::field_count(Point)`: `Point`'s state is `x`, so the value is `1`. `Host::splice` creates the sequence `function seen() ~> I32 { 1 }`, whose `1` has the span 7:17–7:36. `inject` parses one static function, finds no member `seen` so far, and inserts it after the block: `[x, comptime@4:5, seen, y]`. The block commits. The walk reaches `y` and fixes its type. `main` is skipped.
+2. **Parsing:** the class has the members `x`, `comptime@4:5` and `y`. The literal's contents stay tokens; its splice is parsed as the call `field_count(Self)`.
+3. **Construction** (§9): the root is `[class Point, main]`. The walk reaches `x` and fixes its type, the name `I32`. It reaches `comptime@4:5`: the body is checked (`Self` is `Point`; the splice has type `I32`, which can be spliced; `inject` takes a `TokenSequence`), and it runs. The splice calls `Host::field_count(Point)`: `Point`'s state is `x`, so the value is `1`. `Host::splice` creates the sequence `function seen() ~> I32 { 1 }`, whose `1` has the span 7:17–7:36. `inject` parses one static function, finds no member `seen` so far, and inserts it after the block: `[x, comptime@4:5, seen, y]`. The block commits. The walk reaches `y` and fixes its type. `main` is skipped.
 4. **Constructed program:** `Point::seen()` resolves to the injected `seen`, of type `() ~> I32`. `fn0` is `Point::seen` and `fn1` is `main` (§11).
 5. **Run:** exit status `1`; the differential run gives the same.
 
@@ -509,7 +511,7 @@ injected_members = member , { member } ;               (* class-level block: fie
 ```text
 class Point {
     comptime {
-        This::later();
+        Self::later();
     }
 
     function later() ~> I32 {
@@ -518,14 +520,14 @@ class Point {
 }
 ```
 
-The body of `comptime@2:5` is checked when the block starts; `Point`'s state is empty, so `This::later()` is `E0059` at 3:15, and the block is not performed. After the last block, `later` is a written static function of `Point`: the diagnostic gets the label "written after the block" at 6:14, the note and the help ``move it before the block``.
+The body of `comptime@2:5` is checked when the block starts; `Point`'s state is empty, so `Self::later()` is `E0059` at 3:15, and the block is not performed. After the last block, `later` is a written static function of `Point`: the diagnostic gets the label "written after the block" at 6:14, the note and the help ``move it before the block``.
 
 **A static function injected by a later block** (owner #320 (5)):
 
 ```text
 class Point {
     comptime {
-        This::seen();
+        Self::seen();
     }
 
     comptime {
@@ -544,16 +546,16 @@ class P {
 
     comptime {
         inject(`{ y: I32; }`);
-        FieldType(This, 5);
+        FieldType(Self, 5);
     }
 
     comptime {
-        inject(`{ function count() ~> I32 { $(field_count(This)) } }`);
+        inject(`{ function count() ~> I32 { $(field_count(Self)) } }`);
     }
 }
 ```
 
-The first block injects `y`; then `FieldType(This, 5)` fails with `E0056` at 6:25, ``field index 5 is out of range for `P`, which has 2 fields so far``. The block rolls back and `y` is detached. The block counts as finished, so the second block runs and sees `x` only: `count` returns `1`.
+The first block injects `y`; then `FieldType(Self, 5)` fails with `E0056` at 6:25, ``field index 5 is out of range for `P`, which has 2 fields so far``. The block rolls back and `y` is detached. The block counts as finished, so the second block runs and sees `x` only: `count` returns `1`.
 
 **`FieldType` on an erroneous field** (owner #320 (6)):
 
@@ -562,13 +564,13 @@ class P {
     a: Nope;
 
     comptime {
-        inject(`{ function size() ~> I32 { $(field_count(This)) } }`);
-        FieldType(This, 0);
+        inject(`{ function size() ~> I32 { $(field_count(Self)) } }`);
+        FieldType(Self, 0);
     }
 }
 ```
 
-Construction fixes `a`'s type: `Nope` is `E0006` at 2:8, and `a` has the error type. The block injects `size` (its splice gives `1`: `field_count` counts `a`), then `FieldType(This, 0)` fails without a diagnostic of its own, and the block rolls back. The only diagnostic is the `E0006`.
+Construction fixes `a`'s type: `Nope` is `E0006` at 2:8, and `a` has the error type. The block injects `size` (its splice gives `1`: `field_count` counts `a`), then `FieldType(Self, 0)` fails without a diagnostic of its own, and the block rolls back. The only diagnostic is the `E0006`.
 
 **A spliced name in injected code** (owner #320 (11)):
 
@@ -577,7 +579,7 @@ class P {
     x: I32;
 
     comptime {
-        inject(`{ function seen() ~> I32 { $(field_name(This, 0)) } }`);
+        inject(`{ function seen() ~> I32 { $(field_name(Self, 0)) } }`);
     }
 }
 ```

@@ -47,7 +47,7 @@ expression: analyzed.rendered()
 [E0055] Error: static function `make` must start with an uppercase letter
    ╭─[ naming.bs:5:14 ]
    │
- 5 │     function make() ~> Type { This }
+ 5 │     function make() ~> Type { Self }
    │              ──┬─  
    │                ╰─── expected an uppercase first letter
    │ 

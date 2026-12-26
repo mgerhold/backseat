@@ -9,7 +9,7 @@ class Point {
     comptime {
         inject(`{
             function seen() ~> I32 {
-                $(field_count(This))
+                $(field_count(Self))
             }
         }`);
     }
@@ -49,7 +49,7 @@ file @ file #0 0..228
                 token: SpliceOpen "$(" @ 113..115
                 token: Ident "field_count" @ 115..126
                 token: LParen "(" @ 126..127
-                token: Ident "This" @ 127..131
+                token: Ident "Self" @ 127..131
                 token: RParen ")" @ 131..132
                 token: RParen ")" @ 132..133
                 token: Whitespace "\n            " @ 133..146
@@ -59,7 +59,7 @@ file @ file #0 0..228
                   expression: expr3 call @ 115..132
                     callee: expr1 name "field_count" @ 115..126
                     arguments: list @ 126..132
-                      argument: expr2 name "This" @ 127..131
+                      argument: expr2 name "Self" @ 127..131
     field: field1 "y" @ 172..179
       type: type1 name "I32" @ 175..178
   function: fn0 @ 183..227

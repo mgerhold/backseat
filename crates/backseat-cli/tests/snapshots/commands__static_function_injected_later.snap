@@ -5,7 +5,7 @@ expression: error
 [E0059] Error: no static function `seen` in class `Point`
    ╭─[ later.bs:3:15 ]
    │
- 3 │         This::seen();
+ 3 │         Self::seen();
    │               ──┬─  
    │                 ╰─── not a static function of `Point`
    │ 

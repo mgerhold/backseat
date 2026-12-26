@@ -1,7 +1,7 @@
 function Pair(T: Type) ~> Type {
     class {
         a: T;
-        b: FieldType(This, 1);
+        b: FieldType(Self, 1);
     }
 }
 

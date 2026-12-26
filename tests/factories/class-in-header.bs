@@ -1,6 +1,6 @@
 function Make() ~> Type {
     class {
-        function f() ~> This {
+        function f() ~> Self {
             0
         }
     }

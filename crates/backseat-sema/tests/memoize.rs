@@ -560,7 +560,7 @@ fn a_memoized_result_is_not_recomputed_after_a_reflected_class_grows() {
         "function Count(n: I32) ~> Type {\n    class { }\n}\n\n\
          function Shape(T: Type) ~> Type {\n    class {\n        \
          a: Memoize(Count)(field_count(T));\n    }\n}\n\n\
-         class Point {\n    x: I32;\n\n    comptime {\n        Memoize(Shape)(This);\n        \
+         class Point {\n    x: I32;\n\n    comptime {\n        Memoize(Shape)(Self);\n        \
          inject(`{ y: I32; }`);\n    }\n}\n\n\
          function memoized() ~> I32 {\n    \
          comptime same_type(FieldType(Memoize(Shape)(Point), 0), Memoize(Count)(1))\n}\n\n\

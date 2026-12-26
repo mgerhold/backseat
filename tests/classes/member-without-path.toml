@@ -1,4 +1,4 @@
-# There is no member scope: a static function of the enclosing class is reached through `This::`
+# There is no member scope: a static function of the enclosing class is reached through `Self::`
 # (`E0005` with a help, decision 0020-classes-and-type-values, Examples, "Lookup inside a class";
 # #341).
 

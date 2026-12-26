@@ -5,7 +5,7 @@ expression: analyzed.rendered()
 [E0059] Error: no static function `later` in class `Point`
    ╭─[ class_blocks.bs:3:15 ]
    │
- 3 │         This::later();
+ 3 │         Self::later();
    │               ──┬──  
    │                 ╰──── not a static function of `Point`
    │ 
