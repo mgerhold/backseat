@@ -432,6 +432,8 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 > - **Every module may import every other module** for now; visibility is controlled only by `export` on declarations. Restricting module visibility later is an **accepted breaking change**, an exception to the principle that a form accepted now keeps its meaning.
 > - **No member access control until instances:** every member is usable wherever its class is visible (see the note in [§6](#6-classes-members-and-inheritance)).
 >
+> **Refined 2026-12-25** by [decision 0025](../decisions/0025-modules-imports-and-the-scheduler.md) ([#371](https://github.com/mgerhold/backseat/issues/371); *proposed*, pending the project owner's approval): the project file is `project.bs`, holding `project <name>;`; the modules are the `.bs` files below `src/` next to it, named by their paths (`src/geometry/shapes.bs` is `geometry::shapes`), and the entry point is `main` in `src/main.bs`.
+>
 > **Milestone 3c subset:** single-name imports and qualified paths, absolute from the root (`import shapes::Point;`, `shapes::Point::seen()`); `export` on functions, classes and extern functions; no globs, aliases, relative paths or re-exports. Module-level and exported `comptime let` come later. Editing another module is rejected by the host; there are no capability values yet.
 
 - Modules are **file-based** and form a hierarchy. Parent modules explicitly declare child modules and their visibility. *(Amended by decision 0024, see the note above.)*

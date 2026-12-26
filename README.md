@@ -113,7 +113,7 @@ function main() ~> I32 {
 }
 ```
 
-`build` writes the executable `hi` into the working directory, and `putchar` is resolved against the C library when it is linked:
+`build` writes the executable `hi` into the working directory, and `putchar` is resolved against the C library when it is linked (with Milestone 3c.1 the executable moves next to the source file, `examples/hi`, as proposed by [decision 0025](docs/decisions/0025-modules-imports-and-the-scheduler.md#2-selecting-the-mode)):
 
 ```sh
 cargo run -q -p backseat-cli -- build examples/hi.bs

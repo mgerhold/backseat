@@ -35,6 +35,8 @@ Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https
 
 Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](https://github.com/mgerhold/backseat/issues/321), approved by the project owner 2026-12-22): compile-time-only functions have no evaluation units; colliding unit names in copies of injected code get `#n`, numbered in injection order; the units of sites in static functions of anonymous types are named with their type, `class@3:5#1::comptime@4:20` ([§5](#5-evaluation-unit-and-results); [decision 0022 §9](0022-factories-and-identity.md#9-printing-and-numbering), [§10](0022-factories-and-identity.md#10-dumps)). The other rules of this record stay valid.
 
+Amended 2026-12-25 (by [decision 0025](0025-modules-imports-and-the-scheduler.md), [#371](https://github.com/mgerhold/backseat/issues/371), *proposed*, pending the project owner's approval): in a project, unit names are qualified by the module path (`a::comptime@5:1`) ([§5](#5-evaluation-unit-and-results)); a compile-time request into a module that is still being constructed is a cycle across modules, reported once as `E0041` with labels on the requests and the note ``cycle: a::comptime@5:1 → module b → b::comptime@5:1 → module a`` ([§7](#7-reentrancy-and-cycles); [decision 0025 §10](0025-modules-imports-and-the-scheduler.md#10-names-of-units-and-created-types), [§14](0025-modules-imports-and-the-scheduler.md#14-the-scheduler)).
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.

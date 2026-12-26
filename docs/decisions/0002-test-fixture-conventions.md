@@ -14,6 +14,8 @@ Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https
 
 Amended 2026-12-23 (approved by the project owner, [#110](https://github.com/mgerhold/backseat/issues/110), comment "Owner preferences"): the rule that programs run without network access is enforced. The `fixtures` target starts each program in new user and network namespaces with `unshare --user --map-root-user --net`; if they cannot be created, the fixture fails instead of running with network access. A harness-level trial shows that network access fails inside a fixture run; see §3.
 
+Amended 2026-12-25 (by [decision 0025](0025-modules-imports-and-the-scheduler.md), [#371](https://github.com/mgerhold/backseat/issues/371), *proposed*, pending the project owner's approval): multi-file fixtures ([§1](#1-location-and-layout), [§3](#3-expectation-kinds); [decision 0025 §16](0025-modules-imports-and-the-scheduler.md#16-multi-file-fixtures)). A multi-file fixture is a directory that contains `project.bs` and `src/`, plus a sibling `.toml` with the same stem; the kebab-case rule applies to the directory and the path above it, and the files inside follow the module naming of decision 0025 §4. Every expected diagnostic of a multi-file fixture has a `file` key, the path of its file relative to the fixture directory; the key is forbidden in single-file fixtures. The differential check is unchanged.
+
 ## Context
 
 [Development §7.1](../architecture/development.md#71-fixture-conventions) proposes `.bs` programs as the main end-to-end fixture format, with adjacent expectation files or fixture metadata, and requires the concrete convention to be defined in Milestone 0. Cargo does not discover the repository-level `tests/` directories without a test target or harness ([development §7](../architecture/development.md#7-testing-strategy)).
@@ -43,7 +45,7 @@ tests/codegen/answer.toml    # expectations
 
 A `.bs` file without a matching `.toml` file, or vice versa, is a harness error, so no fixture is silently skipped. Fixture names are lowercase kebab-case, and this is enforced: every component of the path relative to the fixture root (directories and file stem) consists of ASCII lowercase letters and digits, in words separated by single hyphens. A fixture with another name is a harness error that names the file. The test name is the path relative to `tests/` without extension, using `/` separators (e.g. `codegen/answer`).
 
-Multi-file fixtures (needed once modules and imports are implemented) are out of scope; their convention is added by a later decision record when the first such fixture is needed.
+Multi-file fixtures (needed once modules and imports are implemented) are out of scope; their convention is added by a later decision record when the first such fixture is needed. *Proposed 2026-12-25 by [decision 0025 §16](0025-modules-imports-and-the-scheduler.md#16-multi-file-fixtures):* a directory with `project.bs` and `src/` and a sibling `.toml` of the same stem, with a `file` key on every expected diagnostic.
 
 ### 2. Expectation format
 

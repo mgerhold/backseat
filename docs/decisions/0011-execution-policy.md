@@ -25,6 +25,8 @@ Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](h
 
 Amended 2026-12-25 (by [#373](https://github.com/mgerhold/backseat/issues/373), approved by the project owner in the review of [PR #376](https://github.com/mgerhold/backseat/pull/376)): the help of `E0042` reads "this may be endless recursion or a very long computation", because the language has no loops yet; it is revisited when loops are added ([§6](#6-diagnostics)).
 
+Amended 2026-12-25 (by [decision 0025](0025-modules-imports-and-the-scheduler.md), [#371](https://github.com/mgerhold/backseat/issues/371), *proposed*, pending the project owner's approval): the active stack continues across modules: a module constructed on demand inside a request counts each of its blocks as one level of `max_evaluation_nesting`, and `E0044`'s chain names the modules ([§1](#1-budgets); [decision 0025 §14](0025-modules-imports-and-the-scheduler.md#14-the-scheduler)).
+
 ## Context
 
 [Roadmap §4](../architecture/roadmap.md#4-milestone-2--compile-time-execution) asks for a minimal execution policy, instruction and call-depth budgets, and cancellation hooks suitable for IDE use. One of its acceptance criteria is that nonterminating evaluation is bounded by the configured budget and reports a recoverable diagnostic.
