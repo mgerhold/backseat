@@ -68,12 +68,12 @@ fn a_created_type_is_the_same_type_as_itself_and_has_its_fields() {
 }
 
 #[test]
-fn members_are_created_in_member_order_and_this_sees_the_fields_so_far() {
-    // `b: FieldType(This, 0)` sees `a` (decision 0022, Examples, creation order).
+fn members_are_created_in_member_order_and_self_sees_the_fields_so_far() {
+    // `b: FieldType(Self, 0)` sees `a` (decision 0022, Examples, creation order).
     let pair = "function Pair(T: Type) ~> Type {
     class {
         a: T;
-        b: FieldType(This, 0);
+        b: FieldType(Self, 0);
     }
 }
 ";
@@ -84,10 +84,10 @@ fn members_are_created_in_member_order_and_this_sees_the_fields_so_far() {
     analyzed.assert_builds();
     assert_eq!(analyzed.main(), Value::I32(1));
 
-    // `FieldType(This, 1)` in the second field is `E0056`: the type has 1 field so far.
+    // `FieldType(Self, 1)` in the second field is `E0056`: the type has 1 field so far.
     let analyzed = Analyzed::new(&format!(
         "{}function main() ~> I32 {{\n    comptime field_count(Pair(I32))\n}}\n",
-        pair.replace("FieldType(This, 0)", "FieldType(This, 1)")
+        pair.replace("FieldType(Self, 0)", "FieldType(Self, 1)")
     ));
     let diagnostic = analyzed.single();
     assert_eq!(
@@ -140,7 +140,7 @@ function main() ~> I32 {
     );
     assert_eq!(
         diagnostic.help(),
-        ["reach the class through `This`, for example `FieldType(This, 0)`"]
+        ["reach the class through `Self`, for example `FieldType(Self, 0)`"]
     );
     insta::assert_snapshot!(analyzed.rendered());
 
@@ -249,7 +249,7 @@ fn a_class_type_in_a_header_of_a_created_static_function_is_e0058_at_creation() 
     let analyzed = Analyzed::new(
         "function Make() ~> Type {
     class {
-        function f() ~> This {
+        function f() ~> Self {
             0
         }
     }
@@ -326,7 +326,7 @@ class B {
     a: A;
 }
 
-class Node { next: This; }
+class Node { next: Self; }
 
 function main() ~> I32 {
     0
@@ -360,7 +360,7 @@ function main() ~> I32 {
 #[test]
 fn a_cycle_through_a_factory_is_e0061() {
     let analyzed = Analyzed::new(&format!(
-        "{BOX}\nclass A {{\n    b: Box(This);\n}}\n\nfunction main() ~> I32 {{\n    0\n}}\n"
+        "{BOX}\nclass A {{\n    b: Box(Self);\n}}\n\nfunction main() ~> I32 {{\n    0\n}}\n"
     ));
     let diagnostic = analyzed.single();
     assert_eq!(diagnostic.message(), "class `A` contains itself");
@@ -379,7 +379,7 @@ fn a_created_type_that_contains_itself_fails_its_creation_with_e0061() {
     let analyzed = Analyzed::new(
         "function Make() ~> Type {
     class {
-        next: This;
+        next: Self;
     }
 }
 
@@ -478,11 +478,11 @@ function main() ~> I32 {
 }
 
 #[test]
-fn a_path_with_an_anonymous_this_in_a_field_type_is_e0023() {
+fn a_path_with_an_anonymous_self_in_a_field_type_is_e0023() {
     let analyzed = Analyzed::new(
         "function Make() ~> Type {
     class {
-        a: This::Same();
+        a: Self::Same();
 
         function Same() ~> Type {
             I32
@@ -505,9 +505,9 @@ function main() ~> I32 {
 }
 
 #[test]
-fn paths_with_an_anonymous_this_in_static_function_bodies_are_valid() {
+fn paths_with_an_anonymous_self_in_static_function_bodies_are_valid() {
     // Decision 0022, Examples, amended by owner preference 1 on #337: the bodies are checked per
-    // created type, so `This` is known there, also in the compile-time-only `Me`.
+    // created type, so `Self` is known there, also in the compile-time-only `Me`.
     let counter = "function Counter() ~> Type {
     class {
         function one() ~> I32 {
@@ -515,15 +515,15 @@ fn paths_with_an_anonymous_this_in_static_function_bodies_are_valid() {
         }
 
         function again() ~> I32 {
-            This::one()
+            Self::one()
         }
 
         function Me() ~> Type {
-            This::Same()
+            Self::Same()
         }
 
         function Same() ~> Type {
-            This
+            Self
         }
     }
 }
@@ -558,7 +558,7 @@ fn a_static_function_of_a_created_type_can_be_called_at_runtime() {
 
 #[test]
 fn each_created_type_evaluates_the_sites_of_its_static_functions() {
-    // `comptime field_count(This)` is keyed by (type, site): each type that requests `count` has
+    // `comptime field_count(Self)` is keyed by (type, site): each type that requests `count` has
     // its own unit, named with the type (decision 0022-factories-and-identity, §6, §10). `#2` is
     // the type of `inner`, created by the unit of `B` before `B`'s own type; its `count` is
     // never requested.
@@ -568,7 +568,7 @@ fn each_created_type_evaluates_the_sites_of_its_static_functions() {
         value: T;
 
         function count() ~> I32 {
-            comptime field_count(This)
+            comptime field_count(Self)
         }
     }
 }
@@ -633,12 +633,12 @@ fn unknown_members_of_created_types_are_e0059() {
 }
 
 #[test]
-fn this_at_runtime_in_a_static_function_of_a_created_type_is_e0048() {
+fn self_at_runtime_in_a_static_function_of_a_created_type_is_e0048() {
     let analyzed = Analyzed::new(
         "function Box(T: Type) ~> Type {
     class {
         function get() ~> I32 {
-            This;
+            Self;
             1
         }
     }

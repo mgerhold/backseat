@@ -6,11 +6,13 @@
 
 This record amends [decision 0019](0019-milestone-3b-plan.md) (§3, §8, §9, §10, §11, §15), [decision 0020](0020-classes-and-type-values.md) (§3, §9, §11, §15), [decision 0009](0009-compile-time-expressions.md) (§8, §9), [decision 0010](0010-interpreter-and-host-interface.md) (§5), [decision 0011](0011-execution-policy.md) (§1), [decision 0017](0017-first-output-slice.md) (§2) and the [language design record](../language/language-design-decisions.md) (§10); see [§12](#12-amendments). Each amended record has a dated note in its Status; the design record has a note in §10. It builds on [decision 0021](0021-reflection.md), reflection (record 2, [#320](https://github.com/mgerhold/backseat/issues/320)).
 
-*Amended* (2026-12-24, [#337](https://github.com/mgerhold/backseat/issues/337), comment "Owner preferences (pre-start questions, 2026-12-24)", answer 1): rule 39 is lifted for the `This` of an anonymous class in the bodies of its static functions, compile-time-only ones included, since these bodies are checked per created type ([§4](#4-what-the-members-of-an-anonymous-class-see), [§6](#6-static-functions-of-anonymous-classes)). Every other left side that is not statically known stays `E0023` in the bodies of compile-time-only functions (parameters, bindings and calls), and so does an anonymous `This` in the field types and headers of its class, with the label "not known before the class is created". The `E0023` row of [§11](#11-diagnostics) and the example "A path with an anonymous `This`" are amended accordingly.
+*Amended* (2026-12-24, [#337](https://github.com/mgerhold/backseat/issues/337), comment "Owner preferences (pre-start questions, 2026-12-24)", answer 1): rule 39 is lifted for the `Self` of an anonymous class in the bodies of its static functions, compile-time-only ones included, since these bodies are checked per created type ([§4](#4-what-the-members-of-an-anonymous-class-see), [§6](#6-static-functions-of-anonymous-classes)). Every other left side that is not statically known stays `E0023` in the bodies of compile-time-only functions (parameters, bindings and calls), and so does an anonymous `Self` in the field types and headers of its class, with the label "not known before the class is created". The `E0023` row of [§11](#11-diagnostics) and the example "A path with an anonymous `Self`" are amended accordingly.
 
 *Amended* (2026-12-24, [#338](https://github.com/mgerhold/backseat/issues/338), comment "Owner preferences (pre-start questions, 2026-12-24)", answers 1–3): a path as the argument of `Memoize` is `E0023` only, not `E0060`, so static functions cannot be memoized in Milestone 3b; "first" in the label ``first called with `(I32)` here``, in numbering rule 3 and for the location of a re-entry cycle means first in the fixed order of [§9](#9-printing-and-numbering), not first in time; and the `E0060` wording of type checking is refined: the help ``memoize the function itself: `Memoize(Box)` `` only where the argument holds a function, and own messages for a parameter of another type and for an intrinsic ([§8](#8-memoize), [§9](#9-printing-and-numbering), [§11](#11-diagnostics)).
 
 *Amended* (2026-12-25, by [decision 0025](0025-modules-imports-and-the-scheduler.md), [#371](https://github.com/mgerhold/backseat/issues/371), *proposed*, pending the project owner's approval): in a project, unit and created-type names are qualified by the module path, the `#n` counters are per module and source position (a copy of a literal is qualified by the module of the literal's file, `derive::type@2:38#1`), and the fixed order of [§9](#9-printing-and-numbering) is module-path order, then source position ([decision 0025 §10](0025-modules-imports-and-the-scheduler.md#10-names-of-units-and-created-types)).
+
+*Amended* (2026-12-26, owner decision, [#379](https://github.com/mgerhold/backseat/issues/379), reverses [#156](https://github.com/mgerhold/backseat/issues/156)): the enclosing type is spelled `Self` and the instance receiver `self`, instead of `This` and `this` ([language design record §2.2](../language/language-design-decisions.md#22-receiver-syntax)). `Self` keeps exactly the rules that `This` had ([decision 0020 §5](0020-classes-and-type-values.md#5-self)): a name, not a keyword, reserved for the enclosing class, with the same diagnostics and codes. `This` is an ordinary name again, and `self` stays one until receivers come with instances (Milestone 5). The `Self` of an anonymous class keeps the rules of §3 and §4. The rules and examples of this record use the new spelling.
 
 ## Context
 
@@ -39,7 +41,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017, 0019 and 0020: **acce
 | 1 | Compile-time-only functions | a function whose signature involves `Type` or `TokenSequence`; a "factory" is any such function returning `Type`, not a kind of its own; parameters are compile-time values; `comptime` code runs per call; `E0038`, `E0039` and `E0054` are not reported in them | 0019 §3, §8; owner #321 (9), proposed (factory as a role, per-call details) |
 | 2 | Anonymous class expressions | `class { … }` of type `Type` in any compile-time context; fields and static functions; each evaluation creates a fresh type | 0019 §8; 0020 §7, proposed (static errors once) |
 | 3 | Creation order | the type exists before its members are evaluated; members are filled in order; reflection sees the fields so far; a failed creation logs nothing | owner #321 (7), proposed (headers in member order, `E0058` at creation) |
-| 4 | What members see | field types and headers see the enclosing parameters and bindings; static function bodies do not (`E0005`, note on `This`); `This::f()` with an anonymous `This` only in its runtime static function bodies | owner #321 (5); 0020 §8 rule 39, proposed (generalization) |
+| 4 | What members see | field types and headers see the enclosing parameters and bindings; static function bodies do not (`E0005`, note on `Self`); `Self::f()` with an anonymous `Self` only in its runtime static function bodies | owner #321 (5); 0020 §8 rule 39, proposed (generalization) |
 | 5 | Self-containing classes | a class that contains itself by value is the new error `E0061`, with the chain; checked once the field types are known | owner #321 (6), proposed (code, graph, when, labels) |
 | 6 | Static functions of anonymous classes | checked once per created type when first requested; sites keyed by (type, site); only those reachable from `main` are lowered; errors of unrequested functions are not reported | owner #321 (4), proposed (requests, numbering, merged diagnostics) |
 | 7 | The creation log | owner is the innermost unit; occurrence per owner; memo creations belong to the memo entry; reuse only on equal inputs; survives rollback; IDs are not reused | 0019 §10; owner #321 (1, 2, 3), proposed (equal inputs, re-creation, rollback, cancellation) |
@@ -72,7 +74,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017, 0019 and 0020: **acce
 
 The **creation** of a type by an anonymous class expression (owner #321 (7); proposed details for headers) proceeds in three steps:
 
-1. **The type exists first.** A fresh type handle is allocated (decision 0020 §6) in the state *being created*, with no members, and its occurrence is assigned ([§7](#7-the-creation-log)). From now on `This` inside the class expression denotes it.
+1. **The type exists first.** A fresh type handle is allocated (decision 0020 §6) in the state *being created*, with no members, and its occurrence is assigned ([§7](#7-the-creation-log)). From now on `Self` inside the class expression denotes it.
 2. **Members in member order.** The members are processed in the order in which they stand in the class expression:
    - a **field**: its type position is evaluated, then the field (its name and the resulting type) is appended to the type;
    - a **static function** (proposed): its header's type positions (the parameter types, then the return type) are evaluated, then the function is appended with this signature. A header type that is a class is `E0058` (0020 §9); since the value is known only now, it is reported here (proposed), and the creation fails.
@@ -82,25 +84,25 @@ The **creation** of a type by an anonymous class expression (owner #321 (7); pro
 
 Rules:
 
-- **Seen from outside** ([0021 §1](0021-reflection.md#1-the-reflection-intrinsics)): once its creation is complete, an anonymous type has all its fields; no other code can observe it partially built. Only `This` inside the creation sees a partial type.
-- **Reflection during creation** (owner #321 (7)): `field_count(This)` is the number of fields appended so far, and `FieldType(This, i)` and `field_name(This, i)` see those fields, so `b: FieldType(This, 0)` in the second field gives the type of the first. An index that is not below the number of fields so far is `E0056` (0019 §5), as for a declared class built sequentially (0019 §7).
+- **Seen from outside** ([0021 §1](0021-reflection.md#1-the-reflection-intrinsics)): once its creation is complete, an anonymous type has all its fields; no other code can observe it partially built. Only `Self` inside the creation sees a partial type.
+- **Reflection during creation** (owner #321 (7)): `field_count(Self)` is the number of fields appended so far, and `FieldType(Self, i)` and `field_name(Self, i)` see those fields, so `b: FieldType(Self, 0)` in the second field gives the type of the first. An index that is not below the number of fields so far is `E0056` (0019 §5), as for a declared class built sequentially (0019 §7).
 - **A failed creation logs nothing** (owner #321 (7)): if an evaluation in step 2 fails (a program error, a budget, a refusal, `E0058`), if the check of step 3 fails (`E0061`), or if the analysis is canceled, nothing is logged and the enclosing evaluation fails (or is canceled). The allocated handle is never reused and no successful evaluation returns it (proposed).
-- **Nested creations** (proposed): a type position of a member may itself create types (`inner: Box(This);`). Such a creation starts after the outer one has started, so its occurrence comes after the outer one's ([§7](#7-the-creation-log)), and it completes before the outer one does.
+- **Nested creations** (proposed): a type position of a member may itself create types (`inner: Box(Self);`). Such a creation starts after the outer one has started, so its occurrence comes after the outer one's ([§7](#7-the-creation-log)), and it completes before the outer one does.
 - **Static functions are not checked at creation** (owner #321 (4)): only their headers are evaluated; their bodies are checked on request ([§6](#6-static-functions-of-anonymous-classes)).
 
 ### 4. What the members of an anonymous class see
 
-- **Field types and headers** (owner #321 (5)): the type positions of fields and of static function headers are looked up in the scope of the class expression: they see the **parameters and bindings** of the enclosing code (the factory's parameters `T: Type`, its earlier `comptime let` bindings), the file's declarations and the built-in scope, and `This` ([§3](#3-creating-an-anonymous-type)). There is no member scope (0019 §2): a field's name is not visible.
-- **Static function bodies** (owner #321 (5)): the body of a static function of an anonymous class does **not** see the parameters and bindings of the enclosing code. It is looked up like the body of a module-level function: its own parameters and bindings, the file's declarations, the built-in scope, and `This`. There are no capture semantics in 3b. A name that would only resolve to an enclosing parameter or binding is `E0005` with the note `` `T` is a parameter of `Box`, which the bodies of its class's static functions cannot see `` (for a binding: ``a compile-time binding of `Box` ``) and the help ``reach the class through `This`, for example `FieldType(This, 0)` `` (proposed texts).
+- **Field types and headers** (owner #321 (5)): the type positions of fields and of static function headers are looked up in the scope of the class expression: they see the **parameters and bindings** of the enclosing code (the factory's parameters `T: Type`, its earlier `comptime let` bindings), the file's declarations and the built-in scope, and `Self` ([§3](#3-creating-an-anonymous-type)). There is no member scope (0019 §2): a field's name is not visible.
+- **Static function bodies** (owner #321 (5)): the body of a static function of an anonymous class does **not** see the parameters and bindings of the enclosing code. It is looked up like the body of a module-level function: its own parameters and bindings, the file's declarations, the built-in scope, and `Self`. There are no capture semantics in 3b. A name that would only resolve to an enclosing parameter or binding is `E0005` with the note `` `T` is a parameter of `Box`, which the bodies of its class's static functions cannot see `` (for a binding: ``a compile-time binding of `Box` ``) and the help ``reach the class through `Self`, for example `FieldType(Self, 0)` `` (proposed texts).
   - **Generalization** (proposed): the rule holds for every enclosing code, not only factories: a class expression in a `comptime let` of `main` hides `main`'s bindings from its static function bodies, and a class expression nested in a static function body hides that function's parameters.
-- **`This`** (0020 §5): inside an anonymous class, `This` denotes the innermost enclosing class expression's type; in a nested `inner: class { … }` it denotes the inner one.
-- **Paths with an anonymous `This`** (0020 §8, rule 39; amended 2026-12-24, #337 owner preference 1): in the body of a static function of an anonymous class, compile-time-only or not, `This::helper()` is valid: the body is checked per created type ([§6](#6-static-functions-of-anonymous-classes)), so its `This` is known there. In the field types and headers of an anonymous class, the type does not exist when they are checked: `This::helper()` there is `E0023`, ``paths that depend on a parameter are not supported yet``, labeled "not known before the class is created", with the note ``this type is only known when the class is created``. Every other left side that is not statically known stays `E0023` in the bodies of compile-time-only functions (rule 39).
+- **`Self`** (0020 §5): inside an anonymous class, `Self` denotes the innermost enclosing class expression's type; in a nested `inner: class { … }` it denotes the inner one.
+- **Paths with an anonymous `Self`** (0020 §8, rule 39; amended 2026-12-24, #337 owner preference 1): in the body of a static function of an anonymous class, compile-time-only or not, `Self::helper()` is valid: the body is checked per created type ([§6](#6-static-functions-of-anonymous-classes)), so its `Self` is known there. In the field types and headers of an anonymous class, the type does not exist when they are checked: `Self::helper()` there is `E0023`, ``paths that depend on a parameter are not supported yet``, labeled "not known before the class is created", with the note ``this type is only known when the class is created``. Every other left side that is not statically known stays `E0023` in the bodies of compile-time-only functions (rule 39).
 
 ### 5. Self-containing classes
 
-- **Rule** (owner #321 (6)): a class that contains itself **by value** is an error, the new code **`E0061`** (proposed number), ``class `Node` contains itself``. Fields hold their values directly, so such a class would have infinite size once classes have values (Milestone 5). Indirection comes later, through references or pointer types. This **narrows** "any type, including `This`" for fields (0020 §3, 0019 §3; [§12](#12-amendments)).
+- **Rule** (owner #321 (6)): a class that contains itself **by value** is an error, the new code **`E0061`** (proposed number), ``class `Node` contains itself``. Fields hold their values directly, so such a class would have infinite size once classes have values (Milestone 5). Indirection comes later, through references or pointer types. This **narrows** "any type, including `Self`" for fields (0020 §3, 0019 §3; [§12](#12-amendments)).
 - **Containment** (proposed definition): a class type `A` **directly contains** a class type `B` if `A` has a field whose type is `B` (by type identity, declared or anonymous). **Contains** is the transitive closure. Built-in types (`I32`, `Unit`, `TokenSequence`, `Type`) contain nothing; a field of type `Type` holds a type, not a value of it, and contains nothing. A field whose type has an error contributes no edge. Static functions contribute nothing.
-- **Examples**: `class Node { next: Node; }` and `class Node { next: This; }` (direct); `class A { b: B; }` with `class B { a: A; }` (through other classes); `class A { b: Box(This); }` with `Box` from [Examples](#examples), since the created type's field `value` has type `A`.
+- **Examples**: `class Node { next: Node; }` and `class Node { next: Self; }` (direct); `class A { b: B; }` with `class B { a: A; }` (through other classes); `class A { b: Box(Self); }` with `Box` from [Examples](#examples), since the created type's field `value` has type `A`.
 - **When** (owner #321 (6): once the field types are known; proposed details):
   - **Declared classes:** by the analysis of the **constructed program**, after the last block, when every field type is known (a field's type is fixed once, as construction reaches it, owner #320 (1), [0021 §9](0021-reflection.md#9-construction-order)). Reflection and blocks during construction are not affected. The containment graph includes the anonymous types that are field types of declared classes, so a cycle through a factory is found.
   - **Anonymous types:** at the **completion** of the creation (step 3 of [§3](#3-creating-an-anonymous-type)). A field type of an anonymous type exists before the type is complete, so every cycle through the new type is closed at that moment or never. If the new type contains itself, the creation fails with `E0061`, a program error of the evaluation (decision 0010 §8).
@@ -112,8 +114,8 @@ Rules:
 ### 6. Static functions of anonymous classes
 
 - **Signatures at creation** (owner #321 (5); [§3](#3-creating-an-anonymous-type)): the signature of each static function is known when the type is complete, so a path call `A::get()` with a created type `A` is type-checked against it.
-- **Bodies on request** (owner #321 (4)): the body of a static function is checked **once per created type**, when it is first **requested**: when its checked BIR is first needed, for a compile-time call of it or for lowering (proposed definition). In the body, `This` denotes that type; the body's names follow [§4](#4-what-the-members-of-an-anonymous-class-see).
-- **Sites keyed by (type, site)** (owner #321 (4)): a `comptime` expression or `comptime let` in such a body is evaluated per created type; its unit and its creations are keyed by the pair of the type and the site's AST ID ([§7](#7-the-creation-log)). `comptime field_count(This)` in `get` gives each created type its own value.
+- **Bodies on request** (owner #321 (4)): the body of a static function is checked **once per created type**, when it is first **requested**: when its checked BIR is first needed, for a compile-time call of it or for lowering (proposed definition). In the body, `Self` denotes that type; the body's names follow [§4](#4-what-the-members-of-an-anonymous-class-see).
+- **Sites keyed by (type, site)** (owner #321 (4)): a `comptime` expression or `comptime let` in such a body is evaluated per created type; its unit and its creations are keyed by the pair of the type and the site's AST ID ([§7](#7-the-creation-log)). `comptime field_count(Self)` in `get` gives each created type its own value.
 - **Lowering** (owner #321 (4)): only the static functions of anonymous types that are **reachable at runtime** from `main`, by the runtime call graph of decision 0015 §5, are part of the program and lowered, with internal linkage and the symbol `class@L:C#n::get` (0020 §4). Static functions of declared classes keep the rule of decision 0020 §4 (all are part of the program).
 - **Numbering** (proposed): in the constructed program, the lowered static functions of anonymous types get `FuncId`s after all declared functions, ordered by their type's printed name ([§9](#9-printing-and-numbering)) and then by member order, so `fnN` in `dump bir` is deterministic.
 - **Unreported errors** (owner #321 (4)): errors in a body that is never requested are not reported. This is accepted: the function cannot run.
@@ -141,9 +143,9 @@ The creation log keeps the identity of created types across re-analysis (0019 §
 - **Entry** (proposed): each completed creation records, under its key: the AST ID of the class expression, the **evaluated member types** (for each member in member order: a field's type, or a static function's parameter types and return type), and the type handle.
 - **Reuse only on equal inputs** (owner #321 (3)): when an owner runs again in a later internal revision (after an injection, a commit or a rollback, or when an abandoned evaluation is repeated), its k-th creation consults the entry of key (owner, k):
   - **no entry**, or an entry with a **different class expression**: a fresh type is created as in [§3](#3-creating-an-anonymous-type) and its entry replaces the old one;
-  - **the same class expression**: the creation is a **re-creation** (proposed procedure). `This` denotes the logged type, which is seen as being created again: reflection on it sees only the members re-evaluated so far. The members are evaluated in order as in [§3](#3-creating-an-anonymous-type). At the end:
+  - **the same class expression**: the creation is a **re-creation** (proposed procedure). `Self` denotes the logged type, which is seen as being created again: reflection on it sees only the members re-evaluated so far. The members are evaluated in order as in [§3](#3-creating-an-anonymous-type). At the end:
     - **equal inputs** (proposed definition): the re-evaluated member types are, member by member, the **same types** (equal handles) as the logged ones. Since the class expression is the same AST node, the members' kinds, names and order are the same. The logged type is **reused**: it is complete again, with its logged members, and is the value of the class expression;
-    - otherwise a **new type** is created with the re-evaluated members, and its entry replaces the old one. The logged type keeps its members for every frame that still holds it (decision 0020 §6). No member value depends on which handle `This` denoted: a member that contains the type being created is `E0061` ([§5](#5-self-containing-classes)), and a header type cannot be a class (`E0058`).
+    - otherwise a **new type** is created with the re-evaluated members, and its entry replaces the old one. The logged type keeps its members for every frame that still holds it (decision 0020 §6). No member value depends on which handle `Self` denoted: a member that contains the type being created is `E0061` ([§5](#5-self-containing-classes)), and a header type cannot be a class (`E0058`).
   - A re-creation that **fails** leaves the entry as it is (owner #321 (7): a failed creation logs nothing).
 - **Consequence:** a type is reused exactly when the program state it was built from is unchanged as far as its members can observe. In the identity fixture of 0019 §14, both analyses of `probe` create occurrence 0 of the site `comptime let A` from the same class expression with no members to compare, so they see the same type.
 
@@ -205,14 +207,14 @@ Spellings are illustrative; the implementing task chooses them and the snapshots
 | `E0061` | semantic: after construction (declared classes); evaluation, at the completion of a creation (anonymous types) | a class contains itself by value (new) | ``class `Node` contains itself`` | the type position of the first field of the cycle: "contains `Node`" | one label per further field, "`B` contains `A` here"; note ``cycle: A.b → B.a → A``; help ``a field holds its value directly, so the class would have infinite size; remove the field``; for anonymous types the call-stack and site labels | `class Node { next: Node; }`, label at 1:20 |
 | `E0060` | semantic, type checking | the argument of `Memoize` is not a memoizable factory (0019 §15); a memoized factory as the argument (extended) | ``function `answer` cannot be memoized: it does not return `Type` `` (also an extern function); ``function `pick` cannot be memoized: its parameter `flag` has type `TokenSequence` ``; ``the intrinsic `FieldType` cannot be memoized``; ``a memoized factory cannot be memoized again``; ``the argument of `Memoize` must name a function`` (amended 2026-12-24, #338) | the argument | help: ``memoize the function itself: `Memoize(Box)` ``, only where the argument holds a function or a memoized factory (a binding of either, `Memoize(Memoize(Box))`); for a parameter, a secondary label on its declaration | `Memoize(Memoize(Box))` |
 | `E0060` | semantic, evaluation | a memoized call re-enters itself with the same key (extended) | ``the call of `Memoize(Again)` with `(I32)` depends on its own result`` | the inner call, "called again with the same key" | the call-stack labels (decision 0010 §8); the outer call, "first called with `(I32)` here" | see [Examples](#examples) |
-| `E0005` | semantic, name resolution | an enclosing parameter or binding in a static function body of an anonymous class (note added) | ``cannot find `T` in this file`` | the name | note: `` `T` is a parameter of `Box`, which the bodies of its class's static functions cannot see ``; help: ``reach the class through `This`, for example `FieldType(This, 0)` `` | see [Examples](#examples) |
-| `E0023` | semantic | a path whose left side is the `This` of an anonymous class in the field types and headers of its class (extended; amended 2026-12-24, #337) | ``paths that depend on a parameter are not supported yet`` | the left side: "not known before the class is created" | note: ``this type is only known when the class is created`` | see [Examples](#examples) |
-| `E0058` | semantic, evaluation (at creation) | a class type in a header of a static function of an anonymous class (extended stage) | `class values are not supported yet` | the type position | as in decision 0020 §15, plus the call-stack and site labels | `class { function f() ~> This { 0 } }` |
+| `E0005` | semantic, name resolution | an enclosing parameter or binding in a static function body of an anonymous class (note added) | ``cannot find `T` in this file`` | the name | note: `` `T` is a parameter of `Box`, which the bodies of its class's static functions cannot see ``; help: ``reach the class through `Self`, for example `FieldType(Self, 0)` `` | see [Examples](#examples) |
+| `E0023` | semantic | a path whose left side is the `Self` of an anonymous class in the field types and headers of its class (extended; amended 2026-12-24, #337) | ``paths that depend on a parameter are not supported yet`` | the left side: "not known before the class is created" | note: ``this type is only known when the class is created`` | see [Examples](#examples) |
+| `E0058` | semantic, evaluation (at creation) | a class type in a header of a static function of an anonymous class (extended stage) | `class values are not supported yet` | the type position | as in decision 0020 §15, plus the call-stack and site labels | `class { function f() ~> Self { 0 } }` |
 | `E0038`, `E0039`, `E0054` | — | not reported in compile-time-only functions (`E0039`: owner #321 (9)) | — | — | — | `function Pick() ~> Type { comptime I32 }` |
 | `E0040` | — | not reported for a call through a binding of a memoized factory | — | — | — | `comptime let S = Memoize(Box); S(I32)` |
 | `E0044` | semantic, evaluation | a `Memoize` miss nested too deeply (extended) | as today | as today | the chain counts the miss as one level | — |
 | `E0048` | semantic, after all blocks | an anonymous class expression or a `Memoize` call reachable at runtime (0019 §15) | `` `Memoize` can only be called at compile time ``; ``a class can only be created at compile time`` | the expression | as decision 0020 §15 | `function main() ~> I32 { class { }; 0 }` |
-| `E0056` | semantic, evaluation | reflection on a type being created, beyond the fields so far (extended) | as decision 0019 §15 | the index argument | call-stack and site labels | `b: FieldType(This, 1);` as the second field |
+| `E0056` | semantic, evaluation | reflection on a type being created, beyond the fields so far (extended) | as decision 0019 §15 | the index argument | call-stack and site labels | `b: FieldType(Self, 1);` as the second field |
 
 ### 12. Amendments
 
@@ -225,9 +227,9 @@ Each amended record has a dated note in its Status that links the section of thi
   - §11: only static functions of anonymous types reachable at runtime from `main` are part of the program ([§6](#6-static-functions-of-anonymous-classes)).
   - §15: the new code `E0061`; `E0060` also at evaluation.
 - **[Decision 0020](0020-classes-and-type-values.md):**
-  - §3 (fields, "Any type") and §9 (fields): every type may be a field's type **except one that makes the class contain itself by value**: `next: This` and `next: Point` in `class Point` are `E0061` ([§5](#5-self-containing-classes)). The examples of §3 ("including `This`, the class's own name") are narrowed accordingly.
+  - §3 (fields, "Any type") and §9 (fields): every type may be a field's type **except one that makes the class contain itself by value**: `next: Self` and `next: Point` in `class Point` are `E0061` ([§5](#5-self-containing-classes)). The examples of §3 ("including `Self`, the class's own name") are narrowed accordingly.
   - §11: `#n` counts in the fixed order of [§9](#9-printing-and-numbering) instead of "the order of the creation log", per source position for copies of injected code; colliding unit names get `#n`.
-  - §15: `E0058` for a header of an anonymous class's static function is reported at creation; `E0023` for paths with an anonymous `This` ([§4](#4-what-the-members-of-an-anonymous-class-see)).
+  - §15: `E0058` for a header of an anonymous class's static function is reported at creation; `E0023` for paths with an anonymous `Self` ([§4](#4-what-the-members-of-an-anonymous-class-see)).
 - **[Decision 0009](0009-compile-time-expressions.md):** §8: `E0039` is not reported in compile-time-only functions, where `comptime e` has the type of `e` ([§1](#1-compile-time-only-functions)); `E0040` is not reported for calls through a binding whose type is a memoized factory, because the type names the function ([§8](#8-memoize)). §9: the `comptime` code of compile-time-only functions is evaluated per call and has no units.
 - **[Decision 0010](0010-interpreter-and-host-interface.md) §5:** compile-time-only functions have no evaluation units; colliding unit names in copies of injected code get `#n`; units of anonymous types' static functions are named with their type ([§9](#9-printing-and-numbering), [§10](#10-dumps)).
 - **[Decision 0011](0011-execution-policy.md) §1:** a `Memoize` miss is a nested evaluation with its own budgets and counts as one level of the nesting height; a miss abandoned by the deferral records nothing ([§8](#8-memoize)).
@@ -255,12 +257,12 @@ function Box(T: Type) ~> Type {
 function Pair(T: Type) ~> Type {
     class {
         a: T;
-        b: FieldType(This, 0);
+        b: FieldType(Self, 0);
     }
 }
 ```
 
-`Pair(I32)` creates the type, appends `a: I32`, then evaluates `FieldType(This, 0)`, which sees `a`, and appends `b: I32`. With `FieldType(This, 1)` in `b`, the creation fails with `E0056` (1 field so far) and logs nothing.
+`Pair(I32)` creates the type, appends `a: I32`, then evaluates `FieldType(Self, 0)`, which sees `a`, and appends `b: I32`. With `FieldType(Self, 1)` in `b`, the creation fails with `E0056` (1 field so far) and logs nothing.
 
 **A factory parameter in a static function body** (owner #321 (5)):
 
@@ -276,9 +278,9 @@ function Box(T: Type) ~> Type {
 }
 ```
 
-`E0005` at 6:34 on `T`, with the note that `T` is a parameter of `Box` and the help to use `This`. `comptime field_count(FieldType(This, 0))` is valid: it is a site keyed by (type, site), evaluated once per created type that requests `size`.
+`E0005` at 6:34 on `T`, with the note that `T` is a parameter of `Box` and the help to use `Self`. `comptime field_count(FieldType(Self, 0))` is valid: it is a site keyed by (type, site), evaluated once per created type that requests `size`.
 
-**A path with an anonymous `This`:**
+**A path with an anonymous `Self`:**
 
 ```text
 function Counter() ~> Type {
@@ -288,21 +290,21 @@ function Counter() ~> Type {
         }
 
         function again() ~> I32 {
-            This::one()
+            Self::one()
         }
 
         function Me() ~> Type {
-            This::Same()
+            Self::Same()
         }
 
         function Same() ~> Type {
-            This
+            Self
         }
     }
 }
 ```
 
-`This::one()` in `again` and `This::Same()` in `Me` are valid: the bodies of the static functions are checked per created type, so their `This` is known there, also in `Me`, which is compile-time-only (amended 2026-12-24, #337 owner preference 1; before, `This::Same()` was `E0023` at 12:13 by rule 39). With `a: This::Same();` as a field, the path is `E0023`: the type does not exist when its field types are checked.
+`Self::one()` in `again` and `Self::Same()` in `Me` are valid: the bodies of the static functions are checked per created type, so their `Self` is known there, also in `Me`, which is compile-time-only (amended 2026-12-24, #337 owner preference 1; before, `Self::Same()` was `E0023` at 12:13 by rule 39). With `a: Self::Same();` as a field, the path is `E0023`: the type does not exist when its field types are checked.
 
 **Self-containing classes** (owner #321 (6)):
 
@@ -316,7 +318,7 @@ class B {
 }
 ```
 
-One `E0061` at 2:8 on `B`, ``class `A` contains itself``, with the label "`B` contains `A` here" at 6:8 and the note ``cycle: A.b → B.a → A``. `class Node { next: This; }` is `E0061` at 1:20. In a factory, `class { next: This; }` fails its creation with `E0061` at the field, with the call-stack labels.
+One `E0061` at 2:8 on `B`, ``class `A` contains itself``, with the label "`B` contains `A` here" at 6:8 and the note ``cycle: A.b → B.a → A``. `class Node { next: Self; }` is `E0061` at 1:20. In a factory, `class { next: Self; }` fails its creation with `E0061` at the field, with the call-stack labels.
 
 **Same-key re-entry** (owner #321 (8)):
 
@@ -359,7 +361,7 @@ The owner chose among options on #321; the alternatives below are the options th
 - **Static functions of anonymous classes** (owner 4): **checking every body at creation** reports more errors but checks bodies that never run, once per created type; **lowering all of them** would put unused code of every created type into the binary.
 - **Factory parameters in bodies** (owner 5): **capturing them** needs closure semantics that the language has not designed (design record §9.1).
 - **Self-containing classes** (owner 6): **allowing them in 3b** because fields have no values yet. The program would become invalid in Milestone 5, when layout exists; rejecting now keeps the rule that a form rejected now can get a meaning later.
-- **Creation order** (owner 7): **creating the type after its members** would make `This` unusable in field types and reflection during creation impossible.
+- **Creation order** (owner 7): **creating the type after its members** would make `Self` unusable in field types and reflection during creation impossible.
 - **`Memoize` misses** (owner 8): **running a miss in the caller's evaluation** would charge `F`'s steps to whichever caller came first; **not caching failures** would repeat the failure and its diagnostic at every call.
 - **`E0039`** (owner 9): **keeping it** in compile-time-only functions would forbid `comptime` of a type in code that never runs natively.
 - **`Memoize` details** (owner 10): **nesting `Memoize`** has no meaning beyond `Memoize(F)`; **rejecting zero-parameter factories** would remove the simplest way to name one shared type.
@@ -367,8 +369,8 @@ The owner chose among options on #321; the alternatives below are the options th
 - **Proposed details:**
   - **A `factory` keyword or declaration kind.** The plan (0019 §8) and the design record §10 make factories ordinary functions.
   - **Units for the `comptime` code of compile-time-only functions.** They would have no values for the parameters (0019 §8).
-  - **A provisional handle during re-creation.** `This` would denote a new handle while the members are compared, so a `Memoize(F)(This)` in a member would miss and create a new type on every re-analysis, and no type would ever be reused.
-  - **Detecting self-containment only for declared classes.** A factory's `class { next: This; }` would be accepted and fail only in Milestone 5.
+  - **A provisional handle during re-creation.** `Self` would denote a new handle while the members are compared, so a `Memoize(F)(Self)` in a member would miss and create a new type on every re-analysis, and no type would ever be reused.
+  - **Detecting self-containment only for declared classes.** A factory's `class { next: Self; }` would be accepted and fail only in Milestone 5.
   - **One `E0061` per elementary cycle.** The number of cycles can grow exponentially with the number of classes; one per strongly connected component names the problem once.
   - **Caching nesting failures of `Memoize`.** Whether a miss exceeds the nesting limit depends on how deep the first call was, so the cached result would depend on the order of analysis.
   - **Numbering copies per AST node.** Two types would then print as the same `class@L:C#1`.
@@ -378,4 +380,4 @@ The owner chose among options on #321; the alternatives below are the options th
 - **Documents changed with this record:** this record, the book's summary, the Status notes of [§12](#12-amendments) in decisions 0009, 0010, 0011, 0017, 0019 and 0020, and the language design record §10. Development §6.1 follows with the implementing task.
 - **Implementation task 6** of decision 0019 ("factories and identity") implements §1–§9: anonymous class expressions and their creation, compile-time-only parameters and per-call evaluation, the creation log, static functions of anonymous types on demand, `Memoize`, `E0060` and `E0061`; the freshness, `Memoize` and identity fixtures and the identity test. The self-containment check of declared classes can land with task 3 or task 6; the dumps of §10 change with task 6.
 - **Tests** (proposed): reuse across an injection (the identity fixture), a new type when a reflected class grew between analyses, a canceled block that reuses its own creations, a cached `Memoize` failure reported once, nesting failures not cached, `E0061` for direct, indirect and factory cycles, and the numbering of copies.
-- **Later milestones:** captures of factory parameters in static function bodies, paths on anonymous `This` in compile-time-only functions, references and pointers that break self-containment (Milestone 5), and `Memoize` in `std` (`std::comptime::memoize`).
+- **Later milestones:** captures of factory parameters in static function bodies, paths on anonymous `Self` in compile-time-only functions, references and pointers that break self-containment (Milestone 5), and `Memoize` in `std` (`std::comptime::memoize`).

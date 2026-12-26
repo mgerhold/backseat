@@ -144,7 +144,7 @@ fn keywords_and_new_tokens() {
     use SyntaxKind::{ClassKw, ColonColon, Ident, PrivateKw, ProtectedKw, PublicKw, Punct};
     let token = |kind: SyntaxKind, text: &str| (kind, text.to_owned());
     assert_eq!(
-        tokens("class public private protected classes Public Type This"),
+        tokens("class public private protected classes Public Type Self"),
         [
             token(ClassKw, "class"),
             token(PublicKw, "public"),
@@ -153,7 +153,7 @@ fn keywords_and_new_tokens() {
             token(Ident, "classes"),
             token(Ident, "Public"),
             token(Ident, "Type"),
-            token(Ident, "This"),
+            token(Ident, "Self"),
         ]
     );
     // `::` and `$(` by longest match; a single `:` or `$` stays a `Punct`.

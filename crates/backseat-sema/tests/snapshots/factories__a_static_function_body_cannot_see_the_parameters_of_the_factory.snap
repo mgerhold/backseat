@@ -9,7 +9,7 @@ expression: analyzed.rendered()
    │                                  ┬  
    │                                  ╰── not declared
    │ 
-   │ Help: reach the class through `This`, for example `FieldType(This, 0)`
+   │ Help: reach the class through `Self`, for example `FieldType(Self, 0)`
    │ 
    │ Note: `T` is a parameter of `Box`, which the bodies of its class's static functions cannot see
 ───╯

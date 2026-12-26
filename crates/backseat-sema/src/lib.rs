@@ -478,7 +478,7 @@
 //! in source order: `later` is written after `comptime@2:5`, which had not
 //! finished``, the label "written after the block" and the help "move it
 //! before the block"; any other one gets the notes of the final analysis
-//! (``use `This::helper()` ``, `` `y` is a field of `P`, not a static
+//! (``use `Self::helper()` ``, `` `y` is a field of `P`, not a static
 //! function ``), each once.
 //!
 //! # Token sequences
@@ -614,7 +614,7 @@
 //!
 //! - **Creation:** an anonymous class expression `class { … }` has type
 //!   `Type`; each evaluation creates a new type ([`Type::Anonymous`]) in
-//!   three steps of the class terminator: the type exists first and `This`
+//!   three steps of the class terminator: the type exists first and `Self`
 //!   denotes it, the members are appended in member order with the evaluated
 //!   types of their type positions (a field's type, a static function's
 //!   parameter and return types), and the self-containment check completes
@@ -625,10 +625,10 @@
 //!   is a site `type@L:C`); reachable at runtime it is `E0048`.
 //! - **Scope of the members:** the member type positions are resolved in the
 //!   scope of the class expression, with the enclosing parameters and
-//!   bindings and `This`; the bodies of its static functions are resolved
-//!   like module-level functions with `This`, and a name that only an
+//!   bindings and `Self`; the bodies of its static functions are resolved
+//!   like module-level functions with `Self`, and a name that only an
 //!   enclosing parameter or binding has is `E0005` with a note (and a help
-//!   if it holds a type). A path whose left side is the anonymous `This` in a
+//!   if it holds a type). A path whose left side is the anonymous `Self` in a
 //!   member type position is `E0023`. Static errors are reported once, when
 //!   the enclosing function is checked.
 //! - **The creation log:** a creation belongs to the innermost unit that
@@ -648,11 +648,11 @@
 //!   `E0061`: for declared classes once per cycle after the last block, for a
 //!   created type at the completion of its creation.
 //! - **Static functions of created types:** a path whose left side is a
-//!   complete created type, also `This` in the bodies of the class's static
+//!   complete created type, also `Self` in the bodies of the class's static
 //!   functions, calls the function with the signature from the creation.
 //!   Its body is checked and
 //!   its `comptime` code evaluated once per created type, when it is first
-//!   requested, in a separate analysis per type in which `This` is that type;
+//!   requested, in a separate analysis per type in which `Self` is that type;
 //!   the units of its sites are named `class@L:C#n::comptime@L:C`. A body
 //!   that is never requested is not checked. A diagnostic of such a body has
 //!   the note ``in `get` of `class@2:5#1` ``; identical diagnostics of
@@ -709,16 +709,16 @@
 //!   found by a plain name (`E0005` with a note inside its class).
 //! - **Static functions** are functions of the program (see
 //!   [`Database::function_name`] for their qualified name `Point::seen`),
-//!   checked like module-level functions with `This` in scope, callable at
+//!   checked like module-level functions with `Self` in scope, callable at
 //!   runtime and at compile time. A plain name inside a class does not find
-//!   the class's members (`E0005`, with the help ``use `This::helper()` ``
-//!   for a static function that is called, ``use `This::helper(…)` `` if the
+//!   the class's members (`E0005`, with the help ``use `Self::helper()` ``
+//!   for a static function that is called, ``use `Self::helper(…)` `` if the
 //!   call has arguments). A static `main` is not the entry point. In the
 //!   program table, a class's static functions are numbered at the class's
 //!   position, in member order.
-//! - **`This`** denotes the enclosing class in field types, headers and
+//! - **`Self`** denotes the enclosing class in field types, headers and
 //!   bodies, looked up before bindings and parameters; outside every class
-//!   it is `E0005` or `E0006` with the note `` `This` is only available
+//!   it is `E0005` or `E0006` with the note `` `Self` is only available
 //!   inside a class ``.
 //! - **Paths** `Left::name(…)` call the static function `name` of the class
 //!   that the left side denotes. A left side that is a name is resolved like
@@ -750,7 +750,7 @@
 //! A class is built in source order (decision 0021-reflection, §9–§11;
 //! #336):
 //!
-//! - **Blocks of a class** run in the walk order of all blocks, with `This`
+//! - **Blocks of a class** run in the walk order of all blocks, with `Self`
 //!   in scope; their injections are members of the class, inserted after
 //!   the block. While a block runs, the class has the members written before
 //!   its first unfinished block and every member injected so far; the
@@ -789,13 +789,13 @@
 //!   type has an error (an erroneous return type, parameter type, field type
 //!   or initializer, or a class as a parameter or return type, `E0058`) are
 //!   not checked. Injected declarations are checked like written ones.
-//! - **`This`:** a declaration named `This` (a class, a function, a static
+//! - **`Self`:** a declaration named `Self` (a class, a function, a static
 //!   function, an extern function, a field, a parameter or a binding) is
 //!   `E0055` with its own message. It is otherwise checked normally, and
 //!   outside a class its uses resolve to it.
 //! - **Help:** ``rename it to `Point` ``, with the deciding letter converted
 //!   by the full Unicode case mapping (`ß` becomes `SS`); if that gives a
-//!   keyword, `This` or the same name (a letter without the other case),
+//!   keyword, `Self` or the same name (a letter without the other case),
 //!   the help is `choose another name`, with a note that says why. A note
 //!   gives the reason wherever the type decides the case: `` `box` returns
 //!   `Type`, so it names a type ``, `` `Make` returns `I32`, not `Type` ``,
@@ -897,8 +897,8 @@
 //! | `E0004` | Duplicate parameter, also of an extern declaration (decision 0017-first-output-slice, §2) | ``parameter `a` is declared more than once`` | the duplicate's name: "declared again here" | the first parameter's name: "first declared here" |
 //! | `E0004` | Duplicate class, or a class and a function or extern function (decision 0020-classes-and-type-values, §1) | ``class `P` is defined more than once``; across kinds ``the name `P` is defined more than once`` (help: `rename one of them`) | the duplicate's name: "declared again here" ("injected again here" if injected) | the first declaration's name: "first defined here" ("first injected here" if injected) |
 //! | `E0004` | Duplicate member of a class | ``field `x` is declared more than once`` (labels "duplicate field", "first declared here"), ``static function `f` is defined more than once`` (help: `functions cannot be overloaded; rename one of them`), for a field and a static function ``the name `x` is defined more than once`` (help: `rename one of them`) | the duplicate's name | the first member's name |
-//! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` (note for `This` outside every class: `` `This` is only available inside a class ``; help for a static function of the enclosing class that is called: ``use `This::helper()` ``, ``use `This::helper(…)` `` if the call has arguments, none if the name is not called; note for a field of it, naming the code that has no object: `` `x` is a field of `Counter`; a static function has no object whose fields it could read `` (`a compile-time block`, `a type position`)) | the name | |
-//! | `E0006` | Unknown type name, of a parameter, the return type, a field or the left side of a path | ``unknown type `i32` `` (note for `This` outside every class: `` `This` is only available inside a class ``) | the type name | |
+//! | `E0005` | Unresolved name in an expression | ``cannot find `f` in this file`` (note for `Self` outside every class: `` `Self` is only available inside a class ``; help for a static function of the enclosing class that is called: ``use `Self::helper()` ``, ``use `Self::helper(…)` `` if the call has arguments, none if the name is not called; note for a field of it, naming the code that has no object: `` `x` is a field of `Counter`; a static function has no object whose fields it could read `` (`a compile-time block`, `a type position`)) | the name | |
+//! | `E0006` | Unknown type name, of a parameter, the return type, a field or the left side of a path | ``unknown type `i32` `` (note for `Self` outside every class: `` `Self` is only available inside a class ``) | the type name | |
 //! | `E0007` | Type name that denotes a function or an intrinsic | ``expected a type, found function `f` ``, ``expected a type, found intrinsic `read_env` `` | the type name (for an intrinsic: "expected a type, found an intrinsic") | the function's name |
 //! | `E0008` | Intrinsic in an expression that is not called | ``intrinsic `read_env` is not a value`` (help: ``call it: `read_env(…)` ``) | the name: "intrinsics can only be called" | |
 //! | `E0038` | Compile-time-only binding used in a runtime context | `` `value` is a compile-time-only binding and cannot be used at runtime`` (help, only for a binding of type `I32`, the only type that can be transferred: ``transfer its value to runtime with `comptime value` ``) | the name: "used at runtime here" | the binding's name: "bound at compile time here" |
@@ -908,7 +908,7 @@
 //! | `E0053` | `Type` in the signature of an extern function, also as the value of a type position (decision 0020-classes-and-type-values, §6) | ``type `Type` cannot be used in an extern function`` (note: `types exist only at compile time`) | the type: "no C type" | |
 //! | `E0054` | Parameter used in a compile-time context (decision 0017-first-output-slice, §2, §11), also on the left of a path | ``parameter `x` cannot be used at compile time`` (note: `a parameter has a value only while its function runs`; help, not on the left of a path, where a type is expected: `pass the value as an argument of the function that is called at compile time`) | the name: "a runtime value" | the `comptime` of the `comptime` expression or `comptime let` that starts the context, or the path: "compile-time context starts here" |
 //! | `E0055` | A name that violates the naming convention (see [Naming convention](#naming-convention)); for a binding, once its initializer's type is known | ``class `point` must start with an uppercase letter``, ``field `X` must start with a lowercase letter``, ``static function `Make` must start with a lowercase letter``, ``parameter `t` of type `Type` must start with an uppercase letter``, ``binding `a` must start with an uppercase letter`` (help: ``rename it to `Point` ``, or `choose another name` with a note such as `` `unit` is a keyword ``; note where the type decides: `` `box` returns `Type`, so it names a type ``, `` `t` has type `Type` ``, `` `a` holds a `Type` ``, `` `f` holds the function `Pick`, which returns `Type` ``, `` `Make` returns `I32`, not `Type` ``, `` `X` has type `I32`, not `Type` ``, `` `A` holds an `I32`, not a `Type` ``, `` `F` holds the function `answer`, which does not return `Type` ``; for a name from a splice no help and the note `the name comes from this splice`) | the name: "expected an uppercase first letter" or "expected a lowercase first letter" | the splice a name was taken over through: "the name comes from this splice" |
-//! | `E0055` | A declaration named `This` (decision 0020-classes-and-type-values, §5) | `` the name `This` is reserved for the enclosing class `` (help: `choose another name`) | the name: "reserved name" | |
+//! | `E0055` | A declaration named `Self` (decision 0020-classes-and-type-values, §5) | `` the name `Self` is reserved for the enclosing class `` (help: `choose another name`) | the name: "reserved name" | |
 //! | `E0058` | A class type as a parameter or return type of a function, static function or extern function, once the type position's value is known (decision 0020-classes-and-type-values, §9) | `class values are not supported yet` (note: `` `Point` is a class, and classes have no values yet ``; help for a parameter: ``pass the class itself as a compile-time parameter `T: Type` ``, for a return type: ``return the class itself, with the return type `Type` ``, none for an extern function, where `Type` is `E0053`) | the type position: "a class type" | |
 //!
 //! Type checking reports:
@@ -926,7 +926,7 @@
 //! | `E0007` | Type position with a call whose value is not a type (see [Type values](#type-values)) | ``expected a type, found a value of type `I32` ``, ``expected a type, found function `f` `` | the type position: "evaluated at compile time here" | |
 //! | `E0007` | Left side of a path that is not a type (see [Classes and paths](#classes-and-paths)) | ``expected a type, found function `answer` ``, ``expected a type, found a value of type `I32` `` | the left side | |
 //! | `E0059` | Path whose left side has no such static function | ``type `I32` has no static functions`` (note: `only classes have static functions`), ``no static function `seen` in class `Point` `` (note if a field has the name: `` `x` is a field of `Point`, not a static function ``) | the name after `::`: ``not a static function of `Point` `` | |
-//! | `E0023` | Path whose left side is the `This` of an anonymous class in a member type position (decision 0022-factories-and-identity, §4) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the class is created`) | the left side: "not known before the class is created" | |
+//! | `E0023` | Path whose left side is the `Self` of an anonymous class in a member type position (decision 0022-factories-and-identity, §4) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the class is created`) | the left side: "not known before the class is created" | |
 //! | `E0023` | Path that is not called | `paths that are not called are not supported yet` | the path: "not called" | |
 //! | `E0023` | Left side of a path in the body of a compile-time-only function that is not known in advance (rule 39) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the function is called`) | the left side: "not known before the function is called" | |
 //! | `E0057` | Splice of a value of type `Unit`, a function or an extern function (decision 0021-reflection, §6; see [Splices](#splices)) | ``a value of type `Unit` cannot be spliced into a token sequence``, ``the function `main` cannot be spliced into a token sequence`` (note: ``only `I32`, `TokenSequence` and named types can be spliced``) | the splice from `$(` to its `)`: "cannot be spliced" | |

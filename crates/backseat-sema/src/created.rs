@@ -9,7 +9,7 @@
 //! which the host serves here ([`Creations::step`]):
 //!
 //! 1. `begin` allocates a handle in the state *being created* and assigns
-//!    the creation's occurrence; `This` denotes the handle from now on;
+//!    the creation's occurrence; `Self` denotes the handle from now on;
 //! 2. `member i`, in member order, appends the member with the evaluated
 //!    types: a field's type, or a static function's parameter types and
 //!    return type, where a class is `E0058`;
@@ -26,7 +26,7 @@
 //! A creation belongs to the innermost unit that evaluates it, its
 //! [`Owner`], and is the owner's `k`-th creation of the run (its
 //! occurrence). A re-analysis that reaches the same occurrence of the same
-//! owner with the same class expression re-creates the logged type: `This`
+//! owner with the same class expression re-creates the logged type: `Self`
 //! denotes it again, and it is reused if the members' types are the same
 //! handles; otherwise a new type replaces the entry. The log belongs to the
 //! input revision and is not part of the journal.
@@ -1143,7 +1143,7 @@ function main() ~> I32 {
     fn a_failed_creation_logs_nothing_and_its_type_is_failed() {
         let db = database(
             "function Make() ~> Type {
-    class { a: I32; b: FieldType(This, 1); }
+    class { a: I32; b: FieldType(Self, 1); }
 }
 
 function main() ~> I32 {

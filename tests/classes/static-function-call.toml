@@ -1,5 +1,5 @@
 # `main` calls a static function at runtime through a path, and the static function calls
-# another one through `This::` (decision 0020-classes-and-type-values, §11, §13). The native
+# another one through `Self::` (decision 0020-classes-and-type-values, §11, §13). The native
 # program and the interpreter agree (differential execution).
 
 [compile]

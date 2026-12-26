@@ -1,4 +1,4 @@
-# `This` used as a value in a static function of a created type that runs at runtime is `E0048`
+# `Self` used as a value in a static function of a created type that runs at runtime is `E0048`
 # (decision 0022-factories-and-identity, §6, §11).
 
 [compile]

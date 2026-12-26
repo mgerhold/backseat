@@ -3,7 +3,7 @@
 //! declaration in both halves, type-valued parameters and bindings, the case of a name
 //! (underscores, caseless and titlecase letters), the exceptions (extern functions, the
 //! module-level `main`, names whose type has an error), the help with the converted first letter
-//! and its adaptations, the notes with the reason, declarations named `This` without a cascade,
+//! and its adaptations, the notes with the reason, declarations named `Self` without a cascade, `This` as an ordinary name (#379),
 //! injected declarations, names that come from a splice, and the independence of the convention from the other checks. ASTs are
 //! built by parsing and lowering source text; rendered diagnostics are compared with reviewed
 //! `insta` snapshots in `tests/snapshots/`.
@@ -77,7 +77,7 @@ const MAIN: &str = "function main() ~> I32 { 0 }\n";
 fn every_kind_of_declaration_follows_the_convention() {
     let analyzed = Analyzed::new(&format!(
         "class Point {{\n    x: I32;\n    kind: Type;\n    \
-         function make() ~> I32 {{ 1 }}\n    function Make() ~> Type {{ This }}\n}}\n\
+         function make() ~> I32 {{ 1 }}\n    function Make() ~> Type {{ Self }}\n}}\n\
          function answer(x: I32, T: Type, unit_: Unit) ~> I32 {{\n    \
          comptime let value = 1;\n    comptime let A = I32;\n    comptime let tokens = `{{ x }}`;\n    \
          comptime let Choose = Pick;\n    comptime let id = answer;\n    0\n}}\n\
@@ -96,7 +96,7 @@ fn every_kind_of_declaration_follows_the_convention() {
 fn every_kind_of_declaration_is_reported_in_both_halves() {
     let analyzed = Analyzed::new(&format!(
         "class point {{\n    X: I32;\n    Kind: Type;\n    \
-         function Make() ~> I32 {{ 1 }}\n    function make() ~> Type {{ This }}\n}}\n\
+         function Make() ~> I32 {{ 1 }}\n    function make() ~> Type {{ Self }}\n}}\n\
          function Answer(X: I32, t: Type) ~> I32 {{\n    \
          comptime let Value = 1;\n    comptime let a = I32;\n    comptime let choose = Pick;\n    \
          0\n}}\n\
@@ -400,7 +400,7 @@ fn the_help_converts_the_first_letter_with_the_full_case_mapping() {
 }
 
 #[test]
-fn a_rename_to_a_keyword_or_this_asks_for_another_name() {
+fn a_rename_to_a_keyword_or_self_asks_for_another_name() {
     // Owner preference 2 on #334: the help is `choose another name`, with the reason.
     let analyzed = Analyzed::new(&format!(
         "function Unit() ~> I32 {{ 0 }}\nfunction Class() ~> I32 {{ 0 }}\n{MAIN}"
@@ -431,14 +431,14 @@ fn a_rename_to_a_keyword_or_this_asks_for_another_name() {
             ),
         ]
     );
-    let analyzed = Analyzed::new(&format!("function f(this: Type) ~> I32 {{ 0 }}\n{MAIN}"));
+    let analyzed = Analyzed::new(&format!("function f(self: Type) ~> I32 {{ 0 }}\n{MAIN}"));
     assert_eq!(
         analyzed.single_naming(),
         (
-            "parameter `this` of type `Type` must start with an uppercase letter",
+            "parameter `self` of type `Type` must start with an uppercase letter",
             vec![
-                "`this` has type `Type`".to_owned(),
-                "`This` is reserved for the enclosing class".to_owned()
+                "`self` has type `Type`".to_owned(),
+                "`Self` is reserved for the enclosing class".to_owned()
             ],
             vec!["choose another name".to_owned()],
         )
@@ -542,20 +542,20 @@ fn the_type_gives_the_reason_for_a_lowercase_name_too() {
     );
 }
 
-// --- `This` ----------------------------------------------------------------------------------
+// --- `Self` ----------------------------------------------------------------------------------
 
 #[test]
-fn every_kind_of_declaration_named_this_is_reported_without_a_cascade() {
+fn every_kind_of_declaration_named_self_is_reported_without_a_cascade() {
     // Decision 0020 §5: a class, a function, a static function, an extern function, a field, a
     // parameter and a `comptime let`. Outside a class, their uses resolve to them.
     let cases = [
-        "class This { }\nfunction main() ~> I32 { comptime let T = This; 0 }\n",
-        "function This() ~> I32 { 1 }\nfunction main() ~> I32 { This() }\n",
-        "class P {\n    function This() ~> I32 { 1 }\n}\nfunction main() ~> I32 { P::This() }\n",
-        "unsafe extern function This() ~> I32;\nfunction main() ~> I32 { unsafe { This() } }\n",
-        "class P {\n    This: I32;\n}\nfunction main() ~> I32 { 0 }\n",
-        "function f(This: I32) ~> I32 { This }\nfunction main() ~> I32 { f(1) }\n",
-        "function main() ~> I32 {\n    comptime let This = 1;\n    comptime This\n}\n",
+        "class Self { }\nfunction main() ~> I32 { comptime let T = Self; 0 }\n",
+        "function Self() ~> I32 { 1 }\nfunction main() ~> I32 { Self() }\n",
+        "class P {\n    function Self() ~> I32 { 1 }\n}\nfunction main() ~> I32 { P::Self() }\n",
+        "unsafe extern function Self() ~> I32;\nfunction main() ~> I32 { unsafe { Self() } }\n",
+        "class P {\n    Self: I32;\n}\nfunction main() ~> I32 { 0 }\n",
+        "function f(Self: I32) ~> I32 { Self }\nfunction main() ~> I32 { f(1) }\n",
+        "function main() ~> I32 {\n    comptime let Self = 1;\n    comptime Self\n}\n",
     ];
     for text in cases {
         let analyzed = Analyzed::new(text);
@@ -563,23 +563,45 @@ fn every_kind_of_declaration_named_this_is_reported_without_a_cascade() {
         assert_eq!(diagnostic.code().unwrap().as_str(), "E0055", "{text}");
         assert_eq!(
             diagnostic.message(),
-            "the name `This` is reserved for the enclosing class"
+            "the name `Self` is reserved for the enclosing class"
         );
         assert_eq!(diagnostic.help(), ["choose another name"]);
         assert_eq!(
             analyzed.text(diagnostic.primary_label().unwrap().span()),
-            "This"
+            "Self"
         );
     }
     // The declaration is otherwise checked normally: the uses evaluate it.
     let analyzed = Analyzed::new(
-        "function main() ~> I32 {\n    comptime let This = 1;\n    comptime This\n}\n",
+        "function main() ~> I32 {\n    comptime let Self = 1;\n    comptime Self\n}\n",
     );
     assert_eq!(analyzed.main_result(), Value::I32(1));
     let analyzed =
-        Analyzed::new("function This() ~> I32 { 1 }\nfunction main() ~> I32 { comptime This() }\n");
+        Analyzed::new("function Self() ~> I32 { 1 }\nfunction main() ~> I32 { comptime Self() }\n");
     assert_eq!(analyzed.main_result(), Value::I32(1));
     insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn this_is_an_ordinary_name() {
+    // Regression test for #379: `This` is no longer reserved. A class named `This` is reached
+    // through its name, also inside another class, where `This` used to denote the enclosing
+    // class.
+    let analyzed = Analyzed::new(
+        "class This {\n    function make() ~> I32 { 7 }\n}\n\
+         class P {\n    function get() ~> I32 { This::make() }\n}\n\
+         function main() ~> I32 { P::get() }\n",
+    );
+    assert_eq!(analyzed.reported(), []);
+    assert_eq!(analyzed.main_result(), Value::I32(7));
+    // A parameter, also of a static function inside a class, and a binding named `This`.
+    let analyzed = Analyzed::new(
+        "class P {\n    function Pick(This: Type) ~> Type { This }\n}\n\
+         function size(x: P::Pick(I32)) ~> I32 { x }\n\
+         function main() ~> I32 {\n    comptime let This = P::Pick(I32);\n    size(comptime same_type(This, I32))\n}\n",
+    );
+    assert_eq!(analyzed.reported(), []);
+    assert_eq!(analyzed.main_result(), Value::I32(1));
 }
 
 // --- Injected declarations and independence ------------------------------------------------

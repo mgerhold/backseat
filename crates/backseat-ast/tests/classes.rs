@@ -30,7 +30,7 @@ const CLASS_PROGRAM: &str = "class Outer {
     x: Box(Box(I32));
 
     comptime {
-        inject(`{ y: $(FieldType(This, 0)); `{ $(nested) }` }`);
+        inject(`{ y: $(FieldType(Self, 0)); `{ $(nested) }` }`);
     }
 
     function get(p: P::Make()) ~> Outer(I32)::Make() {

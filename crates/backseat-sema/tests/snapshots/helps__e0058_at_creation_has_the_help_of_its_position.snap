@@ -5,7 +5,7 @@ expression: analyzed.rendered()
 [E0058] Error: class values are not supported yet
     ╭─[ helps.bs:3:25 ]
     │
-  3 │         function f() ~> This {
+  3 │         function f() ~> Self {
     │                         ──┬─  
     │                           ╰─── a class type
     │ 
@@ -23,7 +23,7 @@ expression: analyzed.rendered()
 [E0058] Error: class values are not supported yet
     ╭─[ helps.bs:11:23 ]
     │
- 11 │         function g(p: This) ~> I32 {
+ 11 │         function g(p: Self) ~> I32 {
     │                       ──┬─  
     │                         ╰─── a class type
     │ 

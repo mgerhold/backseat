@@ -17,7 +17,7 @@ use crate::walk::{ExprWalk, WalkEvent};
 
 /// The name that denotes the enclosing class inside a class (decision
 /// 0020-classes-and-type-values, §5).
-pub(crate) const THIS: &str = "This";
+pub(crate) const SELF: &str = "Self";
 
 /// The functions, extern functions and classes declared in one file, keyed
 /// by name, and the members of each declared class.
@@ -370,10 +370,10 @@ pub(crate) fn outermost_decl(ast: &Ast, node: impl Into<NodeId>) -> Option<DeclI
     }
 }
 
-/// What `This` denotes at the node `node` of `ast` if the innermost class
+/// What `Self` denotes at the node `node` of `ast` if the innermost class
 /// around it is an anonymous class expression: the type it creates
 /// (decision 0022-factories-and-identity, §4).
-pub(crate) fn anonymous_this(ast: &Ast, node: impl Into<NodeId>) -> Option<ClassId> {
+pub(crate) fn anonymous_self(ast: &Ast, node: impl Into<NodeId>) -> Option<ClassId> {
     let mut current = node.into();
     loop {
         if let NodeId::Class(class) = current {
@@ -397,10 +397,10 @@ pub(crate) fn class_of(ast: &Ast, function: FunctionId) -> Option<ClassId> {
         .then_some(class)
 }
 
-/// The declared class that encloses the node `node` of `ast`, which `This`
+/// The declared class that encloses the node `node` of `ast`, which `Self`
 /// denotes there (decision 0020-classes-and-type-values, §5), or `None`
-/// outside every class. Inside an anonymous class, `This` denotes the type
-/// being created ([`anonymous_this`]), not a declared class.
+/// outside every class. Inside an anonymous class, `Self` denotes the type
+/// being created ([`anonymous_self`]), not a declared class.
 pub(crate) fn enclosing_class(ast: &Ast, node: impl Into<NodeId>) -> Option<ClassId> {
     let mut current = node.into();
     loop {
@@ -514,7 +514,7 @@ pub(crate) enum Context {
 /// its whole body, and a `comptime let` introduces its binding after its own
 /// initializer, for the following statements and the tail expression. The
 /// expressions of expression statements and the tail expression are runtime
-/// contexts. A name is looked up first as `This` inside a class (decision
+/// contexts. A name is looked up first as `Self` inside a class (decision
 /// 0020-classes-and-type-values, §5), then among the bindings in scope, the
 /// most recent first, then among the parameters, then in the file's
 /// namespace ([`Database::lookup`]). A binding or parameter without a name
@@ -524,7 +524,7 @@ pub(crate) enum Context {
 /// every expression of it is in a compile-time context; it has neither
 /// parameters nor bindings, since the parser rejects bindings there. The
 /// static functions of the declared classes are resolved like the functions
-/// of the file root, with `This` in scope; a plain name does not find the
+/// of the file root, with `Self` in scope; a plain name does not find the
 /// members of the class (§4).
 ///
 /// The contents of an unsafe block, the expressions of its statements and
@@ -538,7 +538,7 @@ pub(crate) enum Context {
 /// resolved too, each as an owner of its own, in a compile-time context:
 /// those of the headers of functions, static functions and extern
 /// functions and of the fields of declared classes with nothing but the
-/// file's namespace (and `This`) in scope, since the parameters of a
+/// file's namespace (and `Self`) in scope, since the parameters of a
 /// function are not visible in its own header (decision 0019-milestone-3b-plan,
 /// §4); and the left side of each path with the names in scope at the path
 /// (decision 0020-classes-and-type-values, §8). A left side that is a single
@@ -655,7 +655,7 @@ impl BodyScopes {
                             MemberId::Function(function) => {
                                 scopes.function(db, function, Some(class));
                             }
-                            // A class-level block, with `This` in scope.
+                            // A class-level block, with `Self` in scope.
                             MemberId::ComptimeBlock(block) => {
                                 scopes.block(db, block, Some(class));
                             }
@@ -680,7 +680,7 @@ impl BodyScopes {
 
     /// Resolves the names of the body of the static function `function` of
     /// an anonymous class like the body of a function of the file root,
-    /// with `This` in scope (decision 0022-factories-and-identity, §4); its
+    /// with `Self` in scope (decision 0022-factories-and-identity, §4); its
     /// header is resolved with its class expression.
     fn anonymous_function(&mut self, db: &Database, function: FunctionId) {
         let ast = db.program_now();
@@ -740,7 +740,7 @@ impl BodyScopes {
 
     /// Resolves the names of the type positions of the header of
     /// `callable` that are not single names, each in a compile-time context
-    /// with nothing but the file's namespace and the `This` of `class` in
+    /// with nothing but the file's namespace and the `Self` of `class` in
     /// scope.
     fn header(&mut self, db: &Database, callable: Callable, class: Option<ClassId>) {
         for type_expr in header_types(db.program_now(), callable) {
@@ -750,7 +750,7 @@ impl BodyScopes {
 
     /// Resolves the names of the type position `type_expr` of a header or a
     /// field if it is not a single name, in a compile-time context with
-    /// nothing but the file's namespace and the `This` of `class` in scope.
+    /// nothing but the file's namespace and the `Self` of `class` in scope.
     fn type_position(&mut self, db: &Database, type_expr: TypeExprId, class: Option<ClassId>) {
         let Some(expr) = type_position_expr(db.program_now(), type_expr) else {
             return;
@@ -1115,10 +1115,10 @@ impl BodyScopes {
 }
 
 /// The names in scope at an expression of a function body, before the
-/// file's namespace: `This` inside a class, the bindings and the
+/// file's namespace: `Self` inside a class, the bindings and the
 /// parameters.
 struct Scope<'names, 'ast> {
-    /// The class that `This` denotes, or `None` outside every class.
+    /// The class that `Self` denotes, or `None` outside every class.
     this: Option<ClassId>,
     /// The bindings in scope, by name; a later binding replaces an earlier
     /// one of the same name.
@@ -1128,18 +1128,18 @@ struct Scope<'names, 'ast> {
 }
 
 impl Scope<'_, '_> {
-    /// What `name` at the node `at` denotes: `This` inside a class (the
+    /// What `name` at the node `at` denotes: `Self` inside a class (the
     /// innermost class around `at`, an anonymous one included), then the
     /// bindings, then the parameters, then the file's namespace and the
     /// built-in scope; `None` if nothing declares it.
     fn resolve(&self, db: &Database, name: &str, at: NodeId) -> Option<Definition> {
-        if name == THIS
-            && let Some(class) = anonymous_this(db.program_now(), at)
+        if name == SELF
+            && let Some(class) = anonymous_self(db.program_now(), at)
         {
-            return Some(Definition::AnonymousThis(class));
+            return Some(Definition::AnonymousSelf(class));
         }
         self.this
-            .filter(|_| name == THIS)
+            .filter(|_| name == SELF)
             .map(Definition::Class)
             .or_else(|| {
                 self.bindings

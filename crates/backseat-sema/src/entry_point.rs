@@ -71,7 +71,7 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
         Some(
             Definition::BuiltinType(_)
             | Definition::Class(_)
-            | Definition::AnonymousThis(_)
+            | Definition::AnonymousSelf(_)
             | Definition::Binding(_)
             | Definition::Param(_)
             | Definition::Intrinsic(_),

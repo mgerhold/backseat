@@ -88,7 +88,7 @@ use crate::path::path_callable;
 use crate::resolve::node_span;
 use crate::runtime::is_compile_time_only;
 use crate::scope::{
-    Context, anonymous_this, member_type_positions, program_functions, site_expr, static_functions,
+    Context, anonymous_self, member_type_positions, program_functions, site_expr, static_functions,
 };
 use crate::ty::{Callable, Type};
 use crate::typeck::intrinsic_callee;
@@ -960,9 +960,9 @@ struct Builder<'db> {
     /// empty for a unit, which has no parameters.
     params: HashMap<ParamId, LocalId>,
     /// The local that holds the type of each anonymous class expression
-    /// being built, which its `This` denotes (decision
+    /// being built, which its `Self` denotes (decision
     /// 0022-factories-and-identity, §3).
-    this: RefCell<HashMap<ClassId, LocalId>>,
+    self_types: RefCell<HashMap<ClassId, LocalId>>,
     /// Whether the function whose body is built is compile-time-only: its
     /// `comptime` code is evaluated per call, in its own BIR (decision
     /// 0022-factories-and-identity, §1).
@@ -980,7 +980,7 @@ impl<'db> Builder<'db> {
             db,
             table,
             params: HashMap::new(),
-            this: RefCell::default(),
+            self_types: RefCell::default(),
             compile_time_only: false,
             bindings: RefCell::default(),
         }
@@ -1301,7 +1301,7 @@ impl<'db> Builder<'db> {
     /// Appends the creation of a type by the anonymous class expression
     /// `expr` of the class `class` into `destination` to `body` (decision
     /// 0022-factories-and-identity, §3): the `begin` step into the local
-    /// that `This` denotes, a `member` step for each field and static
+    /// that `Self` denotes, a `member` step for each field and static
     /// function in member order with the evaluated types of its type
     /// positions, and the `end` step.
     fn class(
@@ -1334,7 +1334,7 @@ impl<'db> Builder<'db> {
             Ok(())
         };
         step(body, ClassStep::Begin, Vec::new(), this.into())?;
-        self.this.borrow_mut().insert(class, this);
+        self.self_types.borrow_mut().insert(class, this);
         let positions = member_type_positions(ast, class);
         for (index, &member) in node.members().iter().enumerate() {
             if let MemberId::ComptimeBlock(_) = member {
@@ -1347,7 +1347,7 @@ impl<'db> Builder<'db> {
             let index = u32::try_from(index).map_err(|_| artifact(expr))?;
             step(body, ClassStep::Member(index), args, this.into())?;
         }
-        self.this.borrow_mut().remove(&class);
+        self.self_types.borrow_mut().remove(&class);
         step(
             body,
             ClassStep::End,
@@ -1373,7 +1373,7 @@ impl<'db> Builder<'db> {
                     .ok_or_else(|| artifact(type_expr))?;
                 let ast = self.db.program_now();
                 // The context of the class expression whose member this is.
-                let context = anonymous_this(ast, type_expr)
+                let context = anonymous_self(ast, type_expr)
                     .and_then(|class| ast.parent(class))
                     .and_then(|parent| match parent {
                         NodeId::Expr(expr) => Some(self.context(expr)),
@@ -1499,7 +1499,7 @@ impl<'db> Builder<'db> {
 
     /// The operand of a name that denotes `definition` in the context
     /// `context` (see [`name_value`](Self::name_value)), or `None` for a
-    /// name that is no value there. The `This` of an anonymous class is the
+    /// name that is no value there. The `Self` of an anonymous class is the
     /// local of the type being created.
     fn definition_value(
         &self,
@@ -1553,10 +1553,10 @@ impl<'db> Builder<'db> {
                 };
                 Constant::Type(handle).into()
             }
-            // In the body of a static function of the class, `This` is the
+            // In the body of a static function of the class, `Self` is the
             // created type for which the body is built (decision
             // 0022-factories-and-identity, §6).
-            Definition::AnonymousThis(class) => match self.this.borrow().get(&class) {
+            Definition::AnonymousSelf(class) => match self.self_types.borrow().get(&class) {
                 Some(&local) => Operand::Copy(local.into()),
                 None => match self
                     .db

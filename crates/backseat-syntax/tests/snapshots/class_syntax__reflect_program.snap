@@ -55,7 +55,7 @@ SourceFile@0..228
                         ArgumentList@126..132
                           LParen@126..127 "("
                           NameRef@127..131
-                            Ident@127..131 "This"
+                            Ident@127..131 "Self"
                           RParen@131..132 ")"
                       RParen@132..133 ")"
                     Whitespace@133..146 "\n            "

@@ -21,7 +21,7 @@ expression: analyzed.rendered()
 [E0061] Error: class `Node` contains itself
    ╭─[ factories.bs:9:20 ]
    │
- 9 │ class Node { next: This; }
+ 9 │ class Node { next: Self; }
    │                    ──┬─  
    │                      ╰─── contains `Node`
    │ 

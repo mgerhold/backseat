@@ -1,6 +1,6 @@
 class Point {
     comptime {
-        This::seen();
+        Self::seen();
     }
 
     comptime {

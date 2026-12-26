@@ -8,7 +8,7 @@
     { "include": "#class-declaration" },
     { "include": "#keywords" },
     { "include": "#unit" },
-    { "include": "#this" },
+    { "include": "#self" },
     { "include": "#builtin-types" },
     { "include": "#builtin-functions" },
     { "include": "#integer-literal" },
@@ -114,10 +114,10 @@
       "name": "constant.language.unit.backseat",
       "match": "(?<!\\p{XID_Continue})unit(?!\\p{XID_Continue})"
     },
-    "this": {
-      "comment": "`This`, the enclosing class (decision 0020, §5): a name, not a keyword.",
-      "name": "variable.language.this.backseat",
-      "match": "(?<!\\p{XID_Continue})This(?!\\p{XID_Continue})"
+    "self": {
+      "comment": "`Self`, the enclosing class (decision 0020, §5, spelled `Self` since #379): a name, not a keyword.",
+      "name": "variable.language.self.backseat",
+      "match": "(?<!\\p{XID_Continue})Self(?!\\p{XID_Continue})"
     },
     "builtin-types": {
       "name": "support.type.builtin.backseat",

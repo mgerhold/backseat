@@ -5,7 +5,7 @@ expression: analyzed.rendered()
 [E0041] Error: compile-time evaluation depends on its own result
    ╭─[ reflection.bs:1:14 ]
    │
- 1 │ class P { a: FieldType(This, 0); }
+ 1 │ class P { a: FieldType(Self, 0); }
    │              ─────────┬────────  
    │                       ╰────────── needs the type of field `a`, which is still being fixed
    │ 

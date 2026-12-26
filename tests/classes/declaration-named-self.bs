@@ -1,4 +1,4 @@
-function This() ~> I32 {
+function Self() ~> I32 {
     0
 }
 

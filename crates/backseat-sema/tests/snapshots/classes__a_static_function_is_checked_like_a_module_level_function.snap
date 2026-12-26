@@ -20,7 +20,7 @@ expression: analyzed.rendered()
    │                   ─┬─  
    │                    ╰─── parameter declared here
    │ 
- 6 │         This::f(unit);
+ 6 │         Self::f(unit);
    │                 ──┬─  
    │                   ╰─── expected `I32`
 ───╯

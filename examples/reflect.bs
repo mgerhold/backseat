@@ -4,7 +4,7 @@ class Point {
     comptime {
         inject(`{
             function seen() ~> I32 {
-                $(field_count(This))
+                $(field_count(Self))
             }
         }`);
     }

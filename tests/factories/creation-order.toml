@@ -1,5 +1,5 @@
-# Decision 0022-factories-and-identity, Examples: `This` sees the fields appended so far, so
-# `FieldType(This, 1)` in the second field is `E0056` on the index.
+# Decision 0022-factories-and-identity, Examples: `Self` sees the fields appended so far, so
+# `FieldType(Self, 1)` in the second field is `E0056` on the index.
 
 [compile]
 outcome = "failure"

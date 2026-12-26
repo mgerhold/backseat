@@ -1,4 +1,4 @@
-class P { x: I32; comptime { FieldType(This, 1); } y: I32; }
+class P { x: I32; comptime { FieldType(Self, 1); } y: I32; }
 
 function main() ~> I32 {
     0

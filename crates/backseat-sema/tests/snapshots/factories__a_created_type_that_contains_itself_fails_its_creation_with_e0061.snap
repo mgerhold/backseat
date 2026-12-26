@@ -5,7 +5,7 @@ expression: analyzed.rendered()
 [E0061] Error: class `class@2:5` contains itself
    ╭─[ factories.bs:3:15 ]
    │
- 3 │         next: This;
+ 3 │         next: Self;
    │               ──┬─  
    │                 ╰─── contains `class@2:5`
    │ 

@@ -270,7 +270,7 @@ fn dumps_bir_with_comptime_units_of_a_factory() {
     let dump = dump_program(
         "factory.bs",
         "function Pair(T: Type) ~> Type {\n    class {\n        a: T;\n        \
-         b: FieldType(This, 0);\n    }\n}\n\n\
+         b: FieldType(Self, 0);\n    }\n}\n\n\
          function main() ~> I32 {\n    comptime field_count(Pair(I32))\n}\n",
         &["bir", "--comptime"],
     );
@@ -815,7 +815,7 @@ const CLASSES_PROGRAM: &str = "class Point {
     x: I32;
 
     function seen() ~> I32 {
-        This::helper()
+        Self::helper()
     }
 
     function helper() ~> I32 {
@@ -823,7 +823,7 @@ const CLASSES_PROGRAM: &str = "class Point {
     }
 
     function Me() ~> Type {
-        This
+        Self
     }
 
     function Size() ~> Type {
@@ -899,7 +899,7 @@ const STATIC_FACTORY_PROGRAM: &str = "function Box(T: Type) ~> Type {
         value: T;
 
         function get() ~> I32 {
-            comptime field_count(This)
+            comptime field_count(Self)
         }
     }
 }

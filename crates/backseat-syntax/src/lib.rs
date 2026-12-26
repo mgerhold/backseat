@@ -58,7 +58,7 @@
 //!   ([`SyntaxKind::PrivateKw`]) and `protected`
 //!   ([`SyntaxKind::ProtectedKw`]); a token is a keyword only if its whole
 //!   text is the keyword (`comptimes`, `let_`, `units` and `classes` are
-//!   identifiers, and so are `Type` and `This`). A lone `_` is the separate
+//!   identifiers, and so are `Type` and `Self`). A lone `_` is the separate
 //!   token
 //!   [`SyntaxKind::Underscore`].
 //! - **Integer literals** ([`SyntaxKind::IntLiteral`]) are maximal sequences
