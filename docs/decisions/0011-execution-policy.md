@@ -27,6 +27,8 @@ Amended 2026-12-25 (by [#373](https://github.com/mgerhold/backseat/issues/373), 
 
 Amended 2026-12-25 (by [decision 0025](0025-modules-imports-and-the-scheduler.md), [#371](https://github.com/mgerhold/backseat/issues/371), *proposed*, pending the project owner's approval): the active stack continues across modules: a module constructed on demand inside a request counts each of its blocks as one level of `max_evaluation_nesting`, and `E0044`'s chain names the modules ([§1](#1-budgets); [decision 0025 §14](0025-modules-imports-and-the-scheduler.md#14-the-scheduler)).
 
+Amended 2026-12-27 (by [decision 0026](0026-initialization-hooks-and-edit-ownership.md), [#377](https://github.com/mgerhold/backseat/issues/377), *proposed*, pending the project owner's approval): each hook run starts with fresh budgets and counts as one level of the nesting limit, like a block's run ([§1](#1-budgets); [decision 0026 §7](0026-initialization-hooks-and-edit-ownership.md#7-hook-runs)). The other rules of this record stay valid.
+
 ## Context
 
 [Roadmap §4](../architecture/roadmap.md#4-milestone-2--compile-time-execution) asks for a minimal execution policy, instruction and call-depth budgets, and cancellation hooks suitable for IDE use. One of its acceptance criteria is that nonterminating evaluation is bounded by the configured budget and reports a recoverable diagnostic.

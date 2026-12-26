@@ -12,6 +12,8 @@ This record amends [decision 0010](0010-interpreter-and-host-interface.md) (exec
 
 Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#199](https://github.com/mgerhold/backseat/issues/199), approved by the project owner 2026-12-15): the placeholders are spelled: `⟨Tokens⟩` is the type `TokenSequence` and `⟨tokens⟩ PORT ⟨/tokens⟩` is the literal `` `{ PORT }` ``; trivia is defined, a wrong argument type of an intrinsic is `E0012`, and `inject` is `Intrinsic::Inject` ([§2](#2-reading-an-environment-variable)); `E0048` also covers calls of functions whose signature involves `TokenSequence` and token-sequence literals, and code generation traps in every function whose BIR involves `TokenSequence` ([§5](#5-intrinsics-and-criterion-11)); `E0049` follows the codes of [§10](#10-diagnostics). The other rules of this record stay valid.
 
+Amended 2026-12-27 (by [decision 0026](0026-initialization-hooks-and-edit-ownership.md), [#377](https://github.com/mgerhold/backseat/issues/377), *proposed*, pending the project owner's approval): a capability intrinsic in an initialization is `E0045` statically, also when the policy grants the capability, with the note ``initializations are granted nothing`` and no help ([§10](#10-diagnostics); [decision 0026 §2](0026-initialization-hooks-and-edit-ownership.md#2-what-an-initialization-contains)). The other rules of this record stay valid.
+
 Rules marked **provisional** apply to Milestone 3a only; the general capability API and effect taxonomy remain open ([language design record §25.2](../language/language-design-decisions.md#252-syntax-or-library-api-details-that-can-be-refined-during-development)).
 
 ## Context
