@@ -76,6 +76,8 @@ echo $?
 # 42
 ```
 
+*Note (proposed 2026-12-26 by [decision 0025 §2](../decisions/0025-modules-imports-and-the-scheduler.md#2-selecting-the-mode)):* from Milestone 3c.1 on, `build` writes the executable next to the source file, so the second line becomes `./examples/answer`; a project's executable goes to `build/<name>` in the project directory.
+
 The source extension `.bs` and entry-point name `main()` are agreed. For this initial slice, the supported entry point is a zero-argument function returning `I32`, with its return value exposed as the process exit status for this example. This is the proposed first supported signature, not a complete specification of entry-point or exit-code semantics.
 
 ### Deliverables
@@ -203,6 +205,8 @@ backseat build examples/hi.bs
 echo $?
 # 0
 ```
+
+*Note (proposed 2026-12-26 by [decision 0025 §2](../decisions/0025-modules-imports-and-the-scheduler.md#2-selecting-the-mode)):* from Milestone 3c.1 on, the executable is `examples/hi`.
 
 #### Deliverables
 
