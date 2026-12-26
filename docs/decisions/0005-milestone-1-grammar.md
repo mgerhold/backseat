@@ -122,7 +122,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - *Milestone 3a:* [decision 0013](0013-compile-time-blocks.md) §6 reserves `unit` (provisional).
 - *Milestone 3a.1:* [decision 0017](0017-first-output-slice.md#grammar) reserves `unsafe` and `extern`.
 - *Milestone 3b:* [decision 0020](0020-classes-and-type-values.md#2-parsing-and-recovery) reserves `class`, `public`, `private` and `protected`.
-- *Milestone 3c.1* (proposed 2026-12-25): [decision 0025](0025-modules-imports-and-the-scheduler.md#1-the-project-file) reserves `import`, `export` and `project`.
+- *Milestone 3c.1* (proposed 2026-12-25): [decision 0025](0025-modules-imports-and-the-scheduler.md#1-the-project-file) reserves `import` and `export`; `project` is only a contextual keyword of `project.bs` and stays an ordinary identifier elsewhere.
 
 ### 5. `I32`
 
