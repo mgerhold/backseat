@@ -10,8 +10,8 @@
 //!
 //! - Four spaces per indentation level, LF line endings, no trailing whitespace (also inside
 //!   comments), exactly one final `\n`; a file without elements becomes a single `\n`.
-//! - Exactly one blank line between declarations (functions, extern declarations and
-//!   compile-time blocks); no blank lines at the start and end of the file; blank lines next to
+//! - Exactly one blank line between declarations (functions, extern declarations, compile-time
+//!   blocks and initializations); no blank lines at the start and end of the file; blank lines next to
 //!   comments or after the `;` of a statement become exactly one, except directly after `{` or
 //!   `(` and before `}` or `)`.
 //! - `function name() ~> Type {`, a multi-line body (`{ }` if it is truly empty), `f(a, b)`.
@@ -30,6 +30,12 @@
 //! - `comptime {` with contents laid out like a body (`comptime { }` if truly empty) and
 //!   expression statements `expression;` (decision 0013, §8): whatever follows a `;` starts a
 //!   new line.
+//! - The initialization `init {` (decision 0026, §15) like a compile-time block: one
+//!   registration per line one level deeper, `}` alone at column 1 (`init { }` if truly empty);
+//!   comments between `init` and `{` are continuation positions. It is a declaration for blank
+//!   lines: exactly one blank line after the last import before it, and after it before the
+//!   next declaration. A misplaced or second `init` has a syntax error whose labels overlap it
+//!   (for a second one, also the first `init`), so it is kept verbatim.
 //! - Classes (decision 0020, §12): `class Point {` with each member on its own line one level
 //!   deeper and `}` alone at the class's level (`class P { }` if truly empty); the header is
 //!   never split. Exactly one blank line around static functions and blocks in a class; between
@@ -95,8 +101,9 @@
 //!
 //! # Syntax errors
 //!
-//! Only declarations (functions, extern declarations, compile-time blocks, classes, imports
-//! and the `project` declaration of a project file) without lexical or syntax diagnostics are
+//! Only declarations (functions, extern declarations, compile-time blocks, initializations,
+//! classes, imports and the `project` declaration of a project file) without lexical or syntax
+//! diagnostics are
 //! formatted. A declaration is erroneous if a label of a
 //! diagnostic overlaps it or its leading comments (the own-line comments directly above it, up
 //! to a blank line). Erroneous declarations, stray tokens and comments with a diagnostic outside

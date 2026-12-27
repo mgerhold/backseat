@@ -1,5 +1,6 @@
 //! The layout of a declaration or member without errors: a function, an extern declaration, a
-//! compile-time block, a class or a field (decision 0008, §4–§6, amended by decision 0017, §9,
+//! compile-time block, an initialization (laid out like a compile-time block, decision 0026,
+//! §15), a class or a field (decision 0008, §4–§6, amended by decision 0017, §9,
 //! and decision 0020, §12).
 //!
 //! The declaration is processed as its sequence of non-trivia tokens. Between two consecutive

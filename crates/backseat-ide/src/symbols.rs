@@ -81,8 +81,8 @@ impl DocumentSymbol {
 /// Collects the symbols of the CST of `parse`: one per function, extern
 /// declaration and class with a name, in source order, with the fields and
 /// static functions of each class as its children. Declarations without a
-/// name are skipped; parameters, compile-time blocks and anonymous classes
-/// are not symbols.
+/// name are skipped; parameters, compile-time blocks, initializations and
+/// anonymous classes are not symbols.
 pub(crate) fn document_symbols(parse: &Parse) -> Vec<DocumentSymbol> {
     let file = parse.file();
     parse
