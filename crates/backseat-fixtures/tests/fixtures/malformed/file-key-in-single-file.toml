@@ -1,0 +1,9 @@
+[compile]
+outcome = "success"
+
+[[diagnostics]]
+severity = "warning"
+message = "unused"
+file = "file-key-in-single-file.bs"
+line = 1
+column = 1

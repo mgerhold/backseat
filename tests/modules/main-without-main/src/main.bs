@@ -1,0 +1,3 @@
+function start() ~> I32 {
+    0
+}

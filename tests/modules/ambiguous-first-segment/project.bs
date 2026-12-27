@@ -1,0 +1,1 @@
+project ambiguous_first_segment;

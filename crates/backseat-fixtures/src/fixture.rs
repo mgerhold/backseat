@@ -5,27 +5,30 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::discovery::is_kebab_case_name;
+use crate::discovery::{PROJECT_FILE_NAME, is_kebab_case_name};
 use crate::{
     DiscoveredFixture, ExpectationError, Expectations, Mismatch, ObservedDiagnostic,
     ObservedOutcome, compare, observed_diagnostics,
 };
 
-/// A loaded fixture: its source text and validated expectations.
+/// A loaded fixture: its source text, or its directory, and validated
+/// expectations.
 ///
-/// The outcome function receives it and compiles [`source`](Self::source);
-/// it runs the program if and only if
+/// The outcome function receives it and compiles the `.bs` file of a
+/// single-file fixture ([`source`](Self::source)) or the project in the
+/// directory of a multi-file fixture ([`is_project`](Self::is_project),
+/// [`source_path`](Self::source_path)); it runs the program if and only if
 /// [`expectations().run()`](Expectations::run) is `Some`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Fixture {
     /// The test name, see [`DiscoveredFixture::name`].
     name: String,
-    /// Path of the `.bs` file.
+    /// Path of the `.bs` file or of the fixture directory.
     source_path: PathBuf,
     /// Path of the `.toml` file.
     expectations_path: PathBuf,
-    /// Contents of the `.bs` file.
-    source: String,
+    /// Contents of the `.bs` file, or `None` for a multi-file fixture.
+    source: Option<String>,
     /// Parsed contents of the `.toml` file.
     expectations: Expectations,
 }
@@ -37,7 +40,8 @@ impl Fixture {
         &self.name
     }
 
-    /// Path of the fixture's `.bs` file.
+    /// Path of the fixture's `.bs` file, or of the fixture directory of a
+    /// multi-file fixture, which contains `project.bs`.
     #[must_use]
     pub fn source_path(&self) -> &Path {
         &self.source_path
@@ -49,10 +53,19 @@ impl Fixture {
         &self.expectations_path
     }
 
-    /// The Backseat source text.
+    /// Whether this is a multi-file fixture, a project in the directory
+    /// [`source_path`](Self::source_path).
     #[must_use]
-    pub fn source(&self) -> &str {
-        &self.source
+    pub const fn is_project(&self) -> bool {
+        self.source.is_none()
+    }
+
+    /// The Backseat source text of a single-file fixture, or `None` for a
+    /// multi-file fixture, whose files the outcome function loads from its
+    /// directory.
+    #[must_use]
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
     }
 
     /// The fixture's expectations.
@@ -84,48 +97,80 @@ impl Fixture {
 impl DiscoveredFixture {
     /// Reads and validates the fixture's files.
     ///
+    /// A fixture with a `.toml` file and a directory of its stem is a
+    /// multi-file fixture; one with a `.toml` file and a `.bs` file is a
+    /// single-file fixture.
+    ///
     /// # Errors
     ///
     /// Returns a [`FixtureError`] naming the offending file if the name is
-    /// not lowercase kebab-case, one of the two files is missing or cannot
-    /// be read, or the expectations are invalid.
+    /// not lowercase kebab-case, the `.toml` file is missing, it has neither
+    /// a `.bs` file nor a directory, it has both, the directory has no
+    /// `project.bs`, a file cannot be read, or the expectations are invalid
+    /// (including the `file` keys of decision 0025 §16).
     pub fn load(&self) -> Result<Fixture, FixtureError> {
         let source_exists = self.source_path().is_file();
+        let directory_exists = self.directory_path().is_dir();
         let expectations_exist = self.expectations_path().is_file();
+        let present = if source_exists {
+            self.source_path()
+        } else if directory_exists {
+            self.directory_path()
+        } else {
+            self.expectations_path()
+        };
         if !is_kebab_case_name(self.name()) {
             return Err(FixtureError::InvalidName {
                 name: self.name().to_owned(),
-                path: if source_exists {
-                    self.source_path().to_path_buf()
-                } else {
-                    self.expectations_path().to_path_buf()
-                },
+                path: present.to_path_buf(),
             });
         }
         if !expectations_exist {
             return Err(FixtureError::MissingFile {
-                present: self.source_path().to_path_buf(),
+                present: present.to_path_buf(),
                 missing: self.expectations_path().to_path_buf(),
             });
         }
-        if !source_exists {
-            return Err(FixtureError::MissingFile {
-                present: self.expectations_path().to_path_buf(),
-                missing: self.source_path().to_path_buf(),
+        if source_exists && directory_exists {
+            return Err(FixtureError::Ambiguous {
+                source_path: self.source_path().to_path_buf(),
+                directory: self.directory_path().to_path_buf(),
+            });
+        }
+        if !source_exists && !directory_exists {
+            return Err(FixtureError::MissingSource {
+                expectations_path: self.expectations_path().to_path_buf(),
+                source_path: self.source_path().to_path_buf(),
+                directory: self.directory_path().to_path_buf(),
+            });
+        }
+        if directory_exists && !self.directory_path().join(PROJECT_FILE_NAME).is_file() {
+            return Err(FixtureError::MissingProjectFile {
+                directory: self.directory_path().to_path_buf(),
             });
         }
         let expectations_text = read(self.expectations_path())?;
-        let expectations = Expectations::parse(&expectations_text).map_err(|source| {
-            FixtureError::Expectations {
-                path: self.expectations_path().to_path_buf(),
-                source,
-            }
-        })?;
+        let expectations_error = |source| FixtureError::Expectations {
+            path: self.expectations_path().to_path_buf(),
+            source,
+        };
+        let expectations = Expectations::parse(&expectations_text).map_err(expectations_error)?;
+        expectations
+            .check_files(directory_exists.then(|| self.directory_path()))
+            .map_err(expectations_error)?;
+        let (source_path, source) = if directory_exists {
+            (self.directory_path().to_path_buf(), None)
+        } else {
+            (
+                self.source_path().to_path_buf(),
+                Some(read(self.source_path())?),
+            )
+        };
         Ok(Fixture {
             name: self.name().to_owned(),
-            source_path: self.source_path().to_path_buf(),
+            source_path,
             expectations_path: self.expectations_path().to_path_buf(),
-            source: read(self.source_path())?,
+            source,
             expectations,
         })
     }
@@ -174,13 +219,48 @@ pub enum FixtureError {
         /// One of the fixture's files.
         path: PathBuf,
     },
-    /// Only one of the `.bs` and `.toml` files exists.
+    /// A `.bs` file or a fixture directory has no `.toml` file.
     #[error("`{}` has no matching `{}`", .present.display(), .missing.display())]
     MissingFile {
-        /// The existing file.
+        /// The existing `.bs` file or fixture directory.
         present: PathBuf,
-        /// The expected path of the missing file.
+        /// The expected path of the missing `.toml` file.
         missing: PathBuf,
+    },
+    /// A `.toml` file has neither a `.bs` file nor a fixture directory of
+    /// its stem.
+    #[error(
+        "`{}` has no matching `{}` or fixture directory `{}`",
+        .expectations_path.display(),
+        .source_path.display(),
+        .directory.display()
+    )]
+    MissingSource {
+        /// The `.toml` file.
+        expectations_path: PathBuf,
+        /// The expected path of the `.bs` file.
+        source_path: PathBuf,
+        /// The expected path of the fixture directory.
+        directory: PathBuf,
+    },
+    /// A `.toml` file has both a `.bs` file and a fixture directory of its
+    /// stem, so it is unclear which of them it describes.
+    #[error(
+        "both `{}` and the fixture directory `{}` match one `.toml` file; keep only one",
+        .source_path.display(),
+        .directory.display()
+    )]
+    Ambiguous {
+        /// The `.bs` file.
+        source_path: PathBuf,
+        /// The fixture directory.
+        directory: PathBuf,
+    },
+    /// The directory of a multi-file fixture has no `project.bs`.
+    #[error("the fixture directory `{}` has no `project.bs`", .directory.display())]
+    MissingProjectFile {
+        /// The fixture directory.
+        directory: PathBuf,
     },
     /// A fixture file cannot be read (or is not valid UTF-8).
     #[error("cannot read `{}`: {source}", .path.display())]
@@ -202,7 +282,7 @@ pub enum FixtureError {
     /// crashed or a tool was missing.
     #[error("outcome function failed for `{}`: {message}", .source_path.display())]
     Outcome {
-        /// The `.bs` file.
+        /// The `.bs` file or the fixture directory.
         source_path: PathBuf,
         /// The error reported by the outcome function.
         message: String,
@@ -215,7 +295,7 @@ pub enum FixtureError {
         format_mismatches(.mismatches, .observed_diagnostics)
     )]
     Mismatches {
-        /// The `.bs` file.
+        /// The `.bs` file or the fixture directory.
         source_path: PathBuf,
         /// Every mismatch, see [`compare`](crate::compare()).
         mismatches: Vec<Mismatch>,

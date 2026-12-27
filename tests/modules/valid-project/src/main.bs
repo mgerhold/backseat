@@ -1,0 +1,6 @@
+import census::count;
+import geometry::shapes::Square;
+
+function main() ~> I32 {
+    Square::pick(count(), geometry::shapes::sides())
+}

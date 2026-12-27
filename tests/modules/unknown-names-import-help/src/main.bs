@@ -1,0 +1,7 @@
+function area(p: Point) ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    count()
+}

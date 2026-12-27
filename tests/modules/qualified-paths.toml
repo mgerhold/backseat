@@ -1,0 +1,19 @@
+# Qualified paths in code: a missing declaration and one that is not exported.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0066"
+message = "no declaration `nope` in module `census`"
+file = "src/main.bs"
+line = 2
+column = 13
+
+[[diagnostics]]
+severity = "error"
+code = "E0067"
+message = "function `helper` of module `census` is not exported"
+file = "src/main.bs"
+line = 6
+column = 13

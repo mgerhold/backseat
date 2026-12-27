@@ -1,0 +1,36 @@
+# The example "Unsupported forms" of decision 0025: a glob, an alias, a module and a class
+# member.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "glob imports are not supported yet"
+file = "src/main.bs"
+line = 1
+column = 16
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "import aliases are not supported yet"
+file = "src/main.bs"
+line = 2
+column = 22
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "importing modules is not supported yet"
+file = "src/main.bs"
+line = 3
+column = 8
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "importing class members is not supported yet"
+file = "src/main.bs"
+line = 4
+column = 23

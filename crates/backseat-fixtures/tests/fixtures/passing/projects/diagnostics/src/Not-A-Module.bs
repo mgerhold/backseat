@@ -1,0 +1,1 @@
+// An invalid module name is part of the program under test, not a harness error.

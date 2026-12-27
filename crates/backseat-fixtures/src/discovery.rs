@@ -1,7 +1,7 @@
 //! Deterministic discovery of fixtures below a root directory (decision
-//! record 0002, §1 and §5).
+//! record 0002, §1 and §5, as amended by decision 0025 §16).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,34 +12,51 @@ pub(crate) const SOURCE_EXTENSION: &str = "bs";
 /// File extension of a fixture's expectations.
 pub(crate) const EXPECTATIONS_EXTENSION: &str = "toml";
 
+/// The name of the project file that every multi-file fixture directory
+/// contains (decision 0025 §1).
+pub(crate) const PROJECT_FILE_NAME: &str = "project.bs";
+
 /// A fixture found by [`discover`], identified by its test name.
 ///
-/// Discovery only looks at file names. Whether both files exist, the name is
-/// valid and the expectations parse is checked when the fixture is loaded
-/// ([`DiscoveredFixture::load`]), so that each problem fails exactly the
-/// affected fixture.
+/// Discovery only looks at names: a fixture is a stem with a `.bs` file, a
+/// `.toml` file or a fixture directory. Whether the files that belong
+/// together exist, the name is valid and the expectations parse is checked
+/// when the fixture is loaded ([`DiscoveredFixture::load`]), so that each
+/// problem fails exactly the affected fixture.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DiscoveredFixture {
     /// Path relative to the root without extension, with `/` separators.
     name: String,
     /// Path of the `.bs` file (which may not exist).
     source_path: PathBuf,
+    /// Path of the fixture directory of a multi-file fixture (which may not
+    /// exist).
+    directory_path: PathBuf,
     /// Path of the `.toml` file (which may not exist).
     expectations_path: PathBuf,
 }
 
 impl DiscoveredFixture {
     /// The test name: the path relative to the fixture root without
-    /// extension, using `/` separators (e.g. `codegen/answer`).
+    /// extension, using `/` separators (e.g. `codegen/answer` or
+    /// `modules/import-cycle`).
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Path of the fixture's `.bs` file.
+    /// Path of the fixture's `.bs` file, which exists for a single-file
+    /// fixture.
     #[must_use]
     pub fn source_path(&self) -> &Path {
         &self.source_path
+    }
+
+    /// Path of the fixture directory, the same path without extension,
+    /// which exists for a multi-file fixture.
+    #[must_use]
+    pub fn directory_path(&self) -> &Path {
+        &self.directory_path
     }
 
     /// Path of the fixture's `.toml` file.
@@ -71,7 +88,11 @@ impl DiscoveryError {
 ///
 /// Every file with the extension `.bs` or `.toml` belongs to the fixture
 /// named by its path relative to `root` without extension; files with other
-/// extensions (e.g. a `README.md`) are ignored. The result is sorted by the
+/// extensions (e.g. a `README.md`) are ignored. A directory with a sibling
+/// `.toml` file of the same stem is a multi-file fixture and is not walked
+/// further, and so is a directory that contains `project.bs` (which then
+/// lacks its `.toml` file, an error of the fixture); every other directory
+/// is a category or subdirectory and is walked. The result is sorted by the
 /// relative path, compared component by component, so it does not depend on
 /// the order in which the file system lists directory entries. The paths of
 /// the result start with the canonical form of `root`.
@@ -94,6 +115,7 @@ pub fn discover(root: &Path) -> Result<Vec<DiscoveredFixture>, DiscoveryError> {
             DiscoveredFixture {
                 name: components.join("/"),
                 source_path: directory.join(format!("{stem}.{SOURCE_EXTENSION}")),
+                directory_path: directory.join(stem),
                 expectations_path: directory.join(format!("{stem}.{EXPECTATIONS_EXTENSION}")),
             }
         })
@@ -113,6 +135,8 @@ fn walk(
         path: directory.to_path_buf(),
         source,
     };
+    let mut subdirectories = Vec::new();
+    let mut expectation_stems = BTreeSet::new();
     for entry in fs::read_dir(directory).map_err(error)? {
         let path = entry.map_err(error)?.path();
         let metadata = fs::metadata(&path).map_err(|source| DiscoveryError {
@@ -120,15 +144,32 @@ fn walk(
             source,
         })?;
         if metadata.is_dir() {
-            prefix.push(file_name(&path));
-            walk(&path, prefix, fixtures)?;
-            prefix.pop();
+            subdirectories.push(path);
         } else if is_fixture_file(&path)
             && let Some(stem) = path.file_stem()
         {
+            let stem = stem.to_string_lossy().into_owned();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == EXPECTATIONS_EXTENSION)
+            {
+                expectation_stems.insert(stem.clone());
+            }
             let mut components = prefix.clone();
-            components.push(stem.to_string_lossy().into_owned());
+            components.push(stem);
             fixtures.insert(components, directory.to_path_buf());
+        }
+    }
+    for subdirectory in subdirectories {
+        let name = file_name(&subdirectory);
+        if expectation_stems.contains(&name) || subdirectory.join(PROJECT_FILE_NAME).is_file() {
+            let mut components = prefix.clone();
+            components.push(name);
+            fixtures.insert(components, directory.to_path_buf());
+        } else {
+            prefix.push(name);
+            walk(&subdirectory, prefix, fixtures)?;
+            prefix.pop();
         }
     }
     Ok(())

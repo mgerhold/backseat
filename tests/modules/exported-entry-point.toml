@@ -1,0 +1,11 @@
+# `export` on the entry point.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0071"
+message = "the entry point cannot be exported"
+file = "src/main.bs"
+line = 1
+column = 1

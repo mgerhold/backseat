@@ -1,0 +1,6 @@
+import self::helper;
+import super::other;
+
+function main() ~> I32 {
+    0
+}

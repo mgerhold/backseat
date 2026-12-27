@@ -13,16 +13,16 @@ use crate::CompileOutcome;
 /// The outcome function of the consuming test target creates it; the harness
 /// compares it against the fixture's [`Expectations`](crate::Expectations).
 /// Diagnostic positions are resolved through `sources`, so the source map
-/// must contain the fixture's source as `file` and every file referenced by
-/// a diagnostic's primary label.
+/// must contain the fixture's files and every file referenced by a
+/// diagnostic's primary label.
 #[derive(Debug)]
 pub struct ObservedOutcome {
     /// Whether the compiler reported success or failure.
     compile: CompileOutcome,
     /// The source files the diagnostics refer to.
     sources: SourceMap,
-    /// The fixture's `.bs` file within `sources`.
-    file: FileId,
+    /// The fixture's files within `sources`.
+    files: ObservedFiles,
     /// The top-level diagnostics in emission order.
     diagnostics: Diagnostics,
     /// The program execution, if the program was run.
@@ -31,8 +31,19 @@ pub struct ObservedOutcome {
     interpretation: Option<ObservedInterpretation>,
 }
 
+/// The files of a fixture within the source map of an [`ObservedOutcome`].
+#[derive(Debug)]
+enum ObservedFiles {
+    /// The `.bs` file of a single-file fixture.
+    SingleFile(FileId),
+    /// Every file of the compilation of a multi-file fixture, with its path
+    /// relative to the fixture directory (`project.bs`, `src/a.bs`).
+    Project(Vec<(FileId, String)>),
+}
+
 impl ObservedOutcome {
-    /// Creates the outcome of a compilation that did not run the program.
+    /// Creates the outcome of compiling a single-file fixture, without a
+    /// run of the program.
     ///
     /// `file` is the fixture's source file within `sources`; expected
     /// diagnostic positions refer to it.
@@ -43,10 +54,47 @@ impl ObservedOutcome {
         file: FileId,
         diagnostics: Diagnostics,
     ) -> Self {
+        Self::with_files(
+            compile,
+            sources,
+            ObservedFiles::SingleFile(file),
+            diagnostics,
+        )
+    }
+
+    /// Creates the outcome of compiling a multi-file fixture, without a run
+    /// of the program.
+    ///
+    /// `files` names every file of the compilation within `sources` by its
+    /// path relative to the fixture directory, with `/` separators
+    /// (`project.bs`, `src/a.bs`); the `file` keys of the expected
+    /// diagnostics refer to these paths.
+    #[must_use]
+    pub fn for_project(
+        compile: CompileOutcome,
+        sources: SourceMap,
+        files: impl IntoIterator<Item = (FileId, String)>,
+        diagnostics: Diagnostics,
+    ) -> Self {
+        Self::with_files(
+            compile,
+            sources,
+            ObservedFiles::Project(files.into_iter().collect()),
+            diagnostics,
+        )
+    }
+
+    /// Creates an outcome without a run of the program.
+    const fn with_files(
+        compile: CompileOutcome,
+        sources: SourceMap,
+        files: ObservedFiles,
+        diagnostics: Diagnostics,
+    ) -> Self {
         Self {
             compile,
             sources,
-            file,
+            files,
             diagnostics,
             run: None,
             interpretation: None,
@@ -80,10 +128,35 @@ impl ObservedOutcome {
         &self.sources
     }
 
-    /// The fixture's source file within [`sources`](Self::sources).
+    /// The source file of a single-file fixture within
+    /// [`sources`](Self::sources), or `None` for a multi-file fixture.
     #[must_use]
-    pub const fn file(&self) -> FileId {
-        self.file
+    pub const fn file(&self) -> Option<FileId> {
+        match self.files {
+            ObservedFiles::SingleFile(file) => Some(file),
+            ObservedFiles::Project(_) => None,
+        }
+    }
+
+    /// Whether this is the outcome of a multi-file fixture
+    /// ([`for_project`](Self::for_project)).
+    #[must_use]
+    pub const fn is_project(&self) -> bool {
+        matches!(self.files, ObservedFiles::Project(_))
+    }
+
+    /// The path relative to the fixture directory of `file`, a file of a
+    /// multi-file fixture; `None` for a single-file fixture and for a file
+    /// that is not one of the fixture's.
+    #[must_use]
+    pub fn relative_path(&self, file: FileId) -> Option<&str> {
+        match &self.files {
+            ObservedFiles::SingleFile(_) => None,
+            ObservedFiles::Project(files) => files
+                .iter()
+                .find(|(id, _)| *id == file)
+                .map(|(_, path)| path.as_str()),
+        }
     }
 
     /// The top-level diagnostics in emission order.

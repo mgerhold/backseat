@@ -1,0 +1,11 @@
+# The example "An exposed class" of decision 0025.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0069"
+message = "exported class `Shape` exposes the class `Hidden`, which is not exported"
+file = "src/shapes.bs"
+line = 6
+column = 8
