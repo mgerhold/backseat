@@ -1,5 +1,5 @@
 {
-  description = "Backseat development environment";
+  description = "Backseat development environment and release build";
 
   # The exact revision is pinned in flake.lock. See docs/decisions/0001-toolchain-versions.md
   # for the chosen versions and the update procedure.
@@ -13,6 +13,14 @@
       llvmPackages = pkgs.llvmPackages_23;
     in
     {
+      # The release archive `backseat-<version>-x86_64-unknown-linux-musl.tar.gz` with a fully
+      # static `backseat` (decision 0030 §7). `nix flake check` only evaluates it; building it
+      # compiles static LLVM unless the Cachix cache `backseat` has it.
+      packages.${system}.backseat-dist = import ./nix/backseat-dist.nix {
+        inherit pkgs;
+        src = ./.;
+      };
+
       devShells.${system}.default = pkgs.mkShell {
         packages = [
           pkgs.rustc
