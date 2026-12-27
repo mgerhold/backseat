@@ -1,0 +1,22 @@
+# Conflicts of decision 0025 §6 not covered by `import-conflict`: the same import twice, and an
+# import of a declaration of the module's own file (`import main::helper;` beside
+# `function helper`), where the declaration is the duplicate.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "the name `count` is defined more than once"
+file = "src/main.bs"
+line = 2
+column = 16
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "the name `helper` is defined more than once"
+file = "src/main.bs"
+line = 5
+column = 10

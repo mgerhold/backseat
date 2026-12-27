@@ -1,0 +1,21 @@
+# Cascades (decision 0025 §21): an unresolved import gives its name the error type, so its uses
+# as a callee, a parameter type and the left side of a path add no diagnostic.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0066"
+message = "no module `nowhere` in this project"
+file = "src/main.bs"
+line = 1
+column = 8
+
+[[diagnostics]]
+severity = "error"
+code = "E0066"
+message = "no declaration `Pointt` in module `shapes`"
+file = "src/main.bs"
+line = 2
+column = 16

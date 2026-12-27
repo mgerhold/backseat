@@ -1,0 +1,9 @@
+# The valid variant of "An exposed class" of decision 0025: an exported function may return a
+# class without `export` as a type value (§8). `main`'s block reflects on it through the import.
+# Built, run and interpreted.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1
