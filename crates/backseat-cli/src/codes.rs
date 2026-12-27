@@ -16,6 +16,10 @@ pub(crate) const NOT_FORMATTED: &str = "E0035";
 /// The language server stopped because its connection to the client failed.
 pub(crate) const LANGUAGE_SERVER_CONNECTION: &str = "E0036";
 
+/// `backseat run` cannot start the program that it built (decision 0028-ide-semantic-services,
+/// §14).
+pub(crate) const PROGRAM_START: &str = "E0075";
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

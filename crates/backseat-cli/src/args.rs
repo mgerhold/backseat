@@ -17,9 +17,11 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 const EXIT_STATUS_HELP: &str = "\
 Exit status:
   0  success (warnings allowed), including printing help or version
-  1  compile errors, I/O errors (e.g. an unreadable input file), linker failures and internal
-     compiler errors
-  2  invalid command line (usage error)";
+  1  compile errors, I/O errors (e.g. an unreadable input file), linker failures, internal
+     compiler errors, and for `run` a built program that cannot be started
+  2  invalid command line (usage error)
+Once the built program ran, `run` exits with its status (128 plus the signal's number if a
+signal ended it).";
 
 /// The `backseat` command line.
 #[derive(Debug, Parser)]
@@ -96,6 +98,14 @@ pub(crate) enum Command {
     /// nothing on success except warnings.
     #[command(after_help = EXIT_STATUS_HELP)]
     Build(BuildArgs),
+    /// Build a source file or a project like `build` and run the executable.
+    ///
+    /// The executable is built with the options and to the output path of `build`. It runs with
+    /// the arguments after `--`, in the working directory and the environment of `backseat` and
+    /// with its standard streams; `run` prints nothing of its own on success and exits with the
+    /// program's status. A failed build runs nothing.
+    #[command(after_help = EXIT_STATUS_HELP)]
+    Run(RunArgs),
     /// (internal) Print an intermediate representation of a source file or a project for
     /// debugging.
     ///
@@ -166,6 +176,18 @@ pub(crate) struct BuildArgs {
     /// `clang` and `ld.lld`)
     #[arg(long, value_name = "TRIPLE", default_value_t = DEFAULT_TARGET)]
     pub(crate) target: Target,
+}
+
+/// The arguments of `backseat run`: those of `backseat build` and the program's arguments.
+#[derive(Debug, Args)]
+pub(crate) struct RunArgs {
+    /// The input, the output path and the target, as for `backseat build`.
+    #[command(flatten)]
+    pub(crate) build: BuildArgs,
+
+    /// The arguments passed to the program.
+    #[arg(last = true, value_name = "ARGUMENTS")]
+    pub(crate) arguments: Vec<OsString>,
 }
 
 /// The arguments of `backseat dump`.
@@ -369,6 +391,55 @@ mod tests {
         }
         // `check` has no target: it generates no code.
         assert!(Cli::try_parse_from(["backseat", "check", "a.bs", "--target", "x"]).is_err());
+    }
+
+    #[test]
+    fn run_takes_the_options_of_build_and_the_arguments_after_the_separator() {
+        let cli = Cli::try_parse_from([
+            "backseat",
+            "run",
+            "demo",
+            "-o",
+            "out/demo",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--",
+            "first",
+            "--second",
+            "-o",
+        ])
+        .unwrap();
+        let Some(Command::Run(run)) = cli.command else {
+            panic!("not a run command: {cli:?}");
+        };
+        assert_eq!(run.build.path, Some(PathBuf::from("demo")));
+        assert_eq!(run.build.output, Some(PathBuf::from("out/demo")));
+        assert_eq!(run.build.target.triple(), "x86_64-unknown-linux-gnu");
+        assert_eq!(run.arguments, ["first", "--second", "-o"]);
+
+        let cli = Cli::try_parse_from(["backseat", "run"]).unwrap();
+        let Some(Command::Run(run)) = cli.command else {
+            panic!("not a run command: {cli:?}");
+        };
+        assert_eq!(run.build.path, None);
+        assert_eq!(run.build.output, None);
+        assert_eq!(run.build.target, Target::x86_64_unknown_linux_musl());
+        assert_eq!(run.arguments, Vec::<OsString>::new());
+
+        let cli = Cli::try_parse_from(["backseat", "run", "--", "only"]).unwrap();
+        let Some(Command::Run(run)) = cli.command else {
+            panic!("not a run command: {cli:?}");
+        };
+        assert_eq!(run.build.path, None);
+        assert_eq!(run.arguments, ["only"]);
+    }
+
+    #[test]
+    fn run_accepts_program_arguments_only_after_the_separator() {
+        let error = Cli::try_parse_from(["backseat", "run", "a.bs", "extra"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+        let error = Cli::try_parse_from(["backseat", "run", "a.bs", "--target", "x"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ValueValidation);
     }
 
     #[test]
