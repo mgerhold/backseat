@@ -161,7 +161,7 @@ The following technology choices reflect the architecture discussion. All extern
 | Instrumentation | `tracing` | Recommended |
 | Snapshot testing | `insta` | Recommended; in use (`backseat-ast`, `backseat-cli`, `backseat-codegen-llvm`, `backseat-diagnostics`, `backseat-ir`, `backseat-sema`, `backseat-syntax`) |
 | Release build | nixpkgs `pkgsStatic`: a fully static musl `backseat` with static LLVM 23.1.6 (only the X86 backend; no libxml2, libffi, zlib or zstd) and a static `ld.lld`, built by the flake output `backseat-dist` ([§4.3](#43-the-release-archive)); Inkwell's `llvm23-1-force-static` through the Cargo feature `llvm-static` | Agreed ([decision 0030](../decisions/0030-distributable-compiler.md)); in use (`nix/backseat-dist.nix`) |
-| Binary cache | The public Cachix cache [`backseat`](https://backseat.cachix.org), which holds the static LLVM and LLD that cache.nixos.org does not provide; written only by the workflow `dist.yml` | Agreed ([decision 0030 §7](../decisions/0030-distributable-compiler.md#7-the-build)); in use |
+| Binary cache | The public Cachix cache [`backseat`](https://backseat.cachix.org), which holds the static LLVM and LLD that cache.nixos.org does not provide; written only by the workflows `dist.yml` and `release-compiler.yml` | Agreed ([decision 0030 §7](../decisions/0030-distributable-compiler.md#7-the-build)); in use |
 | Memory allocator | `mimalloc` as the `#[global_allocator]` of `backseat-cli` in every build, with its `override` feature, which also replaces the C library's `malloc` for LLVM; musl's `malloc` made the static build up to 18 times slower ([§4.3](#43-the-release-archive)) | Agreed ([decision 0030 §2](../decisions/0030-distributable-compiler.md#2-a-fully-static-compiler), the allocator rule); in use (`backseat-cli`) |
 | License notices | `cargo-about` from the pinned nixpkgs, configured by `about.toml` and the template `about.hbs`, generates the Rust part of the archive's `THIRD-PARTY-NOTICES` | Agreed ([decision 0030 §6](../decisions/0030-distributable-compiler.md#6-licenses)); in use (`backseat-dist`) |
 | First editor integration | VS Code: an extension in TypeScript (compiled with `tsc`, linted with ESLint) that starts `backseat lsp` through `vscode-languageclient`, packaged as a `.vsix` with `@vscode/vsce` and published to the Visual Studio Marketplace (`vsce`) and Open VSX (`ovsx`) by a tag-triggered workflow ([§8.5](#85-releasing-the-vs-code-extension)); no bundler; a TextMate grammar for highlighting, tested with `vscode-tmgrammar-test` | Agreed ([decision 0018](../decisions/0018-editor-integration.md)); in use (`editors/vscode/`) |
@@ -244,7 +244,7 @@ The archive has the layout of [decision 0030 §4](../decisions/0030-distributabl
 - **The allocator.** `backseat-cli` allocates with `mimalloc` in every build, and its `override` feature also replaces the C library's `malloc` and `free` and, in the static build, C++'s `operator new` and `delete`, so that LLVM uses it as well; two unit tests of `backseat-cli` check both. Decision 0030's benchmark found the static build with musl's `malloc` 18 times slower than the dev build when checking the fixture corpus (85.5 s against 4.7 s); with `mimalloc` it is faster than the dev build in every benchmark. The numbers are on [#439](https://github.com/mgerhold/backseat/issues/439).
 - **The notices.** `cargo-about` runs offline inside the build, from the vendored crate sources, with [`about.toml`](../../about.toml) (the accepted licenses: `MIT`, `Apache-2.0`, `Unicode-3.0`) and the template [`about.hbs`](../../about.hbs). A crate with any other license fails the build; add its license to `accepted` only after checking that it allows redistribution in a binary. The build appends the license texts of musl, LLVM, LLD and GCC's runtime libraries from their Nix sources.
 - **`nix flake check`** evaluates `backseat-dist` but does not build it: a flake's `packages` are only instantiated, and only `checks` are built. **Rust checks** therefore starts no LLVM build. `nix flake check --no-update-lock-file --option max-jobs 0` confirms it: with no build allowed, it still succeeds and reports `packages.x86_64-linux.backseat-dist (build skipped)`.
-- **The binary cache.** Static LLVM and LLD are not in cache.nixos.org. The public Cachix cache `backseat` holds them, written only by the workflow [`dist.yml`](../../.github/workflows/dist.yml), which builds the archive, checks it with [`.github/scripts/check-dist-archive.sh`](../../.github/scripts/check-dist-archive.sh) and uploads it as an artifact. To substitute from the cache locally, add it to the Nix configuration (no account is needed):
+- **The binary cache.** Static LLVM and LLD are not in cache.nixos.org. The public Cachix cache `backseat` holds them, written by the workflows [`dist.yml`](../../.github/workflows/dist.yml) and [`release-compiler.yml`](../../.github/workflows/release-compiler.yml) ([§8.1](#81-ci-workflow), [§8.6](#86-releasing-the-compiler)), which build the archive and check it with [`.github/scripts/check-dist-archive.sh`](../../.github/scripts/check-dist-archive.sh); `dist.yml` uploads it as an artifact. To substitute from the cache locally, add it to the Nix configuration (no account is needed):
 
   ```text
   extra-substituters = https://backseat.cachix.org
@@ -640,6 +640,22 @@ nix develop --no-update-lock-file --command npm run package
 
 Inside an already active shell (`nix develop` or direnv), the `cargo` commands can be run directly, as listed in [§4.2](#42-common-rust-commands).
 
+**Compiler archive** ([`.github/workflows/dist.yml`](../../.github/workflows/dist.yml), [decision 0030 §10](../decisions/0030-distributable-compiler.md#10-tests)) builds the release archive `.#backseat-dist` ([§4.3](#43-the-release-archive)) on pushes to `main`, on manual dispatch and on pull requests that change the flake, `nix/`, `Cargo.lock`, the license configuration, `backseat-driver`, `backseat-codegen-llvm`, the manifest of `backseat-cli`, `examples/hi.bs`, `examples/answer.bs`, its scripts or the two workflows `dist.yml` and `release-compiler.yml`. It is **not** a required check of the ruleset on `main`: after a nixpkgs or LLVM update it rebuilds static LLVM for about 50 minutes, which must not block unrelated merges. It reads from and pushes to the Cachix cache `backseat` (the secret `CACHIX_AUTH_TOKEN` is passed only to the Cachix step), checks that the archive is reproducible, runs [`.github/scripts/check-dist-archive.sh`](../../.github/scripts/check-dist-archive.sh) in the development shell and uploads the archive as the artifact `backseat-dist` (kept 14 days). The script checks, in this order:
+
+1. that the archive is named for the workspace version and has the layout of [decision 0030 §4](../decisions/0030-distributable-compiler.md#4-musl-in-the-archive);
+2. that `bin/backseat` and `lib/backseat/bin/ld.lld` are static: no program interpreter, no `NEEDED` library and no `RUNPATH` (`llvm-readelf`);
+3. the **smoke test**: the archive unpacked in a plain `debian:12` container, pinned by digest, with `--network none`, without Nix, LLVM, Clang, LLD or musl and without `BACKSEAT_LLD` and `BACKSEAT_MUSL_DIR`; inside it, `ld.lld` is not on `PATH`, `backseat --version` prints the workspace version, `examples/hi.bs` builds into an executable that prints `Hi`, and `examples/answer.bs` into one that exits with status 42;
+4. that the `hi` built in the container is a static PIE (ELF type `DYN` with the flag `PIE`) without program interpreter, `NEEDED` library or `RUNPATH`.
+
+To run the checks locally, with Docker, on an archive built by `nix build`:
+
+```sh
+nix build --no-update-lock-file .#backseat-dist
+nix develop --no-update-lock-file --command .github/scripts/check-dist-archive.sh result/backseat-0.1.0-x86_64-unknown-linux-musl.tar.gz
+```
+
+**Release compiler** ([`.github/workflows/release-compiler.yml`](../../.github/workflows/release-compiler.yml)) runs the same build and checks on tags `v<version>` and releases the archive ([§8.6](#86-releasing-the-compiler)).
+
 *Accepted 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)): a separate workflow (illustratively `dist.yml`) builds the release archive `.#backseat-dist` with the project's Cachix binary cache, checks that its binaries are static and runs the smoke test in a plain `debian:12` container. It runs on pushes to `main`, on manual dispatch and on pull requests that change the flake, `Cargo.lock`, `backseat-driver` or the release workflows, and it is not a required check ([decision 0030 §10](../decisions/0030-distributable-compiler.md#10-tests)).
 
 ### 8.2 Contribution conventions
@@ -654,9 +670,9 @@ Suggested development conventions:
 - Keep changes focused, with tests passing. Review compiler dumps and diagnostics when behavior changes.
 - Update design documentation when introducing or changing language semantics, architectural invariants or agreed implementation decisions.
 
-Branch, pull request and commit message conventions are established in [AGENTS.md §6](../../AGENTS.md#6-branches-and-pull-requests) and enforced by the [commit policy workflow](../../.github/workflows/commit-policy.yml). Pull requests start as drafts and are marked ready only when they can be merged. The ruleset on `main` requires every check of CI ([§8.1](#81-ci-workflow)), the documentation site ([§8.4](#84-documentation-site)) and the commit policy to pass. The VS Code extension is released by a tag ([§8.5](#85-releasing-the-vs-code-extension)); release policies for the compiler, licensing and governance policies are not defined yet.
+Branch, pull request and commit message conventions are established in [AGENTS.md §6](../../AGENTS.md#6-branches-and-pull-requests) and enforced by the [commit policy workflow](../../.github/workflows/commit-policy.yml). Pull requests start as drafts and are marked ready only when they can be merged. The ruleset on `main` requires every check of CI ([§8.1](#81-ci-workflow)), the documentation site ([§8.4](#84-documentation-site)) and the commit policy to pass. The workflow **Compiler archive** (`dist.yml`) is not a required check. The VS Code extension is released by a tag `vscode-v<version>` ([§8.5](#85-releasing-the-vs-code-extension)), the compiler by a tag `v<version>` ([§8.6](#86-releasing-the-compiler)): its version is the `version` of `[workspace.package]` in `Cargo.toml`, independent of the extension's; each version has a section in the root [`CHANGELOG.md`](../../CHANGELOG.md); and its GitHub release is the repository's latest release, while the extension's releases never are. Versions `0.x` are previews without compatibility guarantees. Licensing and governance policies are not defined yet.
 
-*Accepted 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)): the compiler is released by a workflow `release-compiler.yml` on tags `v<version>` (pattern `v[0-9]+.[0-9]+.[0-9]+*`, which the extension's `vscode-v…` tags do not match); it checks the tag against the workspace version and a root `CHANGELOG.md`, builds the archive, runs the smoke test and attaches the archive and a `.sha256` file to a GitHub release. The first version is `0.1.0`, a preview. The release steps will be described in a new §8.6 ([decision 0030 §8](../decisions/0030-distributable-compiler.md#8-releases)).
+*Accepted 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)): the compiler is released by a workflow `release-compiler.yml` on tags `v<version>` (pattern `v[0-9]+.[0-9]+.[0-9]+*`, which the extension's `vscode-v…` tags do not match); it checks the tag against the workspace version and a root `CHANGELOG.md`, builds the archive, runs the smoke test and attaches the archive and a `.sha256` file to a GitHub release. The first version is `0.1.0`, a preview. The release steps are described in [§8.6](#86-releasing-the-compiler) ([decision 0030 §8](../decisions/0030-distributable-compiler.md#8-releases)).
 
 ### 8.3 Dependency updates
 
@@ -738,6 +754,36 @@ The Marketplace takes a few minutes to show a new version. A published version c
 - **Banner:** `galleryBanner.color` is the icon's background, `#221B38`.
 
 `vsce package` includes `icon.png` and the file icon in the `.vsix`; check with `npx vsce ls` in `editors/vscode/`. A changed icon reaches the registries with the next released version.
+
+### 8.6 Releasing the compiler
+
+The compiler is released as the archive `backseat-<version>-x86_64-unknown-linux-musl.tar.gz` ([§4.3](#43-the-release-archive)) with a file `backseat-<version>-x86_64-unknown-linux-musl.tar.gz.sha256` in `sha256sum` format, both assets of the GitHub release of the tag `v<version>` ([decision 0030 §8](../decisions/0030-distributable-compiler.md#8-releases)). The version is the `version` of `[workspace.package]` in `Cargo.toml`, shared by all crates and printed by `backseat --version`; it is independent of the extension's version ([§8.5](#85-releasing-the-vs-code-extension)). Users install the archive as the [README](../../README.md#installation) describes.
+
+[`.github/workflows/release-compiler.yml`](../../.github/workflows/release-compiler.yml) runs when a tag matching `v[0-9]+.[0-9]+.[0-9]+*` is pushed. GitHub matches tag filters from the start of the name, and the filter needs a digit after the `v`, so the extension's tags `vscode-v…` never start it. It has three jobs:
+
+1. **Check the tag**, which needs no Nix and fails within seconds: [`.github/scripts/check-release-tag.sh`](../../.github/scripts/check-release-tag.sh) checks that the tag is `v` followed by the workspace version, and that the root `CHANGELOG.md` has a heading `## <version>`, optionally followed by a space and more text (such as `## 0.1.0 — preview`), with text below it.
+2. **Build and check the archive**: `nix build --no-update-lock-file .#backseat-dist` with the Cachix cache `backseat` (read and written; the secret `CACHIX_AUTH_TOKEN` is passed only to the Cachix step); the checks of **Compiler archive** ([§8.1](#81-ci-workflow)): the layout, the static executables, the smoke test in `debian:12` and the static PIE `hi`; then the `.sha256` file. The archive and the `.sha256` file are passed to the next job as the artifact `backseat-release`.
+3. **Create the GitHub release** with both files as assets, the title "Backseat <version>" and, as its text, the changelog section followed by the notice that executables built by `backseat build` contain musl, whose copyright notice must be included when they are distributed ([decision 0030 §6](../decisions/0030-distributable-compiler.md#6-licenses)). The release is marked as the repository's latest release and not as a pre-release; "preview" is said by its text and the version `0.x`. A rerun uploads the files to the existing release.
+
+The workflow's token has `contents: read`; only the release job gets `contents: write`. Its actions are pinned like those of CI, and two pushes of the same tag never release concurrently; a running release is never canceled. A manual run (`gh workflow run release-compiler.yml -f tag=v<version>`) is a dry run: it checks the given tag against the version and changelog of the selected branch (by default `main`), builds and checks the archive and uploads it as the artifact, but creates no release.
+
+**Releasing a version:**
+
+1. On a branch, raise `version` in `[workspace.package]` of `Cargo.toml` (the crates inherit it; run `cargo build --workspace` so that `Cargo.lock` follows and commit both), and add a section `## <version>` at the top of `CHANGELOG.md` that says what the release contains. Merge the pull request. Before tagging, the run of **Compiler archive** for the merge commit on `main` should have passed; it also fills the cache.
+2. Tag the merge commit on `main` and push the tag:
+
+   ```sh
+   git tag v0.1.0 <merge commit on main>
+   git push origin v0.1.0
+   ```
+
+3. Watch the workflow run "Release compiler" in the Actions tab, then check the release with `gh release view v<version>`.
+
+**When the release fails:**
+
+- **Check the tag** fails: the tag does not match the version or the changelog has no section for it. Nothing was built or released. Delete the tag (`git push origin :refs/tags/v<version>` and `git tag -d v<version>`), fix `Cargo.toml` or `CHANGELOG.md` in a pull request, and tag its merge commit.
+- **Build and check the archive** fails: no release was created. If the cause was temporary (a network or runner failure), rerun the failed jobs; a rerun substitutes what the cache already holds. Otherwise fix the cause in a pull request, delete the tag as above and tag the new merge commit. A fix that changes the compiler after a version was tagged but not released may keep the version.
+- **Create the GitHub release** fails: rerun the job; it creates the release or uploads the files to the release that exists. If a release with wrong assets or text was published, fix it with `gh release edit` or `gh release upload --clobber`; a release whose archive users may already have downloaded is not replaced, but followed by a new version.
 
 ## 9. Documentation and decision records
 

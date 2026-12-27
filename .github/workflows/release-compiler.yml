@@ -1,0 +1,157 @@
+name: Release compiler
+
+# Releases the compiler when a tag `v<version>` is pushed (decision 0030 §8): it checks the tag
+# against the workspace version and CHANGELOG.md, builds the archive `backseat-dist` with the
+# Cachix cache `backseat`, runs the static checks and the smoke test of `dist.yml`, writes the
+# `.sha256` file and creates the GitHub release, marked as the repository's latest release. See
+# development guide §8.6 for the release steps.
+#
+# The tag filter needs a digit after the `v`, so the extension's tags `vscode-v…` never start this
+# workflow. A manual run is a dry run: it checks the given tag against the checked-out commit,
+# builds and checks the archive, but releases nothing.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag to check, such as v0.1.0 (a dry run: nothing is released)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Two pushes of the same tag never release concurrently; a running release is never canceled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Fails before the build if the tag is not `v<workspace version>` or CHANGELOG.md has no
+      # entry `## <version>`.
+      - name: Check the tag against Cargo.toml and CHANGELOG.md
+        run: .github/scripts/check-release-tag.sh "$TAG"
+
+  build:
+    name: Build and check the archive
+    needs: check
+    runs-on: ubuntu-latest
+    # As in `dist.yml`: a cold build compiles static LLVM and LLD (about 50 minutes); with the
+    # cache filled it takes about a minute.
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://backseat.cachix.org
+            extra-trusted-public-keys = backseat.cachix.org-1:SIdwoawqLizK3JXwFCfzW7wtolwOXoasyjvcHeFfW9w=
+
+      # The only step that receives the write token; the daemon it starts pushes every path that
+      # the next steps build (see `dist.yml`).
+      - name: Push built paths to Cachix
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: backseat
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipAddingSubstituter: true
+
+      - name: Build the archive
+        run: nix build --no-update-lock-file --print-build-logs .#backseat-dist
+
+      - name: Check the layout, the static executables and the smoke test
+        run: |
+          archive="result/backseat-${TAG#v}-x86_64-unknown-linux-musl.tar.gz"
+          nix develop --no-update-lock-file --command .github/scripts/check-dist-archive.sh "$archive"
+
+      - name: Write the .sha256 file
+        run: |
+          name="backseat-${TAG#v}-x86_64-unknown-linux-musl.tar.gz"
+          mkdir "$RUNNER_TEMP/dist"
+          cp "result/$name" "$RUNNER_TEMP/dist/"
+          cd "$RUNNER_TEMP/dist"
+          sha256sum "$name" > "$name.sha256"
+          sha256sum --check "$name.sha256"
+          cat "$name.sha256"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backseat-release
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Create the GitHub release
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    # `contents: write` is needed only to create the GitHub release.
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backseat-release
+          path: ${{ runner.temp }}/dist
+
+      # The changelog entry of the version, followed by the notice that built programs contain
+      # musl (decision 0030 §6).
+      - name: Write the release notes
+        run: |
+          .github/scripts/check-release-tag.sh "$TAG" "$RUNNER_TEMP/release-notes.md"
+          cat "$RUNNER_TEMP/release-notes.md"
+
+      # The release is the repository's latest release and not a pre-release (decision 0030 §8);
+      # "preview" is said by its text and the version 0.x. A rerun uploads the files to the
+      # existing release.
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="${TAG#v}"
+          archive="$RUNNER_TEMP/dist/backseat-$version-x86_64-unknown-linux-musl.tar.gz"
+          (cd "$RUNNER_TEMP/dist" && sha256sum --check "$(basename "$archive").sha256")
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$archive" "$archive.sha256" --clobber
+          else
+            gh release create "$TAG" "$archive" "$archive.sha256" \
+              --verify-tag \
+              --latest \
+              --title "Backseat $version" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
