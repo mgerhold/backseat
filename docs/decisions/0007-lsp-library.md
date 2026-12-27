@@ -6,6 +6,8 @@
 
 Amended 2026-12-21 (by [decision 0018](0018-editor-integration.md), [#289](https://github.com/mgerhold/backseat/issues/289), approved by the project owner 2026-12-21): the server also announces the capability `documentFormattingProvider` and answers `textDocument/formatting` with one edit that replaces the whole document by the result of `backseat-fmt`, or with an empty list if the document is already formatted or not open; the request's formatting options are ignored ([decision 0018 §4](0018-editor-integration.md#4-formatting)). The positions of the edit use the negotiated encoding of [§2](#2-position-encoding).
 
+Amended 2026-12-27 (by [decision 0028](0028-ide-semantic-services.md), [#395](https://github.com/mgerhold/backseat/issues/395), *proposed*): the snapshot and cancellation API of [§1](#1-library) is decided. Each analyzed project has one worker thread, which builds a fresh database from a `Send` snapshot of the project's inputs (the project directory and the texts of its open documents), publishes the diagnostics and answers the project's semantic requests in order; any change of a project's inputs sets the analysis's own cancellation flag at once and starts a new analysis; `$/cancelRequest` is answered with `RequestCanceled` without stopping the analysis. The server now sends a request, `client/registerCapability`, to watch `**/*.bs`. Synchronization ([§3](#3-document-synchronization-in-milestone-1)) stays full; open documents override the files on disk of their project ([decision 0028 §2](0028-ide-semantic-services.md#2-project-loading)–[§5](0028-ide-semantic-services.md#5-files-on-disk-and-watching), [§12](0028-ide-semantic-services.md#12-the-protocol)).
+
 ## Context
 
 Milestone 1 needs a basic language server: document synchronization, syntax diagnostics and document symbols for an open `.bs` document, updated after an edit without LLVM code generation ([roadmap §3](../architecture/roadmap.md#3-milestone-1--first-native-executable)). The server is a protocol adapter over editor-independent IDE services ([architecture §12](../architecture/architecture.md#12-shared-tooling-diagnostics-and-execution-policy), [development §2.2](../architecture/development.md#22-dependency-boundaries)): `backseat-ide` (#85) owns documents and analysis, `backseat-lsp` (#86) converts between the protocol and those services. [Development §3](../architecture/development.md#3-technologies) listed `tower-lsp-server` as a candidate to validate.
@@ -62,6 +64,8 @@ Use **`lsp-server`** for the transport and **`gen-lsp-types`** for the protocol 
 - The LSP crate keeps its main loop small: it reads messages, converts parameters, calls `backseat-ide` and converts results. It owns no language model.
 - Milestone 1 handles every message on the main loop: syntax analysis of one small file is fast and synchronous.
 - When semantic requests arrive (later milestones), long-running requests run on worker threads against an analysis snapshot, with a cancellation flag owned by the IDE services (editor-independent). The main loop sets the flag on `$/cancelRequest` and when an edit invalidates the snapshot, and the analysis checks it cooperatively. The prototype's cancellation test shows that this shape keeps the main loop responsive. The exact snapshot and cancellation API is decided with the first semantic IDE feature, not here.
+
+  *Proposed 2026-12-27:* decided by [decision 0028 §3](0028-ide-semantic-services.md#3-the-worker) and [§4](0028-ide-semantic-services.md#4-cancellation) (see the Status note). The flag belongs to an analysis, not to a request: an edit sets it, while `$/cancelRequest` only answers the request with `RequestCanceled` and leaves the analysis running, since the diagnostics and other requests need it.
 - `lsp-server` logs through `log`; without a logger it writes nothing. Milestone 1 sets up no logger (owner decision); `tracing` can pick up `log` records when instrumentation is introduced. Nothing may write ordinary logs to stdout, which carries the protocol ([development §5.1](../architecture/development.md#51-inspecting-the-compiler)).
 
 ### 2. Position encoding
@@ -79,6 +83,8 @@ The negotiated encoding is stored per connection and used for every position in 
 ### 3. Document synchronization in Milestone 1
 
 **Full synchronization**: `textDocumentSync` with `openClose: true` and `change: Full` (each `didChange` carries the whole text), matching the document store of #85 (open, change with full text, close). Incremental synchronization is deferred until incremental reparsing exists (excluded from Milestone 1); switching later only changes the advertised capability and the `didChange` handler.
+
+*Proposed 2026-12-27* ([decision 0028 §5](0028-ide-semantic-services.md#5-files-on-disk-and-watching)): synchronization stays full in Milestone 3c; files of a project that are not open are read from disk by every analysis, and changes to them are reported by `workspace/didChangeWatchedFiles`.
 
 ### 4. Launch
 

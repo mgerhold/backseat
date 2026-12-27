@@ -461,6 +461,8 @@ Other lifecycle events (module events, member events), hooks for classes of othe
 
 Reuse of analysis results across input revisions (a replay policy for reads and creations), completion, semantic tokens, persistent caches, and the deferred items of [decision 0024 §13](../decisions/0024-milestone-3c-plan.md#13-deferred-items) (parameter-dependent paths, factory composition, nested classes, compile-time I/O).
 
+*Proposed 2026-12-27* by [decision 0028](../decisions/0028-ide-semantic-services.md) ([#395](https://github.com/mgerhold/backseat/issues/395)): the deliverables also include quick fixes that add imports, the CLI command `backseat run` and the extension's Build and Run for projects through it; the criterion on `E0045` is tested as "the server reports `E0045` even when the variable is set in its process environment, and nothing can grant it". Find references, rename and the other services of [decision 0028 §17](../decisions/0028-ide-semantic-services.md#17-out-of-scope) are out of scope as well.
+
 ## 6. Milestone 4 — Library-defined language extensions
 
 **Goal:** Implement at least one meaningful language convenience in Backseat itself rather than hardcoding it in Rust.
