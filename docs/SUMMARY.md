@@ -41,3 +41,4 @@
   - [0024 — Milestone 3c plan](decisions/0024-milestone-3c-plan.md)
   - [0025 — Modules, imports and the scheduler](decisions/0025-modules-imports-and-the-scheduler.md)
   - [0026 — Initialization, hooks and edit ownership](decisions/0026-initialization-hooks-and-edit-ownership.md)
+  - [0027 — Dependency tracking and invalidation](decisions/0027-dependency-tracking-and-invalidation.md)
