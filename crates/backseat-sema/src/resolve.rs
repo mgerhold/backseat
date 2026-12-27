@@ -324,7 +324,43 @@ pub(crate) fn check_name(
     let Some(name) = name else {
         return;
     };
-    let Some(first) = db.declaration_now(name.text()) else {
+    let Some(module) = db.module_of_node(decl) else {
+        return;
+    };
+    // A module's declarations and its child modules share one namespace
+    // (decision 0025-modules-imports-and-the-scheduler, §3, owner R9.9).
+    if let Some(path) = db.ast().module_path(module)
+        && db.tree().has_child(path, name.text())
+    {
+        let kind = crate::imports::decl_kind(decl);
+        diagnostics.push(
+            with_primary(
+                Diagnostic::error(format!(
+                    "the name `{}` is also the name of the module `{}`",
+                    name.text(),
+                    path.child(name.text())
+                ))
+                .with_code(DUPLICATE_DEFINITION),
+                ident_span(name),
+                "also a module",
+            )
+            .with_note("a module's declarations and its child modules share one namespace")
+            .with_help(format!("rename the {kind} or the module")),
+        );
+        return;
+    }
+    // An import of the name comes first; the declaration is the duplicate
+    // (decision 0025-modules-imports-and-the-scheduler, §6).
+    if let Some((import, _)) = db.imports().name(module, name.text())
+        && let Some(first) = db
+            .ast()
+            .import(import)
+            .and_then(|import| import.segments().last())
+    {
+        diagnostics.push(crate::imports::declared_after_import(name, first));
+        return;
+    }
+    let Some(first) = db.declaration_now(module, name.text()) else {
         return;
     };
     if first == decl {
@@ -437,7 +473,7 @@ pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut
                 diagnostic = diagnostic
                     .with_secondary_label(span, format!("`{name}` is declared here as a function"));
             }
-            if let Some(Builtin::Type(_)) = builtins::lookup(name) {
+            if let Some(Builtin::Type(_)) = builtins::lookup(&name) {
                 diagnostic = diagnostic.with_note(format!(
                     "the function `{name}` shadows the built-in type `{name}`"
                 ));
@@ -450,8 +486,26 @@ pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut
             span,
             "expected a type, found an intrinsic",
         )),
-        None => diagnostics.push(unknown_type(name, span)),
+        None => diagnostics.push(unknown_type_in(db, type_expr.into(), &name, span)),
     }
+}
+
+/// The diagnostic `E0006` for the unknown type name `name` at `span` of the
+/// node `at`, with the import help of decision
+/// 0025-modules-imports-and-the-scheduler, §7 (owner R9.7).
+pub(crate) fn unknown_type_in(
+    db: &Database,
+    at: NodeId,
+    name: &str,
+    span: Option<Span>,
+) -> Diagnostic {
+    crate::imports::with_import_help(
+        db,
+        unknown_type(name, span),
+        db.module_of_node(at),
+        name,
+        "a type",
+    )
 }
 
 /// The diagnostic for the name expression `id` with the text `name`, if the
@@ -471,6 +525,10 @@ pub(crate) fn check_name_use(
     // Every expression of a body has a context.
     let context = scopes.context(id)?;
     match scopes.name(id) {
+        // A name that an unresolved import adds has the error type without
+        // further diagnostics (decision 0025-modules-imports-and-the-scheduler,
+        // §21).
+        None if db.is_unresolved_import(db.module_of_node(id), name) => None,
         None => Some(unresolved_name(db, id, name, span)),
         Some(Definition::Intrinsic(intrinsic)) if !callee => Some(
             with_primary(
@@ -540,7 +598,8 @@ fn unresolved_name(db: &Database, id: ExprId, name: &str, span: Option<Span>) ->
     if let Some(diagnostic) = hidden_hint(db, &diagnostic, id, name) {
         return diagnostic;
     }
-    member_hint(db, diagnostic, id, name)
+    let diagnostic = member_hint(db, diagnostic, id, name);
+    crate::imports::with_import_help(db, diagnostic, db.module_of_node(id), name, "a value")
 }
 
 /// The `E0005` `diagnostic` for the name expression `id`, the name `name`,

@@ -1,0 +1,6 @@
+import shapes::Point;
+import census::count;
+
+function main() ~> I32 {
+    count()
+}

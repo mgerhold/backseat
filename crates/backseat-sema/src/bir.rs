@@ -84,7 +84,7 @@ use crate::construct::{BlockFailure, BlockResult, block_name};
 use crate::database::{Database, Definition, qualified_name};
 use crate::evaluation::{self, Canceled, EvaluationInternalError, EvaluationSite};
 use crate::memoize;
-use crate::module::SingleModule;
+use crate::module::AllModules;
 use crate::path::path_callable;
 use crate::resolve::node_span;
 use crate::runtime::is_compile_time_only;
@@ -353,7 +353,7 @@ impl ProgramTable {
         // file root, with the static functions of each declared class at the
         // class's position, in member order (decision
         // 0020-classes-and-type-values, §4).
-        let callables = ast.file_decls().flat_map(|decl| match decl {
+        let callables = ast.all_decls().flat_map(|decl| match decl {
             DeclId::Function(id) => vec![Callable::Function(id)],
             DeclId::ExternFunction(id) => vec![Callable::Extern(id)],
             DeclId::Class(id) => static_functions(ast, id)
@@ -873,7 +873,7 @@ fn assemble(
     };
     let mut program = Program::new();
     let mut functions = built.iter();
-    for decl in db.program_now().file_decls() {
+    for decl in db.program_now().all_decls() {
         let ids = match decl {
             DeclId::Function(id) => vec![id],
             // Nothing of a class but its static functions is lowered
@@ -1450,6 +1450,11 @@ impl<'db> Builder<'db> {
                 Ok(Constant::I32(value).into())
             }
             Expr::Name(_) => self.name_value(expr),
+            // A module-qualified path that names a declaration is a name of
+            // it (decision 0025-modules-imports-and-the-scheduler, §7).
+            Expr::Path { .. } if self.db.body_scopes().qualified_definition(expr).is_some() => {
+                self.name_value(expr)
+            }
             Expr::Comptime { .. } => {
                 // A nested `comptime` is reported by the parser (decision
                 // 0009-compile-time-expressions, §5).
@@ -1724,7 +1729,7 @@ mod tests {
             !db.diagnostics().unwrap().is_empty(),
             "{text} should have diagnostics"
         );
-        let (first, _) = db.program_now().file_functions().next().unwrap();
+        let (first, _) = db.program_now().all_functions().next().unwrap();
         let Err(BuildFailure::Internal(error)) = build_function(&db, first) else {
             panic!("{text} should be an internal error");
         };

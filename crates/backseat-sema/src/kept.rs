@@ -47,7 +47,7 @@ use backseat_diagnostics::{Diagnostic, DiagnosticCode, PrimaryLabel};
 
 use crate::construct::{BlockOutcome, block_keyword_span, block_name};
 use crate::database::{Database, type_name};
-use crate::module::SingleModule;
+use crate::module::AllModules;
 use crate::path::left_type;
 use crate::resolve::{UNRESOLVED_NAME, member_hint, node_span};
 use crate::scope::{all_blocks, field_types};
@@ -120,7 +120,7 @@ pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut
         }
     }
     let ast = db.program_now();
-    for (class, _) in ast.file_classes() {
+    for (class, _) in ast.all_classes() {
         for (field, type_expr) in field_types(ast, class) {
             let Some(record) = db.construction().field_record(field) else {
                 continue;
@@ -187,7 +187,8 @@ fn render(db: &Database, mut diagnostic: Diagnostic, origin: Origin) -> Diagnost
     match code(&diagnostic) {
         Some(UNRESOLVED_NAME | UNKNOWN_TYPE) => {
             let injector = db
-                .declaration_now(&name)
+                .module_of_file(span.file())
+                .and_then(|module| db.declaration_now(module, &name))
                 .and_then(|decl| injector(db, NodeId::from(decl)))
                 .filter(|&block| is_later(db, block, origin.point));
             if let Some(injector) = injector {

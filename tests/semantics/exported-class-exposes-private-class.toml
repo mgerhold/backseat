@@ -1,0 +1,13 @@
+# An exported class whose field's type is a class without `export` is `E0069`, in a single file
+# too, so that the file stays valid as a module (decision 0025 §8, owner R8.3). Other uses of
+# `export` are accepted and have no effect in a single file.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0069"
+message = "exported class `Shown` exposes the class `Hidden`, which is not exported"
+line = 6
+column = 12

@@ -48,6 +48,9 @@ use crate::walk::{ExprWalk, WalkEvent};
 /// Code of the diagnostic for a compile-time evaluation that depends on its
 /// own result.
 const EVALUATION_CYCLE: &str = "E0041";
+/// Code of the diagnostic for an exported class that exposes a class that
+/// is not exported through a field.
+const EXPOSED_CLASS: &str = "E0069";
 /// Code of the diagnostic for a field index that is out of range.
 pub(crate) const FIELD_INDEX_OUT_OF_RANGE: &str = "E0056";
 
@@ -95,11 +98,53 @@ pub(super) fn fix(db: &Database, field: FieldId) -> Result<Type, Stop> {
         }
     };
     let (ty, mut diagnostics) = (ty, diagnostics);
+    diagnostics.extend(exposure(db, field, type_expr, &ty));
     if let Some(cycle) = construction.forget_cycle(field) {
         diagnostics.extend(cycle);
         return Ok(record(db, field, Type::Error, (diagnostics, kept, unit)));
     }
     Ok(record(db, field, ty, (diagnostics, kept, unit)))
+}
+
+/// The diagnostic `E0069` for the field `field` with the type position
+/// `type_expr` of the type `ty`, if its class is exported and `ty` is a
+/// declared class that is not (decision
+/// 0025-modules-imports-and-the-scheduler, §8, owner Q13, R8.3, R9.10). A
+/// field of an anonymous class, and a field of an anonymous type, is not
+/// checked: an anonymous type has no declaration that could be exported.
+fn exposure(db: &Database, field: FieldId, type_expr: TypeExprId, ty: &Type) -> Option<Diagnostic> {
+    let ast = db.program_now();
+    let Type::Class(hidden) = ty else {
+        return None;
+    };
+    let NodeId::Class(class) = ast.parent(field)? else {
+        return None;
+    };
+    let exported = ast.class(class)?;
+    if !exported.is_exported() || ast.class(*hidden)?.is_exported() {
+        return None;
+    }
+    let exported_name = exported.name()?.text();
+    let hidden_name = ast.class(*hidden)?.name()?;
+    let diagnostic = with_primary(
+        Diagnostic::error(format!(
+            "exported class `{exported_name}` exposes the class `{}`, which is not exported",
+            hidden_name.text()
+        ))
+        .with_code(EXPOSED_CLASS),
+        node_span(db, type_expr.into()),
+        "not exported",
+    );
+    let diagnostic = match hidden_name.provenance().span() {
+        Some(span) => diagnostic.with_secondary_label(span, "declared here without `export`"),
+        None => diagnostic,
+    };
+    // An injected class cannot be exported.
+    Some(if hidden_name.provenance().injection().is_some() {
+        diagnostic
+    } else {
+        diagnostic.with_help(format!("export `{}`", hidden_name.text()))
+    })
 }
 
 /// The result of determining a field's type: the type, the diagnostics

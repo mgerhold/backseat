@@ -156,7 +156,7 @@ impl Iterator for ExprWalk<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::module::SingleModule;
+    use crate::module::AllModules;
     use backseat_ast::{ArgumentList, Provenance, lower};
     use backseat_base::{SourceMap, Span, TextRange};
 
@@ -170,7 +170,7 @@ mod tests {
         let parse = backseat_syntax::parse(file, text).unwrap();
         assert!(parse.diagnostics().is_empty(), "{text}");
         let ast = lower(&parse).unwrap();
-        let (_, function) = ast.file_functions().next().unwrap();
+        let (_, function) = ast.all_functions().next().unwrap();
         let tail = ast.block(function.body()).unwrap().tail().unwrap();
         (ast, tail)
     }

@@ -1,6 +1,7 @@
 //! The semantic database: input, revision, memoized derived results and the
 //! query interface.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -9,9 +10,9 @@ use std::sync::OnceLock;
 
 use backseat_ast::{
     Ast, BindingId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, MemberId, NodeId, ParamId, TypeExpr, TypeExprId,
+    FunctionId, MemberId, ModuleId, NodeId, ParamId, TypeExpr, TypeExprId,
 };
-use backseat_base::{LineIndex, Span};
+use backseat_base::{FileId, LineIndex, ModulePath, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
 use backseat_interpreter::{
     ExecutionPolicy, SpliceLiteral, TokenSequenceHandle, TypeHandle, Value,
@@ -30,11 +31,13 @@ use crate::evaluation::CancelPoint;
 use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
+use crate::imports::Imports;
 use crate::inject;
 use crate::instance::{CreatedFunctions, Markers, Printed};
 use crate::kept;
-use crate::module::SingleModule;
+use crate::module::AllModules;
 use crate::naming;
+use crate::project::{ModuleTree, Project, ProjectModule};
 use crate::resolve::{self, node_span};
 use crate::runtime;
 use crate::scope::{
@@ -228,9 +231,12 @@ struct Derived {
     /// The created type whose static functions' bodies are checked,
     /// evaluated or built now, if any (see [`Database::with_instance`]).
     instance: Cell<Option<TypeHandle>>,
-    /// The line index of the source text, or `None` if the text is too
+    /// The imports of the input, resolved once per input revision.
+    imports: OnceLock<Imports>,
+    /// The line index of the source text of each module, by the module's
+    /// index in the input, each built on first use; `None` if a text is too
     /// large to index.
-    line_index: OnceLock<Option<LineIndex>>,
+    line_indexes: OnceLock<Vec<OnceLock<Option<LineIndex>>>>,
     /// The analyses of the internal revisions while the program is
     /// constructed, in the transactional view (see
     /// [`Database::program_now`]).
@@ -495,19 +501,24 @@ impl TypeTable {
     }
 }
 
-/// The semantic database of one source file.
+/// The semantic database of a project or a single source file.
 ///
-/// It owns the input, the file's source text, its [`Ast`] and its syntax
-/// diagnostics and the [`ExecutionPolicy`] of compile-time evaluations,
-/// together with its [`Revision`], and answers semantic queries about it.
-/// See the [crate documentation](crate) for the design and an example.
+/// It owns the input, a [`Project`]: the program store with one root per
+/// module, the source text and the syntax diagnostics of each module and
+/// those of `project.bs`; and the [`ExecutionPolicy`] of compile-time
+/// evaluations, together with its [`Revision`], and answers semantic queries
+/// about it. A single source file is a project with one module whose path is
+/// empty ([`Database::new`]). See the [crate documentation](crate) for the
+/// design and an example.
 #[derive(Debug)]
 pub struct Database {
-    /// The source text of the file, which diagnostic messages quote.
-    text: String,
-    /// The AST of the file, lowered from `text`.
-    ast: Ast,
-    /// The lexical and syntax diagnostics of parsing `text`.
+    /// The project: its modules, their texts and syntax diagnostics, and
+    /// the program store.
+    project: Project,
+    /// The module tree of the project.
+    tree: ModuleTree,
+    /// The syntax diagnostics of `project.bs` and of every module, in that
+    /// order.
     syntax_diagnostics: Diagnostics,
     /// The execution policy of compile-time evaluations.
     policy: ExecutionPolicy,
@@ -521,11 +532,11 @@ pub struct Database {
 }
 
 impl Database {
-    /// Creates a database whose input is the file with the source text
-    /// `text`, the AST `ast` lowered from it and the diagnostics
-    /// `syntax_diagnostics` of parsing it: the lexical, structural and
-    /// expression diagnostics, as returned by
-    /// `backseat_syntax::Parse::diagnostics`.
+    /// Creates a database whose input is the single source file with the
+    /// source text `text`, the AST `ast` lowered from it and the
+    /// diagnostics `syntax_diagnostics` of parsing it: the lexical,
+    /// structural and expression diagnostics, as returned by
+    /// `backseat_syntax::Parse::diagnostics` ([`Project::single_file`]).
     ///
     /// The spans of the AST's provenance must refer to `text`; diagnostic
     /// messages quote the text they cover. The syntax diagnostics must be
@@ -539,9 +550,19 @@ impl Database {
     /// replaces it.
     #[must_use]
     pub fn new(text: impl Into<String>, ast: Ast, syntax_diagnostics: Diagnostics) -> Self {
+        Self::from_project(Project::single_file(text, ast, syntax_diagnostics))
+    }
+
+    /// Creates a database whose input is the project `project` (decision
+    /// 0025-modules-imports-and-the-scheduler, §11), with the default
+    /// [`ExecutionPolicy`].
+    #[must_use]
+    pub fn from_project(project: Project) -> Self {
+        let tree = ModuleTree::of(&project);
+        let syntax_diagnostics = syntax_diagnostics_of(&project);
         Self {
-            text: text.into(),
-            ast,
+            project,
+            tree,
             syntax_diagnostics,
             policy: ExecutionPolicy::default(),
             environment: EnvironmentInput::default(),
@@ -550,9 +571,9 @@ impl Database {
         }
     }
 
-    /// Replaces the input with the source text `text`, the AST `ast`
-    /// lowered from it and the diagnostics `syntax_diagnostics` of parsing
-    /// it (see [`new`](Self::new)).
+    /// Replaces the input with the single source file with the source text
+    /// `text`, the AST `ast` lowered from it and the diagnostics
+    /// `syntax_diagnostics` of parsing it (see [`new`](Self::new)).
     ///
     /// The revision is incremented and all derived results are discarded
     /// (conservative invalidation), so subsequent queries answer for the
@@ -563,9 +584,18 @@ impl Database {
         ast: Ast,
         syntax_diagnostics: Diagnostics,
     ) {
-        self.text = text.into();
-        self.ast = ast;
-        self.syntax_diagnostics = syntax_diagnostics;
+        self.set_project(Project::single_file(text, ast, syntax_diagnostics));
+    }
+
+    /// Replaces the input with the project `project`, as a whole (decision
+    /// 0025-modules-imports-and-the-scheduler, §11).
+    ///
+    /// The revision is incremented and all derived results are discarded,
+    /// as with [`set_input`](Self::set_input).
+    pub fn set_project(&mut self, project: Project) {
+        self.tree = ModuleTree::of(&project);
+        self.syntax_diagnostics = syntax_diagnostics_of(&project);
+        self.project = project;
         self.new_revision();
     }
 
@@ -621,22 +651,39 @@ impl Database {
         self.revision
     }
 
-    /// The input: the AST of the file.
+    /// The input: the project, with its modules and the program store.
     #[must_use]
-    pub const fn ast(&self) -> &Ast {
-        &self.ast
+    pub const fn project(&self) -> &Project {
+        &self.project
     }
 
-    /// The input: the lexical and syntax diagnostics of the file, as given.
+    /// The input: the program store with one root per module.
+    #[must_use]
+    pub const fn ast(&self) -> &Ast {
+        self.project.ast()
+    }
+
+    /// The input: the lexical and syntax diagnostics of `project.bs` and of
+    /// every module, in module-path order, each module's as given.
     #[must_use]
     pub const fn syntax_diagnostics(&self) -> &Diagnostics {
         &self.syntax_diagnostics
     }
 
-    /// The input: the source text of the file.
+    /// The input: the source text of the first module in module-path order,
+    /// the file of a single source file; empty for a project without
+    /// modules.
     #[must_use]
     pub fn source_text(&self) -> &str {
-        &self.text
+        self.project
+            .modules()
+            .first()
+            .map_or("", ProjectModule::text)
+    }
+
+    /// The module tree of the input.
+    pub(crate) const fn tree(&self) -> &ModuleTree {
+        &self.tree
     }
 
     /// The program constructed from the input (decision
@@ -694,16 +741,9 @@ impl Database {
         Ok(self.declared_functions_now())
     }
 
-    /// Looks up `name` in the single namespace of the program: first among
-    /// the declared functions and extern functions, then in the provisional
-    /// built-in scope (decision 0005-milestone-1-grammar, §5; decision
-    /// 0017-first-output-slice, §6).
-    ///
-    /// The inner result is `None` if the name is not declared. The
-    /// parameters and the compile-time-only bindings of a body are not part
-    /// of the namespace; a
-    /// name in a body is resolved with [`resolve_name`](Self::resolve_name),
-    /// which considers them first.
+    /// Looks up `name` in the namespace of the entry module (see
+    /// [`lookup_in`](Self::lookup_in)): the module of a single source file,
+    /// or the module `main` of a project, else its first module.
     ///
     /// # Errors
     ///
@@ -712,6 +752,29 @@ impl Database {
     pub fn lookup(&self, name: &str) -> Result<Option<Definition>, Canceled> {
         self.construct()?;
         Ok(self.lookup_now(name))
+    }
+
+    /// Looks up `name` in the namespace of the module `module` (decision
+    /// 0025-modules-imports-and-the-scheduler, §7): first among its imports
+    /// and its declared functions, extern functions and classes, then in
+    /// the provisional built-in scope (decision 0005-milestone-1-grammar,
+    /// §5; decision 0017-first-output-slice, §6).
+    ///
+    /// The inner result is `None` if the name is not declared, and also if
+    /// an import of the module adds the name but does not resolve (an
+    /// import with an error, or any import of a single file): such a name
+    /// has the error type, and the built-in scope is not consulted for it.
+    /// The parameters and the compile-time-only bindings of a body are not
+    /// part of the namespace; a name in a body is resolved with
+    /// [`resolve_name`](Self::resolve_name), which considers them first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn lookup_in(&self, module: ModuleId, name: &str) -> Result<Option<Definition>, Canceled> {
+        self.construct()?;
+        Ok(self.lookup_in_now(module, name))
     }
 
     /// Resolves a name expression ([`Expr::Name`](backseat_ast::Expr::Name))
@@ -823,7 +886,9 @@ impl Database {
     /// The name of the function `function` of the program as diagnostics,
     /// dumps and symbols print it: its name, qualified with its class's name
     /// for a static function (`Point::seen`; decision
-    /// 0020-classes-and-type-values, §4, §13). The inner result is `None` if
+    /// 0020-classes-and-type-values, §4, §13), and in a project with its
+    /// module's path (`shapes::Point::seen`; decision
+    /// 0025-modules-imports-and-the-scheduler, §10). The inner result is `None` if
     /// the function does not exist or it or its class has no name. It never
     /// evaluates.
     ///
@@ -833,7 +898,9 @@ impl Database {
     /// canceled.
     pub fn function_name(&self, function: FunctionId) -> Result<Option<String>, Canceled> {
         self.construct()?;
-        Ok(self.function_name_now(function))
+        Ok(self
+            .function_name_now(function)
+            .map(|name| crate::instance::render(self, &name)))
     }
 
     /// The declaration of the program with the BIR function ID `id`, a
@@ -913,8 +980,9 @@ impl Database {
     }
 
     /// The name of the type that the type value `handle` denotes, as
-    /// diagnostics and dumps print it (`I32`; decision
-    /// 0020-classes-and-type-values, §11), or `None` if no type has the
+    /// dumps print it (`I32`; decision 0020-classes-and-type-values, §11), a
+    /// class of a project with its module's path (`shapes::Point`; decision
+    /// 0025-modules-imports-and-the-scheduler, §10), or `None` if no type has the
     /// handle. This query never evaluates or constructs anything.
     #[must_use]
     pub fn type_name(&self, handle: TypeHandle) -> Option<String> {
@@ -970,6 +1038,21 @@ impl Database {
             .map(|sequence| sequence.tokens.to_vec()))
     }
 
+    /// The function that is the entry point of the program: `function main`
+    /// of the file of a single source file, or of `src/main.bs` in a
+    /// project (decision 0025-modules-imports-and-the-scheduler, §5), or
+    /// `None` if there is none (`E0001`). The entry function's own
+    /// diagnostics are [`entry_point_diagnostics`](Self::entry_point_diagnostics).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn entry_function(&self) -> Result<Option<FunctionId>, Canceled> {
+        self.construct()?;
+        Ok(self.entry_function_now())
+    }
+
     /// The diagnostics of entry-point validation (decision
     /// 0006-entry-point-and-linking, §2): a missing `main` function or a
     /// `main` function with the wrong signature.
@@ -983,7 +1066,7 @@ impl Database {
     /// canceled.
     pub fn entry_point_diagnostics(&self) -> Result<&[Diagnostic], Canceled> {
         self.construct()?;
-        if let Some(Definition::Function(main)) = self.lookup_now("main") {
+        if let Some(Definition::Function(main)) = self.entry_definition_now() {
             evaluation::ensure_callable(self, Callable::Function(main))?;
         }
         Ok(self.entry_point_diagnostics_now())
@@ -1045,7 +1128,7 @@ impl Database {
             .into_iter()
             .map(|diagnostic| crate::instance::render_diagnostic(self, diagnostic))
             .collect();
-        sort_by_position(&mut diagnostics);
+        self.sort_diagnostics(&mut diagnostics);
         Ok(self
             .analysis()
             .semantic_diagnostics
@@ -1075,7 +1158,7 @@ impl Database {
         self.construct()?;
         let mut diagnostics = self.syntax_diagnostics.as_slice().to_vec();
         diagnostics.extend_from_slice(self.semantic_diagnostics()?);
-        sort_by_position(&mut diagnostics);
+        self.sort_diagnostics(&mut diagnostics);
         Ok(self.analysis().diagnostics.get_or_init(|| diagnostics))
     }
 
@@ -1226,7 +1309,7 @@ impl Database {
                 .filter_map(|&site| state.unit(site))
                 .collect::<Vec<_>>()
         };
-        for decl in self.program_now().file_decls() {
+        for decl in self.program_now().all_decls() {
             match decl {
                 DeclId::Function(function) => units.extend(function_units(function)),
                 DeclId::ExternFunction(function) => units.extend(
@@ -1665,6 +1748,20 @@ impl Database {
         self.markers().marker(Printed::Type(handle))
     }
 
+    /// The name of the declaration `decl` for a diagnostic: in a project the
+    /// marker of its name, which a diagnostic about another module prints as
+    /// its path (see [`crate::instance`]); in a single file its plain name.
+    /// `None` if it has no name.
+    pub(crate) fn decl_marker(&self, decl: DeclId) -> Option<String> {
+        if self.tree().is_single_file() {
+            return self
+                .program_now()
+                .decl_name(decl)
+                .map(|name| name.text().to_owned());
+        }
+        Some(self.markers().marker(Printed::Decl(decl)))
+    }
+
     /// The functions that the program declares, in source order, as it
     /// stands now (see [`declared_functions`](Self::declared_functions)).
     ///
@@ -1676,11 +1773,19 @@ impl Database {
         self.scope().declared()
     }
 
-    /// What `name` denotes in the program's namespace as it stands now (see
-    /// [`lookup`](Self::lookup) and
-    /// [`declared_functions_now`](Self::declared_functions_now)).
+    /// What `name` denotes in the namespace of the entry module as it stands
+    /// now (see [`lookup`](Self::lookup)).
     pub(crate) fn lookup_now(&self, name: &str) -> Option<Definition> {
-        self.scope().declaration(name).or_else(|| {
+        self.lookup_in_now(self.entry_module()?, name)
+    }
+
+    /// What `name` denotes in the namespace of the module `module` as it
+    /// stands now (see [`lookup_in`](Self::lookup_in)).
+    pub(crate) fn lookup_in_now(&self, module: ModuleId, name: &str) -> Option<Definition> {
+        if let Some((_, target)) = self.imports().name(module, name) {
+            return target;
+        }
+        self.scope().declaration(module, name).or_else(|| {
             builtins::lookup(name).map(|builtin| match builtin {
                 Builtin::Type(ty) => Definition::BuiltinType(ty),
                 Builtin::Intrinsic(intrinsic) => Definition::Intrinsic(intrinsic),
@@ -1688,11 +1793,22 @@ impl Database {
         })
     }
 
-    /// The declaration that declares `name` in the program's namespace as it
-    /// stands now: the first function, extern function or class with that
-    /// name, or `None` if none has it.
-    pub(crate) fn declaration_now(&self, name: &str) -> Option<DeclId> {
-        match self.scope().declaration(name)? {
+    /// Whether an import of the module `module` adds `name` without
+    /// resolving it, so that the name has the error type and its uses cause
+    /// no further diagnostics (decision
+    /// 0025-modules-imports-and-the-scheduler, §21, "Cascades").
+    pub(crate) fn is_unresolved_import(&self, module: Option<ModuleId>, name: &str) -> bool {
+        module
+            .and_then(|module| self.imports().name(module, name))
+            .is_some_and(|(_, target)| target.is_none())
+    }
+
+    /// The declaration of the module `module` that declares `name` as the
+    /// program stands now: the first function, extern function or class
+    /// with that name, or `None` if none has it. Imports are not
+    /// declarations.
+    pub(crate) fn declaration_now(&self, module: ModuleId, name: &str) -> Option<DeclId> {
+        match self.scope().declaration(module, name)? {
             Definition::Function(id) => Some(DeclId::Function(id)),
             Definition::ExternFunction(id) => Some(DeclId::ExternFunction(id)),
             Definition::Class(id) => Some(DeclId::Class(id)),
@@ -1702,6 +1818,71 @@ impl Database {
             | Definition::Param(_)
             | Definition::Intrinsic(_) => None,
         }
+    }
+
+    /// What the name `main` denotes among the declarations of the module of
+    /// the entry point, as the program stands now (decision
+    /// 0025-modules-imports-and-the-scheduler, §5): the module of a single
+    /// source file, the module `main` of a project. `None` without such a
+    /// module or declaration; an import of `main` is no declaration.
+    pub(crate) fn entry_definition_now(&self) -> Option<Definition> {
+        self.scope().declaration(self.entry_file_module()?, "main")
+    }
+
+    /// The function that is the entry point as the program stands now, if
+    /// the entry module declares `function main` (see
+    /// [`entry_definition_now`](Self::entry_definition_now)). Sema determines
+    /// it; code generation and the interpreter's differential run use it.
+    pub(crate) fn entry_function_now(&self) -> Option<FunctionId> {
+        if let Definition::Function(main) = self.entry_definition_now()? {
+            Some(main)
+        } else {
+            None
+        }
+    }
+
+    /// The module whose file holds the entry point: the module of a single
+    /// source file, or the module `main` of a project if it has a file
+    /// (`src/main.bs`).
+    pub(crate) fn entry_file_module(&self) -> Option<ModuleId> {
+        if self.tree.is_single_file() {
+            return self.ast().modules().next();
+        }
+        let main = ModulePath::new(["main"]);
+        self.tree.file(&main)?;
+        self.tree.module(&main)
+    }
+
+    /// The imports of the input, resolved (memoized per input revision).
+    pub(crate) fn imports(&self) -> &Imports {
+        self.derived.imports.get_or_init(|| Imports::build(self))
+    }
+
+    /// The entry module: the module of a single source file, or the module
+    /// `main` of a project (decision 0025-modules-imports-and-the-scheduler,
+    /// §5), else the first module, so that [`lookup`](Self::lookup) has a
+    /// namespace; `None` for a store without modules.
+    pub(crate) fn entry_module(&self) -> Option<ModuleId> {
+        self.tree
+            .module(&ModulePath::new(["main"]))
+            .or_else(|| self.ast().modules().next())
+    }
+
+    /// The module whose root the node `node` of the program as it stands is
+    /// attached to, or else the module of the file of its span; `None` for
+    /// a node of neither.
+    pub(crate) fn module_of_node(&self, node: impl Into<NodeId>) -> Option<ModuleId> {
+        let node = node.into();
+        self.program_now().module_of(node).or_else(|| {
+            let span = self.program_now().provenance(node)?.span()?;
+            self.module_of_file(span.file())
+        })
+    }
+
+    /// The module of the file `file`, or `None` if it is no module's.
+    pub(crate) fn module_of_file(&self, file: FileId) -> Option<ModuleId> {
+        let index = self.tree.index(file)?;
+        self.tree.module(self.project.modules().get(index)?.path())
     }
 
     /// The first member named `name` of the declared class `class`, as the
@@ -1746,7 +1927,20 @@ impl Database {
         if let Some(handle) = self.instance_of(function) {
             return self.created_function_name(function, handle);
         }
-        qualified_name(self.program_now(), function)
+        if self.tree().is_single_file() {
+            return qualified_name(self.program_now(), function);
+        }
+        // In a project, the outermost declaration is a marker, printed as
+        // its path in a diagnostic about another module (owner R9.14).
+        let ast = self.program_now();
+        let name = ast.function(function)?.name()?.text();
+        match class_of(ast, function) {
+            Some(class) => Some(format!(
+                "{}::{name}",
+                self.decl_marker(DeclId::Class(class))?
+            )),
+            None => self.decl_marker(DeclId::Function(function)),
+        }
     }
 
     /// The name of the static function `function` of the created type
@@ -1980,9 +2174,12 @@ impl Database {
     /// (see [`entry_point_diagnostics`](Self::entry_point_diagnostics);
     /// memoized).
     pub(crate) fn entry_point_diagnostics_now(&self) -> &[Diagnostic] {
-        self.analysis()
-            .entry_point_diagnostics
-            .get_or_init(|| entry_point::diagnostics(self))
+        self.analysis().entry_point_diagnostics.get_or_init(|| {
+            entry_point::diagnostics(self)
+                .into_iter()
+                .map(|diagnostic| crate::instance::render_diagnostic(self, diagnostic))
+                .collect()
+        })
     }
 
     /// Whether the function `function` has errors of its own (see
@@ -2050,7 +2247,7 @@ impl Database {
                 .anonymous_classes()
                 .iter()
                 .flat_map(|&class| anonymous_functions(ast, class));
-            ast.file_decls()
+            ast.all_decls()
                 .filter(|decl| !matches!(decl, DeclId::ComptimeBlock(_)))
                 .chain(program_functions(ast).into_iter().map(DeclId::Function))
                 .chain(anonymous.map(DeclId::Function))
@@ -2080,7 +2277,7 @@ impl Database {
                             resolve::check_declaration(self, id, function, &mut own);
                             typeck::check_body(self, id, function, &mut own);
                         }
-                        if let Some(Definition::Function(main)) = self.lookup_now("main")
+                        if let Some(Definition::Function(main)) = self.entry_definition_now()
                             && main == id
                         {
                             own.extend_from_slice(self.entry_point_diagnostics_now());
@@ -2154,10 +2351,10 @@ impl Database {
             for id in program_functions(self.program_now()) {
                 diagnostics.extend_from_slice(self.own_check_diagnostics(id));
             }
-            for (id, _) in self.program_now().file_extern_functions() {
+            for (id, _) in self.program_now().all_extern_functions() {
                 diagnostics.extend_from_slice(self.own_extern_check_diagnostics(id));
             }
-            for (id, _) in self.program_now().file_classes() {
+            for (id, _) in self.program_now().all_classes() {
                 diagnostics.extend_from_slice(self.own_class_check_diagnostics(id));
             }
             // The naming convention is independent of the checks of the
@@ -2168,10 +2365,13 @@ impl Database {
             }
             // The diagnostics about a `main` function are part of its check;
             // the others belong to no declaration.
-            if !matches!(self.lookup_now("main"), Some(Definition::Function(_))) {
+            if !matches!(self.entry_definition_now(), Some(Definition::Function(_))) {
                 diagnostics.extend_from_slice(self.entry_point_diagnostics_now());
             }
-            sort_by_position(&mut diagnostics);
+            // The imports belong to no declaration either (decision
+            // 0025-modules-imports-and-the-scheduler, §6).
+            diagnostics.extend(self.imports().diagnostics(self));
+            self.sort_diagnostics(&mut diagnostics);
             diagnostics
         })
     }
@@ -2186,7 +2386,7 @@ impl Database {
         self.analysis().runtime_diagnostics.get_or_init(|| {
             let mut diagnostics = runtime::diagnostics(self);
             diagnostics.extend(crate::created::declared_cycles(self));
-            sort_by_position(&mut diagnostics);
+            self.sort_diagnostics(&mut diagnostics);
             diagnostics
         })
     }
@@ -2287,12 +2487,27 @@ impl Database {
         self.sites().binding(binding)
     }
 
-    /// The line index of the source text (memoized), or `None` if the text
-    /// is longer than `u32::MAX` bytes and thus has no line index.
-    pub(crate) fn line_index(&self) -> Option<&LineIndex> {
+    /// The line index of the source text of the module file `file`
+    /// (memoized), or `None` if `file` is no module's or its text is longer
+    /// than `u32::MAX` bytes and thus has no line index.
+    pub(crate) fn line_index(&self, file: FileId) -> Option<&LineIndex> {
+        let index = self.tree.index(file)?;
         self.derived
-            .line_index
-            .get_or_init(|| LineIndex::new(&self.text).ok())
+            .line_indexes
+            .get_or_init(|| {
+                self.project
+                    .modules()
+                    .iter()
+                    .map(|_| OnceLock::new())
+                    .collect()
+            })
+            .get(index)?
+            .get_or_init(|| {
+                self.project
+                    .modules()
+                    .get(index)
+                    .and_then(|module| LineIndex::new(module.text()).ok())
+            })
             .as_ref()
     }
 
@@ -2305,51 +2520,83 @@ impl Database {
     }
 
     /// The source text that `span` covers, or `None` if the span is not in
-    /// the file of the AST's root or not within the source text on
-    /// character boundaries.
+    /// the file of a module or not within its source text on character
+    /// boundaries.
     pub(crate) fn source_text_of(&self, span: Span) -> Option<&str> {
-        let root_file = self
-            .ast
-            .file_provenance()
-            .and_then(backseat_ast::Provenance::span)
-            .map(Span::file);
-        if root_file.is_some_and(|file| file != span.file()) {
-            return None;
-        }
-        self.text.get(Range::<usize>::from(span.range()))
+        let module = self.project.modules().get(self.tree.index(span.file())?)?;
+        module.text().get(Range::<usize>::from(span.range()))
+    }
+
+    /// Sorts `diagnostics` stably by the order of decision
+    /// 0025-modules-imports-and-the-scheduler, §12: those of `project.bs`
+    /// first, then the modules in module-path order, each by the start of
+    /// the primary label; diagnostics without a primary label last.
+    pub(crate) fn sort_diagnostics(&self, diagnostics: &mut [Diagnostic]) {
+        diagnostics.sort_by_key(|diagnostic| self.tree.sort_key(diagnostic));
     }
 
     /// The type expression's name and what it denotes, or `None` if the type
-    /// expression is an error node, is not a single name or does not exist in
-    /// the input.
+    /// expression is an error node, is not a single name or a
+    /// module-qualified path to a declaration, or does not exist in the
+    /// input; also for a name that an unresolved import adds and for an
+    /// erroneous module-qualified path, which have the error type without
+    /// further diagnostics (decision 0025-modules-imports-and-the-scheduler,
+    /// §21).
     ///
     /// The left side of a path in a body is resolved with the names in scope
     /// at the path ([`BodyScopes::type_name`]); every other type position
-    /// with the file's namespace and, inside a class, `Self` (decision
-    /// 0020-classes-and-type-values, §5), which is looked up first.
+    /// with the namespace of its module and, inside a class, `Self`
+    /// (decision 0020-classes-and-type-values, §5), which is looked up
+    /// first. A module-qualified path (`shapes::Point`) is named by its
+    /// written path.
     pub(crate) fn resolve_type_name(
         &self,
         type_expr: TypeExprId,
-    ) -> Option<(&str, Option<Definition>)> {
+    ) -> Option<(Cow<'_, str>, Option<Definition>)> {
         match self.program_now().type_expr(type_expr)? {
             TypeExpr::Name(name) => {
                 if self.body_scopes().is_member_type(type_expr) {
-                    return Some((name, self.body_scopes().member_name(type_expr).cloned()));
+                    let definition = self.body_scopes().member_name(type_expr).cloned();
+                    return self.unless_unresolved(type_expr, name, definition);
                 }
                 if self.body_scopes().left(type_expr).is_some() {
-                    return Some((name, self.body_scopes().type_name(type_expr).cloned()));
+                    let definition = self.body_scopes().type_name(type_expr).cloned();
+                    return self.unless_unresolved(type_expr, name, definition);
                 }
                 let self_type = (name == SELF)
                     .then(|| enclosing_class(self.program_now(), type_expr))
                     .flatten()
                     .map(Definition::Class);
-                Some((name, self_type.or_else(|| self.lookup_now(name))))
+                let definition =
+                    self_type.or_else(|| self.lookup_in_now(self.module_of_node(type_expr)?, name));
+                self.unless_unresolved(type_expr, name, definition)
             }
-            // A type position with a call is a site; one with a path that is
-            // not called is not supported yet (`E0023`); one with an anonymous
-            // class expression is a site.
-            TypeExpr::Expr(_) | TypeExpr::Error => None,
+            // A module-qualified path that names a declaration is named like
+            // it; any other type position with a call is a site, one with a
+            // path that is not called is not supported yet (`E0023`), and
+            // one with an anonymous class expression is a site.
+            TypeExpr::Expr(expr) => {
+                let definition = self.body_scopes().qualified_definition(*expr)?.clone();
+                let text = crate::qualified::path_text(self, *expr)?;
+                Some((Cow::Owned(text), Some(definition)))
+            }
+            TypeExpr::Error => None,
         }
+    }
+
+    /// The name `name` of the type expression `type_expr` with what it
+    /// denotes, or `None` if it denotes nothing because an unresolved import
+    /// of its module adds it.
+    fn unless_unresolved<'a>(
+        &self,
+        type_expr: TypeExprId,
+        name: &'a str,
+        definition: Option<Definition>,
+    ) -> Option<(Cow<'a, str>, Option<Definition>)> {
+        if definition.is_none() && self.is_unresolved_import(self.module_of_node(type_expr), name) {
+            return None;
+        }
+        Some((Cow::Borrowed(name), definition))
     }
 
     /// The functions with errors of their own among `diagnostics` (see
@@ -2358,7 +2605,7 @@ impl Database {
         &self,
         diagnostics: impl Iterator<Item = &'a Diagnostic>,
     ) -> HashSet<FunctionId> {
-        let spans: Vec<(FunctionId, Span)> = program_functions(&self.ast)
+        let spans: Vec<(FunctionId, Span)> = program_functions(self.ast())
             .into_iter()
             .filter_map(|id| Some((id, node_span(self, id.into())?)))
             .collect();
@@ -2417,7 +2664,10 @@ pub(crate) fn type_name(db: &Database, ty: &Type) -> Option<String> {
         Type::Unit => Some("Unit".to_owned()),
         Type::TokenSequence => Some("TokenSequence".to_owned()),
         Type::Type => Some("Type".to_owned()),
-        Type::Class(class) => Some(ast.decl_name(DeclId::Class(*class))?.text().to_owned()),
+        Type::Class(class) => {
+            ast.decl_name(DeclId::Class(*class))?;
+            db.decl_marker(DeclId::Class(*class))
+        }
         Type::Memoized(function) => Some(format!("Memoize({})", qualified_name(ast, *function)?)),
         Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) | Type::Error => {
             None
@@ -2449,16 +2699,16 @@ pub(crate) fn naming_decls(ast: &Ast) -> Vec<DeclId> {
         .into_iter()
         .map(DeclId::Function)
         .chain(
-            ast.file_extern_functions()
+            ast.all_extern_functions()
                 .map(|(id, _)| DeclId::ExternFunction(id)),
         )
-        .chain(ast.file_classes().map(|(id, _)| DeclId::Class(id)))
+        .chain(ast.all_classes().map(|(id, _)| DeclId::Class(id)))
         .chain(
-            ast.file_comptime_blocks()
+            ast.all_comptime_blocks()
                 .map(|(id, _)| DeclId::ComptimeBlock(id)),
         )
         .chain(
-            ast.file_classes()
+            ast.all_classes()
                 .flat_map(|(_, class)| class.members())
                 .filter_map(|member| match *member {
                     MemberId::ComptimeBlock(block) => Some(DeclId::ComptimeBlock(block)),
@@ -2468,14 +2718,20 @@ pub(crate) fn naming_decls(ast: &Ast) -> Vec<DeclId> {
         .collect()
 }
 
-/// Sorts `diagnostics` stably by the start of their primary label;
-/// diagnostics without a primary label come last.
-fn sort_by_position(diagnostics: &mut [Diagnostic]) {
-    diagnostics.sort_by_key(|diagnostic| {
-        diagnostic.primary_label().map_or((true, None), |label| {
-            (false, Some(label.span().range().start()))
-        })
-    });
+/// The syntax diagnostics of the project `project`: those of `project.bs`,
+/// then those of each module in module-path order.
+fn syntax_diagnostics_of(project: &Project) -> Diagnostics {
+    project
+        .project_diagnostics()
+        .iter()
+        .chain(
+            project
+                .modules()
+                .iter()
+                .flat_map(|module| module.syntax_diagnostics().iter()),
+        )
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

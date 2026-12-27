@@ -11,7 +11,10 @@
 //!    each of its splices, from `$(` to the matching `)`, by the tokens of
 //!    its value (§6): an `I32` of 0 or more is one integer token in
 //!    decimal, a token sequence its tokens, a named type one identifier
-//!    token with its name. A splice adds no trivia of its own, and the
+//!    token with its name. In a project, a declared class of another
+//!    module than the one the injection inserts into gives its path
+//!    instead, `tags::Tagged` (decision 0025-modules-imports-and-the-scheduler, §7,
+//!    owner R8.1). A splice adds no trivia of its own, and the
 //!    tokens are never joined with their neighbors: `` `{ x$(1) }` `` gives
 //!    the two tokens `x` and `1`;
 //! 3. gives each token its origin (§8): a token written in the literal its
@@ -30,7 +33,7 @@
 //! Creating a sequence edits nothing and is not logged, so every
 //! compile-time run may splice.
 
-use backseat_ast::Expr;
+use backseat_ast::{ClassId, DeclId, Expr};
 use backseat_base::Span;
 use backseat_interpreter::{Refusal, SpliceLiteral, TokenSequenceHandle};
 use backseat_ir::Constant;
@@ -184,6 +187,9 @@ fn spliced(
                         splice,
                     }),
                 )),
+                Type::Class(class) if !db.tree().is_single_file() => {
+                    Ok(class_path(db, class, splice))
+                }
                 ty @ (Type::I32
                 | Type::Unit
                 | Type::TokenSequence
@@ -193,16 +199,54 @@ fn spliced(
                 | Type::ExternFunction(_)
                 | Type::CreatedFunction(..)
                 | Type::Memoized(_)
-                | Type::Error) => Ok(type_name(db, &ty)),
+                | Type::Error) => Ok(type_name(db, &ty).map(|name| vec![name])),
             })
             .transpose()?
             .flatten()
-            .map(|name| created(SyntaxKind::Ident, name))
+            .map(|segments| {
+                // A path's segments are separated by `::` tokens.
+                let mut tokens = Vec::new();
+                for (index, segment) in segments.into_iter().enumerate() {
+                    if index > 0 {
+                        tokens.extend(created(SyntaxKind::ColonColon, "::".to_owned()));
+                    }
+                    tokens.extend(created(SyntaxKind::Ident, segment));
+                }
+                tokens
+            })
             .ok_or_else(|| internal(format!("the type {handle} has no name"))),
         Constant::Unit | Constant::Function(_) | Constant::Memoized(_) => {
             Err(internal(format!("the value `{value}` cannot be spliced")))
         }
     }
+}
+
+/// The segments of the name that a splice at `splice` gives the declared
+/// class `class` in a project (decision 0025-modules-imports-and-the-scheduler, §7,
+/// owner R8.1): its plain name if it belongs to the module that the
+/// injection inserts into, the module of the running compile-time block
+/// (or, outside a block, of the splice), and its path otherwise, so that
+/// the injected code names the same class wherever it lands.
+fn class_path(db: &Database, class: ClassId, splice: Span) -> Option<Vec<String>> {
+    let ast = db.program_now();
+    let name = ast.decl_name(DeclId::Class(class))?.text().to_owned();
+    let target = db
+        .evaluation_state()
+        .running_block()
+        .and_then(|block| ast.module_of(block))
+        .or_else(|| db.module_of_file(splice.file()));
+    let module = ast.module_of(class)?;
+    if target == Some(module) {
+        return Some(vec![name]);
+    }
+    let path = ast.module_path(module)?;
+    Some(
+        path.segments()
+            .iter()
+            .map(ToString::to_string)
+            .chain([name])
+            .collect(),
+    )
 }
 
 #[cfg(test)]

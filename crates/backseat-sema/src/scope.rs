@@ -7,12 +7,15 @@ use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
     Ast, Binding, BindingId, Block, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, FieldId,
-    Function, FunctionId, MemberId, NodeId, Param, ParamId, Provenance, Stmt, TypeExpr, TypeExprId,
+    Function, FunctionId, MemberId, ModuleId, NodeId, Param, ParamId, Provenance, Stmt, TypeExpr,
+    TypeExprId,
 };
 
+use crate::builtins;
 use crate::database::{Database, Definition};
 use crate::evaluation::EvaluationSite;
-use crate::module::SingleModule;
+use crate::module::AllModules;
+use crate::qualified::{Candidate, Qualified};
 use crate::ty::Callable;
 use crate::walk::{ExprWalk, WalkEvent};
 
@@ -20,28 +23,33 @@ use crate::walk::{ExprWalk, WalkEvent};
 /// 0020-classes-and-type-values, §5).
 pub(crate) const SELF: &str = "Self";
 
-/// The functions, extern functions and classes declared in one file, keyed
-/// by name, and the members of each declared class.
+/// The functions, extern functions and classes declared in each module,
+/// keyed by name, and the members of each declared class.
 ///
-/// Built in one pass over the file's declarations, so name resolution does
-/// not depend on declaration order. Functions, extern functions and classes
-/// share the namespace (decision 0017-first-output-slice, §6; decision
-/// 0020-classes-and-type-values, §1). There is no overloading: the first
-/// declaration of a name in source order declares it, and every later
-/// declaration with the same name is a duplicate. A declaration without a
-/// name (from erroneous source) declares nothing.
+/// Built in one pass over the declarations of every module, so name
+/// resolution does not depend on declaration order. Within a module,
+/// functions, extern functions and classes share the namespace (decision
+/// 0017-first-output-slice, §6; decision 0020-classes-and-type-values, §1;
+/// decision 0025-modules-imports-and-the-scheduler, §7). There is no
+/// overloading: the first declaration of a name in source order declares
+/// it, and every later declaration with the same name is a duplicate. A
+/// declaration without a name (from erroneous source) declares nothing. The
+/// imports of a module are part of its namespace too; they are resolved
+/// once per revision, from the input (see [`crate::imports`]).
 ///
 /// The members of a class, its fields and static functions, share one
 /// member namespace of the class in the same way, in member order (decision
-/// 0020-classes-and-type-values, §1). They are not part of the file's
+/// 0020-classes-and-type-values, §1). They are not part of the module's
 /// namespace: a member is only found through a path.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct FileScope {
-    /// The declaring function, extern function or class of each name.
-    by_name: HashMap<String, Definition>,
-    /// The declaring functions in source order, without extern functions.
+    /// The declaring function, extern function or class of each name of
+    /// each module.
+    by_name: HashMap<ModuleId, HashMap<String, Definition>>,
+    /// The declaring functions in module-path order, each module's in
+    /// source order, without extern functions.
     declared: Vec<FunctionId>,
-    /// The members of each declared class of the file root.
+    /// The members of each declared class of a module root.
     members: HashMap<ClassId, Members>,
 }
 
@@ -62,13 +70,13 @@ pub(crate) struct Members {
 }
 
 impl FileScope {
-    /// Collects the declarations of `ast` and the members of its classes,
-    /// each in its state at this point of the construction: `finished`
-    /// tells whether a class-level block has finished (decision
+    /// Collects the declarations of every module of `ast` and the members of
+    /// its classes, each in its state at this point of the construction:
+    /// `finished` tells whether a class-level block has finished (decision
     /// 0021-reflection, §10).
     pub(crate) fn build(ast: &Ast, finished: &dyn Fn(ComptimeBlockId) -> bool) -> Self {
         let mut scope = Self::default();
-        for decl in ast.file_decls() {
+        for (module, decl) in ast.module_decls() {
             if let DeclId::Class(id) = decl {
                 scope
                     .members
@@ -83,22 +91,24 @@ impl FileScope {
                 DeclId::Class(id) => Definition::Class(id),
                 DeclId::ComptimeBlock(_) => continue,
             };
-            if !scope.by_name.contains_key(name.text()) {
+            let names = scope.by_name.entry(module).or_default();
+            if !names.contains_key(name.text()) {
                 if let Definition::Function(id) = definition {
                     scope.declared.push(id);
                 }
-                scope.by_name.insert(name.text().to_owned(), definition);
+                names.insert(name.text().to_owned(), definition);
             }
         }
         scope
     }
 
-    /// The function, extern function or class that declares `name`, if any.
-    pub(crate) fn declaration(&self, name: &str) -> Option<Definition> {
-        self.by_name.get(name).cloned()
+    /// The function, extern function or class of the module `module` that
+    /// declares `name`, if any.
+    pub(crate) fn declaration(&self, module: ModuleId, name: &str) -> Option<Definition> {
+        self.by_name.get(&module)?.get(name).cloned()
     }
 
-    /// The declaring functions in source order.
+    /// The declaring functions in module-path order.
     pub(crate) fn declared(&self) -> &[FunctionId] {
         &self.declared
     }
@@ -195,7 +205,7 @@ impl Members {
 /// class-level blocks of its declared classes, in source order.
 pub(crate) fn all_blocks(ast: &Ast) -> Vec<ComptimeBlockId> {
     let mut blocks = Vec::new();
-    for decl in ast.file_decls() {
+    for decl in ast.all_decls() {
         match decl {
             DeclId::ComptimeBlock(block) => blocks.push(block),
             DeclId::Class(class) => blocks.extend(class_blocks(ast, class)),
@@ -237,7 +247,7 @@ pub(crate) fn block_class(ast: &Ast, block: ComptimeBlockId) -> Option<ClassId> 
 /// declared class at the class's position, in member order.
 pub(crate) fn program_functions(ast: &Ast) -> Vec<FunctionId> {
     let mut functions = Vec::new();
-    for decl in ast.file_decls() {
+    for decl in ast.all_decls() {
         match decl {
             DeclId::Function(id) => functions.push(id),
             DeclId::Class(id) => functions.extend(static_functions(ast, id)),
@@ -598,6 +608,10 @@ pub(crate) struct BodyScopes {
     hidden: HashMap<FunctionId, HashMap<String, Definition>>,
     /// The anonymous class expressions in the order they were reached.
     anonymous_classes: Vec<ClassId>,
+    /// What each path of the module part of a module-qualified path denotes
+    /// (decision 0025-modules-imports-and-the-scheduler, §7); a path that
+    /// denotes a declaration is in `names` as well.
+    qualified: HashMap<ExprId, Qualified>,
 }
 
 /// The left side of a path (decision 0020-classes-and-type-values, §8): a
@@ -639,7 +653,7 @@ impl BodyScopes {
     pub(crate) fn build(db: &Database) -> Self {
         let ast = db.program_now();
         let mut scopes = Self::default();
-        for decl in ast.file_decls() {
+        for decl in ast.all_decls() {
             match decl {
                 DeclId::Function(id) => scopes.function(db, id, None),
                 DeclId::ExternFunction(id) => scopes.header(db, Callable::Extern(id), None),
@@ -667,7 +681,7 @@ impl BodyScopes {
                 DeclId::ComptimeBlock(_) => {}
             }
         }
-        for (id, _) in ast.file_comptime_blocks() {
+        for (id, _) in ast.all_comptime_blocks() {
             scopes.block(db, id, None);
         }
         // The bodies of the static functions of anonymous classes, with
@@ -838,6 +852,26 @@ impl BodyScopes {
         }
     }
 
+    /// Resolves the module part of the chain of paths whose outermost path
+    /// is `path` (decision 0025-modules-imports-and-the-scheduler, §7), once:
+    /// the outermost path of a chain is reached first.
+    fn qualify(&mut self, db: &Database, path: ExprId, scope: &Scope<'_, '_>) {
+        if self.qualified.contains_key(&path) {
+            return;
+        }
+        let Some(chain) =
+            crate::qualified::resolve(db, path, &|name, at| scope.candidate(db, name, at))
+        else {
+            return;
+        };
+        for (path, qualified) in chain {
+            if let Qualified::Decl(definition) = &qualified {
+                self.names.insert(path, definition.clone());
+            }
+            self.qualified.insert(path, qualified);
+        }
+    }
+
     /// Resolves the names of the root expression `root` of `owner` in the
     /// context `context` with the names of `scope` in scope, and records the
     /// owner, the root and the context of it and its subexpressions. `start`
@@ -904,6 +938,7 @@ impl BodyScopes {
                     }
                     Some(Expr::Unsafe { .. }) => unsafe_depth = unsafe_depth.saturating_add(1),
                     Some(Expr::Path { left, .. }) => {
+                        self.qualify(db, id, scope);
                         let anchor = self.anchor(owner, context, start);
                         let start = start.unwrap_or_else(|| id.into());
                         self.lefts.insert(
@@ -1019,6 +1054,23 @@ impl BodyScopes {
         self.names.get(&expr)
     }
 
+    /// What the path `path` denotes if it is part of the module part of a
+    /// module-qualified path (decision
+    /// 0025-modules-imports-and-the-scheduler, §7), or `None` for any other
+    /// expression.
+    pub(crate) fn qualified(&self, path: ExprId) -> Option<&Qualified> {
+        self.qualified.get(&path)
+    }
+
+    /// The declaration that the module-qualified path `path` denotes, if it
+    /// denotes one.
+    pub(crate) fn qualified_definition(&self, path: ExprId) -> Option<&Definition> {
+        match self.qualified.get(&path)? {
+            Qualified::Decl(definition) => Some(definition),
+            Qualified::Module(_) | Qualified::Error(_) | Qualified::Poisoned => None,
+        }
+    }
+
     /// What the left side `type_expr` of a path denotes if it is a single
     /// name, or `None` if the name is not declared or `type_expr` is no such
     /// left side.
@@ -1132,8 +1184,8 @@ struct Scope<'names, 'ast> {
 impl Scope<'_, '_> {
     /// What `name` at the node `at` denotes: `Self` inside a class (the
     /// innermost class around `at`, an anonymous one included), then the
-    /// bindings, then the parameters, then the file's namespace and the
-    /// built-in scope; `None` if nothing declares it.
+    /// bindings, then the parameters, then the namespace of the module of
+    /// `at` and the built-in scope; `None` if nothing declares it.
     fn resolve(&self, db: &Database, name: &str, at: NodeId) -> Option<Definition> {
         if name == SELF
             && let Some(class) = anonymous_self(db.program_now(), at)
@@ -1149,7 +1201,34 @@ impl Scope<'_, '_> {
                     .map(|&binding| Definition::Binding(binding))
             })
             .or_else(|| self.params.get(name).map(|&param| Definition::Param(param)))
-            .or_else(|| db.lookup_now(name))
+            .or_else(|| db.lookup_in_now(db.module_of_node(at)?, name))
+    }
+
+    /// What `name` at the node `at` names among the names of the file, for
+    /// the first segment of a path (decision
+    /// 0025-modules-imports-and-the-scheduler, §7): a binding or parameter
+    /// in scope, an import or a declaration of the module of `at` (an
+    /// unresolved import included), or a name of the built-in scope.
+    pub(crate) fn candidate(&self, db: &Database, name: &str, at: NodeId) -> Option<Candidate> {
+        if let Some(&binding) = self.bindings.get(name) {
+            return Some(Candidate::Local(binding.into(), "compile-time binding"));
+        }
+        if let Some(&param) = self.params.get(name) {
+            return Some(Candidate::Local(param.into(), "parameter"));
+        }
+        let module = db.module_of_node(at);
+        if let Some((import, _)) = module.and_then(|module| db.imports().name(module, name)) {
+            return Some(Candidate::Import(import));
+        }
+        if let Some(decl) = module.and_then(|module| db.declaration_now(module, name)) {
+            return Some(Candidate::Decl(decl));
+        }
+        builtins::lookup(name).map(|builtin| {
+            Candidate::Builtin(match builtin {
+                builtins::Builtin::Type(_) => "type",
+                builtins::Builtin::Intrinsic(_) => "intrinsic",
+            })
+        })
     }
 
     /// The bindings and parameters in scope by name, a binding before a

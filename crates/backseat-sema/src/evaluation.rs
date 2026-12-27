@@ -131,7 +131,7 @@ use crate::inject;
 use crate::instance::Printed;
 use crate::intrinsics::{self, IntrinsicFailure, Rejection};
 use crate::memo::{EntryState, MemoId, MemoKey};
-use crate::module::SingleModule;
+use crate::module::AllModules;
 use crate::path::{path_callable, requires_static_left};
 use crate::resolve::{callable_name, node_span, with_primary};
 use crate::scope::{
@@ -354,7 +354,7 @@ impl Sites {
         let mut sites = Self::default();
         let functions = program_functions(ast);
         let callables = functions.iter().map(|&id| Callable::Function(id)).chain(
-            ast.file_extern_functions()
+            ast.all_extern_functions()
                 .map(|(id, _)| Callable::Extern(id)),
         );
         for callable in callables {
@@ -372,7 +372,7 @@ impl Sites {
                 sites.by_callable.insert(callable, list);
             }
         }
-        for (class, _) in ast.file_classes() {
+        for (class, _) in ast.all_classes() {
             for (_, type_expr) in field_types(ast, class) {
                 if site_expr(ast, type_expr).is_some() {
                     sites.fields.insert(type_expr);
@@ -919,6 +919,24 @@ impl EvaluationState {
                 )
             })
             .count()
+    }
+
+    /// The innermost compile-time block on the active stack, whose module
+    /// is the one that its injections insert into (decision
+    /// 0025-modules-imports-and-the-scheduler, §7, owner R8.1).
+    pub(crate) fn running_block(&self) -> Option<ComptimeBlockId> {
+        self.stack
+            .active
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|active| match active.activity {
+                Activity::Run(block) => Some(block),
+                Activity::Build(..)
+                | Activity::Evaluate(..)
+                | Activity::Fix(_)
+                | Activity::Memo(_) => None,
+            })
     }
 
     /// Whether the run of the compile-time block `block` is the only entry
@@ -1526,7 +1544,7 @@ pub(crate) fn ensure_type_position(db: &Database, type_expr: TypeExprId) -> Resu
 ///
 /// Returns [`Canceled`] if an evaluation is canceled.
 pub(crate) fn ensure_all(db: &Database) -> Result<(), Canceled> {
-    let decls: Vec<DeclId> = db.program_now().file_decls().collect();
+    let decls: Vec<DeclId> = db.program_now().all_decls().collect();
     ensure_decls(db, &decls)
 }
 
@@ -2678,8 +2696,11 @@ pub(crate) fn printed_unit_name(db: &Database, site: EvaluationSite) -> String {
 /// The name of the unit of `site` without a number: `comptime@L:C` or
 /// `type@L:C` at the start of the site.
 fn base_unit_name(db: &Database, site: EvaluationSite) -> String {
-    let start =
-        own_span(db, site).and_then(|span| db.line_index()?.line_col(span.range().start()).ok());
+    let start = own_span(db, site).and_then(|span| {
+        db.line_index(span.file())?
+            .line_col(span.range().start())
+            .ok()
+    });
     match site {
         EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => comptime_name(start),
         EvaluationSite::Type(_) => start.map_or_else(
@@ -3773,7 +3794,7 @@ mod tests {
         let mut unique = names.clone();
         unique.dedup();
         assert_eq!(unique, names);
-        for (function, _) in db.program_now().file_functions() {
+        for (function, _) in db.program_now().all_functions() {
             for &site in db.sites().of(function) {
                 if db.evaluation_state().unit(site).is_some() {
                     assert!(is_memoized(db, site), "{site:?}");

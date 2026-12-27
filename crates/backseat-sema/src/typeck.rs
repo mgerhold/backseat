@@ -139,43 +139,13 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                     Type::Error
                 }
             }
-            Some(Expr::Name(_)) => match db.resolve_name_now(id) {
-                Some(Definition::Function(function)) => Type::Function(function),
-                // A name that denotes a type is a value of type `Type`
-                // (decision 0020-classes-and-type-values, §6), in every
-                // context; its use at runtime is reported by `E0048`.
-                Some(
-                    Definition::BuiltinType(_)
-                    | Definition::Class(_)
-                    | Definition::AnonymousSelf(_),
-                ) => Type::Type,
-                Some(Definition::ExternFunction(function)) => Type::ExternFunction(function),
-                // A binding used at runtime is reported by `check_body`. The
-                // initializer of a binding is a root that precedes every use
-                // of it, so its type is inferred first.
-                Some(Definition::Binding(binding))
-                    if is_compile_time(db, id) || in_compile_time_only(db, id) =>
-                {
-                    db.body_scopes()
-                        .initializer(binding)
-                        .and_then(|initializer| db.type_of_now(initializer))
-                        .unwrap_or(Type::Error)
-                }
-                // A parameter is a runtime value; one used at compile time is
-                // reported by `check_body`. Its type is its declared type,
-                // the error type if that is erroneous.
-                Some(Definition::Param(param))
-                    if !is_compile_time(db, id) || in_compile_time_only(db, id) =>
-                {
-                    db.program_now()
-                        .param(param)
-                        .map_or(Type::Error, |param| db.resolve_type_now(param.ty()))
-                }
-                // An intrinsic is no value; a call of it has the intrinsic's
-                // return type.
-                Some(Definition::Binding(_) | Definition::Param(_) | Definition::Intrinsic(_))
-                | None => Type::Error,
-            },
+            Some(Expr::Name(_)) => name_type(db, id),
+            // A module-qualified path that names a declaration is typed as
+            // a plain name of it (decision
+            // 0025-modules-imports-and-the-scheduler, §7).
+            Some(Expr::Path { .. }) if db.body_scopes().qualified_definition(id).is_some() => {
+                name_type(db, id)
+            }
             Some(Expr::Unit) => Type::Unit,
             Some(Expr::TokenSequence(_)) => Type::TokenSequence,
             // The value of an unsafe block is its tail, or `unit` without
@@ -198,6 +168,47 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             Some(Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
+    }
+}
+
+/// The type of the name expression or module-qualified path `id`, by what
+/// it denotes.
+fn name_type(db: &Database, id: ExprId) -> Type {
+    match db.resolve_name_now(id) {
+        Some(Definition::Function(function)) => Type::Function(function),
+        // A name that denotes a type is a value of type `Type`
+        // (decision 0020-classes-and-type-values, §6), in every
+        // context; its use at runtime is reported by `E0048`.
+        Some(Definition::BuiltinType(_) | Definition::Class(_) | Definition::AnonymousSelf(_)) => {
+            Type::Type
+        }
+        Some(Definition::ExternFunction(function)) => Type::ExternFunction(function),
+        // A binding used at runtime is reported by `check_body`. The
+        // initializer of a binding is a root that precedes every use
+        // of it, so its type is inferred first.
+        Some(Definition::Binding(binding))
+            if is_compile_time(db, id) || in_compile_time_only(db, id) =>
+        {
+            db.body_scopes()
+                .initializer(binding)
+                .and_then(|initializer| db.type_of_now(initializer))
+                .unwrap_or(Type::Error)
+        }
+        // A parameter is a runtime value; one used at compile time is
+        // reported by `check_body`. Its type is its declared type,
+        // the error type if that is erroneous.
+        Some(Definition::Param(param))
+            if !is_compile_time(db, id) || in_compile_time_only(db, id) =>
+        {
+            db.program_now()
+                .param(param)
+                .map_or(Type::Error, |param| db.resolve_type_now(param.ty()))
+        }
+        // An intrinsic is no value; a call of it has the intrinsic's
+        // return type.
+        Some(Definition::Binding(_) | Definition::Param(_) | Definition::Intrinsic(_)) | None => {
+            Type::Error
+        }
     }
 }
 

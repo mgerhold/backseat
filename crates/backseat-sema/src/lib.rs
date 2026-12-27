@@ -40,7 +40,20 @@
 //! [`Database::set_environment`] replaces it (see
 //! [Capability gate](#capability-gate)).
 //!
-//! - **Input changes:** [`Database::set_input`],
+//! **Projects** (decision 0025-modules-imports-and-the-scheduler, §11):
+//! the input is a whole [`Project`], its name, the span of its
+//! `project <name>;` declaration and the diagnostics of `project.bs`, and
+//! for each module ([`ProjectModule`]) its path, its file, its text and its
+//! syntax diagnostics, together with one store that holds a root per module
+//! (`backseat_ast::lower_project`). [`Database::from_project`] builds a
+//! database from it, and [`Database::set_project`] replaces it as a whole.
+//! A single file is a project of one module with the empty path
+//! ([`Project::single_file`]), which [`Database::new`] and
+//! [`Database::set_input`] build, so every name stays unqualified. The
+//! syntax diagnostics are those of `project.bs` first, then those of the
+//! modules in module-path order.
+//!
+//! - **Input changes:** [`Database::set_input`], [`Database::set_project`],
 //!   [`Database::set_execution_policy`] and [`Database::set_environment`]
 //!   replace the input, increment the revision and discard *all* derived
 //!   results, the read log of the environment included. This is the
@@ -75,8 +88,13 @@
 //! - [`Database::block_outcomes`]: the [`BlockOutcome`] of every
 //!   compile-time block.
 //! - [`Database::declared_functions`]: the functions the file declares.
-//! - [`Database::lookup`]: what a name denotes in the file's single
-//!   namespace.
+//! - [`Database::lookup`]: what a name denotes in the namespace of the
+//!   entry module (`main`, or the single file).
+//! - [`Database::lookup_in`]: what a name denotes in the namespace of a
+//!   module, its imports included.
+//! - [`Database::entry_function`]: the entry point, `function main` of
+//!   `src/main.bs` (or of the single file).
+//! - [`Database::project`]: the project of the input.
 //! - [`Database::resolve_name`]: the value a name expression of a body
 //!   refers to, a compile-time-only binding of the body included.
 //! - [`Database::resolve_type`]: the [`Type`] a type expression denotes.
@@ -168,6 +186,63 @@
 //! has a value only while its function runs: using it in a compile-time
 //! context is an error (`E0054`, decision 0017-first-output-slice, §2),
 //! with a secondary label on the `comptime` that starts the context.
+//!
+//! # Modules, imports and paths
+//!
+//! In a project (decision 0025-modules-imports-and-the-scheduler, §3–§8),
+//! every module has its own namespace: its module-level declarations, the
+//! names its imports add and, for a path's first segment, its child
+//! modules. "The file" above means the module of the code.
+//!
+//! - **Lookup** ([`Database::lookup_in`]): a name is looked up among the
+//!   module's imports, then its declarations, then in the built-in scope; a
+//!   body looks up its bindings and parameters first, as above. An import
+//!   always wins over a declaration of the same name, which is `E0004`
+//!   ("first imported here"), and over a built-in name. A name whose import
+//!   is erroneous or unresolved is unknown without a further `E0005` or
+//!   `E0006` (owner R9); an import of the own module is not checked for
+//!   `export` (owner R9.11).
+//! - **Imports** (§6): `import a::b::Name;` names an exported module-level
+//!   declaration of module `a::b`. A missing module (the first missing
+//!   segment) or declaration is `E0066`, a declaration without `export`
+//!   `E0067` (with the help to add it, or a note for an injected one), a
+//!   class member or a module `E0023`, a first segment `self`, `this` or
+//!   `super` `E0023` (relative imports); two imports of one name are
+//!   `E0004`. The import forms that the parser rejects are dropped. In a
+//!   single file every import is `E0065`.
+//! - **Qualified paths** (§7): in code and type positions, `a::b::Name`
+//!   names a declaration of another module, `shapes::Point::seen` a static
+//!   function of its class; the path is resolved segment by segment, child
+//!   modules first. A first segment that is both a name of the file
+//!   (declaration, import, built-in name, parameter or binding) and a
+//!   top-level module is `E0068`; a path that ends at a module, or a module
+//!   used as a value or type, `E0023`; a relative first segment without a
+//!   declaration of that name `E0023`; a missing or private declaration
+//!   `E0066` and `E0067` as for imports. A path to the own module is not
+//!   checked for `export`. In a single file, `::` keeps its meaning of
+//!   decision 0020-classes-and-type-values.
+//! - **Child modules** (§4): a module-level declaration named like a child
+//!   module of its module is `E0004` (``the name `x` is also the name of the
+//!   module `a::x` ``).
+//! - **Help for unknown names**: an `E0005` or `E0006` whose name an
+//!   exported declaration of exactly one other module has gets the help
+//!   ``import it: `import m::x;` ``; of several modules a note naming them;
+//!   a name that is a top-level module a note that modules are not values
+//!   or types.
+//! - **Exposure** (§8): an exported class whose field's type is a declared
+//!   class without `export` is `E0069`, also in a single file and for an
+//!   injected field.
+//! - **Splicing** (owner R8.1): a spliced declared class of another module
+//!   than the injecting block's gives its path (see [Splices](#splices)).
+//! - **Names in messages** (§10, owner R9.14): a diagnostic names a
+//!   declaration of the module of its primary label by its plain name and
+//!   one of another module by its path (`shapes::Point`,
+//!   `census::count`); [`Database::type_name`] and
+//!   [`Database::function_name`] give the path.
+//! - **Order**: modules are analyzed and their compile-time blocks run in
+//!   module-path order; a block sees another module as it currently stands.
+//!   Diagnostics are sorted by file in source-map order (`project.bs`
+//!   first, then the modules in module-path order), then by position.
 //!
 //! # Extern functions
 //!
@@ -856,7 +931,11 @@
 //! separate query, [`Database::entry_point_diagnostics`]. Every Milestone 1
 //! program is an executable, so `check` and `build` both run it, and
 //! [`Database::diagnostics`] includes its diagnostics. A file must declare a
-//! function `main` that returns `I32`; a duplicate `main` is reported by the
+//! function `main` that returns `I32`; in a project, the entry point is
+//! `function main` of `src/main.bs` (decision
+//! 0025-modules-imports-and-the-scheduler, §5), a module-level `main` of
+//! another module is an ordinary function, and an exported entry point is
+//! `E0071`, in a single file too; a duplicate `main` is reported by the
 //! duplicate check, and an erroneous return type is not reported again;
 //! `function main() ~> Unit` is reported (decision 0013-compile-time-blocks,
 //! §4). A
@@ -885,6 +964,8 @@
 //! | `E0001` | No `main` function | ``no `main` function found`` (help: ``add `function main() ~> I32 { … }` ``; one note per static function named `main`, in source order: `` `P::main` is a static function of `P`, not the entry point ``) | empty, at the end of the file | |
 //! | `E0002` | `main` has parameters, also erroneous ones (decision 0017-first-output-slice, §2); not if the parameter list has no `)`, which is only a syntax error (decision 0005, §10, #311) | `` `main` must not have parameters`` (help: ``remove the parameters: `function main() ~> I32 { … }` ``) | the parameter list, from `(` to `)`: "expected no parameters" | |
 //! | `E0003` | `main` does not return `I32` (`Unit`, `TokenSequence`) | `` `main` must return `I32` `` | the return type | |
+//! | `E0001` | Project without `src/main.bs` or without `main` in it (decision 0025-modules-imports-and-the-scheduler, §5) | ``no `main` function found`` (without `src/main.bs`: note ``the entry point is `function main` in `src/main.bs`, which does not exist``, help ``add `src/main.bs` with `function main() ~> I32 { … }` ``; one note per other module with a module-level `main`: ``function `main` of module `a` is not the entry point``) | the end of `src/main.bs`, or the project declaration: "this project has no entry point" | |
+//! | `E0071` | Exported entry point (owner R9.12, R10) | `the entry point cannot be exported` (help: ``remove `export` ``) | `export`: "the entry point" | |
 //!
 //! A `main` with a `TokenSequence` parameter gets only `E0002`, no
 //! `E0048`.
@@ -909,6 +990,15 @@
 //! | `E0054` | Parameter used in a compile-time context (decision 0017-first-output-slice, §2, §11), also on the left of a path | ``parameter `x` cannot be used at compile time`` (note: `a parameter has a value only while its function runs`; help, not on the left of a path, where a type is expected: `pass the value as an argument of the function that is called at compile time`) | the name: "a runtime value" | the `comptime` of the `comptime` expression or `comptime let` that starts the context, or the path: "compile-time context starts here" |
 //! | `E0055` | A name that violates the naming convention (see [Naming convention](#naming-convention)); for a binding, once its initializer's type is known | ``class `point` must start with an uppercase letter``, ``field `X` must start with a lowercase letter``, ``static function `Make` must start with a lowercase letter``, ``parameter `t` of type `Type` must start with an uppercase letter``, ``binding `a` must start with an uppercase letter`` (help: ``rename it to `Point` ``, or `choose another name` with a note such as `` `unit` is a keyword ``; note where the type decides: `` `box` returns `Type`, so it names a type ``, `` `t` has type `Type` ``, `` `a` holds a `Type` ``, `` `f` holds the function `Pick`, which returns `Type` ``, `` `Make` returns `I32`, not `Type` ``, `` `X` has type `I32`, not `Type` ``, `` `A` holds an `I32`, not a `Type` ``, `` `F` holds the function `answer`, which does not return `Type` ``; for a name from a splice no help and the note `the name comes from this splice`) | the name: "expected an uppercase first letter" or "expected a lowercase first letter" | the splice a name was taken over through: "the name comes from this splice" |
 //! | `E0055` | A declaration named `Self` (decision 0020-classes-and-type-values, §5) | `` the name `Self` is reserved for the enclosing class `` (help: `choose another name`) | the name: "reserved name" | |
+//! | `E0004` | Two imports of one name, or a declaration named like an import (decision 0025-modules-imports-and-the-scheduler, §6) | ``the name `x` is defined more than once`` | the later import: "imported again here"; the declaration: "declared again here" | the first import: "first imported here" |
+//! | `E0004` | Module-level declaration named like a child module (§4) | ``the name `x` is also the name of the module `a::x` `` (note: `a module's declarations and its child modules share one namespace`; help: ``rename the function or the module``) | the name: "also a module" | |
+//! | `E0005`, `E0006` | Unknown name that another module exports (§6) | as above (help: ``import it: `import m::x;` ``, or note: ``exported by `a` and `b` ``; for a top-level module: note `` `x` is a module, which is not a value `` / ``a type``) | the name | |
+//! | `E0023` | Unsupported import or path (§6, §7) | `importing class members is not supported yet`, `importing modules is not supported yet`, `relative imports are not supported yet`, `relative paths are not supported yet`, `modules are not values or types` | the segment or path | |
+//! | `E0065` | Import in a single file (§6) | `imports are not available in a single file` (note: ``a single source file is compiled on its own; a project is a directory with `project.bs` and its modules in `src/` ``) | the import | |
+//! | `E0066` | Missing module or declaration (§6, §7) | ``no module `shape` in this project``, ``no declaration `Pointt` in module `shapes` `` | the first missing segment | |
+//! | `E0067` | Declaration without `export` (§8) | ``class `Point` of module `shapes` is not exported`` (help: ``add `export` to its declaration``; for an injected declaration a note instead, as injected declarations cannot be exported) | the name | the declaration: "declared here without `export`" |
+//! | `E0068` | Ambiguous first segment of a path (§7) | ``the name `x` is ambiguous`` (notes on what it can be; help to rename the declaration, remove the import or import what is needed) | the segment: "ambiguous" | the declaration: "a name of this file" |
+//! | `E0069` | Exported class that exposes a class without `export` in a field type (§8, owner R8.3) | ``exported class `S` exposes the class `H`, which is not exported`` (help: ``export `H` `` unless `H` is injected) | the field type: "not exported" | the class: "declared here without `export`" |
 //! | `E0058` | A class type as a parameter or return type of a function, static function or extern function, once the type position's value is known (decision 0020-classes-and-type-values, §9) | `class values are not supported yet` (note: `` `Point` is a class, and classes have no values yet ``; help for a parameter: ``pass the class itself as a compile-time parameter `T: Type` ``, for a return type: ``return the class itself, with the return type `Type` ``, none for an extern function, where `Type` is `E0053`) | the type position: "a class type" | |
 //!
 //! Type checking reports:
@@ -1414,6 +1504,7 @@ mod database;
 mod entry_point;
 mod environment;
 mod evaluation;
+mod imports;
 mod inject;
 mod instance;
 mod intrinsics;
@@ -1423,6 +1514,8 @@ mod memoize;
 mod module;
 mod naming;
 mod path;
+mod project;
+mod qualified;
 mod resolve;
 mod runtime;
 mod scope;
@@ -1443,5 +1536,6 @@ pub use environment::Environment;
 pub use evaluation::{
     Canceled, EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError,
 };
+pub use project::{Project, ProjectModule};
 pub use tokens::SequenceToken;
 pub use ty::Type;

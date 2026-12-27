@@ -1,0 +1,20 @@
+---
+source: crates/backseat-sema/tests/modules.rs
+assertion_line: 361
+expression: analyzed.rendered()
+---
+[E0067] Error: function `helper` of module `census` is not exported
+   ╭─[ src/main.bs:1:16 ]
+   │
+ 1 │ import census::helper;
+   │                ───┬──  
+   │                   ╰──── not exported
+   │
+   ├─[ src/census.bs:1:10 ]
+   │
+ 1 │ function helper() ~> I32 {
+   │          ───┬──  
+   │             ╰──── declared here without `export`
+   │ 
+   │ Help: add `export` to its declaration
+───╯

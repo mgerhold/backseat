@@ -44,7 +44,7 @@ use crate::database::{Database, FunctionSignature};
 use crate::evaluation::EvaluationSite;
 use crate::intrinsics::{IntrinsicFailure, Rejection};
 use crate::memo::MemoId;
-use crate::module::SingleModule;
+use crate::module::AllModules;
 use crate::resolve::{node_span, with_primary};
 use crate::ty::Type;
 
@@ -690,8 +690,8 @@ pub(crate) fn class_position(db: &Database, class: ClassId) -> Option<(Span, Tex
 }
 
 /// The one-based `L:C` of `position`.
-fn line_col(db: &Database, (_, offset): (Span, TextSize)) -> String {
-    db.line_index()
+fn line_col(db: &Database, (span, offset): (Span, TextSize)) -> String {
+    db.line_index(span.file())
         .and_then(|index| index.line_col(offset).ok())
         .map_or_else(|| "?:?".to_owned(), |line_col| line_col.to_string())
 }
@@ -819,7 +819,7 @@ pub(crate) fn shortest_chain(
 pub(crate) fn declared_cycles(db: &Database) -> Vec<Diagnostic> {
     let ast = db.program_now();
     let classes: Vec<ClassId> = ast
-        .file_classes()
+        .all_classes()
         .map(|(class, _)| class)
         .filter(|&class| ast.class(class).is_some_and(|node| !node.is_anonymous()))
         .collect();
@@ -1127,10 +1127,7 @@ function main() ~> I32 {
             let ty = db.construction().field_record(field).unwrap().ty;
             crate::instance::render(&db, &crate::database::type_name(&db, &ty).unwrap())
         };
-        assert!(
-            ast.file_decls()
-                .any(|decl| matches!(decl, DeclId::Class(_)))
-        );
+        assert!(ast.all_decls().any(|decl| matches!(decl, DeclId::Class(_))));
         assert_eq!(inner("First"), "class@2:38#1");
         assert_eq!(inner("Second"), "class@2:38#2");
         // The units of the two field sites collide too and are numbered the same way.

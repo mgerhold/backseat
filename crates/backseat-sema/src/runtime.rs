@@ -114,7 +114,7 @@ struct Edge {
 
 /// The `E0048` diagnostics of the database's input.
 pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
-    let Some(Definition::Function(main)) = db.lookup_now("main") else {
+    let Some(Definition::Function(main)) = db.entry_definition_now() else {
         return Vec::new();
     };
     let main = Callable::Function(main);

@@ -1,0 +1,27 @@
+---
+source: crates/backseat-sema/tests/modules.rs
+assertion_line: 1047
+expression: analyzed.rendered()
+---
+[E0069] Error: exported class `Shape` exposes the class `Injected`, which is not exported
+    ╭─[ test.bs:12:16 ]
+    │
+  3 │             class Injected {
+    │                   ────┬───  
+    │                       ╰───── declared here without `export`
+    │ 
+ 10 │         comptime {
+    │         ────┬───  
+    │             ╰───── injected by this compile-time block
+ 11 │ ╭─▶         inject(`{
+    ┆ ┆   
+ 13 │ ├─▶         }`);
+    │ │                  
+    │ ╰────────────────── injected here
+    │
+    ├─[ test.bs:12:16 ]
+    │
+ 12 │             i: Injected;
+    │                ────┬───  
+    │                    ╰───── not exported
+────╯

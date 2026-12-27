@@ -44,8 +44,8 @@
 use std::collections::HashMap;
 
 use backseat_ast::{
-    Ast, AstError, ClassId, ComptimeBlockId, DeclId, DeclPosition, FieldId, MemberId, NodeId,
-    lower_injected, lower_members,
+    Ast, AstError, ClassId, ComptimeBlockId, DeclId, DeclPosition, FieldId, MemberId, ModuleId,
+    NodeId, lower_injected, lower_members,
 };
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
@@ -56,7 +56,7 @@ use backseat_syntax::{Fragment, Parse, not_supported_yet, parse_with_origins};
 use crate::construct::{Injection, block_keyword_span};
 use crate::database::Database;
 use crate::intrinsics::{InjectionProblem, IntrinsicFailure, Rejection};
-use crate::module::SingleModule;
+use crate::module::AllModules;
 use crate::resolve::DUPLICATE_DEFINITION;
 use crate::scope::{block_class, field_types};
 
@@ -163,7 +163,8 @@ fn inject_decls(db: &Database, block: ComptimeBlockId, parse: &Parse, call: Span
         Some(Injection::Member(_)) | None => DeclId::ComptimeBlock(block),
     };
     let inserted = construction.with_program_store(|ast| -> Result<_, AstError> {
-        let duplicates = duplicates(ast, parse, call);
+        let module = ast.module_of(block);
+        let duplicates = duplicates(ast, module, parse, call);
         if !duplicates.is_empty() {
             return Ok(Err(duplicates));
         }
@@ -295,7 +296,7 @@ pub(crate) type Injected = (Vec<Span>, ComptimeBlockId, Span);
 pub(crate) fn injected_functions(db: &Database, by: Option<ComptimeBlockId>) -> Vec<Injected> {
     let ast = db.program_now();
     let nodes = ast
-        .file_decls()
+        .all_decls()
         .filter(|decl| !matches!(decl, DeclId::ComptimeBlock(_)))
         .flat_map(|decl| {
             let members = match decl {
@@ -531,16 +532,21 @@ fn duplicate_problem(message: String, span: Span, first: First, call: Span) -> I
 /// The duplicates among the functions, extern functions and classes of
 /// `parse` (decision 0016-token-sequences-and-inject, §6; decision
 /// 0017-first-output-slice, §6; decision 0021-reflection, §13): each one
-/// whose name a function, extern function or class attached to the file
-/// root of `ast` declares, or an earlier one of the same call; and the
+/// whose name a function, extern function or class attached to the root of
+/// the module `module` of `ast`, the module of the injecting block, declares, or an earlier one of the same call; and the
 /// duplicate members of each injected class. Names of the built-in scope
 /// are no duplicates. A function that collides with a class is reported
 /// with the neutral message of owner preference 3 on #333. A name without
 /// a span is labeled on the `inject` call `call`.
-fn duplicates(ast: &Ast, parse: &Parse, call: Span) -> Vec<InjectionProblem> {
+fn duplicates(
+    ast: &Ast,
+    module: Option<ModuleId>,
+    parse: &Parse,
+    call: Span,
+) -> Vec<InjectionProblem> {
     // The first declaration of each name, and whether it is a class.
     let mut declared: HashMap<String, (First, bool)> = HashMap::new();
-    for decl in ast.file_decls() {
+    for decl in module.into_iter().flat_map(|module| ast.decls(module)) {
         if let Some(name) = ast.decl_name(decl) {
             declared.entry(name.text().to_owned()).or_insert_with(|| {
                 (

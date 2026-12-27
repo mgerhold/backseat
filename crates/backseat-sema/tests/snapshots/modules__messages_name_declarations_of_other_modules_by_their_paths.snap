@@ -1,0 +1,57 @@
+---
+source: crates/backseat-sema/tests/modules.rs
+expression: analyzed.rendered()
+---
+[E0048] Error: `field_count` can only be called at compile time
+    ╭─[ src/census.bs:2:5 ]
+    │
+  2 │     field_count(Tally)
+    │     ─────────┬────────  
+    │              ╰────────── called at runtime here
+    │
+    ├─[ src/main.bs:16:5 ]
+    │
+ 16 │     count()
+    │     ───┬───  
+    │        ╰───── `count` is called at runtime here
+    │ 
+    │ Help: call it from a compile-time block or a `comptime` expression, e.g. `comptime count()`
+    │ 
+    │ Note: runtime call chain: main::main → count
+────╯
+
+[E0059] Error: no static function `nope` in class `shapes::Point`
+    ╭─[ src/main.bs:13:12 ]
+    │
+ 13 │     Point::nope();
+    │            ──┬─  
+    │              ╰─── not a static function of `shapes::Point`
+────╯
+
+[E0059] Error: no static function `nope` in class `Local`
+    ╭─[ src/main.bs:14:12 ]
+    │
+ 14 │     Local::nope();
+    │            ──┬─  
+    │              ╰─── not a static function of `Local`
+────╯
+
+[E0012] Error: mismatched types: expected `I32`, found function `census::count`
+    ╭─[ src/main.bs:15:10 ]
+    │
+  8 │ function take(a: I32) ~> I32 {
+    │                  ─┬─  
+    │                   ╰─── parameter declared here
+    │ 
+ 15 │     take(count);
+    │          ──┬──  
+    │            ╰──── expected `I32`
+────╯
+
+[E0059] Error: no static function `nope` in class `Point`
+   ╭─[ src/shapes.bs:6:12 ]
+   │
+ 6 │     Point::nope()
+   │            ──┬─  
+   │              ╰─── not a static function of `Point`
+───╯
