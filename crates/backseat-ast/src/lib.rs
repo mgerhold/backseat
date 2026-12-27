@@ -738,9 +738,11 @@
 //! `function: fn1 @ 66..97 injected by comptime@5:1 at 6:5`, unless its
 //! parent has the same origin; its other lines are as usual, with the
 //! spans of their tokens inside the literal.
-//! [`Ast::dump_with_block_notes`] also ends the line of chosen compile-time
-//! blocks with a note, which the driver uses for the outcome of each block
-//! (`comptime block: comptime0 comptime@5:1 @ 41..104 committed`). The body
+//! [`Ast::dump_with_notes`] also ends the line of chosen compile-time
+//! blocks and initializations with a note, which the driver uses for the
+//! outcome of each block (`comptime block: comptime0 comptime@5:1 @
+//! 41..104 committed`) and the registrations of each initialization
+//! (`init: init0 @ 0..40 registers add_tag (2:5)`). The body
 //! of `main` in the
 //! second compile-time reference program of Milestone 2,
 //! `comptime let value = answer(); comptime value`, is dumped as:

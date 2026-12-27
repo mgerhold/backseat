@@ -230,14 +230,16 @@ impl Scheduler {
     }
 }
 
-/// Constructs every module that is not Finalized, in module-path order
-/// (see the [module documentation](self)).
+/// Checks the initializations of all modules, once, and then constructs
+/// every module that is not Finalized, in module-path order (see the
+/// [module documentation](self)).
 ///
 /// # Errors
 ///
 /// Returns [`Canceled`] if a step is canceled; the interrupted walks stay
 /// resumable.
 pub(crate) fn construct_all(db: &Database) -> Result<(), Canceled> {
+    construct::check_initializations(db);
     let modules: Vec<ModuleId> = db.ast().modules().collect();
     for module in modules {
         if db.construction().scheduler().state(module) != ModuleState::Finalized {

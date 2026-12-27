@@ -118,12 +118,18 @@ const ANSWER: TokenSequenceHandle = TokenSequenceHandle::new(5);
 /// `span(10)`: the intrinsic terminator stores `unit` in a local and continues at `bb1`, which
 /// returns `unit`.
 fn injects(args: Vec<Operand>) -> Function {
+    calls_unit(Intrinsic::Inject, args)
+}
+
+/// The unit `comptime@1:1() ~> Unit` of a block that calls the intrinsic `intrinsic` with `args`
+/// at `span(10)`, as [`injects`] does for `inject`.
+fn calls_unit(intrinsic: Intrinsic, args: Vec<Operand>) -> Function {
     let mut function = Function::new("comptime@1:1", [], Type::Unit).unwrap();
     let result = function.add_local(Type::Unit).unwrap();
     function
         .add_block(BasicBlock::with_terminator(
             Vec::new(),
-            Terminator::intrinsic(Intrinsic::Inject, args, result.into(), BlockId::new(1))
+            Terminator::intrinsic(intrinsic, args, result.into(), BlockId::new(1))
                 .with_span(span(10)),
         ))
         .unwrap();
@@ -438,6 +444,28 @@ fn arguments_that_do_not_match_inject_are_internal_errors() {
             Err(Stopped::Failed(EvaluationError {
                 kind: EvaluationErrorKind::Internal(InternalError::IntrinsicArguments {
                     intrinsic: Intrinsic::Inject,
+                }),
+                stack: vec![intrinsic_call(), ENTRY],
+            }))
+        );
+    }
+    assert!(host.injections.borrow().is_empty());
+}
+
+#[test]
+fn a_call_of_on_class_complete_is_an_internal_error() {
+    // A registration has no BIR form yet (decision 0026 §3), so no call of it matches.
+    let host = EnvHost::injecting(Ok(()));
+    for args in [Vec::new(), vec![Constant::Function(FuncId::new(0)).into()]] {
+        assert_eq!(
+            evaluate(
+                &host,
+                Rc::new(calls_unit(Intrinsic::OnClassComplete, args)),
+                &ExecutionPolicy::default()
+            ),
+            Err(Stopped::Failed(EvaluationError {
+                kind: EvaluationErrorKind::Internal(InternalError::IntrinsicArguments {
+                    intrinsic: Intrinsic::OnClassComplete,
                 }),
                 stack: vec![intrinsic_call(), ENTRY],
             }))

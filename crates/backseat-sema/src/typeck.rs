@@ -670,6 +670,22 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                     memoize::check_arguments(db, args, diagnostics);
                     continue;
                 }
+                if intrinsic_callee(db, *callee) == Some(Intrinsic::OnClassComplete) {
+                    // A registration outside `init` (decision
+                    // 0026-initialization-hooks-and-edit-ownership, §3) is
+                    // #403's; an intrinsic as the argument is no `E0008`.
+                    callees.extend(
+                        args.iter()
+                            .filter(|&&arg| intrinsic_callee(db, arg).is_some()),
+                    );
+                    if let Some(span) = node_span(db, id.into()) {
+                        diagnostics.push(backseat_syntax::not_supported_yet(
+                            "registering hooks outside `init` is not supported yet",
+                            span,
+                        ));
+                    }
+                    continue;
+                }
                 if let Some(intrinsic) = intrinsic_callee(db, *callee) {
                     check_intrinsic_arguments(db, intrinsic, args, diagnostics);
                     continue;

@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use backseat_ast::{ComptimeBlockId, ModuleDisplay};
+use backseat_ast::{Ast, InitId, ModuleDisplay, NodeId, Provenance};
 use backseat_base::{FileId, LineIndex, ModulePath, SourceMap, Target};
 use backseat_codegen_llvm::{LlvmContext, lower_program};
 use backseat_diagnostics::{Diagnostic, Severity};
@@ -803,17 +803,23 @@ impl Compilation {
     /// [`DriverError::Internal`] if the construction was canceled.
     fn dump_ast(&self) -> Result<String, DriverError> {
         let program = self.database.program().map_err(InternalError::from)?;
-        let outcomes: HashMap<ComptimeBlockId, &str> = self
+        let mut notes: HashMap<NodeId, String> = self
             .database
             .block_outcomes()
             .map_err(InternalError::from)?
             .iter()
-            .map(|outcome| (outcome.block(), outcome.result().description()))
+            .map(|outcome| {
+                (
+                    outcome.block().into(),
+                    outcome.result().description().to_owned(),
+                )
+            })
             .collect();
-        let notes = |block| outcomes.get(&block).map(|&outcome| outcome.to_owned());
+        notes.extend(self.registration_notes(program)?);
+        let notes = |node| notes.get(&node).cloned();
         let CompilationInput::Project(files) = &self.input else {
             let lines = self.line_index(self.file())?;
-            return Ok(program.dump_with_block_notes(&lines, notes));
+            return Ok(program.dump_with_notes(&lines, notes));
         };
         let mut displays = HashMap::new();
         for module in files.modules() {
@@ -851,9 +857,7 @@ impl Compilation {
             else {
                 continue;
             };
-            let Some((_, call)) = constructed
-                .provenance(decl)
-                .and_then(backseat_ast::Provenance::injection)
+            let Some((_, call)) = constructed.provenance(decl).and_then(Provenance::injection)
             else {
                 continue;
             };
@@ -866,6 +870,54 @@ impl Compilation {
             }
         }
         Ok(program.dump_with_header_notes(|id| origins.get(&id).cloned()))
+    }
+
+    /// The note that ends the line of each initialization with registrations in the dump of
+    /// the constructed program `program` (decision 0026 §14): `registers add_tag (6:5),
+    /// add_fields (7:5)`, each handler by its name (its path in a project) and the position of
+    /// its registration's statement.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] if the construction was canceled.
+    fn registration_notes(&self, program: &Ast) -> Result<HashMap<NodeId, String>, DriverError> {
+        let mut lines: HashMap<FileId, LineIndex> = HashMap::new();
+        let mut registered: Vec<(InitId, Vec<String>)> = Vec::new();
+        for module in program.modules() {
+            let table = self
+                .database
+                .hook_table(module)
+                .map_err(InternalError::from)?;
+            for registration in table {
+                let name = self
+                    .database
+                    .function_name(registration.handler())
+                    .map_err(InternalError::from)?
+                    .unwrap_or_else(|| "?".to_owned());
+                let mut position = "?:?".to_owned();
+                if let Some(span) = program
+                    .provenance(registration.call())
+                    .and_then(Provenance::span)
+                {
+                    let lines = match lines.entry(span.file()) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => entry.insert(self.line_index(span.file())?),
+                    };
+                    if let Ok(line_col) = lines.line_col(span.range().start()) {
+                        position = line_col.to_string();
+                    }
+                }
+                let entry = format!("{name} ({position})");
+                match registered.last_mut() {
+                    Some((init, entries)) if *init == registration.init() => entries.push(entry),
+                    Some(_) | None => registered.push((registration.init(), vec![entry])),
+                }
+            }
+        }
+        Ok(registered
+            .into_iter()
+            .map(|(init, entries)| (init.into(), format!("registers {}", entries.join(", "))))
+            .collect())
     }
 
     /// The line index of the text of `file`, which names compile-time blocks `comptime@L:C`.

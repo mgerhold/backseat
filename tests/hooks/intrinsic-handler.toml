@@ -1,0 +1,12 @@
+# An intrinsic as the handler of a registration (decision 0026 §4): `E0074` (the argument of
+# `on_class_complete` is not a hook handler) on the argument, not `E0008`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "the intrinsic `inject` cannot be a hook handler"
+line = 2
+column = 23

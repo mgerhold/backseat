@@ -258,17 +258,23 @@ pub(crate) fn check(db: &Database, path: ExprId, diagnostics: &mut Vec<Diagnosti
     let left = *left;
     let left_ok = check_left(db, left, diagnostics);
     if !is_called(db.program_now(), path) {
-        diagnostics.push(with_primary(
-            Diagnostic::error("paths that are not called are not supported yet")
-                .with_code(NOT_SUPPORTED),
-            node_span(db, path.into()),
-            "not called",
-        ));
+        diagnostics.push(not_called(db, path));
         return;
     }
     if left_ok {
         diagnostics.extend(check_name(db, left, name));
     }
+}
+
+/// The diagnostic `E0023` for the path `path`, which is not called
+/// (decision 0020-classes-and-type-values, §8).
+pub(crate) fn not_called(db: &Database, path: ExprId) -> Diagnostic {
+    with_primary(
+        Diagnostic::error("paths that are not called are not supported yet")
+            .with_code(NOT_SUPPORTED),
+        node_span(db, path.into()),
+        "not called",
+    )
 }
 
 /// Reports the problems of the path `path` of the module part of a

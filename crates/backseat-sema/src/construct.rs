@@ -54,7 +54,7 @@
 //! fixed during a run record their types and diagnostics the same way;
 //! [`kept`](crate::kept) reports both after the last block.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -69,6 +69,7 @@ use backseat_ir::Function;
 
 use crate::database::{Database, naming_decls, span_owns_error};
 use crate::evaluation::{self, BlockRunResult, Canceled, EvaluationInternalError};
+use crate::initialization::Hooks;
 use crate::inject::{injected_at, injected_functions, label_injected};
 use crate::module::AllModules;
 use crate::naming;
@@ -277,9 +278,17 @@ pub(crate) struct Construction {
     /// The states of the modules, the requests waiting on nested
     /// constructions and the cycles across modules.
     scheduler: Scheduler,
+    /// The hook tables and the diagnostics of the initializations, once
+    /// they are checked, before any module is constructed (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §5).
+    hooks: OnceCell<Hooks>,
     /// The blocks in the order their runs started, for tests.
     #[cfg(test)]
     runs: RefCell<Vec<ComptimeBlockId>>,
+    /// The initializations in the order their checks started and the
+    /// blocks in the order their runs started, for tests.
+    #[cfg(test)]
+    trace: RefCell<Vec<NodeId>>,
 }
 
 impl Construction {
@@ -325,6 +334,19 @@ impl Construction {
     #[cfg(test)]
     pub(crate) fn runs(&self) -> Vec<ComptimeBlockId> {
         self.runs.borrow().clone()
+    }
+
+    /// The initializations in the order their checks started and the blocks
+    /// in the order their runs started in this revision, in one sequence.
+    #[cfg(test)]
+    pub(crate) fn trace(&self) -> Vec<NodeId> {
+        self.trace.borrow().clone()
+    }
+
+    /// The hook tables and the diagnostics of the initializations, empty
+    /// before they are checked.
+    pub(crate) fn hooks(&self) -> &Hooks {
+        self.hooks.get_or_init(Hooks::default)
     }
 
     /// The outcomes recorded so far, also before the action has run to its
@@ -513,6 +535,25 @@ fn construct_modules(db: &Database) -> Result<(), Canceled> {
     Ok(())
 }
 
+/// Checks every initialization and records the hook tables, once per
+/// revision, before any module is constructed (decision
+/// 0026-initialization-hooks-and-edit-ownership, §5; see
+/// [`crate::initialization`]).
+pub(crate) fn check_initializations(db: &Database) {
+    let construction = db.construction();
+    if construction.hooks.get().is_some() {
+        return;
+    }
+    let hooks = crate::initialization::check_all(db, &mut |init| {
+        #[cfg(test)]
+        construction.trace.borrow_mut().push(init.into());
+        #[cfg(not(test))]
+        let _ = init;
+    });
+    // Checked once per revision; `hooks` is empty.
+    let _ = construction.hooks.set(hooks);
+}
+
 /// Runs the step `step` of a module's walk: runs a block that has not
 /// finished and records its outcome, or fixes a field's type.
 ///
@@ -653,7 +694,10 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
         return Ok(outcome);
     }
     #[cfg(test)]
-    construction.runs.borrow_mut().push(block);
+    {
+        construction.runs.borrow_mut().push(block);
+        construction.trace.borrow_mut().push(block.into());
+    }
     construction.last_injected.set(None);
     construction.field_journal.replace(Some(Vec::new()));
     let run = evaluation::run_block(db, block, &name);
