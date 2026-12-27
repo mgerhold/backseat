@@ -20,6 +20,8 @@ It amends [decision 0005](0005-milestone-1-grammar.md) (punctuation §7, tokens 
 
 Rules marked **provisional** apply to Milestone 3a only. They are expected to be replaced or extended by the decisions of the features that need them (reflection and AST values in Milestone 3b, hygiene in Milestone 4), and must not be read as long-term language semantics.
 
+Amended 2026-12-27 (by [decision 0027](0027-dependency-tracking-and-invalidation.md), [#382](https://github.com/mgerhold/backseat/issues/382), *accepted* 2026-12-27): "the code a block requested", whose diagnostics are kept ([§8](#8-order-and-visibility)), is the set of derived results that the run read, from its own dependency record, computed or reused; the kept diagnostics and their report are unchanged ([decision 0027 §9](0027-dependency-tracking-and-invalidation.md#9-kept-diagnostics)). The other rules of this record stay valid.
+
 ## Context
 
 [Milestone 3a](../architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate) lets a compile-time block among the declarations of a file inject declarations into the same file. The reference programs of [#189](https://github.com/mgerhold/backseat/issues/189) wrote the token sequence with the placeholder `⟨tokens⟩ … ⟨/tokens⟩`. With the spellings of this record they are:
