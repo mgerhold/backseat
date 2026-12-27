@@ -810,7 +810,12 @@ fn a_memoized_factory_of_another_module_is_a_request() {
              comptime {\n    Box(I32);\n}\n",
         ),
     ]);
-    assert_eq!(analyzed.codes(), Vec::<&str>::new(), "{}", analyzed.rendered());
+    assert_eq!(
+        analyzed.codes(),
+        Vec::<&str>::new(),
+        "{}",
+        analyzed.rendered()
+    );
     assert_eq!(
         analyzed.finished_names(),
         ["b::comptime@7:1", "a::comptime@3:1"]
