@@ -33,6 +33,7 @@ use crate::evaluation::{
 use crate::inject;
 use crate::instance::{CreatedFunctions, Markers, Printed};
 use crate::kept;
+use crate::module::SingleModule;
 use crate::naming;
 use crate::resolve::{self, node_span};
 use crate::runtime;
@@ -1225,7 +1226,7 @@ impl Database {
                 .filter_map(|&site| state.unit(site))
                 .collect::<Vec<_>>()
         };
-        for decl in self.program_now().decls() {
+        for decl in self.program_now().file_decls() {
             match decl {
                 DeclId::Function(function) => units.extend(function_units(function)),
                 DeclId::ExternFunction(function) => units.extend(
@@ -2049,7 +2050,7 @@ impl Database {
                 .anonymous_classes()
                 .iter()
                 .flat_map(|&class| anonymous_functions(ast, class));
-            ast.decls()
+            ast.file_decls()
                 .filter(|decl| !matches!(decl, DeclId::ComptimeBlock(_)))
                 .chain(program_functions(ast).into_iter().map(DeclId::Function))
                 .chain(anonymous.map(DeclId::Function))
@@ -2153,10 +2154,10 @@ impl Database {
             for id in program_functions(self.program_now()) {
                 diagnostics.extend_from_slice(self.own_check_diagnostics(id));
             }
-            for (id, _) in self.program_now().extern_functions() {
+            for (id, _) in self.program_now().file_extern_functions() {
                 diagnostics.extend_from_slice(self.own_extern_check_diagnostics(id));
             }
-            for (id, _) in self.program_now().classes() {
+            for (id, _) in self.program_now().file_classes() {
                 diagnostics.extend_from_slice(self.own_class_check_diagnostics(id));
             }
             // The naming convention is independent of the checks of the
@@ -2307,7 +2308,11 @@ impl Database {
     /// the file of the AST's root or not within the source text on
     /// character boundaries.
     pub(crate) fn source_text_of(&self, span: Span) -> Option<&str> {
-        let root_file = self.ast.root_provenance().span().map(Span::file);
+        let root_file = self
+            .ast
+            .file_provenance()
+            .and_then(backseat_ast::Provenance::span)
+            .map(Span::file);
         if root_file.is_some_and(|file| file != span.file()) {
             return None;
         }
@@ -2444,16 +2449,16 @@ pub(crate) fn naming_decls(ast: &Ast) -> Vec<DeclId> {
         .into_iter()
         .map(DeclId::Function)
         .chain(
-            ast.extern_functions()
+            ast.file_extern_functions()
                 .map(|(id, _)| DeclId::ExternFunction(id)),
         )
-        .chain(ast.classes().map(|(id, _)| DeclId::Class(id)))
+        .chain(ast.file_classes().map(|(id, _)| DeclId::Class(id)))
         .chain(
-            ast.comptime_blocks()
+            ast.file_comptime_blocks()
                 .map(|(id, _)| DeclId::ComptimeBlock(id)),
         )
         .chain(
-            ast.classes()
+            ast.file_classes()
                 .flat_map(|(_, class)| class.members())
                 .filter_map(|member| match *member {
                     MemberId::ComptimeBlock(block) => Some(DeclId::ComptimeBlock(block)),

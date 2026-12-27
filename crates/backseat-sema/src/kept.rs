@@ -47,6 +47,7 @@ use backseat_diagnostics::{Diagnostic, DiagnosticCode, PrimaryLabel};
 
 use crate::construct::{BlockOutcome, block_keyword_span, block_name};
 use crate::database::{Database, type_name};
+use crate::module::SingleModule;
 use crate::path::left_type;
 use crate::resolve::{UNRESOLVED_NAME, member_hint, node_span};
 use crate::scope::{all_blocks, field_types};
@@ -119,7 +120,7 @@ pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut
         }
     }
     let ast = db.program_now();
-    for (class, _) in ast.classes() {
+    for (class, _) in ast.file_classes() {
         for (field, type_expr) in field_types(ast, class) {
             let Some(record) = db.construction().field_record(field) else {
                 continue;

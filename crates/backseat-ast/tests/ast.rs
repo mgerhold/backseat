@@ -117,7 +117,7 @@ struct ReferenceIds {
 
 /// Builds the AST of the reference program by hand, as lowering would.
 fn reference_ast(source: &Source) -> (Ast, ReferenceIds) {
-    let mut ast = Ast::new(source.whole());
+    let mut ast = single_file(source.whole());
 
     let answer_params = ast
         .alloc_param_list(ParamList::new(), source.nth("()", 0))
@@ -133,6 +133,7 @@ fn reference_ast(source: &Source) -> (Ast, ReferenceIds) {
         .unwrap();
     let answer = ast
         .add_function(
+            file_module(&ast),
             Function::new(
                 Some(Ident::new("answer", source.nth("answer", 0))),
                 answer_params,
@@ -166,6 +167,7 @@ fn reference_ast(source: &Source) -> (Ast, ReferenceIds) {
         .unwrap();
     let main = ast
         .add_function(
+            file_module(&ast),
             Function::new(
                 Some(Ident::new("main", source.nth("main", 0))),
                 main_params,
@@ -198,7 +200,7 @@ const ERRONEOUS_SOURCE: &str = "function () ~> {\n    0b102\n}\n\nfunction f() ~
 
 /// Builds the AST of [`ERRONEOUS_SOURCE`] by hand, as lowering would.
 fn erroneous_ast(source: &Source) -> Ast {
-    let mut ast = Ast::new(source.whole());
+    let mut ast = single_file(source.whole());
 
     // `function () ~> {`: no name, no return type (an empty span before `{`).
     let params = ast
@@ -213,6 +215,7 @@ fn erroneous_ast(source: &Source) -> Ast {
         .alloc_block(Block::new(Some(malformed)), source.between("{", 0, "}"))
         .unwrap();
     ast.add_function(
+        file_module(&ast),
         Function::new(None, params, return_type, body),
         source.between("function", 0, "}"),
     )
@@ -230,6 +233,7 @@ fn erroneous_ast(source: &Source) -> Ast {
         .alloc_block(Block::new(None), source.between("{", 1, "}"))
         .unwrap();
     ast.add_function(
+        file_module(&ast),
         Function::new(
             Some(Ident::new("f", source.range(f_name, f_name + 1))),
             params,
@@ -283,6 +287,7 @@ fn erroneous_ast(source: &Source) -> Ast {
         .alloc_block(Block::new(Some(call)), source.between("{", 2, "}"))
         .unwrap();
     ast.add_function(
+        file_module(&ast),
         Function::new(
             Some(Ident::new("g", source.nth("g", 0))),
             params,
@@ -312,8 +317,8 @@ fn erroneous_program_dump() {
 #[test]
 fn empty_file_dumps_only_the_root() {
     let source = Source::new("empty.bs", "");
-    let ast = Ast::new(source.whole());
-    assert_eq!(ast.functions().count(), 0);
+    let ast = single_file(source.whole());
+    assert_eq!(ast.functions(file_module(&ast)).count(), 0);
     assert_eq!(source.dump(&ast), "file @ file #0 0..0\n");
 }
 
@@ -329,7 +334,7 @@ fn dump_shows_the_file_of_spans_in_another_file() {
         ))
     };
 
-    let mut ast = Ast::new(span(first, 0, 25));
+    let mut ast = single_file(span(first, 0, 25));
     let params = ast
         .alloc_param_list(ParamList::new(), span(first, 10, 12))
         .unwrap();
@@ -341,6 +346,7 @@ fn dump_shows_the_file_of_spans_in_another_file() {
         .unwrap();
     let name = Ident::new("a", span(second, 0, 1));
     ast.add_function(
+        file_module(&ast),
         Function::new(Some(name), params, return_type, body),
         span(first, 0, 25),
     )
@@ -356,7 +362,7 @@ fn deeply_nested_calls_dump_without_overflowing_the_stack() {
     // the depth is moderate.
     const DEPTH: usize = 5_000;
     let source = Source::new("deep.bs", "f");
-    let mut ast = Ast::new(source.whole());
+    let mut ast = single_file(source.whole());
     let mut expr = ast
         .alloc_expr(Expr::Name("f".into()), source.whole())
         .unwrap();
@@ -381,6 +387,7 @@ fn deeply_nested_calls_dump_without_overflowing_the_stack() {
         .alloc_block(Block::new(Some(expr)), source.whole())
         .unwrap();
     ast.add_function(
+        file_module(&ast),
         Function::new(None, params, return_type, body),
         source.whole(),
     )
@@ -417,7 +424,7 @@ fn renaming_a_function_keeps_its_id_and_the_references_to_it() {
     assert_eq!(side_table.get(&ids.answer), Some(&"answer's data"));
 
     // The file root still refers to it by the same ID, in the same place.
-    let items: Vec<FunctionId> = ast.functions().map(|(id, _)| id).collect();
+    let items: Vec<FunctionId> = ast.functions(file_module(&ast)).map(|(id, _)| id).collect();
     assert_eq!(items, [ids.answer, ids.main]);
 
     // The call in `main` keeps its ID, callee ID and name text: names are
@@ -454,8 +461,8 @@ fn provenance_of_every_node_kind_is_its_source_text() {
     let text = |node: NodeId| source.text_of(ast.provenance(node).unwrap());
 
     // File root.
-    assert_eq!(text(NodeId::Root), REFERENCE_SOURCE);
-    assert_eq!(ast.root_provenance(), &source.whole());
+    assert_eq!(text(file_module(&ast).into()), REFERENCE_SOURCE);
+    assert_eq!(ast.provenance(file_module(&ast)).unwrap(), &source.whole());
     // Function declarations and their names.
     assert_eq!(
         text(ids.answer.into()),
@@ -505,7 +512,7 @@ fn provenance_of_every_node_kind_is_its_source_text() {
 fn error_nodes_are_stored_with_their_provenance() {
     let source = Source::new("erroneous.bs", ERRONEOUS_SOURCE);
     let ast = erroneous_ast(&source);
-    let (_, function) = ast.functions().next().unwrap();
+    let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
     assert_eq!(function.name(), None);
 
     let return_type = function.return_type();
@@ -527,7 +534,7 @@ fn compile_time_nodes_are_stored_with_their_provenance() {
     // The body of `main` of the second compile-time reference program,
     // built by hand as lowering would.
     let source = Source::new("comptime-let.bs", COMPTIME_LET_SOURCE);
-    let mut ast = Ast::new(source.whole());
+    let mut ast = single_file(source.whole());
     let name = Ident::new("value", source.nth("value", 0));
     let binding = ast
         .alloc_binding(Binding::new(Some(name.clone())), source.nth("value", 0))
@@ -601,7 +608,7 @@ fn compile_time_nodes_are_stored_with_their_provenance() {
 #[test]
 fn literal_values_are_unbounded_and_not_range_checked() {
     let source = Source::new("big.bs", "x");
-    let mut ast = Ast::new(source.whole());
+    let mut ast = single_file(source.whole());
     let digits = "12345678901234567890123456789012345678901234567890";
     let value = IntValue::from_str_radix(digits, 10).unwrap();
     let literal = ast
@@ -690,7 +697,7 @@ fn references_to_unknown_nodes_are_rejected() {
     let source = Source::new("answer.bs", REFERENCE_SOURCE);
     let (reference, ids) = reference_ast(&source);
     // A fresh AST has none of the reference AST's nodes.
-    let mut ast = Ast::new(source.whole());
+    let mut ast = single_file(source.whole());
 
     assert_eq!(
         ast.alloc_block(Block::new(Some(ids.literal)), source.whole()),
@@ -735,21 +742,21 @@ fn references_to_unknown_nodes_are_rejected() {
     let body = ast.alloc_block(Block::new(None), source.whole()).unwrap();
     let unknown_params = Function::new(None, ids.main_params, return_type, body);
     assert_eq!(
-        ast.add_function(unknown_params, source.whole()),
+        ast.add_function(file_module(&ast), unknown_params, source.whole()),
         Err(AstError::UnknownNode {
             node: ids.main_params.into()
         })
     );
     let unknown_return_type = Function::new(None, params, ids.main_return_type, body);
     assert_eq!(
-        ast.add_function(unknown_return_type, source.whole()),
+        ast.add_function(file_module(&ast), unknown_return_type, source.whole()),
         Err(AstError::UnknownNode {
             node: ids.main_return_type.into()
         })
     );
     let unknown_body = Function::new(None, params, return_type, ids.main_body);
     assert_eq!(
-        ast.add_function(unknown_body, source.whole()),
+        ast.add_function(file_module(&ast), unknown_body, source.whole()),
         Err(AstError::UnknownNode {
             node: ids.main_body.into()
         })
@@ -763,7 +770,7 @@ fn references_to_unknown_nodes_are_rejected() {
     );
 
     // Rejected allocations leave the AST unchanged.
-    assert_eq!(ast.functions().count(), 0);
+    assert_eq!(ast.functions(file_module(&ast)).count(), 0);
     assert_eq!(ast.function(ids.main), None);
     assert_eq!(ast.param_list(ids.main_params), None);
     assert_eq!(ast.type_expr(ids.main_return_type), None);
@@ -785,7 +792,7 @@ fn references_to_unknown_compile_time_nodes_are_rejected() {
     let source = Source::new("answer.bs", REFERENCE_SOURCE);
     let ids = reference_ids();
     // A fresh AST has none of the reference AST's nodes.
-    let mut ast = Ast::new(source.whole());
+    let mut ast = single_file(source.whole());
     let callee = ast
         .alloc_expr(Expr::Name("f".into()), source.whole())
         .unwrap();
@@ -800,7 +807,7 @@ fn references_to_unknown_compile_time_nodes_are_rejected() {
     );
     // `binding1` of another AST does not exist in `ast`, which has only
     // `binding0`.
-    let mut other = Ast::new(source.whole());
+    let mut other = single_file(source.whole());
     other
         .alloc_binding(Binding::new(None), source.whole())
         .unwrap();
@@ -901,7 +908,7 @@ const BLOCK_SOURCE: &str = "comptime {\n    emit(unit);\n    `{ x }`\n}\n";
 
 /// Builds the AST of [`BLOCK_SOURCE`] by hand, as lowering would.
 fn block_ast(source: &Source) -> (Ast, ComptimeBlockId) {
-    let mut ast = Ast::new(source.whole());
+    let mut ast = single_file(source.whole());
     let callee = ast
         .alloc_expr(Expr::Name("emit".into()), source.nth("emit", 0))
         .unwrap();
@@ -935,6 +942,7 @@ fn block_ast(source: &Source) -> (Ast, ComptimeBlockId) {
         .unwrap();
     let block = ast
         .add_comptime_block(
+            file_module(&ast),
             ComptimeBlock::new(body),
             source.between("comptime", 0, "\n}"),
         )
@@ -946,8 +954,11 @@ fn block_ast(source: &Source) -> (Ast, ComptimeBlockId) {
 fn compile_time_block_dump() {
     let source = Source::new("block.bs", BLOCK_SOURCE);
     let (ast, block) = block_ast(&source);
-    assert_eq!(ast.decls().collect::<Vec<_>>(), [DeclId::from(block)]);
-    assert_eq!(ast.functions().count(), 0);
+    assert_eq!(
+        ast.decls(file_module(&ast)).collect::<Vec<_>>(),
+        [DeclId::from(block)]
+    );
+    assert_eq!(ast.functions(file_module(&ast)).count(), 0);
     assert_eq!(
         source.dump(&ast),
         r#"file @ file #0 0..41
@@ -995,17 +1006,17 @@ fn compile_time_blocks_are_named_by_the_position_of_comptime() {
     let ast = lower(&parse).unwrap();
     let lines = source.lines();
     let names: Vec<String> = ast
-        .comptime_blocks()
+        .comptime_blocks(file_module(&ast))
         .map(|(id, _)| ast.comptime_block_name(id, &lines))
         .collect();
     assert_eq!(names, ["comptime@3:3", "comptime@4:1"]);
 
     // Without a position in the line index, or without the block, the
     // name has no line and column.
-    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let short = LineIndex::new("").unwrap();
     assert_eq!(ast.comptime_block_name(block, &short), "comptime@?:?");
-    let empty = Ast::new(source.whole());
+    let empty = single_file(source.whole());
     assert_eq!(empty.comptime_block_name(block, &lines), "comptime@?:?");
     assert_eq!(empty.comptime_block(block), None);
 }
@@ -1021,4 +1032,18 @@ fn compile_time_names_show_a_one_based_position_or_question_marks() {
 /// The IDs of the reference program's AST.
 fn reference_ids() -> ReferenceIds {
     reference_ast(&Source::new("answer.bs", REFERENCE_SOURCE)).1
+}
+
+/// The one module of the AST of a single file.
+fn file_module(ast: &Ast) -> backseat_ast::ModuleId {
+    ast.modules().next().unwrap()
+}
+
+/// An AST with one module, with the empty path, whose root has
+/// `provenance`: the store of a single file without declarations.
+fn single_file(provenance: Provenance) -> Ast {
+    let mut ast = Ast::new();
+    ast.add_module(backseat_base::ModulePath::empty(), provenance)
+        .unwrap();
+    ast
 }

@@ -131,6 +131,7 @@ use crate::inject;
 use crate::instance::Printed;
 use crate::intrinsics::{self, IntrinsicFailure, Rejection};
 use crate::memo::{EntryState, MemoId, MemoKey};
+use crate::module::SingleModule;
 use crate::path::{path_callable, requires_static_left};
 use crate::resolve::{callable_name, node_span, with_primary};
 use crate::scope::{
@@ -352,10 +353,10 @@ impl Sites {
         let ast = db.program_now();
         let mut sites = Self::default();
         let functions = program_functions(ast);
-        let callables = functions
-            .iter()
-            .map(|&id| Callable::Function(id))
-            .chain(ast.extern_functions().map(|(id, _)| Callable::Extern(id)));
+        let callables = functions.iter().map(|&id| Callable::Function(id)).chain(
+            ast.file_extern_functions()
+                .map(|(id, _)| Callable::Extern(id)),
+        );
         for callable in callables {
             let list: Vec<EvaluationSite> = header_types(ast, callable)
                 .into_iter()
@@ -371,7 +372,7 @@ impl Sites {
                 sites.by_callable.insert(callable, list);
             }
         }
-        for (class, _) in ast.classes() {
+        for (class, _) in ast.file_classes() {
             for (_, type_expr) in field_types(ast, class) {
                 if site_expr(ast, type_expr).is_some() {
                     sites.fields.insert(type_expr);
@@ -1525,7 +1526,7 @@ pub(crate) fn ensure_type_position(db: &Database, type_expr: TypeExprId) -> Resu
 ///
 /// Returns [`Canceled`] if an evaluation is canceled.
 pub(crate) fn ensure_all(db: &Database) -> Result<(), Canceled> {
-    let decls: Vec<DeclId> = db.program_now().decls().collect();
+    let decls: Vec<DeclId> = db.program_now().file_decls().collect();
     ensure_decls(db, &decls)
 }
 
@@ -3772,7 +3773,7 @@ mod tests {
         let mut unique = names.clone();
         unique.dedup();
         assert_eq!(unique, names);
-        for (function, _) in db.program_now().functions() {
+        for (function, _) in db.program_now().file_functions() {
             for &site in db.sites().of(function) {
                 if db.evaluation_state().unit(site).is_some() {
                     assert!(is_memoized(db, site), "{site:?}");

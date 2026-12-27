@@ -4,23 +4,25 @@
 
 use std::vec;
 
-use backseat_base::{Span, TextRange, TextSize};
+use backseat_base::{ModulePath, Span, TextRange, TextSize};
 use backseat_syntax::cst::{self, AstNode};
 use backseat_syntax::{Parse, SpanMap, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::ast::{Ast, AstError};
 use crate::id::{
-    BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, FieldId, MemberId, ParamId, ParamListId,
-    StmtId, TypeExprId,
+    BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, FieldId, MemberId, ModuleId, ParamId,
+    ParamListId, StmtId, TypeExprId,
 };
 use crate::int_value::IntValue;
 use crate::node::{
     ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
-    Ident, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
+    Ident, Import, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
 use crate::provenance::Provenance;
 
-/// Lowers the CST of a parsed file to an AST.
+/// Lowers the CST of a parsed file to an AST: a store with one module, whose
+/// path is empty (decision 0025, §11: a single file is a project with one
+/// module).
 ///
 /// `parse` should be the full CST returned by
 /// [`backseat_syntax::parse`], in which the expression stage has parsed the
@@ -41,21 +43,62 @@ use crate::provenance::Provenance;
 /// for missing parts covers at least one byte of the file, this is not
 /// expected in practice.
 pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
+    let mut ast = Ast::new();
+    lower_module(&mut ast, ModulePath::empty(), parse)?;
+    Ok(ast)
+}
+
+/// Lowers the parses of the modules of a project into one store, one module
+/// root per module, in **module-path order** (decision 0025, §11, §13).
+///
+/// Each item is a module's path and the full CST of its file, as for
+/// [`lower`]. The modules are lowered in the order of their paths, not in
+/// the order in which they are given, so the IDs of the store, which are
+/// numbered across all modules, are deterministic. Each module is lowered
+/// as [`lower`] lowers a file, with its imports and `export` flags; a store
+/// of one module with the empty path is the one that [`lower`] returns.
+///
+/// # Errors
+///
+/// Returns [`AstError::ModuleExists`] if two modules have the same path and
+/// [`AstError::TooManyNodes`] if an arena is full, as for [`lower`].
+pub fn lower_project<'parse>(
+    modules: impl IntoIterator<Item = (ModulePath, &'parse Parse)>,
+) -> Result<Ast, AstError> {
+    let mut modules: Vec<(ModulePath, &Parse)> = modules.into_iter().collect();
+    // A stable sort, so that of two modules with one path the first given
+    // is lowered and the second reported.
+    modules.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let mut ast = Ast::new();
+    for (path, parse) in modules {
+        lower_module(&mut ast, path, parse)?;
+    }
+    Ok(ast)
+}
+
+/// Adds a module root with the path `path` to `ast` and lowers the CST of
+/// its file into it: its imports and its declarations, in source order.
+fn lower_module(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<ModuleId, AstError> {
     let source_file = parse.source_file();
-    let mut ast = Ast::new(Provenance::Source(Span::new(
-        parse.file(),
-        source_file.syntax().text_range(),
-    )));
+    let module = ast.add_module(
+        path,
+        Provenance::Source(Span::new(parse.file(), source_file.syntax().text_range())),
+    )?;
     let mut lowerer = Lowerer {
         spans: parse.span_map(),
-        origin: Origin::Source,
-        ast: &mut ast,
+        origin: Origin::Source { module },
+        ast,
         decls: Vec::new(),
         classes: Vec::new(),
     };
-    // Functions, extern declarations, classes and compile-time blocks, in
-    // source order.
+    // Imports, functions, extern declarations, classes and compile-time
+    // blocks, in source order; an import after a declaration is marked.
+    let mut declared = false;
     for node in source_file.syntax().children() {
+        if let Some(import) = cst::ImportDecl::cast(node.clone()) {
+            lowerer.import(module, &import, declared)?;
+            continue;
+        }
         if let Some(function) = cst::Function::cast(node.clone()) {
             lowerer.decl_function(&function)?;
         } else if let Some(decl) = cst::ExternDecl::cast(node.clone()) {
@@ -64,11 +107,14 @@ pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
             lowerer.decl_class(&class)?;
         } else if let Some(block) = cst::ComptimeBlock::cast(node) {
             let (block, provenance) = lowerer.comptime_block(&block)?;
-            lowerer.ast.add_comptime_block(block, provenance)?;
+            lowerer.ast.add_comptime_block(module, block, provenance)?;
+        } else {
+            continue;
         }
+        declared = true;
     }
     lowerer.finish_classes()?;
-    Ok(ast)
+    Ok(module)
 }
 
 /// Lowers the declarations of `parse`, the CST of injected tokens, into
@@ -86,7 +132,10 @@ pub fn lower(parse: &Parse) -> Result<Ast, AstError> {
 /// [`Provenance::Injected`] with the originating block `block`, the span
 /// `call` of the `inject` call and the span of its tokens in the file. The
 /// declarations are allocated **detached**: the caller attaches them with
-/// [`Ast::insert_decl`], inside its transaction. Lowering is as error
+/// [`Ast::insert_decl`], inside its transaction, at a position in the
+/// module of the injecting unit, which the position names. Imports and the
+/// `export` keyword are not supported in injected code (decision 0025, §6,
+/// §8): the parser reports them, and they are not lowered. Lowering is as error
 /// tolerant as [`lower`], but the caller is expected to inject only tokens
 /// without syntax errors. Compile-time blocks among the declarations are
 /// not lowered: an injected block is an error that the caller reports
@@ -162,8 +211,11 @@ pub fn lower_members(
 #[derive(Clone, Copy)]
 enum Origin {
     /// A source file: [`Provenance::Source`], declarations appended to the
-    /// file root.
-    Source,
+    /// root of `module`.
+    Source {
+        /// The module whose file is lowered.
+        module: ModuleId,
+    },
     /// Tokens that a compile-time block injects: [`Provenance::Injected`],
     /// declarations allocated detached.
     Injected {
@@ -251,7 +303,7 @@ impl Lowerer<'_> {
     /// The provenance of a node whose CST range is `range`.
     fn source(&self, range: TextRange) -> Provenance {
         match self.origin {
-            Origin::Source => Provenance::Source(self.span(range)),
+            Origin::Source { .. } => Provenance::Source(self.span(range)),
             Origin::Injected { block, call } => Provenance::Injected {
                 block,
                 call,
@@ -261,13 +313,53 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Lowers a function declaration and adds it to the file root, or
-    /// allocates it detached for injected tokens.
-    fn decl_function(&mut self, function: &cst::Function) -> Result<(), AstError> {
-        let (function, provenance) = self.function(function)?;
+    /// Lowers an import of the file into the root of `module` (decision
+    /// 0025, §6): its segments, marked as standing after a declaration if
+    /// `declared`, and erroneous if it has a syntax error.
+    fn import(
+        &mut self,
+        module: ModuleId,
+        import: &cst::ImportDecl,
+        declared: bool,
+    ) -> Result<(), AstError> {
+        let segments = import
+            .segments()
+            .map(|token| Ident::new(token.text(), self.source(token.text_range())))
+            .collect();
+        let node = if is_well_formed(import) {
+            Import::new(segments)
+        } else {
+            Import::erroneous(segments)
+        };
+        let node = if declared {
+            node.after_declaration()
+        } else {
+            node
+        };
+        let provenance = self.source(import.syntax().text_range());
+        self.ast.add_import(module, node, provenance)?;
+        Ok(())
+    }
+
+    /// The span of the `export` keyword `export` of a declaration of the
+    /// file, or `None` for injected tokens, where `export` is not supported
+    /// (decision 0025, §8).
+    fn export_span(&self, export: Option<SyntaxToken>) -> Option<Span> {
         match self.origin {
-            Origin::Source => {
-                self.ast.add_function(function, provenance)?;
+            Origin::Source { .. } => export.map(|token| self.span(token.text_range())),
+            Origin::Injected { .. } => None,
+        }
+    }
+
+    /// Lowers a function declaration with its `export` and adds it to the
+    /// module root, or allocates it detached for injected tokens.
+    fn decl_function(&mut self, function: &cst::Function) -> Result<(), AstError> {
+        let export = self.export_span(function.export_kw());
+        let (function, provenance) = self.function(function)?;
+        let function = function.with_export(export);
+        match self.origin {
+            Origin::Source { module } => {
+                self.ast.add_function(module, function, provenance)?;
             }
             Origin::Injected { .. } => {
                 let id = self.ast.alloc_function(function, provenance)?;
@@ -316,8 +408,9 @@ impl Lowerer<'_> {
         Ok((function, self.source(syntax.text_range())))
     }
 
-    /// Lowers an extern declaration (decision 0017, §3) and adds it to the
-    /// file root, or allocates it detached for injected tokens.
+    /// Lowers an extern declaration (decision 0017, §3) with its `export`
+    /// and adds it to the module root, or allocates it detached for injected
+    /// tokens.
     fn extern_decl(&mut self, decl: &cst::ExternDecl) -> Result<(), AstError> {
         let syntax = decl.syntax();
         let return_type = decl.return_type();
@@ -339,11 +432,12 @@ impl Lowerer<'_> {
             None => self.alloc_type_expr(TypeExpr::Error, gap(syntax, semicolon))?,
         };
 
-        let function = ExternFunction::new(name, params, return_type, unsafe_span);
+        let function = ExternFunction::new(name, params, return_type, unsafe_span)
+            .with_export(self.export_span(decl.export_kw()));
         let provenance = self.source(syntax.text_range());
         match self.origin {
-            Origin::Source => {
-                self.ast.add_extern_function(function, provenance)?;
+            Origin::Source { module } => {
+                self.ast.add_extern_function(module, function, provenance)?;
             }
             Origin::Injected { .. } => {
                 let id = self.ast.alloc_extern_function(function, provenance)?;
@@ -372,18 +466,19 @@ impl Lowerer<'_> {
         Ok((ComptimeBlock::new(body), self.source(syntax.text_range())))
     }
 
-    /// Lowers a class declaration with its members and adds it to the file
-    /// root, or allocates it detached for injected tokens.
+    /// Lowers a class declaration with its members and its `export` and
+    /// adds it to the module root, or allocates it detached for injected
+    /// tokens.
     fn decl_class(&mut self, class: &cst::Class) -> Result<(), AstError> {
         let name = class
             .name()
             .map(|token| Ident::new(token.text(), self.source(token.text_range())));
         let members = self.class_members(class.body().as_ref(), true)?;
-        let node = Class::declared(name, members);
+        let node = Class::declared(name, members).with_export(self.export_span(class.export_kw()));
         let provenance = self.source(class.syntax().text_range());
         match self.origin {
-            Origin::Source => {
-                self.ast.add_class(node, provenance)?;
+            Origin::Source { module } => {
+                self.ast.add_class(module, node, provenance)?;
             }
             Origin::Injected { .. } => {
                 let id = self.ast.alloc_class(node, provenance)?;
@@ -1043,4 +1138,32 @@ fn gap(parent: &SyntaxNode, before: Option<TextSize>) -> TextRange {
         .last()
         .unwrap_or_else(|| parent.text_range().start());
     TextRange::empty(end)
+}
+
+/// Whether an import has no syntax error: exactly `import`, a name, any
+/// number of `::` and a name, and `;`, with only trivia between them
+/// (decision 0025, Grammar).
+///
+/// Every other import is erroneous: a re-export (`export import`), a glob,
+/// an alias, a group, a missing name or `;`, and stray tokens, all of which
+/// the parser reported (decision 0025, §6). An import in injected tokens is
+/// not lowered at all.
+fn is_well_formed(import: &cst::ImportDecl) -> bool {
+    let mut elements = import
+        .syntax()
+        .children_with_tokens()
+        .filter(|element| !element.kind().is_trivia());
+    if elements.next().map(|element| element.kind()) != Some(SyntaxKind::ImportKw) {
+        return false;
+    }
+    loop {
+        if elements.next().map(|element| element.kind()) != Some(SyntaxKind::Ident) {
+            return false;
+        }
+        match elements.next().map(|element| element.kind()) {
+            Some(SyntaxKind::Semicolon) => return elements.next().is_none(),
+            Some(SyntaxKind::ColonColon) => {}
+            _ => return false,
+        }
+    }
 }

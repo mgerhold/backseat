@@ -12,6 +12,7 @@ use backseat_ast::{
 
 use crate::database::{Database, Definition};
 use crate::evaluation::EvaluationSite;
+use crate::module::SingleModule;
 use crate::ty::Callable;
 use crate::walk::{ExprWalk, WalkEvent};
 
@@ -67,7 +68,7 @@ impl FileScope {
     /// 0021-reflection, §10).
     pub(crate) fn build(ast: &Ast, finished: &dyn Fn(ComptimeBlockId) -> bool) -> Self {
         let mut scope = Self::default();
-        for decl in ast.decls() {
+        for decl in ast.file_decls() {
             if let DeclId::Class(id) = decl {
                 scope
                     .members
@@ -194,7 +195,7 @@ impl Members {
 /// class-level blocks of its declared classes, in source order.
 pub(crate) fn all_blocks(ast: &Ast) -> Vec<ComptimeBlockId> {
     let mut blocks = Vec::new();
-    for decl in ast.decls() {
+    for decl in ast.file_decls() {
         match decl {
             DeclId::ComptimeBlock(block) => blocks.push(block),
             DeclId::Class(class) => blocks.extend(class_blocks(ast, class)),
@@ -236,7 +237,7 @@ pub(crate) fn block_class(ast: &Ast, block: ComptimeBlockId) -> Option<ClassId> 
 /// declared class at the class's position, in member order.
 pub(crate) fn program_functions(ast: &Ast) -> Vec<FunctionId> {
     let mut functions = Vec::new();
-    for decl in ast.decls() {
+    for decl in ast.file_decls() {
         match decl {
             DeclId::Function(id) => functions.push(id),
             DeclId::Class(id) => functions.extend(static_functions(ast, id)),
@@ -348,7 +349,8 @@ pub(crate) fn outermost_decl(ast: &Ast, node: impl Into<NodeId>) -> Option<DeclI
             NodeId::Function(function) => chain.push(DeclId::Function(function)),
             NodeId::ComptimeBlock(block) => chain.push(DeclId::ComptimeBlock(block)),
             NodeId::Class(class) => chain.push(DeclId::Class(class)),
-            NodeId::Root
+            NodeId::Module(_)
+            | NodeId::Import(_)
             | NodeId::ExternFunction(_)
             | NodeId::Field(_)
             | NodeId::ParamList(_)
@@ -637,7 +639,7 @@ impl BodyScopes {
     pub(crate) fn build(db: &Database) -> Self {
         let ast = db.program_now();
         let mut scopes = Self::default();
-        for decl in ast.decls() {
+        for decl in ast.file_decls() {
             match decl {
                 DeclId::Function(id) => scopes.function(db, id, None),
                 DeclId::ExternFunction(id) => scopes.header(db, Callable::Extern(id), None),
@@ -665,7 +667,7 @@ impl BodyScopes {
                 DeclId::ComptimeBlock(_) => {}
             }
         }
-        for (id, _) in ast.comptime_blocks() {
+        for (id, _) in ast.file_comptime_blocks() {
             scopes.block(db, id, None);
         }
         // The bodies of the static functions of anonymous classes, with

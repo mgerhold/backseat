@@ -16,7 +16,7 @@ use backseat_ast::{
     StmtId, TypeExpr, TypeExprId, lower,
 };
 use backseat_base::{LineIndex, SourceMap};
-use common::{alloc_function, call, int, provenance, roots, tail};
+use common::{alloc_function, call, file_module, int, provenance, roots, single_file, tail};
 
 /// A file with calls with arguments, a compile-time block with expression
 /// statements, the unit literal and a token-sequence literal, a
@@ -50,12 +50,14 @@ fn dump(ast: &Ast) -> String {
 
 /// The declarations of the file root, in order.
 fn decls(ast: &Ast) -> Vec<DeclId> {
-    ast.decls().collect()
+    ast.decls(file_module(ast)).collect()
 }
 
 /// The compile-time blocks of the file root, in order.
 fn blocks(ast: &Ast) -> Vec<ComptimeBlockId> {
-    ast.comptime_blocks().map(|(id, _)| id).collect()
+    ast.comptime_blocks(file_module(ast))
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// Allocates a detached extern declaration
@@ -108,7 +110,7 @@ fn alloc_block(ast: &mut Ast, name: &str, value: u32) -> ComptimeBlockId {
 fn lowering_builds_an_ast_without_a_transaction() {
     let ast = program();
     assert!(!ast.in_transaction());
-    assert!(!Ast::new(provenance(0)).in_transaction());
+    assert!(!single_file(provenance(0)).in_transaction());
 }
 
 #[test]
@@ -164,15 +166,15 @@ fn every_edit_is_rejected_without_a_transaction() {
     let before = ast.clone();
 
     let results = [
-        ast.insert_decl(detached.into(), DeclPosition::End),
-        ast.insert_decl(detached_block.into(), DeclPosition::End),
+        ast.insert_decl(detached.into(), DeclPosition::End(file_module(&ast))),
+        ast.insert_decl(detached_block.into(), DeclPosition::End(file_module(&ast))),
         ast.remove_decl(a.into()),
         ast.remove_decl(block.into()),
         ast.replace_decl(a.into(), detached.into()),
         ast.replace_decl(block.into(), detached_block.into()),
         ast.rename_function(a, None),
-        ast.move_decl(a.into(), DeclPosition::End),
-        ast.move_decl(block.into(), DeclPosition::End),
+        ast.move_decl(a.into(), DeclPosition::End(file_module(&ast))),
+        ast.move_decl(block.into(), DeclPosition::End(file_module(&ast))),
         ast.replace_expr(a_tail, literal),
         ast.move_expr(literal, ExprSlot::Tail(b_body)),
     ];
@@ -184,7 +186,8 @@ fn every_edit_is_rejected_without_a_transaction() {
     // The same edits succeed inside a transaction.
     ast.begin().unwrap();
     ast.rename_function(a, None).unwrap();
-    ast.insert_decl(detached.into(), DeclPosition::End).unwrap();
+    ast.insert_decl(detached.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
 }
 
 #[test]
@@ -193,7 +196,7 @@ fn the_transaction_requirement_is_checked_before_other_preconditions() {
     let a = roots(&ast)[0];
     // The edit would also be rejected as attached.
     assert_eq!(
-        ast.insert_decl(a.into(), DeclPosition::End),
+        ast.insert_decl(a.into(), DeclPosition::End(file_module(&ast))),
         Err(AstError::NoTransaction)
     );
 }
@@ -215,7 +218,7 @@ fn allocation_works_inside_a_transaction_but_the_building_methods_are_refused() 
     let before = ast.clone();
     let built = Function::new(None, params, return_type, body);
     assert_eq!(
-        ast.add_function(built.clone(), provenance(0)),
+        ast.add_function(file_module(&ast), built.clone(), provenance(0)),
         Err(AstError::TransactionActive)
     );
     assert_eq!(ast, before);
@@ -225,17 +228,19 @@ fn allocation_works_inside_a_transaction_but_the_building_methods_are_refused() 
     let body = ast.alloc_block(Block::new(None), provenance(0)).unwrap();
     let before = ast.clone();
     assert_eq!(
-        ast.add_comptime_block(ComptimeBlock::new(body), provenance(0)),
+        ast.add_comptime_block(file_module(&ast), ComptimeBlock::new(body), provenance(0)),
         Err(AstError::TransactionActive)
     );
     assert_eq!(ast, before);
 
     // Outside the transaction the building methods work again.
     ast.commit().unwrap();
-    let added = ast.add_function(built, provenance(0)).unwrap();
+    let added = ast
+        .add_function(file_module(&ast), built, provenance(0))
+        .unwrap();
     assert_eq!(roots(&ast).last(), Some(&added));
     let added = ast
-        .add_comptime_block(ComptimeBlock::new(body), provenance(0))
+        .add_comptime_block(file_module(&ast), ComptimeBlock::new(body), provenance(0))
         .unwrap();
     assert_eq!(decls(&ast).last(), Some(&DeclId::from(added)));
 }
@@ -250,7 +255,7 @@ fn transaction_errors_describe_themselves() {
         AstError::TransactionActive.to_string(),
         "an AST transaction is already active"
     );
-    let node = NodeId::Expr(int(&mut Ast::new(provenance(0)), 0));
+    let node = NodeId::Expr(int(&mut single_file(provenance(0)), 0));
     assert_eq!(
         AstError::AdoptsOlderNode { node }.to_string(),
         "expr0 existed before the active AST transaction and cannot be adopted inside it"
@@ -277,7 +282,7 @@ const EDITS: [(&str, Edit); 15] = [
         ast.rename_function(f.a, Some(Ident::new("renamed", provenance(9))))
     }),
     ("move a declaration", |ast, f| {
-        ast.move_decl(f.a.into(), DeclPosition::End)
+        ast.move_decl(f.a.into(), DeclPosition::End(file_module(ast)))
     }),
     ("replace an expression", |ast, f| {
         ast.replace_expr(f.argument, f.literal)
@@ -421,14 +426,15 @@ fn commit_after_each_kind_of_edit_keeps_it() {
 fn a_rollback_keeps_the_edits_of_earlier_committed_transactions() {
     let (mut ast, fixture) = fixture();
     ast.begin().unwrap();
-    ast.insert_decl(fixture.new.into(), DeclPosition::End)
+    ast.insert_decl(fixture.new.into(), DeclPosition::End(file_module(&ast)))
         .unwrap();
     ast.commit().unwrap();
     let committed = ast.clone();
 
     ast.begin().unwrap();
     ast.remove_decl(fixture.new.into()).unwrap();
-    ast.move_decl(fixture.a.into(), DeclPosition::End).unwrap();
+    ast.move_decl(fixture.a.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     let rolled_back = ast.roll_back().unwrap();
     assert_eq!(ast, committed);
     assert_eq!(
@@ -450,16 +456,19 @@ fn rollback_returns_the_declarations_the_transaction_attached() {
     ast.begin().unwrap();
     // A declaration allocated inside the transaction, inserted first.
     let inner = alloc_function(&mut ast, "inner", 3);
-    ast.insert_decl(inner.into(), DeclPosition::End).unwrap();
+    ast.insert_decl(inner.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     // One allocated before, replacing `b`.
     ast.replace_decl(fixture.b.into(), fixture.new.into())
         .unwrap();
     // One inserted and removed again: not attached at the rollback.
     let gone = alloc_function(&mut ast, "gone", 4);
-    ast.insert_decl(gone.into(), DeclPosition::End).unwrap();
+    ast.insert_decl(gone.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     ast.remove_decl(gone.into()).unwrap();
     // A declaration of the file root moved by the transaction stays.
-    ast.move_decl(fixture.a.into(), DeclPosition::End).unwrap();
+    ast.move_decl(fixture.a.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     let inner_function = ast.function(inner).cloned();
 
     let rolled_back = ast.roll_back().unwrap();
@@ -488,7 +497,8 @@ fn rollback_returns_the_declarations_the_transaction_attached() {
     );
     // They can be attached by a later transaction.
     ast.begin().unwrap();
-    ast.insert_decl(inner.into(), DeclPosition::End).unwrap();
+    ast.insert_decl(inner.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     ast.commit().unwrap();
     assert_eq!(roots(&ast).last(), Some(&inner));
 }
@@ -497,7 +507,7 @@ fn rollback_returns_the_declarations_the_transaction_attached() {
 fn members_inserted_into_a_class_are_detached_by_a_rollback() {
     let mut ast = program();
     let before = ast.clone();
-    let (class, _) = ast.classes().next().unwrap();
+    let (class, _) = ast.classes(file_module(&ast)).next().unwrap();
     let members = ast.class(class).unwrap().members().to_vec();
     let field = |ast: &mut Ast, name: &str, value| {
         let ty = ast
@@ -745,7 +755,8 @@ fn a_parameter_or_extern_declaration_inside_a_transaction_cannot_adopt_an_older_
     // Nodes of the same transaction can be adopted, and the rollback detaches the inserted
     // extern declaration.
     let function = alloc_extern(&mut ast, "new", 1);
-    ast.insert_decl(function.into(), DeclPosition::End).unwrap();
+    ast.insert_decl(function.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     let rolled_back = ast.roll_back().unwrap();
     assert_eq!(rolled_back.detached, [DeclId::from(function)]);
     assert_eq!(ast.parent(function), None);
@@ -783,7 +794,8 @@ fn an_allocation_inside_a_transaction_adopts_nodes_of_the_transaction() {
     assert_eq!(ast.parent(new_call), Some(comptime.into()));
     assert_eq!(ast.parent(comptime), Some(block.into()));
     let function = alloc_function(&mut ast, "new", 3);
-    ast.insert_decl(function.into(), DeclPosition::End).unwrap();
+    ast.insert_decl(function.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     let rolled_back = ast.roll_back().unwrap();
     assert_eq!(rolled_back.detached, [DeclId::from(function)]);
     assert_eq!(dump(&ast), dump(&before));
@@ -835,7 +847,8 @@ fn a_block_or_expression_statement_inside_a_transaction_cannot_adopt_an_older_no
     // Nodes of the same transaction can be adopted, and the rollback
     // detaches the inserted block.
     let block = alloc_block(&mut ast, "new", 2);
-    ast.insert_decl(block.into(), DeclPosition::End).unwrap();
+    ast.insert_decl(block.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     let rolled_back = ast.roll_back().unwrap();
     assert_eq!(rolled_back.detached, [DeclId::from(block)]);
     assert_eq!(ast.parent(block), None);
@@ -909,7 +922,8 @@ impl Known {
                 NodeId::Class(id) => Some(id.into()),
                 NodeId::ComptimeBlock(id) => Some(id.into()),
                 NodeId::Field(_)
-                | NodeId::Root
+                | NodeId::Module(_)
+                | NodeId::Import(_)
                 | NodeId::ParamList(_)
                 | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
@@ -927,7 +941,8 @@ impl Known {
             .iter()
             .filter_map(|&node| match node {
                 NodeId::Stmt(id) => Some(id),
-                NodeId::Root
+                NodeId::Module(_)
+                | NodeId::Import(_)
                 | NodeId::Function(_)
                 | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
@@ -949,7 +964,8 @@ impl Known {
             .iter()
             .filter_map(|&node| match node {
                 NodeId::Function(id) => Some(id),
-                NodeId::Root
+                NodeId::Module(_)
+                | NodeId::Import(_)
                 | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
                 | NodeId::Class(_)
@@ -971,7 +987,8 @@ impl Known {
             .iter()
             .filter_map(|&node| match node {
                 NodeId::Expr(id) => Some(id),
-                NodeId::Root
+                NodeId::Module(_)
+                | NodeId::Import(_)
                 | NodeId::Function(_)
                 | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
@@ -993,7 +1010,8 @@ impl Known {
             .iter()
             .filter_map(|&node| match node {
                 NodeId::Block(id) => Some(id),
-                NodeId::Root
+                NodeId::Module(_)
+                | NodeId::Import(_)
                 | NodeId::Function(_)
                 | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
@@ -1015,7 +1033,8 @@ impl Known {
             .iter()
             .filter_map(|&node| match node {
                 NodeId::TypeExpr(id) => Some(id),
-                NodeId::Root
+                NodeId::Module(_)
+                | NodeId::Import(_)
                 | NodeId::Function(_)
                 | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
@@ -1037,7 +1056,8 @@ impl Known {
             .iter()
             .filter_map(|&node| match node {
                 NodeId::ExternFunction(id) => Some(id),
-                NodeId::Root
+                NodeId::Module(_)
+                | NodeId::Import(_)
                 | NodeId::Function(_)
                 | NodeId::ComptimeBlock(_)
                 | NodeId::Class(_)
@@ -1219,7 +1239,7 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
             Expr::Class(class) => vec![(*class).into()],
             Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error => Vec::new(),
         },
-        NodeId::Root | NodeId::Binding(_) => Vec::new(),
+        NodeId::Module(_) | NodeId::Import(_) | NodeId::Binding(_) => Vec::new(),
     }
 }
 
@@ -1242,7 +1262,7 @@ fn snapshot(ast: &Ast, nodes: &[NodeId]) -> (Vec<DeclId>, Vec<String>) {
                 NodeId::Expr(id) => format!("{:?}", ast.expr(id)),
                 NodeId::Stmt(id) => format!("{:?}", ast.stmt(id)),
                 NodeId::Binding(id) => format!("{:?}", ast.binding(id)),
-                NodeId::Root => String::new(),
+                NodeId::Module(_) | NodeId::Import(_) => String::new(),
             };
             format!(
                 "{node}: {data} {:?} parent {:?}",
@@ -1295,7 +1315,7 @@ fn random_step(ast: &mut Ast, known: &mut Known, rng: &mut Rng) -> (usize, bool)
     let position = |rng: &mut Rng| match rng.below(3) {
         0 => DeclPosition::Before(rng.pick(&decls)),
         1 => DeclPosition::After(rng.pick(&decls)),
-        _ => DeclPosition::End,
+        _ => DeclPosition::End(file_module(ast)),
     };
     let result = match kind {
         0 => {

@@ -1,0 +1,51 @@
+---
+source: crates/backseat-ast/tests/modules.rs
+expression: project.dump(&ast)
+---
+// module census (src/census.bs)
+file @ file #1 0..137
+  import: import0 shapes::Point @ 22..43
+  function: fn0 export @ 45..81
+    name: "count" @ 61..66
+    params: params0 @ 66..68
+    return type: type0 name "I32" @ 72..75
+    body: block0 @ 76..81
+      tail: expr0 int 1 @ 78..79
+  extern function: extern0 export @ 83..136
+    unsafe @ 90..96
+    name: "putchar" @ 113..120
+    params: params1 @ 120..128
+      param: param0 @ 121..127
+        name: "c" @ 121..122
+        type: type1 name "I32" @ 124..127
+    return type: type2 name "I32" @ 132..135
+
+// module main (src/main.bs)
+file @ file #2 0..94
+  import: import1 census::count @ 0..21
+  import: import2 error shapes @ 22..39
+  function: fn1 @ 41..79
+    name: "main" @ 50..54
+    params: params2 @ 54..56
+    return type: type3 name "I32" @ 60..63
+    body: block1 @ 64..79
+      tail: expr2 call @ 70..77
+        callee: expr1 name "count" @ 70..75
+        arguments: list @ 75..77
+  comptime block: comptime0 comptime@8:1 @ 81..93
+    body: block2 @ 90..93
+
+// module shapes (src/shapes.bs)
+file @ file #0 0..106
+  class: class0 "Point" export @ 0..46
+    field: field0 "x" @ 25..32
+      type: type4 name "I32" @ 28..31
+    field: field1 "y" @ 37..44
+      type: type5 name "I32" @ 40..43
+  class: class1 "Hidden" @ 48..64
+  function: fn2 export @ 66..105
+    name: "origin_x" @ 82..90
+    params: params3 @ 90..92
+    return type: type6 name "I32" @ 96..99
+    body: block3 @ 100..105
+      tail: expr3 int 0 @ 102..103

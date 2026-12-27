@@ -56,6 +56,7 @@ use backseat_syntax::{Fragment, Parse, not_supported_yet, parse_with_origins};
 use crate::construct::{Injection, block_keyword_span};
 use crate::database::Database;
 use crate::intrinsics::{InjectionProblem, IntrinsicFailure, Rejection};
+use crate::module::SingleModule;
 use crate::resolve::DUPLICATE_DEFINITION;
 use crate::scope::{block_class, field_types};
 
@@ -294,7 +295,7 @@ pub(crate) type Injected = (Vec<Span>, ComptimeBlockId, Span);
 pub(crate) fn injected_functions(db: &Database, by: Option<ComptimeBlockId>) -> Vec<Injected> {
     let ast = db.program_now();
     let nodes = ast
-        .decls()
+        .file_decls()
         .filter(|decl| !matches!(decl, DeclId::ComptimeBlock(_)))
         .flat_map(|decl| {
             let members = match decl {
@@ -539,7 +540,7 @@ fn duplicate_problem(message: String, span: Span, first: First, call: Span) -> I
 fn duplicates(ast: &Ast, parse: &Parse, call: Span) -> Vec<InjectionProblem> {
     // The first declaration of each name, and whether it is a class.
     let mut declared: HashMap<String, (First, bool)> = HashMap::new();
-    for decl in ast.decls() {
+    for decl in ast.file_decls() {
         if let Some(name) = ast.decl_name(decl) {
             declared.entry(name.text().to_owned()).or_insert_with(|| {
                 (

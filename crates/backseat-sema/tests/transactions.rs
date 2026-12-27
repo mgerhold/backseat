@@ -34,8 +34,9 @@ impl Analyzed {
     /// The names of the functions of the constructed program, in declaration order.
     fn names(&self) -> Vec<String> {
         let program: &Ast = self.db.program().unwrap();
+        let module = program.modules().next().unwrap();
         program
-            .decls()
+            .decls(module)
             .filter_map(|decl| match decl {
                 DeclId::Function(id) => Some(program.function(id)?.name()?.text().to_owned()),
                 DeclId::ExternFunction(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_) => None,

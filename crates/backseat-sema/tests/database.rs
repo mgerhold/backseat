@@ -119,7 +119,10 @@ fn deeply_nested_calls_do_not_overflow_the_stack() {
     let file = sources.add("deep.bs", "").unwrap();
     let source = Provenance::Source(Span::new(file, TextRange::empty(TextSize::new(0))));
 
-    let mut ast = Ast::new(source.clone());
+    let mut ast = Ast::new();
+    let module = ast
+        .add_module(backseat_base::ModulePath::empty(), source.clone())
+        .unwrap();
     let mut expr = ast
         .alloc_expr(Expr::Name("missing".into()), source.clone())
         .unwrap();
@@ -157,8 +160,12 @@ fn deeply_nested_calls_do_not_overflow_the_stack() {
         .alloc_type_expr(TypeExpr::Name("I32".into()), source.clone())
         .unwrap();
     let name = Ident::new("main", source.clone());
-    ast.add_function(Function::new(Some(name), params, return_type, body), source)
-        .unwrap();
+    ast.add_function(
+        module,
+        Function::new(Some(name), params, return_type, body),
+        source,
+    )
+    .unwrap();
 
     let db = Database::new("", ast, Diagnostics::new());
     assert_eq!(db.type_of(nested).unwrap(), Some(Type::I32));

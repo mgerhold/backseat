@@ -128,8 +128,8 @@ fn provenance_texts(sources: &SourceMap, ast: &Ast) -> Vec<(String, String)> {
         let span = ast.provenance(node).unwrap().span().unwrap();
         sources.resolve(span).unwrap().to_owned()
     };
-    let mut result = vec![("root".to_owned(), text(NodeId::Root))];
-    for decl in ast.decls() {
+    let mut result = vec![("root".to_owned(), text(file_module(ast).into()))];
+    for decl in ast.decls(file_module(ast)) {
         let id = match decl {
             DeclId::Function(id) => id,
             DeclId::ExternFunction(id) => {
@@ -272,7 +272,7 @@ fn range_of(ast: &Ast, node: impl Into<NodeId>) -> (u32, u32) {
 
 /// The binding of the first statement of the `n`-th function of `ast`.
 fn first_binding(ast: &Ast, n: usize) -> BindingId {
-    let (_, function) = ast.functions().nth(n).unwrap();
+    let (_, function) = ast.functions(file_module(ast)).nth(n).unwrap();
     let statement = ast.block(function.body()).unwrap().statements()[0];
     let Some(Stmt::ComptimeLet { binding, .. }) = ast.stmt(statement) else {
         panic!("the first statement is not a `comptime let`")
@@ -283,7 +283,7 @@ fn first_binding(ast: &Ast, n: usize) -> BindingId {
 /// The expression of the tail of the only function of `text`.
 fn tail_of(text: &str) -> Expr {
     let (_, ast) = lower_text(text);
-    let (_, function) = ast.functions().next().unwrap();
+    let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
     let tail = ast.block(function.body()).unwrap().tail().unwrap();
     ast.expr(tail).unwrap().clone()
 }
@@ -471,12 +471,12 @@ fn every_prefix_of_the_reference_program_lowers() {
 #[test]
 fn incomplete_functions_have_error_parts() {
     let (_, ast) = lower_text("function main() ~> I32 {");
-    let (_, function) = ast.functions().next().unwrap();
+    let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
     let tail = ast.block(function.body()).unwrap().tail().unwrap();
     assert_eq!(ast.expr(tail), Some(&Expr::Error));
 
     let (_, ast) = lower_text("function");
-    let (_, function) = ast.functions().next().unwrap();
+    let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
     assert_eq!(function.name(), None);
     assert_eq!(
         ast.type_expr(function.return_type()),
@@ -557,7 +557,7 @@ fn deeply_nested_calls_lower() {
         let parse = parse(file, &text).unwrap();
         assert_eq!(parse.diagnostics().is_empty(), accepted, "{calls}");
         let ast = lower(&parse).unwrap();
-        let (_, function) = ast.functions().next().unwrap();
+        let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
         let tail = ast.block(function.body()).unwrap().tail().unwrap();
         if accepted {
             // Follow the calls down to the innermost one.
@@ -590,7 +590,7 @@ fn structural_cst_bodies_lower_to_error_expressions() {
     let file = sources.add("test.bs", text).unwrap();
     let ast = lower(&parse_structure(file, text).unwrap()).unwrap();
     let tails: Vec<_> = ast
-        .functions()
+        .functions(file_module(&ast))
         .map(|(_, function)| {
             let tail = ast.block(function.body()).unwrap().tail();
             tail.map(|tail| ast.expr(tail).unwrap().clone())
@@ -700,7 +700,7 @@ fn missing_parts_of_compile_time_syntax_have_empty_spans() {
     // non-trivia element before it.
     let statement_parts = |text: &str| {
         let (_, ast) = lower_text(text);
-        let (_, function) = ast.functions().next().unwrap();
+        let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
         let statement = ast.block(function.body()).unwrap().statements()[0];
         let Some(Stmt::ComptimeLet {
             binding,
@@ -773,7 +773,7 @@ fn missing_parts_of_compile_time_syntax_have_empty_spans() {
 
     // A missing operand is an error directly after `comptime`.
     let (_, ast) = lower_text("function main() ~> I32 { comptime /* c */ }");
-    let (_, function) = ast.functions().next().unwrap();
+    let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
     let tail = ast.block(function.body()).unwrap().tail().unwrap();
     let Some(&Expr::Comptime { operand }) = ast.expr(tail) else {
         panic!("expected a compile-time expression");
@@ -790,7 +790,7 @@ fn deeply_nested_compile_time_expressions_lower() {
     // reported as nested `comptime`).
     let text = format!("function main() ~> I32 {{ {}x }}", "comptime ".repeat(255));
     let (_, ast) = lower_text(&text);
-    let (_, function) = ast.functions().next().unwrap();
+    let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
     let mut current = ast.block(function.body()).unwrap().tail().unwrap();
     let mut depth = 0;
     while let Some(Expr::Comptime { operand }) = ast.expr(current) {
@@ -917,11 +917,11 @@ fn provenance_of_milestone_3a_nodes_is_their_source_text() {
 #[test]
 fn the_file_root_lists_functions_and_blocks_in_source_order() {
     let (_, ast) = lower_text(INJECT_ANSWER_PROGRAM);
-    let decls: Vec<_> = ast.decls().collect();
-    let (main, _) = ast.functions().next().unwrap();
-    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let decls: Vec<_> = ast.decls(file_module(&ast)).collect();
+    let (main, _) = ast.functions(file_module(&ast)).next().unwrap();
+    let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     assert_eq!(decls, [DeclId::from(main), DeclId::from(block)]);
-    assert_eq!(ast.parent(block), Some(NodeId::Root));
+    assert_eq!(ast.parent(block), Some(NodeId::Module(file_module(&ast))));
 }
 
 #[test]
@@ -991,7 +991,7 @@ fn every_prefix_of_the_milestone_3a_reference_programs_lowers() {
 
 /// The tokens of the literal in `comptime { inject(`{ … }`); }`, the first block of `ast`.
 fn injected_tokens(ast: &Ast) -> TokenSequence {
-    let (_, block) = ast.comptime_blocks().next().unwrap();
+    let (_, block) = ast.comptime_blocks(file_module(ast)).next().unwrap();
     let body = ast.block(block.body()).unwrap();
     let Some(Expr::Call { args, .. }) = ast.expr(ast.stmt(body.statements()[0]).unwrap().expr())
     else {
@@ -1026,10 +1026,10 @@ fn injected_declarations_are_lowered_detached_with_injected_provenance() {
     )
     .unwrap();
     assert!(injected.diagnostics().is_empty());
-    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = sources.add("other.bs", "x").unwrap();
     let call = backseat_base::Span::new(call, backseat_base::TextRange::default());
-    let before = ast.decls().count();
+    let before = ast.decls(file_module(&ast)).count();
     let functions: Vec<_> = backseat_ast::lower_injected(&injected, &mut ast, block, call)
         .unwrap()
         .into_iter()
@@ -1042,7 +1042,7 @@ fn injected_declarations_are_lowered_detached_with_injected_provenance() {
         .collect();
     assert_eq!(functions.len(), 2);
     // Detached: the file root is unchanged.
-    assert_eq!(ast.decls().count(), before);
+    assert_eq!(ast.decls(file_module(&ast)).count(), before);
     let names: Vec<&str> = functions
         .iter()
         .map(|&id| ast.function(id).unwrap().name().unwrap().text())
@@ -1100,12 +1100,12 @@ fn injected_compile_time_blocks_are_not_lowered() {
             .map(|token| (token.kind(), token.text())),
     )
     .unwrap();
-    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = ast.provenance(block).unwrap().span().unwrap();
-    let blocks = ast.comptime_blocks().count();
+    let blocks = ast.comptime_blocks(file_module(&ast)).count();
     let functions = backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap();
     assert_eq!(functions.len(), 1);
-    assert_eq!(ast.comptime_blocks().count(), blocks);
+    assert_eq!(ast.comptime_blocks(file_module(&ast)).count(), blocks);
 }
 
 #[test]
@@ -1124,7 +1124,7 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
             .map(|token| (token.kind(), token.text())),
     )
     .unwrap();
-    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let start = u32::try_from(text.find("inject").unwrap()).unwrap();
     let end = u32::try_from(text.find(");").unwrap()).unwrap() + 1;
     let call = backseat_base::Span::new(
@@ -1142,7 +1142,7 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
     ast.commit().unwrap();
 
     let lines = LineIndex::new(text).unwrap();
-    let (main, _) = ast.functions().next().unwrap();
+    let (main, _) = ast.functions(file_module(&ast)).next().unwrap();
     assert_eq!(ast.injection_origin(main, &lines), None);
     assert_eq!(
         ast.injection_origin(answer, &lines).as_deref(),
@@ -1214,7 +1214,7 @@ fn erroneous_milestone_3a1_syntax() {
 fn erroneous_milestone_3a1_syntax_keeps_its_structure() {
     // An extern declaration without `unsafe` (E0052) has no `unsafe` span.
     let (_, ast) = lower_text("extern function f() ~> I32;");
-    let (_, function) = ast.extern_functions().next().unwrap();
+    let (_, function) = ast.extern_functions(file_module(&ast)).next().unwrap();
     assert_eq!(function.name().unwrap().text(), "f");
     assert_eq!(function.unsafe_span(), None);
     assert_eq!(
@@ -1224,14 +1224,14 @@ fn erroneous_milestone_3a1_syntax_keeps_its_structure() {
 
     // An unsafe function (E0023) is an ordinary function.
     let (_, ast) = lower_text("unsafe function g() ~> I32 { 0 }");
-    assert_eq!(ast.extern_functions().count(), 0);
-    let (_, function) = ast.functions().next().unwrap();
+    assert_eq!(ast.extern_functions(file_module(&ast)).count(), 0);
+    let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
     assert_eq!(function.name().unwrap().text(), "g");
 
     // A parameter without a type has the error type, one without a name has the name `None`.
     let (_, ast) = lower_text("function h(x) ~> I32 { 0 }\nfunction k(: I32) ~> I32 { 0 }");
     let params: Vec<_> = ast
-        .functions()
+        .functions(file_module(&ast))
         .map(|(_, function)| {
             let [param] = ast.param_list(function.params()).unwrap().params()[..] else {
                 panic!("one parameter expected");
@@ -1307,7 +1307,7 @@ fn declarations_have_their_names_and_parameter_lists_their_parameters() {
          comptime { }\n\
          function (x: I32) ~> I32 { x }",
     );
-    let decls: Vec<DeclId> = ast.decls().collect();
+    let decls: Vec<DeclId> = ast.decls(file_module(&ast)).collect();
     let names: Vec<_> = decls
         .iter()
         .map(|&decl| ast.decl_name(decl).map(|name| name.text().to_owned()))
@@ -1327,12 +1327,12 @@ fn declarations_have_their_names_and_parameter_lists_their_parameters() {
             .map(|&param| ast.param(param).unwrap().name().unwrap().text().to_owned())
             .collect()
     };
-    let (_, putchar) = ast.extern_functions().next().unwrap();
+    let (_, putchar) = ast.extern_functions(file_module(&ast)).next().unwrap();
     assert_eq!(param_names(putchar.params()), ["c"]);
-    let (_, pick) = ast.functions().next().unwrap();
+    let (_, pick) = ast.functions(file_module(&ast)).next().unwrap();
     assert_eq!(param_names(pick.params()), ["first", "second"]);
     // A parameter list that does not exist has no parameters.
-    let empty = Ast::new(ast.root_provenance().clone());
+    let empty = single_file(ast.provenance(file_module(&ast)).unwrap().clone());
     assert_eq!(empty.params(pick.params()), []);
 }
 
@@ -1346,7 +1346,7 @@ fn a_parameter_list_without_closing_paren_is_unclosed() {
          function recovered( ~> I32 { 0 }",
     );
     let lists: Vec<_> = ast
-        .functions()
+        .functions(file_module(&ast))
         .map(|(_, function)| {
             let list = ast.param_list(function.params()).unwrap();
             (list.params().len(), list.is_closed())
@@ -1382,20 +1382,20 @@ fn injected_extern_declarations_are_lowered_with_injected_provenance() {
     )
     .unwrap();
     assert!(injected.diagnostics().is_empty());
-    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let start = u32::try_from(text.find("inject").unwrap()).unwrap();
     let end = u32::try_from(text.find(");").unwrap()).unwrap() + 1;
     let call = backseat_base::Span::new(
         file,
         backseat_base::TextRange::new(start.into(), end.into()),
     );
-    let before = ast.decls().count();
+    let before = ast.decls(file_module(&ast)).count();
     let decls = backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap();
     // The declarations in source order, detached.
     let [DeclId::ExternFunction(putchar), DeclId::Function(f)] = decls[..] else {
         panic!("an extern declaration and a function expected: {decls:?}");
     };
-    assert_eq!(ast.decls().count(), before);
+    assert_eq!(ast.decls(file_module(&ast)).count(), before);
     assert_eq!(ast.parent(putchar), None);
     assert_eq!(ast.parent(f), None);
 
@@ -1451,4 +1451,18 @@ fn injected_extern_declarations_are_lowered_with_injected_provenance() {
         ["  extern function: extern0 @ 25..71 injected by comptime@1:1 at 2:5"]
     );
     assert!(dump.contains("    unsafe @ 25..31\n"), "{dump}");
+}
+
+/// The one module of the AST of a single file.
+fn file_module(ast: &Ast) -> backseat_ast::ModuleId {
+    ast.modules().next().unwrap()
+}
+
+/// An AST with one module, with the empty path, whose root has
+/// `provenance`: the store of a single file without declarations.
+fn single_file(provenance: backseat_ast::Provenance) -> Ast {
+    let mut ast = Ast::new();
+    ast.add_module(backseat_base::ModulePath::empty(), provenance)
+        .unwrap();
+    ast
 }
