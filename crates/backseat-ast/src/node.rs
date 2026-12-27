@@ -136,7 +136,9 @@ impl Import {
 /// the semantic analysis. The node also holds the span of its `init`
 /// keyword, and whether it is a **duplicate**: a second initialization of
 /// its module, which the parser reported (`E0004`) and which registers
-/// nothing, but whose statements are still checked.
+/// nothing, but whose statements are still checked. It also records the
+/// other syntax errors of its position that the parser reported: an
+/// `export` before it (`E0023`) and a place after a declaration (`E0021`).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Init {
     /// The span of the `init` keyword.
@@ -145,6 +147,10 @@ pub struct Init {
     body: BlockId,
     /// Whether it is a second initialization of its module.
     duplicate: bool,
+    /// Whether `export` stands before it.
+    exported: bool,
+    /// Whether it stands after a declaration of its file.
+    after_declaration: bool,
 }
 
 impl Init {
@@ -156,7 +162,49 @@ impl Init {
             keyword,
             body,
             duplicate: false,
+            exported: false,
+            after_declaration: false,
         }
+    }
+
+    /// The initialization, marked as preceded by `export` (`E0023`,
+    /// reported by the parser).
+    #[must_use]
+    pub const fn exported(self) -> Self {
+        Self {
+            exported: true,
+            ..self
+        }
+    }
+
+    /// The initialization, marked as standing after a declaration of its
+    /// file (`E0021`, reported by the parser).
+    #[must_use]
+    pub const fn after_declaration(self) -> Self {
+        Self {
+            after_declaration: true,
+            ..self
+        }
+    }
+
+    /// Whether `export` stands before it (`E0023`, reported by the parser).
+    #[must_use]
+    pub const fn is_exported(&self) -> bool {
+        self.exported
+    }
+
+    /// Whether it stands after a declaration of its file (`E0021`, reported
+    /// by the parser).
+    #[must_use]
+    pub const fn is_after_declaration(&self) -> bool {
+        self.after_declaration
+    }
+
+    /// Whether the parser reported a syntax error of its position: it is a
+    /// duplicate, exported or after a declaration.
+    #[must_use]
+    pub const fn has_position_error(&self) -> bool {
+        self.duplicate || self.exported || self.after_declaration
     }
 
     /// The initialization, marked as a second one of its module.

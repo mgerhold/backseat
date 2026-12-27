@@ -75,6 +75,9 @@ fn an_initialization_has_its_keyword_its_body_and_its_span() {
     };
     assert_eq!(id.to_string(), "init0");
     assert!(!init.is_duplicate());
+    assert!(!init.is_exported());
+    assert!(!init.is_after_declaration());
+    assert!(!init.has_position_error());
     assert_eq!(sources.resolve(init.keyword()).unwrap(), "init");
     assert!(
         sources
@@ -145,22 +148,28 @@ fn a_second_initialization_is_kept_and_marked() {
     let (sources, _, parse) = parsed(text);
     let ast = lower(&parse).unwrap();
     let module = only_module(&ast);
-    let inits: Vec<(String, bool, &str)> = ast
+    let inits: Vec<(String, [bool; 4], &str)> = ast
         .inits(module)
         .map(|(id, init)| {
             (
                 id.to_string(),
-                init.is_duplicate(),
+                [
+                    init.is_duplicate(),
+                    init.is_exported(),
+                    init.is_after_declaration(),
+                    init.has_position_error(),
+                ],
                 sources.resolve(init.keyword()).unwrap(),
             )
         })
         .collect();
-    // `init;` is no initialization (owner answer 1 on #401).
+    // `init;` is no initialization (owner answer 1 on #401). Both are
+    // after a declaration; the second one is also exported.
     assert_eq!(
         inits,
         [
-            ("init0".to_owned(), false, "init"),
-            ("init1".to_owned(), true, "init")
+            ("init0".to_owned(), [false, false, true, true], "init"),
+            ("init1".to_owned(), [true, true, true, true], "init")
         ]
     );
     let (_, second) = ast.inits(module).nth(1).unwrap();

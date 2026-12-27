@@ -104,7 +104,7 @@ fn lower_module(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<Module
             continue;
         }
         if let Some(init) = cst::InitBlock::cast(node.clone()) {
-            lowerer.init(module, &init, initialized)?;
+            lowerer.init(module, &init, initialized, declared)?;
             initialized = true;
         } else if let Some(function) = cst::Function::cast(node.clone()) {
             lowerer.decl_function(&function)?;
@@ -350,12 +350,14 @@ impl Lowerer<'_> {
 
     /// Lowers an initialization of the file into the root of `module`
     /// (decision 0026, §1): its body as the body of a compile-time block,
-    /// marked as a duplicate if `duplicate`.
+    /// marked as a duplicate if `duplicate`, as standing after a
+    /// declaration if `declared`, and as exported if `export` precedes it.
     fn init(
         &mut self,
         module: ModuleId,
         init: &cst::InitBlock,
         duplicate: bool,
+        declared: bool,
     ) -> Result<InitId, AstError> {
         let syntax = init.syntax();
         let body = if let Some(body) = init.body() {
@@ -376,6 +378,16 @@ impl Lowerer<'_> {
         );
         let node = Init::new(self.span(keyword), body);
         let node = if duplicate { node.duplicate() } else { node };
+        let node = if declared {
+            node.after_declaration()
+        } else {
+            node
+        };
+        let node = if init.export_kw().is_some() {
+            node.exported()
+        } else {
+            node
+        };
         let provenance = self.source(syntax.text_range());
         self.ast.add_init(module, node, provenance)
     }
