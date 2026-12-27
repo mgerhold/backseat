@@ -184,20 +184,21 @@ fn name(db: &Database, printed: Printed, context: Option<ModuleId>) -> String {
             .creations()
             .name(db, handle)
             .unwrap_or_else(|| "?".to_owned()),
-        Printed::Unit(site, instance) => {
-            let unit = crate::evaluation::printed_unit_name(db, site);
-            match instance {
-                // Like the symbols of the type's static functions, always
-                // with `#n` (decision 0022-factories-and-identity, §10).
-                Some(handle) => format!(
-                    "{}::{unit}",
+        // For a created type like the symbols of its static functions,
+        // always with `#n` (decision 0022-factories-and-identity, §10); the
+        // type's name carries the qualification of a project.
+        Printed::Unit(site, instance) => instance.map_or_else(
+            || crate::evaluation::printed_unit_name(db, site),
+            |handle| {
+                format!(
+                    "{}::{}",
                     db.creations()
                         .numbered_name(db, handle)
-                        .unwrap_or_else(|| "?".to_owned())
-                ),
-                None => unit,
-            }
-        }
+                        .unwrap_or_else(|| "?".to_owned()),
+                    crate::evaluation::local_unit_name(db, site)
+                )
+            },
+        ),
     }
 }
 

@@ -1,0 +1,7 @@
+import b::two;
+
+export function one() ~> I32 { 1 }
+
+comptime {
+    two();
+}

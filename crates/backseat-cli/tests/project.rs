@@ -282,6 +282,38 @@ fn dump_of_a_project_with_errors_shows_the_diagnostics_of_the_stage() {
     assert!(assert_failure(&output).ends_with("due to 4 errors\n"));
 }
 
+/// The companion program "Finalize on demand" of decision 0025: `main`'s block reflects on
+/// `tags::Tagged`, so `tags` is constructed, and its block runs, before `main`'s block finishes.
+const FINALIZE_ON_DEMAND: &[(&str, &str)] = &[
+    ("tagged/project.bs", "project tagged;\n"),
+    (
+        "tagged/src/main.bs",
+        "import tags::Tagged;\n\ncomptime {\n    \
+         inject(`{ function seen() ~> I32 { $(field_count(Tagged)) } }`);\n}\n\n\
+         function main() ~> I32 {\n    seen()\n}\n",
+    ),
+    (
+        "tagged/src/tags.bs",
+        "export class Tagged {\n    a: I32;\n\n    comptime {\n        \
+         inject(`{ b: I32; }`);\n    }\n}\n",
+    ),
+];
+
+#[test]
+fn dump_bir_with_comptime_units_lists_the_units_of_a_project_in_the_fixed_order() {
+    // `tags`'s block finishes first, but the units are listed in module-path order, then
+    // source order, with qualified names (decision 0025, §10).
+    let workspace = Workspace::with_files(FINALIZE_ON_DEMAND);
+    let output = workspace.backseat(&["dump", "bir", "--comptime", "tagged"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    let dump = stdout(&output);
+    let main = dump.find("function main::comptime@3:1()").unwrap();
+    let tags = dump.find("function tags::comptime@4:5()").unwrap();
+    assert!(main < tags, "{dump}");
+    insta::assert_snapshot!(dump);
+}
+
 /// Asserts that `output` failed with exit status 1 after printing a dump, and returns stderr.
 fn assert_failure_with_dump(output: &Output) -> String {
     assert_eq!(

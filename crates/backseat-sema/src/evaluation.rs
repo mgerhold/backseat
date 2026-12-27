@@ -106,6 +106,37 @@
 //! - Everything else memoized before stays valid: a result that was
 //!   completed while no dropped cycle was pending doesn't depend on an
 //!   operation that was still in progress.
+//!
+//! # Requests into other modules
+//!
+//! While the program is constructed, the analysis works for a **unit**:
+//! a compile-time block, while its body is checked ([`Activity::Check`])
+//! or while it runs, or the fixing of a field's type (see
+//! [`crate::scheduler`]). Whatever the unit needs of a declaration of
+//! another module beyond its name and identity is a **request** into that
+//! module (decision 0025-modules-imports-and-the-scheduler, §14, §15):
+//!
+//! - the signature of a function or extern function that a checked call
+//!   needs ([`ensure_signature`]), and the class on the left of a called
+//!   path, whose state has the static function ([`ensure_root`]);
+//! - the checked BIR of a function, to call or run it ([`build`]), also of
+//!   a memoized factory;
+//! - the fixed type of a field ([`fields::fix`]) and reflection on a class
+//!   (`field_count`, `field_name`, `FieldType`).
+//!
+//! A request into a `NotStarted` module constructs it inside the request, on
+//! top of the active stack. That advances the internal revision, which
+//! discards every result derived before, also those that the operations
+//! in progress for the unit had read. The request therefore stops these
+//! operations with [`Stop::Restart`]: they are abandoned and repeated from
+//! the unit's **boundary**, where nothing derived before the request is
+//! read afterwards: the host call of a block's run (its interpreter run is
+//! suspended in it and continues), the fixing of a field, or the check of
+//! a block (see [`at_root`]). The repeated request finds the module
+//! Finalized. A request that fails (a cycle across modules) makes the
+//! host refuse the call as one into code with errors, so that the run
+//! fails without a diagnostic of its own; a check continues, and its unit
+//! fails afterwards.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -113,7 +144,7 @@ use std::rc::Rc;
 
 use backseat_ast::{
     AstError, BindingId, ComptimeBlockId, DeclId, Expr, ExprId, FieldId, FunctionId, MemberId,
-    Stmt, StmtId, TypeExpr, TypeExprId, comptime_name,
+    ModuleId, NodeId, Stmt, StmtId, TypeExpr, TypeExprId, comptime_name,
 };
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
@@ -132,8 +163,9 @@ use crate::instance::Printed;
 use crate::intrinsics::{self, IntrinsicFailure, Rejection};
 use crate::memo::{EntryState, MemoId, MemoKey};
 use crate::module::AllModules;
-use crate::path::{path_callable, requires_static_left};
+use crate::path::{left_type, path_callable, requires_static_left};
 use crate::resolve::{callable_name, node_span, with_primary};
+use crate::scheduler::{Requested, Unit};
 use crate::scope::{
     Anchor, Context, Owner, anonymous_functions, field_types, header_types, is_called,
     program_functions, site_expr,
@@ -505,9 +537,16 @@ enum Activity {
     /// static function of an anonymous class.
     Evaluate(EvaluationSite, Option<TypeHandle>),
     /// Running a compile-time block (decision
-    /// 0014-transactions-and-compile-time-blocks, §3): a root of the stack
-    /// that counts as one level of nesting and is never deferred.
+    /// 0014-transactions-and-compile-time-blocks, §3): one level of nesting
+    /// that is never deferred, the root of the stack unless the block runs
+    /// in a nested construction (decision
+    /// 0025-modules-imports-and-the-scheduler, §14).
     Run(ComptimeBlockId),
+    /// Checking the body of a compile-time block before it runs, with the
+    /// header sites it needs: one level of nesting, like its run, so that a
+    /// request that the check raises nests the requested module's
+    /// construction on top of it (owner answer on #390).
+    Check(ComptimeBlockId),
     /// Fixing the type of a field (decision 0021-reflection, §2, §9; see
     /// [`fields`]).
     Fix(FieldId),
@@ -539,6 +578,17 @@ enum Work {
     Memo(MemoId, Option<Span>),
 }
 
+impl Activity {
+    /// Whether the activity counts as a level of nesting (see
+    /// [`EvaluationState::depth`]).
+    const fn is_level(self) -> bool {
+        matches!(
+            self,
+            Self::Evaluate(..) | Self::Run(_) | Self::Check(_) | Self::Memo(_)
+        )
+    }
+}
+
 impl Work {
     /// The name of the work in the chains of `E0044`: the function that
     /// contains the site, or the memoized factory.
@@ -563,6 +613,9 @@ struct Active {
     activity: Activity,
     /// The length of the journal when the operation started.
     mark: usize,
+    /// The internal revision whose journal `mark` refers to (see
+    /// [`ActiveStack`]).
+    epoch: u64,
 }
 
 /// A request for the signature of a function that a call needs, which
@@ -635,6 +688,11 @@ enum Stop {
     /// [nesting](self#nesting)). It is boxed to keep the results that pass a
     /// stop through every nested evaluation small.
     Deferred(Box<Deferral>),
+    /// A request constructed another module inside it, which discarded
+    /// every result derived before (see [requests](self#requests-into-other-modules)):
+    /// the operations started for the current unit stop and are repeated
+    /// from the unit's boundary.
+    Restart,
 }
 
 /// An evaluation that could not start because the active stack already
@@ -665,11 +723,15 @@ enum Memo {
 
 /// A cycle that has been detected but not yet reported.
 #[derive(Clone, Debug)]
-struct PendingCycle {
+pub(crate) struct PendingCycle {
     /// The entry that the cycle starts and ends at.
     start: ActivityId,
-    /// The length of the journal when the start's operation began.
+    /// The length of the journal when the start's operation began, or `0`
+    /// if it began in an earlier internal revision.
     mark: usize,
+    /// The internal revision in which the cycle was detected, whose
+    /// journal `mark` refers to.
+    epoch: u64,
     /// The entries from the start to the top of the stack when the cycle was
     /// detected, the start included.
     members: Vec<ActivityId>,
@@ -738,17 +800,45 @@ pub(crate) struct EvaluationState {
     /// The operations in progress and the pending cycles, shared by the
     /// states of all internal revisions of the input revision.
     stack: Rc<ActiveStack>,
+    /// The number of the internal revision of this state, counted from `0`
+    /// in the input revision.
+    epoch: u64,
 }
 
 /// The operations in progress and the cycles detected among them, which are
 /// not derived results: they survive an advance of the internal revision
 /// (decision 0014-transactions-and-compile-time-blocks, §5).
 ///
-/// The internal revision advances only while the run of a compile-time
-/// block is the only entry of the stack (an injection) or the stack is
-/// empty (a commit, a rollback, the end of the construction). Neither a run
-/// nor an empty stack can start a cycle, so no cycle is pending then, and
-/// no journal mark of an earlier revision is used in a later one.
+/// The internal revision advances (an injection, a commit, a rollback, the
+/// end of the construction) in two situations, and in neither does a
+/// pending cycle or a journal mark of one internal revision affect a
+/// later one:
+///
+/// - **No operation above a unit:** the run of a compile-time block is the
+///   innermost entry of the stack (an injection), or the stack holds no
+///   operation of the block's module (a commit or a rollback, which follow
+///   the run). An injection happens only directly in a block's run, and a
+///   run or an entry of a waiting unit cannot start a cycle, so no cycle
+///   of the block's operations is pending.
+/// - **In a nested construction** (decision
+///   0025-modules-imports-and-the-scheduler, §14): the blocks of the
+///   requested module commit, roll back and inject while the requester's
+///   operations are on the stack, suspended in the request. Until record
+///   0027 tracks dependencies, the nested construction starts with its own
+///   empty set of pending cycles ([`set_aside_cycles`](EvaluationState::set_aside_cycles)),
+///   which the requester's get back afterwards, and the request then stops
+///   every operation that was started for the requesting unit
+///   ([`Stop::Restart`]): they are abandoned without memoizing anything and
+///   repeated in the new internal revision. Their journal marks refer to
+///   the journal of an earlier internal revision ([`Active::epoch`]), which
+///   is never read again, so abandoning them rolls nothing back there; a
+///   cycle detected later at such an entry rolls back the journal of its
+///   own revision from its start.
+///
+/// Every advance discards all derived results, as before; only the stack,
+/// the pending cycles set aside, and the record of the construction and
+/// its scheduler (the module states and the cycles across modules)
+/// survive.
 #[derive(Default, Debug)]
 struct ActiveStack {
     /// The operations in progress, innermost last.
@@ -757,6 +847,8 @@ struct ActiveStack {
     cycles: RefCell<Vec<PendingCycle>>,
     /// The identity of the next entry of the active stack.
     next_id: Cell<ActivityId>,
+    /// The number of the newest internal revision.
+    epoch: Cell<u64>,
 }
 
 /// A point at which a test sets the cancellation flag, to cancel during an
@@ -872,10 +964,12 @@ impl EvaluationState {
         let id = self.stack.next_id.get();
         self.stack.next_id.set(id.saturating_add(1));
         let mark = self.journal.borrow().len();
-        self.stack
-            .active
-            .borrow_mut()
-            .push(Active { id, activity, mark });
+        self.stack.active.borrow_mut().push(Active {
+            id,
+            activity,
+            mark,
+            epoch: self.epoch,
+        });
         id
     }
 
@@ -897,28 +991,55 @@ impl EvaluationState {
             .filter_map(|active| match active.activity {
                 Activity::Evaluate(site, _) => Some(Work::Site(site)),
                 Activity::Memo(id) => Some(Work::Memo(id, None)),
-                Activity::Build(..) | Activity::Run(_) | Activity::Fix(_) => None,
+                Activity::Build(..) | Activity::Run(_) | Activity::Check(_) | Activity::Fix(_) => {
+                    None
+                }
             })
             .collect()
     }
 
     /// The number of levels of nesting on the active stack: the
     /// evaluations, the misses of memo entries (decision
-    /// 0022-factories-and-identity, §8) and the run of a compile-time
-    /// block, which counts as one level (decision
-    /// 0014-transactions-and-compile-time-blocks, §3).
+    /// 0022-factories-and-identity, §8) and the run or check of each
+    /// compile-time block, which counts as one level (decision
+    /// 0014-transactions-and-compile-time-blocks, §3), also in a nested
+    /// construction (decision 0025-modules-imports-and-the-scheduler, §14).
     fn depth(&self) -> usize {
         self.stack
             .active
             .borrow()
             .iter()
-            .filter(|active| {
-                matches!(
-                    active.activity,
-                    Activity::Evaluate(..) | Activity::Run(_) | Activity::Memo(_)
-                )
-            })
+            .filter(|active| active.activity.is_level())
             .count()
+    }
+
+    /// The unit of the construction that the analysis works for now: the
+    /// innermost block whose body is checked or that runs, or field whose
+    /// type is fixed, on the active stack (see [`crate::scheduler`]).
+    pub(crate) fn current_unit(&self) -> Option<Unit> {
+        self.stack
+            .active
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|active| match active.activity {
+                Activity::Run(block) | Activity::Check(block) => Some(Unit::Block(block)),
+                Activity::Fix(field) => Some(Unit::Field(field)),
+                Activity::Build(..) | Activity::Evaluate(..) | Activity::Memo(_) => None,
+            })
+    }
+
+    /// Takes the pending cycles out of the active stack, so that a nested
+    /// construction starts with none (see [`ActiveStack`]).
+    pub(crate) fn set_aside_cycles(&self) -> Vec<PendingCycle> {
+        self.stack.cycles.take()
+    }
+
+    /// Gives back the pending cycles that
+    /// [`set_aside_cycles`](Self::set_aside_cycles) took; those that the
+    /// nested construction left are dropped.
+    pub(crate) fn restore_cycles(&self, cycles: Vec<PendingCycle>) {
+        self.stack.cycles.replace(cycles);
     }
 
     /// The innermost compile-time block on the active stack, whose module
@@ -934,18 +1055,21 @@ impl EvaluationState {
                 Activity::Run(block) => Some(block),
                 Activity::Build(..)
                 | Activity::Evaluate(..)
+                | Activity::Check(_)
                 | Activity::Fix(_)
                 | Activity::Memo(_) => None,
             })
     }
 
-    /// Whether the run of the compile-time block `block` is the only entry
-    /// of the active stack: no BIR build or evaluation is in progress inside
-    /// it (decision 0014-transactions-and-compile-time-blocks, §8, step 1).
+    /// Whether the run of the compile-time block `block` is the innermost
+    /// entry of the active stack: no BIR build or evaluation is in progress
+    /// inside it (decision 0014-transactions-and-compile-time-blocks, §8,
+    /// step 1). The entries below it are those of the units that wait for
+    /// the nested construction it belongs to, if any.
     pub(crate) fn only_runs(&self, block: ComptimeBlockId) -> bool {
         matches!(
-            self.stack.active.borrow().as_slice(),
-            [Active { activity: Activity::Run(running), .. }] if *running == block
+            self.stack.active.borrow().last(),
+            Some(Active { activity: Activity::Run(running), .. }) if *running == block
         )
     }
 
@@ -978,6 +1102,7 @@ impl EvaluationState {
                 Activity::Build(function, instance) => build_id(db, function, instance),
                 Activity::Evaluate(..)
                 | Activity::Run(_)
+                | Activity::Check(_)
                 | Activity::Fix(_)
                 | Activity::Memo(_) => None,
             })
@@ -1006,7 +1131,15 @@ impl EvaluationState {
         }
         cycles.push(PendingCycle {
             start: start.id,
-            mark: start.mark,
+            // A start of an earlier internal revision marks a journal that
+            // is never read again; everything memoized in this one may
+            // depend on the cycle.
+            mark: if start.epoch == self.epoch {
+                start.mark
+            } else {
+                0
+            },
+            epoch: self.epoch,
             members: entries.iter().map(|active| active.id).collect(),
             chain: chain.clone(),
             segments: Vec::new(),
@@ -1065,6 +1198,7 @@ impl EvaluationState {
         if let Some(mark) = self
             .take_started_by(id)
             .iter()
+            .filter(|cycle| cycle.epoch == self.epoch)
             .map(|cycle| cycle.mark)
             .min()
         {
@@ -1092,12 +1226,26 @@ impl EvaluationState {
         }
     }
 
+    /// An empty evaluation state in the internal revision of this one, for
+    /// the bodies of a created type's static functions, which shares the
+    /// operations in progress and the pending cycles of this one.
+    pub(crate) fn sibling(&self) -> Self {
+        Self {
+            stack: Rc::clone(&self.stack),
+            epoch: self.epoch,
+            ..Self::default()
+        }
+    }
+
     /// An empty evaluation state for the next internal revision, which
     /// shares the operations in progress and the pending cycles of this one
     /// (see [`ActiveStack`]).
     pub(crate) fn following(&self) -> Self {
+        let epoch = self.stack.epoch.get().saturating_add(1);
+        self.stack.epoch.set(epoch);
         Self {
             stack: Rc::clone(&self.stack),
+            epoch,
             ..Self::default()
         }
     }
@@ -1205,6 +1353,19 @@ fn build_for(
     function: FunctionId,
     instance: Option<TypeHandle>,
 ) -> Result<(BirMemo, Option<Vec<FuncId>>), Stop> {
+    if !request_module_of(db, function.into(), None)? {
+        // A request that closed a cycle across modules, or of a unit on
+        // one: the call fails like one of a function with errors, which is
+        // not memoized.
+        return Ok((
+            BirMemo {
+                result: CheckedFunctionBir::HasErrors,
+                height: 0,
+                deepest: None,
+            },
+            None,
+        ));
+    }
     let state = db.evaluation_state();
     if let Some(memo) = state.bir_memo(function) {
         return Ok((memo, None));
@@ -1365,6 +1526,63 @@ fn request_for(
     Ok(state.memoize_value(site, memo))
 }
 
+/// Requests the module of `node` for the unit that the analysis works for
+/// now (see [requests](self#requests-into-other-modules)), with the span
+/// `span` of the call or path that needs it; returns whether the request
+/// is served.
+///
+/// # Errors
+///
+/// Returns [`Stop::Restart`] if the request constructed the module, and
+/// [`Stop::Canceled`] if that construction was canceled.
+fn request_module_of(db: &Database, node: NodeId, span: Option<Span>) -> Result<bool, Stop> {
+    if !db.construction().is_running() {
+        return Ok(true);
+    }
+    let Some(target) = db.program_now().module_of(node) else {
+        return Ok(true);
+    };
+    match crate::scheduler::request(db, target, span) {
+        Ok(Requested::Served) => Ok(true),
+        Ok(Requested::Failed) => Ok(false),
+        Ok(Requested::Constructed) => Err(Stop::Restart),
+        Err(Canceled) => Err(Stop::Canceled),
+    }
+}
+
+/// Checks the body of the compile-time block `block` before it runs
+/// (decision 0014-transactions-and-compile-time-blocks, §3): evaluates the
+/// header sites it needs, with the block on the active stack as one level
+/// of nesting ([`Activity::Check`]), then type-checks it into
+/// `diagnostics` ([`typeck::check_block`](crate::typeck::check_block)).
+///
+/// The evaluations are a root request (see [nesting](self#nesting)): the
+/// check is repeated after a deferred evaluation, and after a request that
+/// constructed another module ([`Stop::Restart`]), so that the type check
+/// reads the results of the current internal revision.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if an evaluation is canceled.
+pub(crate) fn check_block(
+    db: &Database,
+    block: ComptimeBlockId,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(), Canceled> {
+    at_root(db, None, || {
+        let id = db.evaluation_state().push(Activity::Check(block));
+        let result = ensure_owner(db, Owner::Block(block));
+        let state = db.evaluation_state();
+        state.pop(id);
+        if result.is_err() {
+            state.abandon(id);
+        }
+        result
+    })?;
+    crate::typeck::check_block(db, block, diagnostics);
+    Ok(())
+}
+
 /// Evaluates the header sites of `callable` that are not memoized yet, in
 /// source order (see [header sites](self#header-sites)): the request for its
 /// signature. `call` is the call that needs the signature, or `None` if the
@@ -1374,6 +1592,13 @@ fn request_for(
 ///
 /// Returns the [`Stop`] of an evaluation that is canceled or deferred.
 fn ensure_signature(db: &Database, callable: Callable, call: Option<ExprId>) -> Result<(), Stop> {
+    let node = match callable {
+        Callable::Function(function) | Callable::Created(function, _) => function.into(),
+        Callable::Extern(function) => function.into(),
+    };
+    // A signature of another module is a request into it; a failed one
+    // fails the unit afterwards, and the check goes on.
+    request_module_of(db, node, call.and_then(|call| node_span(db, call.into())))?;
     for &site in db.sites().header(callable) {
         let step = call.map(|call| Step {
             callable,
@@ -1430,6 +1655,12 @@ fn ensure_root(db: &Database, root: ExprId, seen: &mut Vec<Callable>) -> Result<
         let callable = match ast.expr(*callee) {
             Some(Expr::Path { left, .. }) => {
                 ensure_left(db, *left)?;
+                // The static function is a member of the class, which may
+                // be injected into its state: a request into the class's
+                // module.
+                if let Type::Class(class) = left_type(db, *left) {
+                    request_module_of(db, class.into(), node_span(db, call.into()))?;
+                }
                 path_callable(db, *callee)
             }
             _ => db
@@ -1500,16 +1731,6 @@ pub(crate) fn ensure_expr_at_root(db: &Database, expr: ExprId) -> Result<(), Can
         }
         ensure_root(db, root, &mut Vec::new())
     })
-}
-
-/// Evaluates the header sites that type-checking `owner` needs (see
-/// [`ensure_owner`]), as a root request (see [nesting](self#nesting)).
-///
-/// # Errors
-///
-/// Returns [`Canceled`] if an evaluation is canceled.
-pub(crate) fn ensure_owner_at_root(db: &Database, owner: Owner) -> Result<(), Canceled> {
-    at_root(db, None, || ensure_owner(db, owner))
 }
 
 /// Evaluates the header sites of `callable`, as a root request.
@@ -1651,6 +1872,9 @@ fn at_root<T>(
                 pending.pop();
             }
             Err(Stop::Canceled) => return Err(Canceled),
+            // A request constructed another module: the attempt is repeated
+            // in the new internal revision.
+            Err(Stop::Restart) => {}
             Err(Stop::Deferred(deferral)) => {
                 let Deferral {
                     work,
@@ -2229,6 +2453,45 @@ pub(crate) fn run_block(db: &Database, block: ComptimeBlockId, unit: &str) -> Bl
     }
 }
 
+/// The result of the run of a compile-time block, named `unit`, whose host
+/// stopped it with `stop` (see [`run_block_unit`]); `chain` is the
+/// [`stack_chain`] of the run's entry, `span` the block's `comptime`.
+fn stopped_block(
+    db: &Database,
+    span: Option<Span>,
+    unit: &str,
+    stop: Stop,
+    chain: (Vec<String>, u32, usize),
+) -> BlockRunResult {
+    match stop {
+        Stop::Canceled => BlockRunResult::Canceled,
+        Stop::Deferred(deferral) => {
+            let Deferral { work, window, .. } = *deferral;
+            let (mut names, below_levels, evaluations) = chain;
+            let above: Vec<Work> = window.into_iter().skip(evaluations).collect();
+            names.extend(above.iter().map(|&work| work.name(db)));
+            names.push(work.name(db));
+            let depth = u32::try_from(above.len())
+                .unwrap_or(u32::MAX)
+                .saturating_add(below_levels)
+                .saturating_add(1);
+            let note = format!("nesting: {} ({})", chain_note(&names, false), levels(depth));
+            BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)])
+        }
+        // The block's host repeats its calls after a restart, so none
+        // reaches the run.
+        Stop::Restart => BlockRunResult::Internal(EvaluationInternalError::UnitEvaluation {
+            unit: unit.to_owned(),
+            error: EvaluationError {
+                kind: EvaluationErrorKind::Host(Refusal::Internal(
+                    "a request restarted the run of a compile-time block".to_owned(),
+                )),
+                stack: Vec::new(),
+            },
+        }),
+    }
+}
+
 /// Runs the built unit `built` of the block `block`, named `unit` (see
 /// [`run_block`]).
 fn run_block_unit(
@@ -2240,36 +2503,38 @@ fn run_block_unit(
     let policy = db.execution_policy();
     let limit = policy.max_evaluation_nesting;
     let span = block_keyword_span(db, block);
-    let name = block_name(db, block);
-    if limit == 0 {
-        let note = format!("nesting: {name} ({})", levels(1));
+    let state = db.evaluation_state();
+    // The levels of the units that wait for the nested construction this
+    // block belongs to, and of their evaluations (decision
+    // 0025-modules-imports-and-the-scheduler, §14).
+    let below = u32::try_from(state.depth()).unwrap_or(u32::MAX);
+    let id = state.push(Activity::Run(block));
+    if below >= limit {
+        let (names, depth, _) = stack_chain(db, id);
+        state.pop(id);
+        let note = format!("nesting: {} ({})", chain_note(&names, false), levels(depth));
         return BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)]);
     }
-    let state = db.evaluation_state();
-    let id = state.push(Activity::Run(block));
-    let mut host = SemaHost::new(db, Some(limit));
+    let mut host = SemaHost::new(db, Some(limit.saturating_sub(below)));
     host.block = Some(block);
     host.creation = crate::created::Run::new(Some(crate::created::Owner::Block(block)));
     let result = backseat_interpreter::evaluate(&host, built, policy);
     host.finish_creations();
+    let stop = host.stop.take();
+    let too_deep = host.too_deep.get();
+    let chain = if stop.is_some() || too_deep.is_some() {
+        stack_chain(db, id)
+    } else {
+        (Vec::new(), 0, 0)
+    };
     state.pop(id);
-    if let Some(stop) = host.stop.take() {
+    if let Some(stop) = stop {
         state.abandon(id);
-        return match stop {
-            Stop::Canceled => BlockRunResult::Canceled,
-            Stop::Deferred(deferral) => {
-                let Deferral { work, window, .. } = *deferral;
-                let mut names = vec![name];
-                names.extend(window.iter().map(|&work| work.name(db)));
-                names.push(work.name(db));
-                let depth = u32::try_from(names.len()).unwrap_or(u32::MAX);
-                let note = format!("nesting: {} ({})", chain_note(&names, false), levels(depth));
-                BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)])
-            }
-        };
+        return stopped_block(db, span, unit, stop, chain);
     }
-    if let Some(deep) = host.too_deep.get() {
-        let note = too_deep_note(db, name, Some(deep));
+    if let Some(deep) = too_deep {
+        let (names, below_levels, _) = chain;
+        let note = too_deep_note_after(db, names, below_levels, Some(deep));
         finish(db, id);
         return BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)]);
     }
@@ -2674,14 +2939,37 @@ fn unit_name(db: &Database, site: EvaluationSite) -> String {
 /// The name of the unit of `site` as it is printed now (see
 /// [`unit_name`]), without the prefix of a created type: `comptime@L:C` or
 /// `type@L:C`, with `#n` if the units of several copies of injected code
-/// have the name, numbered in the order of the injections.
+/// have the name, numbered in the order of the injections; qualified in a
+/// project by the module of the file that holds the position, `a::type@3:8`
+/// (decision 0025-modules-imports-and-the-scheduler, §10).
 pub(crate) fn printed_unit_name(db: &Database, site: EvaluationSite) -> String {
+    let file = own_span(db, site).map(Span::file);
+    db.qualified_in_file(file, local_unit_name(db, site))
+}
+
+/// The name of the unit of a field's type position, `type@L:C`, qualified
+/// in a project (see [`unit_name`]); `type@?:?` for a field that has none.
+pub(crate) fn field_unit_name(db: &Database, field: FieldId) -> String {
+    db.program_now().field(field).map_or_else(
+        || "type@?:?".to_owned(),
+        |field| unit_name(db, EvaluationSite::Type(field.ty())),
+    )
+}
+
+/// The name of the unit of `site` as it is printed now, without a
+/// qualification (see [`printed_unit_name`]): its counter `#n` counts the
+/// units at the same position of the same file, so per module and
+/// position.
+pub(crate) fn local_unit_name(db: &Database, site: EvaluationSite) -> String {
     let base = base_unit_name(db, site);
+    let file = own_span(db, site).map(Span::file);
     let mut colliding: Vec<EvaluationSite> = db
         .sites()
         .named()
         .into_iter()
-        .filter(|&other| base_unit_name(db, other) == base)
+        .filter(|&other| {
+            own_span(db, other).map(Span::file) == file && base_unit_name(db, other) == base
+        })
         .collect();
     if colliding.len() < 2 {
         return base;
@@ -3011,6 +3299,20 @@ fn too_deep_diagnostic(db: &Database, site: EvaluationSite, served: Option<Deep>
 /// nesting limit (see [`too_deep_diagnostic`]): the chain from `first`
 /// along the deepest evaluations, and its levels.
 fn too_deep_note(db: &Database, first: String, served: Option<Deep>) -> String {
+    too_deep_note_after(db, vec![first], 1, served)
+}
+
+/// The note of `E0044` for a chain that starts with the names `names` of
+/// `levels_so_far` levels, the last of which the host served the function
+/// `served` (see [`too_deep_note`]); the names of a compile-time block in a
+/// nested construction start with those of the units and evaluations below
+/// it (see [`stack_chain`]).
+fn too_deep_note_after(
+    db: &Database,
+    mut names: Vec<String>,
+    levels_so_far: u32,
+    served: Option<Deep>,
+) -> String {
     let state = db.evaluation_state();
     let height = |deep: Deep| match deep {
         Deep::Function(function) => state.bir_memo(function).map(|memo| memo.height),
@@ -3018,14 +3320,15 @@ fn too_deep_note(db: &Database, first: String, served: Option<Deep>) -> String {
     };
     let depth = served
         .and_then(height)
-        .map_or(1, |height| height.saturating_add(1));
-    let mut names = vec![first];
+        .map_or(levels_so_far, |height| height.saturating_add(levels_so_far));
+    let mut counted = levels_so_far;
     let mut next = served;
     // The heights decrease along the chain, so it has `depth` evaluations;
     // the bound only guards against an inconsistent memo.
     while let Some(deep) = next
-        && u32::try_from(names.len()).is_ok_and(|count| count < depth)
+        && counted < depth
     {
+        counted = counted.saturating_add(1);
         match deep {
             Deep::Function(function) => {
                 let Some(deepest) = state.bir_memo(function).and_then(|memo| memo.deepest) else {
@@ -3042,6 +3345,58 @@ fn too_deep_note(db: &Database, first: String, served: Option<Deep>) -> String {
     }
     let chain = chain_note(&names, false);
     format!("nesting: {chain} ({})", levels(depth))
+}
+
+/// The levels of nesting on the active stack from the outermost up to and
+/// including the entry `upto`, as the chain of `E0044` names them (decision
+/// 0025-modules-imports-and-the-scheduler, §14): each block's run or check
+/// by its unit name, each evaluation by its function, each miss by its
+/// factory, and before the first unit of a nested construction the module
+/// constructed, `module b`, which is no level. Also returns the number of
+/// levels and the number of evaluations and misses among them.
+fn stack_chain(db: &Database, upto: ActivityId) -> (Vec<String>, u32, usize) {
+    let entries: Vec<Active> = db.evaluation_state().stack.active.borrow().clone();
+    let ast = db.program_now();
+    let mut names = Vec::new();
+    let mut depth: u32 = 0;
+    let mut evaluations = 0;
+    let mut module: Option<ModuleId> = None;
+    for active in entries {
+        let unit_module = match active.activity {
+            Activity::Run(block) | Activity::Check(block) => ast.module_of(block),
+            Activity::Fix(field) => ast.module_of(field),
+            Activity::Build(..) | Activity::Evaluate(..) | Activity::Memo(_) => None,
+        };
+        if let Some(unit_module) = unit_module {
+            if module.is_some_and(|known| known != unit_module) {
+                let path = ast
+                    .module_path(unit_module)
+                    .map_or_else(|| "?".to_owned(), ToString::to_string);
+                names.push(format!("module {path}"));
+            }
+            module = Some(unit_module);
+        }
+        let name = match active.activity {
+            Activity::Run(block) | Activity::Check(block) => Some(block_name(db, block)),
+            Activity::Evaluate(site, _) => {
+                evaluations += 1;
+                Some(site_function_name(db, site))
+            }
+            Activity::Memo(id) => {
+                evaluations += 1;
+                Some(crate::memo::factory_name(db, id))
+            }
+            Activity::Build(..) | Activity::Fix(_) => None,
+        };
+        if let Some(name) = name {
+            names.push(name);
+            depth = depth.saturating_add(1);
+        }
+        if active.id == upto {
+            break;
+        }
+    }
+    (names, depth, evaluations)
 }
 
 /// `count` levels in the texts of `E0044`, singular for one: `1 level`,
@@ -3197,15 +3552,46 @@ impl<'db> SemaHost<'db> {
     fn stopped(&self, stop: Stop) -> HostError {
         let error = match stop {
             Stop::Canceled => HostError::Canceled,
-            Stop::Deferred(_) => HostError::Abandoned,
+            Stop::Deferred(_) | Stop::Restart => HostError::Abandoned,
         };
         self.stop.replace(Some(stop));
         error
     }
-}
 
-impl Host for SemaHost<'_> {
-    fn function(&self, id: FuncId) -> Result<Rc<Function>, HostError> {
+    /// Serves a request with `serve`, the host call of the run (see
+    /// [requests](self#requests-into-other-modules)). The host of a
+    /// compile-time block's run is the boundary of the block's unit: when a
+    /// request in the call constructed another module, it repeats the call,
+    /// so that the run continues in the new internal revision. Any other
+    /// host passes the restart on to its run.
+    fn serving<T>(&self, serve: impl Fn() -> Result<T, HostError>) -> Result<T, HostError> {
+        loop {
+            let result = serve();
+            if self.block.is_some() && matches!(*self.stop.borrow(), Some(Stop::Restart)) {
+                self.stop.replace(None);
+                continue;
+            }
+            return result;
+        }
+    }
+
+    /// Requests the class `ty`, if it is a declared class, for reflection
+    /// on it (see [requests](self#requests-into-other-modules)); a failed
+    /// request is refused as one into code with errors.
+    fn request_class(&self, ty: TypeHandle, call: Option<Span>) -> Result<(), HostError> {
+        let Some(Type::Class(class)) = self.db.type_for_handle(ty) else {
+            return Ok(());
+        };
+        match request_module_of(self.db, class.into(), call) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Refusal::HasErrors.into()),
+            Err(stop) => Err(self.stopped(stop)),
+        }
+    }
+
+    /// Serves the checked BIR of the function `id` (see
+    /// [`Host::function`]).
+    fn serve_function(&self, id: FuncId) -> Result<Rc<Function>, HostError> {
         if let Err(error) = self.db.program_table() {
             return Err(Refusal::Internal(error.to_string()).into());
         }
@@ -3238,18 +3624,17 @@ impl Host for SemaHost<'_> {
                     Err(Refusal::Internal(error.to_string()).into())
                 }
             },
-            Err(stop) => {
-                let error = match stop {
-                    Stop::Canceled => HostError::Canceled,
-                    Stop::Deferred(_) => HostError::Abandoned,
-                };
-                self.stop.replace(Some(stop));
-                Err(error)
-            }
+            Err(stop) => Err(self.stopped(stop)),
         };
         #[cfg(test)]
         state.reach(self.db, CancelPoint::Host(function));
         result
+    }
+}
+
+impl Host for SemaHost<'_> {
+    fn function(&self, id: FuncId) -> Result<Rc<Function>, HostError> {
+        self.serving(|| self.serve_function(id))
     }
 
     /// Serves `read_env` through the capability gate (see
@@ -3266,32 +3651,44 @@ impl Host for SemaHost<'_> {
         let inserted = inject::inject(self.db, self.block, tokens, call)
             .map_err(|failure| self.refuse(failure))?;
         for field in inserted {
-            self.fix(field)?;
+            self.serving(|| self.fix(field))?;
         }
         Ok(())
     }
 
     /// Serves `field_count` (see [`fields::field_count`]); a created type
     /// has the fields appended so far while it is created (decision
-    /// 0022-factories-and-identity, §3).
-    fn field_count(&self, ty: TypeHandle) -> Result<i32, HostError> {
+    /// 0022-factories-and-identity, §3). A declared class of another module
+    /// is requested at `call` first.
+    fn field_count(&self, ty: TypeHandle, call: Option<Span>) -> Result<i32, HostError> {
         if let Some(created) = self.db.creations().get(ty) {
             return i32::try_from(created.visible().fields.len())
                 .map_err(|_| Refusal::Internal("too many fields for an `I32`".to_owned()).into());
         }
-        fields::field_count(self.db, ty)
+        self.serving(|| {
+            self.request_class(ty, call)?;
+            fields::field_count(self.db, ty)
+        })
     }
 
     /// Serves `FieldType`: the fixed type of the field, fixed now if it is
     /// not yet (see [`fields`]); a field whose type has an error fails the
     /// run without a diagnostic of its own (decision 0021-reflection, §2).
-    fn field_type(&self, ty: TypeHandle, index: i32) -> Result<TypeHandle, HostError> {
+    fn field_type(
+        &self,
+        ty: TypeHandle,
+        index: i32,
+        call: Option<Span>,
+    ) -> Result<TypeHandle, HostError> {
         let ty = if let Some(found) = crate::created::field_at(self.db, ty, index) {
             found.map_err(|failure| self.refuse(failure))?.1
         } else {
-            let field =
-                fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
-            self.fix(field)?
+            self.serving(|| {
+                self.request_class(ty, call)?;
+                let field =
+                    fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+                self.fix(field)
+            })?
         };
         if ty.is_error() {
             return Err(Refusal::HasErrors.into());
@@ -3302,10 +3699,18 @@ impl Host for SemaHost<'_> {
     }
 
     /// Serves `field_name` (see [`fields::field_name`]).
-    fn field_name(&self, ty: TypeHandle, index: i32) -> Result<TokenSequenceHandle, HostError> {
+    fn field_name(
+        &self,
+        ty: TypeHandle,
+        index: i32,
+        call: Option<Span>,
+    ) -> Result<TokenSequenceHandle, HostError> {
         let field = match crate::created::field_at(self.db, ty, index) {
             Some(found) => found.map_err(|failure| self.refuse(failure))?.0,
-            None => fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?,
+            None => self.serving(|| {
+                self.request_class(ty, call)?;
+                fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))
+            })?,
         };
         fields::field_name(self.db, field)
     }
@@ -3351,6 +3756,12 @@ impl Host for SemaHost<'_> {
         let Some(function) = db.function_of_now(factory) else {
             return Err(Refusal::Internal(format!("the factory {factory} is unknown")).into());
         };
+        // A factory of another module is a request into it.
+        self.serving(|| match request_module_of(db, function.into(), call) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Refusal::HasErrors.into()),
+            Err(stop) => Err(self.stopped(stop)),
+        })?;
         let memos = db.memos();
         let id = memos
             .intern(MemoKey {
@@ -3378,7 +3789,8 @@ impl Host for SemaHost<'_> {
                 }))),
             ))),
             None => {
-                let missed = miss(db, id, call).map_err(|stop| self.stopped(stop))?;
+                let missed =
+                    self.serving(|| miss(db, id, call).map_err(|stop| self.stopped(stop)))?;
                 if missed.uncached {
                     self.uncached.set(true);
                 }
@@ -4157,6 +4569,93 @@ mod tests {
         assert_eq!(
             collapse(&stack),
             [(FuncId::new(1), None, 2), (FuncId::new(0), None, 1)]
+        );
+    }
+
+    /// The two evaluation sites of `main` in [`NESTED`], in a fresh
+    /// database.
+    fn two_sites() -> (Database, EvaluationSite, EvaluationSite) {
+        let db = database(NESTED);
+        let [early, transfer] = sites(&db, "main")[..] else {
+            panic!("`main` should have two sites");
+        };
+        (db, early, transfer)
+    }
+
+    /// The number of diagnostics of failed evaluations that `state` holds.
+    fn reported(state: &EvaluationState) -> usize {
+        state.diagnostics.borrow().len()
+    }
+
+    #[test]
+    fn a_following_state_is_empty_and_shares_the_operations_in_progress() {
+        // The invariant of `ActiveStack`: an advance discards every derived
+        // result, also while operations are on the stack, as in a nested
+        // construction; the stack and the pending cycles survive.
+        let (db, early, _) = two_sites();
+        let first = EvaluationState::default();
+        first.report(Diagnostic::error("derived"));
+        let id = first.push(Activity::Evaluate(early, None));
+        let index = first.position(Activity::Evaluate(early, None)).unwrap();
+        first.close_cycle(&db, index, Closing::Function(None));
+        let second = first.following();
+        assert_eq!(reported(&second), 0);
+        assert!(second.journal.borrow().is_empty());
+        assert_eq!(second.epoch, first.epoch + 1);
+        assert_eq!(
+            second.position(Activity::Evaluate(early, None)),
+            Some(index)
+        );
+        assert_eq!(second.stack.cycles.borrow().len(), 1);
+        // A sibling for a created type stays in the same internal revision.
+        assert_eq!(second.sibling().epoch, second.epoch);
+        // Abandoning the entry in the later revision drops its cycle but
+        // rolls back nothing there: its mark refers to the first journal,
+        // which is never read again.
+        second.report(Diagnostic::error("later"));
+        second.pop(id);
+        second.abandon(id);
+        assert_eq!(reported(&second), 1);
+        assert!(second.stack.cycles.borrow().is_empty());
+        assert_eq!(reported(&first), 1);
+    }
+
+    #[test]
+    fn a_cycle_started_before_an_advance_rolls_back_the_later_journal_from_its_start() {
+        let (db, early, _) = two_sites();
+        let first = EvaluationState::default();
+        first.report(Diagnostic::error("before"));
+        let id = first.push(Activity::Evaluate(early, None));
+        let second = first.following();
+        second.report(Diagnostic::error("may depend on the cycle"));
+        second.report(Diagnostic::error("so may this"));
+        let index = second.position(Activity::Evaluate(early, None)).unwrap();
+        second.close_cycle(&db, index, Closing::Function(None));
+        second.pop(id);
+        second.abandon(id);
+        assert_eq!(reported(&second), 0);
+        assert_eq!(reported(&first), 1);
+    }
+
+    #[test]
+    fn a_nested_construction_starts_without_the_pending_cycles() {
+        let (db, early, transfer) = two_sites();
+        let state = EvaluationState::default();
+        let requester = state.push(Activity::Evaluate(early, None));
+        state.close_cycle(&db, 0, Closing::Function(None));
+        let set_aside = state.set_aside_cycles();
+        assert_eq!(set_aside.len(), 1);
+        assert!(state.stack.cycles.borrow().is_empty());
+        // A cycle of the nested construction is dropped when the requester's
+        // cycles are given back.
+        state.push(Activity::Evaluate(transfer, None));
+        state.close_cycle(&db, 1, Closing::Function(None));
+        state.restore_cycles(set_aside);
+        let cycles = state.stack.cycles.borrow();
+        assert_eq!(cycles.len(), 1);
+        assert_eq!(
+            cycles.first().map(|cycle| cycle.members.clone()),
+            Some(vec![requester])
         );
     }
 }

@@ -1,0 +1,8 @@
+# The companion program "Finalize on demand" of decision 0025: `main`'s block reflects on
+# `tags::Tagged`, so `tags` is constructed inside that call and its class-level block injects
+# the second field first; built, run and interpreted.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

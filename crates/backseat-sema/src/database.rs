@@ -425,6 +425,16 @@ impl Analysis {
             ..Self::default()
         }
     }
+
+    /// An empty analysis of the bodies of a created type's static functions
+    /// in the internal revision of this one, which shares its operations in
+    /// progress.
+    fn sibling(&self) -> Self {
+        Self {
+            evaluation: self.evaluation.sibling(),
+            ..Self::default()
+        }
+    }
 }
 
 /// The table from [`TypeHandle`] to the type it denotes (decision
@@ -1120,6 +1130,9 @@ impl Database {
         // analysis missed (decision 0022-factories-and-identity, §8).
         diagnostics.extend(self.memos().diagnostics(self));
         diagnostics.extend(self.instance_diagnostics());
+        // The cycles across modules, once each (decision
+        // 0025-modules-imports-and-the-scheduler, §14).
+        diagnostics.extend(self.construction().scheduler().diagnostics());
         kept::report(self, outcomes, &mut diagnostics);
         let diagnostics = inject::with_injection_labels(self, diagnostics);
         // The names of created types and units are printed as they stand at
@@ -1264,9 +1277,12 @@ impl Database {
     /// The compile-time evaluation units of the file (decision record
     /// 0010-interpreter-and-host-interface, §5), for debugging and tests
     /// (`backseat dump bir --comptime`): every unit as it was built during
-    /// analysis, in source order (the functions in declaration order, the
-    /// sites of each body in source order). Each unit's own name
-    /// ([`Function::name`]) is `comptime@L:C` (decision 0015 §8.3).
+    /// analysis, in source order (the modules in module-path order, the
+    /// declarations of each in declaration order, the sites of each body in
+    /// source order), whatever order the blocks ran in. Each unit's own name
+    /// ([`Function::name`]) is `comptime@L:C` (decision 0015 §8.3), qualified
+    /// by the module path in a project (`a::comptime@5:1`, decision
+    /// 0025-modules-imports-and-the-scheduler, §10).
     ///
     /// To build the units, this query evaluates every evaluation site of
     /// the file, as [`semantic_diagnostics`](Self::semantic_diagnostics)
@@ -1604,7 +1620,7 @@ impl Database {
         function
             .and_then(|function| self.instance_of(function))
             .map_or(analysis, |handle| {
-                analysis.instances.get(handle, || analysis.following())
+                analysis.instances.get(handle, || analysis.sibling())
             })
     }
 
@@ -1902,6 +1918,31 @@ impl Database {
     pub(crate) fn module_of_file(&self, file: FileId) -> Option<ModuleId> {
         let index = self.tree.index(file)?;
         self.tree.module(self.project.modules().get(index)?.path())
+    }
+
+    /// The position of the module of the file `file` in module-path order,
+    /// the first key of the fixed order of units and created types
+    /// (decision 0025-modules-imports-and-the-scheduler, §10); `None` for a
+    /// file of no module.
+    pub(crate) fn file_rank(&self, file: FileId) -> Option<usize> {
+        self.tree.index(file)
+    }
+
+    /// The unit or created-type name `name` at a position of the file
+    /// `file`, qualified by the path of the file's module in a project,
+    /// `a::comptime@5:1`, and unchanged in a single file, for a module with
+    /// the empty path or without a file (decision
+    /// 0025-modules-imports-and-the-scheduler, §10).
+    pub(crate) fn qualified_in_file(&self, file: Option<FileId>, name: String) -> String {
+        let path = file
+            .and_then(|file| self.tree.index(file))
+            .and_then(|index| self.project.modules().get(index))
+            .map(ProjectModule::path)
+            .filter(|path| !path.is_empty());
+        match path {
+            Some(path) => format!("{path}::{name}"),
+            None => name,
+        }
     }
 
     /// The first member named `name` of the declared class `class`, as the
@@ -2488,7 +2529,7 @@ impl Database {
             .map_or(&analysis.evaluation, |handle| {
                 &analysis
                     .instances
-                    .get(handle, || analysis.following())
+                    .get(handle, || analysis.sibling())
                     .evaluation
             })
     }

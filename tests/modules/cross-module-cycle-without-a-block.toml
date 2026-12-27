@@ -1,0 +1,7 @@
+# "A cross-module cycle" of decision 0025 without `a`'s block: `a` is constructed first, so
+# `b`'s block finds it finalized; built, run and interpreted.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

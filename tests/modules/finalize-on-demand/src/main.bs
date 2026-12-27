@@ -1,0 +1,9 @@
+import tags::Tagged;
+
+comptime {
+    inject(`{ function seen() ~> I32 { $(field_count(Tagged)) } }`);
+}
+
+function main() ~> I32 {
+    seen()
+}
