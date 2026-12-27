@@ -2,9 +2,9 @@
 
 ## Status
 
-*Proposed* (drafted 2026-12-27 for [#382](https://github.com/mgerhold/backseat/issues/382)). This is the third topic record of [decision 0024](0024-milestone-3c-plan.md) ([§17](0024-milestone-3c-plan.md#17-topic-records), item 3); its rules are what sub-slice 3c.3 implements for dependency tracking (the IDE services are record 0028's). It builds on [decision 0025](0025-modules-imports-and-the-scheduler.md) (modules and the scheduler) and [decision 0026](0026-initialization-hooks-and-edit-ownership.md) (initialization and hooks), both accepted. Decisions 0024–0026 and the owner's answers on [#364](https://github.com/mgerhold/backseat/issues/364), [#371](https://github.com/mgerhold/backseat/issues/371) and [#377](https://github.com/mgerhold/backseat/issues/377) are binding and are not decided again here. The project owner answered the questions of this record before drafting, in four rounds on #382 (2026-12-27), recorded in the comment "Owner decisions on record 0027, rounds 1–4". The column "Source" in the overview records where each rule comes from: "owner (Qn)" is answer Qn of that comment; "owner (Dn)" is default Dn of the block of defaults D1–D13 that the owner confirmed as a block; "0024 §n" and the like are rules of earlier records, restated so that this record is complete; "proposed" marks a rule that no owner answer settles, proposed by this record and pending the owner's approval. The [questions for the owner](#questions-for-the-owner) at the end list the points that remain open.
+*Accepted* (approved by the project owner as a whole on 2026-12-27, [#382](https://github.com/mgerhold/backseat/issues/382); drafted 2026-12-27 for #382). This is the third topic record of [decision 0024](0024-milestone-3c-plan.md) ([§17](0024-milestone-3c-plan.md#17-topic-records), item 3); its rules are what sub-slice 3c.3 implements for dependency tracking (the IDE services are record 0028's). It builds on [decision 0025](0025-modules-imports-and-the-scheduler.md) (modules and the scheduler) and [decision 0026](0026-initialization-hooks-and-edit-ownership.md) (initialization and hooks), both accepted. Decisions 0024–0026 and the owner's answers on [#364](https://github.com/mgerhold/backseat/issues/364), [#371](https://github.com/mgerhold/backseat/issues/371) and [#377](https://github.com/mgerhold/backseat/issues/377) are binding and are not decided again here. The project owner answered the questions of this record before drafting, in four rounds on #382 (2026-12-27), recorded in the comment "Owner decisions on record 0027, rounds 1–4". The column "Source" in the overview records where each rule comes from: "owner (Qn)" is answer Qn of that comment; "owner (Dn)" is default Dn of the block of defaults D1–D13 that the owner confirmed as a block; "0024 §n" and the like are rules of earlier records, restated so that this record is complete; In a fifth round ([comment of 2026-12-27](https://github.com/mgerhold/backseat/issues/382#issuecomment-8117229326)) the owner reviewed the draft (PR [#383](https://github.com/mgerhold/backseat/pull/383)): the two questions it left open were answered as recommended, cited as "owner (review Q1)" and "owner (review Q2)", and every rule that the draft proposed was accepted, cited as "owner (review Rn)", item n of that comment; "owner (review)" marks a detail that no item names, accepted with the rest. The names of types, methods and counters remain the implementing task's choice.
 
-This record amends [decision 0014](0014-transactions-and-compile-time-blocks.md) (§3, §4, §5), [decision 0016](0016-token-sequences-and-inject.md) (§8), [decision 0021](0021-reflection.md) (§9, §10, §14), [decision 0024](0024-milestone-3c-plan.md) (§11), [decision 0025](0025-modules-imports-and-the-scheduler.md) (§14), [decision 0026](0026-initialization-hooks-and-edit-ownership.md) (§9) and the [architecture document](../architecture/architecture.md) (§6, §9); see [§15](#15-amendments). Each amended document gets a dated note (2026-12-27, *proposed*) that names this record.
+This record amends [decision 0014](0014-transactions-and-compile-time-blocks.md) (§3, §4, §5), [decision 0016](0016-token-sequences-and-inject.md) (§8), [decision 0021](0021-reflection.md) (§9, §10, §14), [decision 0024](0024-milestone-3c-plan.md) (§11), [decision 0025](0025-modules-imports-and-the-scheduler.md) (§14), [decision 0026](0026-initialization-hooks-and-edit-ownership.md) (§9) and the [architecture document](../architecture/architecture.md) (§6, §9); see [§15](#15-amendments). Each amended document gets a dated note (2026-12-27, *accepted* 2026-12-27) that names this record.
 
 ## Context
 
@@ -36,20 +36,20 @@ Guiding principle, as in decisions 0024–0026: **the smallest design that meets
 
 | # | Question | Rule | Source |
 | --- | --- | --- | --- |
-| 1 | Terms | keys, events, dependency records; "per declaration" names which results record, not the granularity of keys; "the journal of #159" is sema's memo journal | owner (D6), proposed (terms) |
-| 2 | The changing state and its keys | a (namespace, name) slot per name, found or not; (class, name) member slots, a member list and a completeness key per class; a key per field record; a lifecycle key per module; logs, memo tables and created types are not keys | owner (Q1, Q2, Q9, Q11, D1, D4) |
-| 3 | Which results record dependencies | every per-declaration result; separate keys for signatures and bodies/BIR; whole-file lists stay one-shot; every database lookup records its key, those for notes and helps included | owner (Q3, Q4, D2, D3) |
-| 4 | Events | only `insert_decl` and `insert_member` edit; a finished block, the class-complete event, a fixed or discarded field record and a module becoming Finalized change only their keys | owner (Q11, D10), proposed (field fixed) |
-| 5 | Injection, commit, rollback | an injection discards the dependents of its slots; a commit discards nothing; a rollback is the reverse edits; no early cutoff; discarded results stay allocated | owner (Q5, Q6, D7, D8) |
-| 6 | Context-dependent results | marked, and discarded when the unit's transaction ends | owner (Q7) |
-| 7 | Transactional view, memo journal, internal revisions | one analysis for the construction; the memo journal stays separate; evaluation diagnostics stored per result; snapshots per edit; C5 and C6 restated | owner (D6, D9), proposed (snapshots, stack invariant) |
+| 1 | Terms | keys, events, dependency records; "per declaration" names which results record, not the granularity of keys; "the journal of #159" is sema's memo journal | owner (D6, review) |
+| 2 | The changing state and its keys | a (namespace, name) slot per name, found or not; (class, name) member slots, a member list and a completeness key per class; a key per field record; a lifecycle key per module; logs, memo tables and created types are not keys | owner (Q1, Q2, Q9, Q11, D1, D4, review R1) |
+| 3 | Which results record dependencies | every per-declaration result, transitively; separate keys for signatures and bodies/BIR; whole-file lists stay one-shot; every database lookup records its key, those for notes and helps included | owner (Q3, Q4, D2, D3, review R2) |
+| 4 | Events | only `insert_decl` and `insert_member` edit; a finished block, the class-complete event, a fixed or discarded field record and a module becoming Finalized change only their keys | owner (Q11, D10, review R3) |
+| 5 | Injection, commit, rollback | an injection discards the dependents of its slots; a commit discards nothing; a rollback is the reverse edits, a canceled run too; no early cutoff; discarded results stay allocated | owner (Q5, Q6, D7, D8, review R4) |
+| 6 | Context-dependent results | marked, and discarded when the unit's transaction ends, or the walk step without a transaction | owner (Q7, review Q1) |
+| 7 | Transactional view, memo journal, internal revisions | one analysis for the construction; the memo journal stays separate; evaluation diagnostics stored per result; snapshots per edit; C5 and C6 restated | owner (D6, D9, review R5–R8) |
 | 8 | Across modules | reading a Finalized module records nothing; observing a module that is not Finalized records its lifecycle key; a nested construction invalidates nothing of the requester's work | owner (Q9) |
-| 9 | Kept diagnostics | collected from the results the unit read, from its own dependency record | owner (Q10), proposed (results still valid) |
-| 10 | The final analysis | computed once from scratch, without tracking; a unit validation ID independent of the program | owner (Q8, D11) |
+| 9 | Kept diagnostics | collected from the results the unit read, from its own dependency record | owner (Q10, review Q2) |
+| 10 | The final analysis | computed once from scratch, without tracking; a unit validation ID independent of the program | owner (Q8, D11, review R9) |
 | 11 | What stays out | reuse across input revisions, replay, early cutoff, persistence, Salsa, parallelism | owner (D12), 0024 §11, §19 |
-| 12 | Observing reuse | `#[cfg(test)]` counters per kind and key, read by unit tests of `backseat-sema` | owner (Q12) |
-| 13 | The safety net | a hidden conservative-invalidation option; all fixtures and examples run both ways with identical results | owner (Q13) |
-| 14 | Diagnostics | no new codes | proposed |
+| 12 | Observing reuse | `#[cfg(test)]` counters per kind and key, read by unit tests of `backseat-sema` | owner (Q12, review R10) |
+| 13 | The safety net | a hidden conservative-invalidation option; all fixtures and examples run both ways with identical results | owner (Q13, review R10) |
+| 14 | Diagnostics | no new codes | owner (review R10) |
 | 15 | Amendments | decisions 0014, 0016, 0021, 0024, 0025, 0026; architecture §6, §9 | owner (D13) |
 
 ### 1. Terms
@@ -70,7 +70,7 @@ The keys (owner Q1, Q2, Q9, Q11):
 
 - **Name slots** (owner Q1): one key per **(namespace, name)**, where the namespace is a module's namespace (its written and injected declarations and its imports, decision 0025 §7). A lookup reads the slot whether it finds a declaration or not; **a negative lookup ("there is no `a`") is the same key as a positive one**. Any insertion into or removal from the slot changes it. In single-file mode, the one namespace is the file's.
 - **Member slots** (owner Q2): one key per **(class, name)**, read by every member lookup, positive or negative: a path `Point::seen()`, the duplicate check, and the negative lookup "class `T` has no member `f`" that universal function call syntax needs (#316).
-- **Member list** (owner Q2): one key per class for the results that depend on the class's members as a whole: `field_count`, `field_name`, `FieldType`, the range of `E0056`, a splice of the class's fields. An insertion of a field changes it; an insertion of a static function changes it when the result could see static functions (proposed: the implementing task may use one key for all members).
+- **Member list** (owner Q2): one key per class for the results that depend on the class's members as a whole: `field_count`, `field_name`, `FieldType`, the range of `E0056`, a splice of the class's fields. **One key covers all members** (owner review R1): any member insertion or revealed member changes it; name lookups use their own member slots.
 - **Completeness** (owner Q2): one key per class, read by the "so far" wording of `E0056` and `E0059` (decision 0021 §2, decision 0026 §6), and changed by the class's event "class complete".
 - **Field records** (owner Q11): one key per field whose type construction fixes (decision 0021 §9), read by every result that uses the field's type.
 - **Module lifecycle** (owner Q9): one key per module, changed when the module becomes Finalized ([§8](#8-across-modules)).
@@ -86,12 +86,12 @@ The keys (owner Q1, Q2, Q9, Q11):
 - **Whole-file lists stay one-shot** (owner Q4): the file's diagnostic lists (`diagnostics`, `semantic_diagnostics`, `check_diagnostics`), the program table, the evaluation units and the BIR program are computed for the constructed program only ([§10](#10-the-final-analysis)), as today. They have no dependency record.
 - **Every database lookup records its key** (owner D2): a lookup made for a note or a help (the imports help of decision 0025 §7, "did you mean", the hint that a name is a field, not a static function) records its slot like one made for the result itself, since the diagnostic is part of the result.
 - **The scope chain** (owner D3): a plain name in a body is looked up in its local scopes (parameters and compile-time bindings), then the module's namespace, then the built-in scope (decision 0005 §5, decision 0015 §5). Local scopes belong to the body and are no keys. A name found in the built-in scope **records the negative module slot** of the name, since a declaration of that name would take precedence (decision 0015 §5); a name found locally records nothing more. `Self` and paths on a class record the class's member slots; the first segment of a path in a project records the module slot of its name (the check against top-level modules reads the module tree, which is fixed).
-- **Records are transitive** (proposed): a result that reads another result inherits that result's dependency record (or refers to it; the implementing task chooses), so that discarding a result discards everything computed from it.
+- **Records are transitive** (owner review R2): a result that reads another result inherits that result's dependency record (or refers to it; the implementing task chooses), so that discarding a result discards everything computed from it.
 
 ### 4. Events
 
 - **Only two edits** (owner D10): sema edits the program store only with `insert_decl` (a declaration into a module's root) and `insert_member` (a member into a class), and the AST journal undoes them on rollback (decision 0014 §2). The other edits of the store (remove, rename, move, replace) are not used by sema; a later use adds its events.
-- **The events and the keys they change** (owner Q11; proposed for the details):
+- **The events and the keys they change** (owner Q11; details: owner review R3):
 
 | Event | Keys changed |
 | --- | --- |
@@ -103,14 +103,14 @@ The keys (owner Q1, Q2, Q9, Q11):
 | a module becomes Finalized (decision 0025 §14) | the module's lifecycle key |
 
 - **Only these keys** (owner Q11): the end of a block, the class-complete event and a discarded field record change **only that class's keys**; nothing else is discarded by them. Today they advance the internal revision and discard everything ([Context](#context)).
-- **A fixed field** (proposed): fixing a field's type records it; no valid result can have read the field before, since a request for an unfixed field's type fixes it at the request (decision 0021 §9). The event exists so that a field fixed again after a discarded record is seen afresh.
+- **A fixed field** (owner review R3): fixing a field's type records it; no valid result can have read the field before, since a request for an unfixed field's type fixes it at the request (decision 0021 §9). The event exists so that a field fixed again after a discarded record is seen afresh.
 
 ### 5. Injection, commit and rollback
 
 - **Injection** (decision 0024 §11; owner Q1, Q2): an injection discards the results whose dependency records hold a key it changed ([§4](#4-events)) and nothing else.
 - **Commit** (owner Q5): a commit **discards nothing by itself**. The edits it keeps were already events when they were made; the results computed in the transaction were computed in the state that the commit keeps. Only context-dependent results end with the transaction ([§6](#6-context-dependent-results)).
 - **Rollback** (owner Q6): a rollback is treated as **the reverse edits**: undoing each injection is the event of [§4](#4-events) for its slot, member slot and member list, and the discarded field records are events of their fields. It discards the results that read a key the transaction changed; **everything else is kept**, including results computed during the run. The results computed during the run that read an injected name read its slot, so they are discarded with it.
-- **Cancellation** (proposed, follows from Q6): a canceled run rolls back (decision 0014 §4), so it is a rollback like any other; the operations that the cancellation abandoned store no result ("nothing canceled is memoized", architecture §6, unchanged). This amends "Everything memoized in its transaction is discarded" of decision 0014 §4: what the canceled transaction completed and did not depend on its edits is kept.
+- **Cancellation** (owner review R4): a canceled run rolls back (decision 0014 §4), so it is a rollback like any other; the operations that the cancellation abandoned store no result ("nothing canceled is memoized", architecture §6, unchanged). This amends "Everything memoized in its transaction is discarded" of decision 0014 §4: what the canceled transaction completed and did not depend on its edits is kept.
 - **No early cutoff** (owner D7): a discarded result discards every result that read it, transitively, even if recomputing it would give an equal value; comparing values to stop the propagation is not part of 3c. Whether discarding is **eager** (at the event) or **lazy** (by checking versions when a result is read) is left to the implementing task; both give the same answers.
 - **Discarded results stay allocated** (owner D8): as the analyses of earlier internal revisions do today, a discarded result is no longer read, but stays in memory until the input changes, because queries take `&self` and return references that may still be borrowed.
 
@@ -120,17 +120,17 @@ The keys (owner Q1, Q2, Q9, Q11):
   - an **`E0044`** caused by the nesting depth at which an evaluation started inside a block's or hook's run, where no deferral happens (decision 0014 §3, decision 0026 §7);
   - a **failure caused by a module that is Processing**, a cycle across modules (`HostError::Cycle`, decision 0025 §14), and the results that inherit it (a function's BIR whose build failed by it).
 - **Rule** (owner Q7): such results are **marked context-dependent** and **discarded when the unit's transaction ends** (commit, rollback or cancellation), as every transaction-local result is today. A result that reads a context-dependent result is context-dependent itself.
-- **Outside a transaction** (proposed; [question 1](#questions-for-the-owner)): a context-dependent result produced by a step of the walk that has no transaction, the fixing of a field's type at its walk step (decision 0021 §9), is discarded when that step ends.
+- **Outside a transaction** (owner review Q1): a context-dependent result produced by a step of the walk that has no transaction, the fixing of a field's type at its walk step (decision 0021 §9), is discarded when that step ends.
 - **Not context-dependent:** the failure of a `Memoize` miss is cached by its key (decision 0022 §8), except the failures that decision already excludes (`E0044` and cancellation), which stay uncached.
 
 ### 7. The transactional view, the memo journal and internal revisions
 
-- **One analysis for the construction** (owner D6, D9; proposed form): the chain of analyses per internal revision is replaced by **one analysis for the construction** whose results carry dependency records. The internal revision of decision 0014 §5 no longer discards anything; the implementing task may keep it as a counter of events. The analysis of the constructed program stays separate ([§10](#10-the-final-analysis)).
+- **One analysis for the construction** (owner D6, D9, review R5): the chain of analyses per internal revision is replaced by **one analysis for the construction** whose results carry dependency records. The internal revision of decision 0014 §5 no longer discards anything; the implementing task may keep it as a counter of events. The analysis of the constructed program stays separate ([§10](#10-the-final-analysis)).
 - **The transactional view** (decision 0014 §5, unchanged): queries during a run read the store as it stands, with the running transaction's uncommitted edits. A result computed from uncommitted edits read their keys, so a rollback discards it ([§5](#5-injection-commit-and-rollback)).
-- **Snapshots per edit** (proposed; amends the #211 note): the analysis reads the store through a shared `Rc` snapshot, and **each edit makes the next read take a new snapshot**, instead of each internal revision. A valid result computed from an earlier snapshot stays valid: sema's edits only insert ([§4](#4-events)), nodes keep their IDs and contents, and the result recorded every key that an insertion changes. The store still copies itself at most once per edit while a snapshot shares it; the AST journal stays the only rollback mechanism.
-- **The memo journal of #159 stays separate** (owner D6): it keeps recording memoizations for the rollback of results that depend on a dropped cycle. Rolling back a memoization that an event already discarded is a no-op (proposed); it never brings a discarded result back. Dependency tracking and the memo journal answer different questions: which results an event invalidates, and which results an abandoned operation left behind.
+- **Snapshots per edit** (owner review R6; amends the #211 note): the analysis reads the store through a shared `Rc` snapshot, and **each edit makes the next read take a new snapshot**, instead of each internal revision. A valid result computed from an earlier snapshot stays valid: sema's edits only insert ([§4](#4-events)), nodes keep their IDs and contents, and the result recorded every key that an insertion changes. The store still copies itself at most once per edit while a snapshot shares it; the AST journal stays the only rollback mechanism.
+- **The memo journal of #159 stays separate** (owner D6): it keeps recording memoizations for the rollback of results that depend on a dropped cycle. Rolling back a memoization that an event already discarded is a no-op (owner review R7); it never brings a discarded result back. Dependency tracking and the memo journal answer different questions: which results an event invalidates, and which results an abandoned operation left behind.
 - **Evaluation diagnostics per result** (owner D6): the diagnostics of failed evaluations are stored **with the result** that produced them (the site value, the build), not in one list of the evaluation state (`evaluation.rs:736`), so that discarding a result discards its diagnostics, and a reused result brings them along.
-- **Events with operations in progress** (proposed; generalizes the invariant at `evaluation.rs:744–750`): an event may happen while other operations are on the active stack (a block's run below its own injection; the requester's run below a nested construction's events, decision 0025 §14, R9.18), provided that it discards no result that an operation in progress still needs. This holds because an injection is made by the innermost run, whose frames keep their `Rc` of the BIR they started with (decision 0014 §5, unchanged), and because the events of a nested construction change only keys of the nested module, which the requester has not read ([§8](#8-across-modules)). A pending cycle whose memo-journal segment spans an event is handled by the no-op rule above; the implementing task checks with a test that rolling back such a segment never restores a discarded result.
+- **Events with operations in progress** (owner review R8; generalizes the invariant at `evaluation.rs:744–750`): an event may happen while other operations are on the active stack (a block's run below its own injection; the requester's run below a nested construction's events, decision 0025 §14, R9.18), provided that it discards no result that an operation in progress still needs. This holds because an injection is made by the innermost run, whose frames keep their `Rc` of the BIR they started with (decision 0014 §5, unchanged), and because the events of a nested construction change only keys of the nested module, which the requester has not read ([§8](#8-across-modules)). A pending cycle whose memo-journal segment spans an event is handled by the no-op rule above; the implementing task checks with a test that rolling back such a segment never restores a discarded result.
 - **C5 and C6 restated** (owner D9): **C5** (a query sees the modification): a result that read a key is discarded when the key changes, so a query after an injection sees the injected name; a negative lookup is a key ([§2](#2-the-changing-state-and-its-keys)), so "there is no `a`" is not read again after `a` is injected. **C6** (no stale results): a result is read only while it is valid, that is while none of the keys in its dependency record has changed since it was computed, and while its transaction is open if it is context-dependent. The tests at `database.rs:2567` and `database.rs:2620` pin conservative invalidation and are **rewritten**: the first counts events instead of analyses; the second asserts that a commit discards nothing, so `probe` is built once for both blocks ([Examples](#examples)).
 
 ### 8. Across modules
@@ -146,13 +146,13 @@ The keys (owner Q1, Q2, Q9, Q11):
 
 - **What a unit requested** (owner Q10): "the code a unit requested" (decision 0016 §8, decision 0021 §14, decision 0026 §9) becomes **the set of derived results that the unit read**, taken from **its own dependency record**, whether each was computed in the run or reused from earlier. The kept diagnostics of a failed or not performed block or hook run, and of a field's fixing, are collected from those results.
 - **Mechanism only** (owner Q10): which diagnostics are kept, when they are reported, their labels, notes and helps, and the rule "unless the analysis of the constructed program reports the same code at the same primary span" are unchanged. Today's mechanism, the results of the current internal revision (`kept_diagnostics`, `construct.rs:631`), relies on a fresh analysis per event, which reuse removes.
-- **Results still valid** (proposed; [question 2](#questions-for-the-owner)): the set is the results the unit read that are **still valid when the unit ends**, before its rollback detaches injected code. A result that an injection of the same run discarded described a state that no longer exists, for example "there is no `a`" before the run injected `a`; keeping its diagnostic would report an error the program does not have. Since a request for code with errors fails the run at once, this set has the same errors as today's.
+- **Results still valid** (owner review Q2): the set is the results the unit read that are **still valid when the unit ends**, before its rollback detaches injected code. A result that an injection of the same run discarded described a state that no longer exists, for example "there is no `a`" before the run injected `a`; keeping its diagnostic would report an error the program does not have. Since a request for code with errors fails the run at once, this set has the same errors as today's.
 
 ### 10. The final analysis
 
 - **From scratch** (owner Q8): the analysis of the constructed program is **computed once, from scratch**, as today: its `FuncId`s number the functions in declaration order instead of by arena index (decision 0014 §5), and it sees complete classes. Tracking applies within construction only; nothing of the construction's analysis is carried over.
 - **A unit ID independent of the program** (owner D11): evaluation units are validated under an ID that does not depend on the number of functions of the program (today one past the largest, `bir.rs:389`), so that an injected function does not change every unit's validation. The implementing task chooses the ID (for example a reserved value of the ID space).
-- **Validation by callee** (proposed): validating a function's BIR against the program table reads the signatures of the functions it calls, and records them, not the whole table.
+- **Validation by callee** (owner review R9): validating a function's BIR against the program table reads the signatures of the functions it calls, and records them, not the whole table.
 
 ### 11. What stays out
 
@@ -168,7 +168,7 @@ The keys (owner Q1, Q2, Q9, Q11):
 ### 12. Observing reuse
 
 - **Test-only counters** (owner Q12): the database keeps **`#[cfg(test)]` counters**: computations per kind of result and key (for example "BIR of `twice`", "check of `probe`", "lookup slot (`main`, `answer`)") and invalidations per kind and key. They are read by **unit tests in `backseat-sema`**, which compute nothing else from them; in other builds they do not exist, so no program and no dump can observe reuse. The existing test-only trace of block runs (`Construction::runs`, `construct.rs:266`) is a precedent.
-- **Required tests** (proposed list; each a unit test of `backseat-sema`):
+- **Required tests** (owner review R10; each a unit test of `backseat-sema`):
   1. reuse after an injection: a function built before an unrelated injection is not built again ([Examples](#examples));
   2. a negative lookup: a check that did not find `answer` is recomputed after `answer` is injected, and then finds it;
   3. member slots: a check that did not find `Point::seen` is recomputed after `seen` is injected into `Point`; one that used `Point::other` is not;
@@ -181,16 +181,16 @@ The keys (owner Q1, Q2, Q9, Q11):
 
 ### 13. The safety net
 
-- **A conservative option** (owner Q13): the database gets a **hidden option** that restores conservative invalidation: every event discards every derived result of the construction, as today. It is not reachable from the CLI or the language server (proposed: a `#[doc(hidden)]` setter of `Database` and of the driver's `Compilation`, named by the implementing task).
+- **A conservative option** (owner Q13): the database gets a **hidden option** that restores conservative invalidation: every event discards every derived result of the construction, as today. It is not reachable from the CLI or the language server (owner review R10: a `#[doc(hidden)]` setter of `Database` and of the driver's `Compilation`, named by the implementing task).
 - **A differential test** (owner Q13): a test runs **every fixture and every example both ways** and requires **identical diagnostics, dumps and exit statuses**. A difference is a tracking bug: a missing key shows as a stale result, which conservative mode does not have.
 
 ### 14. Diagnostics
 
-No new codes (proposed): dependency tracking is not observable ([§12](#12-observing-reuse)), so no diagnostic changes. A violated invariant of the tracking (a result read after an event discarded it) is an internal error, like a violated invariant of the AST journal (decision 0014 §2).
+No new codes (owner review R10): dependency tracking is not observable ([§12](#12-observing-reuse)), so no diagnostic changes. A violated invariant of the tracking (a result read after an event discarded it) is an internal error, like a violated invariant of the AST journal (decision 0014 §2).
 
 ### 15. Amendments
 
-Each amended document gets a dated note (2026-12-27, by this record, *proposed*) that names this record and links its section. The texts below are the substance of the notes.
+Each amended document gets a dated note (2026-12-27, by this record, *accepted* 2026-12-27) that names this record and links its section. The texts below are the substance of the notes.
 
 - **[Decision 0014](0014-transactions-and-compile-time-blocks.md)** §5: invalidation tracks dependencies: an injection discards the results that read its keys, a commit discards nothing, a rollback is the reverse edits; context-dependent results end with the transaction; the internal revisions no longer discard; one analysis with dependency records replaces the analysis per internal revision ([§4](#4-events)–[§7](#7-the-transactional-view-the-memo-journal-and-internal-revisions)). §3 and §4: "the journal of #159" is sema's memo journal and stays separate; a canceled transaction is a rollback and keeps what does not depend on its edits.
 - **[Decision 0016](0016-token-sequences-and-inject.md)** §8 and **[decision 0021](0021-reflection.md)** §14: the code a unit requested is the set of results it read, from its dependency record; the kept diagnostics themselves are unchanged ([§9](#9-kept-diagnostics)). Decision 0021 §9 and §10: a finished class-level block, the event "class complete" and a discarded field record change only that class's keys ([§4](#4-events)).
@@ -303,7 +303,7 @@ The names are the implementing task's choice.
 
 ## Alternatives
 
-The owner chose among options on #382; the alternatives below are the ones not chosen.
+The owner chose among options on #382; the alternatives below are the ones not chosen, followed by those of the review.
 
 - **Separate keys for a declaration and for an absent name, or one key per namespace** (owner Q1): two kinds of key would need a rule for the moment a name appears; one key per namespace makes every injection discard every lookup, which is conservative invalidation again for names.
 - **One key per class, or member slots only** (owner Q2): one key per class would discard every member lookup on every injection into the class; slots alone cannot express `field_count`, which depends on all members.
@@ -318,6 +318,10 @@ The owner chose among options on #382; the alternatives below are the ones not c
 - **One key per class for walk progress, or walk steps that discard everything** (owner Q11): the first discards every member lookup at each finished block; the second keeps the cost of today's advances at every block.
 - **A `#[doc(hidden)]` counting API, or dumping dependencies** (owner Q12): either makes reuse observable outside tests.
 - **Targeted tests only, or a debug assertion that recomputes** (owner Q13): targeted tests miss keys nobody thought of; recomputing in debug builds doubles every test's cost without covering the dumps and exit statuses.
+- **Review (owner review Q1, Q2, R1):**
+  - **Discarding context-dependent results of a field's fixing at the module's next event:** the walk step is the unit that produced them, and the next event may be far away.
+  - **Keeping the diagnostics of every result a unit read, discarded ones included:** an `E0005` for a name that the run itself injected would describe no state the program was in when the unit failed.
+  - **Separate member-list keys for fields and static functions:** one key is simpler and costs only rare recomputations.
 
 ## Consequences
 
@@ -335,30 +339,3 @@ The owner chose among options on #382; the alternatives below are the ones not c
 - **Behavior that changes for existing programs:** none. Analysis does less work after injections, commits, finished blocks and class completions; the differential test checks that nothing else changes.
 - **Left to later records:** reuse across input revisions and a replay policy, early cutoff, incremental IDE analysis (record 0028 and later), Salsa (architecture §9).
 
-## Questions for the owner
-
-1. **Context-dependent results outside a transaction** ([§6](#6-context-dependent-results)). Owner Q7 discards context-dependent results when the unit's transaction ends, but fixing a field's type at its walk step has no transaction:
-
-   ```text
-   // src/a.bs
-   import b::Make;
-
-   class P {
-       q: Make();
-   }
-   ```
-
-   If `b`'s construction requests `a` (a cycle), the failures memoized while fixing `q` are context-dependent. **Options:** (a) discard them when the walk step that fixes the field ends; (b) treat a field's fixing as opening no unit, and discard them at the next event of the module. **Recommended: (a)**, which matches "when the unit ends" for the one unit without a transaction.
-
-2. **Which results a unit's kept diagnostics come from** ([§9](#9-kept-diagnostics)). Owner Q10 collects them from the results the unit read, from its dependency record:
-
-   ```text
-   function probe() ~> I32 { answer() }
-
-   comptime {
-       inject(`{ function answer() ~> I32 { 42 } }`);
-       inject(`{ }`);
-   }
-   ```
-
-   Suppose the run had read the check of `probe` before its injection, while `answer` did not exist (`E0005`), without failing at once, and then failed at the empty injection. The injection discarded that check. Should its diagnostic be kept? **Options:** (a) only results **still valid** when the unit ends, before its rollback; (b) every result the unit read, discarded ones included. **Recommended: (a)**: (b) would report an `E0005` for a name that the state at the end of the run has, with "needed when this compile-time block runs", which describes no state the program was in when it failed. Since a request for code with errors fails the run at once, (a) gives the same errors as today; the question fixes the definition for the implementing task.
