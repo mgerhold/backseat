@@ -7,7 +7,7 @@ use std::fmt;
 
 use backseat_base::{AddFileError, FileId, SourceFile, SourceMap};
 use backseat_diagnostics::Diagnostics;
-use backseat_syntax::{Parse, TextTooLargeError, parse};
+use backseat_syntax::{Parse, ProjectParse, TextTooLargeError, parse, parse_project_file};
 
 use crate::format::{Formatting, format_document};
 use crate::symbols::{DocumentSymbol, document_symbols};
@@ -83,6 +83,32 @@ impl fmt::Display for DocumentVersion {
     }
 }
 
+/// What a document holds, which decides how it is parsed and formatted.
+///
+/// The store never derives the kind from the identifier: the caller (the
+/// language server) decides it when it opens the document, and a change
+/// keeps it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum DocumentKind {
+    /// A source file: a module of a project or a single file, parsed with
+    /// [`backseat_syntax::parse`].
+    #[default]
+    SourceFile,
+    /// A project file, `project.bs` (decision 0025, §1 and §19), parsed
+    /// with [`backseat_syntax::parse_project_file`] and formatted with
+    /// [`backseat_fmt::format_project_file`]. It has no document symbols.
+    ProjectFile,
+}
+
+/// The CST and the syntax diagnostics of a document, by its kind.
+#[derive(Clone, Debug)]
+enum Syntax {
+    /// The parse of a source file.
+    SourceFile(Parse),
+    /// The parse of a project file.
+    ProjectFile(ProjectParse),
+}
+
 /// One version of an open document: its text and the result of its syntax
 /// analysis.
 ///
@@ -101,12 +127,18 @@ pub struct Document {
     /// The file of the text in `sources`.
     file: FileId,
     /// The full CST and the syntax diagnostics of the text.
-    parse: Parse,
+    syntax: Syntax,
 }
 
 impl Document {
-    /// Creates the document `id` with `text` at `version` and parses it.
-    fn new(id: DocumentId, text: &str, version: DocumentVersion) -> Result<Self, DocumentError> {
+    /// Creates the document `id` of `kind` with `text` at `version` and
+    /// parses it.
+    fn new(
+        id: DocumentId,
+        kind: DocumentKind,
+        text: &str,
+        version: DocumentVersion,
+    ) -> Result<Self, DocumentError> {
         let mut sources = SourceMap::new();
         // The source map keeps its own copy of the text.
         let file = sources
@@ -115,7 +147,13 @@ impl Document {
                 id: id.clone(),
                 source,
             })?;
-        let parse = parse(file, text).map_err(|source| DocumentError::Parse {
+        let syntax = match kind {
+            DocumentKind::SourceFile => parse(file, text).map(Syntax::SourceFile),
+            DocumentKind::ProjectFile => {
+                parse_project_file(file, text, None).map(Syntax::ProjectFile)
+            }
+        }
+        .map_err(|source| DocumentError::Parse {
             id: id.clone(),
             source,
         })?;
@@ -124,7 +162,7 @@ impl Document {
             version,
             sources,
             file,
-            parse,
+            syntax,
         })
     }
 
@@ -132,6 +170,16 @@ impl Document {
     #[must_use]
     pub const fn id(&self) -> &DocumentId {
         &self.id
+    }
+
+    /// The kind of the document, which decides how it is parsed and
+    /// formatted.
+    #[must_use]
+    pub const fn kind(&self) -> DocumentKind {
+        match self.syntax {
+            Syntax::SourceFile(_) => DocumentKind::SourceFile,
+            Syntax::ProjectFile(_) => DocumentKind::ProjectFile,
+        }
     }
 
     /// The version of this text.
@@ -165,19 +213,27 @@ impl Document {
 
     /// The syntax diagnostics of all parsing stages (lexical, structural and
     /// expression diagnostics), ordered by the start of their primary
-    /// labels; see [`Parse::diagnostics`].
+    /// labels; see [`Parse::diagnostics`]. For a project file, they are
+    /// those of [`backseat_syntax::parse_project_file`], as `backseat check`
+    /// reports them.
     #[must_use]
     pub const fn diagnostics(&self) -> &Diagnostics {
-        self.parse.diagnostics()
+        match &self.syntax {
+            Syntax::SourceFile(parse) => parse.diagnostics(),
+            Syntax::ProjectFile(parse) => parse.diagnostics(),
+        }
     }
 
     /// The document symbols: one per function, extern declaration and class
     /// with a name, in source order, with the fields and static functions of
-    /// each class as its children. See the
+    /// each class as its children; none for a project file. See the
     /// [crate documentation](crate#document-symbols) for their spans.
     #[must_use]
     pub fn symbols(&self) -> Vec<DocumentSymbol> {
-        document_symbols(&self.parse)
+        match &self.syntax {
+            Syntax::SourceFile(parse) => document_symbols(parse),
+            Syntax::ProjectFile(_) => Vec::new(),
+        }
     }
 
     /// Formats the text with `backseat-fmt`, exactly as `backseat fmt`
@@ -211,8 +267,9 @@ impl DocumentStore {
         Self::default()
     }
 
-    /// Opens the document `id` with `text` at `version`, parses it and
-    /// returns it.
+    /// Opens the source file `id` with `text` at `version`, parses it and
+    /// returns it; the same as [`DocumentStore::open_as`] with
+    /// [`DocumentKind::SourceFile`].
     ///
     /// # Errors
     ///
@@ -225,10 +282,28 @@ impl DocumentStore {
         text: &str,
         version: DocumentVersion,
     ) -> Result<&Document, DocumentError> {
+        self.open_as(id, DocumentKind::SourceFile, text, version)
+    }
+
+    /// Opens the document `id` of `kind` with `text` at `version`, parses it
+    /// and returns it. Its changes keep the kind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DocumentError::AlreadyOpen`] if `id` is already open (the
+    /// open document stays unchanged), and [`DocumentError::SourceFile`] or
+    /// [`DocumentError::Parse`] if the text is longer than `u32::MAX` bytes.
+    pub fn open_as(
+        &mut self,
+        id: DocumentId,
+        kind: DocumentKind,
+        text: &str,
+        version: DocumentVersion,
+    ) -> Result<&Document, DocumentError> {
         match self.documents.entry(id) {
             Entry::Occupied(entry) => Err(DocumentError::AlreadyOpen(entry.key().clone())),
             Entry::Vacant(entry) => {
-                let document = Document::new(entry.key().clone(), text, version)?;
+                let document = Document::new(entry.key().clone(), kind, text, version)?;
                 Ok(entry.insert(document))
             }
         }
@@ -261,7 +336,7 @@ impl DocumentStore {
                 new: version,
             });
         }
-        *document = Document::new(id.clone(), text, version)?;
+        *document = Document::new(id.clone(), document.kind(), text, version)?;
         Ok(document)
     }
 

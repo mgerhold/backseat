@@ -1,5 +1,5 @@
 //! The plan of a file or of the members of a class: which declarations (functions, extern
-//! declarations, classes and compile-time blocks) or members (fields, static functions and
+//! declarations, classes, compile-time blocks, imports and the `project` declaration) or members (fields, static functions and
 //! compile-time blocks) are formatted, which parts are kept byte-for-byte, and the comments
 //! between them (decision 0008, §7; decision 0020, §12).
 
@@ -27,8 +27,8 @@ pub(crate) enum Item {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Declaration {
     /// The node of the declaration or member: a [`SyntaxKind::Function`],
-    /// [`SyntaxKind::ExternDecl`], [`SyntaxKind::ComptimeBlock`], [`SyntaxKind::Class`] or
-    /// [`SyntaxKind::Field`].
+    /// [`SyntaxKind::ExternDecl`], [`SyntaxKind::ComptimeBlock`], [`SyntaxKind::Class`],
+    /// [`SyntaxKind::ImportDecl`], [`SyntaxKind::ProjectDecl`] or [`SyntaxKind::Field`].
     pub(crate) node: SyntaxNode,
     /// The element indices of its first and last token.
     pub(crate) elements: RangeInclusive<usize>,
@@ -37,10 +37,29 @@ pub(crate) struct Declaration {
     pub(crate) members: Vec<Item>,
 }
 
+impl Declaration {
+    /// Whether the declaration is an import (decision 0025, §6).
+    pub(crate) fn is_import(&self) -> bool {
+        self.node.kind() == SyntaxKind::ImportDecl
+    }
+}
+
+/// The plan of the top level of a file or of the contents of a token-sequence literal.
+#[derive(Debug)]
+pub(crate) struct FilePlan {
+    /// The items in source order.
+    pub(crate) items: Vec<Item>,
+    /// Whether the imports are sorted (decision 0025, §18): no import of the level is
+    /// erroneous.
+    pub(crate) sort_imports: bool,
+}
+
 /// Plans the top level of `input`, whose CST is rooted at `root`, given its lexical and syntax
-/// diagnostics.
-pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnostic]) -> Vec<Item> {
+/// diagnostics. The declarations are functions, extern declarations, compile-time blocks,
+/// classes and imports, and the `project` declaration of a project file (decision 0025, §1).
+pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnostic]) -> FilePlan {
     let labels = label_ranges(diagnostics);
+    let project_file = root.kind() == SyntaxKind::ProjectFile;
     let nodes: Vec<SyntaxNode> = root
         .children()
         .filter(|node| {
@@ -50,10 +69,23 @@ pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnost
                     | SyntaxKind::ExternDecl
                     | SyntaxKind::ComptimeBlock
                     | SyntaxKind::Class
-            )
+                    | SyntaxKind::ImportDecl
+            ) || (project_file && node.kind() == SyntaxKind::ProjectDecl)
         })
         .collect();
-    plan_level(input, 0..input.elements().len(), &nodes, &labels).items
+    let items = plan_level(input, 0..input.elements().len(), &nodes, &labels).items;
+    let imports = nodes
+        .iter()
+        .filter(|node| node.kind() == SyntaxKind::ImportDecl)
+        .count();
+    let valid_imports = items
+        .iter()
+        .filter(|item| matches!(item, Item::Declaration(declaration) if declaration.is_import()))
+        .count();
+    FilePlan {
+        items,
+        sort_imports: valid_imports == imports,
+    }
 }
 
 /// Plans the members of the class body `body` of `input` (a [`SyntaxKind::ClassBody`], with or
@@ -163,8 +195,7 @@ fn plan_level(
         }
     }
 
-    // Erroneous text outside declarations: stray tokens and comments with a diagnostic. Imports,
-    // which are not formatted yet (#393), are kept as written the same way.
+    // Erroneous text outside declarations: stray tokens and comments with a diagnostic.
     for index in span.clone() {
         let Some(element) = elements.get(index) else {
             continue;
@@ -351,7 +382,7 @@ mod tests {
         let diagnostic = Diagnostic::error("example")
             .with_primary_span(backseat_base::Span::new(file, range(26, 26)))
             .with_secondary_label(backseat_base::Span::new(file, range(49, 50)), "here");
-        let items = plan(&input, &root, &[diagnostic]);
+        let items = plan(&input, &root, &[diagnostic]).items;
         let [Item::Declaration(declaration), Item::Verbatim(verbatim)] = items.as_slice() else {
             panic!("unexpected plan: {items:?}");
         };

@@ -411,6 +411,110 @@ fn extern_declarations_are_function_symbols_and_their_errors_are_published() {
     assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
 }
 
+#[test]
+fn imports_are_not_symbols_and_exported_declarations_are() {
+    let mut client = Client::initialized(Some(&["utf-16"]));
+    let text = "import shapes::Point;\n\nexport function count() ~> I32 {\n    0\n}\n\n\
+                export class Box {\n    p: shapes::Point;\n}\n";
+    client.open("file:///demo/src/census.bs", text, 1);
+    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+    let response = client.document_symbols("file:///demo/src/census.bs");
+    // The ranges start at `export`; there is no marker for `export`.
+    assert_eq!(
+        response.response_result.unwrap(),
+        json!([
+            {
+                "name": "count",
+                "kind": 12,
+                "range": range((2, 0), (4, 1)),
+                "selectionRange": range((2, 16), (2, 21)),
+            },
+            {
+                "name": "Box",
+                "kind": 5,
+                "range": range((6, 0), (8, 1)),
+                "selectionRange": range((6, 13), (6, 16)),
+                "children": [{
+                    "name": "p",
+                    "kind": 8,
+                    "range": range((7, 4), (7, 21)),
+                    "selectionRange": range((7, 4), (7, 5)),
+                }],
+            },
+        ])
+    );
+    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+}
+
+#[test]
+fn a_document_named_project_bs_is_a_project_file() {
+    let mut client = Client::initialized(Some(&["utf-16"]));
+    let uri = "file:///demo/project.bs";
+    client.open(uri, "// The demo.\nproject  shapes_demo ;\n", 1);
+    // The diagnostics are those of the project-file entry: none.
+    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+    // The `project` declaration is not a symbol.
+    let response = client.document_symbols(uri);
+    assert_eq!(response.response_result.unwrap(), json!([]));
+    // It is formatted with the project-file entry.
+    let response = client.format(uri);
+    assert_eq!(
+        response.response_result.unwrap(),
+        json!([{
+            "range": range((0, 0), (2, 0)),
+            "newText": "// The demo.\nproject shapes_demo;\n",
+        }])
+    );
+    // A function is `E0063` in a project file.
+    client.change(
+        uri,
+        "project shapes_demo;\nfunction main() ~> I32 { 0 }\n",
+        2,
+    );
+    let diagnostics = client.diagnostics()["diagnostics"].clone();
+    assert_eq!(diagnostics.as_array().unwrap().len(), 1, "{diagnostics}");
+    assert_eq!(diagnostics[0]["code"], "E0063");
+    assert_eq!(
+        diagnostics[0]["message"],
+        "the project file contains only the `project` declaration\n\
+         not part of the `project` declaration"
+    );
+    assert_eq!(diagnostics[0]["range"], range((1, 0), (1, 8)));
+    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+}
+
+#[test]
+fn a_project_bs_below_the_sources_of_a_project_is_a_module() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(root.join("project.bs"), "project root;\n").unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    let uri = format!("file://{}/src/project.bs", root.display());
+    let mut client = Client::initialized(Some(&["utf-16"]));
+    // As a module, the `project` declaration is `E0063` and a function is
+    // a symbol (record 0028, Q3).
+    let text = "project root;\n\nfunction helper() ~> I32 {\n    0\n}\n";
+    client.open(&uri, text, 1);
+    let diagnostics = client.diagnostics()["diagnostics"].clone();
+    assert_eq!(diagnostics.as_array().unwrap().len(), 1, "{diagnostics}");
+    assert_eq!(diagnostics[0]["code"], "E0063");
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("a `project` declaration is only allowed in `project.bs`"),
+        "{diagnostics}"
+    );
+    let response = client.document_symbols(&uri);
+    let symbols = response.response_result.unwrap();
+    assert_eq!(symbols[0]["name"], "helper", "{symbols}");
+    // The project's own file is a project file.
+    let project_uri = format!("file://{}/project.bs", root.display());
+    client.open(&project_uri, "project root;\n", 1);
+    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
+}
+
 /// The reference program of Milestone 3b, `examples/reflect.bs`: a class
 /// with two fields and a compile-time block that injects a static function.
 const REFLECT: &str = include_str!("../../../examples/reflect.bs");

@@ -6,7 +6,7 @@ use gen_lsp_types::{self as lsp, Notification as _, Request as _};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 
 use crate::position::PositionEncoding;
-use crate::{ExitStatus, ServerError, convert};
+use crate::{ExitStatus, ServerError, convert, kind};
 
 /// Method of the `initialize` request.
 const INITIALIZE: &str = lsp::InitializeRequest::METHOD.as_str();
@@ -245,9 +245,10 @@ impl<'a> Server<'a> {
         };
         let item = params.text_document;
         let id = DocumentId::new(item.uri.0.clone());
+        let kind = kind::document_kind(&item.uri.0);
         let opened = self
             .documents
-            .open(id, &item.text, DocumentVersion::new(item.version))
+            .open_as(id, kind, &item.text, DocumentVersion::new(item.version))
             .map(|document| {
                 let diagnostics = convert::diagnostics(document, &item.uri, self.encoding);
                 (diagnostics, document.version())

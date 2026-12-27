@@ -7,15 +7,15 @@
 //! ([`backseat_syntax::parse_with_splices`]). If they parse as a source file without
 //! diagnostics, they are declarations, and they are formatted by the rules of a file, one level
 //! deeper than the line that opens the literal, with the `` }` `` on its own line at that
-//! line's level; contents without any element give `` `{ }` ``. Contents with an import, which
-//! the formatter does not format yet, are kept as written. Otherwise, if they parse as
+//! line's level; contents without any element give `` `{ }` ``. Imports among them are formatted
+//! and sorted like those of a file (decision 0025, §18). Otherwise, if they parse as
 //! class members without diagnostics, they are formatted by the rules of a class body, at the
 //! same level (decision 0020, §12). Anything else (a fragment such as `` `{ PORT }` ``, contents
 //! with syntax errors, a splice in another position) is kept as written, except that line
 //! endings become LF and trailing whitespace is removed from its lines (§2). Nothing is
 //! executed, and the splices are not evaluated.
 
-use backseat_syntax::{Fragment, SyntaxKind, SyntaxNode};
+use backseat_syntax::{Fragment, SyntaxNode};
 
 use crate::class;
 use crate::input::{Element, Input};
@@ -64,12 +64,7 @@ impl<'a> Literal<'a> {
     pub(crate) fn new(input: &Input<'a>, element: &Element<'a>, depth: usize) -> Self {
         let parse = |text: &str, fragment: Fragment| {
             let parse = backseat_syntax::parse_with_splices(input.file(), text, fragment).ok()?;
-            let root = parse.syntax();
-            // Imports are not formatted yet (#393), so contents with one are kept as written.
-            let imports = root
-                .children()
-                .any(|node| node.kind() == SyntaxKind::ImportDecl);
-            (parse.diagnostics().is_empty() && !imports).then_some(root)
+            parse.diagnostics().is_empty().then(|| parse.syntax())
         };
         let parsed = element
             .text
@@ -131,8 +126,8 @@ impl<'a> Literal<'a> {
                     let items = plan::plan_members(&input, root, &[]);
                     class::write_members(&mut nested, &items, 0, None);
                 } else {
-                    let items = plan::plan(&input, root, &[]);
-                    crate::write_items(&mut nested, &items);
+                    let plan = plan::plan(&input, root, &[]);
+                    crate::write_items(&mut nested, &plan);
                 }
                 writer.append(&nested);
                 writer.line_break(level, false);

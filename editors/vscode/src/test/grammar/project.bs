@@ -1,0 +1,8 @@
+// SYNTAX TEST "source.backseat" "a project file, project.bs"
+
+// The project.
+// <--------------- comment.line.double-slash.backseat
+project shapes_demo; /* the name */
+// <------- keyword.other.project.backseat
+//      ^^^^^^^^^^^ - keyword
+//                   ^^^^^^^^^^^^^^ comment.block.backseat

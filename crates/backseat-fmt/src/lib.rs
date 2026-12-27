@@ -1,6 +1,7 @@
 //! The source formatter of the Backseat language: [`format()`] turns a source text into its
 //! formatted text, following decision record 0008 (`docs/decisions/0008-formatting-rules.md`),
-//! which is authoritative.
+//! which is authoritative, and [`format_project_file()`] does the same for a project file,
+//! `project.bs` (decision 0025, §18).
 //!
 //! The formatter works on the lossless CST of `backseat-syntax`, runs no semantic analysis and
 //! builds without LLVM. It has no configuration.
@@ -57,6 +58,26 @@
 //!   statement on its own line at the body's indentation, the tail expression on its own line;
 //!   a blank line after a statement is kept as exactly one. Comments inside these constructs
 //!   are in continuation positions, as in a header.
+//! - Imports (decision 0025, §18): `import shapes::Point;` with no spaces around `::` and
+//!   none before `;`, one import per line, no blank lines between imports and exactly one
+//!   blank line after the last import, before the first declaration or comment that follows
+//!   it. The imports are **sorted by path** in the module-path order of decision 0025, §13
+//!   (segment by segment, each by Unicode scalar values, a prefix first; all segments count,
+//!   the declaration's name included); equal paths keep their order. Comments move with the
+//!   imports: the comments before an import, after the previous import and its trailing
+//!   comments, move with it without blank lines; trailing comments stay on their import's
+//!   line; comments inside an import are continuation positions. The comments before the
+//!   first import up to the last blank line before it are a **file header**, which stays at
+//!   the top, followed by exactly one blank line. The imports are not sorted, only formatted
+//!   in place, if any import of the file is erroneous (R9.22), or if a verbatim region lies
+//!   among them or directly follows the last one on its line.
+//! - `export` (decision 0025, §18) stays on the declaration's line, separated by one space:
+//!   `export function count() ~> I32 {`; comments between `export` and the next keyword are
+//!   continuation positions, as inside a header. Qualified names such as
+//!   `geometry::shapes::area()` and `p: shapes::Point;` have no spaces around `::`.
+//! - Project files ([`format_project_file()`]): `project shapes_demo;` on one line, with
+//!   comments and blank lines by the rules of a file; an erroneous declaration is kept
+//!   verbatim.
 //! - Comments keep their position: own-line comments are re-indented, trailing comments follow
 //!   their code after one space, inline comments get one space on each side. A comment after
 //!   `{` (or after the `(` of a call with arguments) moves to the next line; an inline comment
@@ -74,8 +95,9 @@
 //!
 //! # Syntax errors
 //!
-//! Only declarations (functions, extern declarations, compile-time blocks and classes) without
-//! lexical or syntax diagnostics are formatted. A declaration is erroneous if a label of a
+//! Only declarations (functions, extern declarations, compile-time blocks, classes, imports
+//! and the `project` declaration of a project file) without lexical or syntax diagnostics are
+//! formatted. A declaration is erroneous if a label of a
 //! diagnostic overlaps it or its leading comments (the own-line comments directly above it, up
 //! to a blank line). Erroneous declarations, stray tokens and comments with a diagnostic outside
 //! declarations are kept byte-for-byte together with the whitespace around them, in **verbatim
@@ -95,9 +117,11 @@
 //! - **Output form** of an input without errors: LF line endings, no trailing whitespace, no
 //!   tab outside comments and outside literal contents kept as written.
 //! - **Tokens:** the non-trivia tokens of `fmt` are those of `x`, except for `,` tokens added
-//!   before the `)` of split argument and parameter lists.
+//!   before the `)` of split argument and parameter lists, and for the order of the imports,
+//!   each of which moves as a whole when the imports are sorted.
 //! - **Comments:** the comment texts are unchanged except for whitespace at the ends of lines
-//!   and at the starts of lines after the first.
+//!   and at the starts of lines after the first; their order changes only where they move with
+//!   sorted imports. Sorting a sorted import section changes nothing.
 //! - **Verbatim regions** of `x` occur unchanged and in order in `fmt`, and the diagnostics of
 //!   `fmt` have the same messages as those of `x`.
 //! - **No panics.**
@@ -122,6 +146,7 @@
 
 mod class;
 mod function;
+mod imports;
 mod input;
 mod literal;
 mod plan;
@@ -131,8 +156,10 @@ use backseat_base::{FileId, TextRange};
 use backseat_diagnostics::Diagnostics;
 pub use backseat_syntax::TextTooLargeError;
 
+use backseat_syntax::SyntaxNode;
+
 use crate::input::Input;
-use crate::plan::Item;
+use crate::plan::{FilePlan, Item};
 use crate::writer::{Gap, GapItem, Writer};
 
 /// The result of formatting a source text: the formatted text, the lexical and syntax
@@ -175,7 +202,7 @@ impl Formatted {
     }
 }
 
-/// Formats `text`, the source text of `file` (decision 0008).
+/// Formats `text`, the source text of `file` (decision 0008): a module or a single file.
 ///
 /// `file` is only used for the spans of the returned diagnostics.
 ///
@@ -185,57 +212,172 @@ impl Formatted {
 /// bytes).
 pub fn format(file: FileId, text: &str) -> Result<Formatted, TextTooLargeError> {
     let parse = backseat_syntax::parse(file, text)?;
-    let root = parse.syntax();
-    let input = Input::new(file, text, &root, 0);
-    let items = plan::plan(&input, &root, parse.diagnostics().as_slice());
+    Ok(format_parse(
+        file,
+        text,
+        &parse.syntax(),
+        parse.diagnostics(),
+    ))
+}
+
+/// Formats `text`, the source text of the project file `file` (`project.bs`, decision 0025).
+///
+/// The text is parsed with [`backseat_syntax::parse_project_file`] and formatted by §18:
+/// `project shapes_demo;` on one line, with comments and blank lines by the rules of a file.
+///
+/// `file` is only used for the spans of the returned diagnostics.
+///
+/// # Errors
+///
+/// Returns [`TextTooLargeError`] if `text` is too large to be parsed (more than `u32::MAX`
+/// bytes).
+pub fn format_project_file(file: FileId, text: &str) -> Result<Formatted, TextTooLargeError> {
+    let parse = backseat_syntax::parse_project_file(file, text, None)?;
+    Ok(format_parse(
+        file,
+        text,
+        &parse.syntax(),
+        parse.diagnostics(),
+    ))
+}
+
+/// Formats `text`, the source text of `file`, whose CST is rooted at `root`, given its lexical
+/// and syntax diagnostics.
+fn format_parse(
+    file: FileId,
+    text: &str,
+    root: &SyntaxNode,
+    diagnostics: &Diagnostics,
+) -> Formatted {
+    let input = Input::new(file, text, root, 0);
+    let plan = plan::plan(&input, root, diagnostics.as_slice());
     let mut verbatim_regions = Vec::new();
-    plan::verbatim_regions(&items, &mut verbatim_regions);
-    Ok(Formatted {
-        text: write_file(&input, &items),
-        diagnostics: parse.diagnostics().clone(),
+    plan::verbatim_regions(&plan.items, &mut verbatim_regions);
+    Formatted {
+        text: write_file(&input, &plan),
+        diagnostics: diagnostics.clone(),
         verbatim_regions,
-    })
+    }
 }
 
 /// Writes the top-level items of a file (decision 0008, §2, §3 and §7).
-fn write_file(input: &Input<'_>, items: &[Item]) -> String {
+fn write_file(input: &Input<'_>, plan: &FilePlan) -> String {
     let mut writer = Writer::new(input);
-    let ends_verbatim = matches!(items.last(), Some(Item::Verbatim(_)));
-    write_items(&mut writer, items);
+    let ends_verbatim = matches!(plan.items.last(), Some(Item::Verbatim(_)));
+    write_items(&mut writer, plan);
     if writer.is_empty() || !ends_verbatim {
         writer.final_newline();
     }
     writer.finish()
 }
 
+/// What was written last by [`write_items`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Previous {
+    /// Nothing: the start of the file.
+    Start,
+    /// An import.
+    Import,
+    /// Another declaration.
+    Declaration,
+}
+
 /// Writes the top-level items of a file or of the contents of a token-sequence literal, without
-/// a final newline (decision 0008, §3 and §7).
-pub(crate) fn write_items(writer: &mut Writer<'_, '_>, items: &[Item]) {
+/// a final newline (decision 0008, §3 and §7; decision 0025, §18).
+pub(crate) fn write_items(writer: &mut Writer<'_, '_>, plan: &FilePlan) {
     let input = writer.input();
+    let mut previous = Previous::Start;
+    let mut rest = plan.items.as_slice();
+    if let Some(section) = imports::section(input, &plan.items) {
+        rest = plan.items.get(section.end()..).unwrap_or_default();
+        // A verbatim region directly after the section continues the line of the last import
+        // in the input (with stray tokens such as `/`), so that import stays last.
+        let sort = plan.sort_imports && !matches!(rest.first(), Some(Item::Verbatim(_)));
+        imports::write_section(writer, section, sort);
+        previous = Previous::Import;
+    }
     // The comments and verbatim regions since the last declaration or the start of the file.
     let mut pending: Vec<GapItem> = Vec::new();
-    // Whether the last declaration has been written, or `false` at the start of the file.
-    let mut after_declaration = false;
-    for item in items {
+    for item in rest {
         match item {
             Item::Comment(index) => pending.push(GapItem::Comment(*index)),
             Item::Verbatim(range) => pending.push(GapItem::Verbatim(*range)),
             Item::Declaration(declaration) => {
-                let has_verbatim = pending
-                    .iter()
-                    .any(|item| matches!(item, GapItem::Verbatim(_)));
-                let gap = if after_declaration && !has_verbatim {
-                    Gap::between_declarations(0)
-                } else {
-                    Gap::free(0, 0)
-                };
                 let y_newlines = input.newlines_before(*declaration.elements.start());
-                writer.gap(&pending, y_newlines, !after_declaration, &gap);
+                write_gap(
+                    writer,
+                    &pending,
+                    y_newlines,
+                    previous,
+                    declaration.is_import(),
+                );
                 pending.clear();
                 function::write_declaration(writer, declaration);
-                after_declaration = true;
+                previous = if declaration.is_import() {
+                    Previous::Import
+                } else {
+                    Previous::Declaration
+                };
             }
         }
     }
-    writer.gap(&pending, None, !after_declaration, &Gap::free(0, 0));
+    let has_verbatim = pending
+        .iter()
+        .any(|item| matches!(item, GapItem::Verbatim(_)));
+    if previous == Previous::Import && !has_verbatim {
+        after_imports(writer, &pending, None);
+    } else {
+        writer.gap(
+            &pending,
+            None,
+            previous == Previous::Start,
+            &Gap::free(0, 0),
+        );
+    }
+}
+
+/// Writes the gap `pending` after `previous` and before a declaration, an import if `import`,
+/// whose first element has `y_newlines` line breaks before it.
+fn write_gap(
+    writer: &mut Writer<'_, '_>,
+    pending: &[GapItem],
+    y_newlines: Option<usize>,
+    previous: Previous,
+    import: bool,
+) {
+    let has_verbatim = pending
+        .iter()
+        .any(|item| matches!(item, GapItem::Verbatim(_)));
+    match previous {
+        Previous::Start => writer.gap(pending, y_newlines, true, &Gap::free(0, 0)),
+        _ if has_verbatim => writer.gap(pending, y_newlines, false, &Gap::free(0, 0)),
+        Previous::Import if import => {
+            writer.gap(pending, y_newlines, false, &Gap::between_imports());
+        }
+        Previous::Import => after_imports(writer, pending, y_newlines),
+        Previous::Declaration => {
+            writer.gap(pending, y_newlines, false, &Gap::between_declarations(0));
+        }
+    }
+}
+
+/// Writes the comments `pending` after the last import, before a declaration whose first
+/// element has `y_newlines` line breaks before it or before the end of the file if `None`
+/// (decision 0025, §18): the trailing comments of the import stay on its line, and exactly one
+/// blank line follows, before the first declaration or comment.
+fn after_imports(writer: &mut Writer<'_, '_>, pending: &[GapItem], y_newlines: Option<usize>) {
+    let input = writer.input();
+    let trailing = pending
+        .iter()
+        .take_while(|item| {
+            matches!(item, GapItem::Comment(index) if input.newlines_before(*index) == Some(0))
+        })
+        .count();
+    let (trailing, rest) = pending.split_at(trailing);
+    writer.gap(trailing, None, false, &Gap::free_without_blank_lines());
+    if rest.is_empty() && y_newlines.is_none() {
+        return;
+    }
+    writer.line_break(0, true);
+    writer.gap(rest, y_newlines, true, &Gap::free(0, 0));
 }

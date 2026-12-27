@@ -147,6 +147,29 @@ impl Gap {
         }
     }
 
+    /// The gap between two imports (decision 0025, §18): a line break, and no blank lines, also
+    /// not next to comments.
+    pub(crate) const fn between_imports() -> Self {
+        Self {
+            layout: Layout::Break {
+                level: 0,
+                blank: false,
+                comment_lines: false,
+            },
+            keep_blank_lines: false,
+            ..Self::free(0, 0)
+        }
+    }
+
+    /// A gap like [`Gap::free`] at level `0` in which blank lines are removed: the comments that
+    /// move with an import and its trailing comments (decision 0025, §18).
+    pub(crate) const fn free_without_blank_lines() -> Self {
+        Self {
+            keep_blank_lines: false,
+            ..Self::free(0, 0)
+        }
+    }
+
     /// The indentation level of the second token if it starts a line.
     const fn y_level(&self) -> usize {
         match self.layout {

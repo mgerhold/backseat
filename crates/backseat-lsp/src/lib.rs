@@ -49,6 +49,20 @@
 //! - `textDocument/didClose` closes the document and publishes an empty
 //!   list, which clears its diagnostics in the editor.
 //!
+//! **Project files** (decision 0025, §19): a document whose URI is a
+//! `file:` URI of a file named `project.bs` is opened as a project file
+//! ([`DocumentKind::ProjectFile`](backseat_ide::DocumentKind)): it is parsed
+//! with the project-file entry, so its syntax diagnostics are those of
+//! `backseat check`, it has no document symbols, and it is formatted with
+//! the project-file entry of the formatter. A `project.bs` below the `src/`
+//! directory of a project (a directory `src` among its ancestors whose
+//! parent holds a `project.bs` on disk) is the module `project` of that
+//! project instead (record 0028, Q3), and is opened as a source file like
+//! every other document, including those of other schemes such as
+//! `untitled:`. The kind is decided when the document is opened. How the
+//! server finds the project of a document and semantic diagnostics across
+//! files are record 0028's (Milestone 3c.3).
+//!
 //! A notification that the document store rejects (opening a document that
 //! is already open, changing or closing one that is not open, a change
 //! whose version is not greater than the current one), or whose parameters
@@ -78,6 +92,9 @@
 //! fields (kind `Field`) and static functions (kind `Function`) in member
 //! order. A symbol without children (a function, a field, or a class
 //! without fields and static functions) has no `children` property.
+//! Imports and the `project` declaration are not symbols; an exported
+//! declaration is a symbol without a marker, whose range starts at
+//! `export`.
 //! Compile-time blocks, anonymous classes and injected members are not
 //! symbols; see `backseat-ide`. The full span of a declaration becomes its
 //! `range` (for an extern declaration from `unsafe` to `;`, for a class
@@ -93,7 +110,8 @@
 //!
 //! `textDocument/formatting` (decision 0018, §4) formats the open document
 //! with the formatting service of `backseat-ide`, which gives exactly the
-//! result of `backseat fmt` for the same text (decision 0008), also for a
+//! result of `backseat fmt` for the same text (decision 0008, with the
+//! sorted imports of decision 0025, §18), also for a
 //! document with syntax errors, whose erroneous parts stay verbatim. The
 //! answer is one `TextEdit` that replaces the whole document, from the
 //! start to the end of its current text (with the end position in the
@@ -151,6 +169,7 @@
 //! ```
 
 mod convert;
+mod kind;
 mod position;
 mod server;
 
