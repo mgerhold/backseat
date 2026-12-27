@@ -8,6 +8,8 @@ This record amends [decision 0024](0024-milestone-3c-plan.md) (§8, §9, §10, �
 
 Amended 2026-12-27 (by [decision 0027](0027-dependency-tracking-and-invalidation.md), [#382](https://github.com/mgerhold/backseat/issues/382), *accepted* 2026-12-27): the code a hook run requested, whose diagnostics are kept ([§9](#9-names-and-reports-of-hook-runs)), is the set of derived results that the run read, from its own dependency record; hook injections are member edits that change only the member slot and the member list of `T` ([decision 0027 §4](0027-dependency-tracking-and-invalidation.md#4-events), [§9](0027-dependency-tracking-and-invalidation.md#9-kept-diagnostics)). The other rules of this record stay valid.
 
+Amended 2026-12-27 (by [decision 0028](0028-ide-semantic-services.md), [#395](https://github.com/mgerhold/backseat/issues/395), *accepted* 2026-12-27): hover and go-to-definition on hook-injected members ([§15](#15-formatting-and-editor)) are decided: hover names the hook run by its unit name (``injected by `shapes::Point::hook@7:5` (`derive::add_fields`) ``) with a link to the `inject` call, and a class lists its members with their origins; go-to-definition leads to the member's name tokens in the literal, the splice or the `inject` call ([decision 0028 §8](0028-ide-semantic-services.md#8-hover), [§9](0028-ide-semantic-services.md#9-go-to-definition)).
+
 ## Context
 
 Decision 0024 fixes the scope of Milestone 3c.2: at most one `init { … }` per module; all initializations run before any processing, in a fixed order, and may only register hooks: no `inject`, no capabilities ([§8](0024-milestone-3c-plan.md#8-initialization)); one event, "class complete"; a handler is a function `(T: Type) ~> Unit`, registered in `init` and in module-level blocks for the module's own classes, with the provisional intrinsic `on_class_complete(handler)`; hooks run in registration order, each in its own transaction ([§9](0024-milestone-3c-plan.md#9-hooks)); edit ownership is an implicit rule of the host ([§10](0024-milestone-3c-plan.md#10-edit-ownership)). An initialization may name handlers of other modules without constructing them (review of PR #367, [§8](0024-milestone-3c-plan.md#8-initialization)). The acceptance criterion is **C9**: "Module initialization precedes ordinary processing and hooks execute in registration order for future events only."
@@ -193,6 +195,8 @@ Spellings are illustrative; the implementing tasks choose them and the snapshots
 - **TextMate grammar** (owner, defaults): `init` as a keyword; `on_class_complete` as a built-in function, like `inject`.
 - **Document symbols** (owner, defaults): `init` is not a document symbol; neither are registrations.
 - Hover and go-to-definition on hook-injected members are record 0028's (decision 0024 §12).
+
+  *Accepted 2026-12-27:* decided by [decision 0028 §8](0028-ide-semantic-services.md#8-hover) and [§9](0028-ide-semantic-services.md#9-go-to-definition).
 
 ### 16. Diagnostics
 

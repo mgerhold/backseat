@@ -14,6 +14,8 @@ Amended 2026-12-15 (by [decision 0016](0016-token-sequences-and-inject.md), [#19
 
 Amended 2026-12-27 (by [decision 0026](0026-initialization-hooks-and-edit-ownership.md), [#377](https://github.com/mgerhold/backseat/issues/377), *accepted* 2026-12-27): a capability intrinsic in an initialization is `E0045` statically, also when the policy grants the capability, with the note ``initializations are granted nothing`` and no help ([§10](#10-diagnostics); [decision 0026 §2](0026-initialization-hooks-and-edit-ownership.md#2-what-an-initialization-contains)). The other rules of this record stay valid.
 
+Amended 2026-12-27 (by [decision 0028](0028-ide-semantic-services.md), [#395](https://github.com/mgerhold/backseat/issues/395), *accepted* 2026-12-27): the language server depends on sema through `backseat-ide`, so the statement of [§9](#9-driver-api) "the language server does not depend on sema" is superseded; the server still grants nothing: its policy has an empty grant set and its database sema's empty environment, so a compile-time `read_env` is `E0045` even when the variable is set in the server's process environment. In the language server, the note of `E0045` ([§10](#10-diagnostics)) is "the language server grants no capabilities", without a help; the CLI's note and help are unchanged ([decision 0028 §7](0028-ide-semantic-services.md#7-the-execution-policy-of-the-server), [§13](0028-ide-semantic-services.md#13-the-dependency-boundary)).
+
 Rules marked **provisional** apply to Milestone 3a only; the general capability API and effect taxonomy remain open ([language design record §25.2](../language/language-design-decisions.md#252-syntax-or-library-api-details-that-can-be-refined-during-development)).
 
 ## Context
@@ -334,6 +336,8 @@ pub fn evaluate(host: &dyn Host, entry: Rc<Function>, policy: &ExecutionPolicy)
 ### 9. Driver API
 
 - **Grants** (owner): through `Compilation::set_execution_policy(ExecutionPolicy { capabilities, .. })` only, which starts a new revision (decision 0011 §2). There is **no new driver method for grants** and **no CLI flag**; `backseat check`, `build`, `dump` and `fmt` use the default policy and grant nothing, and the language server does not depend on sema.
+
+  *Accepted 2026-12-27:* superseded for the language server by [decision 0028 §13](0028-ide-semantic-services.md#13-the-dependency-boundary): it depends on sema and grants nothing ([§7](0028-ide-semantic-services.md#7-the-execution-policy-of-the-server)).
 
   ```rust
   let mut compilation = Compilation::load("port.bs")?;
