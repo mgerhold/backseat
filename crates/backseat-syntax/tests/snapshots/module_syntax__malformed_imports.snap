@@ -1,0 +1,29 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(&format!(\"import ;\\nimport a::;\\nimport a b;\\nimport a::b\\nimport c::d\\n{MAIN}import \\\n         a::{{b\\n{MAIN}import a::* `{{ ; }}` ;\\nimport a\"))"
+---
+[E0021] expected a name, found `;` @ 1:8 ";"
+  label: expected a name
+[E0021] expected a name, found `;` @ 2:11 ";"
+  label: expected a name
+[E0021] expected `::` or `;`, found `b` @ 3:10 "b"
+  label: expected `::` or `;`
+[E0021] expected `::` or `;`, found `import` @ 4:12 ""
+  label: expected `::` or `;`
+[E0021] expected `::` or `;`, found `function` @ 5:12 ""
+  label: expected `::` or `;`
+[E0021] imports must come before the declarations of a file @ 7:1 "import"
+  label: import after a declaration
+  help: move the import before the first declaration
+[E0023] import groups are not supported yet @ 7:11 "{"
+  label: not supported yet
+[E0021] imports must come before the declarations of a file @ 9:1 "import"
+  label: import after a declaration
+  help: move the import before the first declaration
+[E0023] glob imports are not supported yet @ 9:11 "*"
+  label: not supported yet
+[E0021] imports must come before the declarations of a file @ 10:1 "import"
+  label: import after a declaration
+  help: move the import before the first declaration
+[E0021] expected `::` or `;`, found end of file @ 10:9 ""
+  label: expected `::` or `;`

@@ -1,0 +1,100 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "render(&format!(\"export 42 x\\nexport export function f() ~> I32 {{ 0 }}\\nexport export export 1\\n\\\n         export }}\\nexport $(x)\\n{MAIN}export\"))"
+---
+SourceFile@0..131
+  ErrorNode@0..11
+    ExportKw@0..6 "export"
+    Whitespace@6..7 " "
+    IntLiteral@7..9 "42"
+    Whitespace@9..10 " "
+    Ident@10..11 "x"
+  Whitespace@11..12 "\n"
+  ErrorNode@12..18
+    ExportKw@12..18 "export"
+  Whitespace@18..19 " "
+  Function@19..51
+    ExportKw@19..25 "export"
+    Whitespace@25..26 " "
+    FunctionKw@26..34 "function"
+    Whitespace@34..35 " "
+    Ident@35..36 "f"
+    ParameterList@36..38
+      LParen@36..37 "("
+      RParen@37..38 ")"
+    Whitespace@38..39 " "
+    ReturnType@39..45
+      Arrow@39..41 "~>"
+      Whitespace@41..42 " "
+      TypeName@42..45
+        Ident@42..45 "I32"
+    Whitespace@45..46 " "
+    Block@46..51
+      LBrace@46..47 "{"
+      TokenGroup@47..50
+        Whitespace@47..48 " "
+        Literal@48..49
+          IntLiteral@48..49 "0"
+        Whitespace@49..50 " "
+      RBrace@50..51 "}"
+  Whitespace@51..52 "\n"
+  ErrorNode@52..74
+    ExportKw@52..58 "export"
+    Whitespace@58..59 " "
+    ExportKw@59..65 "export"
+    Whitespace@65..66 " "
+    ExportKw@66..72 "export"
+    Whitespace@72..73 " "
+    IntLiteral@73..74 "1"
+  Whitespace@74..75 "\n"
+  ErrorNode@75..83
+    ExportKw@75..81 "export"
+    Whitespace@81..82 " "
+    RBrace@82..83 "}"
+  Whitespace@83..84 "\n"
+  ErrorNode@84..95
+    ExportKw@84..90 "export"
+    Whitespace@90..91 " "
+    SpliceOpen@91..93 "$("
+    Ident@93..94 "x"
+    RParen@94..95 ")"
+  Whitespace@95..96 "\n"
+  Function@96..124
+    FunctionKw@96..104 "function"
+    Whitespace@104..105 " "
+    Ident@105..109 "main"
+    ParameterList@109..111
+      LParen@109..110 "("
+      RParen@110..111 ")"
+    Whitespace@111..112 " "
+    ReturnType@112..118
+      Arrow@112..114 "~>"
+      Whitespace@114..115 " "
+      TypeName@115..118
+        Ident@115..118 "I32"
+    Whitespace@118..119 " "
+    Block@119..124
+      LBrace@119..120 "{"
+      TokenGroup@120..123
+        Whitespace@120..121 " "
+        Literal@121..122
+          IntLiteral@121..122 "0"
+        Whitespace@122..123 " "
+      RBrace@123..124 "}"
+  Whitespace@124..125 "\n"
+  ErrorNode@125..131
+    ExportKw@125..131 "export"
+--- diagnostics ---
+[E0021] expected a declaration after `export`, found `42` @ 1:8 "42"
+  label: expected a declaration
+[E0021] expected a declaration after `export`, found `export` @ 2:7 ""
+  label: expected a declaration
+[E0021] expected a declaration after `export`, found `export` @ 3:7 ""
+  label: expected a declaration
+[E0021] expected a declaration after `export`, found `}` @ 4:8 "}"
+  label: expected a declaration
+[E0021] unexpected `$(` @ 5:8 "$("
+  label: not inside a token sequence
+  help: a splice `$(…)` is only allowed inside a token-sequence literal
+[E0021] expected a declaration after `export`, found end of file @ 7:7 ""
+  label: expected a declaration

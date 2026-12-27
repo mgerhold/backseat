@@ -1,0 +1,12 @@
+# `export` comes first (decision 0025 §8, §21): after `unsafe` it is `E0021` with the help to write
+# it first, and the declaration is parsed as if it were.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `extern`, found `export`"
+line = 1
+column = 8

@@ -1,0 +1,35 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: render(text)
+---
+SourceFile@0..53
+  ExternDecl@0..53
+    UnsafeKw@0..6 "unsafe"
+    Whitespace@6..7 " "
+    ExportKw@7..13 "export"
+    Whitespace@13..14 " "
+    ExternKw@14..20 "extern"
+    Whitespace@20..21 " "
+    FunctionKw@21..29 "function"
+    Whitespace@29..30 " "
+    Ident@30..37 "putchar"
+    ParameterList@37..45
+      LParen@37..38 "("
+      Parameter@38..44
+        Ident@38..39 "c"
+        Punct@39..40 ":"
+        Whitespace@40..41 " "
+        TypeName@41..44
+          Ident@41..44 "I32"
+      RParen@44..45 ")"
+    Whitespace@45..46 " "
+    ReturnType@46..52
+      Arrow@46..48 "~>"
+      Whitespace@48..49 " "
+      TypeName@49..52
+        Ident@49..52 "I32"
+    Semicolon@52..53 ";"
+--- diagnostics ---
+[E0021] expected `extern`, found `export` @ 1:8 "export"
+  label: expected `extern`
+  help: write `export` first

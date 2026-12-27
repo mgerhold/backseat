@@ -1,0 +1,34 @@
+# The import forms that the syntax stage rejects (decision 0025 §6, §21, Examples, "Unsupported
+# forms"): a glob, an alias, a group and a re-export are `E0023`, each labeled on the first token
+# of the unsupported part; the parser recovers at the `;`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "glob imports are not supported yet"
+line = 1
+column = 16
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "import aliases are not supported yet"
+line = 2
+column = 22
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "import groups are not supported yet"
+line = 3
+column = 16
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "re-exports are not supported yet"
+line = 4
+column = 1

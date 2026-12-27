@@ -1,0 +1,12 @@
+# `export` followed by no declaration (owner, #386): `E0021` on the token after it; the stray
+# tokens are skipped up to the next declaration.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a declaration after `export`, found `42`"
+line = 1
+column = 8

@@ -414,6 +414,8 @@ impl Lexer<'_> {
             "public" => SyntaxKind::PublicKw,
             "private" => SyntaxKind::PrivateKw,
             "protected" => SyntaxKind::ProtectedKw,
+            "import" => SyntaxKind::ImportKw,
+            "export" => SyntaxKind::ExportKw,
             "_" => SyntaxKind::Underscore,
             _ => {
                 if !unicode_normalization::is_nfc(text) {

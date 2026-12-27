@@ -1,0 +1,8 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report_project(\"project ShapesDemo;\", None)"
+---
+[E0055] project `ShapesDemo` must start with a lowercase letter @ 1:9 "ShapesDemo"
+  label: expected a lowercase first letter
+  help: rename it to `shapesDemo`
+name: ShapesDemo "ShapesDemo"

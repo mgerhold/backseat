@@ -1,0 +1,109 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "render(&format!(\"export comptime {{ }}\\nclass A {{\\n    export x: I32;\\n    export function f() ~> I32 {{ \\\n         0 }}\\n    export public comptime {{ }}\\n}}\\n{MAIN}\"))"
+---
+SourceFile@0..148
+  ComptimeBlock@0..19
+    ExportKw@0..6 "export"
+    Whitespace@6..7 " "
+    ComptimeKw@7..15 "comptime"
+    Whitespace@15..16 " "
+    Block@16..19
+      LBrace@16..17 "{"
+      TokenGroup@17..18
+        Whitespace@17..18 " "
+      RBrace@18..19 "}"
+  Whitespace@19..20 "\n"
+  Class@20..118
+    ClassKw@20..25 "class"
+    Whitespace@25..26 " "
+    Ident@26..27 "A"
+    Whitespace@27..28 " "
+    ClassBody@28..118
+      LBrace@28..29 "{"
+      Whitespace@29..34 "\n    "
+      Field@34..48
+        ExportKw@34..40 "export"
+        Whitespace@40..41 " "
+        Ident@41..42 "x"
+        Punct@42..43 ":"
+        Whitespace@43..44 " "
+        TypeName@44..47
+          Ident@44..47 "I32"
+        Semicolon@47..48 ";"
+      Whitespace@48..53 "\n    "
+      Function@53..85
+        ExportKw@53..59 "export"
+        Whitespace@59..60 " "
+        FunctionKw@60..68 "function"
+        Whitespace@68..69 " "
+        Ident@69..70 "f"
+        ParameterList@70..72
+          LParen@70..71 "("
+          RParen@71..72 ")"
+        Whitespace@72..73 " "
+        ReturnType@73..79
+          Arrow@73..75 "~>"
+          Whitespace@75..76 " "
+          TypeName@76..79
+            Ident@76..79 "I32"
+        Whitespace@79..80 " "
+        Block@80..85
+          LBrace@80..81 "{"
+          TokenGroup@81..84
+            Whitespace@81..82 " "
+            Literal@82..83
+              IntLiteral@82..83 "0"
+            Whitespace@83..84 " "
+          RBrace@84..85 "}"
+      Whitespace@85..90 "\n    "
+      ComptimeBlock@90..116
+        ExportKw@90..96 "export"
+        Whitespace@96..97 " "
+        PublicKw@97..103 "public"
+        Whitespace@103..104 " "
+        ComptimeKw@104..112 "comptime"
+        Whitespace@112..113 " "
+        Block@113..116
+          LBrace@113..114 "{"
+          TokenGroup@114..115
+            Whitespace@114..115 " "
+          RBrace@115..116 "}"
+      Whitespace@116..117 "\n"
+      RBrace@117..118 "}"
+  Whitespace@118..119 "\n"
+  Function@119..147
+    FunctionKw@119..127 "function"
+    Whitespace@127..128 " "
+    Ident@128..132 "main"
+    ParameterList@132..134
+      LParen@132..133 "("
+      RParen@133..134 ")"
+    Whitespace@134..135 " "
+    ReturnType@135..141
+      Arrow@135..137 "~>"
+      Whitespace@137..138 " "
+      TypeName@138..141
+        Ident@138..141 "I32"
+    Whitespace@141..142 " "
+    Block@142..147
+      LBrace@142..143 "{"
+      TokenGroup@143..146
+        Whitespace@143..144 " "
+        Literal@144..145
+          IntLiteral@144..145 "0"
+        Whitespace@145..146 " "
+      RBrace@146..147 "}"
+  Whitespace@147..148 "\n"
+--- diagnostics ---
+[E0023] exporting compile-time blocks is not supported yet @ 1:1 "export"
+  label: not supported yet
+[E0023] class members cannot be exported @ 3:5 "export"
+  label: not supported yet
+[E0023] class members cannot be exported @ 4:5 "export"
+  label: not supported yet
+[E0023] class members cannot be exported @ 5:5 "export"
+  label: not supported yet
+[E0023] access modifiers are not supported yet @ 5:12 "public"
+  label: not supported yet
+  help: members are private by default once classes have instances; remove `public`

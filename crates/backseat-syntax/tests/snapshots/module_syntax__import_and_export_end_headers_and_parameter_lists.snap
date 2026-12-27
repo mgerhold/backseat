@@ -1,0 +1,18 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(\"function f(x: I32\\nimport a::b;\\nfunction g() ~> I32\\nexport function h() ~> I32 { 0 }\\n\\\n         function i(x: Box(I32\\nexport class A { }\\nunsafe extern function j(\\nimport c::d;\\n\")"
+---
+[E0021] expected `)`, found `import` @ 1:18 ""
+  label: expected `)`
+[E0021] imports must come before the declarations of a file @ 2:1 "import"
+  label: import after a declaration
+  help: move the import before the first declaration
+[E0021] expected `{`, found `export` @ 3:20 ""
+  label: expected `{`
+[E0021] expected `)`, found `export` @ 5:22 ""
+  label: expected `)`
+[E0021] expected `)`, found `import` @ 7:26 ""
+  label: expected `)`
+[E0021] imports must come before the declarations of a file @ 8:1 "import"
+  label: import after a declaration
+  help: move the import before the first declaration

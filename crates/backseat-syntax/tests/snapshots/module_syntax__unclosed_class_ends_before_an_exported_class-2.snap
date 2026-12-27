@@ -1,0 +1,12 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(\"function f(x: class { a: I32;\\nexport class B { }\\nfunction g() ~> I32 { pick(class { \\\n         b: I32;\\nexport class C { }\\n\")"
+---
+[E0022] unclosed `{` @ 1:21 "{"
+  label: this `{` is never closed
+  note: the class ends before the next `class` or at the end of the file
+  help: add a `}` that closes the class
+[E0022] unclosed `{` @ 3:34 "{"
+  label: this `{` is never closed
+  note: the class ends before the next `class` or at the end of the file
+  help: add a `}` that closes the class

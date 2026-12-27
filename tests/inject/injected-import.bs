@@ -1,0 +1,9 @@
+comptime {
+    inject(`{
+        import shapes::Point;
+    }`);
+}
+
+function main() ~> I32 {
+    0
+}

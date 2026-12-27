@@ -273,6 +273,14 @@ cases! {
     class_members_with_comments:
         "function f() ~> TokenSequence { `{ // fields\n a: I32;\n\n\n b: I32; comptime { } }` }"
         => "function f() ~> TokenSequence {\n    `{\n        // fields\n        a: I32;\n\n        b: I32;\n\n        comptime { }\n    }`\n}\n";
+    /// Contents with an import, which is not formatted yet, are kept as written (#386).
+    import_in_a_literal_is_kept:
+        "comptime {\n    inject(`{\n        import shapes::Point;\n    }`);\n}\n"
+        => "comptime {\n    inject(`{\n        import shapes::Point;\n    }`);\n}\n";
+    /// An exported declaration in a literal is formatted.
+    exported_declaration_in_a_literal:
+        "function f() ~> TokenSequence { `{ export   function g() ~> I32 { 1 } }` }"
+        => "function f() ~> TokenSequence {\n    `{\n        export function g() ~> I32 {\n            1\n        }\n    }`\n}\n";
     /// A class declaration in a literal is formatted as a declaration.
     class_declaration_in_a_literal:
         "function f() ~> TokenSequence { `{ class P { x: I32; function f() ~> I32 { 1 } } }` }"
