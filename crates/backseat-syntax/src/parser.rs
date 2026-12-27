@@ -439,6 +439,13 @@ impl ProjectParse {
         self.parse.diagnostics()
     }
 
+    /// The CST and the diagnostics as a [`Parse`], whose root is the
+    /// [`SyntaxKind::ProjectFile`] node.
+    #[must_use]
+    pub const fn as_parse(&self) -> &Parse {
+        &self.parse
+    }
+
     /// The project's name and its span, or `None` if the file has no valid
     /// `project` declaration: none at all, or one with a missing or
     /// malformed name or `;` (`E0021`). A name that breaks the naming

@@ -1,0 +1,14 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0063] Error: the project file has no `project` declaration
+   ╭─[ shapes_demo/project.bs:1:19 ]
+   │
+ 1 │ // no declaration
+   │                   │ 
+   │                   ╰─ expected a `project` declaration
+   │ 
+   │ Help: add `project shapes_demo;`
+───╯
+Error: could not compile `shapes_demo` due to 1 error

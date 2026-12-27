@@ -18,3 +18,10 @@ result-*
 node_modules/
 /editors/vscode/out/
 *.vsix
+
+# Executables that `backseat build` writes: next to a single source file (extensionless files
+# in `examples/`) and into the `build/` directory of a project (decision 0025 §2)
+/examples/*
+!/examples/*.*
+!/examples/*/
+build/

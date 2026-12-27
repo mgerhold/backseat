@@ -44,7 +44,7 @@ flowchart TD
 
 The arrows show conceptual information flow and service use, not a literal Cargo dependency graph. In particular, the interpreter interacts with semantic services through a host interface, rather than depending directly on the semantic engine. Only the LLVM backend directly depends on LLVM.
 
-The compiler driver orchestrates build configuration, source discovery, semantic processing, code generation and linking. The language server uses shared semantic services without invoking the compiler executable or parsing its terminal output. The formatter uses the original source syntax and does not format the transformed program.
+The compiler driver orchestrates build configuration, source discovery, semantic processing, code generation and linking. Since Milestone 3c.1 ([#388](https://github.com/mgerhold/backseat/issues/388)), source discovery for projects — the project file `project.bs`, the walk of `src/`, the module names and the project input of the semantic database — lives in the crate `backseat-project`, which builds without LLVM so that the driver and the language server share it ([decision 0028 §2](../decisions/0028-ide-semantic-services.md#2-project-loading)). The language server uses shared semantic services without invoking the compiler executable or parsing its terminal output. The formatter uses the original source syntax and does not format the transformed program.
 
 ## 3. Internal representations
 

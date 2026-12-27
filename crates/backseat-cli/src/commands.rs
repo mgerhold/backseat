@@ -2,14 +2,23 @@
 //! errors to a writer (stderr in the executable) and return the [`Outcome`] of the command.
 //! `dump` writes its dump text to a second writer (stdout in the executable).
 //!
+//! Each command takes one optional path, whose kind selects the mode (decision
+//! 0025-modules-imports-and-the-scheduler, §2; [`Compilation::open`]): a `.bs` file other than
+//! `project.bs` is compiled on its own, a directory or a `project.bs` is a project, and without a
+//! path the current directory must hold `project.bs` (`E0062` otherwise). Diagnostics of a
+//! project are rendered with the file of their primary label, in the order of the driver:
+//! those without location first, then `project.bs`, then the modules in module-path order.
+//!
 //! Errors that are not diagnostics of the program ([`DriverError`]) are rendered as diagnostics
 //! without a source location, with the same renderer and color mode, so all output on stderr
 //! has one format. They carry the code of their cause ([`DriverError::code`]); a failure to
 //! write the dump to stdout has the code `E0031` of other unwritable outputs.
 //!
 //! If a command fails because the program has errors, a summary follows the diagnostics, in the
-//! same `Error:` format: ``Error: could not compile `<file>` due to <n> error(s)``, where `<file>`
-//! is the path as given on the command line and `<n>` counts the shown error diagnostics
+//! same `Error:` format: ``Error: could not compile `<name>` due to <n> error(s)``, where `<name>`
+//! is the source file's path as given on the command line, the project's name, or, for a project
+//! without a valid `project` declaration, its directory, and `<n>` counts the shown error
+//! diagnostics
 //! (warnings and notes are not counted; `dump` shows only the diagnostics of its stage). The
 //! summary is not a diagnostic of its own and has no code. Successful commands and failures that
 //! are not errors in the program print no summary.
@@ -41,9 +50,10 @@ pub(crate) enum Outcome {
     Failure,
 }
 
-/// Runs `backseat check`: loads and analyzes the file and renders its diagnostics to `out`.
+/// Runs `backseat check`: loads and analyzes the file or the project and renders its
+/// diagnostics to `out`.
 pub(crate) fn check(args: &CheckArgs, color: ColorMode, out: &mut impl Write) -> Outcome {
-    let compilation = match Compilation::load(&args.file) {
+    let compilation = match Compilation::open(args.path.as_deref()) {
         Ok(compilation) => compilation,
         Err(error) => return report_error(&error, color, out),
     };
@@ -59,12 +69,14 @@ pub(crate) fn check(args: &CheckArgs, color: ColorMode, out: &mut impl Write) ->
     }
 }
 
-/// Runs `backseat build`: loads the file, renders its diagnostics to `out` and, if it has no
-/// errors, builds the executable for the target of `--target` with the linkers and the musl
-/// directory selected by the environment ([`BuildOptions::from_environment`]: `BACKSEAT_LINKER`,
-/// `BACKSEAT_LLD`, `BACKSEAT_MUSL_DIR`). Nothing but diagnostics and errors is written.
+/// Runs `backseat build`: loads the file or the project, renders its diagnostics to `out` and,
+/// if it has no errors, builds the executable for the target of `--target` with the linkers and
+/// the musl directory selected by the environment ([`BuildOptions::from_environment`]:
+/// `BACKSEAT_LINKER`, `BACKSEAT_LLD`, `BACKSEAT_MUSL_DIR`). The executable goes to `-o`, or by
+/// default to `<project directory>/build/<name>` or next to the source file. Nothing but
+/// diagnostics and errors is written.
 pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) -> Outcome {
-    let compilation = match Compilation::load(&args.file) {
+    let compilation = match Compilation::open(args.path.as_deref()) {
         Ok(compilation) => compilation,
         Err(error) => return report_error(&error, color, out),
     };
@@ -87,8 +99,9 @@ pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) ->
     }
 }
 
-/// Runs `backseat dump`: loads the file, renders the diagnostics of the requested stage to
-/// `err` and writes the dump of the stage to `out`.
+/// Runs `backseat dump`: loads the file or the project, renders the diagnostics of the requested
+/// stage to `err` and writes the dump of the stage to `out`. A project's tokens and CST start
+/// with `project.bs`, and its tokens, CST and AST show every module under a heading.
 ///
 /// The driver selects the diagnostics of the stage ([`Compilation::dump_diagnostics`]): lexical
 /// for tokens, lexical and syntax for CST and AST, all for BIR and LLVM IR. Only they are shown
@@ -108,7 +121,7 @@ pub(crate) fn dump(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Outcome {
-    let compilation = match Compilation::load(&args.file) {
+    let compilation = match Compilation::open(args.path.as_deref()) {
         Ok(compilation) => compilation,
         Err(error) => return report_error(&error, color, err),
     };
@@ -196,10 +209,7 @@ fn report_compile_failure(
         .iter()
         .filter(|diagnostic| diagnostic.severity() == Severity::Error)
         .count();
-    let summary = Diagnostic::error(summary_message(
-        &compilation.path().display().to_string(),
-        errors,
-    ));
+    let summary = Diagnostic::error(summary_message(&compilation.display_name(), errors));
     let _ = Renderer::new(&SourceMap::new(), color).render(&summary, out);
     Outcome::Failure
 }
@@ -211,14 +221,26 @@ fn summary_message(file: &str, errors: usize) -> String {
 }
 
 /// Renders `error` to `out` and returns [`Outcome::Failure`].
-fn report_error(error: &DriverError, color: ColorMode, out: &mut impl Write) -> Outcome {
-    let diagnostic = error_diagnostic(
+pub(crate) fn report_error(error: &DriverError, color: ColorMode, out: &mut impl Write) -> Outcome {
+    let _ = Renderer::new(&SourceMap::new(), color).render(&driver_error_diagnostic(error), out);
+    Outcome::Failure
+}
+
+/// The diagnostic without location that reports `error`, with its code, note and help; an
+/// internal compiler error gets a note that it is a compiler bug.
+fn driver_error_diagnostic(error: &DriverError) -> Diagnostic {
+    let mut diagnostic = error_diagnostic(
         error.to_string(),
         error.code(),
         matches!(error, DriverError::Internal(_)),
     );
-    let _ = Renderer::new(&SourceMap::new(), color).render(&diagnostic, out);
-    Outcome::Failure
+    if let Some(note) = error.note() {
+        diagnostic = diagnostic.with_note(note);
+    }
+    if let Some(help) = error.help() {
+        diagnostic = diagnostic.with_help(help);
+    }
+    diagnostic
 }
 
 /// The diagnostic that reports an error with `message` and `code`; an internal compiler error

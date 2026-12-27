@@ -11,6 +11,7 @@ use backseat_base::AddFileError;
 use backseat_codegen_llvm::{LoweringError, ObjectEmissionError};
 use backseat_diagnostics::DiagnosticCode;
 use backseat_ir::Type;
+use backseat_project::LoadError;
 use backseat_sema::{BirBuildError, Canceled, EvaluationInternalError};
 use backseat_syntax::TextTooLargeError;
 
@@ -28,8 +29,12 @@ use crate::config::{LINKER_OVERRIDE_VARIABLE, LLD_OVERRIDE_VARIABLE, MUSL_DIR_VA
 #[non_exhaustive]
 pub enum DriverError {
     /// The input path does not have the extension `.bs` of Backseat source files (exact and
-    /// case-sensitive; decision 0006-entry-point-and-linking, §8).
-    #[error("expected a Backseat source file with the extension `.bs`, found `{}`", path.display())]
+    /// case-sensitive; decision 0006-entry-point-and-linking, §8) and is not a project directory
+    /// (decision 0025-modules-imports-and-the-scheduler, §2).
+    #[error(
+        "expected a Backseat source file with the extension `.bs` or a project directory, found `{}`",
+        path.display()
+    )]
     NotBackseatSource {
         /// The path of the input.
         path: PathBuf,
@@ -67,6 +72,39 @@ pub enum DriverError {
         /// The output path.
         path: PathBuf,
     },
+    /// The output path is `project.bs` or a module of the project, which would be overwritten
+    /// (decision 0025-modules-imports-and-the-scheduler, §2).
+    #[error("the output path {} is a source file of the project; specify a different output path", path.display())]
+    OutputIsProjectFile {
+        /// The output path.
+        path: PathBuf,
+    },
+    /// The default output path is an existing directory (decision
+    /// 0025-modules-imports-and-the-scheduler, §2).
+    #[error("the output path {} is an existing directory", path.display())]
+    OutputIsDirectory {
+        /// The derived output path.
+        path: PathBuf,
+    },
+    /// The directory `build` of a project, which holds its default output, is a file (decision
+    /// 0025-modules-imports-and-the-scheduler, §2).
+    #[error("the build directory {} is a file", path.display())]
+    BuildDirectoryIsFile {
+        /// The path of `build` in the project directory.
+        path: PathBuf,
+    },
+    /// The directory `build` of a project could not be created (owner, #388).
+    #[error("cannot create the build directory {}: {source}", path.display())]
+    CreateBuildDirectory {
+        /// The path of `build` in the project directory.
+        path: PathBuf,
+        /// The underlying I/O error.
+        source: io::Error,
+    },
+    /// A project could not be loaded for a reason that single files do not have: the directory
+    /// has no `project.bs` (`E0062`), or a directory below `src/` cannot be read (`E0027`).
+    #[error(transparent)]
+    Project(LoadError),
     /// The temporary directory for the object file could not be created.
     #[error("cannot create a temporary directory in {}: {source}", root.display())]
     CreateTempDir {
@@ -149,6 +187,8 @@ const INVALID_UTF8: &str = "E0028";
 const SOURCE_LIMIT: &str = "E0029";
 /// The output path is invalid.
 const INVALID_OUTPUT_PATH: &str = "E0030";
+/// The help of an output path that cannot be derived because of a directory or file in its way.
+const CHOOSE_OUTPUT_HELP: &str = "choose the output path with `-o`";
 /// An output or temporary file cannot be written.
 const UNWRITABLE_OUTPUT: &str = "E0031";
 /// The linker cannot be run, or a part of the toolchain that linking needs is not configured.
@@ -169,7 +209,13 @@ impl DriverError {
             Self::ReadInput { .. } => UNREADABLE_SOURCE,
             Self::InvalidUtf8 { .. } => INVALID_UTF8,
             Self::Source(_) => SOURCE_LIMIT,
-            Self::NoOutputName { .. } | Self::OutputIsInput { .. } => INVALID_OUTPUT_PATH,
+            Self::NoOutputName { .. }
+            | Self::OutputIsInput { .. }
+            | Self::OutputIsProjectFile { .. }
+            | Self::OutputIsDirectory { .. }
+            | Self::BuildDirectoryIsFile { .. }
+            | Self::CreateBuildDirectory { .. } => INVALID_OUTPUT_PATH,
+            Self::Project(error) => return error.code(),
             Self::CreateTempDir { .. } | Self::WriteObject { .. } => UNWRITABLE_OUTPUT,
             Self::LinkerNotFound { .. }
             | Self::LldNotFound { .. }
@@ -179,6 +225,54 @@ impl DriverError {
             Self::Internal(_) => INTERNAL_COMPILER_ERROR,
         };
         DiagnosticCode::new(code)
+    }
+
+    /// The note of the error's diagnostic, if it has one: for `E0062`, what a project is.
+    #[must_use]
+    pub const fn note(&self) -> Option<&'static str> {
+        if let Self::Project(error) = self {
+            error.note()
+        } else {
+            None
+        }
+    }
+
+    /// The help of the error's diagnostic, if it has one: for `E0062` without an argument, to
+    /// pass a source file; for a default output path with a directory or file in its way, to
+    /// choose the output path with `-o`.
+    #[must_use]
+    pub const fn help(&self) -> Option<&'static str> {
+        if let Self::Project(error) = self {
+            error.help()
+        } else if matches!(
+            self,
+            Self::OutputIsDirectory { .. } | Self::BuildDirectoryIsFile { .. }
+        ) {
+            Some(CHOOSE_OUTPUT_HELP)
+        } else {
+            None
+        }
+    }
+}
+
+/// The errors of loading a project, as the errors of the driver: those that a single file has
+/// too keep their variants (`E0026`–`E0029`), a compiler bug is an internal error, and the
+/// others are [`DriverError::Project`].
+impl From<LoadError> for DriverError {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`LoadError` is non-exhaustive; every other load error is a project error"
+    )]
+    fn from(error: LoadError) -> Self {
+        match error {
+            LoadError::NotBackseatSource { path } => Self::NotBackseatSource { path },
+            LoadError::ReadInput { path, source } => Self::ReadInput { path, source },
+            LoadError::InvalidUtf8 { path, source } => Self::InvalidUtf8 { path, source },
+            LoadError::Source(error) => Self::Source(error),
+            LoadError::Parse(error) => Self::Internal(InternalError::Parse(error)),
+            LoadError::Ast(error) => Self::Internal(InternalError::Ast(error)),
+            other => Self::Project(other),
+        }
     }
 }
 

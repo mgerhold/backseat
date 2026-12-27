@@ -1,7 +1,8 @@
 //! Compiler driver of the Backseat toolchain: build configuration, orchestration of the
 //! compilation pipeline, native linking and artifact production.
 //!
-//! The driver runs the stages of the other crates in order: reading the source file, parsing
+//! The driver runs the stages of the other crates in order: reading the source file or loading
+//! the project (`backseat-project`), parsing
 //! (`backseat-syntax`), lowering to the AST (`backseat-ast`), semantic analysis, compile-time
 //! evaluation and BIR construction (`backseat-sema`), LLVM lowering and object emission
 //! (`backseat-codegen-llvm`) and linking with an external linker driver. It does not render
@@ -13,10 +14,19 @@
 //! # API
 //!
 //! - **Check:** [`Compilation::load`] reads and analyzes one source file (its name must end in
-//!   `.bs`, see [`DriverError::NotBackseatSource`]);
-//!   [`Compilation::diagnostics`] returns its syntax and semantic diagnostics, and
-//!   [`Compilation::sources`] and [`Compilation::file`] the source map and file they refer to.
-//!   Checking does no LLVM work.
+//!   `.bs`, see [`DriverError::NotBackseatSource`]); [`Compilation::load_project`] loads a
+//!   project, a directory with `project.bs` and its modules in `src/` (decision
+//!   0025-modules-imports-and-the-scheduler, §1–§4, §11), through `backseat-project`, and
+//!   [`Compilation::load_project_in_memory`] the same from texts, for tests and the IDE;
+//!   [`Compilation::open`] selects the mode by the kind of a command-line argument (a `.bs`
+//!   file, a directory or `project.bs`, or none for the current directory).
+//!   [`Compilation::diagnostics`] returns the syntax and semantic diagnostics, for a project
+//!   after the invalid module names (`E0064`, without location) and in the order of decision
+//!   0025 §12 (`project.bs`, then the modules in module-path order, each by position), and
+//!   [`Compilation::sources`] the source map they refer to, with `project.bs` first and then
+//!   the modules. [`Compilation::display_name`] names the program in the error summary: the
+//!   source file's path, or the project's name (its directory without a valid `project`
+//!   declaration). Checking does no LLVM work.
 //! - **Build:** [`Compilation::build`] compiles the file to a native executable with
 //!   [`BuildOptions`] and returns [`BuildOutcome::Executable`] with the path of the executable,
 //!   or [`BuildOutcome::HasErrors`] if the file has errors. A file with errors is never lowered
@@ -28,8 +38,11 @@
 //!   `rolled back` or `not performed`), and an injected function appears where it was inserted,
 //!   its line ending with its origin (`injected by comptime@1:1 at 1:12`, the block and the
 //!   position of the `inject` call); the BIR marks the header of an injected function with the
-//!   comment `// injected by comptime@1:1 at 1:12`. Tokens, CST and AST are dumped also for a
-//!   file with errors;
+//!   comment `// injected by comptime@1:1 at 1:12`. For a project, tokens and CST start with
+//!   `project.bs` under `// project file (project.bs)`, and tokens, CST and AST show every module
+//!   under `// module shapes (src/shapes.bs)`; BIR and LLVM IR are one program, whose LLVM
+//!   module is named after the project. Tokens, CST and AST are dumped also for a
+//!   program with errors;
 //!   BIR and LLVM IR need a program without errors and are [`DumpOutcome::HasErrors`] otherwise.
 //!   [`Compilation::dump_diagnostics`] selects the diagnostics of a stage: lexical for tokens,
 //!   lexical and syntax for CST and AST, and all (including semantic) for BIR and LLVM IR.
@@ -136,9 +149,16 @@
 //!   exit status is [`DriverError::LinkerFailed`] with the command, the exit status and the
 //!   standard error output. This includes a called extern function that no linked library defines, which
 //!   only the linker detects (`undefined symbol: …`).
-//! - The default output path is the source file's name without `.bs` in the current
-//!   working directory ([`default_output_path`]); [`BuildOptions::output`] overrides it. An
-//!   output path that is the source file itself is rejected ([`DriverError::OutputIsInput`]).
+//! - The default output path is the source file's name without `.bs` next to the source file
+//!   ([`default_output_path`]: `examples/answer.bs` → `examples/answer`), and for a project
+//!   `<project directory>/build/<name>`, creating `build/` when it is missing (decision
+//!   0025-modules-imports-and-the-scheduler, §2, which amends decision 0006 §8);
+//!   [`BuildOptions::output`] overrides it. A default path that is an existing directory
+//!   ([`DriverError::OutputIsDirectory`]), a `build` that is a file or cannot be created
+//!   ([`DriverError::BuildDirectoryIsFile`], [`DriverError::CreateBuildDirectory`]), and an
+//!   output path that is the source file itself ([`DriverError::OutputIsInput`]) or
+//!   `project.bs` or a module of the project ([`DriverError::OutputIsProjectFile`]) are
+//!   rejected (`E0030`).
 //! - The object file is written to a fresh, uniquely named directory under the system temporary
 //!   directory, which is removed after linking, whether linking succeeded or failed.
 //!

@@ -101,6 +101,7 @@ dependencies = [
  "backseat-driver",
  "backseat-fmt",
  "backseat-lsp",
+ "backseat-project",
  "clap",
  "insta",
  "tempfile",
@@ -136,6 +137,7 @@ dependencies = [
  "backseat-diagnostics",
  "backseat-fixtures",
  "backseat-ir",
+ "backseat-project",
  "backseat-sema",
  "backseat-syntax",
  "libtest-mimic",
@@ -206,6 +208,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "backseat-project"
+version = "0.1.0"
+dependencies = [
+ "backseat-ast",
+ "backseat-base",
+ "backseat-diagnostics",
+ "backseat-sema",
+ "backseat-syntax",
+ "tempfile",
+ "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]

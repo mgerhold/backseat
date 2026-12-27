@@ -1,0 +1,256 @@
+//! Finding the files of a project (decision 0025-modules-imports-and-the-scheduler, §3, §4):
+//! `project.bs` and the modules below `src/`, without reading them.
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs::FileType;
+use std::path::{Path, PathBuf};
+
+use backseat_base::ModulePath;
+use backseat_diagnostics::Diagnostic;
+
+use crate::error::LoadError;
+use crate::input::{ProjectDirectory, has_source_extension};
+use crate::names::{self, Entry};
+
+/// The files of a project found by [`discover`]: `project.bs`, the modules below `src/` in
+/// module-path order, and the `E0064` diagnostics of the files and directories whose names are
+/// not valid module names.
+#[derive(Clone, Debug)]
+pub struct Discovery {
+    /// The project directory.
+    directory: ProjectDirectory,
+    /// The modules, in module-path order.
+    modules: Vec<DiscoveredModule>,
+    /// The `E0064` diagnostics, in the order of the walk.
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// A module found by [`discover`]: its path and the path of its file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DiscoveredModule {
+    /// The module path.
+    path: ModulePath,
+    /// The path of the file, as reached from the argument.
+    file: PathBuf,
+}
+
+impl DiscoveredModule {
+    /// The module path, e.g. `geometry::shapes`.
+    #[must_use]
+    pub const fn path(&self) -> &ModulePath {
+        &self.path
+    }
+
+    /// The path of the module's file as reached from the argument, e.g.
+    /// `demo/src/geometry/shapes.bs`.
+    #[must_use]
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+}
+
+impl Discovery {
+    /// The project directory.
+    #[must_use]
+    pub const fn directory(&self) -> &ProjectDirectory {
+        &self.directory
+    }
+
+    /// The path of `project.bs`, as reached from the argument.
+    #[must_use]
+    pub fn project_file(&self) -> PathBuf {
+        self.directory.project_file()
+    }
+
+    /// The modules, in module-path order.
+    #[must_use]
+    pub fn modules(&self) -> &[DiscoveredModule] {
+        &self.modules
+    }
+
+    /// The `E0064` diagnostics (without location), in the order of the walk.
+    #[must_use]
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+}
+
+/// Finds the files of the project in `directory` (decision 0025 §3, §4).
+///
+/// The modules are the files with the exact extension `.bs` below `src/`, walked recursively in
+/// sorted order (by the bytes of the names). An entry whose name starts with `.` is skipped with
+/// everything below it, and so is every symbolic link, without a diagnostic. A missing `src/`,
+/// or a `src` that is not a directory, gives no modules; `src` itself may be a symbolic link to
+/// a directory. A module's path is its file's path relative to `src/` without the extension.
+///
+/// Each directory name on the way to a module and each file stem must be a valid module name;
+/// otherwise the entry is reported once with `E0064` and left out with everything below it. A
+/// directory that contains no `.bs` file, directly or further down, is not part of the tree, and
+/// its name is not checked. The walk keeps its own stack, so a deep tree does not exhaust the
+/// call stack.
+///
+/// # Errors
+///
+/// - [`LoadError::NoProjectFile`] (`E0062`) if the directory has no `project.bs`.
+/// - [`LoadError::ReadDirectory`] (`E0027`) if a directory below `src/` cannot be read.
+pub fn discover(directory: &ProjectDirectory) -> Result<Discovery, LoadError> {
+    if !directory.project_file().exists() {
+        return Err(LoadError::NoProjectFile {
+            directory: directory.path().to_owned(),
+            implicit: directory.is_implicit(),
+        });
+    }
+    let source_directory = directory.source_directory();
+    let mut walk = Walk::default();
+    if source_directory.is_dir() {
+        walk.run(&source_directory)?;
+    }
+    walk.modules
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(Discovery {
+        directory: directory.clone(),
+        modules: walk.modules,
+        diagnostics: walk.diagnostics,
+    })
+}
+
+/// The [`Discovery`] of an in-memory project in `directory` whose module files have the names
+/// `files` below `src/` (each a sequence of directory names and a file name with `.bs`), as
+/// [`discover`] would find them on disk: the same diagnostics in the same order and the same
+/// modules, with paths below `directory`.
+pub(crate) fn discover_names(
+    directory: &ProjectDirectory,
+    files: impl IntoIterator<Item = Vec<OsString>>,
+) -> Discovery {
+    let mut files: Vec<Vec<OsString>> = files.into_iter().collect();
+    // The order of a depth-first walk in sorted order: name by name.
+    files.sort();
+    let source_directory = directory.source_directory();
+    let mut walk = Walk::default();
+    for names in files {
+        let path = names
+            .iter()
+            .fold(source_directory.clone(), |path, name| path.join(name));
+        walk.add_file(&names, path);
+    }
+    walk.modules
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    Discovery {
+        directory: directory.clone(),
+        modules: walk.modules,
+        diagnostics: walk.diagnostics,
+    }
+}
+
+/// The state of the walk of `src/`.
+#[derive(Default)]
+struct Walk {
+    /// The modules found so far.
+    modules: Vec<DiscoveredModule>,
+    /// The `E0064` diagnostics so far.
+    diagnostics: Vec<Diagnostic>,
+    /// The directories (as name sequences below `src/`) whose names were found valid.
+    valid: HashSet<Vec<OsString>>,
+    /// The directories whose names were found invalid and reported.
+    invalid: HashSet<Vec<OsString>>,
+}
+
+/// A directory being walked: its names below `src/` and its remaining entries.
+struct Frame {
+    /// The names of the directory below `src/`; empty for `src/` itself.
+    names: Vec<OsString>,
+    /// The entries not yet visited, in sorted order.
+    entries: std::vec::IntoIter<(OsString, FileType)>,
+}
+
+impl Walk {
+    /// Walks `source_directory` depth-first in sorted order with an explicit stack.
+    fn run(&mut self, source_directory: &Path) -> Result<(), LoadError> {
+        let mut stack = vec![Frame {
+            names: Vec::new(),
+            entries: read_sorted(source_directory)?.into_iter(),
+        }];
+        while let Some(frame) = stack.last_mut() {
+            let Some((name, file_type)) = frame.entries.next() else {
+                stack.pop();
+                continue;
+            };
+            if name.as_encoded_bytes().starts_with(b".") || file_type.is_symlink() {
+                continue;
+            }
+            let mut names = frame.names.clone();
+            names.push(name);
+            let path = names
+                .iter()
+                .fold(source_directory.to_owned(), |path, name| path.join(name));
+            if file_type.is_dir() {
+                let entries = read_sorted(&path)?.into_iter();
+                stack.push(Frame { names, entries });
+            } else if file_type.is_file() && has_source_extension(&path) {
+                self.add_file(&names, path);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the `.bs` file `path`, whose names below `src/` are `names`, as a module if every
+    /// name on the way is a valid module name; otherwise reports the first invalid directory
+    /// (once) or the file.
+    fn add_file(&mut self, names: &[OsString], path: PathBuf) {
+        let Some((file_name, directories)) = names.split_last() else {
+            return;
+        };
+        for end in 1..=directories.len() {
+            let prefix = directories.get(..end).unwrap_or_default();
+            if self.invalid.contains(prefix) {
+                return;
+            }
+            if self.valid.contains(prefix) {
+                continue;
+            }
+            let Some(name) = prefix.last() else {
+                continue;
+            };
+            if let Some(diagnostic) = names::diagnostic(Entry::Directory, name) {
+                self.diagnostics.push(diagnostic);
+                self.invalid.insert(prefix.to_vec());
+                return;
+            }
+            self.valid.insert(prefix.to_vec());
+        }
+        if let Some(diagnostic) = names::diagnostic(Entry::File, file_name) {
+            self.diagnostics.push(diagnostic);
+            return;
+        }
+        let segments = directories
+            .iter()
+            .map(|name| name.to_string_lossy().into_owned())
+            .chain(
+                Path::new(file_name)
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned()),
+            );
+        self.modules.push(DiscoveredModule {
+            path: ModulePath::new(segments),
+            file: path,
+        });
+    }
+}
+
+/// The entries of the directory `path` with their types (not following symbolic links),
+/// sorted by name.
+fn read_sorted(path: &Path) -> Result<Vec<(OsString, FileType)>, LoadError> {
+    let error = |source| LoadError::ReadDirectory {
+        path: path.to_owned(),
+        source,
+    };
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(path).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let file_type = entry.file_type().map_err(error)?;
+        entries.push((entry.file_name(), file_type));
+    }
+    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+    Ok(entries)
+}

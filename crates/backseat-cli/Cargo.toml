@@ -21,6 +21,8 @@ backseat-diagnostics = { path = "../backseat-diagnostics" }
 backseat-driver = { path = "../backseat-driver" }
 backseat-fmt = { path = "../backseat-fmt" }
 backseat-lsp = { path = "../backseat-lsp" }
+# Selecting the mode and finding the files of a project for `fmt` (decision 0025 §2, §18).
+backseat-project = { path = "../backseat-project" }
 clap = { version = "4.6.10", features = ["derive"] }
 
 [dev-dependencies]

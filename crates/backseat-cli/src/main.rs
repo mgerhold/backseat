@@ -2,26 +2,37 @@
 //!
 //! Commands:
 //!
-//! - `backseat check <FILE>` analyzes a source file and reports its diagnostics.
-//! - `backseat build <FILE> [-o|--output <PATH>] [--target <TRIPLE>]` compiles and links a
-//!   source file into a native executable (default output: the file name without `.bs`, in the
-//!   working directory). It prints nothing on success except warnings. The target decides how
+//! - `backseat check [PATH]` analyzes a source file or a project and reports its diagnostics.
+//! - `backseat build [PATH] [-o|--output <PATH>] [--target <TRIPLE>]` compiles and links a
+//!   source file or a project into a native executable (default output:
+//!   `<project directory>/build/<name>` for a project, creating `build/`, and the file name
+//!   without `.bs` next to the source file for a single file; `-o` is relative to the working
+//!   directory). It prints nothing on success except warnings. The target decides how
 //!   it links (decision 0023-portable-executables): the default `x86_64-unknown-linux-musl`
 //!   links a static executable with `ld.lld` (or the value of `BACKSEAT_LLD`) and the musl C
 //!   library in `BACKSEAT_MUSL_DIR`; `x86_64-unknown-linux-gnu` links a dynamic executable
 //!   with the linker driver `clang`, or the value of `BACKSEAT_LINKER` (decision
 //!   0006-entry-point-and-linking). Empty variables count as unset.
-//! - `backseat dump <tokens|cst|ast|bir|llvm-ir> <FILE> [--target <TRIPLE>]` (internal, for
-//!   debugging) prints an intermediate representation of a source file to stdout; the LLVM IR
-//!   is lowered for the target (default `x86_64-unknown-linux-musl`). `backseat dump bir
-//!   --comptime <FILE>` also prints the compile-time evaluation units after the BIR;
-//!   `--comptime` with another stage is a usage error.
+//! - `backseat dump <tokens|cst|ast|bir|llvm-ir> [PATH] [--target <TRIPLE>]` (internal, for
+//!   debugging) prints an intermediate representation of a source file or a project to stdout;
+//!   the LLVM IR is lowered for the target (default `x86_64-unknown-linux-musl`). `backseat dump
+//!   bir --comptime [PATH]` also prints the compile-time evaluation units after the BIR;
+//!   `--comptime` with another stage is a usage error. For a project, `tokens` and `cst` print
+//!   `project.bs` under `// project file (project.bs)` and then every module under
+//!   `// module shapes (src/shapes.bs)`; `ast` prints the modules with their headings.
 //! - `backseat lsp [--stdio]` runs the language server over stdin and stdout; `--stdio` is
 //!   accepted and ignored (decision 0007-lsp-library). It exits with status 0 after the client's
 //!   `shutdown` and `exit`, and with status 1 otherwise.
-//! - `backseat fmt <FILE>... [--check]` formats source files in place (decision
-//!   0008-formatting-rules); with `--check`, it writes nothing and fails if a file would be
-//!   reformatted. Files with syntax errors are partially formatted, and the errors are reported.
+//! - `backseat fmt [PATH]... [--check]` formats source files and projects in place (decision
+//!   0008-formatting-rules); a directory or a `project.bs` formats `project.bs` and every
+//!   module of the project, and without a path the project in the current directory. With
+//!   `--check`, it writes nothing and fails if a file would be reformatted. Files with syntax
+//!   errors are partially formatted, and the errors are reported.
+//!
+//! `PATH` selects the mode by its kind (decision 0025-modules-imports-and-the-scheduler, §2): a
+//! `.bs` file other than `project.bs` is a single file, a directory or a `project.bs` a project
+//! (a directory with `project.bs` and its modules in `src/`), and without a path the current
+//! directory must hold `project.bs`; parent directories are never searched.
 //!
 //! Without a command, the help text is printed. Diagnostics and error messages go to stderr,
 //! colored according to the global option `--color auto|always|never` (default `auto`: only if

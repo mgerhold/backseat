@@ -249,15 +249,20 @@ fn fmt_reports_files_it_cannot_format_and_continues() {
     ]);
     let error = assert_failure(&output);
     let lines: Vec<&str> = error.lines().collect();
-    assert_eq!(lines.len(), 4, "{error}");
+    assert_eq!(lines.len(), 5, "{error}");
     assert_eq!(
         lines[0],
-        "[E0026] Error: expected a Backseat source file with the extension `.bs`, found \
-         `answer.txt`"
+        "[E0026] Error: expected a Backseat source file with the extension `.bs` or a project \
+         directory, found `answer.txt`"
     );
     assert!(lines[1].starts_with("[E0027] Error: cannot read the source file missing.bs: "));
     assert!(lines[2].starts_with("[E0028] Error: the source file binary.bs is not valid UTF-8: "));
-    assert!(lines[3].starts_with("[E0027] Error: cannot read the source file dir.bs: "));
+    // A directory is a project, whatever its name (decision 0025 §2).
+    assert_eq!(lines[3], "[E0062] Error: no `project.bs` found in `dir.bs`");
+    assert_eq!(
+        lines[4],
+        "  Note: a project is a directory with `project.bs` and its modules in `src/`"
+    );
     assert_eq!(workspace.read("answer.txt"), UNFORMATTED);
     assert_eq!(
         workspace.read("a.bs"),
@@ -286,13 +291,9 @@ fn fmt_reports_files_it_cannot_write() {
 }
 
 #[test]
-fn fmt_without_files_is_a_usage_error() {
+fn fmt_with_an_unknown_option_is_a_usage_error() {
     let workspace = Workspace::with_files(&[]);
-    for args in [
-        &["fmt"][..],
-        &["fmt", "--check"],
-        &["fmt", "--unknown", "a.bs"],
-    ] {
+    for args in [&["fmt", "--unknown", "a.bs"][..], &["fmt", "--check=yes"]] {
         let output = workspace.backseat(args);
         assert_eq!(output.status.code(), Some(EXIT_USAGE), "{args:?}");
         assert_eq!(stdout(&output), "", "{args:?}");
@@ -306,7 +307,12 @@ fn fmt_help_documents_files_and_check() {
     let output = workspace.backseat(&["fmt", "--help"]);
     assert_eq!(output.status.code(), Some(0));
     let help = stdout(&output);
-    for expected in ["<FILE>...", "--check", "Exit status:"] {
+    for expected in [
+        "[PATH]...",
+        "project directories",
+        "--check",
+        "Exit status:",
+    ] {
         assert!(help.contains(expected), "missing `{expected}`:\n{help}");
     }
     let help = stdout(&workspace.backseat(&["--help"]));

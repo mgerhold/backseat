@@ -1,0 +1,78 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: stdout(&output)
+---
+// project file (project.bs)
+ProjectFile@0..21
+  ProjectDecl@0..20
+    Ident@0..7 "project"
+    Whitespace@7..8 " "
+    Ident@8..19 "shapes_demo"
+    Semicolon@19..20 ";"
+  Whitespace@20..21 "\n"
+
+// module census (src/census.bs)
+SourceFile@0..42
+  Function@0..41
+    ExportKw@0..6 "export"
+    Whitespace@6..7 " "
+    FunctionKw@7..15 "function"
+    Whitespace@15..16 " "
+    Ident@16..21 "count"
+    ParameterList@21..23
+      LParen@21..22 "("
+      RParen@22..23 ")"
+    Whitespace@23..24 " "
+    ReturnType@24..30
+      Arrow@24..26 "~>"
+      Whitespace@26..27 " "
+      TypeName@27..30
+        Ident@27..30 "I32"
+    Whitespace@30..31 " "
+    Block@31..41
+      LBrace@31..32 "{"
+      TokenGroup@32..40
+        Whitespace@32..37 "\n    "
+        Literal@37..39
+          IntLiteral@37..39 "42"
+        Whitespace@39..40 "\n"
+      RBrace@40..41 "}"
+  Whitespace@41..42 "\n"
+
+// module main (src/main.bs)
+SourceFile@0..62
+  ImportDecl@0..21
+    ImportKw@0..6 "import"
+    Whitespace@6..7 " "
+    Ident@7..13 "census"
+    ColonColon@13..15 "::"
+    Ident@15..20 "count"
+    Semicolon@20..21 ";"
+  Whitespace@21..23 "\n\n"
+  Function@23..61
+    FunctionKw@23..31 "function"
+    Whitespace@31..32 " "
+    Ident@32..36 "main"
+    ParameterList@36..38
+      LParen@36..37 "("
+      RParen@37..38 ")"
+    Whitespace@38..39 " "
+    ReturnType@39..45
+      Arrow@39..41 "~>"
+      Whitespace@41..42 " "
+      TypeName@42..45
+        Ident@42..45 "I32"
+    Whitespace@45..46 " "
+    Block@46..61
+      LBrace@46..47 "{"
+      TokenGroup@47..60
+        Whitespace@47..52 "\n    "
+        Call@52..59
+          NameRef@52..57
+            Ident@52..57 "count"
+          ArgumentList@57..59
+            LParen@57..58 "("
+            RParen@58..59 ")"
+        Whitespace@59..60 "\n"
+      RBrace@60..61 "}"
+  Whitespace@61..62 "\n"

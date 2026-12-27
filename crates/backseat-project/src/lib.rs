@@ -1,0 +1,94 @@
+//! Project loading of the Backseat toolchain, without LLVM (decision
+//! 0025-modules-imports-and-the-scheduler, §1–§4, §11, as amended by decision
+//! 0028-ide-semantic-services, §2): selecting the mode by the kind of the argument, the project
+//! file `project.bs`, the walk of `src/`, the module names, and the project input of the semantic
+//! database. The driver (`backseat-driver`) and, later, the language server use it; it depends
+//! on neither `inkwell` nor `llvm-sys`, which its dependency test checks.
+//!
+//! # Projects
+//!
+//! A project is a directory with the project file `project.bs`, which holds exactly
+//! `project <name>;`, and its modules in `src/`. Files elsewhere in the directory are not part of
+//! the program.
+//!
+//! - **Selecting the mode** ([`Input::select`]): no argument is the project in the current
+//!   directory (parent directories are never searched); a directory, or a file named exactly
+//!   `project.bs`, is a project; another path with the extension `.bs` is a single file; any
+//!   other path is `E0026`. A module file passed directly is compiled as a single file. So
+//!   `backseat fmt src/vendor/project.bs` treats `src/vendor/` as a project, although
+//!   `src/vendor/project.bs` is also the module `vendor::project` of the enclosing project
+//!   (owner, #388).
+//! - **Finding the files** ([`discover()`]): a directory without `project.bs` is `E0062`. The
+//!   modules are the files with the exact extension `.bs` below `src/`, walked recursively in
+//!   sorted order; names starting with `.` and symbolic links are skipped with everything below
+//!   them; a missing `src/` gives no modules. A module's path is its file's path relative to
+//!   `src/` without the extension, `/` replaced by `::`; a file and a directory of one name are
+//!   both allowed, and a directory without a file of its name is an empty module. A directory
+//!   that contains no `.bs` file is not part of the tree, and its name is not checked.
+//! - **Module names**: every directory name and file stem on the way to a module must be an
+//!   identifier in NFC that starts with a lowercase letter or `_` and is not a keyword; `self`,
+//!   `this` and `super` are reserved. Otherwise the entry is reported with `E0064`, a diagnostic
+//!   without location, and left out with everything below it; the other modules are loaded.
+//! - **Loading** ([`load()`], [`load_in_memory`]): `project.bs` and every module are read, added
+//!   to one source map (`project.bs` first, then the modules in module-path order, each named by
+//!   its path as reached from the argument: `src/main.bs` for the current directory,
+//!   `./src/main.bs` for `.`, `demo/src/main.bs` for `demo`), parsed, and lowered into one
+//!   program store. The result ([`LoadedProject`]) is the project input of the database
+//!   (`backseat_sema::Project`, which the caller passes to `Database::from_project`) and the
+//!   files ([`ProjectFiles`]): the source map, the parses, the project's name and the load
+//!   diagnostics. A malformed `project.bs` does not fail the load; without a valid declaration
+//!   the project has no name.
+//!
+//! # Errors
+//!
+//! A load fails with a [`LoadError`], whose code ([`LoadError::code`]) is that of its cause, as
+//! the driver reports it (development guide §6.1):
+//!
+//! | Code | Error | Message |
+//! | --- | --- | --- |
+//! | `E0026` | [`LoadError::NotBackseatSource`] | ``expected a Backseat source file with the extension `.bs` or a project directory, found `prog.txt` `` |
+//! | `E0062` | [`LoadError::NoProjectFile`] | ``no `project.bs` found in `shapes_demo` ``, ``… in the current directory``; note ``a project is a directory with `project.bs` and its modules in `src/` ``; without an argument, help ``pass a source file, for example `backseat check main.bs` `` |
+//! | `E0027` | [`LoadError::ReadInput`], [`LoadError::ReadDirectory`] | `cannot read the source file demo/src/a.bs: …`, `cannot read the directory demo/src/a: …` |
+//! | `E0028` | [`LoadError::InvalidUtf8`] | `the source file demo/src/a.bs is not valid UTF-8: …` |
+//! | `E0029` | [`LoadError::Source`] | a file larger than 4 GiB, or more files than the source map holds |
+//!
+//! Invalid module names are not errors of the load but diagnostics
+//! ([`ProjectFiles::diagnostics`]):
+//!
+//! | Code | Message | Note | Help |
+//! | --- | --- | --- | --- |
+//! | `E0064` | ``the file name `my-shapes.bs` is not a valid module name``, ``the directory name `My Shapes` is not a valid module name`` | `` `my-shapes` is not an identifier ``, `` `import` is a keyword ``, `` `self` is reserved for relative paths ``, `` `Shapes` starts with an uppercase letter ``, `the name is not in Unicode Normalization Form C`, `the name is not valid UTF-8` | ``rename it to `my_shapes.bs` ``, where replacing `-` with `_` and lowercasing the first letter gives a valid name |
+//!
+//! ```
+//! use backseat_base::ModulePath;
+//!
+//! let loaded = backseat_project::load_in_memory(
+//!     "demo",
+//!     "project demo;\n",
+//!     [(
+//!         ModulePath::new(["main"]),
+//!         "function main() ~> I32 { 0 }\n".to_owned(),
+//!     )],
+//! )?;
+//! let files = loaded.files();
+//! assert_eq!(files.name(), Some("demo"));
+//! let names: Vec<&str> = files.sources().iter().map(|(_, file)| file.name()).collect();
+//! assert_eq!(names, ["demo/project.bs", "demo/src/main.bs"]);
+//! let database = backseat_sema::Database::from_project(loaded.into_parts().0);
+//! assert!(!database.has_errors()?);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod discover;
+mod error;
+mod input;
+mod load;
+mod names;
+
+pub use discover::{DiscoveredModule, Discovery, discover};
+pub use error::LoadError;
+pub use input::{
+    Input, PROJECT_FILE_NAME, ProjectDirectory, SOURCE_DIRECTORY_NAME, SOURCE_EXTENSION,
+    has_source_extension,
+};
+pub use load::{LoadedModule, LoadedProject, ProjectFiles, load, load_in_memory};

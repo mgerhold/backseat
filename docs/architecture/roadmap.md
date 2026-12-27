@@ -71,12 +71,12 @@ Expected workflow (proposed CLI spelling):
 
 ```sh
 backseat build examples/answer.bs
-./answer
+./examples/answer
 echo $?
 # 42
 ```
 
-*Note (accepted 2026-12-27 with [decision 0025 §2](../decisions/0025-modules-imports-and-the-scheduler.md#2-selecting-the-mode)):* from Milestone 3c.1 on, `build` writes the executable next to the source file, so the second line becomes `./examples/answer`; a project's executable goes to `build/<name>` in the project directory.
+*Note (accepted 2026-12-27 with [decision 0025 §2](../decisions/0025-modules-imports-and-the-scheduler.md#2-selecting-the-mode), implemented in Milestone 3c.1):* `build` writes the executable next to the source file (the workflow above originally ran `./answer` from the working directory); a project's executable goes to `build/<name>` in the project directory.
 
 The source extension `.bs` and entry-point name `main()` are agreed. For this initial slice, the supported entry point is a zero-argument function returning `I32`, with its return value exposed as the process exit status for this example. This is the proposed first supported signature, not a complete specification of entry-point or exit-code semantics.
 
@@ -200,13 +200,13 @@ Expected workflow:
 
 ```sh
 backseat build examples/hi.bs
-./hi
+./examples/hi
 # Hi
 echo $?
 # 0
 ```
 
-*Note (accepted 2026-12-27 with [decision 0025 §2](../decisions/0025-modules-imports-and-the-scheduler.md#2-selecting-the-mode)):* from Milestone 3c.1 on, the executable is `examples/hi`.
+*Note (accepted 2026-12-27 with [decision 0025 §2](../decisions/0025-modules-imports-and-the-scheduler.md#2-selecting-the-mode), implemented in Milestone 3c.1):* the executable is `examples/hi`, next to the source file (originally `./hi` in the working directory).
 
 #### Deliverables
 
@@ -284,7 +284,7 @@ The compile-time block sees the field `x`, which is written before it, but not `
 
 ```sh
 backseat build examples/reflect.bs
-./reflect
+./examples/reflect
 echo $?
 # 1
 ```
