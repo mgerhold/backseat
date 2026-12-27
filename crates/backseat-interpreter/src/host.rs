@@ -95,18 +95,23 @@ pub trait Host {
     /// fields of the type `ty` introduced so far, `0` for a type that is not
     /// a class.
     ///
+    /// `call` is the span of the intrinsic terminator, as for
+    /// [`inject`](Self::inject): a host that constructs the module of `ty`
+    /// on demand labels the request with it (decision 0025 §14).
+    ///
     /// # Errors
     ///
     /// Returns a [`HostError`] if the host does not serve the request. The
     /// default implementation is a host without reflection, which refuses
     /// with [`Refusal::Internal`] (decision 0015 §5).
-    fn field_count(&self, ty: TypeHandle) -> Result<i32, HostError> {
-        let _ = ty;
+    fn field_count(&self, ty: TypeHandle, call: Option<Span>) -> Result<i32, HostError> {
+        let _ = (ty, call);
         Err(unsupported("field_count"))
     }
 
     /// Serves the intrinsic `FieldType` (decision 0021 §1): the fixed type
-    /// of the field at `index` of the type `ty`.
+    /// of the field at `index` of the type `ty`; `call` is the span of the
+    /// intrinsic terminator, as for [`field_count`](Self::field_count).
     ///
     /// # Errors
     ///
@@ -115,14 +120,20 @@ pub trait Host {
     /// the host records why, and a field whose type has an error with
     /// [`Refusal::HasErrors`] (decision 0021 §2). The default implementation
     /// refuses with [`Refusal::Internal`].
-    fn field_type(&self, ty: TypeHandle, index: i32) -> Result<TypeHandle, HostError> {
-        let _ = (ty, index);
+    fn field_type(
+        &self,
+        ty: TypeHandle,
+        index: i32,
+        call: Option<Span>,
+    ) -> Result<TypeHandle, HostError> {
+        let _ = (ty, index, call);
         Err(unsupported("FieldType"))
     }
 
     /// Serves the intrinsic `field_name` (decision 0021 §1): a new token
     /// sequence that holds one identifier token, the name of the field at
-    /// `index` of the type `ty`.
+    /// `index` of the type `ty`; `call` is the span of the intrinsic
+    /// terminator, as for [`field_count`](Self::field_count).
     ///
     /// # Errors
     ///
@@ -130,8 +141,13 @@ pub trait Host {
     /// index out of range is refused with [`Refusal::Rejected`], for which
     /// the host records why. The default implementation refuses with
     /// [`Refusal::Internal`].
-    fn field_name(&self, ty: TypeHandle, index: i32) -> Result<TokenSequenceHandle, HostError> {
-        let _ = (ty, index);
+    fn field_name(
+        &self,
+        ty: TypeHandle,
+        index: i32,
+        call: Option<Span>,
+    ) -> Result<TokenSequenceHandle, HostError> {
+        let _ = (ty, index, call);
         Err(unsupported("field_name"))
     }
 

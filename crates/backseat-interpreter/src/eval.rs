@@ -402,7 +402,7 @@ impl Evaluator<'_> {
                     return Err(mismatch());
                 };
                 self.host
-                    .field_count(ty)
+                    .field_count(ty, span)
                     .map(Value::I32)
                     .map_err(|error| at_call(halt(error)))
             }
@@ -411,7 +411,7 @@ impl Evaluator<'_> {
                     return Err(mismatch());
                 };
                 self.host
-                    .field_type(ty, index)
+                    .field_type(ty, index, span)
                     .map(Value::Type)
                     .map_err(|error| at_call(halt(error)))
             }
@@ -420,7 +420,7 @@ impl Evaluator<'_> {
                     return Err(mismatch());
                 };
                 self.host
-                    .field_name(ty, index)
+                    .field_name(ty, index, span)
                     .map(Value::TokenSequence)
                     .map_err(|error| at_call(halt(error)))
             }

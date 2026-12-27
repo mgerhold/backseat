@@ -1,10 +1,10 @@
 //! The reflection intrinsics (decision 0021 §1): the interpreter passes the type handle and the
-//! index of `field_count`, `FieldType` and `field_name` to the host methods without looking into
-//! them, and computes `same_type` itself by comparing handles; a host that does not implement
+//! index of `field_count`, `FieldType` and `field_name` with the span of the call to the host
+//! methods without looking into them, and computes `same_type` itself by comparing handles; a host that does not implement
 //! the reflection methods refuses them as an internal error.
 #![cfg(test)]
 
-#[expect(dead_code, reason = "these tests need no spans")]
+#[expect(dead_code, reason = "these tests need no entry frame")]
 mod common;
 
 use std::cell::RefCell;
@@ -19,7 +19,7 @@ use backseat_ir::{
     BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, SpliceLiteral,
     Terminator, Type,
 };
-use common::{unsupported, unsupported_splice};
+use common::{span, unsupported, unsupported_splice};
 
 /// The handle of the class whose fields the host knows.
 const POINT: TypeHandle = TypeHandle::new(7);
@@ -29,12 +29,15 @@ const I32: TypeHandle = TypeHandle::new(0);
 const NAME: TokenSequenceHandle = TokenSequenceHandle::new(9);
 
 /// A host whose only class `POINT` has two fields of type `I32`, and which records the requests
-/// of the reflection methods; or, if `reflects` is false, one that implements none of them.
+/// of the reflection methods with their call spans; or, if `reflects` is false, one that
+/// implements none of them.
 struct ReflectingHost {
     /// Whether the host implements the reflection methods.
     reflects: bool,
     /// The requests, in request order.
     requests: RefCell<Vec<String>>,
+    /// The call spans of the requests, in request order.
+    calls: RefCell<Vec<Option<Span>>>,
 }
 
 impl ReflectingHost {
@@ -43,12 +46,15 @@ impl ReflectingHost {
         Self {
             reflects,
             requests: RefCell::new(Vec::new()),
+            calls: RefCell::new(Vec::new()),
         }
     }
 
-    /// The result of the reflection request `request`, unless the host does not implement it.
-    fn answer<T>(&self, request: String, value: T) -> Result<T, HostError> {
+    /// The result of the reflection request `request` at the call `call`, unless the host does
+    /// not implement it.
+    fn answer<T>(&self, request: String, call: Option<Span>, value: T) -> Result<T, HostError> {
         self.requests.borrow_mut().push(request.clone());
+        self.calls.borrow_mut().push(call);
         if self.reflects {
             Ok(value)
         } else {
@@ -74,22 +80,33 @@ impl Host for ReflectingHost {
     ) -> Result<TokenSequenceHandle, HostError> {
         Err(unsupported_splice().into())
     }
-    fn field_count(&self, ty: TypeHandle) -> Result<i32, HostError> {
+    fn field_count(&self, ty: TypeHandle, call: Option<Span>) -> Result<i32, HostError> {
         self.answer(
             format!("field_count({ty})"),
+            call,
             if ty == POINT { 2 } else { 0 },
         )
     }
-    fn field_type(&self, ty: TypeHandle, index: i32) -> Result<TypeHandle, HostError> {
-        self.answer(format!("FieldType({ty}, {index})"), I32)
+    fn field_type(
+        &self,
+        ty: TypeHandle,
+        index: i32,
+        call: Option<Span>,
+    ) -> Result<TypeHandle, HostError> {
+        self.answer(format!("FieldType({ty}, {index})"), call, I32)
     }
-    fn field_name(&self, ty: TypeHandle, index: i32) -> Result<TokenSequenceHandle, HostError> {
-        self.answer(format!("field_name({ty}, {index})"), NAME)
+    fn field_name(
+        &self,
+        ty: TypeHandle,
+        index: i32,
+        call: Option<Span>,
+    ) -> Result<TokenSequenceHandle, HostError> {
+        self.answer(format!("field_name({ty}, {index})"), call, NAME)
     }
 }
 
-/// A unit `entry() ~> returns` whose only step calls `intrinsic` with `args` and returns its
-/// result.
+/// A unit `entry() ~> returns` whose only step calls `intrinsic` with `args` at `span(10)` and
+/// returns its result.
 fn calls(intrinsic: Intrinsic, args: Vec<Operand>, returns: Type) -> Function {
     let mut function = Function::new("entry", [], returns).unwrap();
     function
@@ -100,7 +117,8 @@ fn calls(intrinsic: Intrinsic, args: Vec<Operand>, returns: Type) -> Function {
                 args,
                 LocalId::RETURN_PLACE.into(),
                 BlockId::new(1),
-            ),
+            )
+            .with_span(span(10)),
         ))
         .unwrap();
     function
@@ -148,6 +166,8 @@ fn the_reflection_intrinsics_ask_the_host() {
             format!("field_name({POINT}, 0)"),
         ]
     );
+    // Each request gets the span of its call (decision 0025 §14).
+    assert_eq!(*host.calls.borrow(), [Some(span(10)); 3]);
 }
 
 #[test]
