@@ -1,0 +1,11 @@
+# A `project` declaration in a module.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0063"
+message = "a `project` declaration is only allowed in `project.bs`"
+file = "src/main.bs"
+line = 1
+column = 1

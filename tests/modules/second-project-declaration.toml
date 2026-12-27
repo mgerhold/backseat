@@ -1,0 +1,11 @@
+# A second declaration in `project.bs`.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0063"
+message = "the project file contains only the `project` declaration"
+file = "project.bs"
+line = 1
+column = 12

@@ -1,0 +1,11 @@
+# A project name that does not start with a lowercase letter.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "project `ShapesDemo` must start with a lowercase letter"
+file = "project.bs"
+line = 1
+column = 9

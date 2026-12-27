@@ -1,0 +1,12 @@
+# The example "A missing entry point" of decision 0025: no `src/main.bs`, reported in
+# `project.bs`.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0001"
+message = "no `main` function found"
+file = "project.bs"
+line = 1
+column = 1

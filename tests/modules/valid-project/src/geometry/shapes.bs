@@ -1,0 +1,11 @@
+export class Square {
+    side: I32;
+
+    function pick(first: I32, second: I32) ~> I32 {
+        first
+    }
+}
+
+export function sides() ~> I32 {
+    4
+}

@@ -1,0 +1,11 @@
+# A `src/main.bs` without `main`.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0001"
+message = "no `main` function found"
+file = "src/main.bs"
+line = 4
+column = 1

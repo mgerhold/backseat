@@ -1,0 +1,7 @@
+# A project with an import of a function, an import of a class of a nested module, a
+# qualified path and a static function; built, run and interpreted.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 7

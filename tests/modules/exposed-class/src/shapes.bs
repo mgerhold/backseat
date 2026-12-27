@@ -1,0 +1,7 @@
+class Hidden {
+    x: I32;
+}
+
+export class Shape {
+    h: Hidden;
+}

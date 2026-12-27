@@ -1,0 +1,11 @@
+function first() ~> I32 {
+    census::nope()
+}
+
+function second() ~> I32 {
+    census::helper()
+}
+
+function main() ~> I32 {
+    census::count()
+}

@@ -1,0 +1,7 @@
+function helper() ~> I32 {
+    1
+}
+
+export function count() ~> I32 {
+    helper()
+}

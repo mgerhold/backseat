@@ -1,0 +1,6 @@
+import a::count;
+import b::count;
+
+function main() ~> I32 {
+    count()
+}

@@ -1,0 +1,11 @@
+# A `project.bs` without a `project` declaration, reported at its end.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0063"
+message = "the project file has no `project` declaration"
+file = "project.bs"
+line = 2
+column = 1
