@@ -8,7 +8,7 @@ This record amends [decision 0024](0024-milestone-3c-plan.md) (§8, §9, §10, �
 
 Amended 2026-12-27 (by [decision 0027](0027-dependency-tracking-and-invalidation.md), [#382](https://github.com/mgerhold/backseat/issues/382), *accepted* 2026-12-27): the code a hook run requested, whose diagnostics are kept ([§9](#9-names-and-reports-of-hook-runs)), is the set of derived results that the run read, from its own dependency record; hook injections are member edits that change only the member slot and the member list of `T` ([decision 0027 §4](0027-dependency-tracking-and-invalidation.md#4-events), [§9](0027-dependency-tracking-and-invalidation.md#9-kept-diagnostics)). The other rules of this record stay valid.
 
-Amended 2026-12-27 (by [decision 0028](0028-ide-semantic-services.md), [#395](https://github.com/mgerhold/backseat/issues/395), *proposed*): hover and go-to-definition on hook-injected members ([§15](#15-formatting-and-editor)) are decided: hover names the hook run by its unit name (``injected by `shapes::Point::hook@7:5` (`derive::add_fields`) ``) with a link to the `inject` call, and a class lists its members with their origins; go-to-definition leads to the member's name tokens in the literal, the splice or the `inject` call ([decision 0028 §8](0028-ide-semantic-services.md#8-hover), [§9](0028-ide-semantic-services.md#9-go-to-definition)).
+Amended 2026-12-27 (by [decision 0028](0028-ide-semantic-services.md), [#395](https://github.com/mgerhold/backseat/issues/395), *accepted* 2026-12-27): hover and go-to-definition on hook-injected members ([§15](#15-formatting-and-editor)) are decided: hover names the hook run by its unit name (``injected by `shapes::Point::hook@7:5` (`derive::add_fields`) ``) with a link to the `inject` call, and a class lists its members with their origins; go-to-definition leads to the member's name tokens in the literal, the splice or the `inject` call ([decision 0028 §8](0028-ide-semantic-services.md#8-hover), [§9](0028-ide-semantic-services.md#9-go-to-definition)).
 
 ## Context
 
@@ -196,7 +196,7 @@ Spellings are illustrative; the implementing tasks choose them and the snapshots
 - **Document symbols** (owner, defaults): `init` is not a document symbol; neither are registrations.
 - Hover and go-to-definition on hook-injected members are record 0028's (decision 0024 §12).
 
-  *Proposed 2026-12-27:* decided by [decision 0028 §8](0028-ide-semantic-services.md#8-hover) and [§9](0028-ide-semantic-services.md#9-go-to-definition).
+  *Accepted 2026-12-27:* decided by [decision 0028 §8](0028-ide-semantic-services.md#8-hover) and [§9](0028-ide-semantic-services.md#9-go-to-definition).
 
 ### 16. Diagnostics
 

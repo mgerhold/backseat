@@ -8,7 +8,7 @@ This record amends the roadmap (§1 and a new section §5.1.2), [decision 0007](
 
 Amended 2026-12-22 ([#309](https://github.com/mgerhold/backseat/issues/309), approved by the project owner): [§7](#7-binary-and-distribution) names `npm run package` instead of `npx vsce package` as the packaging command of the README. The npm script runs `vsce package`, which compiles the extension first through the `vscode:prepublish` script.
 
-Amended 2026-12-27 (by [decision 0028](0028-ide-semantic-services.md), [#395](https://github.com/mgerhold/backseat/issues/395), *proposed*): "Backseat: Build and Run" ([§6](#6-build-and-run)) asks the language server for the project of the document (the request `backseat/project`) and sends `<backseat.server.path> run <project directory>` for a document of a project, or `<backseat.server.path> run <file name>` in the file's folder for a single file, instead of `build … && ./<stem>`; `backseat run` builds like `build` and runs the result. The extension gains no setting and no other command ([§2](#2-the-extension)); the new command lines get Node unit tests, and end-to-end tests stay out of CI ([§8](#8-environment-and-ci); [decision 0028 §14](0028-ide-semantic-services.md#14-backseat-run)–[§16](0028-ide-semantic-services.md#16-testing)).
+Amended 2026-12-27 (by [decision 0028](0028-ide-semantic-services.md), [#395](https://github.com/mgerhold/backseat/issues/395), *accepted* 2026-12-27): "Backseat: Build and Run" ([§6](#6-build-and-run)) asks the language server for the project of the document (the request `backseat/project`) and sends `<backseat.server.path> run <project directory>` for a document of a project, or `<backseat.server.path> run <file name>` in the file's folder for a single file, instead of `build … && ./<stem>`; `backseat run` builds like `build` and runs the result. The extension gains no setting and no other command ([§2](#2-the-extension)); the new command lines get Node unit tests, and end-to-end tests stay out of CI ([§8](#8-environment-and-ci); [decision 0028 §14](0028-ide-semantic-services.md#14-backseat-run)–[§16](0028-ide-semantic-services.md#16-testing)).
 
 ## Context
 
@@ -105,7 +105,7 @@ What is missing: VS Code starts a language server only through an extension, so 
 
 - **Behavior** (owner 7): the command saves the active `*.bs` file, opens (or reuses) a terminal named "Backseat" in the file's folder and sends `<backseat.server.path> build <file name> && ./<stem>`, so the executable lands next to the source exactly as when the user types the command. The terminal shows the compiler's diagnostics and the program's output.
 
-  *Proposed 2026-12-27* ([decision 0028 §15](0028-ide-semantic-services.md#15-the-vs-code-extension)): the command calls `backseat run`, with the project directory for a document of a project, as the server reports it.
+  *Accepted 2026-12-27* ([decision 0028 §15](0028-ide-semantic-services.md#15-the-vs-code-extension)): the command calls `backseat run`, with the project directory for a document of a project, as the server reports it.
 - **Quoting** (proposed): the file name and the binary path are quoted for the shell, so names with spaces work.
 - **Availability** (proposed): the command is offered in the command palette and the editor title bar for `backseat` files only. Without an active `*.bs` file it shows an information message.
 
