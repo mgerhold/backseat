@@ -1,0 +1,59 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"init.bs\", INIT_PROGRAM, &[\"cst\"])"
+---
+SourceFile@0..146
+  LineComment@0..36 "// Registers the hooks of this file."
+  Whitespace@36..37 "\n"
+  InitBlock@37..111
+    InitKw@37..41 "init"
+    Whitespace@41..42 " "
+    Block@42..111
+      LBrace@42..43 "{"
+      TokenGroup@43..110
+        Whitespace@43..48 "\n    "
+        ExprStmt@48..75
+          Call@48..74
+            NameRef@48..65
+              Ident@48..65 "on_class_complete"
+            ArgumentList@65..74
+              LParen@65..66 "("
+              NameRef@66..73
+                Ident@66..73 "add_tag"
+              RParen@73..74 ")"
+          Semicolon@74..75 ";"
+        Whitespace@75..80 "\n    "
+        Call@80..109
+          NameRef@80..97
+            Ident@80..97 "on_class_complete"
+          ArgumentList@97..109
+            LParen@97..98 "("
+            NameRef@98..108
+              Ident@98..108 "add_fields"
+            RParen@108..109 ")"
+        Whitespace@109..110 "\n"
+      RBrace@110..111 "}"
+  Whitespace@111..113 "\n\n"
+  Function@113..145
+    FunctionKw@113..121 "function"
+    Whitespace@121..122 " "
+    Ident@122..126 "main"
+    ParameterList@126..128
+      LParen@126..127 "("
+      RParen@127..128 ")"
+    Whitespace@128..129 " "
+    ReturnType@129..135
+      Arrow@129..131 "~>"
+      Whitespace@131..132 " "
+      TypeName@132..135
+        Ident@132..135 "I32"
+    Whitespace@135..136 " "
+    Block@136..145
+      LBrace@136..137 "{"
+      TokenGroup@137..144
+        Whitespace@137..142 "\n    "
+        Literal@142..143
+          IntLiteral@142..143 "0"
+        Whitespace@143..144 "\n"
+      RBrace@144..145 "}"
+  Whitespace@145..146 "\n"

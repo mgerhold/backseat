@@ -1,0 +1,11 @@
+class Hidden {
+    x: I32;
+}
+
+export class Shape {
+    comptime {
+        inject(`{
+            h: Hidden;
+        }`);
+    }
+}

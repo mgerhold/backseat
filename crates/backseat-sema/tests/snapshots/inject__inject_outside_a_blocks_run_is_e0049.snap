@@ -2,7 +2,7 @@
 source: crates/backseat-sema/tests/inject.rs
 expression: analyzed.rendered()
 ---
-[E0049] Error: `inject` can only be called while a compile-time block runs
+[E0049] Error: `inject` can only be called while a compile-time block or a hook runs
    ╭─[ inject.bs:2:5 ]
    │
  2 │     inject(`{ function answer() ~> I32 { 42 } }`);

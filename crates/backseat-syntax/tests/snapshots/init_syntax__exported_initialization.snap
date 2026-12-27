@@ -1,0 +1,18 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: render(text)
+---
+SourceFile@0..15
+  InitBlock@0..15
+    ExportKw@0..6 "export"
+    Whitespace@6..7 " "
+    InitKw@7..11 "init"
+    Whitespace@11..12 " "
+    Block@12..15
+      LBrace@12..13 "{"
+      TokenGroup@13..14
+        Whitespace@13..14 " "
+      RBrace@14..15 "}"
+--- diagnostics ---
+[E0023] initializations cannot be exported @ 1:1 "export"
+  label: not supported yet

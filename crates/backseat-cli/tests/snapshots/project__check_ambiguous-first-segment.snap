@@ -1,0 +1,22 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0068] Error: the name `shapes` is ambiguous
+   ╭─[ ambiguous-first-segment/src/census.bs:6:5 ]
+   │
+ 1 │ function shapes() ~> I32 {
+   │          ───┬──  
+   │             ╰──── a name of this file
+   │ 
+ 6 │     shapes::size()
+   │     ───┬──  
+   │        ╰──── ambiguous
+   │ 
+   │ Help: rename the function `shapes`
+   │ 
+   │ Note 1: it can be the function `shapes` of this file
+   │ 
+   │ Note 2: it can be the module `shapes` (`src/shapes.bs`)
+───╯
+Error: could not compile `ambiguous_first_segment` due to 1 error

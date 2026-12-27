@@ -1,0 +1,42 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: render(text)
+---
+SourceFile@0..49
+  Class@0..48
+    ClassKw@0..5 "class"
+    Whitespace@5..6 " "
+    Ident@6..7 "P"
+    Whitespace@7..8 " "
+    ClassBody@8..48
+      LBrace@8..9 "{"
+      Whitespace@9..14 "\n    "
+      Field@14..21
+        Ident@14..15 "x"
+        Punct@15..16 ":"
+        Whitespace@16..17 " "
+        TypeName@17..20
+          Ident@17..20 "I32"
+        Semicolon@20..21 ";"
+      Whitespace@21..26 "\n    "
+      ErrorNode@26..34
+        InitKw@26..30 "init"
+        Whitespace@30..31 " "
+        LBrace@31..32 "{"
+        Whitespace@32..33 " "
+        RBrace@33..34 "}"
+      Whitespace@34..39 "\n    "
+      Field@39..46
+        Ident@39..40 "y"
+        Punct@40..41 ":"
+        Whitespace@41..42 " "
+        TypeName@42..45
+          Ident@42..45 "I32"
+        Semicolon@45..46 ";"
+      Whitespace@46..47 "\n"
+      RBrace@47..48 "}"
+  Whitespace@48..49 "\n"
+--- diagnostics ---
+[E0021] expected a member, found `init` @ 3:5 "init"
+  label: expected a member
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block

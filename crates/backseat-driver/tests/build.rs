@@ -351,6 +351,46 @@ fn factories_example_builds_and_exits_with_1() {
 }
 
 #[test]
+fn modules_example_builds_and_exits_with_3() {
+    // The example project of Milestone 3c.1 (#394, decision 0025): `main` imports `count` from
+    // `census`, whose block names `geometry::shapes::Point` by a qualified path. Reflecting on it
+    // constructs `geometry::shapes` on demand, so its block has injected `z` first and
+    // `field_count` is 3. The interpreter gives the same result, and the functions are named
+    // with their module paths.
+    let compilation = Compilation::load_project(example("modules")).unwrap();
+    assert!(!compilation.has_errors().unwrap());
+    let dir = TempDir::new().unwrap();
+    let output = dir.path().join("program");
+    let options = BuildOptions {
+        output: Some(output.clone()),
+        temp_root: Some(dir.path().to_owned()),
+        ..default_options()
+    };
+    assert_eq!(
+        compilation.build(&options).unwrap(),
+        BuildOutcome::Executable(output.clone())
+    );
+    assert_eq!(run(&output).code(), Some(3));
+    assert_eq!(
+        compilation.interpret_main().unwrap(),
+        InterpretOutcome::Returned(3)
+    );
+    let bir = bir(&compilation);
+    let (_, fields) = bir
+        .split_once(
+            "function fn0 census::fields() ~> I32 { // injected by census::comptime@1:1 at 2:5\n",
+        )
+        .unwrap();
+    assert!(
+        fields.starts_with(
+            "    local %0: I32 // return place\n    bb0:\n        %0 = const 3: I32\n"
+        ),
+        "{bir}"
+    );
+    assert!(bir.contains("function fn2 main::main() ~> I32 {"), "{bir}");
+}
+
+#[test]
 fn example_fixtures_are_copies_of_the_examples() {
     // The fixtures that build, run and interpret the examples of Milestone 3b (decision 0002)
     // must not drift from the examples that the README describes.

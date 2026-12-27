@@ -1,0 +1,8 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(\"export export init { }\")"
+---
+[E0021] expected a declaration after `export`, found `export` @ 1:7 ""
+  label: expected a declaration
+[E0023] initializations cannot be exported @ 1:8 "export"
+  label: not supported yet

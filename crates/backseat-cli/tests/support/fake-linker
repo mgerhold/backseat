@@ -1,0 +1,29 @@
+#!/bin/sh
+# A fake linker driver for the tests of `backseat run` (`tests/run.rs`), used as
+# `BACKSEAT_LINKER` with the target `x86_64-unknown-linux-gnu`. Instead of linking, it writes
+# to the path after `-o` a shell script that prints its working directory, the variable
+# `BACKSEAT_RUN_TEST` and each of its arguments in brackets, and exits with status 3. If
+# `BACKSEAT_FAKE_NO_EXEC` is set and not empty, the script is not made executable.
+#
+# The file is checked in with execute permission instead of being written by the tests, so that
+# no test process holds it open for writing while another starts it ("Text file busy").
+set -eu
+output=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-o" ]; then
+        output=$2
+    fi
+    shift
+done
+cat > "$output" <<'PROGRAM'
+#!/bin/sh
+echo "cwd: $(pwd)"
+echo "variable: $BACKSEAT_RUN_TEST"
+for argument in "$@"; do
+    echo "[$argument]"
+done
+exit 3
+PROGRAM
+if [ -z "${BACKSEAT_FAKE_NO_EXEC:-}" ]; then
+    chmod +x "$output"
+fi

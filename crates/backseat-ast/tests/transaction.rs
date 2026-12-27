@@ -927,6 +927,7 @@ impl Known {
                 NodeId::Field(_)
                 | NodeId::Module(_)
                 | NodeId::Import(_)
+                | NodeId::Init(_)
                 | NodeId::ParamList(_)
                 | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
@@ -946,6 +947,7 @@ impl Known {
                 NodeId::Stmt(id) => Some(id),
                 NodeId::Module(_)
                 | NodeId::Import(_)
+                | NodeId::Init(_)
                 | NodeId::Function(_)
                 | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
@@ -969,6 +971,7 @@ impl Known {
                 NodeId::Function(id) => Some(id),
                 NodeId::Module(_)
                 | NodeId::Import(_)
+                | NodeId::Init(_)
                 | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
                 | NodeId::Class(_)
@@ -992,6 +995,7 @@ impl Known {
                 NodeId::Expr(id) => Some(id),
                 NodeId::Module(_)
                 | NodeId::Import(_)
+                | NodeId::Init(_)
                 | NodeId::Function(_)
                 | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
@@ -1015,6 +1019,7 @@ impl Known {
                 NodeId::Block(id) => Some(id),
                 NodeId::Module(_)
                 | NodeId::Import(_)
+                | NodeId::Init(_)
                 | NodeId::Function(_)
                 | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
@@ -1038,6 +1043,7 @@ impl Known {
                 NodeId::TypeExpr(id) => Some(id),
                 NodeId::Module(_)
                 | NodeId::Import(_)
+                | NodeId::Init(_)
                 | NodeId::Function(_)
                 | NodeId::ExternFunction(_)
                 | NodeId::ComptimeBlock(_)
@@ -1061,6 +1067,7 @@ impl Known {
                 NodeId::ExternFunction(id) => Some(id),
                 NodeId::Module(_)
                 | NodeId::Import(_)
+                | NodeId::Init(_)
                 | NodeId::Function(_)
                 | NodeId::ComptimeBlock(_)
                 | NodeId::Class(_)
@@ -1242,6 +1249,7 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
             Expr::Class(class) => vec![(*class).into()],
             Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error => Vec::new(),
         },
+        NodeId::Init(id) => vec![ast.init(id).unwrap().body().into()],
         NodeId::Module(_) | NodeId::Import(_) | NodeId::Binding(_) => Vec::new(),
     }
 }
@@ -1265,6 +1273,7 @@ fn snapshot(ast: &Ast, nodes: &[NodeId]) -> (Vec<DeclId>, Vec<String>) {
                 NodeId::Expr(id) => format!("{:?}", ast.expr(id)),
                 NodeId::Stmt(id) => format!("{:?}", ast.stmt(id)),
                 NodeId::Binding(id) => format!("{:?}", ast.binding(id)),
+                NodeId::Init(id) => format!("{:?}", ast.init(id)),
                 NodeId::Module(_) | NodeId::Import(_) => String::new(),
             };
             format!(

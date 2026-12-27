@@ -1,0 +1,12 @@
+# A second initialization that also stands after a declaration (decision 0026 §1): only `E0004`,
+# not the position's `E0021`, since removing it fixes both.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "the module has more than one `init`"
+line = 8
+column = 1

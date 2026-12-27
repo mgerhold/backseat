@@ -9,7 +9,7 @@ Backseat is a compiled, statically typed systems programming language with first
 
 ## Status
 
-The compiler translates a single `.bs` file through a lossless CST, an AST and the typed intermediate representation BIR into a native x86-64 Linux executable, and runs compile-time code with an interpreter that executes the same checked BIR. Completed milestones:
+The compiler translates a single `.bs` file or a project of several modules through a lossless CST, an AST and the typed intermediate representation BIR into a native x86-64 Linux executable, and runs compile-time code with an interpreter that executes the same checked BIR. Completed milestones:
 
 - **Milestone 0** ([project infrastructure](docs/architecture/roadmap.md#2-milestone-0--project-infrastructure)): the Cargo workspace, the pinned Nix environment, CI, the fixture harness, the lints and the coverage gate ([decision 0001](docs/decisions/0001-toolchain-versions.md), [decision 0002](docs/decisions/0002-test-fixture-conventions.md), [decision 0003](docs/decisions/0003-workspace-lints.md), [decision 0004](docs/decisions/0004-test-coverage.md)).
 - **Milestone 1** ([first native executable](docs/architecture/roadmap.md#3-milestone-1--first-native-executable)): the type `I32`, integer literals, functions, calls, implicit tail-expression returns and comments; the entry point `main()`, whose return value becomes the exit status; the CLI with `check`, `build`, `dump`, `fmt` and a basic language server ([decision 0005](docs/decisions/0005-milestone-1-grammar.md), [decision 0006](docs/decisions/0006-entry-point-and-linking.md), [decision 0007](docs/decisions/0007-lsp-library.md), [decision 0008](docs/decisions/0008-formatting-rules.md)).
@@ -18,8 +18,9 @@ The compiler translates a single `.bs` file through a lossless CST, an AST and t
 - **Milestone 3a.1** ([first output](docs/architecture/roadmap.md#511-milestone-3a1--first-output)): parameters, and C functions such as `putchar` declared with `unsafe extern function` and called in `unsafe { … }` blocks; the interpreter cannot call them, so such a call at compile time is an error ([decision 0017](docs/decisions/0017-first-output-slice.md)).
 - **Milestone 3a.2** ([editor integration](docs/architecture/roadmap.md#512-milestone-3a2--editor-integration)): a VS Code extension that starts the language server, formats documents, highlights the syntax and builds and runs the current file ([decision 0018](docs/decisions/0018-editor-integration.md), [below](#editor-integration-vs-code)).
 - **Milestone 3b** ([types as values, reflection, classes and factories](docs/architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)): types are compile-time values of type `Type`; classes have fields, static functions called as `Point::seen()` and class-level compile-time blocks, but no instances yet; a class is built in source order, so a block sees only the members written before it; the reflection intrinsics `field_count`, `FieldType`, `field_name` and `same_type`; `$(…)` splices compile-time values into token sequences; compile-time-only functions that return an anonymous `class { … }` are factories, each call of which creates a fresh type, and `Memoize(F)` shares one type per argument; the naming convention is enforced as an error ([decision 0019](docs/decisions/0019-milestone-3b-plan.md), [decision 0020](docs/decisions/0020-classes-and-type-values.md), [decision 0021](docs/decisions/0021-reflection.md), [decision 0022](docs/decisions/0022-factories-and-identity.md), [below](#reflection-and-factories)). Since [decision 0023](docs/decisions/0023-portable-executables.md), `build` produces static executables by default.
+- **Milestone 3c.1** ([modules, imports and the scheduler](docs/architecture/roadmap.md#531-milestone-3c1--modules-imports-and-the-scheduler)): a project is a directory with the project file `project.bs` and its modules in `src/`; single-name imports (`import census::count;`), qualified paths (`geometry::shapes::Point`) and `export` on functions, classes and extern functions; the modules are constructed one by one in a fixed order, a compile-time block that uses a declaration of another module sees that module finished first, and a circular compile-time dependency between modules is reported with its chain, while circular imports alone are allowed; `build` writes a project's executable to `<project>/build/<name>` and a single file's next to the source file; the formatter, the dumps, the outline and the highlighting support the new syntax ([decision 0025](docs/decisions/0025-modules-imports-and-the-scheduler.md), [below](#modules-and-projects)).
 
-Next are modules, imports, lifecycle hooks, the scheduler and semantic IDE features ([Milestone 3c](docs/architecture/roadmap.md#53-milestone-3c--modules-imports-hooks-the-scheduler-and-ide-features)), planned in [decision 0024](docs/decisions/0024-milestone-3c-plan.md).
+Next are module initialization and lifecycle hooks ([Milestone 3c.2](docs/architecture/roadmap.md#532-milestone-3c2--initialization-hooks-and-lifecycle)) and dependency tracking with semantic IDE features ([Milestone 3c.3](docs/architecture/roadmap.md#533-milestone-3c3--dependency-tracking-and-the-ide)), planned in [decision 0024](docs/decisions/0024-milestone-3c-plan.md), and in parallel a distributable compiler ([roadmap §5.5](docs/architecture/roadmap.md#55-distributable-compiler-after-milestone-3c1)).
 
 ## Getting started
 
@@ -132,6 +133,13 @@ cargo run -q -p backseat-cli -- build examples/hi.bs
 echo $?   # 0
 ```
 
+`run` builds the same executable and runs it, and exits with the program's status:
+
+```sh
+cargo run -q -p backseat-cli -- run examples/hi.bs
+# Hi
+```
+
 A call of `putchar` outside an unsafe block is `E0051`, and a declaration without `unsafe` is `E0052`. A safe function can wrap the unsafe call, so that its callers need no unsafe block:
 
 ```text
@@ -212,6 +220,80 @@ cargo run -q -p backseat-cli -- dump bir examples/factories.bs
 
 The fixtures in [`tests/classes/`](tests/classes/), [`tests/reflection/`](tests/reflection/) and [`tests/factories/`](tests/factories/) show more cases with their diagnostics, for example a field index out of range (`E0056`), a value that cannot be spliced (`E0057`), a class used as a parameter type (`E0058`), a missing static function (`E0059`), an argument that cannot be memoized (`E0060`) and a class that contains itself (`E0061`).
 
+### Modules and projects
+
+A program of several files is a **project**: a directory with the project file `project.bs`, which holds `project <name>;`, and its modules, the `.bs` files below `src/` ([decision 0025](docs/decisions/0025-modules-imports-and-the-scheduler.md)). A module is named by its path below `src/`, with `::` for `/`, and the entry point is `main` in `src/main.bs`. The example project [`examples/modules/`](examples/modules/) has three modules:
+
+```text
+// examples/modules/project.bs
+project modules;
+
+// examples/modules/src/main.bs
+import census::count;
+
+function main() ~> I32 {
+    count()
+}
+
+// examples/modules/src/census.bs
+comptime {
+    inject(`{
+        function fields() ~> I32 {
+            $(field_count(geometry::shapes::Point))
+        }
+    }`);
+}
+
+export function count() ~> I32 {
+    fields()
+}
+
+// examples/modules/src/geometry/shapes.bs
+export class Point {
+    x: I32;
+    y: I32;
+
+    comptime {
+        inject(`{
+            z: I32;
+        }`);
+    }
+}
+```
+
+`main` imports the exported function `count` of the module `census`; `census` names the class `Point` of the module `geometry::shapes` by its qualified path, without an import. The modules are constructed one by one in the order of their paths (`census`, `geometry::shapes`, `main`). The block of `census` reflects on `Point`, so `geometry::shapes` is constructed first, inside that request, and its own block has injected `z` before `field_count` counts three fields. `build` writes the executable to the project's `build/` directory, named after the project:
+
+```sh
+cargo run -q -p backseat-cli -- build examples/modules
+./examples/modules/build/modules
+echo $?   # 3
+cargo run -q -p backseat-cli -- run examples/modules; echo $?   # builds and runs it: 3
+cargo run -q -p backseat-cli -- dump bir --comptime examples/modules
+# function fn0 census::fields() ~> I32 { // injected by census::comptime@1:1 at 2:5
+```
+
+Every function is named with its module path, and the units are listed in the order of the module paths. Two modules may import each other: imports are resolved against the declarations as written, so a circular import alone is no dependency ([`tests/modules/circular-import`](tests/modules/circular-import/), exit status 1). A circular compile-time dependency, in which the blocks of two modules each need the other module finished, is one diagnostic with its chain:
+
+```text
+[E0041] Error: circular compile-time dependency between modules `a` and `b`
+   ╭─[ cross-module-cycle/src/a.bs:6:5 ]
+   │
+ 6 │     two();
+   │     ──┬──
+   │       ╰──── needs module `b` finalized
+   │
+   ├─[ cross-module-cycle/src/b.bs:6:5 ]
+   │
+ 6 │     one();
+   │     ──┬──
+   │       ╰──── needs module `a` finalized
+   │
+   │ Note: cycle: a::comptime@5:1 → module b → b::comptime@5:1 → module a
+───╯
+```
+
+A single `.bs` file is still compiled on its own, as one module without imports; an import there is `E0065` (imports are not available in a single file). The fixtures in [`tests/modules/`](tests/modules/), each a project beside a `.toml` file, show more cases with their diagnostics, for example a missing module or declaration (`E0066`), a declaration that is not exported (`E0067`), a name that is both a declaration of the file and a module (`E0068`), an exported class that exposes a class without `export` (`E0069`), an extern function declared with different signatures in two modules (`E0070`), an exported entry point (`E0071`), a conflicting import (`E0004`) and an unsupported import form such as `import shapes::*;` (`E0023`).
+
 ### Using the CLI
 
 In the commands below, `backseat` stands for the built executable `target/debug/backseat` (after `cargo build`) or for `cargo run -q -p backseat-cli --`.
@@ -221,29 +303,31 @@ backseat --help
 backseat --version
 backseat check program.bs               # report diagnostics, without generating code
 backseat build program.bs               # writes program next to program.bs (or -o <path>)
+backseat run program.bs -- <arguments>  # builds like build, runs it, exits with its status
 backseat dump <stage> program.bs        # (internal) print tokens, cst, ast, bir or llvm-ir
 backseat dump bir --comptime program.bs # (internal) BIR plus the compile-time evaluation units
 backseat fmt program.bs...              # format in place (--check: only report)
 backseat lsp                            # language server over stdin and stdout
 ```
 
-`check`, `build`, `dump` and `fmt` also take a **project**: a directory with the project file `project.bs`, which holds `project <name>;`, and its modules, the `.bs` files below `src/` ([decision 0025](docs/decisions/0025-modules-imports-and-the-scheduler.md)). The kind of the argument selects the mode: a `.bs` file is compiled on its own, a directory or a `project.bs` is a project, and without an argument the current directory must hold `project.bs` (parent directories are not searched). A module's path is its file's path below `src/` with `::` for `/` (`src/geometry/shapes.bs` is `geometry::shapes`), and the entry point is `main` in `src/main.bs`:
+`check`, `build`, `run`, `dump` and `fmt` also take a **project**: a directory with the project file `project.bs`, which holds `project <name>;`, and its modules, the `.bs` files below `src/` ([decision 0025](docs/decisions/0025-modules-imports-and-the-scheduler.md)). The kind of the argument selects the mode: a `.bs` file is compiled on its own, a directory or a `project.bs` is a project, and without an argument the current directory must hold `project.bs` (parent directories are not searched). A module's path is its file's path below `src/` with `::` for `/` (`src/geometry/shapes.bs` is `geometry::shapes`), and the entry point is `main` in `src/main.bs`:
 
 ```sh
 backseat check shapes_demo              # or `shapes_demo/project.bs`, or no argument inside it
 backseat build shapes_demo              # writes shapes_demo/build/shapes_demo (or -o <path>)
 ./shapes_demo/build/shapes_demo
+backseat run shapes_demo                # builds shapes_demo/build/shapes_demo and runs it
 backseat dump tokens shapes_demo        # project.bs, then every module under a heading
 backseat fmt shapes_demo                # formats project.bs and every module
 ```
 
 Diagnostics of a project are ordered by file (`project.bs` first, then the modules by path) and position, and the summary names the project (``could not compile `shapes_demo` due to 2 errors``). A file or directory below `src/` whose name is not a lowercase identifier (`my-shapes.bs`, `Shapes/`) is reported with `E0064` and left out.
 
-`backseat lsp` speaks the Language Server Protocol over stdin and stdout, so the VS Code extension ([below](#editor-integration-vs-code)) or an editor with a generic LSP client can start it for `.bs` files; it reports syntax diagnostics, lists functions, extern declarations and classes (with their fields and static functions) as document symbols and formats documents like `backseat fmt`. The global option `--color auto|always|never` controls colored diagnostics. Exit statuses: 0 success, 1 compile, I/O or link errors (for `fmt` also files with syntax errors and, with `--check`, files that would be reformatted), 2 usage errors. The details of every command are in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling).
+`backseat lsp` speaks the Language Server Protocol over stdin and stdout, so the VS Code extension ([below](#editor-integration-vs-code)) or an editor with a generic LSP client can start it for `.bs` files; it reports syntax diagnostics (a document named `project.bs` is parsed as a project file), lists functions, extern declarations and classes (with their fields and static functions) as document symbols and formats documents like `backseat fmt`. The global option `--color auto|always|never` controls colored diagnostics. Exit statuses: 0 success, 1 compile, I/O or link errors (for `fmt` also files with syntax errors and, with `--check`, files that would be reformatted), 2 usage errors. The details of every command are in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling).
 
 ### Editor integration (VS Code)
 
-The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions, extern declarations and classes with their members in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords, literals, comments, the built-in types and functions, `Self` and `::`, the contents of token sequences and the splices in them as embedded code, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is published as a preview to the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=mgerhold.backseat-language) and [Open VSX](https://open-vsx.org/extension/mgerhold/backseat-language) as `mgerhold.backseat-language` ([decision 0018](docs/decisions/0018-editor-integration.md)); install it from there, or build a local `.vsix` as shown below.
+The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions, extern declarations and classes with their members in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords (also `import` and `export`, and `project` in the declaration `project <name>;` of `project.bs`), literals, comments, the built-in types and functions, `Self` and `::`, the contents of token sequences and the splices in them as embedded code, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is published as a preview to the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=mgerhold.backseat-language) and [Open VSX](https://open-vsx.org/extension/mgerhold/backseat-language) as `mgerhold.backseat-language` ([decision 0018](docs/decisions/0018-editor-integration.md)); install it from there, or build a local `.vsix` as shown below.
 
 The extension does not include the `backseat` executable. Install it from the repository root inside the environment, or build it with `cargo build` and use the setting below:
 

@@ -18,12 +18,24 @@ workspace = true
 [dependencies]
 backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
-backseat-driver = { path = "../backseat-driver" }
+backseat-driver = { path = "../backseat-driver", default-features = false }
 backseat-fmt = { path = "../backseat-fmt" }
 backseat-lsp = { path = "../backseat-lsp" }
 # Selecting the mode and finding the files of a project for `fmt` (decision 0025 §2, §18).
 backseat-project = { path = "../backseat-project" }
 clap = { version = "4.6.10", features = ["derive"] }
+# The memory allocator of every build (decision 0030 §2, the allocator rule): musl's `malloc`
+# made the static release build many times slower. `override` makes mimalloc replace `malloc`
+# and `free` of the C library as well, so that LLVM's C++ allocations use it too.
+mimalloc = { version = "3.7.3", default-features = false, features = ["override"] }
+
+# The LLVM linking mode, forwarded through `backseat-driver` to `backseat-codegen-llvm`
+# (decision 0030 §2): `llvm-dynamic` by default, `llvm-static` for the release build, which the
+# flake output `backseat-dist` builds with `--no-default-features --features llvm-static`.
+[features]
+default = ["llvm-dynamic"]
+llvm-dynamic = ["backseat-driver/llvm-dynamic"]
+llvm-static = ["backseat-driver/llvm-static"]
 
 [dev-dependencies]
 insta.workspace = true

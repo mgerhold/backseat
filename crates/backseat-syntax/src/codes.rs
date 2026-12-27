@@ -9,6 +9,10 @@
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 
+/// A name declared twice; in the syntax, a second initialization in a module
+/// (decision 0026, §1).
+pub(crate) const DUPLICATE_DEFINITION: &str = "E0004";
+
 /// Characters that cannot start a token.
 pub(crate) const UNEXPECTED_CHARACTER: &str = "E0014";
 

@@ -32,6 +32,7 @@ use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
 use crate::imports::Imports;
+use crate::initialization::Registration;
 use crate::inject;
 use crate::instance::{CreatedFunctions, Markers, Printed};
 use crate::kept;
@@ -897,6 +898,21 @@ impl Database {
         Ok(self.function_of_now(id))
     }
 
+    /// The hook table of the module `module` (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §5): its registrations
+    /// in order, those of its initialization first, in source order. Every
+    /// initialization is checked before any module is constructed; a second
+    /// `init` of a module and a statement with an error register nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn hook_table(&self, module: ModuleId) -> Result<&[Registration], Canceled> {
+        self.construct()?;
+        Ok(self.construction().hooks().table(module))
+    }
+
     /// The name of the function `function` of the program as diagnostics,
     /// dumps and symbols print it: its name, qualified with its class's name
     /// for a static function (`Point::seen`; decision
@@ -1120,6 +1136,9 @@ impl Database {
         evaluation::ensure_all(self)?;
         let mut diagnostics = self.check_diagnostics().to_vec();
         diagnostics.extend_from_slice(self.runtime_diagnostics());
+        // The initializations were checked before construction (decision
+        // 0026-initialization-hooks-and-edit-ownership, §5).
+        diagnostics.extend_from_slice(self.construction().hooks().diagnostics());
         for id in program_functions(self.program_now()) {
             self.function_bir(id)?;
         }

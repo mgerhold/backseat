@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: report(text)
+---
+[E0004] the module has more than one `init` @ 1:10 "init"
+  label: declared again here
+  secondary: first declared here @ 1:1 "init"

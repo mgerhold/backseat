@@ -1,0 +1,11 @@
+comptime {
+    inject(`{
+        function fields() ~> I32 {
+            $(field_count(geometry::shapes::Point))
+        }
+    }`);
+}
+
+export function count() ~> I32 {
+    fields()
+}

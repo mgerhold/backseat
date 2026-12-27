@@ -1,0 +1,9 @@
+import shapes::size;
+
+function shapes() ~> I32 {
+    0
+}
+
+export function count() ~> I32 {
+    size()
+}

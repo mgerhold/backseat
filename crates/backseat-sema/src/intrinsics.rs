@@ -39,7 +39,7 @@ use crate::resolve::with_primary;
 
 /// Code of the diagnostic for a request that needs a capability that the
 /// execution policy does not grant.
-const CAPABILITY_DENIED: &str = "E0045";
+pub(crate) const CAPABILITY_DENIED: &str = "E0045";
 /// Code of the diagnostic for an environment variable that is unset or not
 /// an `I32`.
 const INVALID_VARIABLE: &str = "E0046";
@@ -47,7 +47,12 @@ const INVALID_VARIABLE: &str = "E0046";
 const MALFORMED_ARGUMENT: &str = "E0047";
 /// Code of the diagnostic for `inject` executed by a run that is not a
 /// compile-time block's.
-const INJECT_OUTSIDE_BLOCK: &str = "E0049";
+pub(crate) const INJECT_OUTSIDE_BLOCK: &str = "E0049";
+/// The message of `E0049` (decision 0016-token-sequences-and-inject, §10;
+/// naming hook runs since decision
+/// 0026-initialization-hooks-and-edit-ownership, §16).
+pub(crate) const INJECT_OUTSIDE_BLOCK_MESSAGE: &str =
+    "`inject` can only be called while a compile-time block or a hook runs";
 /// Code of the diagnostic for a value that cannot be spliced into a token
 /// sequence.
 pub(crate) const CANNOT_BE_SPLICED: &str = "E0057";
@@ -323,8 +328,7 @@ pub(crate) fn rejected_diagnostics(
             db,
             site,
             error,
-            Diagnostic::error("`inject` can only be called while a compile-time block runs")
-                .with_code(INJECT_OUTSIDE_BLOCK),
+            Diagnostic::error(INJECT_OUTSIDE_BLOCK_MESSAGE).with_code(INJECT_OUTSIDE_BLOCK),
             "called outside a compile-time block",
         )
         .with_note(

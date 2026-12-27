@@ -1,0 +1,12 @@
+# `inject` in an initialization (decision 0026 §2): `E0049` (`inject` outside a running block or
+# hook) on the call, statically, without `E0072`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0049"
+message = "`inject` can only be called while a compile-time block or a hook runs"
+line = 2
+column = 5

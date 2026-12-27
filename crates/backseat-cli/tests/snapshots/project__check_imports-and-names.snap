@@ -1,0 +1,45 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0066] Error: no module `shape` in this project
+   ╭─[ imports-and-names/src/main.bs:1:8 ]
+   │
+ 1 │ import shape::Point;
+   │        ──┬──  
+   │          ╰──── no such module
+───╯
+[E0066] Error: no declaration `Pointt` in module `shapes`
+   ╭─[ imports-and-names/src/main.bs:2:16 ]
+   │
+ 2 │ import shapes::Pointt;
+   │                ───┬──  
+   │                   ╰──── no such declaration
+───╯
+[E0067] Error: function `helper` of module `census` is not exported
+   ╭─[ imports-and-names/src/main.bs:3:16 ]
+   │
+ 3 │ import census::helper;
+   │                ───┬──  
+   │                   ╰──── not exported
+   │
+   ├─[ imports-and-names/src/census.bs:1:10 ]
+   │
+ 1 │ function helper() ~> I32 {
+   │          ───┬──  
+   │             ╰──── declared here without `export`
+   │ 
+   │ Help: add `export` to its declaration
+───╯
+[E0004] Error: the name `count` is defined more than once
+   ╭─[ imports-and-names/src/main.bs:6:10 ]
+   │
+ 4 │ import census::count;
+   │                ──┬──  
+   │                  ╰──── first imported here
+   │ 
+ 6 │ function count() ~> I32 {
+   │          ──┬──  
+   │            ╰──── declared again here
+───╯
+Error: could not compile `imports_and_names` due to 4 errors

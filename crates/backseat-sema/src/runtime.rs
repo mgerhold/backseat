@@ -375,6 +375,13 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                         continue;
                     }
                     if let Some(intrinsic) = intrinsic_callee(db, *callee) {
+                        // A registration outside `init` is reported by type
+                        // checking (`E0023`) wherever it stands, so it is no
+                        // operation of its own.
+                        if intrinsic == Intrinsic::OnClassComplete {
+                            walk.skip_children();
+                            continue;
+                        }
                         // Its arguments belong to the reported operation.
                         body.operations.push(Operation::Intrinsic {
                             call: id,

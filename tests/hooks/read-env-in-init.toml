@@ -1,0 +1,13 @@
+# `read_env` in an initialization (decision 0026 §2): `E0045` (a capability that is not granted) on
+# the call, statically, also when the execution policy would grant `ReadEnv(PORT)`; initializations
+# are granted nothing.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0045"
+message = "reading the environment variable `PORT` at compile time is not permitted"
+line = 2
+column = 5

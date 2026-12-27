@@ -1,0 +1,17 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0064] Error: the directory name `My Shapes` is not a valid module name
+  Note: `My Shapes` is not an identifier
+[E0064] Error: the file name `Shapes.bs` is not a valid module name
+  Help: rename it to `shapes.bs`
+  Note: `Shapes` starts with an uppercase letter
+[E0064] Error: the file name `import.bs` is not a valid module name
+  Note: `import` is a keyword
+[E0064] Error: the file name `my-shapes.bs` is not a valid module name
+  Help: rename it to `my_shapes.bs`
+  Note: `my-shapes` is not an identifier
+[E0064] Error: the directory name `super` is not a valid module name
+  Note: `super` is reserved for relative paths
+Error: could not compile `demo` due to 5 errors

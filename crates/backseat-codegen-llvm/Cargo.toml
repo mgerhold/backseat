@@ -11,10 +11,21 @@ publish.workspace = true
 [dependencies]
 backseat-base = { path = "../backseat-base" }
 backseat-ir = { path = "../backseat-ir" }
-# Version, features and linking mode follow docs/decisions/0001-toolchain-versions.md: dynamic
-# linking against the Nix LLVM, which llvm-sys finds through `LLVM_SYS_231_PREFIX` from the flake.
-inkwell = { version = "0.11.0", default-features = false, features = ["llvm23-1-force-dynamic", "target-x86"] }
+# Version, features and linking mode follow docs/decisions/0001-toolchain-versions.md: llvm-sys
+# finds LLVM through `LLVM_SYS_231_PREFIX` from the flake. The linking mode is selected by the
+# features below.
+inkwell = { version = "0.11.0", default-features = false, features = ["llvm23-1", "target-x86"] }
 thiserror.workspace = true
+
+# How LLVM is linked (decision 0030 §2): exactly one of the two features must be enabled.
+# `llvm-dynamic` links the shared LLVM of the dev shell and is used by every development build,
+# CI job and test; `llvm-static` links the static LLVM of the release build (the flake output
+# `backseat-dist`), which builds with `--no-default-features --features llvm-static`.
+[features]
+default = ["llvm-dynamic"]
+llvm-dynamic = ["inkwell/llvm23-1-force-dynamic"]
+# The static LLVM is built without libffi, which Inkwell would otherwise link.
+llvm-static = ["inkwell/llvm23-1-force-static", "inkwell/no-libffi-linking"]
 
 [dev-dependencies]
 insta.workspace = true

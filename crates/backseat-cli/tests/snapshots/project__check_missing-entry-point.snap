@@ -1,0 +1,18 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0001] Error: no `main` function found
+   ╭─[ missing-entry-point/project.bs:1:1 ]
+   │
+ 1 │ project missing_entry_point;
+   │ ──────────────┬─────────────  
+   │               ╰─────────────── this project has no entry point
+   │ 
+   │ Help: add `src/main.bs` with `function main() ~> I32 { … }`
+   │ 
+   │ Note 1: the entry point is `function main` in `src/main.bs`, which does not exist
+   │ 
+   │ Note 2: function `main` of module `shapes` is not the entry point
+───╯
+Error: could not compile `missing_entry_point` due to 1 error

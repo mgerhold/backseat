@@ -1,0 +1,14 @@
+# "An exposed class" of decision 0025 with an injected field (§8, §21): the exported class
+# `Shape` exposes `Hidden` through the field that its block injects, labeled on the field's type
+# inside the token-sequence literal.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0069"
+message = "exported class `Shape` exposes the class `Hidden`, which is not exported"
+file = "src/shapes.bs"
+line = 8
+column = 16

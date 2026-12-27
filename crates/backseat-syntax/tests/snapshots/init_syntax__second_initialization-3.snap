@@ -1,0 +1,10 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(&format!(\"{MAIN}init {{ }}\\ninit {{ }}\\n\"))"
+---
+[E0021] an initialization must come directly after the imports @ 2:1 "init"
+  label: initialization after a declaration
+  help: move `init` before the first declaration
+[E0004] the module has more than one `init` @ 3:1 "init"
+  label: declared again here
+  secondary: first declared here @ 2:1 "init"

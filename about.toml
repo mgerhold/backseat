@@ -1,0 +1,9 @@
+# Configuration of `cargo-about`, which generates the Rust part of THIRD-PARTY-NOTICES in the
+# release archive (decision 0030 §6). The flake output `backseat-dist` runs it offline from the
+# vendored crate sources; a crate whose license is not accepted here fails that build.
+accepted = ["MIT", "Apache-2.0", "Unicode-3.0"]
+targets = ["x86_64-unknown-linux-musl"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# Backseat's own crates (`publish = false`) are covered by its LICENSE.
+private = { ignore = true }

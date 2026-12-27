@@ -682,6 +682,7 @@ fn node_index(node: NodeId) -> u64 {
         NodeId::TypeExpr(id) => id.index(),
         NodeId::Module(_)
         | NodeId::Import(_)
+        | NodeId::Init(_)
         | NodeId::Function(_)
         | NodeId::ExternFunction(_)
         | NodeId::ComptimeBlock(_)

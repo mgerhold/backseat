@@ -1,0 +1,9 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report_members(\"x: init y: I32;\")"
+---
+[E0021] expected a type name, found `init` @ 1:3 ""
+  label: expected a type name
+[E0021] expected a member, found `init` @ 1:4 "init"
+  label: expected a member
+  help: a member is a field `name: Type;` or a `function`

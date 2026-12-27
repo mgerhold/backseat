@@ -12,9 +12,10 @@ use backseat_base::{FileId, LineIndex, Span};
 use crate::ast::{Ast, comptime_name};
 use crate::id::{
     BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, ImportId, MemberId, ModuleId, NodeId, ParamId, ParamListId, StmtId, TypeExprId,
+    FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, ParamId, ParamListId, StmtId,
+    TypeExprId,
 };
-use crate::node::{ArgumentList, Expr, Ident, Splice, Stmt, Token, TypeExpr};
+use crate::node::{ArgumentList, Expr, Ident, Init, Splice, Stmt, Token, TypeExpr};
 use crate::provenance::Provenance;
 
 /// How the [dump of a project](Ast::dump_project) shows a module: the path
@@ -32,7 +33,7 @@ pub struct ModuleDisplay<'a> {
 
 impl Ast {
     /// Returns the textual dump of the AST of a single file: the module
-    /// root and, below it, its imports and the tree of every declaration in
+    /// root and, below it, its imports, its initializations and the tree of every declaration in
     /// the order of the root, without a heading (decision 0025, §17).
     ///
     /// `lines` is the line index of the source text, from which the name
@@ -48,19 +49,22 @@ impl Ast {
     /// injected class.
     #[must_use]
     pub fn dump(&self, lines: &LineIndex) -> String {
-        self.dump_with_block_notes(lines, |_| None)
+        self.dump_with_notes(lines, |_| None)
     }
 
     /// Returns the [dump](Ast::dump) of the AST in which the line of each
-    /// compile-time block for which `notes` returns a text ends with that
-    /// text, after its span: `comptime block: comptime0 comptime@5:1 @
-    /// 80..104 committed`. The driver uses it to show the outcome of each
-    /// block in the dump of the constructed program.
+    /// compile-time block and each initialization for which `notes` returns
+    /// a text ends with that text, after its span: `comptime block:
+    /// comptime0 comptime@5:1 @ 80..104 committed`, `init: init0 @ 0..40
+    /// registers add_tag (2:5)`. The driver uses it to show the outcome of
+    /// each block and the registrations of each initialization in the dump
+    /// of the constructed program. The line of a second initialization ends
+    /// with `(duplicate)` instead.
     #[must_use]
-    pub fn dump_with_block_notes(
+    pub fn dump_with_notes(
         &self,
         lines: &LineIndex,
-        notes: impl Fn(ComptimeBlockId) -> Option<String>,
+        notes: impl Fn(NodeId) -> Option<String>,
     ) -> String {
         Dump {
             ast: self,
@@ -91,13 +95,13 @@ impl Ast {
     /// position of an `inject` call are derived with the line index of the
     /// module whose file holds them; a module without a display has the
     /// heading `// module shapes` and its positions are shown as `?:?`.
-    /// `notes` ends the line of a compile-time block, as for
-    /// [`Ast::dump_with_block_notes`].
+    /// `notes` ends the line of a compile-time block or an initialization,
+    /// as for [`Ast::dump_with_notes`].
     #[must_use]
     pub fn dump_project<'a>(
         &self,
         modules: impl Fn(ModuleId) -> Option<ModuleDisplay<'a>>,
-        notes: impl Fn(ComptimeBlockId) -> Option<String>,
+        notes: impl Fn(NodeId) -> Option<String>,
     ) -> String {
         Dump {
             ast: self,
@@ -117,7 +121,7 @@ impl Ast {
 }
 
 /// The [dump](Ast::dump) of an AST, with the line indexes for the names of
-/// compile-time blocks and the notes of the blocks.
+/// compile-time blocks and the notes of the blocks and initializations.
 struct Dump<'a> {
     /// The dumped AST.
     ast: &'a Ast,
@@ -126,8 +130,9 @@ struct Dump<'a> {
     /// The line index of every file, for the dump of a single file; `None`
     /// for a project, whose sections have their own.
     single: Option<&'a LineIndex>,
-    /// The text that ends the line of a compile-time block, if any.
-    notes: &'a dyn Fn(ComptimeBlockId) -> Option<String>,
+    /// The text that ends the line of a compile-time block or an
+    /// initialization, if any.
+    notes: &'a dyn Fn(NodeId) -> Option<String>,
 }
 
 /// A module in the dump.
@@ -158,6 +163,8 @@ struct Pending<'ast> {
 enum Node<'ast> {
     /// An import.
     Import(ImportId),
+    /// An initialization.
+    Init(InitId),
     /// A function declaration.
     Function(FunctionId),
     /// An extern declaration.
@@ -241,6 +248,11 @@ impl<'ast> Dump<'ast> {
             label: "import",
             node: Node::Import(id),
         });
+        let inits = ast.inits(module).map(|(id, _)| Pending {
+            depth: 1,
+            label: "init",
+            node: Node::Init(id),
+        });
         let decls = ast.decls(module).map(|decl| match decl {
             DeclId::Function(id) => Pending {
                 depth: 1,
@@ -263,7 +275,7 @@ impl<'ast> Dump<'ast> {
                 node: Node::ComptimeBlock(id),
             },
         });
-        let mut stack: Vec<Pending<'_>> = imports.chain(decls).collect();
+        let mut stack: Vec<Pending<'_>> = imports.chain(inits).chain(decls).collect();
         stack.reverse();
 
         while let Some(Pending { depth, label, node }) = stack.pop() {
@@ -284,7 +296,14 @@ impl<'ast> Dump<'ast> {
                 Node::ExternFunction(id) => self.injection_note(id.into()),
                 Node::Class(id) => self.injection_note(id.into()),
                 Node::Field(id) => self.injection_note(id.into()),
-                Node::ComptimeBlock(id) => (self.notes)(id),
+                Node::ComptimeBlock(id) => (self.notes)(id.into()),
+                Node::Init(id) => {
+                    if ast.init(id).is_some_and(Init::is_duplicate) {
+                        Some("(duplicate)".to_owned())
+                    } else {
+                        (self.notes)(id.into())
+                    }
+                }
                 Node::Import(_)
                 | Node::Keyword(_)
                 | Node::Splice(_)
@@ -382,6 +401,7 @@ impl<'ast> Dump<'ast> {
         let mut child = |label, node| children.push((label, node));
         let provenance = match node {
             Node::Import(id) => self.write_import(f, id)?,
+            Node::Init(id) => self.write_init(f, id, children)?,
             Node::Function(id) => self.write_signature_node(f, id.into(), children)?,
             Node::ExternFunction(id) => self.write_signature_node(f, id.into(), children)?,
             Node::Class(id) => self.write_class_node(f, id.into(), children)?,
@@ -471,6 +491,30 @@ impl<'ast> Dump<'ast> {
         Ok(provenance.and_then(Provenance::span))
     }
 
+    /// Writes the ID of the initialization `id`, followed in a project by
+    /// the name of its module's `init`, `shapes::init` (decision 0026, §1,
+    /// §14), appends its body to `children` and returns its provenance.
+    fn write_init(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        id: InitId,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+        let ast = self.ast;
+        write!(f, "{id}")?;
+        if let Some(path) = ast
+            .module_of(id)
+            .and_then(|module| ast.module_path(module))
+            .filter(|path| !path.is_empty())
+        {
+            write!(f, " {path}::init")?;
+        }
+        if let Some(init) = ast.init(id) {
+            children.push(("body", Node::Block(init.body())));
+        }
+        Ok(ast.provenance(id))
+    }
+
     /// Writes the ID and the details of the import `id`, its path with `::`
     /// between the segments, after `error` for an erroneous import and
     /// before `after declaration` for one after a declaration, and returns
@@ -535,6 +579,7 @@ impl<'ast> Dump<'ast> {
             }),
             NodeId::Module(_)
             | NodeId::Import(_)
+            | NodeId::Init(_)
             | NodeId::Function(_)
             | NodeId::ExternFunction(_)
             | NodeId::ComptimeBlock(_)
@@ -616,6 +661,7 @@ impl<'ast> Dump<'ast> {
             }
             NodeId::Module(_)
             | NodeId::Import(_)
+            | NodeId::Init(_)
             | NodeId::ComptimeBlock(_)
             | NodeId::Class(_)
             | NodeId::Field(_)

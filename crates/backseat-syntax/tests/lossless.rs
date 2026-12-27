@@ -3,8 +3,8 @@
 //! including the compile-time syntax of decision 0009, the compile-time
 //! blocks, statements, unit literal and token sequences of decisions 0013
 //! and 0016, the parameters, extern declarations and unsafe blocks of
-//! decision 0017, and the imports, exports and project files of decision
-//! 0025:
+//! decision 0017, the imports, exports and project files of decision 0025,
+//! and the initializations of decision 0026:
 //! the concatenated token texts and the CST text (of the structural and of
 //! the full CST) equal the input, the tokens and the CSTs are well-formed and
 //! follow the trivia attachment rule, every diagnostic span lies within the
@@ -182,6 +182,109 @@ import shapes::Point; // the class
 import census::count;
 function main() ~> I32 {
     0
+}
+",
+];
+
+/// The programs of decision 0026 (Examples), each module as a file: the
+/// reference program's `shapes` and `derive`, the companion "future events
+/// only", and the examples of what an initialization rejects, of
+/// registrations in the wrong place, of a failed hook run and of a name of
+/// the handler's module.
+const INIT_PROGRAMS: &[&str] = &[
+    "// src/shapes.bs
+import census::count;
+import derive::add_fields;
+import derive::add_tag;
+
+init {
+    on_class_complete(add_tag);
+    on_class_complete(add_fields);
+}
+
+export class Point {
+    x: I32;
+    y: I32;
+}
+",
+    "// src/derive.bs
+export function add_tag(T: Type) ~> Unit {
+    inject(`{ tag: I32; }`);
+}
+
+export function add_fields(T: Type) ~> Unit {
+    inject(`{ function fields() ~> I32 { $(field_count(T)) } }`);
+}
+",
+    "function add_fields(T: Type) ~> Unit {
+    inject(`{ function fields() ~> I32 { $(field_count(T)) } }`);
+}
+
+class Before {
+    a: I32;
+}
+
+comptime {
+    on_class_complete(add_fields);
+}
+
+class After {
+    a: I32;
+    b: I32;
+}
+
+function main() ~> I32 {
+    After::fields()
+}
+",
+    "init {
+    inject(`{ function f() ~> I32 { 1 } }`);
+    read_env(`{ PORT }`);
+    helper();
+}
+
+function helper() ~> Unit { }
+",
+    "function add_tag(T: Type) ~> Unit {
+    inject(`{ tag: I32; }`);
+}
+
+function register() ~> Unit {
+    on_class_complete(add_tag);
+}
+
+class P {
+    comptime {
+        on_class_complete(add_tag);
+    }
+}
+
+comptime {
+    on_class_complete(main);
+    on_class_complete(add_tag);
+    on_class_complete(add_tag);
+}
+
+function main() ~> I32 { 0 }
+",
+    "// src/shapes.bs
+import derive::add_tag;
+
+init {
+    on_class_complete(add_tag);
+}
+
+export class Point {
+    tag: I32;
+}
+",
+    "// src/derive.bs
+function helper() ~> I32 {
+    1
+}
+
+export function add_one(T: Type) ~> Unit {
+    inject(`{ function one() ~> I32 { helper() } }`);
 }
 ",
 ];
@@ -447,6 +550,13 @@ function extern() ~> I32 { 0 }",
     "class A { import a::b; x: I32\nexport class B { project: I32; }",
     "project x; function project() ~> I32 { project() } project y",
     "function f(x: I32 import a::b; function g() export class C { }",
+    // Initializations (decision 0026).
+    "init { } init { on_class_complete(f) } export init { } function f() ~> I32 { 0 } init { }",
+    "init; init init $(x) init { comptime let x = 1; comptime f(); } import a::b;",
+    "class A { init { } x: I32; public init; init y: I32; }",
+    "function main() ~> I32 { init { } } init { init { }; `{ init { } }`; }",
+    "init { on_class_complete(f)",
+    "comptime { inject(`{ init { } export init { } }`); }",
 ];
 
 /// Lexes `text` in `file` and checks every invariant of the result.
@@ -976,6 +1086,18 @@ fn every_prefix_of_the_milestone_3c1_companion_programs() {
 }
 
 #[test]
+fn every_prefix_of_the_milestone_3c2_examples() {
+    let file = file_id();
+    for program in INIT_PROGRAMS {
+        check_prefixes(file, program);
+        check_prefixes(file, &program.replace('\n', "\r\n"));
+        for (end, _) in program.char_indices().chain([(program.len(), ' ')]) {
+            check_trivia_independence(file, program.get(..end).unwrap());
+        }
+    }
+}
+
+#[test]
 fn every_prefix_of_the_project_files() {
     let file = file_id();
     for text in PROJECT_FILES.iter().chain(CORPUS).chain(MODULE_PROGRAMS) {
@@ -1244,6 +1366,9 @@ const STRUCTURAL_FRAGMENTS: &[&str] = &[
     "project x;",
     "a::",
     "as",
+    "init",
+    "init { }",
+    "init { on_class_complete(f); }",
 ];
 
 #[test]

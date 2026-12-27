@@ -1,0 +1,12 @@
+# An `init` without `{` (owner answer 1 on #401): `E0021` on the token after `init`, with the help
+# that an initialization is a block. It is no initialization.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `{`, found `;`"
+line = 1
+column = 5

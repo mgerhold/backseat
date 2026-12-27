@@ -52,6 +52,9 @@ pub enum SyntaxKind {
     /// The keyword `export`, which comes first in an exported declaration
     /// (decision 0025, §8).
     ExportKw,
+    /// The keyword `init`, which starts the initialization of a module
+    /// (decision 0026, §1).
+    InitKw,
     /// A lone `_`, which is not an identifier.
     Underscore,
     /// An integer literal, valid or malformed.
@@ -178,6 +181,10 @@ pub enum SyntaxKind {
     /// A `project` declaration (decision 0025, §1): the identifier
     /// `project`, the name and `;`. Outside `project.bs` it is an error.
     ProjectDecl,
+    /// The initialization of a module (decision 0026, §1): an optional
+    /// `export` (an error), the `init` keyword and a [`Block`](Self::Block)
+    /// whose token group holds the contents of a compile-time block.
+    InitBlock,
     /// Tokens that a parsing stage skipped during error recovery.
     ErrorNode,
 }
@@ -227,6 +234,7 @@ impl SyntaxKind {
             Self::ProtectedKw => "ProtectedKw",
             Self::ImportKw => "ImportKw",
             Self::ExportKw => "ExportKw",
+            Self::InitKw => "InitKw",
             Self::Underscore => "Underscore",
             Self::IntLiteral => "IntLiteral",
             Self::LParen => "LParen",
@@ -272,13 +280,14 @@ impl SyntaxKind {
             Self::ImportDecl => "ImportDecl",
             Self::ProjectFile => "ProjectFile",
             Self::ProjectDecl => "ProjectDecl",
+            Self::InitBlock => "InitBlock",
             Self::ErrorNode => "ErrorNode",
         }
     }
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 62] = [
+const ALL: [SyntaxKind; 64] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -295,6 +304,7 @@ const ALL: [SyntaxKind; 62] = [
     SyntaxKind::ProtectedKw,
     SyntaxKind::ImportKw,
     SyntaxKind::ExportKw,
+    SyntaxKind::InitKw,
     SyntaxKind::Underscore,
     SyntaxKind::IntLiteral,
     SyntaxKind::LParen,
@@ -340,6 +350,7 @@ const ALL: [SyntaxKind; 62] = [
     SyntaxKind::ImportDecl,
     SyntaxKind::ProjectFile,
     SyntaxKind::ProjectDecl,
+    SyntaxKind::InitBlock,
     SyntaxKind::ErrorNode,
 ];
 
@@ -372,7 +383,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(62), None);
+        assert_eq!(SyntaxKind::from_raw(64), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -412,6 +423,7 @@ mod tests {
                 SyntaxKind::ImportDecl,
                 SyntaxKind::ProjectFile,
                 SyntaxKind::ProjectDecl,
+                SyntaxKind::InitBlock,
                 SyntaxKind::ErrorNode,
             ]
         );

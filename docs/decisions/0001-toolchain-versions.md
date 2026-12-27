@@ -36,10 +36,11 @@ Relevant upstream facts as of 2026-11-29:
 | LLVM | `llvmPackages_23.llvm` 23.1.6 (the pinned `rustc` also uses LLVM 23.1.6) |
 | Clang | `llvmPackages_23.clang` 23.1.6 |
 | LLD | `llvmPackages_23.lld` 23.1.6 |
-| Inkwell | `inkwell = { version = "0.11.0", default-features = false, features = ["llvm23-1-force-dynamic", "target-x86"] }` (pulls in `llvm-sys` 231.0.3) |
+| Inkwell | `inkwell = { version = "0.11.0", default-features = false, features = ["llvm23-1", "target-x86"] }` (pulls in `llvm-sys` 231.0.3); the linking mode comes from the Cargo features of `backseat-codegen-llvm`: `llvm-dynamic` (the default) enables `inkwell/llvm23-1-force-dynamic`, `llvm-static` (the release build only) enables `inkwell/llvm23-1-force-static` (amended 2026-12-27 by [decision 0030 §2](0030-distributable-compiler.md#2-a-fully-static-compiler), #436) |
 | Direct `llvm-sys` use | not needed for Milestones 0–1; if needed later, use the same `llvm-sys` 231.x that Inkwell selects |
 | Linking mode | dynamic: `force-dynamic` against `libLLVM.so.23.1` from the Nix `llvm` package; no extra native libraries need to be listed (libffi, zlib, libxml2 come in as dependencies of the shared library through its RPATH) |
-| Environment variables | `LLVM_SYS_231_PREFIX = "${llvmPackages_23.llvm.dev}"` (the output that contains `llvm-config`). Nothing else is required. |
+| Linking mode of the release build | static: `llvm-static` against `pkgsStatic.llvmPackages_23.llvm` 23.1.6 with only the X86 backend and without libxml2, libffi, zlib and zstd, in the flake output `backseat-dist` ([development §4.3](../architecture/development.md#43-the-release-archive)); every library is static, nothing is loaded at run time (added 2026-12-27 by [decision 0030 §2](0030-distributable-compiler.md#2-a-fully-static-compiler), #436) |
+| Environment variables | `LLVM_SYS_231_PREFIX = "${llvmPackages_23.llvm.dev}"` (the output that contains `llvm-config`). Nothing else is required. The release build sets it to the `dev` output of the static LLVM. |
 | Node.js and npm | `nodejs_26` 26.15.1 (the current LTS release line, "Lithium") with its bundled npm 11.21.3, from the same revision; added for the VS Code extension ([decision 0018 §8](0018-editor-integration.md#8-environment-and-ci)) |
 | util-linux | `util-linux` 2.42.4 from the same revision; added for `unshare`, which runs fixture programs without network access ([decision 0002 §3](0002-test-fixture-conventions.md#3-expectation-kinds), [#110](https://github.com/mgerhold/backseat/issues/110)) |
 | Rust edition | 2024 |
@@ -53,10 +54,11 @@ Bump nixpkgs, LLVM and Inkwell together, in one pull request:
 
 1. Point the `nixpkgs` input at the new branch or revision and run `nix flake update nixpkgs`.
 2. Check the versions in the new revision (`rustc`, `rust-analyzer`, `llvmPackages_NN`). Use the newest `llvmPackages_NN` that the current Inkwell release supports. Use the `nodejs_NN` of the newest Node.js LTS release line in the revision.
-3. If the LLVM major changes, update `llvmPackages_NN` in the flake, rename `LLVM_SYS_<NNN>_PREFIX`, and change the Inkwell feature to `llvmNN-M-force-dynamic` (bump Inkwell if needed).
+3. If the LLVM major changes, update `llvmPackages_NN` in the flake and in `nix/backseat-dist.nix`, rename `LLVM_SYS_<NNN>_PREFIX` in both, and change the Inkwell features in `crates/backseat-codegen-llvm/Cargo.toml`: `llvmNN-M` in the dependency, `llvmNN-M-force-dynamic` in the feature `llvm-dynamic` and `llvmNN-M-force-static` in the feature `llvm-static` (bump Inkwell if needed).
 4. Set `rust-version` to the new pinned `rustc` version.
 5. Run `nix build --dry-run .#devShells.x86_64-linux.default` and confirm that no LLVM, Clang or Rust derivation will be built locally.
 6. Run the quality gates (`cargo fmt`, `cargo clippy`, `cargo test`, all `--locked`), commit `flake.lock` and `Cargo.lock`, and update this record or supersede it.
+7. The pull request runs the workflow `dist.yml`, which builds the release output `backseat-dist`. After a nixpkgs or LLVM update the Cachix cache `backseat` does not have the new static LLVM and LLD yet, so the first run compiles them (about 50 minutes on a GitHub-hosted runner, measured for LLVM 23.1.6) and pushes them to the cache; later runs substitute them. `dist.yml` is not a required check, so the update does not wait for it, but check its result before the next release (added 2026-12-27 by [decision 0030 §7](0030-distributable-compiler.md#7-the-build), #436).
 
 *Amended 2026-12-27 (by [decision 0030 §2](0030-distributable-compiler.md#2-a-fully-static-compiler), [decision 0030 §7](0030-distributable-compiler.md#7-the-build), #361, accepted 2026-12-27):* step 3 also changes the static Inkwell feature of the release build (`llvmNN-M-force-static`). Step 5 applies to the dev shell only: the release output `backseat-dist` uses `pkgsStatic` LLVM, which cache.nixos.org does not provide, so it is built once in CI and substituted from the project's binary cache afterwards.
 

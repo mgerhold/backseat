@@ -9,17 +9,23 @@
 //! (decisions 0013-compile-time-blocks and 0016-token-sequences-and-inject),
 //! of Milestone 3a.1 (decision 0017-first-output-slice), of Milestone 3b
 //! (decisions 0020-classes-and-type-values, 0021-reflection and
-//! 0022-factories-and-identity) and the modules of Milestone 3c (decision
-//! 0025-modules-imports-and-the-scheduler):
+//! 0022-factories-and-identity) and the modules and initializations of
+//! Milestone 3c (decisions 0025-modules-imports-and-the-scheduler and
+//! 0026-initialization-hooks-and-edit-ownership):
 //!
 //! - one **module root** per module of the program ([`ModuleId`]), with
 //!   the module's path ([`ModulePath`](backseat_base::ModulePath)), the
-//!   provenance of its file, its imports and a list of declarations
+//!   provenance of its file, its imports, its initializations and a list of
+//!   declarations
 //!   ([`DeclId`]): function declarations, extern declarations, class
 //!   declarations and compile-time blocks, in source order; a single file
 //!   is the one module whose path is empty;
 //! - [`Import`]: an import `import a::b::Name;` with its segments, whether
 //!   it stands after a declaration and whether it is erroneous;
+//! - [`Init`]: the initialization `init { … }` of a module ([`InitId`],
+//!   not a declaration), with the span of its `init` keyword, its body, a
+//!   [`Block`] like that of a compile-time block, and whether it is a
+//!   duplicate, a second one of its module;
 //! - [`Function`]: name ([`Ident`]), [`ParamList`], return type and body,
 //!   and the span of its `export`, if any;
 //! - [`ExternFunction`]: an extern declaration
@@ -81,7 +87,7 @@
 //! their creation; [`Ast::module_path`] and [`Ast::module_by_path`] map
 //! between a module and its path, and [`Ast::module_of`] finds the module
 //! of any attached node. The accessors of a root take its module:
-//! [`Ast::imports`], [`Ast::decls`], [`Ast::functions`],
+//! [`Ast::imports`], [`Ast::inits`], [`Ast::decls`], [`Ast::functions`],
 //! [`Ast::extern_functions`], [`Ast::classes`], [`Ast::comptime_blocks`],
 //! and [`Ast::provenance`] of the module for the root's provenance.
 //! Following Decision 5
@@ -100,15 +106,15 @@
 //!   [`Ast::alloc_extern_function`], [`Ast::alloc_comptime_block`],
 //!   [`Ast::alloc_field`] and [`Ast::alloc_class`] allocate a node that is
 //!   not yet attached to a parent (**detached**), and [`Ast::add_import`],
-//!   [`Ast::add_function`], [`Ast::add_extern_function`],
+//!   [`Ast::add_init`], [`Ast::add_function`], [`Ast::add_extern_function`],
 //!   [`Ast::add_comptime_block`] and [`Ast::add_class`], the building
-//!   methods that lowering uses, allocate an import or a declaration and
-//!   append it to the root of the module they name. Each allocation checks
+//!   methods that lowering uses, allocate an import, an initialization or a
+//!   declaration and append it to the root of the module they name. Each allocation checks
 //!   that the IDs the new node refers to exist, so the AST never contains
 //!   dangling IDs.
 //! - **Every node has at most one parent**, recorded in the parent column
-//!   and returned by [`Ast::parent`]: the module root for an import and an
-//!   attached declaration, the referring node for every other attached
+//!   and returned by [`Ast::parent`]: the module root for an import, an
+//!   initialization and an attached declaration, the referring node for every other attached
 //!   node, none for a detached node and a module root. An allocation whose children already have a
 //!   parent, or that names a child twice, fails with [`AstError::Attached`].
 //!   Since children exist before their parents and edits refuse to place a
@@ -264,9 +270,10 @@
 //!   before the one it was begun in. A rollback keeps the edits of the
 //!   transactions that committed inside it. An edit, [`Ast::commit`] or
 //!   [`Ast::roll_back`] without one fails with [`AstError::NoTransaction`].
-//!   [`Ast::add_module`], [`Ast::add_import`], [`Ast::add_function`],
-//!   [`Ast::add_extern_function`], [`Ast::add_comptime_block`] and
-//!   [`Ast::add_class`], the building methods of lowering, are not edits
+//!   [`Ast::add_module`], [`Ast::add_import`], [`Ast::add_init`],
+//!   [`Ast::add_function`], [`Ast::add_extern_function`],
+//!   [`Ast::add_comptime_block`] and [`Ast::add_class`], the building
+//!   methods of lowering, are not edits
 //!   and fail with
 //!   [`AstError::TransactionActive`] inside a transaction. These errors
 //!   are misuse of the store: semantic analysis reports them as internal
@@ -354,7 +361,10 @@
 //! at which diagnostics about calls of it point ("declared unsafe here"). A compile-time block has no name; its provenance is
 //! the span from `comptime` to `}`, from which
 //! [`Ast::comptime_block_name`] derives the name `comptime@L:C` that
-//! diagnostics and the dump use (decision 0013, §1). An import's
+//! diagnostics and the dump use (decision 0013, §1). An initialization has
+//! no name either; its provenance is the span from `init` (or the `export`
+//! before it) to `}`, and it keeps the span of its `init` keyword
+//! ([`Init::keyword`]). An import's
 //! provenance is the span from `import` (or the `export` of a re-export)
 //! to its `;`, and each of its segments is an [`Ident`] with the span of
 //! its identifier. The `export` of a declaration is not a node either; the
@@ -444,11 +454,18 @@
 //!   each extern declaration node an [`ExternFunction`], each class node a
 //!   [`Class`] and each compile-time block node a [`ComptimeBlock`], in
 //!   source order; tokens the parser skipped between declarations (such as
-//!   a `comptime` without `{`) are not lowered.
+//!   a `comptime` or `init` without `{`) are not lowered.
+//! - **Initializations** (decision 0026, §1): each initialization node of
+//!   the CST becomes an [`Init`] of the module root, also one after a
+//!   declaration and one with `export` (the parser reported `E0021` and
+//!   `E0023`); its body is lowered like that of a compile-time block. Every
+//!   initialization after the first is marked as a
+//!   [duplicate](Init::is_duplicate) (the parser reported `E0004`).
+//!   Initializations in injected tokens are not lowered.
 //! - **Imports** (decision 0025, §6): an import has the identifiers of its
 //!   path as its segments, in source order. An import that follows a
-//!   function, an extern declaration, a class or a compile-time block of the
-//!   file is marked as [after a declaration](Import::is_after_declaration)
+//!   function, an extern declaration, a class, a compile-time block or an
+//!   initialization of the file is marked as [after a declaration](Import::is_after_declaration)
 //!   (the parser reported `E0021`). An import that is not exactly `import`,
 //!   names separated by `::` and `;` (a glob, an alias, a group, a
 //!   re-export with `export`, a missing name or `;`, stray tokens) is
@@ -670,8 +687,11 @@
 //! The first line is the module root, `file @ file #0 0..68`. Below it,
 //! each import is the line `import: import0 shapes::Point @ 0..21` with the
 //! segments of its path, after `error` for an erroneous import and before
-//! `after declaration` for one after a declaration, and each node of the
-//! declarations is one line, indented by two spaces per level:
+//! `after declaration` for one after a declaration, each initialization is
+//! the line `init: init0 @ 22..58` (in a project with the name of the
+//! module's `init`, `init: init0 shapes::init @ 22..58`, and ending with
+//! `(duplicate)` for a second one) followed by its body, and each node of
+//! the initializations and declarations is one line, indented by two spaces per level:
 //! `<role>: <id> <details> @ <start>..<end>`. The role is the node's place
 //! in its parent (`function`, `extern function`, `comptime block`,
 //! `class`, `field`, `name`, `params`, `param`, `type`, `return type`,
@@ -718,9 +738,11 @@
 //! `function: fn1 @ 66..97 injected by comptime@5:1 at 6:5`, unless its
 //! parent has the same origin; its other lines are as usual, with the
 //! spans of their tokens inside the literal.
-//! [`Ast::dump_with_block_notes`] also ends the line of chosen compile-time
-//! blocks with a note, which the driver uses for the outcome of each block
-//! (`comptime block: comptime0 comptime@5:1 @ 41..104 committed`). The body
+//! [`Ast::dump_with_notes`] also ends the line of chosen compile-time
+//! blocks and initializations with a note, which the driver uses for the
+//! outcome of each block (`comptime block: comptime0 comptime@5:1 @
+//! 41..104 committed`) and the registrations of each initialization
+//! (`init: init0 @ 0..40 registers add_tag (2:5)`). The body
 //! of `main` in the
 //! second compile-time reference program of Milestone 2,
 //! `comptime let value = answer(); comptime value`, is dumped as:
@@ -884,13 +906,13 @@ pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack, comptime_name};
 pub use dump::ModuleDisplay;
 pub use id::{
     BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, ImportId, MemberId, ModuleId, NodeId, NodeKind, ParamId, ParamListId, StmtId,
-    TypeExprId,
+    FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId, ParamListId,
+    StmtId, TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::{lower, lower_injected, lower_members, lower_project};
 pub use node::{
     ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
-    Ident, Import, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
+    Ident, Import, Init, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
 pub use provenance::Provenance;

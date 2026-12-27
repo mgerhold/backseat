@@ -973,3 +973,53 @@ fn dumps_bir_of_the_identity_fixture_with_a_single_get() {
     insta::assert_snapshot!(dump);
     assert_eq!(dump.matches("::get() ~> I32 {").count(), 1, "{dump}");
 }
+
+/// A program with the initialization of Milestone 3c.2 (decision 0026, §1): a comment before
+/// it, two registrations, the second one the tail, and a function after it.
+const INIT_PROGRAM: &str = "// Registers the hooks of this file.
+init {
+    on_class_complete(add_tag);
+    on_class_complete(add_fields)
+}
+
+function main() ~> I32 {
+    0
+}
+";
+
+#[test]
+fn dumps_tokens_cst_and_ast_of_an_initialization() {
+    // The keyword `init`, the `InitBlock` node with its body, and the `init` line of the AST
+    // with its statements (#401).
+    insta::assert_snapshot!(
+        "init_tokens",
+        dump_program("init.bs", INIT_PROGRAM, &["tokens"])
+    );
+    insta::assert_snapshot!("init_cst", dump_program("init.bs", INIT_PROGRAM, &["cst"]));
+    insta::assert_snapshot!("init_ast", dump_program("init.bs", INIT_PROGRAM, &["ast"]));
+}
+
+#[test]
+fn the_ast_dump_lists_the_registrations_of_an_initialization() {
+    // The `init` line ends with the handlers that the initialization registers, each with the
+    // position of its registration (decision 0026, §14; #402).
+    let program = "init {
+    on_class_complete(add_tag);
+    on_class_complete(add_fields)
+}
+
+function add_tag(T: Type) ~> Unit {
+}
+
+function add_fields(T: Type) ~> Unit {
+}
+
+function main() ~> I32 {
+    0
+}
+";
+    insta::assert_snapshot!(
+        "init_registrations_ast",
+        dump_program("init.bs", program, &["ast"])
+    );
+}

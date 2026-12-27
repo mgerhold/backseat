@@ -1,0 +1,22 @@
+# The reserved first segments not covered by `relative-imports` (decision 0025 §4, §21): an
+# import from `this`, and a path in code whose first segment is `super`, which the file does not
+# declare or import.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "relative imports are not supported yet"
+file = "src/main.bs"
+line = 1
+column = 8
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "relative paths are not supported yet"
+file = "src/main.bs"
+line = 4
+column = 5

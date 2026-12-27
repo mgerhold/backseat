@@ -1,0 +1,38 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"init.bs\", program, &[\"ast\"])"
+---
+file @ file #0 0..190
+  init: init0 @ 0..74 registers add_tag (2:5), add_fields (3:5)
+    body: block0 @ 5..74
+      statement: stmt0 expression @ 11..38
+        expression: expr2 call @ 11..37
+          callee: expr0 name "on_class_complete" @ 11..28
+          arguments: list @ 28..37
+            argument: expr1 name "add_tag" @ 29..36
+      tail: expr5 call @ 43..72
+        callee: expr3 name "on_class_complete" @ 43..60
+        arguments: list @ 60..72
+          argument: expr4 name "add_fields" @ 61..71
+  function: fn0 @ 76..113
+    name: "add_tag" @ 85..92
+    params: params0 @ 92..101
+      param: param0 @ 93..100
+        name: "T" @ 93..94
+        type: type0 name "Type" @ 96..100
+    return type: type1 name "Unit" @ 105..109
+    body: block1 @ 110..113
+  function: fn1 @ 115..155
+    name: "add_fields" @ 124..134
+    params: params1 @ 134..143
+      param: param1 @ 135..142
+        name: "T" @ 135..136
+        type: type2 name "Type" @ 138..142
+    return type: type3 name "Unit" @ 147..151
+    body: block2 @ 152..155
+  function: fn2 @ 157..189
+    name: "main" @ 166..170
+    params: params2 @ 170..172
+    return type: type4 name "I32" @ 176..179
+    body: block3 @ 180..189
+      tail: expr6 int 0 @ 186..187
