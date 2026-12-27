@@ -655,7 +655,13 @@ The secrets are passed only to the two publishing steps. The job's token has `co
 
 The Marketplace takes a few minutes to show a new version. A published version cannot be replaced on either registry, so a fix needs a new version.
 
-**Icon.** The extension has no icon yet. To add one, put a square PNG of at least 128×128 pixels at `editors/vscode/icon.png` (the Marketplace does not accept SVG icons) and add `"icon": "icon.png"` to `editors/vscode/package.json`, next to `displayName`. `vsce package` includes it in the `.vsix`; check with `npx vsce ls` in `editors/vscode/`. The new icon reaches the registries with the next released version.
+**Icons** ([#419](https://github.com/mgerhold/backseat/issues/419)):
+
+- **Extension icon:** `editors/vscode/icon.png`, a square 256×256 PNG, named by `"icon": "icon.png"` in `package.json`. The Marketplace does not accept SVG icons and needs at least 128×128 pixels. Its source is `editors/vscode/icons/backseat-icon.svg`, which `.vscodeignore` leaves out of the `.vsix`.
+- **File icon:** `editors/vscode/icons/backseat-mark.svg`, the arrow alone on a transparent background. It is the icon of `.bs` files in both themes (`contributes.languages[].icon`).
+- **Banner:** `galleryBanner.color` is the icon's background, `#221B38`.
+
+`vsce package` includes `icon.png` and the file icon in the `.vsix`; check with `npx vsce ls` in `editors/vscode/`. A changed icon reaches the registries with the next released version.
 
 ## 9. Documentation and decision records
 

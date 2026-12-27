@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 160 160">
+  <title>Backseat — tilde arrow</title>
+  <rect x="0" y="0" width="160" height="160" rx="32" fill="#221B38"/>
+  <g fill="#B19AFF" stroke="#B19AFF" stroke-linejoin="round">
+    <path d="M31 102 C44 66 56 60 72 77 C87 94 98 85 115 68" fill="none" stroke-width="15" stroke-linecap="round"/>
+    <path d="M91 62 L132 51 L121 92 Z" stroke-width="4"/>
+  </g>
+</svg>
