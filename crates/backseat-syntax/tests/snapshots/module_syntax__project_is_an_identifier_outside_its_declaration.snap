@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(\"function main() ~> I32 { project x; }\")"
+---
+[E0021] expected `;` or `}`, found `x` @ 1:34 "x"
+  label: expected `;` or `}`
+  help: end the statement before it with `;`

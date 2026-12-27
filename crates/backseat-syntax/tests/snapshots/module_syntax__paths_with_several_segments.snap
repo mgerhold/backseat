@@ -1,0 +1,119 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "render(\"class Box {\\n    p: shapes::Point;\\n    q: a::b::C;\\n}\\n\\\n         function f(x: a::b::C) ~> geometry::shapes::Shape {\\n    \\\n         geometry::shapes::area();\\n    shapes::Point::seen();\\n    census::count\\n}\\n\")"
+---
+SourceFile@0..181
+  Class@0..51
+    ClassKw@0..5 "class"
+    Whitespace@5..6 " "
+    Ident@6..9 "Box"
+    Whitespace@9..10 " "
+    ClassBody@10..51
+      LBrace@10..11 "{"
+      Whitespace@11..16 "\n    "
+      Field@16..33
+        Ident@16..17 "p"
+        Punct@17..18 ":"
+        Whitespace@18..19 " "
+        TypeExpr@19..32
+          Path@19..32
+            NameRef@19..25
+              Ident@19..25 "shapes"
+            ColonColon@25..27 "::"
+            Ident@27..32 "Point"
+        Semicolon@32..33 ";"
+      Whitespace@33..38 "\n    "
+      Field@38..49
+        Ident@38..39 "q"
+        Punct@39..40 ":"
+        Whitespace@40..41 " "
+        TypeExpr@41..48
+          Path@41..48
+            Path@41..45
+              NameRef@41..42
+                Ident@41..42 "a"
+              ColonColon@42..44 "::"
+              Ident@44..45 "b"
+            ColonColon@45..47 "::"
+            Ident@47..48 "C"
+        Semicolon@48..49 ";"
+      Whitespace@49..50 "\n"
+      RBrace@50..51 "}"
+  Whitespace@51..52 "\n"
+  Function@52..180
+    FunctionKw@52..60 "function"
+    Whitespace@60..61 " "
+    Ident@61..62 "f"
+    ParameterList@62..74
+      LParen@62..63 "("
+      Parameter@63..73
+        Ident@63..64 "x"
+        Punct@64..65 ":"
+        Whitespace@65..66 " "
+        TypeExpr@66..73
+          Path@66..73
+            Path@66..70
+              NameRef@66..67
+                Ident@66..67 "a"
+              ColonColon@67..69 "::"
+              Ident@69..70 "b"
+            ColonColon@70..72 "::"
+            Ident@72..73 "C"
+      RParen@73..74 ")"
+    Whitespace@74..75 " "
+    ReturnType@75..101
+      Arrow@75..77 "~>"
+      Whitespace@77..78 " "
+      TypeExpr@78..101
+        Path@78..101
+          Path@78..94
+            NameRef@78..86
+              Ident@78..86 "geometry"
+            ColonColon@86..88 "::"
+            Ident@88..94 "shapes"
+          ColonColon@94..96 "::"
+          Ident@96..101 "Shape"
+    Whitespace@101..102 " "
+    Block@102..180
+      LBrace@102..103 "{"
+      TokenGroup@103..179
+        Whitespace@103..108 "\n    "
+        ExprStmt@108..133
+          Call@108..132
+            Path@108..130
+              Path@108..124
+                NameRef@108..116
+                  Ident@108..116 "geometry"
+                ColonColon@116..118 "::"
+                Ident@118..124 "shapes"
+              ColonColon@124..126 "::"
+              Ident@126..130 "area"
+            ArgumentList@130..132
+              LParen@130..131 "("
+              RParen@131..132 ")"
+          Semicolon@132..133 ";"
+        Whitespace@133..138 "\n    "
+        ExprStmt@138..160
+          Call@138..159
+            Path@138..157
+              Path@138..151
+                NameRef@138..144
+                  Ident@138..144 "shapes"
+                ColonColon@144..146 "::"
+                Ident@146..151 "Point"
+              ColonColon@151..153 "::"
+              Ident@153..157 "seen"
+            ArgumentList@157..159
+              LParen@157..158 "("
+              RParen@158..159 ")"
+          Semicolon@159..160 ";"
+        Whitespace@160..165 "\n    "
+        Path@165..178
+          NameRef@165..171
+            Ident@165..171 "census"
+          ColonColon@171..173 "::"
+          Ident@173..178 "count"
+        Whitespace@178..179 "\n"
+      RBrace@179..180 "}"
+  Whitespace@180..181 "\n"
+--- diagnostics ---

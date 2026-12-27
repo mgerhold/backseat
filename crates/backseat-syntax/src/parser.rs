@@ -269,8 +269,9 @@ pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeEr
 /// of the stages apply as for a file: what ends the text is "the end of
 /// file" in their messages, a declaration is a function, an extern
 /// declaration, a class or a compile-time block, and every other token at
-/// the top level is a stray token. [`parse_members`] parses class members
-/// instead.
+/// the top level is a stray token. Imports and `export` are not supported
+/// in injected tokens (decision 0025, §6, §8; `E0023`). [`parse_members`]
+/// parses class members instead.
 ///
 /// # Errors
 ///
@@ -390,6 +391,197 @@ pub fn parse_with_origins<'text>(
     Ok(parse.with_map(SpanMap::with_origins(file, Origins::new(tokens, end))))
 }
 
+/// The result of parsing a project file with [`parse_project_file`].
+///
+/// It holds the lossless CST of `project.bs` (decision 0025, §1), whose root
+/// is a [`SyntaxKind::ProjectFile`] node, the lexical and syntax diagnostics
+/// and the project's name.
+#[derive(Clone, Debug)]
+pub struct ProjectParse {
+    /// The CST and the diagnostics.
+    parse: Parse,
+    /// The project's name, if the declaration is valid.
+    name: Option<ProjectName>,
+}
+
+impl ProjectParse {
+    /// The file that was parsed; the diagnostic spans refer to it.
+    #[must_use]
+    pub const fn file(&self) -> FileId {
+        self.parse.file()
+    }
+
+    /// The immutable green tree of the CST.
+    #[must_use]
+    pub const fn green(&self) -> &GreenNode {
+        self.parse.green()
+    }
+
+    /// The root node of the CST, a [`SyntaxKind::ProjectFile`] node whose
+    /// text is the whole text of the file.
+    #[must_use]
+    pub fn syntax(&self) -> SyntaxNode {
+        self.parse.syntax()
+    }
+
+    /// The root node of the CST as a typed [`cst::ProjectFile`].
+    #[must_use]
+    pub fn project_file(&self) -> cst::ProjectFile {
+        cst::ProjectFile {
+            syntax: self.syntax(),
+        }
+    }
+
+    /// The lexical and syntax diagnostics, ordered as those of
+    /// [`Parse::diagnostics`].
+    #[must_use]
+    pub const fn diagnostics(&self) -> &Diagnostics {
+        self.parse.diagnostics()
+    }
+
+    /// The project's name and its span, or `None` if the file has no valid
+    /// `project` declaration: none at all, or one with a missing or
+    /// malformed name or `;` (`E0021`). A name that breaks the naming
+    /// convention (`E0055`), and extra tokens after the declaration
+    /// (`E0063`), do not make the declaration invalid.
+    #[must_use]
+    pub const fn name(&self) -> Option<&ProjectName> {
+        self.name.as_ref()
+    }
+
+    /// A deterministic, human-readable dump of the CST, in the format of
+    /// [`Parse::dump`].
+    #[must_use]
+    pub fn dump(&self) -> String {
+        self.parse.dump()
+    }
+}
+
+/// The name of a project, as its `project` declaration gives it (decision
+/// 0025, §1).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProjectName {
+    /// The name.
+    text: String,
+    /// The span of the name in the project file.
+    span: Span,
+}
+
+impl ProjectName {
+    /// The name, e.g. `shapes_demo`.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The span of the name in the project file.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        self.span
+    }
+}
+
+/// Lexes and parses `text`, the text of the project file `file`
+/// (`project.bs`), as `project_file = "project" , IDENT , ";" ;`, with
+/// comments and whitespace around it (decision 0025, §1, Grammar).
+///
+/// `project` is read as a keyword here; it stays an [`SyntaxKind::Ident`]
+/// token, the first of the [`SyntaxKind::ProjectDecl`] node. The diagnostics
+/// are:
+///
+/// - a missing or malformed name or `;` (`project ;`, `project
+///   shapes-demo;`): `E0021`, the declaration's first problem; the tokens up
+///   to the next `;` belong to the declaration;
+/// - no `project` declaration: `E0063`, ``the project file has no `project`
+///   declaration``, labeled on the empty span at the end of the file, with
+///   the help ``add `project shapes_demo;` `` if `suggested_name` (the name
+///   of the project directory) is a valid project name, otherwise ``add
+///   `project <name>;` ``;
+/// - anything else in the file, before or after the declaration: `E0063`,
+///   ``the project file contains only the `project` declaration``, once per
+///   file, labeled on the first extra token; for a second declaration with
+///   a secondary label on the first one's name, "the project is named
+///   here";
+/// - a name that does not start with a lowercase letter (decision 0020,
+///   §10): `E0055`, ``project `ShapesDemo` must start with a lowercase
+///   letter``, with the help ``rename it to `shapesDemo` ``.
+///
+/// # Errors
+///
+/// Returns a [`TextTooLargeError`] if `text` is longer than `u32::MAX`
+/// bytes, the maximum size of a source file.
+pub fn parse_project_file(
+    file: FileId,
+    text: &str,
+    suggested_name: Option<&str>,
+) -> Result<ProjectParse, TextTooLargeError> {
+    let lexed = lex(file, text)?;
+    let mut parser = Parser::new(
+        file,
+        TextSize::new(0),
+        &lexed,
+        Level::Top,
+        false,
+        Tokens::Written,
+    );
+    let name = parser.project_file(suggested_name);
+    let green = parser.builder.finish();
+    let mut diagnostics: Vec<Diagnostic> = lexed.diagnostics().iter().cloned().collect();
+    diagnostics.extend(parser.diagnostics);
+    Ok(ProjectParse {
+        parse: Parse::new(file, TextSize::new(0), green, diagnostics),
+        name,
+    })
+}
+
+/// Whether `name` is a valid project name: a single identifier, not a
+/// keyword, that does not start with an uppercase letter (decision 0025,
+/// §1).
+fn is_valid_project_name(name: &str) -> bool {
+    single_token(name).is_some_and(|kind| kind == SyntaxKind::Ident) && !starts_uppercase(name)
+}
+
+/// Whether `text` is a keyword.
+fn is_keyword(text: &str) -> bool {
+    single_token(text).is_some_and(|kind| kind != SyntaxKind::Ident)
+}
+
+/// The kind of the only token of `text`, if it lexes as one token without
+/// diagnostics.
+fn single_token(text: &str) -> Option<SyntaxKind> {
+    let file = backseat_base::SourceMap::new().add("name", text).ok()?;
+    let lexed = lex(file, text).ok()?;
+    match lexed.tokens() {
+        [token] if lexed.diagnostics().is_empty() => Some(token.kind()),
+        _ => None,
+    }
+}
+
+/// Whether the case of `name` is uppercase by the case rule of decision
+/// 0020, §10: its first character that is not `_` is uppercase or
+/// titlecase.
+fn starts_uppercase(name: &str) -> bool {
+    name.chars().find(|&c| c != '_').is_some_and(|c| {
+        c.is_uppercase() || (!c.is_lowercase() && c.to_lowercase().ne(std::iter::once(c)))
+    })
+}
+
+/// `name` with its first character that is not `_` converted to lowercase.
+fn to_lowercase_start(name: &str) -> String {
+    let mut converted = String::with_capacity(name.len());
+    let mut chars = name.chars();
+    for c in chars.by_ref() {
+        if c == '_' {
+            converted.push(c);
+        } else {
+            converted.extend(c.to_lowercase());
+            break;
+        }
+    }
+    converted.extend(chars);
+    converted
+}
+
 /// What [`parse_with_splices`] and [`parse_with_origins`] parse a text as.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fragment {
@@ -495,22 +687,7 @@ pub(crate) fn structure(
     splices: bool,
     tokens: Tokens,
 ) -> Parse {
-    let mut parser = Parser {
-        file,
-        offset,
-        lexed,
-        position: 0,
-        builder: GreenNodeBuilder::new(),
-        diagnostics: Vec::new(),
-        previous_end: TextSize::new(0),
-        header: Header::Function,
-        header_reported: false,
-        parameters_reported: false,
-        level,
-        depth: 0,
-        splices,
-        tokens,
-    };
+    let mut parser = Parser::new(file, offset, lexed, level, splices, tokens);
     if level == Level::Top {
         parser.source_file();
     } else {
@@ -723,6 +900,10 @@ struct Parser<'lexed, 'src> {
     /// Whether the tokens are written in the file or injected (see
     /// [`structure`]).
     tokens: Tokens,
+    /// Whether the parser is still among the imports of the file or has
+    /// parsed a declaration, after which an import is reported (decision
+    /// 0025, §6).
+    section: Section,
 }
 
 /// Whether the tokens that the structural parser parses are written in the
@@ -735,6 +916,17 @@ pub(crate) enum Tokens {
     Written,
     /// Tokens injected by compile-time code.
     Injected,
+}
+
+/// Where the structural parser is among the top-level items of a file
+/// (decision 0025, §6).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Section {
+    /// Before the first declaration, where imports belong.
+    Imports,
+    /// After a declaration (a function, an extern function, a class or a
+    /// compile-time block).
+    Declarations,
 }
 
 /// Where the structural parser is: among the declarations of a file or
@@ -780,31 +972,504 @@ enum Flag {
     Parameters,
 }
 
-impl Parser<'_, '_> {
-    /// Parses the whole text: `source_file = { declaration } ;` with
-    /// `declaration = function_decl | extern_decl | class_decl |
-    /// comptime_block ;`.
+impl<'lexed, 'src> Parser<'lexed, 'src> {
+    /// A parser at the start of `lexed`, a text of `file` at `offset` (see
+    /// [`structure`]).
+    fn new(
+        file: FileId,
+        offset: TextSize,
+        lexed: &'lexed Lexed<'src>,
+        level: Level,
+        splices: bool,
+        tokens: Tokens,
+    ) -> Self {
+        Parser {
+            file,
+            offset,
+            lexed,
+            position: 0,
+            builder: GreenNodeBuilder::new(),
+            diagnostics: Vec::new(),
+            previous_end: TextSize::new(0),
+            header: Header::Function,
+            header_reported: false,
+            parameters_reported: false,
+            level,
+            depth: 0,
+            splices,
+            tokens,
+            section: Section::Imports,
+        }
+    }
+
+    /// Parses a project file (see [`parse_project_file`]) and returns the
+    /// project's name if the declaration is valid.
+    fn project_file(&mut self, suggested_name: Option<&str>) -> Option<ProjectName> {
+        self.builder.start_node(raw(SyntaxKind::ProjectFile));
+        let first = self.peek();
+        let declaration = self.non_trivia().position(|token| self.is_project(token));
+        let mut reported = false;
+        let mut name = None;
+        let mut first_name = None;
+        if let Some(index) = declaration {
+            if index > 0 {
+                reported = self.report_extra(None);
+                self.start_node(SyntaxKind::ErrorNode);
+                for _ in 0..index {
+                    self.bump();
+                }
+                self.finish_node();
+            }
+            (name, first_name) = self.project_decl();
+        } else {
+            if first.is_some() {
+                self.start_node(SyntaxKind::ErrorNode);
+                self.bump_before(None);
+                self.finish_node();
+            }
+            let help = suggested_name
+                .filter(|name| is_valid_project_name(name))
+                .map_or_else(
+                    || "add `project <name>;`".to_owned(),
+                    |name| format!("add `project {name};`"),
+                );
+            let end = TextSize::try_from(self.lexed.text().len()).unwrap_or_default();
+            self.diagnostics.push(
+                Diagnostic::error("the project file has no `project` declaration")
+                    .with_code(codes::PROJECT_FILE)
+                    .with_primary_label_message(
+                        self.span(TextRange::empty(end)),
+                        "expected a `project` declaration",
+                    )
+                    .with_help(help),
+            );
+            reported = true;
+        }
+        if self.peek().is_some() {
+            if !reported {
+                self.report_extra(first_name);
+            }
+            self.start_node(SyntaxKind::ErrorNode);
+            self.bump_before(None);
+            self.finish_node();
+        }
+        self.add_trivia();
+        self.builder.finish_node();
+        name
+    }
+
+    /// Reports the first extra token of a project file at or after the
+    /// current position that the lexer did not report (`E0063`), with a
+    /// secondary label on `first_name`, the name of the first declaration,
+    /// if the token starts a second one. Returns whether it reported one.
+    fn report_extra(&mut self, first_name: Option<Token>) -> bool {
+        let [extra, after] = {
+            let mut tokens = self
+                .non_trivia()
+                .skip_while(|token| token.kind() == SyntaxKind::Error);
+            [tokens.next(), tokens.next()]
+        };
+        let Some(extra) = extra else {
+            return false;
+        };
+        let second =
+            self.is_project(extra) && after.is_some_and(|token| token.kind() == SyntaxKind::Ident);
+        let mut diagnostic =
+            Diagnostic::error("the project file contains only the `project` declaration")
+                .with_code(codes::PROJECT_FILE)
+                .with_primary_label_message(
+                    self.span(extra.range()),
+                    "not part of the `project` declaration",
+                );
+        if let (true, Some(first_name)) = (second, first_name) {
+            diagnostic = diagnostic
+                .with_secondary_label(self.span(first_name.range()), "the project is named here");
+        }
+        self.diagnostics.push(diagnostic);
+        true
+    }
+
+    /// Parses the `project` declaration of a project file; the next token
+    /// is the identifier `project`. Returns the project's name if the
+    /// declaration is valid, and the name token if there is one.
+    ///
+    /// A missing name or `;` is the declaration's first problem (`E0021`);
+    /// after it, the tokens up to the next `;` (which is included) or
+    /// declaration keyword are skipped into an error node.
+    fn project_decl(&mut self) -> (Option<ProjectName>, Option<Token>) {
+        self.start_node(SyntaxKind::ProjectDecl);
+        self.bump();
+        self.header_reported = false;
+        let found = self.peek();
+        let name = found.filter(|token| token.kind() == SyntaxKind::Ident);
+        if let Some(token) = name {
+            self.bump();
+            let text = self.lexed.token_text(token);
+            if starts_uppercase(text) {
+                let diagnostic = Diagnostic::error(format!(
+                    "project `{text}` must start with a lowercase letter"
+                ))
+                .with_code(codes::NAMING_CONVENTION)
+                .with_primary_label_message(
+                    self.span(token.range()),
+                    "expected a lowercase first letter",
+                );
+                let renamed = to_lowercase_start(text);
+                let diagnostic = if is_keyword(&renamed) {
+                    diagnostic
+                        .with_note(format!("`{renamed}` is a keyword"))
+                        .with_help("choose another name")
+                } else {
+                    diagnostic.with_help(format!("rename it to `{renamed}`"))
+                };
+                self.diagnostics.push(diagnostic);
+            }
+            let found = self.peek();
+            if found.map(Token::kind) == Some(SyntaxKind::Semicolon) {
+                self.bump();
+                self.finish_node();
+                let project = ProjectName {
+                    text: text.to_owned(),
+                    span: self.span(token.range()),
+                };
+                return (Some(project), name);
+            }
+            self.report_expected(Flag::Header, "`;`", found, None);
+        } else {
+            self.report_expected(Flag::Header, "a project name", found, None);
+        }
+        self.skip_import_rest();
+        self.finish_node();
+        (None, name)
+    }
+
+    /// Parses the whole text: `source_file = { import_decl } , { declaration }
+    /// ;` with `declaration = [ "export" ] , ( function_decl | extern_decl |
+    /// class_decl ) | comptime_block ;` (decision 0025, Grammar). An import
+    /// after a declaration is parsed as an import and reported, and so is
+    /// `project IDENT ;` (decision 0025, §1).
     fn source_file(&mut self) {
         self.builder.start_node(raw(SyntaxKind::SourceFile));
         while let Some(token) = self.peek() {
             let kind = token.kind();
-            if kind == SyntaxKind::FunctionKw
-                || (kind == SyntaxKind::UnsafeKw
-                    && self.peek_second().map(Token::kind) == Some(SyntaxKind::FunctionKw))
-            {
-                self.function();
-            } else if kind == SyntaxKind::ComptimeKw {
-                self.comptime_block();
-            } else if kind == SyntaxKind::UnsafeKw || kind == SyntaxKind::ExternKw {
-                self.extern_decl();
-            } else if kind == SyntaxKind::ClassKw {
-                self.class_decl();
-            } else {
+            if kind == SyntaxKind::ExportKw {
+                self.exported(token);
+            } else if kind == SyntaxKind::ImportKw {
+                self.import_decl();
+            } else if self.at_project_decl() {
+                self.project_decl_outside();
+            } else if !self.declaration(kind, self.peek_second()) {
                 self.stray_tokens(token);
             }
         }
         self.add_trivia();
         self.builder.finish_node();
+    }
+
+    /// Parses the declaration whose first keyword has the kind `kind` and is
+    /// the next token, or the first token after an `export` before it;
+    /// `second` is the token after that keyword. Returns `false` without
+    /// consuming anything if `kind` starts no declaration.
+    fn declaration(&mut self, kind: SyntaxKind, second: Option<Token>) -> bool {
+        if kind == SyntaxKind::FunctionKw
+            || (kind == SyntaxKind::UnsafeKw
+                && second.map(Token::kind) == Some(SyntaxKind::FunctionKw))
+        {
+            self.section = Section::Declarations;
+            self.function();
+        } else if kind == SyntaxKind::ComptimeKw {
+            self.comptime_block();
+        } else if kind == SyntaxKind::UnsafeKw || kind == SyntaxKind::ExternKw {
+            self.section = Section::Declarations;
+            self.extern_decl();
+        } else if kind == SyntaxKind::ClassKw {
+            self.section = Section::Declarations;
+            self.class_decl();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Parses the declaration after the `export` keyword `export`, the next
+    /// token, with the `export` as its first token (decision 0025, §8).
+    ///
+    /// `export` before a compile-time block, before an import (a re-export)
+    /// and in injected tokens is not supported (`E0023`), and the
+    /// declaration is parsed as if it were absent. If no declaration
+    /// follows, the `export` is reported (``expected a declaration after
+    /// `export`, found …``, `E0021`), once for a run of `export` keywords.
+    fn exported(&mut self, export: Token) {
+        let [next, after] = {
+            let mut following = self.non_trivia().skip(1);
+            [following.next(), following.next()]
+        };
+        let Some(kind) = next.map(Token::kind) else {
+            self.stray_export(export, None);
+            return;
+        };
+        let message = if self.tokens == Tokens::Injected {
+            Some("injected declarations cannot be exported")
+        } else if kind == SyntaxKind::ComptimeKw {
+            Some("exporting compile-time blocks is not supported yet")
+        } else if kind == SyntaxKind::ImportKw {
+            Some("re-exports are not supported yet")
+        } else {
+            None
+        };
+        let starts = kind == SyntaxKind::ImportKw
+            || matches!(
+                kind,
+                SyntaxKind::FunctionKw
+                    | SyntaxKind::UnsafeKw
+                    | SyntaxKind::ExternKw
+                    | SyntaxKind::ClassKw
+                    | SyntaxKind::ComptimeKw
+            );
+        if !starts {
+            self.stray_export(export, next);
+            return;
+        }
+        if let Some(message) = message {
+            self.diagnostics
+                .push(codes::not_supported_yet(message, self.span(export.range())));
+        }
+        if kind == SyntaxKind::ImportKw {
+            self.import_decl();
+        } else {
+            self.declaration(kind, after);
+        }
+    }
+
+    /// Reports an `export` keyword, the next token, that no declaration
+    /// follows (`E0021`), but `found` (`None` for the end of the text), and
+    /// skips it into an error node: a run of `export` keywords before
+    /// another `export` that starts a declaration, or the `export` keywords
+    /// and the stray tokens after them up to the next declaration. One
+    /// diagnostic is reported for the run, labeled on `found`, or right
+    /// after the first `export` if `found` starts a declaration.
+    fn stray_export(&mut self, export: Token, found: Option<Token>) {
+        self.start_node(SyntaxKind::ErrorNode);
+        self.bump();
+        while self.peek_kind() == Some(SyntaxKind::ExportKw) {
+            let next = self.peek_second().map(Token::kind);
+            let declaration = next.is_some_and(|kind| {
+                matches!(
+                    kind,
+                    SyntaxKind::FunctionKw
+                        | SyntaxKind::UnsafeKw
+                        | SyntaxKind::ExternKw
+                        | SyntaxKind::ClassKw
+                        | SyntaxKind::ComptimeKw
+                        | SyntaxKind::ImportKw
+                )
+            });
+            if declaration {
+                break;
+            }
+            self.bump();
+        }
+        if self.peek_kind() != Some(SyntaxKind::ExportKw) {
+            self.skip_to_declaration();
+        }
+        self.finish_node();
+        if found.is_some_and(|token| token.kind() == SyntaxKind::Error) {
+            // The lexer reported these characters.
+            return;
+        }
+        let range = match found {
+            Some(token) if !self.ends_before(token.kind()) => token.range(),
+            Some(_) | None => TextRange::empty(export.range().end()),
+        };
+        let diagnostic = if found.is_some_and(|token| token.kind() == SyntaxKind::SpliceOpen) {
+            unexpected_splice(self.span(range))
+        } else {
+            Diagnostic::error(format!(
+                "expected a declaration after `export`, found {}",
+                self.describe(found)
+            ))
+            .with_code(codes::UNEXPECTED_TOKEN)
+            .with_primary_label_message(self.span(range), "expected a declaration")
+        };
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// Parses an import declaration (decision 0025, §6), `import_decl =
+    /// "import" , IDENT , { "::" , IDENT } , ";" ;`; the next token is its
+    /// `import` keyword, or an `export` before it, whose re-export the
+    /// caller reported.
+    ///
+    /// An import after the first declaration of a file is reported
+    /// (`E0021`), and an import in injected tokens is not supported
+    /// (`E0023`); both are parsed as imports. A glob (`::*`), a group
+    /// (`::{ … }`) and an alias (`as`) are not supported (`E0023`, on `*`,
+    /// `{` and `as`); a malformed path reports its first problem (`E0021`).
+    /// After a problem, the tokens up to the next `;`, which ends the
+    /// import, or the next declaration are skipped into an error node.
+    fn import_decl(&mut self) {
+        self.start_node(SyntaxKind::ImportDecl);
+        self.bump_modifiers();
+        if let Some(keyword) = self.peek() {
+            let span = self.span(keyword.range());
+            if self.tokens == Tokens::Injected {
+                self.diagnostics.push(codes::not_supported_yet(
+                    "imports in injected code are not supported yet",
+                    span,
+                ));
+            } else if self.section == Section::Declarations {
+                // Decision 0025, §6: it is still parsed as an import.
+                self.diagnostics.push(
+                    Diagnostic::error("imports must come before the declarations of a file")
+                        .with_code(codes::UNEXPECTED_TOKEN)
+                        .with_primary_label_message(span, "import after a declaration")
+                        .with_help("move the import before the first declaration"),
+                );
+            }
+        }
+        self.bump();
+        self.header_reported = false;
+        loop {
+            let found = self.peek();
+            if found.is_some_and(|token| token.kind() == SyntaxKind::Ident) {
+                self.bump();
+            } else {
+                self.report_expected(Flag::Header, "a name", found, None);
+                break;
+            }
+            let found = self.peek();
+            match found.map(Token::kind) {
+                Some(SyntaxKind::Semicolon) => {
+                    self.bump();
+                    self.finish_node();
+                    return;
+                }
+                Some(SyntaxKind::ColonColon) => {
+                    self.bump();
+                    if self.unsupported_import_part() {
+                        break;
+                    }
+                }
+                Some(SyntaxKind::Ident)
+                    if found.is_some_and(|token| self.lexed.token_text(token) == "as") =>
+                {
+                    self.report_unsupported_import("import aliases are not supported yet");
+                    break;
+                }
+                _ => {
+                    self.report_expected(Flag::Header, "`::` or `;`", found, None);
+                    break;
+                }
+            }
+        }
+        self.skip_import_rest();
+        self.finish_node();
+    }
+
+    /// Reports the glob or group of an import if one starts at the next
+    /// token, right after a `::`, and returns whether it does. A group is
+    /// skipped into an error node up to the `}` that closes it, or up to
+    /// the next declaration.
+    fn unsupported_import_part(&mut self) -> bool {
+        let Some(token) = self.peek() else {
+            return false;
+        };
+        if is_punct(self.lexed, token, "*") {
+            self.report_unsupported_import("glob imports are not supported yet");
+            true
+        } else if token.kind() == SyntaxKind::LBrace {
+            self.report_unsupported_import("import groups are not supported yet");
+            self.start_node(SyntaxKind::ErrorNode);
+            let mut depth = 0_usize;
+            while let Some(kind) = self.peek_kind()
+                && !self.is_sync(kind)
+            {
+                if kind == SyntaxKind::LBrace {
+                    depth += 1;
+                } else if kind == SyntaxKind::RBrace {
+                    depth = depth.saturating_sub(1);
+                }
+                self.bump_unit();
+                if depth == 0 {
+                    break;
+                }
+            }
+            self.finish_node();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reports the unsupported part of an import that starts at the next
+    /// token (`E0023`) as the import's first problem.
+    fn report_unsupported_import(&mut self, message: &str) {
+        if let Some(token) = self.peek()
+            && !std::mem::replace(&mut self.header_reported, true)
+        {
+            self.diagnostics
+                .push(codes::not_supported_yet(message, self.span(token.range())));
+        }
+    }
+
+    /// Skips the rest of an erroneous import: the tokens up to the next
+    /// `;` or declaration go into an error node, each literal as one unit,
+    /// and a `;` after them ends the import.
+    fn skip_import_rest(&mut self) {
+        let rest = |parser: &Self, kind: SyntaxKind| {
+            kind != SyntaxKind::Semicolon && !parser.is_sync(kind)
+        };
+        if self.peek_kind().is_some_and(|kind| rest(self, kind)) {
+            self.start_node(SyntaxKind::ErrorNode);
+            while self.peek_kind().is_some_and(|kind| rest(self, kind)) {
+                self.bump_unit();
+            }
+            self.finish_node();
+        }
+        if self.peek_kind() == Some(SyntaxKind::Semicolon) {
+            self.bump();
+        }
+    }
+
+    /// Whether the next tokens are the identifier `project`, an identifier
+    /// and `;`: the shape of a `project` declaration (decision 0025, §1),
+    /// which is recognized at the top level although `project` is no
+    /// keyword there.
+    fn at_project_decl(&self) -> bool {
+        let mut tokens = self.non_trivia();
+        let (Some(project), Some(name), Some(semicolon)) =
+            (tokens.next(), tokens.next(), tokens.next())
+        else {
+            return false;
+        };
+        self.is_project(project)
+            && name.kind() == SyntaxKind::Ident
+            && semicolon.kind() == SyntaxKind::Semicolon
+    }
+
+    /// Whether `token` is the identifier `project`.
+    fn is_project(&self, token: Token) -> bool {
+        token.kind() == SyntaxKind::Ident && self.lexed.token_text(token) == "project"
+    }
+
+    /// Parses a `project` declaration outside `project.bs`, whose three
+    /// tokens are next (see [`Parser::at_project_decl`]), and reports it
+    /// (`E0063`).
+    fn project_decl_outside(&mut self) {
+        if let Some(keyword) = self.peek() {
+            self.diagnostics.push(
+                Diagnostic::error("a `project` declaration is only allowed in `project.bs`")
+                    .with_code(codes::PROJECT_FILE)
+                    .with_primary_label_message(
+                        self.span(keyword.range()),
+                        "only allowed in `project.bs`",
+                    ),
+            );
+        }
+        self.start_node(SyntaxKind::ProjectDecl);
+        for _ in 0..3 {
+            self.bump();
+        }
+        self.finish_node();
     }
 
     /// Parses a run of class members as the root of the tree, a
@@ -886,10 +1551,13 @@ impl Parser<'_, '_> {
     /// after `comptime` is reported. In an anonymous class, a block is not
     /// supported yet (decision 0022, §2).
     fn comptime_block(&mut self) {
-        let [keyword, next] = self.after_access();
+        let [keyword, next] = self.after_modifiers();
         if next.is_some_and(|token| token.kind() == SyntaxKind::LBrace) {
+            if self.level == Level::Top {
+                self.section = Section::Declarations;
+            }
             self.start_node(SyntaxKind::ComptimeBlock);
-            self.bump_access();
+            self.bump_modifiers();
             if let (Level::Class { anonymous: true }, Some(keyword)) = (self.level, keyword) {
                 self.diagnostics.push(codes::not_supported_yet(
                     "compile-time blocks in anonymous classes are not supported yet",
@@ -903,7 +1571,7 @@ impl Parser<'_, '_> {
         }
         let keyword_end = keyword.map_or(self.previous_end, |keyword| keyword.range().end());
         self.start_node(SyntaxKind::ErrorNode);
-        self.bump_access();
+        self.bump_modifiers();
         self.bump();
         if self.level == Level::Top {
             self.skip_to_declaration();
@@ -951,7 +1619,7 @@ impl Parser<'_, '_> {
     /// function node, and the declaration is parsed as if it were absent.
     fn function(&mut self) {
         self.start_node(SyntaxKind::Function);
-        self.bump_access();
+        self.bump_modifiers();
         self.header = Header::Function;
         self.header_reported = false;
         if self.peek_kind() == Some(SyntaxKind::UnsafeKw) {
@@ -987,11 +1655,12 @@ impl Parser<'_, '_> {
     /// as one unit; the declaration ends there.
     fn extern_decl(&mut self) {
         self.start_node(SyntaxKind::ExternDecl);
-        self.bump_access();
+        self.bump_modifiers();
         self.header = Header::Extern;
         self.header_reported = false;
         if self.peek_kind() == Some(SyntaxKind::UnsafeKw) {
             self.bump();
+            self.misplaced_export();
             match self.expect(Item::Extern) {
                 Expected::Found => self.bump(),
                 Expected::Missing => {}
@@ -1030,6 +1699,27 @@ impl Parser<'_, '_> {
                 Expected::Stop => false,
             };
         self.finish_declaration(complete);
+    }
+
+    /// Reports an `export` keyword that is the next token, after `unsafe`
+    /// (decision 0025, §8: `export` comes first), as the first problem of
+    /// the header (``expected `extern`, found `export` ``, `E0021`) and adds
+    /// it to the declaration, which is parsed as if it were written first.
+    fn misplaced_export(&mut self) {
+        let Some(export) = self
+            .peek()
+            .filter(|token| token.kind() == SyntaxKind::ExportKw)
+        else {
+            return;
+        };
+        if !std::mem::replace(&mut self.header_reported, true) {
+            let range = export.range();
+            self.diagnostics.push(
+                self.unexpected(Item::Extern.description(), Some(export), range)
+                    .with_help("write `export` first"),
+            );
+        }
+        self.bump();
     }
 
     /// Reports `E0052` for the `extern` keyword `keyword`, which is not
@@ -1115,6 +1805,7 @@ impl Parser<'_, '_> {
         self.start_node(SyntaxKind::Class);
         self.header = Header::Class;
         self.header_reported = false;
+        self.bump_modifiers();
         self.bump();
         match self.expect(Item::ClassName) {
             Expected::Found => self.bump_name(),
@@ -1167,7 +1858,7 @@ impl Parser<'_, '_> {
                 self.bump();
                 closed_here = true;
                 break;
-            } else if kind == SyntaxKind::ClassKw && !closed {
+            } else if !closed && self.at_class_keyword() {
                 break;
             }
             self.member();
@@ -1213,6 +1904,7 @@ impl Parser<'_, '_> {
             depth: self.depth + 1,
             splices: self.splices,
             tokens: self.tokens,
+            section: Section::Imports,
         };
         members.start_node(SyntaxKind::ClassBody);
         Err(members.unclosed_members())
@@ -1224,15 +1916,27 @@ impl Parser<'_, '_> {
     /// although it cannot follow the members of an unclosed class.
     fn unclosed_members(&mut self) -> Option<usize> {
         while let Some(token) = self.peek() {
-            if matches!(
-                token.kind(),
-                SyntaxKind::ClassKw | SyntaxKind::RBrace | SyntaxKind::TokensClose
-            ) {
+            if matches!(token.kind(), SyntaxKind::RBrace | SyntaxKind::TokensClose)
+                || self.at_class_keyword()
+            {
                 return self.next_index();
             }
             self.member();
         }
         None
+    }
+
+    /// Whether the next token is a `class` keyword, or an `export` followed
+    /// by one, which ends an unclosed class (decision 0020, §2; owner,
+    /// #386).
+    fn at_class_keyword(&self) -> bool {
+        match self.peek_kind() {
+            Some(SyntaxKind::ClassKw) => true,
+            Some(SyntaxKind::ExportKw) => {
+                self.peek_second().map(Token::kind) == Some(SyntaxKind::ClassKw)
+            }
+            _ => false,
+        }
     }
 
     /// Adds the anonymous class whose `{` is the next token, with the index
@@ -1268,8 +1972,23 @@ impl Parser<'_, '_> {
     /// (`E0023`), and the member is parsed as if they were absent; they
     /// stay its first tokens.
     fn member(&mut self) {
-        if let Some(first) = self.peek()
-            && is_access_keyword(first.kind())
+        let modifiers: Vec<Token> = self
+            .non_trivia()
+            .take_while(|token| is_modifier(token.kind()))
+            .collect();
+        if let Some(export) = modifiers
+            .iter()
+            .find(|token| token.kind() == SyntaxKind::ExportKw)
+        {
+            // Decision 0025, §8.
+            self.diagnostics.push(codes::not_supported_yet(
+                "class members cannot be exported",
+                self.span(export.range()),
+            ));
+        }
+        if let Some(&first) = modifiers
+            .iter()
+            .find(|token| is_access_keyword(token.kind()))
         {
             self.diagnostics.push(
                 codes::not_supported_yet(
@@ -1282,7 +2001,7 @@ impl Parser<'_, '_> {
                 )),
             );
         }
-        let [first, second] = self.after_access();
+        let [first, second] = self.after_modifiers();
         let second = second.map(Token::kind);
         match first.map(Token::kind) {
             Some(SyntaxKind::FunctionKw) => self.function(),
@@ -1303,6 +2022,7 @@ impl Parser<'_, '_> {
             }
             Some(SyntaxKind::ComptimeKw) => self.comptime_block(),
             Some(SyntaxKind::ClassKw) => self.nested_class(),
+            Some(SyntaxKind::ImportKw) => self.stray_member(true),
             Some(SyntaxKind::Ident) => self.field(),
             Some(SyntaxKind::SpliceOpen) if self.splices => self.field(),
             _ => self.stray_member(false),
@@ -1314,7 +2034,7 @@ impl Parser<'_, '_> {
     /// and its body as one unit.
     fn nested_class(&mut self) {
         self.start_node(SyntaxKind::ErrorNode);
-        self.bump_access();
+        self.bump_modifiers();
         if let Some(keyword) = self.peek() {
             self.diagnostics.push(codes::not_supported_yet(
                 "nested classes are not supported yet",
@@ -1341,7 +2061,7 @@ impl Parser<'_, '_> {
     /// followed by `:` ends the field without skipping anything.
     fn field(&mut self) {
         self.start_node(SyntaxKind::Field);
-        self.bump_access();
+        self.bump_modifiers();
         self.header_reported = false;
         self.bump_name();
         let colon = self.peek();
@@ -1399,7 +2119,7 @@ impl Parser<'_, '_> {
     /// units. With `force`, the first token is skipped even if it is a `}`.
     fn stray_member(&mut self, force: bool) {
         self.start_node(SyntaxKind::ErrorNode);
-        self.bump_access();
+        self.bump_modifiers();
         let first = self.peek();
         if let Some(first) = first
             && (force || !self.ends_member(first.kind()))
@@ -1478,18 +2198,19 @@ impl Parser<'_, '_> {
         }
     }
 
-    /// The first two non-trivia tokens after the access keywords at the
-    /// current position.
-    fn after_access(&self) -> [Option<Token>; 2] {
+    /// The first two non-trivia tokens after the modifiers (see
+    /// [`is_modifier`]) at the current position.
+    fn after_modifiers(&self) -> [Option<Token>; 2] {
         let mut tokens = self
             .non_trivia()
-            .skip_while(|token| is_access_keyword(token.kind()));
+            .skip_while(|token| is_modifier(token.kind()));
         [tokens.next(), tokens.next()]
     }
 
-    /// Adds the access keywords at the current position to the open node.
-    fn bump_access(&mut self) {
-        while self.peek_kind().is_some_and(is_access_keyword) {
+    /// Adds the modifiers (see [`is_modifier`]) at the current position to
+    /// the open node.
+    fn bump_modifiers(&mut self) {
+        while self.peek_kind().is_some_and(is_modifier) {
             self.bump();
         }
     }
@@ -2459,7 +3180,8 @@ fn stray_closer(span: Span) -> Diagnostic {
 
 /// Whether a token of `kind` starts a declaration at the top level, where
 /// the structural parser synchronizes: the `function`, `comptime`, `unsafe`,
-/// `extern` or `class` keyword (decision 0017, Grammar; decision 0020, §2).
+/// `extern`, `class`, `import` or `export` keyword (decision 0017, Grammar;
+/// decision 0020, §2; decision 0025, Grammar).
 const fn starts_declaration(kind: SyntaxKind) -> bool {
     matches!(
         kind,
@@ -2468,7 +3190,17 @@ const fn starts_declaration(kind: SyntaxKind) -> bool {
             | SyntaxKind::UnsafeKw
             | SyntaxKind::ExternKw
             | SyntaxKind::ClassKw
+            | SyntaxKind::ImportKw
+            | SyntaxKind::ExportKw
     )
+}
+
+/// Whether a token of `kind` is a modifier that may stand before a
+/// declaration or member: an access keyword or `export` (decision 0025,
+/// §8). Among the declarations of a file, only `export` is one; the parser
+/// reports the others as stray tokens before it gets here.
+const fn is_modifier(kind: SyntaxKind) -> bool {
+    is_access_keyword(kind) || matches!(kind, SyntaxKind::ExportKw)
 }
 
 /// Whether a token of `kind` is one of the reserved access keywords

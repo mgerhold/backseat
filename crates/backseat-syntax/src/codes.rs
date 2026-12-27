@@ -54,6 +54,14 @@ pub(crate) const NESTED_COMPTIME: &str = "E0037";
 /// An extern declaration without `unsafe` (decision 0017, §3).
 pub(crate) const EXTERN_WITHOUT_UNSAFE: &str = "E0052";
 
+/// Code of the diagnostic for a project name that does not start with a
+/// lowercase letter (decision 0025, §1), the code of the naming convention.
+pub(crate) const NAMING_CONVENTION: &str = "E0055";
+
+/// Code of the diagnostics for a malformed project file and a `project`
+/// declaration outside it (decision 0025, §1, §21).
+pub(crate) const PROJECT_FILE: &str = "E0063";
+
 /// The error `E0023` with the message `message`, for syntax that is not
 /// supported yet at `span`, labeled "not supported yet".
 #[must_use]

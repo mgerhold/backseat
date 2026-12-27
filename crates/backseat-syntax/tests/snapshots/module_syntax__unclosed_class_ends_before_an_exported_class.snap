@@ -1,0 +1,63 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "render(\"class A {\\n    x: I32;\\nexport class B { }\\nexport function f() ~> I32 { 0 }\\n\")"
+---
+SourceFile@0..74
+  Class@0..21
+    ClassKw@0..5 "class"
+    Whitespace@5..6 " "
+    Ident@6..7 "A"
+    Whitespace@7..8 " "
+    ClassBody@8..21
+      LBrace@8..9 "{"
+      Whitespace@9..14 "\n    "
+      Field@14..21
+        Ident@14..15 "x"
+        Punct@15..16 ":"
+        Whitespace@16..17 " "
+        TypeName@17..20
+          Ident@17..20 "I32"
+        Semicolon@20..21 ";"
+  Whitespace@21..22 "\n"
+  Class@22..40
+    ExportKw@22..28 "export"
+    Whitespace@28..29 " "
+    ClassKw@29..34 "class"
+    Whitespace@34..35 " "
+    Ident@35..36 "B"
+    Whitespace@36..37 " "
+    ClassBody@37..40
+      LBrace@37..38 "{"
+      Whitespace@38..39 " "
+      RBrace@39..40 "}"
+  Whitespace@40..41 "\n"
+  Function@41..73
+    ExportKw@41..47 "export"
+    Whitespace@47..48 " "
+    FunctionKw@48..56 "function"
+    Whitespace@56..57 " "
+    Ident@57..58 "f"
+    ParameterList@58..60
+      LParen@58..59 "("
+      RParen@59..60 ")"
+    Whitespace@60..61 " "
+    ReturnType@61..67
+      Arrow@61..63 "~>"
+      Whitespace@63..64 " "
+      TypeName@64..67
+        Ident@64..67 "I32"
+    Whitespace@67..68 " "
+    Block@68..73
+      LBrace@68..69 "{"
+      TokenGroup@69..72
+        Whitespace@69..70 " "
+        Literal@70..71
+          IntLiteral@70..71 "0"
+        Whitespace@71..72 " "
+      RBrace@72..73 "}"
+  Whitespace@73..74 "\n"
+--- diagnostics ---
+[E0022] unclosed `{` @ 1:9 "{"
+  label: this `{` is never closed
+  note: the class ends before the next `class` or at the end of the file
+  help: add a `}` that closes the class

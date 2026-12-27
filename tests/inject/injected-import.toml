@@ -1,0 +1,12 @@
+# An import in injected code (decision 0025 §6, §21): `E0023` on `import`, a syntax error of the
+# injected tokens, so the block rolls back with nothing inserted.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "imports in injected code are not supported yet"
+line = 3
+column = 9

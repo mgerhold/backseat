@@ -2,6 +2,10 @@ function mutable() ~> I32 {
     3
 }
 
-function main() ~> I32 {
+function project() ~> I32 {
     mutable()
+}
+
+function main() ~> I32 {
+    project()
 }

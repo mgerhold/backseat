@@ -163,7 +163,8 @@ fn plan_level(
         }
     }
 
-    // Erroneous text outside declarations: stray tokens and comments with a diagnostic.
+    // Erroneous text outside declarations: stray tokens and comments with a diagnostic. Imports,
+    // which are not formatted yet (#393), are kept as written the same way.
     for index in span.clone() {
         let Some(element) = elements.get(index) else {
             continue;

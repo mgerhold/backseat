@@ -1,0 +1,10 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(&format!(\"unsafe export function f() ~> I32 {{ 0 }}\\nunsafe export\\n{MAIN}\"))"
+---
+[E0021] expected `extern`, found `export` @ 1:8 "export"
+  label: expected `extern`
+  help: write `export` first
+[E0021] expected `extern`, found `export` @ 2:8 "export"
+  label: expected `extern`
+  help: write `export` first

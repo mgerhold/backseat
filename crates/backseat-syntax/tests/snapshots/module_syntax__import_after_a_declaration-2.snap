@@ -1,0 +1,13 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(\"import a::b;\\nclass A { }\\nimport c::d;\\nimport e::f;\\n\\\n         unsafe extern function g() ~> I32;\\nimport h::i;\")"
+---
+[E0021] imports must come before the declarations of a file @ 3:1 "import"
+  label: import after a declaration
+  help: move the import before the first declaration
+[E0021] imports must come before the declarations of a file @ 4:1 "import"
+  label: import after a declaration
+  help: move the import before the first declaration
+[E0021] imports must come before the declarations of a file @ 6:1 "import"
+  label: import after a declaration
+  help: move the import before the first declaration

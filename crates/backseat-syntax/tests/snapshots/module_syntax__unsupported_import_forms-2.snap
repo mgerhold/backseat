@@ -1,0 +1,55 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "render(\"import shapes::{Point, Line};\\nimport a::{b, {c}} x;\\nexport import shapes::Point;\\n\")"
+---
+SourceFile@0..81
+  ImportDecl@0..29
+    ImportKw@0..6 "import"
+    Whitespace@6..7 " "
+    Ident@7..13 "shapes"
+    ColonColon@13..15 "::"
+    ErrorNode@15..28
+      LBrace@15..16 "{"
+      Ident@16..21 "Point"
+      Comma@21..22 ","
+      Whitespace@22..23 " "
+      Ident@23..27 "Line"
+      RBrace@27..28 "}"
+    Semicolon@28..29 ";"
+  Whitespace@29..30 "\n"
+  ImportDecl@30..51
+    ImportKw@30..36 "import"
+    Whitespace@36..37 " "
+    Ident@37..38 "a"
+    ColonColon@38..40 "::"
+    ErrorNode@40..48
+      LBrace@40..41 "{"
+      Ident@41..42 "b"
+      Comma@42..43 ","
+      Whitespace@43..44 " "
+      LBrace@44..45 "{"
+      Ident@45..46 "c"
+      RBrace@46..47 "}"
+      RBrace@47..48 "}"
+    Whitespace@48..49 " "
+    ErrorNode@49..50
+      Ident@49..50 "x"
+    Semicolon@50..51 ";"
+  Whitespace@51..52 "\n"
+  ImportDecl@52..80
+    ExportKw@52..58 "export"
+    Whitespace@58..59 " "
+    ImportKw@59..65 "import"
+    Whitespace@65..66 " "
+    Ident@66..72 "shapes"
+    ColonColon@72..74 "::"
+    Ident@74..79 "Point"
+    Semicolon@79..80 ";"
+  Whitespace@80..81 "\n"
+--- diagnostics ---
+[E0023] import groups are not supported yet @ 1:16 "{"
+  label: not supported yet
+[E0023] import groups are not supported yet @ 2:11 "{"
+  label: not supported yet
+[E0023] re-exports are not supported yet @ 3:1 "export"
+  label: not supported yet

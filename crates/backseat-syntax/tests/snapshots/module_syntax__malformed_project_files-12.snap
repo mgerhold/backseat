@@ -1,0 +1,9 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report_project(\"project Import;\", None)"
+---
+[E0055] project `Import` must start with a lowercase letter @ 1:9 "Import"
+  label: expected a lowercase first letter
+  note: `import` is a keyword
+  help: choose another name
+name: Import "Import"

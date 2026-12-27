@@ -1,0 +1,11 @@
+# An import whose path ends with `::` (decision 0025 §6, Grammar): `E0021` on the token after it.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a name, found `;`"
+line = 1
+column = 16

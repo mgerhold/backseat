@@ -1,0 +1,12 @@
+# An import among the members of a class (owner, #386): `E0021`, and the members after it are
+# parsed.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a member, found `import`"
+line = 2
+column = 5

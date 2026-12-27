@@ -1,0 +1,12 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(&format!(\"import a::b;\\n42 +\\nimport c::d;\\nproject x;\\nimport e::f;\\ncomptime\\nimport g::h;\\n{MAIN}\"))"
+---
+[E0021] expected a declaration, found `42` @ 2:1 "42"
+  label: expected a declaration
+  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`
+[E0063] a `project` declaration is only allowed in `project.bs` @ 4:1 "project"
+  label: only allowed in `project.bs`
+[E0021] expected `{`, found `import` @ 6:9 ""
+  label: expected `{`
+  help: compile-time code among the declarations is a block: `comptime { … }`

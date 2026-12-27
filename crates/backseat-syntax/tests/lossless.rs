@@ -2,8 +2,9 @@
 //! expression stage over a corpus of valid, invalid and generated inputs,
 //! including the compile-time syntax of decision 0009, the compile-time
 //! blocks, statements, unit literal and token sequences of decisions 0013
-//! and 0016, and the parameters, extern declarations and unsafe blocks of
-//! decision 0017:
+//! and 0016, the parameters, extern declarations and unsafe blocks of
+//! decision 0017, and the imports, exports and project files of decision
+//! 0025:
 //! the concatenated token texts and the CST text (of the structural and of
 //! the full CST) equal the input, the tokens and the CSTs are well-formed and
 //! follow the trivia attachment rule, every diagnostic span lies within the
@@ -19,8 +20,8 @@ use backseat_base::{FileId, SourceMap, TextRange, TextSize};
 use backseat_diagnostics::Severity;
 use backseat_syntax::cst::{AstNode as _, Block, Expr};
 use backseat_syntax::{
-    OperatorEnvironment, Parse, SyntaxKind, SyntaxNode, lex, parse, parse_structure,
-    parse_with_environment,
+    OperatorEnvironment, Parse, SyntaxKind, SyntaxNode, lex, parse, parse_project_file,
+    parse_structure, parse_with_environment,
 };
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
@@ -75,6 +76,127 @@ function main() ~> I32 {
     0
 }
 ";
+
+/// The modules of the companion programs of decision 0025 (Examples): "A
+/// legal circular import" (`main`, `shapes`, `census`), "A cross-module
+/// cycle" (`a`, `b`), "Imports and names" (`main`, `census`), "Unsupported
+/// forms", "An ambiguous first segment", "An exposed class", "Extern
+/// functions in several modules" (`a`, `b`) and "Formatting imports".
+const MODULE_PROGRAMS: &[&str] = &[
+    "import shapes::Point;
+
+function main() ~> I32 {
+    Point::seen()
+}
+",
+    "import census::count;
+
+export class Point {
+    x: I32;
+
+    comptime {
+        inject(`{
+            function seen() ~> I32 {
+                $(field_count(Self))
+            }
+        }`);
+    }
+
+    y: I32;
+}
+
+export function total() ~> I32 {
+    count()
+}
+",
+    "import shapes::Point;
+
+export function count() ~> I32 {
+    Point::seen()
+}
+",
+    "import b::two;
+
+export function one() ~> I32 { 1 }
+
+comptime {
+    two();
+}
+",
+    "import a::one;
+
+export function two() ~> I32 { 2 }
+
+comptime {
+    one();
+}
+",
+    "import shape::Point;
+import shapes::Pointt;
+import census::helper;
+import census::count;
+
+function count() ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    count()
+}
+",
+    "function helper() ~> I32 {
+    1
+}
+
+export function count() ~> I32 {
+    helper()
+}
+",
+    "import shapes::*;
+import shapes::Point as P;
+import geometry::shapes;
+import shapes::Point::seen;
+",
+    "function shapes() ~> I32 {
+    0
+}
+
+export function count() ~> I32 {
+    shapes::size()
+}
+",
+    "class Hidden {
+    x: I32;
+}
+
+export class Shape {
+    h: Hidden;
+}
+",
+    "export unsafe extern function putchar(c: I32) ~> I32;\n",
+    "unsafe extern function putchar(c: I32) ~> Unit;\n",
+    "// geometry helpers
+
+import shapes::Point; // the class
+// counts the points
+import census::count;
+function main() ~> I32 {
+    0
+}
+",
+];
+
+/// Project files (decision 0025, §1): the reference program's, and invalid
+/// ones.
+const PROJECT_FILES: &[&str] = &[
+    "// project.bs\nproject shapes_demo;\n",
+    "project a; project b;",
+    "project ShapesDemo;",
+    "project shapes-demo;",
+    "project ;",
+    "/* c */ import a::b; project x; function main() ~> I32 { 0 } € project",
+    "project `{ ; }` x;",
+];
 
 /// Hand-written valid and invalid inputs.
 const CORPUS: &[&str] = &[
@@ -316,6 +438,15 @@ function extern() ~> I32 { 0 }",
     "function f() ~> I32 { pick(class { a: class { b: I32; }; c: I32;\nclass B { }",
     "comptime { unsafe { f(class { `{ class { }` a: I32;\nclass B { }",
     "class A { x: class { a: class { b: I32; };\nclass B { }",
+    // Imports, `export` and `project` (decision 0025).
+    "import a::b; import c; export function f() ~> I32 { 0 } import d::e;",
+    "import a::*; import a::B as C; import a::{b, c}; export import a::b; import ; import a::",
+    "import a::{b, `{ } }` {c}; import a b c; import $(x);",
+    "export class A { export x: I32; } export comptime { } export unsafe extern function f();",
+    "unsafe export extern function f() ~> I32; export export 1 export",
+    "class A { import a::b; x: I32\nexport class B { project: I32; }",
+    "project x; function project() ~> I32 { project() } project y",
+    "function f(x: I32 import a::b; function g() export class C { }",
 ];
 
 /// Lexes `text` in `file` and checks every invariant of the result.
@@ -552,6 +683,15 @@ fn check_milestone_3b_node(text: &str, kind: SyntaxKind, children: &[SyntaxKind]
             )),
             "class body children {children:?} in {text:?}"
         );
+    } else if kind == SyntaxKind::ImportDecl {
+        // The skipped rest of an erroneous import (decision 0025, §6).
+        assert!(
+            children.iter().all(|&kind| kind == SyntaxKind::ErrorNode),
+            "import children {children:?} in {text:?}"
+        );
+    } else if kind == SyntaxKind::ProjectDecl {
+        // Outside `project.bs`, only the three tokens (decision 0025, §1).
+        assert_eq!(children, [], "{text:?}");
     } else if kind == SyntaxKind::Field {
         // The type position, and the error node of the skipped rest.
         let is_type =
@@ -824,6 +964,102 @@ fn every_prefix_of_the_milestone_3b_reference_program() {
 }
 
 #[test]
+fn every_prefix_of_the_milestone_3c1_companion_programs() {
+    let file = file_id();
+    for program in MODULE_PROGRAMS {
+        check_prefixes(file, program);
+        check_prefixes(file, &program.replace('\n', "\r\n"));
+        for (end, _) in program.char_indices().chain([(program.len(), ' ')]) {
+            check_trivia_independence(file, program.get(..end).unwrap());
+        }
+    }
+}
+
+#[test]
+fn every_prefix_of_the_project_files() {
+    let file = file_id();
+    for text in PROJECT_FILES.iter().chain(CORPUS).chain(MODULE_PROGRAMS) {
+        for (end, _) in text.char_indices().chain([(text.len(), ' ')]) {
+            let prefix = text.get(..end).unwrap();
+            for suggested_name in [None, Some("demo"), Some("Demo")] {
+                check_project_file(file, prefix, suggested_name);
+            }
+        }
+    }
+}
+
+/// Parses `text` in `file` as a project file and checks the invariants of
+/// the CST and the diagnostics: the CST is lossless and has the lexer's
+/// tokens, follows the trivia attachment rule and has the expected shape,
+/// every diagnostic is an error whose primary label lies within the input
+/// and has a label text, at most one `E0063` is reported, and parsing is
+/// deterministic.
+fn check_project_file(file: FileId, text: &str, suggested_name: Option<&str>) {
+    let parse = parse_project_file(file, text, suggested_name).unwrap();
+    let root = parse.syntax();
+    assert_eq!(root.kind(), SyntaxKind::ProjectFile);
+    assert_eq!(root.to_string(), text, "CST not lossless");
+    let lexed = lex(file, text).unwrap();
+    let cst_tokens: Vec<_> = root
+        .descendants_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token)
+        .map(|token| (token.kind(), token.text_range()))
+        .collect();
+    let lexer_tokens: Vec<_> = lexed
+        .tokens()
+        .iter()
+        .map(|token| (token.kind(), token.range()))
+        .collect();
+    assert_eq!(cst_tokens, lexer_tokens, "CST tokens differ in {text:?}");
+    for node in root.descendants() {
+        if node.kind() != SyntaxKind::ProjectFile {
+            check_trivia_attachment(&node, text);
+        }
+        let children: Vec<_> = node.children().map(|child| child.kind()).collect();
+        let kind = node.kind();
+        let valid = if kind == SyntaxKind::ProjectFile {
+            children
+                .iter()
+                .all(|&kind| matches!(kind, SyntaxKind::ProjectDecl | SyntaxKind::ErrorNode))
+        } else if kind == SyntaxKind::ProjectDecl {
+            matches!(children.as_slice(), [] | [SyntaxKind::ErrorNode])
+        } else {
+            kind == SyntaxKind::ErrorNode && children.is_empty()
+        };
+        assert!(valid, "{:?} children {children:?} in {text:?}", node.kind());
+    }
+    let declarations = root
+        .children()
+        .filter(|node| node.kind() == SyntaxKind::ProjectDecl)
+        .count();
+    assert!(declarations <= 1, "{text:?}");
+    let mut previous_start = TextSize::new(0);
+    let mut project_file_errors = 0;
+    for diagnostic in parse.diagnostics() {
+        assert_eq!(diagnostic.severity(), Severity::Error);
+        let label = diagnostic.primary_label().unwrap();
+        assert!(label.message().is_some_and(|message| !message.is_empty()));
+        let range = label.span().range();
+        assert!(usize::from(range.end()) <= text.len());
+        assert!(text.is_char_boundary(range.start().into()));
+        assert!(range.start() >= previous_start, "unordered in {text:?}");
+        previous_start = range.start();
+        if diagnostic
+            .code()
+            .is_some_and(|code| code.as_str() == "E0063")
+        {
+            project_file_errors += 1;
+        }
+    }
+    assert!(project_file_errors <= 1, "{text:?}");
+    // A name only with a declaration.
+    assert!(parse.name().is_none() || declarations == 1, "{text:?}");
+    let again = parse_project_file(file, text, suggested_name).unwrap();
+    assert_eq!(again.green(), parse.green());
+    assert_eq!(again.diagnostics(), parse.diagnostics());
+}
+
+#[test]
 fn corpus_and_all_its_prefixes() {
     let file = file_id();
     for text in CORPUS {
@@ -931,6 +1167,9 @@ const FRAGMENTS: &[&str] = &[
     "::",
     "$",
     "$(",
+    "import",
+    "export",
+    "project",
 ];
 
 #[test]
@@ -999,6 +1238,12 @@ const STRUCTURAL_FRAGMENTS: &[&str] = &[
     "$(",
     "Box(",
     "class { ",
+    "import a::b;",
+    "import ",
+    "export ",
+    "project x;",
+    "a::",
+    "as",
 ];
 
 #[test]

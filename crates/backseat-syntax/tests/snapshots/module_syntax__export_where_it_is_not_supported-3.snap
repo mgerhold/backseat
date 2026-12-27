@@ -1,0 +1,8 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report_members(\"export x: I32; export function f() ~> I32 { 0 }\")"
+---
+[E0023] class members cannot be exported @ 1:1 "export"
+  label: not supported yet
+[E0023] class members cannot be exported @ 1:16 "export"
+  label: not supported yet

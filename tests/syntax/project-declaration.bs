@@ -1,0 +1,5 @@
+project shapes_demo;
+
+function main() ~> I32 {
+    0
+}
