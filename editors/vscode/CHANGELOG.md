@@ -6,6 +6,7 @@ All notable changes to the Backseat extension for Visual Studio Code. The extens
 
 The first release, published to the Visual Studio Marketplace and Open VSX as a preview.
 
+- The extension's icon, a tilde-arrow (`~>`), and its arrow as the file icon of `.bs` files.
 - The language "Backseat" for files ending in `.bs`, with comments, brackets and auto-closing pairs, including the token-sequence delimiters `` `{ `` and `` }` ``.
 - The Backseat language server (`backseat lsp`) is started for Backseat files. It provides syntax diagnostics, the outline (functions, extern declarations and classes with their fields and static functions) and **Format Document** with the rules of `backseat fmt`, which also sorts the imports of a file.
 - Syntax highlighting with a TextMate grammar: keywords, integer literals, comments, built-in types and functions, reflection intrinsics, `Self`, declared function and class names, `import`, `export` and the `project` declaration, and the contents of token sequences and splices as Backseat code.

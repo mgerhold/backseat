@@ -1,6 +1,7 @@
 {
   "name": "backseat",
   "displayName": "Backseat",
+  "icon": "icon.png",
   "description": "Backseat language support through the Backseat language server",
   "version": "0.1.0",
   "preview": true,
@@ -27,7 +28,7 @@
     "compile-time"
   ],
   "galleryBanner": {
-    "color": "#1e1e1e",
+    "color": "#221B38",
     "theme": "dark"
   },
   "engines": {
@@ -47,7 +48,11 @@
         "extensions": [
           ".bs"
         ],
-        "configuration": "./language-configuration.json"
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/backseat-mark.svg",
+          "dark": "./icons/backseat-mark.svg"
+        }
       }
     ],
     "grammars": [
