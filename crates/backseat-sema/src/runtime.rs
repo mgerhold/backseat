@@ -24,7 +24,9 @@
 //!   0020-classes-and-type-values, §6), also a static function;
 //! - a token-sequence literal;
 //! - a type value expression: a name that denotes a type, also a class or
-//!   `Self` (decision 0020-classes-and-type-values, §6). Type positions,
+//!   `Self` (decision 0020-classes-and-type-values, §6), or a
+//!   module-qualified path that names a class (decision
+//!   0025-modules-imports-and-the-scheduler, §7). Type positions,
 //!   including the left sides of paths, are compile-time contexts and no
 //!   part of a body.
 //!
@@ -49,6 +51,7 @@ use backseat_ir::Intrinsic;
 use crate::chain::chain_note;
 use crate::database::{Database, Definition, FunctionSignature};
 use crate::path::path_callable;
+use crate::qualified::is_name;
 use crate::resolve::{node_span, with_primary};
 use crate::scope::program_functions;
 use crate::ty::{Callable, Type};
@@ -83,7 +86,8 @@ enum Operation {
     },
     /// The token-sequence literal `literal`.
     Literal(ExprId),
-    /// The name `name`, which denotes a type, used as a value.
+    /// The name `name`, which denotes a type, used as a value: a name
+    /// expression or a module-qualified path that names a class.
     TypeValue(ExprId),
     /// The anonymous class expression `class` (decision
     /// 0022-factories-and-identity, §2).
@@ -345,7 +349,10 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                     body.operations.push(Operation::Literal(id));
                     walk.skip_children();
                 }
-                Some(Expr::Name(_)) => {
+                // A module-qualified path that names a declaration is a
+                // name of it (decision 0025-modules-imports-and-the-scheduler,
+                // §7).
+                Some(Expr::Name(_) | Expr::Path { .. }) if is_name(db, id) => {
                     if let Some(
                         Definition::BuiltinType(_)
                         | Definition::Class(_)
@@ -411,6 +418,7 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                 Some(
                     Expr::Unsafe { .. }
                     | Expr::IntLiteral(_)
+                    | Expr::Name(_)
                     | Expr::Unit
                     | Expr::Path { .. }
                     | Expr::Error,

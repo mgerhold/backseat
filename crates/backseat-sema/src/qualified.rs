@@ -274,6 +274,19 @@ fn ambiguous(db: &Database, name: &str, span: Option<Span>, found: Candidate) ->
         .with_help(help)
 }
 
+/// Whether the expression `expr` is a name: a name expression, or a
+/// module-qualified path that names a declaration, which denotes it as a
+/// plain name of it would (decision 0025-modules-imports-and-the-scheduler,
+/// §7; owner Q10). A check that decides on a name expression asks this
+/// instead, so that the qualified form behaves like the imported one.
+pub(crate) fn is_name(db: &Database, expr: ExprId) -> bool {
+    match db.program_now().expr(expr) {
+        Some(Expr::Name(_)) => true,
+        Some(Expr::Path { .. }) => db.body_scopes().qualified_definition(expr).is_some(),
+        Some(_) | None => false,
+    }
+}
+
 /// The diagnostic `E0023` for the path `path`, which ends at a module
 /// (decision 0025-modules-imports-and-the-scheduler, §7).
 pub(crate) fn module_as_value(db: &Database, path: ExprId) -> Diagnostic {

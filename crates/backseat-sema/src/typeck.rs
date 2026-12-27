@@ -29,6 +29,7 @@ use backseat_ir::Intrinsic;
 
 use crate::database::{Database, Definition, type_name};
 use crate::intrinsics::CANNOT_BE_SPLICED;
+use crate::qualified::is_name;
 use crate::resolve::{callable_name, callable_name_span, check_name_use, node_span, with_primary};
 use crate::runtime::in_compile_time_only;
 use crate::scope::{Context, Owner, member_type_positions, site_expr, type_position_expr};
@@ -143,9 +144,7 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             // A module-qualified path that names a declaration is typed as
             // a plain name of it (decision
             // 0025-modules-imports-and-the-scheduler, §7).
-            Some(Expr::Path { .. }) if db.body_scopes().qualified_definition(id).is_some() => {
-                name_type(db, id)
-            }
+            Some(Expr::Path { .. }) if is_name(db, id) => name_type(db, id),
             Some(Expr::Unit) => Type::Unit,
             Some(Expr::TokenSequence(_)) => Type::TokenSequence,
             // The value of an unsafe block is its tail, or `unit` without
@@ -215,9 +214,9 @@ fn name_type(db: &Database, id: ExprId) -> Type {
 /// The intrinsic that the callee `callee` of a call names, if it is a name
 /// that denotes an intrinsic (decision 0015-capability-gate, §5).
 pub(crate) fn intrinsic_callee(db: &Database, callee: ExprId) -> Option<Intrinsic> {
-    let Some(Expr::Name(_)) = db.program_now().expr(callee) else {
+    if !is_name(db, callee) {
         return None;
-    };
+    }
     match db.resolve_name_now(callee) {
         Some(Definition::Intrinsic(intrinsic)) => Some(intrinsic),
         Some(
@@ -529,7 +528,7 @@ fn with_unit_value_help(
     expr: ExprId,
     expected: &Type,
 ) -> Diagnostic {
-    let names_unit = matches!(db.program_now().expr(expr), Some(Expr::Name(_)))
+    let names_unit = is_name(db, expr)
         && matches!(
             db.resolve_name_now(expr),
             Some(Definition::BuiltinType(Type::Unit))
@@ -864,7 +863,7 @@ fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
                 node_span(db, callee.into()),
                 "not a function",
             );
-            let is_class = matches!(db.program_now().expr(callee), Some(Expr::Name(_)))
+            let is_class = is_name(db, callee)
                 && matches!(db.resolve_name_now(callee), Some(Definition::Class(_)));
             Some(if is_class {
                 diagnostic.with_note("classes have no constructors yet")

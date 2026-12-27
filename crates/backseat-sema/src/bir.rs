@@ -90,6 +90,7 @@ use crate::evaluation::{self, Canceled, EvaluationInternalError, EvaluationSite}
 use crate::memoize;
 use crate::module::AllModules;
 use crate::path::path_callable;
+use crate::qualified::is_name;
 use crate::resolve::node_span;
 use crate::runtime::is_compile_time_only;
 use crate::scope::{
@@ -1537,9 +1538,7 @@ impl<'db> Builder<'db> {
             Expr::Name(_) => self.name_value(expr),
             // A module-qualified path that names a declaration is a name of
             // it (decision 0025-modules-imports-and-the-scheduler, §7).
-            Expr::Path { .. } if self.db.body_scopes().qualified_definition(expr).is_some() => {
-                self.name_value(expr)
-            }
+            Expr::Path { .. } if is_name(self.db, expr) => self.name_value(expr),
             Expr::Comptime { .. } => {
                 // A nested `comptime` is reported by the parser (decision
                 // 0009-compile-time-expressions, §5).

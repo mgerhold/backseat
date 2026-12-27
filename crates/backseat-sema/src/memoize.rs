@@ -18,6 +18,7 @@ use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
 
 use crate::database::{Database, Definition};
+use crate::qualified::is_name;
 use crate::resolve::{node_span, with_primary};
 use crate::ty::Type;
 use crate::typeck::{describe, intrinsic_callee, wrong_argument_count};
@@ -46,18 +47,6 @@ pub(crate) fn memoized_factory(db: &Database, args: &ArgumentList) -> Option<Fun
     match db.resolve_name_now(*arg) {
         Some(Definition::Function(function)) if is_memoizable(db, function) => Some(function),
         _ => None,
-    }
-}
-
-/// Whether the expression `expr` is a name: a name expression, or a
-/// module-qualified path that names a declaration, which denotes it as a
-/// plain name of it would (decision 0025-modules-imports-and-the-scheduler,
-/// §7).
-fn is_name(db: &Database, expr: ExprId) -> bool {
-    match db.program_now().expr(expr) {
-        Some(Expr::Name(_)) => true,
-        Some(Expr::Path { .. }) => db.body_scopes().qualified_definition(expr).is_some(),
-        Some(_) | None => false,
     }
 }
 
