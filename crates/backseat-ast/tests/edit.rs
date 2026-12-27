@@ -31,7 +31,7 @@ fn program() -> Ast {
     let file = sources.add("test.bs", PROGRAM).unwrap();
     let parse = backseat_syntax::parse(file, PROGRAM).unwrap();
     let mut ast = lower(&parse).unwrap();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     ast
 }
 

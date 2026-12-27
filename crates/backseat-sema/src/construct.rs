@@ -1,26 +1,36 @@
 //! The action "construct the program" (decision
 //! 0014-transactions-and-compile-time-blocks, §3, §4, §7; decision
 //! 0021-reflection, §9): runs every compile-time block, module-level or of a
-//! class, once per revision in the walk order of all blocks, each in its own
-//! AST transaction, records the outcome of each, and fixes the type of each
-//! field when the walk reaches it, unless a block or an earlier field type
-//! already asked for it.
+//! class, once per revision, each in its own AST transaction of its module,
+//! records the outcome of each, and fixes the type of each field when the
+//! walk of its module reaches it, unless a block or an earlier field type
+//! already asked for it. The [scheduler] walks the
+//! modules in module-path order and constructs a module on demand when
+//! another module requests it (decision
+//! 0025-modules-imports-and-the-scheduler, §14).
 //!
 //! # Steps of a block
 //!
 //! 1. **Check:** the block's body is resolved and type-checked as a
-//!    compile-time context ([`typeck::check_block`]). If the block has
-//!    syntax errors of its own or its check reports an error, the block is
-//!    **not performed**; its outcome holds the check's diagnostics.
-//! 2. **Run:** `begin` on the program store, build the block's evaluation
-//!    unit `comptime@L:C` and run it with the interpreter as a root of the
-//!    active stack with fresh budgets ([`evaluation::run_block`]).
+//!    compile-time context ([`evaluation::check_block`]), with the block on
+//!    the active stack as one level of nesting. If the block has syntax
+//!    errors of its own or its check reports an error, the block is **not
+//!    performed**; its outcome holds the check's diagnostics.
+//! 2. **Run:** `begin` on the program store for the block's module, build
+//!    the block's evaluation unit `comptime@L:C` and run it with the
+//!    interpreter on the active stack with fresh budgets
+//!    ([`evaluation::run_block`]).
 //! 3. **Finish:** `commit` if the run succeeded, `roll_back` otherwise. The
 //!    outcome is recorded, and the internal revision advances, which
 //!    discards everything derived in the transaction.
 //!
 //! A canceled run rolls back, records no outcome and leaves the blocks
 //! before it committed; the next query runs it again from the start.
+//!
+//! A block on a cycle of requests across modules is doomed (see
+//! [`scheduler`]): it is rolled back without a
+//! diagnostic of its own and without kept diagnostics, and if its check
+//! already doomed it, it does not run; the diagnostics of its check stay.
 //!
 //! # Transactional view
 //!
@@ -29,9 +39,9 @@
 //! §5): the committed injections of the earlier blocks and the uncommitted
 //! ones of the running block. Its results belong to an internal revision,
 //! which every injection ([`Construction::with_program_store`]), commit and
-//! rollback advances, and the end of the construction once more; each
-//! advance discards all derived results. The active stack, its pending
-//! cycles and this construction record survive. While the program is
+//! rollback advances, also in a nested construction, and the end of the
+//! construction once more; each advance discards all derived results. The
+//! active stack, its pending cycles and this construction record survive. While the program is
 //! constructed, a function's BIR function ID is its arena index, which an
 //! injection does not change (see [`ProgramTable`](crate::bir::ProgramTable)).
 //!
@@ -50,7 +60,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use backseat_ast::{
-    Ast, AstError, ComptimeBlockId, DeclId, FieldId, MemberId, NodeId, Provenance, comptime_name,
+    Ast, AstError, ComptimeBlockId, DeclId, FieldId, MemberId, ModuleId, NodeId, Provenance,
+    comptime_name,
 };
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, Severity};
@@ -62,9 +73,9 @@ use crate::inject::{injected_at, injected_functions, label_injected};
 use crate::module::AllModules;
 use crate::naming;
 use crate::resolve::node_span;
-use crate::scope::{Owner, field_types, program_functions};
+use crate::scheduler::{self, Scheduler, Unit};
+use crate::scope::{field_types, program_functions};
 use crate::ty::Type;
-use crate::typeck;
 
 /// The keyword that starts a compile-time block.
 const COMPTIME_KEYWORD: &str = "comptime";
@@ -219,9 +230,10 @@ pub(crate) struct FieldRecord {
     pub(crate) point: usize,
 }
 
-/// One step of the construction walk (decision 0021-reflection, §9).
+/// One step of the construction walk of a module (decision
+/// 0021-reflection, §9).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Step {
+pub(crate) enum Step {
     /// Run a compile-time block.
     Block(ComptimeBlockId),
     /// Fix the type of a written field.
@@ -262,6 +274,9 @@ pub(crate) struct Construction {
     /// The constructed program and the outcomes of all blocks, once the
     /// action has run to its end.
     finished: OnceLock<(Ast, Vec<BlockOutcome>)>,
+    /// The states of the modules, the requests waiting on nested
+    /// constructions and the cycles across modules.
+    scheduler: Scheduler,
     /// The blocks in the order their runs started, for tests.
     #[cfg(test)]
     runs: RefCell<Vec<ComptimeBlockId>>,
@@ -278,6 +293,32 @@ impl Construction {
     /// its end.
     pub(crate) fn outcomes(&self) -> Option<&[BlockOutcome]> {
         self.finished.get().map(|(_, outcomes)| outcomes.as_slice())
+    }
+
+    /// The scheduler of the construction.
+    pub(crate) const fn scheduler(&self) -> &Scheduler {
+        &self.scheduler
+    }
+
+    /// Whether the action runs: it has started and not run to its end.
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.get() && self.finished.get().is_none()
+    }
+
+    /// Sets aside the state of the running block's transaction (its last
+    /// injection and its field journal) for a nested construction, whose
+    /// blocks have transactions of their own.
+    pub(crate) fn suspend(&self) -> Suspended {
+        Suspended {
+            last_injected: self.last_injected.take(),
+            field_journal: self.field_journal.take(),
+        }
+    }
+
+    /// Restores the state that [`suspend`](Self::suspend) set aside.
+    pub(crate) fn resume(&self, suspended: Suspended) {
+        self.last_injected.set(suspended.last_injected);
+        self.field_journal.replace(suspended.field_journal);
     }
 
     /// The blocks in the order their runs started in this revision.
@@ -419,9 +460,20 @@ impl Construction {
     }
 }
 
+/// The state of a block's transaction that a nested construction sets
+/// aside (see [`Construction::suspend`]).
+#[derive(Debug)]
+pub(crate) struct Suspended {
+    /// The last declaration or member that the running block injected.
+    last_injected: Option<Injection>,
+    /// The fields recorded in the running block's transaction.
+    field_journal: Option<Vec<FieldId>>,
+}
+
 /// Runs the action "construct the program" to its end, unless it has done
-/// so in this revision or is running: every block of the input that has no
-/// outcome yet, in source order.
+/// so in this revision or is running: the scheduler constructs every
+/// module that is not Finalized yet, in module-path order (see
+/// [`scheduler`]).
 ///
 /// # Errors
 ///
@@ -434,37 +486,20 @@ pub(crate) fn construct(db: &Database) -> Result<(), Canceled> {
         return Ok(());
     }
     construction.running.set(true);
-    let result = run_blocks(db);
+    let result = construct_modules(db);
     construction.running.set(false);
     result
 }
 
-/// Runs the blocks of the input that have no outcome yet, in source order,
-/// and finishes the construction.
+/// Constructs the modules and finishes the construction.
 ///
 /// # Errors
 ///
 /// Returns [`Canceled`] if a block is canceled.
-fn run_blocks(db: &Database) -> Result<(), Canceled> {
+fn construct_modules(db: &Database) -> Result<(), Canceled> {
     let construction = db.construction();
     construction.with_store(db, |_| ());
-    for step in walk(db.ast()) {
-        match step {
-            Step::Block(block) => {
-                if construction.is_finished(block) {
-                    continue;
-                }
-                let outcome = run_block(db, block)?;
-                construction.outcomes.borrow_mut().push(outcome);
-                // The block has finished: the state of its class moves on
-                // (decision 0021-reflection, §10).
-                db.advance_internal_revision();
-            }
-            Step::Field(field) => {
-                evaluation::fix_field_at_root(db, field)?;
-            }
-        }
-    }
+    scheduler::construct_all(db)?;
     let program = construction.store.borrow_mut().take().map_or_else(
         || db.ast().clone(),
         |store| Rc::try_unwrap(store).unwrap_or_else(|shared| (*shared).clone()),
@@ -478,14 +513,40 @@ fn run_blocks(db: &Database) -> Result<(), Canceled> {
     Ok(())
 }
 
-/// The steps of the construction walk of the input `ast` (decision
-/// 0021-reflection, §9): the declarations in source order, a module-level
-/// block run, a declared class walked in member order, each written field
-/// fixed and each class-level block run; functions and extern declarations
-/// are skipped.
-fn walk(ast: &Ast) -> Vec<Step> {
+/// Runs the step `step` of a module's walk: runs a block that has not
+/// finished and records its outcome, or fixes a field's type.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the block or the fixing is canceled.
+pub(crate) fn run_step(db: &Database, step: Step) -> Result<(), Canceled> {
+    let construction = db.construction();
+    match step {
+        Step::Block(block) => {
+            if construction.is_finished(block) {
+                return Ok(());
+            }
+            let outcome = run_block(db, block)?;
+            construction.outcomes.borrow_mut().push(outcome);
+            // The block has finished: the state of its class moves on
+            // (decision 0021-reflection, §10).
+            db.advance_internal_revision();
+        }
+        Step::Field(field) => {
+            evaluation::fix_field_at_root(db, field)?;
+        }
+    }
+    Ok(())
+}
+
+/// The steps of the construction walk of the module `module` of the input
+/// `ast` (decision 0021-reflection, §9): its declarations in source order,
+/// a module-level block run, a declared class walked in member order, each
+/// written field fixed and each class-level block run; functions and
+/// extern declarations are skipped.
+pub(crate) fn steps(ast: &Ast, module: ModuleId) -> Vec<Step> {
     let mut steps = Vec::new();
-    for decl in ast.all_decls() {
+    for decl in ast.decls(module) {
         match decl {
             DeclId::ComptimeBlock(block) => steps.push(Step::Block(block)),
             DeclId::Class(class) => {
@@ -505,6 +566,53 @@ fn walk(ast: &Ast) -> Vec<Step> {
         }
     }
     steps
+}
+
+/// Begins the transaction of the block `block` in the program store: one
+/// of its module, beside those of the blocks that wait for the nested
+/// construction it belongs to (decision
+/// 0025-modules-imports-and-the-scheduler, §14).
+fn begin(db: &Database, block: ComptimeBlockId) -> Result<(), AstError> {
+    let module = db.program_now().module_of(block);
+    db.construction().with_store(db, |ast| {
+        module.map_or_else(
+            || Err(AstError::UnknownNode { node: block.into() }),
+            |module| ast.begin(module),
+        )
+    })
+}
+
+/// Checks the body of the block of `outcome` and returns whether the block
+/// runs; if not, `outcome` is complete: not performed with the check's
+/// diagnostics, or failed without a diagnostic of its own if its check is on
+/// a cycle across modules (decision 0025-modules-imports-and-the-scheduler,
+/// §14).
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the check is canceled.
+fn check(db: &Database, outcome: &mut BlockOutcome) -> Result<bool, Canceled> {
+    let block = outcome.block;
+    // The header sites of the functions that the block calls are evaluated
+    // first, as part of its run (owner preference on #332).
+    evaluation::check_block(db, block, &mut outcome.diagnostics)?;
+    if db.construction().scheduler().is_doomed(Unit::Block(block)) {
+        outcome.result = BlockResult::RolledBack {
+            detached: Vec::new(),
+            failure: BlockFailure::Failed,
+        };
+        return Ok(false);
+    }
+    let has_errors = outcome
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity() == Severity::Error)
+        || block_has_own_syntax_errors(db, block);
+    if has_errors {
+        outcome.kept = kept_diagnostics(db, block, &outcome.diagnostics);
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// Checks, runs and finishes the block `block` (see the
@@ -528,20 +636,10 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
         kept: Vec::new(),
         unit: None,
     };
-    // The header sites of the functions that the block calls are evaluated
-    // first, as part of its run (owner preference on #332).
-    evaluation::ensure_owner_at_root(db, Owner::Block(block))?;
-    typeck::check_block(db, block, &mut outcome.diagnostics);
-    let has_errors = outcome
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity() == Severity::Error)
-        || block_has_own_syntax_errors(db, block);
-    if has_errors {
-        outcome.kept = kept_diagnostics(db, block, &outcome.diagnostics);
+    if !check(db, &mut outcome)? {
         return Ok(outcome);
     }
-
+    let scheduler = construction.scheduler();
     let name = block_name(db, block);
     let internal = |error: AstError| BlockResult::RolledBack {
         detached: Vec::new(),
@@ -550,7 +648,7 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
             error,
         }),
     };
-    if let Err(error) = construction.with_store(db, Ast::begin) {
+    if let Err(error) = begin(db, block) {
         outcome.result = internal(error);
         return Ok(outcome);
     }
@@ -560,17 +658,27 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
     construction.field_journal.replace(Some(Vec::new()));
     let run = evaluation::run_block(db, block, &name);
     outcome.unit = run.unit;
-    let commit = matches!(run.result, BlockRunResult::Succeeded);
+    // A block on a cycle across modules fails without a diagnostic of its
+    // own (decision 0025-modules-imports-and-the-scheduler, §14).
+    let doomed =
+        scheduler.is_doomed(Unit::Block(block)) && !matches!(run.result, BlockRunResult::Canceled);
+    let run_result = if doomed {
+        BlockRunResult::Failed(Vec::new())
+    } else {
+        run.result
+    };
+    let commit = matches!(run_result, BlockRunResult::Succeeded);
     let mut detached = Vec::new();
     let mut canceled = false;
-    if matches!(run.result, BlockRunResult::Failed(_)) {
+    if matches!(run_result, BlockRunResult::Failed(_)) && !doomed {
         // Taken in the transaction's state, before the rollback discards it.
         match detached_diagnostics(db, block) {
             Ok(diagnostics) => detached = diagnostics,
             Err(Canceled) => canceled = true,
         }
     }
-    match &run.result {
+    match &run_result {
+        BlockRunResult::Failed(_) if doomed => {}
         BlockRunResult::Failed(own) => outcome.kept = kept_diagnostics(db, block, own),
         BlockRunResult::NotPerformed => outcome.kept = kept_diagnostics(db, block, &[]),
         BlockRunResult::Succeeded | BlockRunResult::Internal(_) | BlockRunResult::Canceled => {}
@@ -591,7 +699,7 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
     if canceled {
         return Err(Canceled);
     }
-    let failure = match run.result {
+    let failure = match run_result {
         BlockRunResult::Canceled => return Err(Canceled),
         BlockRunResult::Succeeded => None,
         BlockRunResult::NotPerformed => {
@@ -920,7 +1028,10 @@ mod tests {
         // Only a compiler bug can leave a transaction active when a block
         // begins its own; simulate it.
         let db = database("comptime { }\nfunction main() ~> I32 { 0 }\n");
-        db.construction().with_store(&db, Ast::begin).unwrap();
+        let module = db.ast().modules().next().unwrap();
+        db.construction()
+            .with_store(&db, |ast| ast.begin(module))
+            .unwrap();
         let [outcome] = db.block_outcomes().unwrap() else {
             panic!("one outcome expected");
         };

@@ -1,6 +1,14 @@
 //! Transactions of the AST store (decision 0014, §2): an undo journal of
 //! the structural edits, with `begin`, `commit` and `roll_back`.
 //!
+//! Each transaction belongs to a module: the store keeps at most one open
+//! transaction per module (decision 0025-modules-imports-and-the-scheduler,
+//! §14), so that the compile-time block of a module that another module's
+//! block requested runs in its own transaction while the requester's is
+//! still open. The open transactions form a stack: a transaction begun
+//! while another is open ends before it, edits are recorded in the
+//! innermost one, and `commit` and `roll_back` end the innermost one.
+//!
 //! The journal records each successful edit as the information needed to
 //! invert it. Allocations are not journaled: they only append to the
 //! arenas, and a node allocated in a rolled-back transaction stays in its
@@ -36,6 +44,8 @@ pub struct RolledBack {
 /// The journal of an active transaction.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct Journal {
+    /// The module whose transaction this is.
+    module: ModuleId,
     /// The successful edits of the transaction, in order.
     changes: Vec<Change>,
     /// The length of each arena at [`Ast::begin`]: the nodes below it
@@ -198,17 +208,25 @@ pub(super) enum Change {
 }
 
 impl Ast {
-    /// Starts a transaction with an empty journal.
+    /// Starts a transaction of the module `module` with an empty journal.
+    /// It becomes the innermost open transaction, which the edits are
+    /// recorded in until it ends.
     ///
     /// Every edit requires an active transaction; see the
     /// [crate documentation](crate#transactions).
     ///
     /// # Errors
     ///
-    /// Returns [`AstError::TransactionActive`] if a transaction is already
-    /// active: transactions do not nest.
-    pub fn begin(&mut self) -> Result<(), AstError> {
-        if self.journal.is_some() {
+    /// Returns [`AstError::UnknownNode`] if the module does not exist and
+    /// [`AstError::TransactionActive`] if a transaction of the module is
+    /// already open: a module has at most one.
+    pub fn begin(&mut self, module: ModuleId) -> Result<(), AstError> {
+        if self.module_path(module).is_none() {
+            return Err(AstError::UnknownNode {
+                node: module.into(),
+            });
+        }
+        if self.journals.iter().any(|journal| journal.module == module) {
             return Err(AstError::TransactionActive);
         }
         let watermark = Watermark {
@@ -225,29 +243,33 @@ impl Ast {
             stmts: length(&self.stmts.nodes),
             bindings: length(&self.bindings.nodes),
         };
-        self.journal = Some(Journal {
+        self.journals.push(Journal {
+            module,
             changes: Vec::new(),
             watermark,
         });
         Ok(())
     }
 
-    /// Ends the active transaction and keeps its edits.
+    /// Ends the innermost open transaction and keeps its edits.
     ///
     /// # Errors
     ///
     /// Returns [`AstError::NoTransaction`] if no transaction is active.
     pub fn commit(&mut self) -> Result<(), AstError> {
-        self.journal
-            .take()
+        self.journals
+            .pop()
             .map(|_| ())
             .ok_or(AstError::NoTransaction)
     }
 
-    /// Ends the active transaction and undoes its edits, latest first.
+    /// Ends the innermost open transaction and undoes its edits, latest
+    /// first.
     ///
-    /// Afterward every node that existed before [`Ast::begin`] and every
-    /// module root are exactly as they were then: an allocation inside the
+    /// Afterward every node that the transaction's edits changed and every
+    /// module root are exactly as they were at [`Ast::begin`], except for
+    /// the edits of the transactions of other modules that began and
+    /// committed while it was open, which stay: an allocation inside the
     /// transaction could not adopt an older node
     /// ([`AstError::AdoptsOlderNode`]). Nodes allocated in the transaction stay in the store with
     /// their IDs; the declarations among them, and every other declaration
@@ -261,7 +283,7 @@ impl Ast {
     /// store is inconsistent, with the error of the failing step; the
     /// transaction has ended then.
     pub fn roll_back(&mut self) -> Result<RolledBack, AstError> {
-        let journal = self.journal.take().ok_or(AstError::NoTransaction)?;
+        let journal = self.journals.pop().ok_or(AstError::NoTransaction)?;
         let mut detached: Vec<DeclId> = self
             .modules()
             .flat_map(|module| self.decls(module))
@@ -296,7 +318,12 @@ impl Ast {
     /// Whether a transaction is active.
     #[must_use]
     pub const fn in_transaction(&self) -> bool {
-        self.journal.is_some()
+        !self.journals.is_empty()
+    }
+
+    /// The modules of the open transactions, the innermost last.
+    pub fn transaction_modules(&self) -> impl Iterator<Item = ModuleId> {
+        self.journals.iter().map(|journal| journal.module)
     }
 
     /// Checks that a transaction is active, as every edit requires.
@@ -305,16 +332,17 @@ impl Ast {
     ///
     /// Returns [`AstError::NoTransaction`] otherwise.
     pub(super) const fn require_transaction(&self) -> Result<(), AstError> {
-        if self.journal.is_some() {
-            Ok(())
-        } else {
+        if self.journals.is_empty() {
             Err(AstError::NoTransaction)
+        } else {
+            Ok(())
         }
     }
 
-    /// Appends a successful edit to the journal of the active transaction.
+    /// Appends a successful edit to the journal of the innermost open
+    /// transaction.
     pub(super) fn record(&mut self, change: Change) {
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = self.journals.last_mut() {
             journal.changes.push(change);
         }
     }

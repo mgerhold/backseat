@@ -523,16 +523,20 @@ impl Creations {
     /// The printed name of the created type `handle` (decision
     /// 0022-factories-and-identity, §9): `class@L:C` at its class
     /// expression's `class` keyword, with `#n` if the logged types of class
-    /// expressions at that source position are several.
+    /// expressions at that source position are several, qualified in a
+    /// project by the module of the file that holds the position,
+    /// `b::class@2:5#1` (decision 0025-modules-imports-and-the-scheduler,
+    /// §10). The counter is per module and position.
     pub(crate) fn name(&self, db: &Database, handle: TypeHandle) -> Option<String> {
         let created = self.get(handle)?;
         let position = class_position(db, created.class)?;
         let base = format!("class@{}", line_col(db, position));
         let ordered = self.ordered_at(db, position);
-        Some(match ordered.iter().position(|&known| known == handle) {
+        let name = match ordered.iter().position(|&known| known == handle) {
             Some(index) if ordered.len() > 1 => format!("{base}#{}", index.saturating_add(1)),
             Some(_) | None => base,
-        })
+        };
+        Some(db.qualified_in_file(Some(position.0.file()), name))
     }
 
     /// The symbol name of the created type `handle`: its printed name,
@@ -546,7 +550,10 @@ impl Creations {
             .iter()
             .position(|&known| known == handle)
             .unwrap_or(0);
-        Some(format!("{base}#{}", index.saturating_add(1)))
+        Some(db.qualified_in_file(
+            Some(position.0.file()),
+            format!("{base}#{}", index.saturating_add(1)),
+        ))
     }
 
     /// The logged types of the class expressions at the source position
@@ -597,22 +604,33 @@ impl Creations {
             let node = crate::memo::site_node(site);
             (node_span(db, node), node_index(node))
         };
+        // Module-path order first, then the position (decision
+        // 0025-modules-imports-and-the-scheduler, §10).
         let position = |start: Option<Span>| {
-            start.map_or(u64::MAX, |span| u64::from(u32::from(span.range().start())))
+            start.map_or([u64::MAX, u64::MAX], |span| {
+                [
+                    db.file_rank(span.file())
+                        .and_then(|rank| u64::try_from(rank).ok())
+                        .unwrap_or(u64::MAX),
+                    u64::from(u32::from(span.range().start())),
+                ]
+            })
         };
         match owner {
             Owner::Site(site) => {
                 let (start, index) = site_key(site);
-                vec![position(start), index]
+                let [rank, offset] = position(start);
+                vec![rank, offset, index]
             }
-            Owner::Block(block) => vec![
-                position(crate::construct::block_keyword_span(db, block)),
-                u64::from(block.index()),
-            ],
+            Owner::Block(block) => {
+                let [rank, offset] = position(crate::construct::block_keyword_span(db, block));
+                vec![rank, offset, u64::from(block.index())]
+            }
             Owner::Instance(handle, site) => {
                 let mut key = self.type_order(db, handle);
                 let (start, index) = site_key(site);
-                key.extend([position(start), index]);
+                key.extend(position(start));
+                key.push(index);
                 key
             }
             Owner::Memo(id) => crate::memo::owner_key(db, owner, visiting)
@@ -644,7 +662,7 @@ impl Creations {
             let position = self
                 .class_of(handle)
                 .and_then(|class| class_position(db, class))
-                .map(|(_, offset)| offset);
+                .map(|(span, offset)| (db.file_rank(span.file()), offset));
             (position, self.type_order(db, handle))
         });
     }

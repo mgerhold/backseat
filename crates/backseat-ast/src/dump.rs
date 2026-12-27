@@ -330,14 +330,18 @@ impl<'ast> Dump<'ast> {
         })
     }
 
-    /// The name `comptime@L:C` of the compile-time block `id`
-    /// ([`Ast::comptime_block_name`]), with the line index of its file.
+    /// The name `comptime@L:C` of the compile-time block `id`, qualified in
+    /// a project ([`Ast::comptime_block_name`]), with the line index of its
+    /// file.
     fn block_name(&self, id: ComptimeBlockId) -> String {
-        comptime_name(
-            self.ast
-                .provenance(id)
-                .and_then(Provenance::span)
-                .and_then(|span| self.lines(span.file())?.line_col(span.range().start()).ok()),
+        self.ast.qualified_name(
+            id,
+            comptime_name(
+                self.ast
+                    .provenance(id)
+                    .and_then(Provenance::span)
+                    .and_then(|span| self.lines(span.file())?.line_col(span.range().start()).ok()),
+            ),
         )
     }
 

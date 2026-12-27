@@ -1,0 +1,5 @@
+import a::one;
+
+function main() ~> I32 {
+    one()
+}

@@ -116,15 +116,6 @@ pub(crate) const fn decl_kind(decl: DeclId) -> &'static str {
     }
 }
 
-/// The path `module::name` of a declaration in messages.
-pub(crate) fn qualified(module: &ModulePath, name: &str) -> String {
-    if module.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{module}::{name}")
-    }
-}
-
 /// What one import names.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Outcome {
@@ -496,10 +487,11 @@ pub(crate) fn not_exported(
     let declared = program.decl_name(decl).or_else(|| db.ast().decl_name(decl));
     let injected = declared.and_then(|name| name.provenance().injection());
     if let Some((block, _)) = injected {
+        // Unit names are qualified by their module (decision
+        // 0025-modules-imports-and-the-scheduler, §10).
         let unit = crate::construct::block_name(db, block);
         return diagnostic.with_note(format!(
-            "it was injected by `{}`, and injected declarations cannot be exported",
-            qualified(module, &unit)
+            "it was injected by `{unit}`, and injected declarations cannot be exported"
         ));
     }
     let diagnostic = match declared.and_then(|name| name.provenance().span()) {

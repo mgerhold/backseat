@@ -201,7 +201,7 @@
 //! let (a, b) = (ids[0], ids[1]);
 //!
 //! // Edits require a transaction.
-//! ast.begin()?;
+//! ast.begin(module)?;
 //!
 //! // Rename and move keep the ID.
 //! let name = ast.function(a).and_then(|function| function.name()).cloned();
@@ -226,10 +226,11 @@
 //!
 //! | Method | Effect |
 //! | --- | --- |
-//! | [`Ast::begin`] | starts a transaction with an empty journal |
-//! | [`Ast::commit`] | ends it and keeps its edits |
-//! | [`Ast::roll_back`] | ends it and undoes its edits, latest first; returns [`RolledBack`] |
+//! | [`Ast::begin`] | starts a transaction of a module with an empty journal |
+//! | [`Ast::commit`] | ends the innermost one and keeps its edits |
+//! | [`Ast::roll_back`] | ends the innermost one and undoes its edits, latest first; returns [`RolledBack`] |
 //! | [`Ast::in_transaction`] | whether a transaction is active |
+//! | [`Ast::transaction_modules`] | the modules of the open transactions |
 //!
 //! - **What is journaled:** every successful edit, as what is needed to
 //!   invert it: the module and the index of a declaration inserted into,
@@ -254,8 +255,14 @@
 //!   module-path order and in their order in each root; they keep their subtrees and provenance and can be inspected
 //!   through the getters, but [`Ast::decls`] and the dump no longer show
 //!   them.
-//! - **No nesting:** [`Ast::begin`] while a transaction is active fails
-//!   with [`AstError::TransactionActive`]; an edit, [`Ast::commit`] or
+//! - **One transaction per module** (decision
+//!   0025-modules-imports-and-the-scheduler, §14): [`Ast::begin`] for a
+//!   module whose transaction is open fails with
+//!   [`AstError::TransactionActive`]. Transactions of different modules
+//!   nest: the one begun last is the innermost, which records the edits
+//!   and which [`Ast::commit`] and [`Ast::roll_back`] end, so it ends
+//!   before the one it was begun in. A rollback keeps the edits of the
+//!   transactions that committed inside it. An edit, [`Ast::commit`] or
 //!   [`Ast::roll_back`] without one fails with [`AstError::NoTransaction`].
 //!   [`Ast::add_module`], [`Ast::add_import`], [`Ast::add_function`],
 //!   [`Ast::add_extern_function`], [`Ast::add_comptime_block`] and
@@ -265,9 +272,10 @@
 //!   are misuse of the store: semantic analysis reports them as internal
 //!   errors.
 //!
-//! - **One store:** a transaction covers the whole store; it can edit
-//!   several modules, and the edits of one module leave the others
-//!   unchanged.
+//! - **One store:** the store holds every module; the edits of one module
+//!   leave the others unchanged. A transaction records every edit made
+//!   while it is the innermost one; the compile-time blocks of a module
+//!   edit only that module.
 //!
 //! [`lower`](lower()) builds a new AST without a transaction, and its
 //! result has none active.
@@ -285,7 +293,7 @@
 //! let (a, b) = (ids[0], ids[1]);
 //! let before = ast.clone();
 //!
-//! ast.begin()?;
+//! ast.begin(module)?;
 //! ast.remove_decl(a.into())?;
 //! ast.insert_decl(a.into(), DeclPosition::After(b.into()))?;
 //! let rolled_back = ast.roll_back()?;

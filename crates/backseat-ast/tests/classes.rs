@@ -982,7 +982,7 @@ fn an_injected_class_declaration_is_lowered_detached_with_its_members() {
     );
 
     // Attached, the dump notes the injection on the class line only.
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     ast.insert_decl((*class).into(), DeclPosition::End(file_module(&ast)))
         .unwrap();
     ast.commit().unwrap();
@@ -1107,7 +1107,7 @@ fn class_building_methods_check_their_children() {
     let older_field = ast
         .alloc_field(Field::new(None, older_field_type), source.clone())
         .unwrap();
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     assert_eq!(
         ast.add_class(
             file_module(&ast),
@@ -1164,7 +1164,7 @@ fn the_expressions_of_type_positions_and_splices_are_mandatory_slots() {
     let return_type = function.return_type();
     let body = function.body();
 
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     let before = ast.clone();
     let first = ast
         .alloc_expr(Expr::Name("I32".into()), source.clone())
@@ -1309,4 +1309,10 @@ fn single_file(provenance: Provenance) -> Ast {
     ast.add_module(backseat_base::ModulePath::empty(), provenance)
         .unwrap();
     ast
+}
+
+/// The first module of `ast` in module-path order, whose transaction a
+/// test begins.
+fn first_module(ast: &Ast) -> backseat_ast::ModuleId {
+    ast.modules().next().unwrap()
 }

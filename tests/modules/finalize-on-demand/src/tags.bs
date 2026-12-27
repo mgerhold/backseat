@@ -1,0 +1,7 @@
+export class Tagged {
+    a: I32;
+
+    comptime {
+        inject(`{ b: I32; }`);
+    }
+}

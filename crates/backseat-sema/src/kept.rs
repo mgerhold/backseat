@@ -50,7 +50,7 @@ use crate::database::{Database, type_name};
 use crate::module::AllModules;
 use crate::path::left_type;
 use crate::resolve::{UNRESOLVED_NAME, member_hint, node_span};
-use crate::scope::{all_blocks, field_types};
+use crate::scope::field_types;
 use crate::ty::Type;
 use crate::walk::{ExprWalk, WalkEvent};
 
@@ -261,15 +261,9 @@ fn written_after(
     name: &str,
     point: usize,
 ) -> Diagnostic {
-    let blocks = all_blocks(db.ast());
     let pending = crate::scope::class_blocks(db.program_now(), class)
         .into_iter()
-        .find(|block| {
-            blocks
-                .iter()
-                .position(|earlier| earlier == block)
-                .is_some_and(|position| position >= point)
-        });
+        .find(|&block| is_later(db, block, point));
     let Some(pending) = pending else {
         return diagnostic;
     };
@@ -358,12 +352,17 @@ fn injector(db: &Database, node: NodeId) -> Option<ComptimeBlockId> {
         .map(|(block, _)| block)
 }
 
-/// Whether the block `block` had not finished when `point` blocks had.
+/// Whether the block `block` had not finished when `point` blocks had: the
+/// first `point` outcomes, in the order in which the blocks finished, do
+/// not contain it. With construction on demand (decision 0025, §14) that
+/// order is not the source order of the blocks.
 fn is_later(db: &Database, block: ComptimeBlockId, point: usize) -> bool {
-    all_blocks(db.ast())
+    !db.construction()
+        .outcomes()
+        .unwrap_or_default()
         .iter()
-        .position(|&earlier| earlier == block)
-        .is_some_and(|position| position >= point)
+        .take(point)
+        .any(|outcome| outcome.block() == block)
 }
 
 /// The expression of the constructed program whose span is `span`, if

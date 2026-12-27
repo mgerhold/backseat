@@ -40,6 +40,7 @@ use crate::construct::FieldRecord;
 use crate::database::{Database, type_name};
 use crate::intrinsics::{IntrinsicFailure, Rejection};
 use crate::resolve::{check_type, node_span, with_primary};
+use crate::scheduler::Unit;
 use crate::scope::site_expr;
 use crate::tokens::{Sequence, SequenceToken};
 use crate::ty::Type;
@@ -73,6 +74,11 @@ pub(crate) fn fix_at_root(db: &Database, field: FieldId) -> Result<Type, super::
 /// Returns the [`Stop`] of an evaluation that is canceled or deferred; the
 /// field is not recorded then.
 pub(super) fn fix(db: &Database, field: FieldId) -> Result<Type, Stop> {
+    // A field of another module is a request into it; a failed one gets the
+    // error type without fixing the field.
+    if !super::request_module_of(db, field.into(), None)? {
+        return Ok(Type::Error);
+    }
     let construction = db.construction();
     if let Some(record) = construction.field_record(field) {
         return Ok(record.ty);
@@ -87,7 +93,15 @@ pub(super) fn fix(db: &Database, field: FieldId) -> Result<Type, Stop> {
         return Ok(Type::Error);
     };
     let id = state.push(Activity::Fix(field));
-    let result = determine(db, field, type_expr);
+    // The fixing is the boundary of the field's unit: after a request that
+    // constructed another module, it determines the type again (see
+    // [requests](super#requests-into-other-modules)).
+    let result = loop {
+        match determine(db, field, type_expr) {
+            Err(Stop::Restart) => {}
+            result => break result,
+        }
+    };
     state.pop(id);
     let (ty, diagnostics, kept, unit) = match result {
         Ok(determined) => determined,
@@ -97,6 +111,18 @@ pub(super) fn fix(db: &Database, field: FieldId) -> Result<Type, Stop> {
             return Err(stop);
         }
     };
+    if construction.scheduler().is_doomed(Unit::Field(field)) {
+        // The fixing is on a cycle across modules: the error type, without
+        // a diagnostic of its own (decision
+        // 0025-modules-imports-and-the-scheduler, §14).
+        construction.forget_cycle(field);
+        return Ok(record(
+            db,
+            field,
+            Type::Error,
+            (Vec::new(), Vec::new(), unit),
+        ));
+    }
     let (ty, mut diagnostics) = (ty, diagnostics);
     diagnostics.extend(exposure(db, field, type_expr, &ty));
     if let Some(cycle) = construction.forget_cycle(field) {
@@ -303,9 +329,11 @@ fn close_cycle(db: &Database, index: usize) {
         .iter()
         .filter_map(|active| match active.activity {
             Activity::Fix(field) => Some(field),
-            Activity::Build(..) | Activity::Evaluate(..) | Activity::Run(_) | Activity::Memo(_) => {
-                None
-            }
+            Activity::Build(..)
+            | Activity::Evaluate(..)
+            | Activity::Run(_)
+            | Activity::Check(_)
+            | Activity::Memo(_) => None,
         })
         .collect();
     let type_position = |field: FieldId| db.program_now().field(field).map(backseat_ast::Field::ty);
@@ -521,6 +549,6 @@ pub(crate) fn out_of_range(rejection: &Rejection) -> Option<Diagnostic> {
 pub(super) const fn stop_error(stop: &Stop) -> HostError {
     match stop {
         Stop::Canceled => HostError::Canceled,
-        Stop::Deferred(_) => HostError::Abandoned,
+        Stop::Deferred(_) | Stop::Restart => HostError::Abandoned,
     }
 }

@@ -249,10 +249,70 @@
 //!   one of another module by its path (`shapes::Point`,
 //!   `census::count`); [`Database::type_name`] and
 //!   [`Database::function_name`] give the path.
-//! - **Order**: modules are analyzed and their compile-time blocks run in
-//!   module-path order; a block sees another module as it currently stands.
-//!   Diagnostics are sorted by file in source-map order (`project.bs`
-//!   first, then the modules in module-path order), then by position.
+//! - **Order**: the modules are constructed in module-path order, a module
+//!   that another one requests earlier, on demand (see
+//!   [The scheduler](#the-scheduler)). Diagnostics are sorted by file in
+//!   source-map order (`project.bs` first, then the modules in module-path
+//!   order), then by position.
+//!
+//! # The scheduler
+//!
+//! In a project, the program is constructed module by module (decision
+//! 0025-modules-imports-and-the-scheduler, §14). Each module is
+//! **`NotStarted`**, **Processing** or **Finalized**; constructing it is the
+//! walk below over its own declarations. The scheduler takes the modules in
+//! module-path order and constructs each that is still `NotStarted`; every
+//! module is constructed, whether any module imports it or not.
+//!
+//! - **Requests:** while a unit of a module's construction (a block's check
+//!   or run, or the fixing of a field's type) works, needing more of another
+//!   module than its exported names and the identity of its classes is a
+//!   request into it: the signature of a function (checking a call), its
+//!   checked BIR (running it), a class's members or field types, and
+//!   reflection on a class. Resolving an import or a path, naming a class as
+//!   a type, a `Type` value and `same_type` are no requests (§15).
+//! - **Serving:** a request into a Finalized module is served as the module
+//!   stands; one into a `NotStarted` module constructs it to Finalized first,
+//!   **nested** inside the host call or the check of the requesting unit,
+//!   which waits. Blocks never run twice. A failed or not performed block
+//!   counts as finished.
+//! - **Own transactions:** the requested module's blocks run in their own
+//!   transactions (one open transaction per module, see
+//!   [`backseat_ast::Ast::begin`]); a rollback of the requester does not undo
+//!   them.
+//! - **Nesting limit:** the active stack continues across modules: a waiting
+//!   unit counts as the one level it already is, and the module adds none.
+//!   The note of `E0044` (an evaluation nested too deeply) names the modules
+//!   on the chain: `nesting: a::comptime@3:1 → module b → b::comptime@5:1 →
+//!   f (3 levels)`.
+//! - **Restart:** a nested construction advances the internal revision,
+//!   which discards every derived result (see the transactional view
+//!   below). The operations that the requesting unit had started stop
+//!   without memoizing anything and run again in the new internal revision:
+//!   the check or run of the waiting block continues where its host call
+//!   waited, and nothing it derived before the request is read again.
+//! - **Cycles:** a request into a module that is Processing closes a cycle
+//!   across modules, reported once as `E0041` (a circular compile-time
+//!   dependency), ``circular compile-time dependency between modules `a`
+//!   and `b` ``, with a label on every request of the cycle (the primary one
+//!   on the request of its first unit in module-path order, then source
+//!   order: ``needs module `b` finalized``) and the note ``cycle:
+//!   a::comptime@5:1 → module b → b::comptime@5:1 → module a``. Every unit
+//!   of the cycle fails without a diagnostic of its own: a block rolls back
+//!   (a block whose check closed the cycle is not run), and a field's type
+//!   is the error type. The modules of the cycle still become Finalized.
+//! - **Cancellation:** a canceled analysis cancels and rolls back every
+//!   running block, the waiting ones included; each interrupted walk resumes
+//!   at its canceled block in the next analysis of the revision, and a
+//!   request into such a module resumes its walk instead of closing a
+//!   cycle, so the result is that of an uncanceled analysis.
+//! - **Names** (§10): in a project, unit and created-type names are
+//!   qualified by the module path (`a::comptime@5:1`, `a::type@3:8`,
+//!   `b::class@2:5#1`), by the module of the file that holds the source
+//!   position for copies of injected literals; the `#n` counters are per
+//!   module and position. [`Database::evaluation_units`] lists the units in
+//!   module-path order, then source order, whatever order the blocks ran in.
+//!   A single file keeps its unqualified names.
 //!
 //! # Extern functions
 //!
@@ -427,9 +487,11 @@
 //! program runs it to its end first. The **program store** starts as a copy
 //! of the input ([`Database::program`]); then the program is constructed in
 //! source order (decision 0021-reflection, §9): every compile-time block,
-//! module-level or of a class, runs in the walk order of all blocks, each in
-//! its own AST transaction, and each field's type is fixed when the
-//! construction reaches it (see [Class construction](#class-construction)):
+//! module-level or of a class, runs in the walk order of its module's
+//! blocks, each in its own AST transaction, and each field's type is fixed
+//! when the construction reaches it (see
+//! [Class construction](#class-construction)); in a project, the modules are
+//! constructed by [the scheduler](#the-scheduler):
 //!
 //! 1. **Check:** the block's body is resolved and type-checked. If the block
 //!    has syntax errors of its own or its check reports an error, it is not
@@ -440,9 +502,10 @@
 //!    function returning `Unit` that evaluates the statements and the tail
 //!    expression and discards their values, runs in the interpreter with the
 //!    full step budget and call-depth limit of the execution policy. The
-//!    run is a root of the active stack and counts as one level of nesting;
-//!    it is never deferred: an evaluation that would start on a full stack
-//!    stops it.
+//!    run, like the check, counts as one level of nesting; it is the root of
+//!    the active stack unless it belongs to a nested construction, and it is
+//!    never deferred: an evaluation that would start on a full stack stops
+//!    it.
 //! 3. **Finish:** a successful run commits ([`BlockResult::Committed`]), a
 //!    failed one rolls back ([`BlockResult::RolledBack`]). Everything
 //!    derived during the run is discarded (see the transactional view
@@ -1062,10 +1125,10 @@
 //!
 //! | Code | Problem | Message | Primary label | Secondary labels |
 //! | --- | --- | --- | --- | --- |
-//! | `E0041` | An evaluation depends on its own result (cycle) | `compile-time evaluation depends on its own result` (note: ``cycle: f → g → f``) | the cycle's first evaluation in source order: the text of the first step, ``needs the checked body of `g` `` | each further step on the call that requested the body, the last one ``needs the checked body of `f`, which is still being checked``; a step through a header site on the call that needs the signature: ``needs the signature of `f` `` (note: ``cycle: type@2:15 → Pick → type@2:15``); a step through a field type on that type: ``needs the type of field `b` `` |
+//! | `E0041` | An evaluation depends on its own result (cycle); in a project, a cycle of requests across modules (decision 0025-modules-imports-and-the-scheduler, §14) | `compile-time evaluation depends on its own result` (note: ``cycle: f → g → f``); across modules ``circular compile-time dependency between modules `a` and `b` `` (`` `a`, `b` and `c` ``; note: ``cycle: a::comptime@5:1 → module b → b::comptime@5:1 → module a``) | across modules: the request of the cycle's first unit in module-path order, then source order, ``needs module `b` finalized``; otherwise the cycle's first evaluation in source order: the text of the first step, ``needs the checked body of `g` `` | across modules: every other request of the cycle, ``needs module `a` finalized``; otherwise each further step on the call that requested the body, the last one ``needs the checked body of `f`, which is still being checked``; a step through a header site on the call that needs the signature: ``needs the signature of `f` `` (note: ``cycle: type@2:15 → Pick → type@2:15``); a step through a field type on that type: ``needs the type of field `b` `` |
 //! | `E0042` | An evaluation or a block's run exhausted its step budget | `compile-time evaluation exceeded its budget of 10000000 steps` (help: `this may be endless recursion or a very long computation`; the language has no loops yet) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
 //! | `E0043` | An evaluation or a block's run exceeded the call-depth limit | `compile-time evaluation exceeded the call depth limit of 1024` (help: `this may be endless recursion`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | the call stack |
-//! | `E0044` | An evaluation or a block's run is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, from a block `nesting: comptime@7:1 → f0 → f1 (3 levels)`; help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | |
+//! | `E0044` | An evaluation or a block's run is nested more deeply than the nesting limit | `compile-time evaluation is nested more than 64 levels deep` (note: `nesting: f6 → f7 → f8 → … → f70 (65 levels)`, from a block `nesting: comptime@7:1 → f0 → f1 (3 levels)`, across a nested construction `nesting: a::comptime@3:1 → module b → b::comptime@5:1 → f (3 levels)`; help: `a function evaluated at compile time evaluates further compile-time code`) | the evaluation, or the block's `comptime`: "evaluated at compile time here" | |
 //! | `E0056` | `FieldType` or `field_name` with an index out of range (decision 0021-reflection, §1, §10) | ``field index 2 is out of range for `P`, which has 2 fields`` (`has no fields`, `has 1 field`; `so far` while the class has an unfinished block, with a note naming the block if written fields follow it; note `only classes have fields` for another type) | the index argument: "out of range" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
 //! | `E0061` | A created type contains itself (decision 0022-factories-and-identity, §5) | ``class `class@2:5` contains itself`` (note: ``cycle: class@2:5.next → class@2:5``; help: ``a field holds its value directly, so the class would have infinite size; remove the field``) | the type position of the first field of the cycle: "contains `class@2:5`" |
 //! | `E0058` | A class type in a header of a static function of a created type (decision 0022-factories-and-identity, §3) | `class values are not supported yet` (help as for a declared function: for a parameter or the return type) | the type position: "a class type" |
@@ -1546,6 +1609,7 @@ mod project;
 mod qualified;
 mod resolve;
 mod runtime;
+mod scheduler;
 mod scope;
 mod splice;
 mod tokens;

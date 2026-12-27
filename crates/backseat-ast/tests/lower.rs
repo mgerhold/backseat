@@ -1136,7 +1136,7 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
     else {
         panic!("one function expected");
     };
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     ast.insert_decl(answer.into(), DeclPosition::After(block.into()))
         .unwrap();
     ast.commit().unwrap();
@@ -1432,7 +1432,7 @@ fn injected_extern_declarations_are_lowered_with_injected_provenance() {
     );
 
     // Attached, the dump marks it like an injected function.
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     ast.insert_decl(putchar.into(), DeclPosition::After(block.into()))
         .unwrap();
     ast.commit().unwrap();
@@ -1465,4 +1465,10 @@ fn single_file(provenance: backseat_ast::Provenance) -> Ast {
     ast.add_module(backseat_base::ModulePath::empty(), provenance)
         .unwrap();
     ast
+}
+
+/// The first module of `ast` in module-path order, whose transaction a
+/// test begins.
+fn first_module(ast: &Ast) -> backseat_ast::ModuleId {
+    ast.modules().next().unwrap()
 }

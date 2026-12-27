@@ -410,7 +410,7 @@ fn renaming_a_function_keeps_its_id_and_the_references_to_it() {
     let before = ast.clone();
 
     // Edits require a transaction; committing it keeps the rename.
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     let new_name = Ident::new("the_answer", source.nth("answer", 0));
     ast.rename_function(ids.answer, Some(new_name.clone()))
         .unwrap();
@@ -761,7 +761,7 @@ fn references_to_unknown_nodes_are_rejected() {
             node: ids.main_body.into()
         })
     );
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     assert_eq!(
         ast.rename_function(ids.main, None),
         Err(AstError::UnknownNode {
@@ -1046,4 +1046,10 @@ fn single_file(provenance: Provenance) -> Ast {
     ast.add_module(backseat_base::ModulePath::empty(), provenance)
         .unwrap();
     ast
+}
+
+/// The first module of `ast` in module-path order, whose transaction a
+/// test begins.
+fn first_module(ast: &Ast) -> backseat_ast::ModuleId {
+    ast.modules().next().unwrap()
 }

@@ -42,8 +42,9 @@
 //! reflection intrinsics of decision 0021 (`docs/decisions/0021-reflection.md`,
 //! §1) are served alike: `field_count` calls [`Host::field_count`],
 //! `FieldType` calls [`Host::field_type`] and `field_name` calls
-//! [`Host::field_name`], each with the [`TypeHandle`] and, for the last two,
-//! the field index, which the interpreter never interprets. `same_type`
+//! [`Host::field_name`], each with the [`TypeHandle`], for the last two the
+//! field index, which the interpreter never interprets, and the span of the
+//! call. `same_type`
 //! needs no host: two handles denote the same type exactly when they are
 //! equal (decision 0020 §6), so the evaluator compares them and returns `1`
 //! or `0`. These three host methods have default implementations that
@@ -52,6 +53,15 @@
 //! external operation goes through such a host method, which checks the
 //! capability gate; the interpreter ignores the policy's
 //! [`capabilities`](ExecutionPolicy::capabilities), which are data.
+//!
+//! A host call may do any amount of work before it returns, while the
+//! evaluation is suspended in it: in a project, sema serves a request
+//! ([`Host::function`] or a reflection method) into a module that is not
+//! constructed yet by constructing that module first, inside the call, with
+//! evaluations of its own that run in further interpreters (decision 0025,
+//! `docs/decisions/0025-modules-imports-and-the-scheduler.md`, §14). The
+//! interpreter only sees the call's result; the spans it passes let the
+//! host label such a request in its diagnostics.
 //!
 //! # Token sequences
 //!

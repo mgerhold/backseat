@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/scheduler.rs
+expression: analyzed.rendered()
+---
+[E0041] Error: circular compile-time dependency between modules `a` and `b`
+   ╭─[ src/a.bs:6:5 ]
+   │
+ 6 │     two();
+   │     ──┬──  
+   │       ╰──── needs module `b` finalized
+   │
+   ├─[ src/b.bs:6:5 ]
+   │
+ 6 │     one();
+   │     ──┬──  
+   │       ╰──── needs module `a` finalized
+   │ 
+   │ Note: cycle: a::comptime@5:1 → module b → b::comptime@5:1 → module a
+───╯
