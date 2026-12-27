@@ -23,7 +23,9 @@ fn database(text: &str) -> Database {
 /// The IDs of all functions of `db`, in declaration order, including
 /// functions without a name and duplicates.
 fn functions(db: &Database) -> Vec<FunctionId> {
-    db.ast().functions().map(|(id, _)| id).collect()
+    let ast = db.ast();
+    let module = ast.modules().next().unwrap();
+    ast.functions(module).map(|(id, _)| id).collect()
 }
 
 /// The built BIR of `function`, which must have BIR.

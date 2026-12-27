@@ -7,26 +7,33 @@
 //! 0005-milestone-1-grammar), of the compile-time syntax of Milestone 2
 //! (decision 0009-compile-time-expressions), of the syntax of Milestone 3a
 //! (decisions 0013-compile-time-blocks and 0016-token-sequences-and-inject),
-//! of Milestone 3a.1 (decision 0017-first-output-slice) and of Milestone 3b
+//! of Milestone 3a.1 (decision 0017-first-output-slice), of Milestone 3b
 //! (decisions 0020-classes-and-type-values, 0021-reflection and
-//! 0022-factories-and-identity):
+//! 0022-factories-and-identity) and the modules of Milestone 3c (decision
+//! 0025-modules-imports-and-the-scheduler):
 //!
-//! - the file root, a list of declarations ([`DeclId`]): function
-//!   declarations, extern declarations, class declarations and
-//!   compile-time blocks, in source order;
-//! - [`Function`]: name ([`Ident`]), [`ParamList`], return type and body;
+//! - one **module root** per module of the program ([`ModuleId`]), with
+//!   the module's path ([`ModulePath`](backseat_base::ModulePath)), the
+//!   provenance of its file, its imports and a list of declarations
+//!   ([`DeclId`]): function declarations, extern declarations, class
+//!   declarations and compile-time blocks, in source order; a single file
+//!   is the one module whose path is empty;
+//! - [`Import`]: an import `import a::b::Name;` with its segments, whether
+//!   it stands after a declaration and whether it is erroneous;
+//! - [`Function`]: name ([`Ident`]), [`ParamList`], return type and body,
+//!   and the span of its `export`, if any;
 //! - [`ExternFunction`]: an extern declaration
 //!   `unsafe extern function name(parameters) ~> Type;` with its name,
-//!   [`ParamList`], return type and the span of its `unsafe`, without a
-//!   body;
+//!   [`ParamList`], return type, the span of its `unsafe` and the span of
+//!   its `export`, if any, without a body;
 //! - [`ParamList`]: the [`Param`]s of a function or an extern declaration,
 //!   each a name ([`Ident`]) and a type;
 //! - [`ComptimeBlock`]: a compile-time block `comptime { … }` among the
 //!   declarations or the members of a class, an unnamed declaration with
 //!   its body;
-//! - [`Class`]: a class declaration `class Name { members }` or an anonymous
-//!   class `class { members }`, which share the node kind and the IDs of
-//!   [`ClassId`]; its members ([`MemberId`]) are [`Field`]s, static
+//! - [`Class`]: a class declaration `class Name { members }` (with the span
+//!   of its `export`, if any) or an anonymous class `class { members }`,
+//!   which share the node kind and the IDs of [`ClassId`]; its members ([`MemberId`]) are [`Field`]s, static
 //!   [`Function`]s and [`ComptimeBlock`]s in member order;
 //! - [`Field`]: a field `name: Type;` with its name ([`Ident`]) and its type
 //!   position;
@@ -58,12 +65,26 @@
 //! stored in the AST; semantic analysis keeps it separately, keyed by node
 //! IDs (architecture document §6).
 //!
-//! [`lower`](lower()) builds the AST of a source file from its CST (see
+//! [`lower`](lower()) builds the AST of a source file from its CST, and
+//! [`lower_project`] the AST of the modules of a project (see
 //! [Lowering](#lowering)).
 //!
 //! # Storage
 //!
-//! An [`Ast`] value owns all nodes of one source file. Following Decision 5
+//! An [`Ast`] value owns all nodes of one program: **one store for all
+//! modules**, with one root per module (decision 0025, §11), so that IDs
+//! are unique across modules and the keys of the creation log (decision
+//! 0022, §7) and of provenance stay valid. [`Ast::new`] creates a store
+//! without modules, and [`Ast::add_module`] adds a module root with its
+//! path and the provenance of its file. [`Ast::modules`] lists the modules
+//! in **module-path order** (decision 0025, §13), whatever the order of
+//! their creation; [`Ast::module_path`] and [`Ast::module_by_path`] map
+//! between a module and its path, and [`Ast::module_of`] finds the module
+//! of any attached node. The accessors of a root take its module:
+//! [`Ast::imports`], [`Ast::decls`], [`Ast::functions`],
+//! [`Ast::extern_functions`], [`Ast::classes`], [`Ast::comptime_blocks`],
+//! and [`Ast::provenance`] of the module for the root's provenance.
+//! Following Decision 5
 //! (architecture document §7), storage is specialized, ECS-inspired and
 //! ID-based, without a general ECS framework:
 //!
@@ -78,16 +99,17 @@
 //!   [`Ast::alloc_param_list`], [`Ast::alloc_function`],
 //!   [`Ast::alloc_extern_function`], [`Ast::alloc_comptime_block`],
 //!   [`Ast::alloc_field`] and [`Ast::alloc_class`] allocate a node that is
-//!   not yet attached to a parent (**detached**), and [`Ast::add_function`],
-//!   [`Ast::add_extern_function`], [`Ast::add_comptime_block`] and
-//!   [`Ast::add_class`], the building methods that lowering uses, allocate a
-//!   declaration and append it to the file root. Each allocation checks
+//!   not yet attached to a parent (**detached**), and [`Ast::add_import`],
+//!   [`Ast::add_function`], [`Ast::add_extern_function`],
+//!   [`Ast::add_comptime_block`] and [`Ast::add_class`], the building
+//!   methods that lowering uses, allocate an import or a declaration and
+//!   append it to the root of the module they name. Each allocation checks
 //!   that the IDs the new node refers to exist, so the AST never contains
 //!   dangling IDs.
 //! - **Every node has at most one parent**, recorded in the parent column
-//!   and returned by [`Ast::parent`]: the file root for an attached
-//!   declaration, the referring node for every other attached node, none
-//!   for a detached node. An allocation whose children already have a
+//!   and returned by [`Ast::parent`]: the module root for an import and an
+//!   attached declaration, the referring node for every other attached
+//!   node, none for a detached node and a module root. An allocation whose children already have a
 //!   parent, or that names a child twice, fails with [`AstError::Attached`].
 //!   Since children exist before their parents and edits refuse to place a
 //!   node into its own subtree, the AST is acyclic.
@@ -100,12 +122,12 @@
 //!
 //! # Edits
 //!
-//! The store edits **declarations** of the file root (identified by
+//! The store edits **declarations** of the module roots (identified by
 //! [`DeclId`]: functions, extern declarations, classes and compile-time
 //! blocks) and
 //! **expression subtrees** (decision 0014-transactions-and-compile-time-blocks,
 //! §1). Compile-time blocks have no name, so only functions and extern
-//! declarations are renamed. Statements, bindings, blocks, parameter lists,
+//! declarations are renamed. Imports, statements, bindings, blocks, parameter lists,
 //! parameters, type positions, fields and the members of a class have no
 //! edits of their own; the body of an unsafe block is a [`Block`] whose
 //! tail is a slot like that of any block, while the unsafe block itself has
@@ -117,15 +139,26 @@
 //!
 //! | Method | Effect |
 //! | --- | --- |
-//! | [`Ast::insert_decl`] | attaches a detached declaration at a [`DeclPosition`] |
+//! | [`Ast::insert_decl`] | attaches a detached declaration at a [`DeclPosition`] of a module root |
 //! | [`Ast::insert_member`] | attaches a detached member to a class, first or after one of its members |
-//! | [`Ast::remove_decl`] | detaches an attached declaration |
-//! | [`Ast::replace_decl`] | puts a detached declaration in the place of an attached one, which is detached |
+//! | [`Ast::remove_decl`] | detaches a declaration from its module root |
+//! | [`Ast::replace_decl`] | puts a detached declaration in the place of an attached one in its module root; the attached one is detached |
 //! | [`Ast::rename_function`] | replaces the name of a function |
 //! | [`Ast::rename_extern_function`] | replaces the name of an extern declaration |
-//! | [`Ast::move_decl`] | moves an attached declaration within the file root |
+//! | [`Ast::move_decl`] | moves an attached declaration within its module root |
 //! | [`Ast::replace_expr`] | puts a detached expression in the [`ExprSlot`] of an attached one, which is detached with its subtree |
 //! | [`Ast::move_expr`] | moves an expression with its subtree into an open slot: a block's absent tail or a new argument |
+//!
+//! **Modules.** Every edit of a declaration names its module: a
+//! [`DeclPosition`] is a position in one module root, the root of its
+//! anchor for [`DeclPosition::Before`] and [`DeclPosition::After`] and the
+//! given module for [`DeclPosition::End`], and a removal or replacement
+//! happens in the root of the declaration. A detached declaration belongs to
+//! no root until it is inserted, into any module; [`Ast::move_decl`] moves
+//! a declaration within its module only ([`AstError::OtherModule`]), so a
+//! declaration changes its module only by a removal and an insertion.
+//! Injected declarations are inserted into the module of the injecting
+//! unit, which the caller names by the position.
 //!
 //! **Identity.** Rename and move keep the ID of the node and of every node
 //! in its subtree. A replacement is a different node with its own ID.
@@ -133,17 +166,19 @@
 //! with its ID, its provenance and its whole subtree, without a parent, and
 //! can be inspected through the getters, inserted or moved again (a remove
 //! followed by an insert keeps the identity) or stay detached. A detached
-//! node is not reachable from the file root: [`Ast::decls`],
+//! node is not reachable from a module root: [`Ast::decls`],
 //! [`Ast::functions`], [`Ast::extern_functions`], [`Ast::comptime_blocks`]
 //! and the [dump](Ast::dump) do not show it. Edits do not change provenance.
 //!
 //! **Preconditions.** Each violated precondition is an [`AstError`], and a
 //! rejected edit changes nothing: [`AstError::NoTransaction`] for an edit
 //! outside a [transaction](#transactions), [`AstError::UnknownNode`] for an ID that
-//! does not exist, [`AstError::Attached`] for a node that must be detached
+//! does not exist (also a module of [`DeclPosition::End`]),
+//! [`AstError::Attached`] for a node that must be detached
 //! (the argument of an insert, a replacement), [`AstError::Detached`] for a
-//! node that must be attached (the argument of a remove or of a
-//! declaration move, an anchor of a position, a replaced node),
+//! node that must be attached to a module root (the argument of a remove or
+//! of a declaration move, an anchor of a position, a replaced node),
+//! [`AstError::OtherModule`] for a declaration move into another module,
 //! [`AstError::SlotRequired`] for a move that would leave a mandatory slot
 //! (callee, operand, the expression of a `comptime let`, an expression
 //! statement, a type position or a splice) empty,
@@ -160,7 +195,9 @@
 //! let mut sources = SourceMap::new();
 //! let file = sources.add("main.bs", text)?;
 //! let mut ast = lower(&backseat_syntax::parse(file, text)?)?;
-//! let ids: Vec<_> = ast.functions().map(|(id, _)| id).collect();
+//! // A single file is the one module of its store.
+//! let module = ast.modules().next().ok_or("no module")?;
+//! let ids: Vec<_> = ast.functions(module).map(|(id, _)| id).collect();
 //! let (a, b) = (ids[0], ids[1]);
 //!
 //! // Edits require a transaction.
@@ -170,11 +207,11 @@
 //! let name = ast.function(a).and_then(|function| function.name()).cloned();
 //! ast.rename_function(a, name.map(|name| Ident::new("first", name.provenance().clone())))?;
 //! ast.move_decl(a.into(), DeclPosition::After(b.into()))?;
-//! assert_eq!(ast.functions().map(|(id, _)| id).collect::<Vec<_>>(), [b, a]);
+//! assert_eq!(ast.functions(module).map(|(id, _)| id).collect::<Vec<_>>(), [b, a]);
 //!
 //! // A removed declaration stays in the store, detached.
 //! ast.remove_decl(b.into())?;
-//! assert_eq!(ast.functions().count(), 1);
+//! assert_eq!(ast.functions(module).count(), 1);
 //! assert_eq!(ast.parent(b), None);
 //! assert!(ast.function(b).is_some());
 //! ast.commit()?;
@@ -195,8 +232,8 @@
 //! | [`Ast::in_transaction`] | whether a transaction is active |
 //!
 //! - **What is journaled:** every successful edit, as what is needed to
-//!   invert it: the index of a declaration inserted into, removed from,
-//!   replaced in or moved within the file root, the old name of a renamed
+//!   invert it: the module and the index of a declaration inserted into,
+//!   removed from, replaced in or moved within a module root, the old name of a renamed
 //!   function or extern declaration, and the slot and old occupant of an expression edit,
 //!   together with the parent links involved. A rejected edit changes
 //!   nothing and records nothing.
@@ -208,24 +245,29 @@
 //!   expression, fails with [`AstError::AdoptsOlderNode`] and changes
 //!   nothing. Such a node can still be attached by an edit, which is
 //!   journaled.
-//! - **Rollback** restores the file root and every node that existed
+//! - **Rollback** restores every module root and every node that existed
 //!   before [`Ast::begin`] exactly: its data, its parent and its
 //!   provenance. Nodes allocated in the transaction **stay in the store** with their
 //!   IDs, because IDs are never reused. The declarations that the
-//!   transaction had attached to the file root and that the rollback
-//!   detaches are returned in [`RolledBack::detached`], in their order in
-//!   the root; they keep their subtrees and provenance and can be inspected
+//!   transaction had attached to a module root and that the rollback
+//!   detaches are returned in [`RolledBack::detached`], by module in
+//!   module-path order and in their order in each root; they keep their subtrees and provenance and can be inspected
 //!   through the getters, but [`Ast::decls`] and the dump no longer show
 //!   them.
 //! - **No nesting:** [`Ast::begin`] while a transaction is active fails
 //!   with [`AstError::TransactionActive`]; an edit, [`Ast::commit`] or
 //!   [`Ast::roll_back`] without one fails with [`AstError::NoTransaction`].
-//!   [`Ast::add_function`], [`Ast::add_extern_function`],
-//!   [`Ast::add_comptime_block`] and [`Ast::add_class`], the building
-//!   methods of lowering, are not edits and fail with
+//!   [`Ast::add_module`], [`Ast::add_import`], [`Ast::add_function`],
+//!   [`Ast::add_extern_function`], [`Ast::add_comptime_block`] and
+//!   [`Ast::add_class`], the building methods of lowering, are not edits
+//!   and fail with
 //!   [`AstError::TransactionActive`] inside a transaction. These errors
 //!   are misuse of the store: semantic analysis reports them as internal
 //!   errors.
+//!
+//! - **One store:** a transaction covers the whole store; it can edit
+//!   several modules, and the edits of one module leave the others
+//!   unchanged.
 //!
 //! [`lower`](lower()) builds a new AST without a transaction, and its
 //! result has none active.
@@ -238,7 +280,8 @@
 //! let mut sources = SourceMap::new();
 //! let file = sources.add("main.bs", text)?;
 //! let mut ast = lower(&backseat_syntax::parse(file, text)?)?;
-//! let ids: Vec<_> = ast.functions().map(|(id, _)| id).collect();
+//! let module = ast.modules().next().ok_or("no module")?;
+//! let ids: Vec<_> = ast.functions(module).map(|(id, _)| id).collect();
 //! let (a, b) = (ids[0], ids[1]);
 //! let before = ast.clone();
 //!
@@ -254,19 +297,24 @@
 //!
 //! # ID scheme
 //!
-//! There is one ID type per node kind ([`FunctionId`],
+//! There is one ID type per node kind ([`ModuleId`] for the module roots,
+//! [`ImportId`], [`FunctionId`],
 //! [`ExternFunctionId`], [`ComptimeBlockId`], [`ClassId`], [`FieldId`],
 //! [`ParamListId`], [`ParamId`], [`TypeExprId`], [`BlockId`], [`ExprId`],
 //! [`StmtId`], [`BindingId`]), plus [`NodeId`], which names a node of any
-//! kind or the file root, [`DeclId`], which names a declaration of the file
+//! kind or a module root, [`DeclId`], which names a declaration of a module
 //! root, and [`MemberId`], which names a member of a class. Declared and
 //! anonymous classes share the IDs of [`ClassId`]. An ID is the position of its node in
 //! the arena of its kind, allocated densely from 0 in allocation order, so
 //! allocation is deterministic and [`index`](ExprId::index) can key side
-//! tables. Only the store creates IDs.
+//! tables. Only the store creates IDs. The arenas are shared by all modules,
+//! so IDs are **numbered across the whole store**: [`lower_project`] lowers
+//! the modules in module-path order, and the first function of the second
+//! module continues the numbering of the first. A module's ID is the order
+//! of its [`Ast::add_module`] call.
 //!
 //! - An ID is stable: renaming or moving a node keeps its ID and the IDs of
-//!   its subtree, so IDs held elsewhere, such as in the file root, in parent
+//!   its subtree, so IDs held elsewhere, such as in a module root, in parent
 //!   nodes or in semantic side tables, still refer to the same node. A
 //!   replacement has its own ID (see [Edits](#edits)).
 //! - IDs are never reused: a detached node keeps its ID and stays in its
@@ -282,8 +330,8 @@
 //! # Provenance
 //!
 //! Every node has a [`Provenance`], given at allocation and available
-//! through [`Ast::provenance`] for every node kind and
-//! [`Ast::root_provenance`] for the file root. A lowered file has
+//! through [`Ast::provenance`] for every node kind and for the module
+//! roots. A lowered file has
 //! [`Provenance::Source`] with the span of the node's source text; the nodes
 //! of an injected declaration have [`Provenance::Injected`] (see
 //! [Injected declarations](#injected-declarations)), whose span is that of
@@ -298,7 +346,13 @@
 //! at which diagnostics about calls of it point ("declared unsafe here"). A compile-time block has no name; its provenance is
 //! the span from `comptime` to `}`, from which
 //! [`Ast::comptime_block_name`] derives the name `comptime@L:C` that
-//! diagnostics and the dump use (decision 0013, §1). The tokens of a
+//! diagnostics and the dump use (decision 0013, §1). An import's
+//! provenance is the span from `import` (or the `export` of a re-export)
+//! to its `;`, and each of its segments is an [`Ident`] with the span of
+//! its identifier. The `export` of a declaration is not a node either; the
+//! declaration keeps its span ([`Function::export_span`],
+//! [`ExternFunction::export_span`], [`Class::export_span`]), on which
+//! diagnostics about it are labeled (`E0071`). The tokens of a
 //! token-sequence literal are not nodes; each keeps its own span. A
 //! [`Splice`] is not a node either: it keeps the span from `$(` to `)`
 //! ([`Splice::provenance`]), while its expression has the span of its own
@@ -317,16 +371,27 @@
 //! # Lowering
 //!
 //! [`lower`](lower()) turns the full CST of one file, as returned by
-//! [`backseat_syntax::parse`], into a new [`Ast`]:
+//! [`backseat_syntax::parse`], into a new [`Ast`] with one module whose
+//! path is empty, and [`lower_project`] the CSTs of the modules of a
+//! project, each with its path, into one store:
 //!
 //! ```text
 //! pub fn lower(parse: &backseat_syntax::Parse) -> Result<Ast, AstError>
+//! pub fn lower_project<'parse>(
+//!     modules: impl IntoIterator<Item = (ModulePath, &'parse Parse)>,
+//! ) -> Result<Ast, AstError>
 //! ```
 //!
-//! The result does not refer to the CST; the provenance of every node holds
-//! the span of the CST node it was lowered from, in the file of the
-//! [`Parse`](backseat_syntax::Parse). The only error is a full node arena
-//! ([`AstError::TooManyNodes`]).
+//! [`lower_project`] lowers the modules in **module-path order**, not in
+//! the order of its argument, so the IDs are deterministic; each module is
+//! lowered as [`lower`](lower()) lowers a file, and a project of one module
+//! with the empty path gives the store of [`lower`](lower()). The result
+//! does not refer to the CST; the provenance of every node holds the span
+//! of the CST node it was lowered from, in the file of the
+//! [`Parse`](backseat_syntax::Parse). The errors are a full node arena
+//! ([`AstError::TooManyNodes`]) and, for [`lower_project`], two modules
+//! with one path ([`AstError::ModuleExists`]). The project file
+//! `project.bs` has no node in the AST.
 //!
 //! ## Injected declarations
 //!
@@ -366,17 +431,31 @@
 //!
 //! ## Rules
 //!
-//! - **File root:** its provenance is the whole file. Each function node of
-//!   the CST becomes a [`Function`], each extern declaration node an
-//!   [`ExternFunction`], each class node a [`Class`] and each compile-time
-//!   block node a [`ComptimeBlock`], in source order; tokens the parser
-//!   skipped between declarations (such as a `comptime` without `{`) are
-//!   not lowered.
+//! - **Module root:** its provenance is the whole file. Each import node of
+//!   the CST becomes an [`Import`] and each function node a [`Function`],
+//!   each extern declaration node an [`ExternFunction`], each class node a
+//!   [`Class`] and each compile-time block node a [`ComptimeBlock`], in
+//!   source order; tokens the parser skipped between declarations (such as
+//!   a `comptime` without `{`) are not lowered.
+//! - **Imports** (decision 0025, §6): an import has the identifiers of its
+//!   path as its segments, in source order. An import that follows a
+//!   function, an extern declaration, a class or a compile-time block of the
+//!   file is marked as [after a declaration](Import::is_after_declaration)
+//!   (the parser reported `E0021`). An import that is not exactly `import`,
+//!   names separated by `::` and `;` (a glob, an alias, a group, a
+//!   re-export with `export`, a missing name or `;`, stray tokens) is
+//!   [erroneous](Import::is_erroneous); its segments are the identifiers
+//!   outside the parser's error nodes, so that name resolution reports
+//!   nothing more about it. Imports in injected tokens are not lowered.
+//! - **`export`** (decision 0025, §8): the span of the `export` keyword of
+//!   a function, an extern declaration or a class of the file is its export
+//!   span. `export` on a compile-time block, on a class member and in
+//!   injected tokens is a syntax error and is not represented.
 //! - **Classes:** a class declaration becomes a declared [`Class`] with the
 //!   span from `class` to `}` and its name, `None` if it is missing (as in
 //!   `class { … }` among the declarations, reported by the parser); a
 //!   class without a body has no members. Its members follow the
-//!   precedent of the file root: each field node becomes a [`Field`], each
+//!   precedent of a module root: each field node becomes a [`Field`], each
 //!   function node a [`Function`] (an access keyword or an `unsafe` that
 //!   the parser reported is ignored) and each compile-time block a
 //!   [`ComptimeBlock`], in member order. Everything else in the body is
@@ -580,7 +659,10 @@
 //! [`Ast::dump`] produces a deterministic text for debugging and snapshot
 //! tests. It takes the [`LineIndex`](backseat_base::LineIndex) of the
 //! source text, from which the names of compile-time blocks are derived.
-//! The first line is the file root. Below it, each node of the
+//! The first line is the module root, `file @ file #0 0..68`. Below it,
+//! each import is the line `import: import0 shapes::Point @ 0..21` with the
+//! segments of its path, after `error` for an erroneous import and before
+//! `after declaration` for one after a declaration, and each node of the
 //! declarations is one line, indented by two spaces per level:
 //! `<role>: <id> <details> @ <start>..<end>`. The role is the node's place
 //! in its parent (`function`, `extern function`, `comptime block`,
@@ -606,6 +688,10 @@
 //! `unsafe` of an extern declaration is the line `unsafe @ <start>..<end>`
 //! before its name, without an ID; a declaration without `unsafe` has no
 //! such line. An unsafe block has its block as the child `body`.
+//!
+//! An exported declaration has the marker `export` after its ID, as in
+//! `function: fn0 export @ 0..36` and `extern function: extern0 export`,
+//! or, for a class, after its name, as in `class: class0 "Point" export`.
 //!
 //! A class is the line `class: class0 "Point"` (`<missing>` for a declared
 //! class without a name, `anonymous` for an anonymous class) with its
@@ -691,6 +777,25 @@
 //!         tail: expr9 int 0 @ 158..159
 //! ```
 //!
+//! **Projects** (decision 0025, §17). [`Ast::dump_project`] prints every
+//! module in module-path order, each after the heading line
+//! `// module shapes (src/shapes.bs)` with its path and the path of its
+//! file, which the caller supplies with the module's line index
+//! ([`ModuleDisplay`]), and with a blank line between two modules. The IDs
+//! are numbered across the whole store, so the second section continues the
+//! numbering of the first. [`Ast::dump`] dumps a single file without a
+//! heading. A module `census` with one import and one exported function is
+//! dumped as:
+//!
+//! ```text
+//! // module census (src/census.bs)
+//! file @ file #1 0..137
+//!   import: import0 shapes::Point @ 22..43
+//!   function: fn0 export @ 45..81
+//!     name: "count" @ 61..66
+//!     …
+//! ```
+//!
 //! The reference program
 //!
 //! ```text
@@ -709,7 +814,7 @@
 //! use backseat_ast::{
 //!     ArgumentList, Ast, Block, Expr, Function, Ident, IntValue, ParamList, Provenance, TypeExpr,
 //! };
-//! use backseat_base::{LineIndex, SourceMap, Span, TextRange, TextSize};
+//! use backseat_base::{LineIndex, ModulePath, SourceMap, Span, TextRange, TextSize};
 //!
 //! let text = "function answer() ~> I32 {\n    42\n}\n\nfunction main() ~> I32 {\n    answer()\n}\n";
 //! let mut sources = SourceMap::new();
@@ -718,14 +823,15 @@
 //!     Provenance::Source(Span::new(file, TextRange::new(TextSize::new(start), TextSize::new(end))))
 //! };
 //!
-//! let mut ast = Ast::new(source(0, 77));
+//! let mut ast = Ast::new();
+//! let module = ast.add_module(ModulePath::empty(), source(0, 77))?;
 //!
 //! let params = ast.alloc_param_list(ParamList::new(), source(15, 17))?;
 //! let return_type = ast.alloc_type_expr(TypeExpr::Name("I32".into()), source(21, 24))?;
 //! let tail = ast.alloc_expr(Expr::IntLiteral(IntValue::from(42)), source(31, 33))?;
 //! let body = ast.alloc_block(Block::new(Some(tail)), source(25, 35))?;
 //! let name = Ident::new("answer", source(9, 15));
-//! ast.add_function(Function::new(Some(name), params, return_type, body), source(0, 35))?;
+//! ast.add_function(module, Function::new(Some(name), params, return_type, body), source(0, 35))?;
 //!
 //! let params = ast.alloc_param_list(ParamList::new(), source(50, 52))?;
 //! let return_type = ast.alloc_type_expr(TypeExpr::Name("I32".into()), source(56, 59))?;
@@ -734,7 +840,7 @@
 //! let tail = ast.alloc_expr(Expr::Call { callee, args }, source(66, 74))?;
 //! let body = ast.alloc_block(Block::new(Some(tail)), source(60, 76))?;
 //! let name = Ident::new("main", source(46, 50));
-//! ast.add_function(Function::new(Some(name), params, return_type, body), source(37, 76))?;
+//! ast.add_function(module, Function::new(Some(name), params, return_type, body), source(37, 76))?;
 //!
 //! assert_eq!(
 //!     ast.dump(&LineIndex::new(text)?),
@@ -767,14 +873,16 @@ mod node;
 mod provenance;
 
 pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack, comptime_name};
+pub use dump::ModuleDisplay;
 pub use id::{
     BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, MemberId, NodeId, NodeKind, ParamId, ParamListId, StmtId, TypeExprId,
+    FunctionId, ImportId, MemberId, ModuleId, NodeId, NodeKind, ParamId, ParamListId, StmtId,
+    TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
-pub use lower::{lower, lower_injected, lower_members};
+pub use lower::{lower, lower_injected, lower_members, lower_project};
 pub use node::{
     ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
-    Ident, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
+    Ident, Import, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
 pub use provenance::Provenance;

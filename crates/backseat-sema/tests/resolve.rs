@@ -356,7 +356,8 @@ fn duplicate_function_is_reported_at_the_duplicate() {
 
     // The name refers to the first definition; the duplicate is not declared
     // but still has a signature.
-    let functions: Vec<_> = db.ast().functions().map(|(id, _)| id).collect();
+    let module = db.ast().modules().next().unwrap();
+    let functions: Vec<_> = db.ast().functions(module).map(|(id, _)| id).collect();
     let [first, main, duplicate] = functions[..] else {
         panic!("expected three functions");
     };
@@ -457,7 +458,7 @@ fn queries_on_ids_of_other_nodes_return_nothing() {
     let b = large.function("b");
     let ast = large.db.ast();
     let types: Vec<_> = ast
-        .functions()
+        .functions(ast.modules().next().unwrap())
         .map(|(_, function)| function.return_type())
         .collect();
     let call = ast

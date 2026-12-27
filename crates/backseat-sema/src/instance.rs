@@ -179,6 +179,7 @@ fn name(db: &Database, printed: Printed) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::module::SingleModule;
     use backseat_ast::lower;
     use backseat_base::SourceMap;
 
@@ -190,7 +191,7 @@ mod tests {
         let text = "function f() ~> I32 { 0 }\nfunction g() ~> I32 { 0 }\n";
         let file = sources.add("test.bs", text).unwrap();
         let ast = lower(&backseat_syntax::parse(file, text).unwrap()).unwrap();
-        let ids: Vec<FunctionId> = ast.functions().map(|(id, _)| id).collect();
+        let ids: Vec<FunctionId> = ast.file_functions().map(|(id, _)| id).collect();
         let handle = TypeHandle::new(7);
         let functions = CreatedFunctions::default();
         let id = functions.id(ids[0], handle).unwrap();

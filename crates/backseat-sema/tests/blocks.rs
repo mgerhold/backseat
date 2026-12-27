@@ -90,8 +90,9 @@ fn a_block_that_only_calls_functions_commits_and_the_program_builds() {
 fn the_program_is_the_input_until_blocks_edit_it() {
     let analyzed = Analyzed::new(CALLS);
     let program = analyzed.db.program().unwrap();
-    let decls: Vec<DeclId> = program.decls().collect();
-    assert_eq!(decls, analyzed.db.ast().decls().collect::<Vec<_>>());
+    let module = program.modules().next().unwrap();
+    let decls: Vec<DeclId> = program.decls(module).collect();
+    assert_eq!(decls, analyzed.db.ast().decls(module).collect::<Vec<_>>());
     assert!(!program.in_transaction());
     // The units are listed in source order, the block's among the sites.
     let text = "function main() ~> I32 {\n    comptime 1\n}\ncomptime { main(); }\n\
@@ -113,10 +114,9 @@ fn outcomes_are_listed_in_source_order() {
                 comptime { }\n";
     let analyzed = Analyzed::new(text);
     let outcomes = analyzed.db.block_outcomes().unwrap();
-    let blocks: Vec<_> = analyzed
-        .db
-        .ast()
-        .comptime_blocks()
+    let ast = analyzed.db.ast();
+    let blocks: Vec<_> = ast
+        .comptime_blocks(ast.modules().next().unwrap())
         .map(|(id, _)| id)
         .collect();
     assert_eq!(
@@ -151,7 +151,8 @@ fn the_body_of_a_block_is_resolved_and_typed_as_a_compile_time_context() {
                 function main() ~> I32 { 0 }\n";
     let analyzed = Analyzed::new(text);
     let ast = analyzed.db.ast();
-    let (_, block) = ast.comptime_blocks().next().unwrap();
+    let module = ast.modules().next().unwrap();
+    let (_, block) = ast.comptime_blocks(module).next().unwrap();
     let body = ast.block(block.body()).unwrap();
     let call = ast.stmt(body.statements()[0]).unwrap().expr();
     assert_eq!(analyzed.db.type_of(call).unwrap(), Some(Type::I32));
@@ -354,7 +355,9 @@ fn queries_that_read_the_program_are_canceled_before_a_block_runs() {
     let analyzed = Analyzed::new(CALLS);
     let flag = &analyzed.db.execution_policy().cancellation;
     flag.cancel();
-    let [main, ..] = [analyzed.db.ast().functions().next().unwrap().0];
+    let ast = analyzed.db.ast();
+    let module = ast.modules().next().unwrap();
+    let [main, ..] = [ast.functions(module).next().unwrap().0];
     assert_eq!(analyzed.db.lookup("main"), Err(Canceled));
     assert_eq!(analyzed.db.declared_functions(), Err(Canceled));
     assert_eq!(analyzed.db.function_signature(main), Err(Canceled));

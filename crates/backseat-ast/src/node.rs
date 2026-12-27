@@ -52,6 +52,80 @@ impl Ident {
     }
 }
 
+/// An import of a module: `import a::b::Name;` (decision 0025, §6).
+///
+/// Its segments are the names of the path, each an [`Ident`] with its own
+/// provenance, from the first module to the imported declaration's name.
+/// The import records whether it stands **after a declaration** of its
+/// file, which the parser reported (`E0021`) and which name resolution
+/// still resolves, and whether it is **erroneous**: an import with a syntax
+/// error, such as a glob, an alias, a group, a re-export or a malformed
+/// path, about which name resolution reports nothing more (decision 0025,
+/// Examples, "Unsupported forms"). The segments of an erroneous import are
+/// the names that its source has.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Import {
+    /// The names of the path, in source order.
+    segments: Vec<Ident>,
+    /// Whether the import stands after a declaration of its file.
+    after_declaration: bool,
+    /// Whether the import has a syntax error.
+    erroneous: bool,
+}
+
+impl Import {
+    /// Creates a valid import with the names of its path, in source order.
+    #[must_use]
+    pub const fn new(segments: Vec<Ident>) -> Self {
+        Self {
+            segments,
+            after_declaration: false,
+            erroneous: false,
+        }
+    }
+
+    /// Creates an import with a syntax error, with the names its source
+    /// has.
+    #[must_use]
+    pub const fn erroneous(segments: Vec<Ident>) -> Self {
+        Self {
+            segments,
+            after_declaration: false,
+            erroneous: true,
+        }
+    }
+
+    /// The import, marked as standing after a declaration of its file.
+    #[must_use]
+    pub fn after_declaration(self) -> Self {
+        Self {
+            after_declaration: true,
+            ..self
+        }
+    }
+
+    /// The names of the path, in source order: the modules and the
+    /// imported declaration's name.
+    #[must_use]
+    pub fn segments(&self) -> &[Ident] {
+        &self.segments
+    }
+
+    /// Whether the import stands after a declaration of its file (`E0021`,
+    /// reported by the parser).
+    #[must_use]
+    pub const fn is_after_declaration(&self) -> bool {
+        self.after_declaration
+    }
+
+    /// Whether the import has a syntax error, so that name resolution
+    /// reports nothing more about it.
+    #[must_use]
+    pub const fn is_erroneous(&self) -> bool {
+        self.erroneous
+    }
+}
+
 /// A function declaration: `function name(parameters) ~> Type { body }`.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Function {
@@ -63,6 +137,9 @@ pub struct Function {
     return_type: TypeExprId,
     /// The function body.
     body: BlockId,
+    /// The span of the `export` keyword of an exported module-level
+    /// function (decision 0025, §8), or `None`.
+    export: Option<Span>,
 }
 
 impl Function {
@@ -82,7 +159,29 @@ impl Function {
             params,
             return_type,
             body,
+            export: None,
         }
+    }
+
+    /// The function with the span of its `export` keyword, `None` for a
+    /// function without `export` (decision 0025, §8).
+    #[must_use]
+    pub fn with_export(self, export: Option<Span>) -> Self {
+        Self { export, ..self }
+    }
+
+    /// The span of the `export` keyword, or `None` if the function is not
+    /// exported. Only module-level functions are exported: `export` on a
+    /// static function is a syntax error and is not represented.
+    #[must_use]
+    pub const fn export_span(&self) -> Option<Span> {
+        self.export
+    }
+
+    /// Whether the function is exported (decision 0025, §8).
+    #[must_use]
+    pub const fn is_exported(&self) -> bool {
+        self.export.is_some()
     }
 
     /// The declared name, or `None` if it is missing.
@@ -133,6 +232,9 @@ pub struct ExternFunction {
     /// The span of the `unsafe` keyword, or `None` if it is missing in
     /// erroneous source.
     unsafe_span: Option<Span>,
+    /// The span of the `export` keyword of an exported extern declaration
+    /// (decision 0025, §8), or `None`.
+    export: Option<Span>,
 }
 
 impl ExternFunction {
@@ -153,7 +255,28 @@ impl ExternFunction {
             params,
             return_type,
             unsafe_span,
+            export: None,
         }
+    }
+
+    /// The extern declaration with the span of its `export` keyword, `None`
+    /// for one without `export` (decision 0025, §8).
+    #[must_use]
+    pub fn with_export(self, export: Option<Span>) -> Self {
+        Self { export, ..self }
+    }
+
+    /// The span of the `export` keyword, or `None` if the declaration is not
+    /// exported.
+    #[must_use]
+    pub const fn export_span(&self) -> Option<Span> {
+        self.export
+    }
+
+    /// Whether the extern declaration is exported (decision 0025, §8).
+    #[must_use]
+    pub const fn is_exported(&self) -> bool {
+        self.export.is_some()
     }
 
     /// The declared name, or `None` if it is missing.
@@ -237,6 +360,9 @@ pub struct Class {
     members: Vec<MemberId>,
     /// Whether the class is an anonymous class expression.
     anonymous: bool,
+    /// The span of the `export` keyword of an exported class declaration
+    /// (decision 0025, §8), or `None`.
+    export: Option<Span>,
 }
 
 impl Class {
@@ -251,6 +377,7 @@ impl Class {
             name,
             members,
             anonymous: false,
+            export: None,
         }
     }
 
@@ -262,7 +389,30 @@ impl Class {
             name: None,
             members,
             anonymous: true,
+            export: None,
         }
+    }
+
+    /// The class with the span of its `export` keyword, `None` for a class
+    /// without `export` (decision 0025, §8). Only a declared class can be
+    /// exported; an anonymous class keeps `None`.
+    #[must_use]
+    pub fn with_export(self, export: Option<Span>) -> Self {
+        let export = if self.anonymous { None } else { export };
+        Self { export, ..self }
+    }
+
+    /// The span of the `export` keyword, or `None` if the class is not
+    /// exported.
+    #[must_use]
+    pub const fn export_span(&self) -> Option<Span> {
+        self.export
+    }
+
+    /// Whether the class is exported (decision 0025, §8).
+    #[must_use]
+    pub const fn is_exported(&self) -> bool {
+        self.export.is_some()
     }
 
     /// The declared name, or `None` for an anonymous class or a missing

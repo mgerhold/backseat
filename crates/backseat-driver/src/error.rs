@@ -346,7 +346,8 @@ mod tests {
         let file = sources.add("main.bs", text).unwrap();
         let parse = backseat_syntax::parse(file, text).unwrap();
         let ast = backseat_ast::lower(&parse).unwrap();
-        let (main, function) = ast.functions().next().unwrap();
+        let module = ast.modules().next().unwrap();
+        let (main, function) = ast.functions(module).next().unwrap();
         let tail = ast.block(function.body()).unwrap().tail().unwrap();
         let bug = || BirBuildError::MissingTailExpression { function: main };
         let node = backseat_ast::NodeId::from(main);

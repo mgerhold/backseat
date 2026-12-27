@@ -3,10 +3,10 @@
 //! of the file root.
 
 use backseat_ast::{
-    ArgumentList, Ast, Block, Expr, ExprId, Function, FunctionId, Ident, IntValue, ParamList,
-    Provenance, TypeExpr,
+    ArgumentList, Ast, Block, Expr, ExprId, Function, FunctionId, Ident, IntValue, ModuleId,
+    ParamList, Provenance, TypeExpr,
 };
-use backseat_base::{SourceMap, Span, TextRange, TextSize};
+use backseat_base::{ModulePath, SourceMap, Span, TextRange, TextSize};
 
 /// Some provenance for nodes built by the tests; `offset` distinguishes
 /// the provenance of different nodes.
@@ -21,7 +21,7 @@ pub(crate) fn provenance(offset: u32) -> Provenance {
 
 /// The IDs of the function declarations of the file root, in order.
 pub(crate) fn roots(ast: &Ast) -> Vec<FunctionId> {
-    ast.functions().map(|(id, _)| id).collect()
+    ast.functions(file_module(ast)).map(|(id, _)| id).collect()
 }
 
 /// The tail expression of a function's body.
@@ -76,4 +76,17 @@ pub(crate) fn call(ast: &mut Ast, name: &str, arguments: Vec<ExprId>) -> ExprId 
         provenance(0),
     )
     .unwrap()
+}
+
+/// The one module of the AST of a single file.
+pub(crate) fn file_module(ast: &Ast) -> ModuleId {
+    ast.modules().next().unwrap()
+}
+
+/// An AST with one module, with the empty path, whose root has
+/// `provenance`: the store of a single file without declarations.
+pub(crate) fn single_file(provenance: Provenance) -> Ast {
+    let mut ast = Ast::new();
+    ast.add_module(ModulePath::empty(), provenance).unwrap();
+    ast
 }

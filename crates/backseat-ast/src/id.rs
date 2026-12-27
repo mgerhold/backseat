@@ -44,6 +44,20 @@ macro_rules! node_id {
 }
 
 node_id!(
+    /// ID of a module root (decision 0025, §11): one per module of the
+    /// program, with the module's path, the provenance of its file, its
+    /// imports and its declarations.
+    ModuleId,
+    "module"
+);
+
+node_id!(
+    /// ID of an [`Import`](crate::Import) of a module (decision 0025, §6).
+    ImportId,
+    "import"
+);
+
+node_id!(
     /// ID of a [`Function`](crate::Function) declaration.
     FunctionId,
     "fn"
@@ -117,9 +131,9 @@ node_id!(
     "binding"
 );
 
-/// A declaration of the file root (decision 0014, §1).
+/// A declaration of a module root (decision 0014, §1).
 ///
-/// Declarations are the nodes that the file root lists and that
+/// Declarations are the nodes that a module root lists and that
 /// [`Ast::insert_decl`](crate::Ast::insert_decl) and the other declaration
 /// edits operate on: function declarations, extern declarations (decision
 /// 0017, §3), class declarations (decision 0020, §1) and compile-time blocks
@@ -218,14 +232,16 @@ impl fmt::Display for MemberId {
     }
 }
 
-/// ID of any node of an [`Ast`](crate::Ast), including the file root.
+/// ID of any node of an [`Ast`](crate::Ast), including the module roots.
 ///
 /// Used where an API accepts nodes of every kind, such as
 /// [`Ast::provenance`](crate::Ast::provenance), and in errors.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum NodeId {
-    /// The file root, which exists exactly once per AST.
-    Root,
+    /// A module root, the parent of the module's imports and declarations.
+    Module(ModuleId),
+    /// An import of a module.
+    Import(ImportId),
     /// A function declaration.
     Function(FunctionId),
     /// An extern declaration.
@@ -252,11 +268,12 @@ pub enum NodeId {
     Binding(BindingId),
 }
 
-/// Formats the ID with the prefix of its kind, e.g. `expr0`, or `root`.
+/// Formats the ID with the prefix of its kind, e.g. `expr0` or `module1`.
 impl fmt::Display for NodeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Root => f.write_str("root"),
+            Self::Module(id) => id.fmt(f),
+            Self::Import(id) => id.fmt(f),
             Self::Function(id) => id.fmt(f),
             Self::ExternFunction(id) => id.fmt(f),
             Self::ComptimeBlock(id) => id.fmt(f),
@@ -270,6 +287,18 @@ impl fmt::Display for NodeId {
             Self::Stmt(id) => id.fmt(f),
             Self::Binding(id) => id.fmt(f),
         }
+    }
+}
+
+impl From<ModuleId> for NodeId {
+    fn from(id: ModuleId) -> Self {
+        Self::Module(id)
+    }
+}
+
+impl From<ImportId> for NodeId {
+    fn from(id: ImportId) -> Self {
+        Self::Import(id)
     }
 }
 
@@ -370,6 +399,10 @@ impl From<BindingId> for NodeId {
 /// type.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum NodeKind {
+    /// Module roots ([`ModuleId`]).
+    Module,
+    /// Imports ([`ImportId`]).
+    Import,
     /// Function declarations ([`FunctionId`]).
     Function,
     /// Extern declarations ([`ExternFunctionId`]).
@@ -400,6 +433,8 @@ pub enum NodeKind {
 impl fmt::Display for NodeKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Module => "modules",
+            Self::Import => "imports",
             Self::Function => "function declarations",
             Self::ExternFunction => "extern declarations",
             Self::ComptimeBlock => "compile-time blocks",
@@ -434,12 +469,15 @@ mod tests {
         assert_eq!(ParamId::new(10).index(), 10);
         assert_eq!(ClassId::new(11).index(), 11);
         assert_eq!(FieldId::new(12).index(), 12);
+        assert_eq!(ModuleId::new(13).index(), 13);
+        assert_eq!(ImportId::new(14).index(), 14);
     }
 
     #[test]
     fn node_ids_display_with_the_prefix_of_their_kind() {
-        let ids: [NodeId; 13] = [
-            NodeId::Root,
+        let ids: [NodeId; 14] = [
+            ModuleId::new(3).into(),
+            ImportId::new(12).into(),
             FunctionId::new(0).into(),
             ExternFunctionId::new(8).into(),
             ComptimeBlockId::new(7).into(),
@@ -457,7 +495,8 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "root",
+                "module3",
+                "import12",
                 "fn0",
                 "extern8",
                 "comptime7",
@@ -525,6 +564,8 @@ mod tests {
     #[test]
     fn node_kinds_display_as_plural_nouns() {
         let kinds = [
+            NodeKind::Module,
+            NodeKind::Import,
             NodeKind::Function,
             NodeKind::ExternFunction,
             NodeKind::ComptimeBlock,
@@ -542,6 +583,8 @@ mod tests {
         assert_eq!(
             shown,
             [
+                "modules",
+                "imports",
                 "function declarations",
                 "extern declarations",
                 "compile-time blocks",

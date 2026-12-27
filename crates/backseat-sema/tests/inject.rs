@@ -34,7 +34,7 @@ impl Analyzed {
 
     /// The names of the declarations of a file root, `comptime` for a block.
     fn names(ast: &Ast) -> Vec<String> {
-        ast.decls()
+        ast.decls(ast.modules().next().unwrap())
             .map(|decl| match decl {
                 DeclId::Function(id) => ast.function(id).unwrap().name().unwrap().text().to_owned(),
                 DeclId::ExternFunction(id) => {

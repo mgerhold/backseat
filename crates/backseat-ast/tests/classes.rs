@@ -93,7 +93,7 @@ fn render(text: &str) -> String {
 /// anonymous classes and splices).
 fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
     match node {
-        NodeId::Root => ast.decls().map(NodeId::from).collect(),
+        NodeId::Module(module) => ast.decls(module).map(NodeId::from).collect(),
         NodeId::Function(id) => {
             let function = ast.function(id).unwrap();
             vec![
@@ -153,14 +153,14 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
             Expr::Class(class) => vec![(*class).into()],
             Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error => Vec::new(),
         },
-        NodeId::Binding(_) => Vec::new(),
+        NodeId::Import(_) | NodeId::Binding(_) => Vec::new(),
     }
 }
 
 /// Every node reachable from the file root, in preorder.
 fn reachable(ast: &Ast) -> Vec<NodeId> {
     let mut nodes = Vec::new();
-    let mut stack = vec![NodeId::Root];
+    let mut stack = vec![NodeId::Module(file_module(ast))];
     while let Some(node) = stack.pop() {
         nodes.push(node);
         stack.extend(children(ast, node).into_iter().rev());
@@ -181,7 +181,7 @@ fn resolve(sources: &SourceMap, span: Span) -> &str {
 
 /// The only class declaration of the file root.
 fn only_class(ast: &Ast) -> (ClassId, &Class) {
-    let mut classes = ast.classes();
+    let mut classes = ast.classes(file_module(ast));
     let class = classes.next().unwrap();
     assert!(classes.next().is_none());
     class
@@ -214,7 +214,7 @@ fn tail(ast: &Ast, function: FunctionId) -> ExprId {
 /// The tail of the body of the module-level function named `name`.
 fn tail_of_function(ast: &Ast, name: &str) -> ExprId {
     let (id, _) = ast
-        .functions()
+        .functions(file_module(ast))
         .find(|(_, function)| function.name().unwrap().text() == name)
         .unwrap();
     tail(ast, id)
@@ -224,7 +224,7 @@ fn tail_of_function(ast: &Ast, name: &str) -> ExprId {
 /// named `name`.
 fn statements_of_function(ast: &Ast, name: &str) -> Vec<ExprId> {
     let (_, function) = ast
-        .functions()
+        .functions(file_module(ast))
         .find(|(_, function)| function.name().unwrap().text() == name)
         .unwrap();
     let body = ast.block(function.body()).unwrap();
@@ -284,7 +284,7 @@ function f() ~> I32 {
 fn every_new_node_has_an_id_a_parent_and_the_provenance_of_its_text() {
     let (sources, _, ast) = lower_text(CLASS_PROGRAM);
     let (class, node) = only_class(&ast);
-    assert_eq!(ast.parent(class), Some(NodeId::Root));
+    assert_eq!(ast.parent(class), Some(NodeId::Module(file_module(&ast))));
     assert_eq!(
         text_of(&sources, &ast, class),
         CLASS_PROGRAM
@@ -365,7 +365,7 @@ fn the_file_root_lists_classes_with_the_other_declarations_in_source_order() {
                 unsafe extern function d() ~> I32;\n";
     let (sources, _, ast) = lower_text(text);
     let decls: Vec<String> = ast
-        .decls()
+        .decls(file_module(&ast))
         .map(|decl| format!("{decl} {}", text_of(&sources, &ast, decl)))
         .collect();
     assert_eq!(
@@ -378,7 +378,7 @@ fn the_file_root_lists_classes_with_the_other_declarations_in_source_order() {
             "extern0 unsafe extern function d() ~> I32;",
         ]
     );
-    let classes: Vec<ClassId> = ast.classes().map(|(id, _)| id).collect();
+    let classes: Vec<ClassId> = ast.classes(file_module(&ast)).map(|(id, _)| id).collect();
     assert_eq!(classes.len(), 2);
     let names: Vec<&str> = classes
         .iter()
@@ -386,9 +386,9 @@ fn the_file_root_lists_classes_with_the_other_declarations_in_source_order() {
         .collect();
     assert_eq!(names, ["B", "C"]);
     // Classes are no functions, extern declarations or blocks.
-    assert_eq!(ast.functions().count(), 1);
-    assert_eq!(ast.extern_functions().count(), 1);
-    assert_eq!(ast.comptime_blocks().count(), 1);
+    assert_eq!(ast.functions(file_module(&ast)).count(), 1);
+    assert_eq!(ast.extern_functions(file_module(&ast)).count(), 1);
+    assert_eq!(ast.comptime_blocks(file_module(&ast)).count(), 1);
 }
 
 #[test]
@@ -429,9 +429,9 @@ fn members_keep_their_member_order() {
     );
     // Static functions and class-level blocks are not declarations of the
     // file root.
-    assert_eq!(ast.decls().count(), 1);
-    assert_eq!(ast.functions().count(), 0);
-    assert_eq!(ast.comptime_blocks().count(), 0);
+    assert_eq!(ast.decls(file_module(&ast)).count(), 1);
+    assert_eq!(ast.functions(file_module(&ast)).count(), 0);
+    assert_eq!(ast.comptime_blocks(file_module(&ast)).count(), 0);
     // A class-level block is named after its position like any other.
     let MemberId::ComptimeBlock(block) = class.members()[1] else {
         panic!("a block expected");
@@ -500,7 +500,7 @@ function g() ~> I32 { comptime class { comptime { 2 } } }
 #[test]
 fn a_class_without_a_name_or_body_is_lowered() {
     let (sources, _, ast) = lower_text("class { a: I32; }\nclass C\n");
-    let classes: Vec<(ClassId, &Class)> = ast.classes().collect();
+    let classes: Vec<(ClassId, &Class)> = ast.classes(file_module(&ast)).collect();
     assert_eq!(classes.len(), 2);
     // A missing name: a declared class without a name, not an anonymous one.
     assert_eq!(classes[0].1.name(), None);
@@ -546,7 +546,7 @@ fn a_type_position_with_nested_calls_is_an_expression_tree() {
 fn parameter_and_return_types_are_full_type_positions() {
     let text = "function f(a: I32, b: Box(I32), c: class { }) ~> P::Make() { 1 }\n";
     let (sources, _, ast) = lower_text(text);
-    let (_, function) = ast.functions().next().unwrap();
+    let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
     let types: Vec<TypeExprId> = ast
         .params(function.params())
         .iter()
@@ -694,7 +694,7 @@ fn an_anonymous_class_in_a_field_type_is_a_class_without_a_name() {
     assert_eq!(text_of(&sources, &ast, first.members()[0]), "x: I32;");
     assert_eq!(ast.class(anonymous[1]).unwrap().members(), &[]);
     // Anonymous classes are not declarations of the file root.
-    assert_eq!(ast.classes().count(), 1);
+    assert_eq!(ast.classes(file_module(&ast)).count(), 1);
 }
 
 #[test]
@@ -830,7 +830,7 @@ fn erroneous_splices_have_error_expressions() {
 /// compile-time block of `ast`, as `(kind, text)` pairs, and the start of
 /// the first token.
 fn literal_tokens(ast: &Ast) -> (TextSize, Vec<(backseat_syntax::SyntaxKind, String)>) {
-    let (_, block) = ast.comptime_blocks().next().unwrap();
+    let (_, block) = ast.comptime_blocks(file_module(ast)).next().unwrap();
     let body = ast.block(block.body()).unwrap();
     let Some(Expr::Call { args, .. }) = ast.expr(ast.stmt(body.statements()[0]).unwrap().expr())
     else {
@@ -871,7 +871,7 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
     )
     .unwrap();
     assert!(members.diagnostics().is_empty());
-    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = call_span(&mut sources);
     let before = ast.clone();
 
@@ -900,8 +900,8 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
     );
     // Detached, and the file root is unchanged.
     assert_eq!(
-        ast.decls().collect::<Vec<_>>(),
-        before.decls().collect::<Vec<_>>()
+        ast.decls(file_module(&ast)).collect::<Vec<_>>(),
+        before.decls(file_module(&before)).collect::<Vec<_>>()
     );
     for &member in &lowered {
         assert_eq!(ast.parent(member), None);
@@ -953,7 +953,7 @@ fn an_injected_class_declaration_is_lowered_detached_with_its_members() {
     )
     .unwrap();
     assert!(injected.diagnostics().is_empty());
-    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = call_span(&mut sources);
 
     let decls = lower_injected(&injected, &mut ast, block, call).unwrap();
@@ -961,7 +961,7 @@ fn an_injected_class_declaration_is_lowered_detached_with_its_members() {
         panic!("a class and a function expected: {decls:?}");
     };
     assert_eq!(ast.parent(*class), None);
-    assert_eq!(ast.classes().count(), 0);
+    assert_eq!(ast.classes(file_module(&ast)).count(), 0);
     let node = ast.class(*class).unwrap();
     assert_eq!(node.name().unwrap().text(), "Early");
     assert_eq!(
@@ -983,7 +983,8 @@ fn an_injected_class_declaration_is_lowered_detached_with_its_members() {
 
     // Attached, the dump notes the injection on the class line only.
     ast.begin().unwrap();
-    ast.insert_decl((*class).into(), DeclPosition::End).unwrap();
+    ast.insert_decl((*class).into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     ast.commit().unwrap();
     let dump = ast.dump(&LineIndex::new(text).unwrap());
     let injected_lines: Vec<&str> = dump
@@ -1012,17 +1013,18 @@ fn the_dump_notes_injected_members_of_a_written_class() {
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
     )
     .unwrap();
-    let (block, _) = ast.comptime_blocks().next().unwrap();
+    let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = Span::new(file, TextRange::new(TextSize::new(15), TextSize::new(60)));
     let lowered = lower_members(&members, &mut ast, block, call).unwrap();
     let source = Provenance::Source(Span::new(file, TextRange::default()));
     let class = ast
         .add_class(
+            file_module(&ast),
             Class::declared(Some(Ident::new("Point", source.clone())), lowered),
             source,
         )
         .unwrap();
-    assert_eq!(ast.classes().count(), 1);
+    assert_eq!(ast.classes(file_module(&ast)).count(), 1);
     let dump = ast.dump(&LineIndex::new(text).unwrap());
     assert!(
         dump.contains(&format!(
@@ -1038,10 +1040,10 @@ fn the_dump_notes_injected_members_of_a_written_class() {
 #[test]
 fn class_building_methods_check_their_children() {
     let (_, _, mut ast) = lower_text("class A { x: I32; }\nfunction f() ~> I32 { 1 }\n");
-    let source = ast.root_provenance().clone();
+    let source = ast.provenance(file_module(&ast)).unwrap().clone();
     let (class, node) = only_class(&ast);
     let x = node.members()[0];
-    let (f, _) = ast.functions().next().unwrap();
+    let (f, _) = ast.functions(file_module(&ast)).next().unwrap();
 
     // A member that already has a parent cannot be adopted again.
     assert_eq!(
@@ -1107,7 +1109,11 @@ fn class_building_methods_check_their_children() {
         .unwrap();
     ast.begin().unwrap();
     assert_eq!(
-        ast.add_class(Class::declared(None, Vec::new()), source.clone()),
+        ast.add_class(
+            file_module(&ast),
+            Class::declared(None, Vec::new()),
+            source.clone()
+        ),
         Err(AstError::TransactionActive)
     );
     assert_eq!(
@@ -1124,18 +1130,19 @@ fn class_building_methods_check_their_children() {
     );
 
     // Classes are declarations that the edits move, remove and roll back.
-    ast.move_decl(class.into(), DeclPosition::End).unwrap();
+    ast.move_decl(class.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     assert_eq!(
-        ast.decls().collect::<Vec<_>>(),
+        ast.decls(file_module(&ast)).collect::<Vec<_>>(),
         [DeclId::Function(f), DeclId::Class(class)]
     );
     ast.remove_decl(class.into()).unwrap();
     assert_eq!(ast.parent(class), None);
-    assert_eq!(ast.classes().count(), 0);
+    assert_eq!(ast.classes(file_module(&ast)).count(), 0);
     let rolled_back = ast.roll_back().unwrap();
     assert_eq!(rolled_back.detached, &[]);
     assert_eq!(
-        ast.decls().collect::<Vec<_>>(),
+        ast.decls(file_module(&ast)).collect::<Vec<_>>(),
         [DeclId::Class(class), DeclId::Function(f)]
     );
 }
@@ -1152,8 +1159,8 @@ fn the_expressions_of_type_positions_and_splices_are_mandatory_slots() {
         panic!("a literal expected");
     };
     let spliced = tokens.splices()[0].expr();
-    let source = ast.root_provenance().clone();
-    let (_, function) = ast.functions().next().unwrap();
+    let source = ast.provenance(file_module(&ast)).unwrap().clone();
+    let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
     let return_type = function.return_type();
     let body = function.body();
 
@@ -1259,11 +1266,11 @@ fn deeply_nested_anonymous_classes_and_splices_lower() {
 
 #[test]
 fn errors_name_classes_and_fields() {
-    let mut ast = Ast::new(Provenance::Source(Span::new(
+    let mut ast = single_file(Provenance::Source(Span::new(
         SourceMap::new().add("a.bs", "").unwrap(),
         TextRange::default(),
     )));
-    let source = ast.root_provenance().clone();
+    let source = ast.provenance(file_module(&ast)).unwrap().clone();
     let ty = ast
         .alloc_type_expr(TypeExpr::Error, source.clone())
         .unwrap();
@@ -1288,4 +1295,18 @@ fn errors_name_classes_and_fields() {
         .to_string(),
         format!("an AST cannot have more than {} classes", u32::MAX)
     );
+}
+
+/// The one module of the AST of a single file.
+fn file_module(ast: &Ast) -> backseat_ast::ModuleId {
+    ast.modules().next().unwrap()
+}
+
+/// An AST with one module, with the empty path, whose root has
+/// `provenance`: the store of a single file without declarations.
+fn single_file(provenance: Provenance) -> Ast {
+    let mut ast = Ast::new();
+    ast.add_module(backseat_base::ModulePath::empty(), provenance)
+        .unwrap();
+    ast
 }

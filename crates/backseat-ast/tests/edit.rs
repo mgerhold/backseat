@@ -17,7 +17,7 @@ use backseat_ast::{
     IntValue, NodeId, Param, ParamList, Stmt, StmtId, TokenSequence, TypeExpr, lower,
 };
 use backseat_base::{LineIndex, SourceMap};
-use common::{alloc_function, call, int, provenance, roots, tail};
+use common::{alloc_function, call, file_module, int, provenance, roots, single_file, tail};
 
 /// A file with three functions: a call with two arguments, a
 /// `comptime let` with a compile-time tail, and a body without a tail.
@@ -37,7 +37,7 @@ fn program() -> Ast {
 
 /// The function of the file root named `name`.
 fn function(ast: &Ast, name: &str) -> FunctionId {
-    ast.functions()
+    ast.functions(file_module(ast))
         .find(|(_, function)| function.name().map(Ident::text) == Some(name))
         .map(|(id, _)| id)
         .unwrap()
@@ -82,7 +82,7 @@ fn a_renamed_function_keeps_its_id_subtree_and_position() {
     assert_eq!(ast.provenance(a).cloned(), provenance_before);
     assert_eq!(side_table.get(&a), Some(&"data of a"));
     assert_eq!(roots(&ast)[0], a);
-    assert_eq!(ast.parent(a), Some(NodeId::Root));
+    assert_eq!(ast.parent(a), Some(NodeId::Module(file_module(&ast))));
 }
 
 #[test]
@@ -95,7 +95,8 @@ fn a_moved_declaration_keeps_its_id_and_subtree() {
     };
     let before = dump_of_b(&ast);
 
-    ast.move_decl(b.into(), DeclPosition::End).unwrap();
+    ast.move_decl(b.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     assert_eq!(roots(&ast), [a, c, b]);
     ast.move_decl(b.into(), DeclPosition::Before(a.into()))
         .unwrap();
@@ -115,7 +116,7 @@ fn a_moved_declaration_keeps_its_id_and_subtree() {
     assert_eq!(roots(&ast), [b, c, a]);
 
     assert_eq!(dump_of_b(&ast), before);
-    assert_eq!(ast.parent(b), Some(NodeId::Root));
+    assert_eq!(ast.parent(b), Some(NodeId::Module(file_module(&ast))));
 }
 
 #[test]
@@ -151,7 +152,10 @@ fn a_replacement_has_its_own_id_and_the_detached_original_keeps_its_content() {
 
     assert_ne!(replacement, a);
     assert_eq!(roots(&ast), [replacement, b, c]);
-    assert_eq!(ast.parent(replacement), Some(NodeId::Root));
+    assert_eq!(
+        ast.parent(replacement),
+        Some(NodeId::Module(file_module(&ast)))
+    );
 
     // The original is detached but still in the store with its content.
     assert_eq!(ast.parent(a), None);
@@ -293,18 +297,22 @@ fn program_with_block() -> (Ast, ComptimeBlockId) {
 fn compile_time_blocks_are_declarations_of_the_file_root() {
     let (mut ast, block) = program_with_block();
     let [a, b, c] = roots(&ast)[..] else { panic!() };
-    let decls = |ast: &Ast| ast.decls().collect::<Vec<_>>();
+    let decls = |ast: &Ast| ast.decls(file_module(ast)).collect::<Vec<_>>();
     let expected: [DeclId; 4] = [a.into(), block.into(), b.into(), c.into()];
     assert_eq!(decls(&ast), expected);
-    assert_eq!(ast.parent(block), Some(NodeId::Root));
+    assert_eq!(ast.parent(block), Some(NodeId::Module(file_module(&ast))));
     // `functions` skips blocks and `comptime_blocks` skips functions.
     assert_eq!(roots(&ast), [a, b, c]);
-    let blocks: Vec<_> = ast.comptime_blocks().map(|(id, _)| id).collect();
+    let blocks: Vec<_> = ast
+        .comptime_blocks(file_module(&ast))
+        .map(|(id, _)| id)
+        .collect();
     assert_eq!(blocks, [block]);
     let content = ast.comptime_block(block).cloned().unwrap();
 
     // Move keeps the ID and the subtree.
-    ast.move_decl(block.into(), DeclPosition::End).unwrap();
+    ast.move_decl(block.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     let expected: [DeclId; 4] = [a.into(), b.into(), c.into(), block.into()];
     assert_eq!(decls(&ast), expected);
     assert_eq!(ast.comptime_block(block), Some(&content));
@@ -312,7 +320,7 @@ fn compile_time_blocks_are_declarations_of_the_file_root() {
     // Remove detaches it with its subtree; insert attaches it again.
     ast.remove_decl(block.into()).unwrap();
     assert_eq!(ast.parent(block), None);
-    assert_eq!(ast.comptime_blocks().count(), 0);
+    assert_eq!(ast.comptime_blocks(file_module(&ast)).count(), 0);
     assert_eq!(ast.parent(content.body()), Some(block.into()));
     ast.insert_decl(block.into(), DeclPosition::Before(a.into()))
         .unwrap();
@@ -343,7 +351,7 @@ fn compile_time_block_edits_reject_violated_preconditions() {
     };
     let before = ast.clone();
     assert_eq!(
-        ast.insert_decl(block.into(), DeclPosition::End),
+        ast.insert_decl(block.into(), DeclPosition::End(file_module(&ast))),
         Err(AstError::Attached { node: block.into() })
     );
     assert_eq!(
@@ -353,7 +361,7 @@ fn compile_time_block_edits_reject_violated_preconditions() {
         })
     );
     assert_eq!(
-        ast.move_decl(unknown.into(), DeclPosition::End),
+        ast.move_decl(unknown.into(), DeclPosition::End(file_module(&ast))),
         Err(AstError::UnknownNode {
             node: unknown.into()
         })
@@ -372,7 +380,11 @@ fn compile_time_block_edits_reject_violated_preconditions() {
     let mut committed = ast.clone();
     committed.commit().unwrap();
     assert_eq!(
-        committed.add_comptime_block(ComptimeBlock::new(body), provenance(0)),
+        committed.add_comptime_block(
+            file_module(&committed),
+            ComptimeBlock::new(body),
+            provenance(0)
+        ),
         Err(AstError::Attached { node: body.into() })
     );
 }
@@ -492,23 +504,30 @@ fn extern_declarations_are_declarations_of_the_file_root() {
     assert_eq!(ast.parent(param), Some(content.params().into()));
     let ty = ast.param(param).unwrap().ty();
     assert_eq!(ast.parent(ty), Some(param.into()));
-    assert_eq!(ast.extern_functions().count(), 0);
+    assert_eq!(ast.extern_functions(file_module(&ast)).count(), 0);
 
     // Insert, move, remove and replace like any declaration.
-    let decls = |ast: &Ast| ast.decls().collect::<Vec<_>>();
+    let decls = |ast: &Ast| ast.decls(file_module(ast)).collect::<Vec<_>>();
     ast.insert_decl(putchar.into(), DeclPosition::Before(b.into()))
         .unwrap();
     let expected: [DeclId; 4] = [a.into(), putchar.into(), b.into(), c.into()];
     assert_eq!(decls(&ast), expected);
-    assert_eq!(ast.parent(putchar), Some(NodeId::Root));
+    assert_eq!(ast.parent(putchar), Some(NodeId::Module(file_module(&ast))));
     // `functions` skips extern declarations, and `extern_functions` skips functions.
     assert_eq!(roots(&ast), [a, b, c]);
-    let externs: Vec<_> = ast.extern_functions().map(|(id, _)| id).collect();
+    let externs: Vec<_> = ast
+        .extern_functions(file_module(&ast))
+        .map(|(id, _)| id)
+        .collect();
     assert_eq!(externs, [putchar]);
-    let blocks: Vec<_> = ast.comptime_blocks().map(|(id, _)| id).collect();
+    let blocks: Vec<_> = ast
+        .comptime_blocks(file_module(&ast))
+        .map(|(id, _)| id)
+        .collect();
     assert_eq!(blocks, []);
 
-    ast.move_decl(putchar.into(), DeclPosition::End).unwrap();
+    ast.move_decl(putchar.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
     assert_eq!(decls(&ast).last(), Some(&DeclId::from(putchar)));
     ast.remove_decl(putchar.into()).unwrap();
     assert_eq!(ast.parent(putchar), None);
@@ -533,6 +552,7 @@ fn extern_declarations_are_declarations_of_the_file_root() {
 #[test]
 fn extern_declaration_and_parameter_edits_reject_violated_preconditions() {
     let mut ast = program();
+    let module = file_module(&ast);
     let putchar = alloc_extern(&mut ast, "putchar");
     let content = ast.extern_function(putchar).cloned().unwrap();
     let [param] = ast.param_list(content.params()).unwrap().params()[..] else {
@@ -555,7 +575,7 @@ fn extern_declaration_and_parameter_edits_reject_violated_preconditions() {
         })
     );
     assert_eq!(
-        ast.insert_decl(unknown_extern.into(), DeclPosition::End),
+        ast.insert_decl(unknown_extern.into(), DeclPosition::End(module)),
         Err(AstError::UnknownNode {
             node: unknown_extern.into()
         })
@@ -620,15 +640,16 @@ fn extern_declaration_and_parameter_edits_reject_violated_preconditions() {
     let built = ExternFunction::new(None, new_params, return_type, None);
     let before_add = ast.clone();
     assert_eq!(
-        ast.add_extern_function(built.clone(), provenance(0)),
+        ast.add_extern_function(module, built.clone(), provenance(0)),
         Err(AstError::TransactionActive)
     );
     assert_eq!(ast, before_add);
-    // Outside the transaction, it appends the declaration to the file root.
+    // Outside the transaction, it appends the declaration to the module.
     ast.commit().unwrap();
-    let added = ast.add_extern_function(built, provenance(0)).unwrap();
-    assert_eq!(ast.decls().last(), Some(DeclId::from(added)));
-    assert_eq!(ast.parent(added), Some(NodeId::Root));
+    let added = ast.add_extern_function(module, built, provenance(0));
+    let added = added.unwrap();
+    assert_eq!(ast.decls(module).last(), Some(DeclId::from(added)));
+    assert_eq!(ast.parent(added), Some(NodeId::Module(module)));
     assert_eq!(
         ast.rename_extern_function(added, None),
         Err(AstError::NoTransaction)
@@ -716,10 +737,11 @@ fn allocated_functions_are_detached_until_inserted() {
         .unwrap();
     ast.insert_decl(before_c.into(), DeclPosition::Before(c.into()))
         .unwrap();
-    ast.insert_decl(last.into(), DeclPosition::End).unwrap();
+    ast.insert_decl(last.into(), DeclPosition::End(file_module(&ast)))
+        .unwrap();
 
     assert_eq!(roots(&ast), [first, a, middle, b, before_c, c, last]);
-    assert_eq!(ast.parent(middle), Some(NodeId::Root));
+    assert_eq!(ast.parent(middle), Some(NodeId::Module(file_module(&ast))));
 }
 
 #[test]
@@ -748,13 +770,13 @@ fn a_removed_declaration_is_detached_and_can_be_inserted_again() {
 #[test]
 fn lowered_and_added_functions_are_attached_to_the_root() {
     let ast = program();
-    for (id, function) in ast.functions() {
-        assert_eq!(ast.parent(id), Some(NodeId::Root));
+    for (id, function) in ast.functions(file_module(&ast)) {
+        assert_eq!(ast.parent(id), Some(NodeId::Module(file_module(&ast))));
         assert_eq!(ast.parent(function.params()), Some(id.into()));
         assert_eq!(ast.parent(function.return_type()), Some(id.into()));
         assert_eq!(ast.parent(function.body()), Some(id.into()));
     }
-    assert_eq!(ast.parent(NodeId::Root), None);
+    assert_eq!(ast.parent(file_module(&ast)), None);
 
     let b = function(&ast, "b");
     let statement = first_statement(&ast, b);
@@ -859,7 +881,7 @@ fn declaration_edits_reject_violated_preconditions() {
 
     // Insert.
     assert_eq!(
-        ast.insert_decl(a.into(), DeclPosition::End),
+        ast.insert_decl(a.into(), DeclPosition::End(file_module(&ast))),
         Err(attached(a))
     );
     assert_eq!(
@@ -871,7 +893,7 @@ fn declaration_edits_reject_violated_preconditions() {
         Err(detached_error(detached))
     );
     assert_eq!(
-        ast.insert_decl(unknown, DeclPosition::End),
+        ast.insert_decl(unknown, DeclPosition::End(file_module(&ast))),
         Err(AstError::UnknownNode { node: unknown_node })
     );
     assert_eq!(
@@ -907,7 +929,7 @@ fn declaration_edits_reject_violated_preconditions() {
 
     // Move.
     assert_eq!(
-        ast.move_decl(detached.into(), DeclPosition::End),
+        ast.move_decl(detached.into(), DeclPosition::End(file_module(&ast))),
         Err(detached_error(detached))
     );
     assert_eq!(
@@ -915,7 +937,7 @@ fn declaration_edits_reject_violated_preconditions() {
         Err(detached_error(detached))
     );
     assert_eq!(
-        ast.move_decl(unknown, DeclPosition::End),
+        ast.move_decl(unknown, DeclPosition::End(file_module(&ast))),
         Err(AstError::UnknownNode { node: unknown_node })
     );
 
@@ -1236,7 +1258,7 @@ fn allocation_rejects_children_that_already_have_a_parent() {
     let mut committed = ast.clone();
     committed.commit().unwrap();
     assert_eq!(
-        committed.add_function(a_function, provenance(0)),
+        committed.add_function(file_module(&committed), a_function, provenance(0)),
         Err(attached(params.into()))
     );
     let b = function(&ast, "b");
@@ -1277,7 +1299,7 @@ fn allocation_rejects_children_that_already_have_a_parent() {
 
 #[test]
 fn errors_and_slots_describe_themselves() {
-    let expr = int(&mut Ast::new(provenance(0)), 0);
+    let expr = int(&mut single_file(provenance(0)), 0);
     let ast = program();
     let a = function(&ast, "a");
     let block = body(&ast, a);
