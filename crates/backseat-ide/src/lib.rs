@@ -13,10 +13,12 @@
 //! in Milestone 1; the syntax diagnostics now include those of the
 //! compile-time syntax of Milestones 2 and 3a, of the parameters, extern
 //! declarations and unsafe blocks of Milestone 3a.1 (decision 0017) and of
-//! the classes, paths and splices of Milestone 3b (decision 0020), and the
-//! document symbols list functions, extern declarations and classes with
-//! their fields and static functions as children, not compile-time blocks.
-//! Formatting was added in Milestone 3a.2 (decision 0018, §4):
+//! the classes, paths and splices of Milestone 3b (decision 0020) and of the
+//! imports, `export` and project files of Milestone 3c.1 (decision 0025),
+//! and the document symbols list functions, extern declarations and classes
+//! with their fields and static functions as children, not compile-time
+//! blocks and not imports. Formatting was added in Milestone 3a.2 (decision
+//! 0018, §4):
 //!
 //! - the **document store** ([`DocumentStore`]): open a document with an
 //!   identifier, a text and a version, replace its full text with a newer
@@ -45,6 +47,16 @@
 //! - **Synchronization** is full: a change replaces the whole text. There
 //!   are no incremental edits, because there is no incremental reparsing
 //!   (decision record 0007, §3).
+//! - **Kinds** ([`DocumentKind`]): a document is a source file (a module or
+//!   a single file) or a project file, `project.bs` (decision 0025, §1 and
+//!   §19). The caller chooses the kind when it opens the document
+//!   ([`DocumentStore::open_as`]; [`DocumentStore::open`] opens a source
+//!   file), and every change keeps it. A project file is parsed with
+//!   [`backseat_syntax::parse_project_file`], so its syntax diagnostics are
+//!   those of `backseat check`, it has no document symbols, and it is
+//!   formatted with [`backseat_fmt::format_project_file`]. Which documents
+//!   are project files is the caller's decision: the language server
+//!   decides it by the document's path.
 //! - **Errors** are returned, never panics: opening a document that is
 //!   already open ([`DocumentError::AlreadyOpen`]), changing, closing or
 //!   querying a document that is not open ([`DocumentError::NotOpen`]), a
@@ -102,6 +114,10 @@
 //!   symbols (owner preference on #340); a class's children are exactly its
 //!   fields and static functions. Whether nested classes become symbols is
 //!   decided with them (#343).
+//! - **Imports and `export`** (decision 0025, §19): imports are not
+//!   symbols, and neither is the `project` declaration of a project file.
+//!   An exported declaration is a symbol like any other, without a marker;
+//!   its full span starts at `export`.
 //!
 //! The spans of a symbol refer to the document's file:
 //!
@@ -110,12 +126,13 @@
 //!   (architecture §3.1), such a node starts with its first keyword and
 //!   ends with its last token, so the full span **excludes comments above
 //!   the declaration** and the whitespace around it. A function's range
-//!   runs from `function` (or a rejected `unsafe` before it) to the `}` of
-//!   its body; if the body is not closed, the function extends to the end
-//!   of the file. An extern declaration's range runs from `unsafe` (or from
-//!   `extern` if `unsafe` is missing) to the `;`, or to its last token if
-//!   the `;` is missing. A class's range runs from `class` to the `}` that
-//!   closes its body; an unclosed class ends with its last token before the
+//!   runs from `function` (or from `export` or a rejected `unsafe` before
+//!   it) to the `}` of its body; if the body is not closed, the function
+//!   extends to the end of the file. An extern declaration's range runs
+//!   from `export` or `unsafe` (or from `extern` if `unsafe` is missing) to
+//!   the `;`, or to its last token if the `;` is missing. A class's range
+//!   runs from `class` (or from `export` before it) to the `}` that closes
+//!   its body; an unclosed class ends with its last token before the
 //!   next `class` keyword at its member level, or at the end of the file
 //!   (decision 0020, §2). A field's range runs from its name (or an access
 //!   keyword before it) to its `;`, a static function's like a function's.
@@ -137,8 +154,10 @@
 //! # Formatting
 //!
 //! [`Document::format`] formats the current text of a document with
-//! [`backseat_fmt::format`], so the result is exactly the output of
-//! `backseat fmt` for the same text (decision 0008). There is one style and
+//! [`backseat_fmt::format`] (a project file with
+//! [`backseat_fmt::format_project_file`]), so the result is exactly the
+//! output of `backseat fmt` for the same text (decision 0008, amended by
+//! decision 0025, §18: imports are sorted). There is one style and
 //! nothing to configure. A document with syntax errors is formatted as well:
 //! the parts with errors are kept verbatim (decision 0008, §7). The result
 //! is either the whole new text ([`Formatting::Changed`]) or
@@ -185,6 +204,8 @@ mod document;
 mod format;
 mod symbols;
 
-pub use document::{Document, DocumentError, DocumentId, DocumentStore, DocumentVersion};
+pub use document::{
+    Document, DocumentError, DocumentId, DocumentKind, DocumentStore, DocumentVersion,
+};
 pub use format::Formatting;
 pub use symbols::{DocumentSymbol, SymbolKind};

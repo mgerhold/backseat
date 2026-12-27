@@ -204,6 +204,7 @@ dependencies = [
  "gen-lsp-types",
  "lsp-server",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 

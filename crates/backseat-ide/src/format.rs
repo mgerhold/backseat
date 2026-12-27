@@ -1,6 +1,6 @@
 //! Formatting: the text of a document as `backseat fmt` formats it.
 
-use crate::document::{Document, DocumentError};
+use crate::document::{Document, DocumentError, DocumentKind};
 
 /// The result of formatting a document ([`Document::format`]).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -25,14 +25,18 @@ impl Formatting {
     }
 }
 
-/// Formats the text of `document` with [`backseat_fmt::format`].
+/// Formats the text of `document` with [`backseat_fmt::format`], or with
+/// [`backseat_fmt::format_project_file`] for a project file.
 pub(crate) fn format_document(document: &Document) -> Result<Formatting, DocumentError> {
-    let formatted = backseat_fmt::format(document.file(), document.text()).map_err(|source| {
-        DocumentError::Format {
+    let format = match document.kind() {
+        DocumentKind::SourceFile => backseat_fmt::format,
+        DocumentKind::ProjectFile => backseat_fmt::format_project_file,
+    };
+    let formatted =
+        format(document.file(), document.text()).map_err(|source| DocumentError::Format {
             id: document.id().clone(),
             source,
-        }
-    })?;
+        })?;
     Ok(if formatted.text() == document.text() {
         Formatting::Unchanged
     } else {
