@@ -1,0 +1,12 @@
+# An initialization after a declaration (decision 0026 §1): `E0021` on `init`, with the help to move
+# it before the first declaration. It is still parsed as the module's initialization.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "an initialization must come directly after the imports"
+line = 5
+column = 1

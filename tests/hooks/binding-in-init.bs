@@ -1,0 +1,7 @@
+init {
+    comptime let handler = 1;
+}
+
+function main() ~> I32 {
+    0
+}

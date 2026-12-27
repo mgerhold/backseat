@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(\"init { comptime let x = 1; }\")"
+---
+[E0023] bindings are not supported in compile-time blocks yet @ 1:8 "comptime let"
+  label: not supported yet

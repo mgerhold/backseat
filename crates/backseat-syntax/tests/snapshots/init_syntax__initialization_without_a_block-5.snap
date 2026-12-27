@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(\"init § { }\")"
+---
+[E0014] unexpected character `§` (U+00A7) @ 1:6 "§"
+  label: not allowed outside comments

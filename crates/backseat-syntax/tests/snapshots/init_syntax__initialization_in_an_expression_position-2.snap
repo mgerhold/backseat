@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(\"comptime { init { }; }\")"
+---
+[E0021] expected an expression or `}`, found `init` @ 1:12 "init"
+  label: expected an expression or `}`

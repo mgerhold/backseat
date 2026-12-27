@@ -12,7 +12,8 @@ use backseat_base::{FileId, LineIndex, Span};
 use crate::ast::{Ast, comptime_name};
 use crate::id::{
     BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, ImportId, MemberId, ModuleId, NodeId, ParamId, ParamListId, StmtId, TypeExprId,
+    FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, ParamId, ParamListId, StmtId,
+    TypeExprId,
 };
 use crate::node::{ArgumentList, Expr, Ident, Splice, Stmt, Token, TypeExpr};
 use crate::provenance::Provenance;
@@ -32,7 +33,7 @@ pub struct ModuleDisplay<'a> {
 
 impl Ast {
     /// Returns the textual dump of the AST of a single file: the module
-    /// root and, below it, its imports and the tree of every declaration in
+    /// root and, below it, its imports, its initializations and the tree of every declaration in
     /// the order of the root, without a heading (decision 0025, §17).
     ///
     /// `lines` is the line index of the source text, from which the name
@@ -158,6 +159,8 @@ struct Pending<'ast> {
 enum Node<'ast> {
     /// An import.
     Import(ImportId),
+    /// An initialization.
+    Init(InitId),
     /// A function declaration.
     Function(FunctionId),
     /// An extern declaration.
@@ -241,6 +244,11 @@ impl<'ast> Dump<'ast> {
             label: "import",
             node: Node::Import(id),
         });
+        let inits = ast.inits(module).map(|(id, _)| Pending {
+            depth: 1,
+            label: "init",
+            node: Node::Init(id),
+        });
         let decls = ast.decls(module).map(|decl| match decl {
             DeclId::Function(id) => Pending {
                 depth: 1,
@@ -263,7 +271,7 @@ impl<'ast> Dump<'ast> {
                 node: Node::ComptimeBlock(id),
             },
         });
-        let mut stack: Vec<Pending<'_>> = imports.chain(decls).collect();
+        let mut stack: Vec<Pending<'_>> = imports.chain(inits).chain(decls).collect();
         stack.reverse();
 
         while let Some(Pending { depth, label, node }) = stack.pop() {
@@ -285,6 +293,10 @@ impl<'ast> Dump<'ast> {
                 Node::Class(id) => self.injection_note(id.into()),
                 Node::Field(id) => self.injection_note(id.into()),
                 Node::ComptimeBlock(id) => (self.notes)(id),
+                Node::Init(id) => ast
+                    .init(id)
+                    .filter(|init| init.is_duplicate())
+                    .map(|_| "(duplicate)".to_owned()),
                 Node::Import(_)
                 | Node::Keyword(_)
                 | Node::Splice(_)
@@ -382,6 +394,7 @@ impl<'ast> Dump<'ast> {
         let mut child = |label, node| children.push((label, node));
         let provenance = match node {
             Node::Import(id) => self.write_import(f, id)?,
+            Node::Init(id) => self.write_init(f, id, children)?,
             Node::Function(id) => self.write_signature_node(f, id.into(), children)?,
             Node::ExternFunction(id) => self.write_signature_node(f, id.into(), children)?,
             Node::Class(id) => self.write_class_node(f, id.into(), children)?,
@@ -471,6 +484,30 @@ impl<'ast> Dump<'ast> {
         Ok(provenance.and_then(Provenance::span))
     }
 
+    /// Writes the ID of the initialization `id`, followed in a project by
+    /// the name of its module's `init`, `shapes::init` (decision 0026, §1,
+    /// §14), appends its body to `children` and returns its provenance.
+    fn write_init(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        id: InitId,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+        let ast = self.ast;
+        write!(f, "{id}")?;
+        if let Some(path) = ast
+            .module_of(id)
+            .and_then(|module| ast.module_path(module))
+            .filter(|path| !path.is_empty())
+        {
+            write!(f, " {path}::init")?;
+        }
+        if let Some(init) = ast.init(id) {
+            children.push(("body", Node::Block(init.body())));
+        }
+        Ok(ast.provenance(id))
+    }
+
     /// Writes the ID and the details of the import `id`, its path with `::`
     /// between the segments, after `error` for an erroneous import and
     /// before `after declaration` for one after a declaration, and returns
@@ -535,6 +572,7 @@ impl<'ast> Dump<'ast> {
             }),
             NodeId::Module(_)
             | NodeId::Import(_)
+            | NodeId::Init(_)
             | NodeId::Function(_)
             | NodeId::ExternFunction(_)
             | NodeId::ComptimeBlock(_)
@@ -616,6 +654,7 @@ impl<'ast> Dump<'ast> {
             }
             NodeId::Module(_)
             | NodeId::Import(_)
+            | NodeId::Init(_)
             | NodeId::ComptimeBlock(_)
             | NodeId::Class(_)
             | NodeId::Field(_)

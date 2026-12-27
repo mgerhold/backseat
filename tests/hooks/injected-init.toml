@@ -1,0 +1,12 @@
+# An initialization in injected tokens (decision 0026 §1): `E0023` on `init`, a syntax error of the
+# injected tokens, so the `inject` call is rejected and the block rolls back with nothing inserted.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "injecting initializations is not supported yet"
+line = 3
+column = 9

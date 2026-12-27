@@ -1,0 +1,13 @@
+# A binding in an initialization (decision 0026 §2): its body is parsed as the contents of a
+# compile-time block, so a binding is `E0023`, here without the help to call a function, which an
+# initialization cannot do.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "bindings are not supported in compile-time blocks yet"
+line = 2
+column = 5

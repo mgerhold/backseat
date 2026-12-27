@@ -54,13 +54,13 @@ pub(super) struct Journal {
 }
 
 impl Journal {
-    /// Whether `node` existed before the transaction began. Module roots and
-    /// imports always did: they are added by building methods, which are
-    /// refused inside a transaction.
+    /// Whether `node` existed before the transaction began. Module roots,
+    /// imports and initializations always did: they are added by building
+    /// methods, which are refused inside a transaction.
     pub(super) const fn existed_before(&self, node: NodeId) -> bool {
         let w = &self.watermark;
         match node {
-            NodeId::Module(_) | NodeId::Import(_) => true,
+            NodeId::Module(_) | NodeId::Import(_) | NodeId::Init(_) => true,
             NodeId::Function(id) => id.index() < w.functions,
             NodeId::ExternFunction(id) => id.index() < w.extern_functions,
             NodeId::ComptimeBlock(id) => id.index() < w.comptime_blocks,

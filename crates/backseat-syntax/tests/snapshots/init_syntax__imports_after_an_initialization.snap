@@ -1,0 +1,26 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "render(\"init { }\\nimport a::b;\\n\")"
+---
+SourceFile@0..22
+  InitBlock@0..8
+    InitKw@0..4 "init"
+    Whitespace@4..5 " "
+    Block@5..8
+      LBrace@5..6 "{"
+      TokenGroup@6..7
+        Whitespace@6..7 " "
+      RBrace@7..8 "}"
+  Whitespace@8..9 "\n"
+  ImportDecl@9..21
+    ImportKw@9..15 "import"
+    Whitespace@15..16 " "
+    Ident@16..17 "a"
+    ColonColon@17..19 "::"
+    Ident@19..20 "b"
+    Semicolon@20..21 ";"
+  Whitespace@21..22 "\n"
+--- diagnostics ---
+[E0021] imports must come before the declarations of a file @ 2:1 "import"
+  label: import after a declaration
+  help: move the import before the first declaration

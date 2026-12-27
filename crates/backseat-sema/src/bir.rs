@@ -1466,6 +1466,7 @@ impl<'db> Builder<'db> {
                         NodeId::Expr(expr) => Some(self.context(expr)),
                         NodeId::Module(_)
                         | NodeId::Import(_)
+                        | NodeId::Init(_)
                         | NodeId::Function(_)
                         | NodeId::ExternFunction(_)
                         | NodeId::ComptimeBlock(_)

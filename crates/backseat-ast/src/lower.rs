@@ -10,13 +10,13 @@ use backseat_syntax::{Parse, SpanMap, SyntaxElement, SyntaxKind, SyntaxNode, Syn
 
 use crate::ast::{Ast, AstError};
 use crate::id::{
-    BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, FieldId, MemberId, ModuleId, ParamId,
-    ParamListId, StmtId, TypeExprId,
+    BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, FieldId, InitId, MemberId, ModuleId,
+    ParamId, ParamListId, StmtId, TypeExprId,
 };
 use crate::int_value::IntValue;
 use crate::node::{
     ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
-    Ident, Import, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
+    Ident, Import, Init, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
 use crate::provenance::Provenance;
 
@@ -77,7 +77,8 @@ pub fn lower_project<'parse>(
 }
 
 /// Adds a module root with the path `path` to `ast` and lowers the CST of
-/// its file into it: its imports and its declarations, in source order.
+/// its file into it: its imports, its initializations and its declarations,
+/// in source order.
 fn lower_module(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<ModuleId, AstError> {
     let source_file = parse.source_file();
     let module = ast.add_module(
@@ -91,15 +92,21 @@ fn lower_module(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<Module
         decls: Vec::new(),
         classes: Vec::new(),
     };
-    // Imports, functions, extern declarations, classes and compile-time
-    // blocks, in source order; an import after a declaration is marked.
+    // Imports, initializations, functions, extern declarations, classes
+    // and compile-time blocks, in source order; an import after a
+    // declaration or an initialization is marked, and so is every
+    // initialization after the first (decision 0026, §1).
     let mut declared = false;
+    let mut initialized = false;
     for node in source_file.syntax().children() {
         if let Some(import) = cst::ImportDecl::cast(node.clone()) {
             lowerer.import(module, &import, declared)?;
             continue;
         }
-        if let Some(function) = cst::Function::cast(node.clone()) {
+        if let Some(init) = cst::InitBlock::cast(node.clone()) {
+            lowerer.init(module, &init, initialized)?;
+            initialized = true;
+        } else if let Some(function) = cst::Function::cast(node.clone()) {
             lowerer.decl_function(&function)?;
         } else if let Some(decl) = cst::ExternDecl::cast(node.clone()) {
             lowerer.extern_decl(&decl)?;
@@ -339,6 +346,38 @@ impl Lowerer<'_> {
         let provenance = self.source(import.syntax().text_range());
         self.ast.add_import(module, node, provenance)?;
         Ok(())
+    }
+
+    /// Lowers an initialization of the file into the root of `module`
+    /// (decision 0026, §1): its body as the body of a compile-time block,
+    /// marked as a duplicate if `duplicate`.
+    fn init(
+        &mut self,
+        module: ModuleId,
+        init: &cst::InitBlock,
+        duplicate: bool,
+    ) -> Result<InitId, AstError> {
+        let syntax = init.syntax();
+        let body = if let Some(body) = init.body() {
+            self.block(&body)?
+        } else {
+            // The parser always creates the body; without one, the
+            // initialization is incomplete, like a compile-time block
+            // without a body.
+            let range = gap(syntax, None);
+            let tail = self.lower_expr(Operand::Error(range))?;
+            self.alloc_block(Vec::new(), Some(tail), range)?
+        };
+        // The parser always creates the keyword; without one, the span is
+        // empty at the start of the node.
+        let keyword = init.init_kw().map_or_else(
+            || TextRange::empty(syntax.text_range().start()),
+            |token| token.text_range(),
+        );
+        let node = Init::new(self.span(keyword), body);
+        let node = if duplicate { node.duplicate() } else { node };
+        let provenance = self.source(syntax.text_range());
+        self.ast.add_init(module, node, provenance)
     }
 
     /// The span of the `export` keyword `export` of a declaration of the

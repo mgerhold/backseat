@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(\"init { ; }\")"
+---
+[E0021] expected an expression or `}`, found `;` @ 1:8 ";"
+  label: expected an expression or `}`
+  help: remove this `;`

@@ -11,12 +11,12 @@ use backseat_base::{LineCol, LineIndex, ModulePath};
 
 use crate::id::{
     BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, ImportId, MemberId, ModuleId, NodeId, NodeKind, ParamId, ParamListId, StmtId,
-    TypeExprId,
+    FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId, ParamListId,
+    StmtId, TypeExprId,
 };
 use crate::node::{
     Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident, Import,
-    Param, ParamList, Stmt, TypeExpr,
+    Init, Param, ParamList, Stmt, TypeExpr,
 };
 use crate::provenance::Provenance;
 
@@ -182,7 +182,7 @@ impl<T> Arena<T> {
 }
 
 /// The root of one module (decision 0025, §11): its path, the provenance
-/// of its file, its imports and its declarations.
+/// of its file, its imports, its initializations and its declarations.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct ModuleRoot {
     /// The module path; empty for a single file.
@@ -191,6 +191,9 @@ struct ModuleRoot {
     provenance: Provenance,
     /// The imports, in source order.
     imports: Vec<ImportId>,
+    /// The initializations, in source order: at most one that is not a
+    /// duplicate, the first (decision 0026, §1).
+    inits: Vec<InitId>,
     /// The declarations, in order.
     items: Vec<DeclId>,
 }
@@ -209,6 +212,8 @@ pub struct Ast {
     order: Vec<ModuleId>,
     /// All imports.
     imports: Arena<Import>,
+    /// All initializations.
+    inits: Arena<Init>,
     /// All function declarations.
     functions: Arena<Function>,
     /// All extern declarations.
@@ -253,6 +258,7 @@ impl Ast {
             modules: Vec::new(),
             order: Vec::new(),
             imports: Arena::new(),
+            inits: Arena::new(),
             functions: Arena::new(),
             extern_functions: Arena::new(),
             comptime_blocks: Arena::new(),
@@ -308,6 +314,7 @@ impl Ast {
             path,
             provenance,
             imports: Vec::new(),
+            inits: Vec::new(),
             items: Vec::new(),
         });
         self.order.insert(position, id);
@@ -345,6 +352,39 @@ impl Ast {
         self.set_parent(id.into(), Some(module.into()))?;
         if let Some(root) = self.module_root_mut(module) {
             root.imports.push(id);
+        }
+        Ok(id)
+    }
+
+    /// Allocates an initialization and appends it to the initializations of
+    /// the module root `module` (decision 0026, §1).
+    ///
+    /// This is a building method, like [`Ast::add_import`]: initializations
+    /// are written in the file and have no edits (an injected one is not
+    /// supported), so it is refused inside a transaction. The root keeps
+    /// every initialization it is given, also a second one, which the
+    /// caller [marks](Init::duplicate).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TransactionActive`] inside a transaction,
+    /// [`AstError::UnknownNode`] if the module or the body does not exist,
+    /// [`AstError::Attached`] if the body already has a parent, and
+    /// [`AstError::TooManyNodes`] if the initialization arena is full.
+    pub fn add_init(
+        &mut self,
+        module: ModuleId,
+        init: Init,
+        provenance: Provenance,
+    ) -> Result<InitId, AstError> {
+        self.check_building(module)?;
+        let children = [init.body().into()];
+        self.check_children(&children)?;
+        let id = alloc(&mut self.inits, init, provenance, NodeKind::Init).map(InitId::new)?;
+        self.adopt(&children, id.into())?;
+        self.set_parent(id.into(), Some(module.into()))?;
+        if let Some(root) = self.module_root_mut(module) {
+            root.inits.push(id);
         }
         Ok(id)
     }
@@ -919,6 +959,25 @@ impl Ast {
         self.imports.get(id.index())
     }
 
+    /// The initializations of the module root `module` with their IDs, in
+    /// source order: at most one that is not a
+    /// [duplicate](Init::is_duplicate), the first; none if the module does
+    /// not exist or has none (decision 0026, §1).
+    pub fn inits(&self, module: ModuleId) -> impl Iterator<Item = (InitId, &Init)> {
+        // Every initialization of a root is an allocated node, so the
+        // lookup succeeds.
+        self.module_root(module)
+            .map_or(&[][..], |root| &root.inits)
+            .iter()
+            .filter_map(|&id| Some((id, self.inits.get(id.index())?)))
+    }
+
+    /// The initialization with the ID, or `None` if it does not exist.
+    #[must_use]
+    pub fn init(&self, id: InitId) -> Option<&Init> {
+        self.inits.get(id.index())
+    }
+
     /// The declarations of the module root `module`, functions, extern
     /// declarations, classes and compile-time blocks, in their order in the
     /// root (source order for a lowered module); none if the module does not
@@ -1170,6 +1229,7 @@ impl Ast {
         match node.into() {
             NodeId::Module(id) => self.module_root(id).map(|root| &root.provenance),
             NodeId::Import(id) => self.imports.provenance(id.index()),
+            NodeId::Init(id) => self.inits.provenance(id.index()),
             NodeId::Function(id) => self.functions.provenance(id.index()),
             NodeId::ExternFunction(id) => self.extern_functions.provenance(id.index()),
             NodeId::ComptimeBlock(id) => self.comptime_blocks.provenance(id.index()),
@@ -1207,6 +1267,7 @@ impl Ast {
         let parent = match node {
             NodeId::Module(id) => self.module_root(id).map(|_| &None),
             NodeId::Import(id) => self.imports.parent(id.index()),
+            NodeId::Init(id) => self.inits.parent(id.index()),
             NodeId::Function(id) => self.functions.parent(id.index()),
             NodeId::ExternFunction(id) => self.extern_functions.parent(id.index()),
             NodeId::ComptimeBlock(id) => self.comptime_blocks.parent(id.index()),
@@ -1233,6 +1294,7 @@ impl Ast {
         let entry = match node {
             NodeId::Module(_) => None,
             NodeId::Import(id) => self.imports.parent_mut(id.index()),
+            NodeId::Init(id) => self.inits.parent_mut(id.index()),
             NodeId::Function(id) => self.functions.parent_mut(id.index()),
             NodeId::ExternFunction(id) => self.extern_functions.parent_mut(id.index()),
             NodeId::ComptimeBlock(id) => self.comptime_blocks.parent_mut(id.index()),

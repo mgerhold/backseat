@@ -1,0 +1,9 @@
+init {
+}
+
+function main() ~> I32 {
+    0
+}
+
+init {
+}

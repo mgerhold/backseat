@@ -222,6 +222,29 @@ fn invalid_names_are_reported_once_and_left_out_with_everything_below() {
 }
 
 #[test]
+fn a_module_or_directory_named_init_is_a_keyword() {
+    // `init` is a keyword since Milestone 3c.2 (decision 0026, §1).
+    let tree = Tree::new();
+    tree.file("src/main.bs", "")
+        .file("src/init.bs", "")
+        .file("src/init/hooks.bs", "")
+        .file("src/inits.bs", "");
+    assert_eq!(
+        tree.modules(),
+        pairs(&[("inits", "src/inits.bs"), ("main", "src/main.bs")])
+    );
+    assert_eq!(
+        tree.diagnostics(),
+        [
+            "[E0064] the directory name `init` is not a valid module name; note: `init` is a \
+             keyword",
+            "[E0064] the file name `init.bs` is not a valid module name; note: `init` is a \
+             keyword",
+        ]
+    );
+}
+
+#[test]
 fn a_file_name_that_is_not_utf8_is_reported() {
     use std::os::unix::ffi::OsStrExt as _;
     let tree = Tree::new();

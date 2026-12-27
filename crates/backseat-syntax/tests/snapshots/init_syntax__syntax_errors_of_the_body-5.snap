@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(\"init { on_class_complete(f) on_class_complete(g); }\")"
+---
+[E0021] expected `;` or `}`, found `on_class_complete` @ 1:29 "on_class_complete"
+  label: expected `;` or `}`
+  help: end the statement before it with `;`

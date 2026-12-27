@@ -126,6 +126,68 @@ impl Import {
     }
 }
 
+/// The initialization of a module: `init { … }` (decision 0026, §1).
+///
+/// Like a compile-time block, it is **unnamed**: it declares no name and is
+/// not part of the module's namespace; diagnostics and dumps call it `init`,
+/// in a project the module's `init` (`shapes::init`). Its body is a
+/// [`Block`] with the statements and the optional tail expression of a
+/// compile-time block's body; which of them are registrations is decided by
+/// the semantic analysis. The node also holds the span of its `init`
+/// keyword, and whether it is a **duplicate**: a second initialization of
+/// its module, which the parser reported (`E0004`) and which registers
+/// nothing, but whose statements are still checked.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Init {
+    /// The span of the `init` keyword.
+    keyword: Span,
+    /// The body.
+    body: BlockId,
+    /// Whether it is a second initialization of its module.
+    duplicate: bool,
+}
+
+impl Init {
+    /// Creates the initialization of a module with the span of its `init`
+    /// keyword and its body.
+    #[must_use]
+    pub const fn new(keyword: Span, body: BlockId) -> Self {
+        Self {
+            keyword,
+            body,
+            duplicate: false,
+        }
+    }
+
+    /// The initialization, marked as a second one of its module.
+    #[must_use]
+    pub const fn duplicate(self) -> Self {
+        Self {
+            duplicate: true,
+            ..self
+        }
+    }
+
+    /// The span of the `init` keyword.
+    #[must_use]
+    pub const fn keyword(&self) -> Span {
+        self.keyword
+    }
+
+    /// The body.
+    #[must_use]
+    pub const fn body(&self) -> BlockId {
+        self.body
+    }
+
+    /// Whether it is a second initialization of its module (`E0004`,
+    /// reported by the parser), which registers nothing.
+    #[must_use]
+    pub const fn is_duplicate(&self) -> bool {
+        self.duplicate
+    }
+}
+
 /// A function declaration: `function name(parameters) ~> Type { body }`.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Function {

@@ -1,8 +1,8 @@
 # `function`, `comptime`, `let`, `unit`, `unsafe`, `extern`, `class`, `public`, `private`,
-# `protected`, `import` and `export` are the only keywords; other spellings of the language design,
-# such as `mutable`, and the contextual keyword `project` of `project.bs` are ordinary identifiers
-# (decision 0005 §4, decision 0009 §1, decision 0013 §6, decision 0017, Grammar, decision 0020 §2,
-# decision 0025 §1).
+# `protected`, `import`, `export` and `init` are the only keywords; other spellings of the language
+# design, such as `mutable`, and the contextual keyword `project` of `project.bs` are ordinary
+# identifiers (decision 0005 §4, decision 0009 §1, decision 0013 §6, decision 0017, Grammar,
+# decision 0020 §2, decision 0025 §1, decision 0026 §1).
 
 [compile]
 outcome = "success"

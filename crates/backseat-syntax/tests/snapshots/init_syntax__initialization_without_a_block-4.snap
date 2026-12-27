@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(\"init $(x)\")"
+---
+[E0021] unexpected `$(` @ 1:6 "$("
+  label: not inside a token sequence
+  help: a splice `$(…)` is only allowed inside a token-sequence literal

@@ -153,6 +153,7 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
             Expr::Class(class) => vec![(*class).into()],
             Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error => Vec::new(),
         },
+        NodeId::Init(id) => vec![ast.init(id).unwrap().body().into()],
         NodeId::Import(_) | NodeId::Binding(_) => Vec::new(),
     }
 }

@@ -292,6 +292,26 @@ fn dump_of_a_project_prints_every_file_under_a_heading() {
 }
 
 #[test]
+fn the_ast_dump_of_a_project_names_the_initialization_of_each_module() {
+    // In a project, the `init` line names the module's `init` (decision 0026, §1, §14; #401).
+    let workspace = Workspace::with_files(&[
+        ("shapes_demo/project.bs", "project shapes_demo;\n"),
+        (
+            "shapes_demo/src/main.bs",
+            "import census::count;\n\ninit {\n}\n\nfunction main() ~> I32 {\n    count()\n}\n",
+        ),
+        (
+            "shapes_demo/src/census.bs",
+            "init {\n    on_class_complete(count);\n}\n\nexport function count() ~> I32 {\n    42\n}\n",
+        ),
+    ]);
+    let output = workspace.backseat(&["dump", "ast", "shapes_demo"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    insta::assert_snapshot!(stdout(&output));
+}
+
+#[test]
 fn bir_and_llvm_ir_of_a_project_are_one_program_with_qualified_names() {
     let workspace = Workspace::with_files(SYMBOLS);
     for stage in ["bir", "llvm-ir"] {

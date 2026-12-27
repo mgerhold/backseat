@@ -59,10 +59,12 @@
 //!   `extern` ([`SyntaxKind::ExternKw`]), `class` ([`SyntaxKind::ClassKw`])
 //!   the access keywords `public` ([`SyntaxKind::PublicKw`]), `private`
 //!   ([`SyntaxKind::PrivateKw`]) and `protected`
-//!   ([`SyntaxKind::ProtectedKw`]), `import` ([`SyntaxKind::ImportKw`]) and
-//!   `export` ([`SyntaxKind::ExportKw`]); a token is a keyword only if its
-//!   whole text is the keyword (`comptimes`, `let_`, `units`, `classes` and
-//!   `imports` are identifiers, and so are `Type` and `Self`). `project` is
+//!   ([`SyntaxKind::ProtectedKw`]), `import` ([`SyntaxKind::ImportKw`]),
+//!   `export` ([`SyntaxKind::ExportKw`]) and `init`
+//!   ([`SyntaxKind::InitKw`], decision 0026, §1); a token is a keyword only
+//!   if its whole text is the keyword (`comptimes`, `let_`, `units`,
+//!   `classes`, `imports` and `inits` are identifiers, and so are `Type` and
+//!   `Self`). `project` is
 //!   an identifier too: only its position makes it the contextual keyword of
 //!   a `project` declaration (see [Project files](#project-files)). A lone
 //!   `_` is the separate token [`SyntaxKind::Underscore`].
@@ -149,12 +151,13 @@
 //! functions and compile-time blocks; the contents of a body stay an
 //! unresolved token group for the [expression stage](#expression-parser).
 //! The grammar is that of decision 0005, §8, as amended by decision 0013,
-//! §1, decision 0017, Grammar, decision 0020, Grammar, decision 0022, §2, and
-//! decision 0025, Grammar:
+//! §1, decision 0017, Grammar, decision 0020, Grammar, decision 0022, §2,
+//! decision 0025, Grammar, and decision 0026, Grammar:
 //!
 //! ```text
-//! source_file    = { import_decl } , { declaration } ;
+//! source_file    = { import_decl } , [ init_block ] , { declaration } ;
 //! import_decl    = "import" , IDENT , { "::" , IDENT } , ";" ;
+//! init_block     = "init" , block ;
 //! declaration    = [ "export" ] , ( function_decl | extern_decl | class_decl )
 //!                | comptime_block ;
 //! function_decl  = "function" , IDENT , parameters , "~>" , type_expr , block ;
@@ -182,7 +185,9 @@
 //! anonymous class in a type position has the member rules, except that a
 //! compile-time block among its members is not supported yet. The body of a
 //! function or compile-time block in a class is a token group, as at the top
-//! level.
+//! level. The body of an initialization is a token group as well, which the
+//! expression stage parses as the contents of a compile-time block
+//! (`block_contents`, decision 0026, §2).
 //!
 //! ## Tree shape
 //!
@@ -211,7 +216,9 @@
 //! ```
 //!
 //! A compile-time block is a [`SyntaxKind::ComptimeBlock`] node with the
-//! `comptime` keyword and a [`SyntaxKind::Block`] node like a function body.
+//! `comptime` keyword and a [`SyntaxKind::Block`] node like a function body;
+//! an initialization is a [`SyntaxKind::InitBlock`] node with the `init`
+//! keyword and a [`SyntaxKind::Block`] node.
 //! A parameter is a [`SyntaxKind::Parameter`] node in the parameter list
 //! with the name, the `:` and a type position; the `,` tokens are children
 //! of the list. A type position that is a single name is a
@@ -262,8 +269,9 @@
 //!
 //! The `export` keyword ([`SyntaxKind::ExportKw`]) is the first token of the
 //! node of the declaration it marks, a function, a class, an extern
-//! declaration, and, where it is rejected, a compile-time block, an import
-//! or a member, so the declaration's range starts at `export`. A `project`
+//! declaration, and, where it is rejected, a compile-time block, an import,
+//! an initialization or a member, so the declaration's range starts at
+//! `export`. A `project`
 //! declaration outside `project.bs` is a [`SyntaxKind::ProjectDecl`] node
 //! with its three tokens.
 //!
@@ -310,8 +318,8 @@
 //! One error produces one diagnostic:
 //!
 //! - **Stray tokens** outside declarations: the tokens up to the next
-//!   `function`, `comptime`, `unsafe`, `extern`, `class`, `import` or
-//!   `export` keyword (the synchronization points; or the end of the file)
+//!   `function`, `comptime`, `init`, `unsafe`, `extern`, `class`, `import`
+//!   or `export` keyword (the synchronization points; or the end of the file)
 //!   form one error node
 //!   with one diagnostic, "expected a declaration, found …", labeled on the
 //!   first stray token, with the help that a declaration starts with
@@ -334,7 +342,25 @@
 //!   the next `;`, which ends the import, or synchronization point form one
 //!   error node of the import. In injected tokens, an import is "imports in
 //!   injected code are not supported yet" (`E0023`) on `import`, without the
-//!   position rule.
+//!   position rule. An initialization counts as a declaration for this rule.
+//! - **Initializations** (decision 0026, §1): an initialization after the
+//!   first declaration of the file (as for imports) is reported on `init` as
+//!   "an initialization must come directly after the imports", labeled
+//!   "initialization after a declaration", with the help to move it, and
+//!   parsed as an initialization. A second one is "the module has more than
+//!   one `init`" (`E0004`), labeled "declared again here" with "first
+//!   declared here" on the first `init`, instead of the position rule, and
+//!   parsed as an initialization as well. `export` before it is
+//!   "initializations cannot be exported" (`E0023`, on `export`), and in
+//!   injected tokens it is "injecting initializations is not supported yet"
+//!   (`E0023`, on `init`), without the other two rules. An `init` without
+//!   `{` is reported like a `comptime` without `{`: "expected `{`, found …"
+//!   with the help that an initialization is a block (no help in injected
+//!   tokens), and it and the tokens up to the next synchronization point form
+//!   one error node, which is no initialization and counts for no rule
+//!   (owner answer 1 on #401). Among the members of a class, `init` is
+//!   "expected a member, found `init`", and it and its block, if one follows,
+//!   form one error node.
 //! - **`export`** (decision 0025, §8): before a function, a class or an
 //!   extern declaration it is part of the declaration. Before a
 //!   compile-time block it is "exporting compile-time blocks is not
@@ -535,7 +561,7 @@
 //!
 //! ```text
 //! body_contents   = { statement } , [ expression ] ;  (* a function body *)
-//! block_contents  = { expr_stmt } , [ expression ] ;  (* a compile-time block *)
+//! block_contents  = { expr_stmt } , [ expression ] ;  (* a compile-time block or init *)
 //! unsafe_contents = { expr_stmt } , [ expression ] ;  (* an unsafe block *)
 //! statement      = comptime_let | expr_stmt ;
 //! comptime_let   = "comptime" , "let" , IDENT , "=" , expression , ";" ;
@@ -563,7 +589,11 @@
 //! lowest precedence: its operand is the whole expression to its right, so
 //! `comptime f()()` evaluates `f()()`. The whole body of a compile-time
 //! block is a compile-time context (decision 0013, §1), and so is a type
-//! position (decision 0020, §7). The contents of a token-sequence literal
+//! position (decision 0020, §7). The body of an initialization is parsed
+//! as that of a compile-time block, with its `init` keyword as the start of
+//! the context (decision 0026, §2); a binding in it is reported without the
+//! help to call a function, which an initialization cannot do. `init` is no
+//! expression: in a body it is an unexpected token. The contents of a token-sequence literal
 //! are not part of any context: they are not parsed, except for its
 //! splices, each of which is parsed as one expression in the context of the
 //! literal (decision 0021, §4). A splice belongs to the innermost literal
@@ -984,6 +1014,7 @@
 //!
 //! | Code | Cause | Messages |
 //! | --- | --- | --- |
+//! | `E0004` | A name declared twice; in the syntax, a second initialization | "the module has more than one `init`" |
 //! | `E0014` | Unexpected character | "unexpected character …", "unexpected characters …" |
 //! | `E0015` | Malformed integer literal | "uppercase prefix …", "missing digits after …", "`_` is only allowed between digits", "leading zeros are not allowed in decimal literals…", "invalid digit … in … literal" |
 //! | `E0016` | Unterminated block comment | "unterminated block comment" |
@@ -991,9 +1022,9 @@
 //! | `E0018` | Byte order mark | "byte order mark is not allowed" |
 //! | `E0019` | Bidirectional formatting character in a comment | "bidirectional formatting character … in a comment" |
 //! | `E0020` | Identifier not in Unicode Normalization Form C | "identifier … is not in Unicode Normalization Form C" |
-//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{`, an empty splice, a malformed import path, `export` without a declaration or after `unsafe`, and a missing project name or `;` in `project.bs`), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "classes are only declared at the top level", "imports must come before the declarations of a file" |
+//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{`, an empty splice, a malformed import path, `export` without a declaration or after `unsafe`, a missing project name or `;` in `project.bs`, `init` without `{` and `init` among the members of a class), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "classes are only declared at the top level", "imports must come before the declarations of a file", "an initialization must come directly after the imports" |
 //! | `E0022` | Unclosed delimiter | "unclosed `{`" (also of a class), "unclosed token sequence", "unclosed `$(`" |
-//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported" |
+//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported", "initializations cannot be exported", "injecting initializations is not supported yet" |
 //! | `E0024` | Operator not in the operator environment | "unsupported operator …" |
 //! | `E0025` | Expression nested too deeply | "expression is nested too deeply" |
 //! | `E0037` | `comptime` inside a compile-time context (also a type position or a splice in one) | "nested `comptime` is not allowed" |

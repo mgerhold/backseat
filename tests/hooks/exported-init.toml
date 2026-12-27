@@ -1,0 +1,12 @@
+# An exported initialization (decision 0026 §1): `E0023` on `export`; the initialization is parsed
+# as if `export` were absent.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "initializations cannot be exported"
+line = 1
+column = 1
