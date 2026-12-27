@@ -1,0 +1,12 @@
+import census::count;
+import census::count;
+import main::helper;
+
+function helper() ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    count();
+    helper()
+}

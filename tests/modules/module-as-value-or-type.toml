@@ -1,0 +1,21 @@
+# A plain name never finds a module (decision 0025 §7, §21): a module named as a type is
+# `E0006` and as a value `E0005`, each with the note that `shapes` is a module.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0006"
+message = "unknown type `shapes`"
+file = "src/main.bs"
+line = 1
+column = 15
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `shapes` in this file"
+file = "src/main.bs"
+line = 6
+column = 5

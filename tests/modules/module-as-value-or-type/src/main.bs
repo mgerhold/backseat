@@ -1,0 +1,7 @@
+function f(s: shapes) ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    shapes
+}

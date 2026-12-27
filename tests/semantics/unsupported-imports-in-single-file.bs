@@ -1,0 +1,8 @@
+import shapes::*;
+import shapes::Point as P;
+import geometry::shapes;
+import shapes::Point::seen;
+
+function main() ~> I32 {
+    0
+}

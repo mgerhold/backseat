@@ -464,3 +464,68 @@ fn fmt_reports_left_out_files_and_missing_project_files() {
         "function x()~>I32{3}\n"
     );
 }
+
+/// Copies the multi-file fixture `tests/modules/<name>` (decision 0025, §16) into the workspace
+/// as `<name>`, so that its diagnostics show the stable display names `<name>/src/…`.
+fn copy_fixture(workspace: &Workspace, name: &str) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/modules")
+        .join(name);
+    let mut pending = vec![PathBuf::new()];
+    while let Some(relative) = pending.pop() {
+        for entry in std::fs::read_dir(source.join(&relative)).unwrap() {
+            let entry = entry.unwrap();
+            let path = relative.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(path);
+            } else {
+                let text = std::fs::read_to_string(entry.path()).unwrap();
+                workspace.write(&format!("{name}/{}", path.display()), &text);
+            }
+        }
+    }
+}
+
+#[test]
+fn check_renders_the_diagnostics_of_the_module_fixtures() {
+    // The rendered diagnostics of Milestone 3c.1 (#394) for the fixtures that pin them: `E0041`
+    // (a circular compile-time dependency between modules) with labels in two files and the
+    // chain note; `E0066` (no such module or declaration), `E0067` (a declaration that is not
+    // exported) with its label in the other module, and `E0004` (an import against a
+    // declaration); `E0068` (an ambiguous first segment) with its notes; and `E0001` (no
+    // `main`) in a project without `src/main.bs`. `build` reports the same.
+    for name in [
+        "cross-module-cycle",
+        "imports-and-names",
+        "ambiguous-first-segment",
+        "missing-entry-point",
+    ] {
+        let workspace = Workspace::with_files(&[]);
+        copy_fixture(&workspace, name);
+        let error = assert_failure(&workspace.backseat(&["check", name]));
+        insta::assert_snapshot!(format!("check_{name}"), error);
+        let build = assert_failure(&workspace.backseat(&["build", name]));
+        assert_eq!(build, error, "{name}");
+    }
+}
+
+#[test]
+fn check_renders_the_diagnostics_without_location() {
+    // `E0064` (a file or directory below `src/` whose name is not a valid module name), each
+    // with its reason and, where one follows, a new name, and `E0062` (no `project.bs` where a
+    // project is expected). The valid module `main` is still checked.
+    let workspace = Workspace::with_files(&[
+        ("demo/project.bs", "project demo;\n"),
+        ("demo/src/main.bs", "function main() ~> I32 {\n    0\n}\n"),
+        ("demo/src/Shapes.bs", ""),
+        ("demo/src/my-shapes.bs", ""),
+        ("demo/src/import.bs", ""),
+        ("demo/src/My Shapes/a.bs", ""),
+        ("demo/src/super/b.bs", ""),
+        ("empty/README.md", ""),
+    ]);
+    let error = assert_failure(&workspace.backseat(&["check", "demo"]));
+    insta::assert_snapshot!("check_e0064", error);
+    let error = assert_failure(&workspace.backseat(&["check", "empty"]));
+    insta::assert_snapshot!("check_e0062", error);
+}

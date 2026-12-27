@@ -1,0 +1,11 @@
+import nowhere::count;
+import shapes::Pointt;
+
+function f(p: Pointt) ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    count();
+    Pointt::seen()
+}

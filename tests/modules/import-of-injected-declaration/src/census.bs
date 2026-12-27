@@ -1,0 +1,7 @@
+comptime {
+    inject(`{
+        function made() ~> I32 {
+            1
+        }
+    }`);
+}

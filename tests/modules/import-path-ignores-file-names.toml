@@ -1,0 +1,9 @@
+# The example "An ambiguous first segment" of decision 0025 with an import instead of the path
+# `shapes::size()`: an import's path never consults the file's names, so the function `shapes`
+# beside `import shapes::size;` is no ambiguity (§7). Built, run and interpreted.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 3

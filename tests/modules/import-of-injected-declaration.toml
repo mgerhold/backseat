@@ -1,0 +1,15 @@
+# An import of a function that a block of another module injected (decision 0025 §8, §21):
+# injected declarations cannot be exported, so the import is `E0067` with the note that names the
+# injecting block instead of the help to add `export`; the imported name is then unknown, and
+# its use adds no diagnostic.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0067"
+message = "function `made` of module `census` is not exported"
+file = "src/main.bs"
+line = 1
+column = 16

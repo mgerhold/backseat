@@ -1,0 +1,35 @@
+# The example "Unsupported forms" of decision 0025 in a single file: the glob and the alias keep
+# their syntax errors (`E0023`, and no `E0065` for an import with a syntax error), and the import
+# of a module and of a class member are `E0065` at column 1, as there is no project to look them
+# up in.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "glob imports are not supported yet"
+line = 1
+column = 16
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "import aliases are not supported yet"
+line = 2
+column = 22
+
+[[diagnostics]]
+severity = "error"
+code = "E0065"
+message = "imports are not available in a single file"
+line = 3
+column = 1
+
+[[diagnostics]]
+severity = "error"
+code = "E0065"
+message = "imports are not available in a single file"
+line = 4
+column = 1
