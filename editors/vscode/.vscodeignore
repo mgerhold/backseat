@@ -6,3 +6,4 @@ out/test/**
 **/*.ts
 tsconfig.json
 eslint.config.mjs
+icons/backseat-icon.svg
