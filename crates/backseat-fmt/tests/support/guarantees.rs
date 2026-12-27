@@ -41,6 +41,37 @@ fn significant_tokens(text: &str) -> Vec<(SyntaxKind, String)> {
         .collect()
 }
 
+/// Whether `text` contains the keyword `import`.
+fn has_import(text: &str) -> bool {
+    tokens(text)
+        .iter()
+        .any(|(kind, _)| *kind == SyntaxKind::ImportKw)
+}
+
+/// `tokens` with every import, from `import` to its `;`, moved to the end, the imports sorted:
+/// equal for two texts whose tokens differ only in the order of their imports.
+fn without_import_order(tokens: Vec<(SyntaxKind, String)>) -> Vec<(SyntaxKind, String)> {
+    let mut rest = Vec::new();
+    let mut imports: Vec<Vec<(SyntaxKind, String)>> = Vec::new();
+    let mut in_import = false;
+    for token in tokens {
+        if token.0 == SyntaxKind::ImportKw {
+            imports.push(Vec::new());
+            in_import = true;
+        }
+        if in_import {
+            let ends = token.0 == SyntaxKind::Semicolon;
+            imports.last_mut().unwrap().push(token);
+            in_import = !ends;
+        } else {
+            rest.push(token);
+        }
+    }
+    imports.sort();
+    rest.extend(imports.into_iter().flatten());
+    rest
+}
+
 /// The comment texts of `text`, normalized as in decision 0008, §9.3.
 fn comments(text: &str) -> Vec<String> {
     tokens(text)
@@ -163,18 +194,23 @@ pub(crate) fn assert_guarantees(input: &str) -> String {
         "not idempotent for input:\n{input:?}"
     );
 
-    // 2. Non-trivia tokens, modulo trailing commas.
+    // 2. Non-trivia tokens, modulo trailing commas and the order of imports (decision 0025,
+    // §18).
     assert_eq!(
-        significant_tokens(output),
-        significant_tokens(input),
+        without_import_order(significant_tokens(output)),
+        without_import_order(significant_tokens(input)),
         "tokens changed for input:\n{input:?}"
     );
     assert_added_commas_end_lines(output, &second);
 
-    // 3. Comments.
+    // 3. Comments, in order unless imports were sorted (comments move with their imports).
+    let (mut output_comments, mut input_comments) = (comments(output), comments(input));
+    if output_comments != input_comments && has_import(input) {
+        output_comments.sort();
+        input_comments.sort();
+    }
     assert_eq!(
-        comments(output),
-        comments(input),
+        output_comments, input_comments,
         "comments changed for input:\n{input:?}"
     );
 

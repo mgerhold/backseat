@@ -273,10 +273,11 @@ cases! {
     class_members_with_comments:
         "function f() ~> TokenSequence { `{ // fields\n a: I32;\n\n\n b: I32; comptime { } }` }"
         => "function f() ~> TokenSequence {\n    `{\n        // fields\n        a: I32;\n\n        b: I32;\n\n        comptime { }\n    }`\n}\n";
-    /// Contents with an import, which is not formatted yet, are kept as written (#386).
-    import_in_a_literal_is_kept:
-        "comptime {\n    inject(`{\n        import shapes::Point;\n    }`);\n}\n"
-        => "comptime {\n    inject(`{\n        import shapes::Point;\n    }`);\n}\n";
+    /// Imports in a literal are formatted and sorted like those of a file (decision 0025, §18;
+    /// #393 replaces the rule of #386 that kept such contents as written).
+    imports_in_a_literal_are_formatted:
+        "comptime {\n    inject(`{\n        import shapes :: Point ;import census::count;\n    }`);\n}\n"
+        => "comptime {\n    inject(`{\n        import census::count;\n        import shapes::Point;\n    }`);\n}\n";
     /// An exported declaration in a literal is formatted.
     exported_declaration_in_a_literal:
         "function f() ~> TokenSequence { `{ export   function g() ~> I32 { 1 } }` }"
