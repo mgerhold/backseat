@@ -752,6 +752,125 @@ function main() ~> I32 {
     );
 }
 
+/// A module `shapes` with a factory, a function that does not return
+/// `Type`, a class with a static function and an extern function.
+const MEMOIZE_SHAPES: &str = "export function Box(T: Type) ~> Type {
+    class {
+        value: T;
+    }
+}
+
+export function answer() ~> I32 {
+    42
+}
+
+export class Point {
+    x: I32;
+
+    function Make() ~> Type {
+        Point
+    }
+}
+
+export unsafe extern function abs(x: I32) ~> I32;
+";
+
+#[test]
+fn a_module_qualified_factory_is_memoized_like_an_imported_one() {
+    // Regression test for #443: the argument was only accepted as a plain
+    // name, so BIR lowering failed with `E0034` (internal compiler error).
+    let analyzed = Analyzed::new(&[
+        (
+            "main",
+            "import shapes::Box;
+
+comptime {
+    Memoize(shapes::Box)(I32);
+}
+
+function main() ~> I32 {
+    comptime let Shared = Memoize(shapes::Box);
+    comptime same_type(Shared(I32), Memoize(Box)(I32))
+}
+",
+        ),
+        ("shapes", MEMOIZE_SHAPES),
+    ]);
+    analyzed.assert_builds();
+    assert_eq!(
+        analyzed
+            .db
+            .interpret(analyzed.db.entry_function().unwrap().unwrap()),
+        Ok(Ok(backseat_sema::Value::I32(1)))
+    );
+}
+
+#[test]
+fn module_qualified_arguments_of_memoize_are_checked_like_names() {
+    // Before #443 type checking accepted each of these arguments, and BIR
+    // lowering then failed with `E0034` (internal compiler error).
+    let analyzed = Analyzed::new(&[
+        (
+            "main",
+            "function main() ~> I32 {
+    comptime let A = Memoize(shapes::answer);
+    comptime let B = Memoize(shapes::Point);
+    comptime let C = Memoize(shapes::abs);
+    comptime let D = Memoize(Memoize(shapes::Box));
+    comptime let E = Memoize(shapes::Point::Make);
+    0
+}
+",
+        ),
+        ("shapes", MEMOIZE_SHAPES),
+    ]);
+    assert_eq!(
+        analyzed.pinned(),
+        [
+            pin(
+                "src/main.bs",
+                2,
+                30,
+                "E0060",
+                "function `shapes::answer` cannot be memoized: it does not return `Type`"
+            ),
+            pin(
+                "src/main.bs",
+                3,
+                30,
+                "E0060",
+                "the argument of `Memoize` must name a function"
+            ),
+            pin(
+                "src/main.bs",
+                4,
+                30,
+                "E0060",
+                "function `abs` cannot be memoized: it does not return `Type`"
+            ),
+            pin(
+                "src/main.bs",
+                5,
+                30,
+                "E0060",
+                "a memoized factory cannot be memoized again"
+            ),
+            pin(
+                "src/main.bs",
+                6,
+                30,
+                "E0023",
+                "paths that are not called are not supported yet"
+            ),
+        ]
+    );
+    let memoized_again = analyzed.diagnostics().get(3).unwrap();
+    assert_eq!(
+        memoized_again.help(),
+        ["memoize the function itself: `Memoize(shapes::Box)`"]
+    );
+}
+
 #[test]
 fn only_static_function_paths_on_a_type_must_be_called() {
     let analyzed = Analyzed::new(&[

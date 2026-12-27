@@ -1,0 +1,7 @@
+# A factory named by its module path as the argument of `Memoize` (#443), in a compile-time block
+# and through a binding, shares its types with the factory named by an import.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

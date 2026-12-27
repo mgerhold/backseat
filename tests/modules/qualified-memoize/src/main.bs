@@ -1,0 +1,14 @@
+import shapes::Box;
+
+comptime {
+    Memoize(shapes::Box)(I32);
+}
+
+class Holder {
+    boxed: Memoize(Box)(I32);
+}
+
+function main() ~> I32 {
+    comptime let Shared = Memoize(shapes::Box);
+    comptime same_type(Shared(I32), FieldType(Holder, 0))
+}
