@@ -28,7 +28,7 @@ Rules marked **provisional** apply to Milestone 1 only. They are expected to be 
 
 Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https://github.com/mgerhold/backseat/issues/241), approved by the project owner 2026-12-20): parameters `name: Type`, extern declarations `unsafe extern function …;` and `unsafe { … }` blocks of Milestone 3a.1. `unsafe` and `extern` become keywords ([§4](#4-keywords)), `Punct(:)` separates a parameter's name and type ([§7](#7-punctuation-and-symbol-characters)), the grammar gains parameters, extern declarations and unsafe blocks, and "parameters are not supported yet" is removed ([§8](#8-grammar)); `unsafe` and `extern` become synchronization points of the structural parser ([§10](#10-stage-split-and-core-operator-environment)). The other rules of this record stay valid.
 
-Amended 2026-12-27 (by [decision 0026](0026-initialization-hooks-and-edit-ownership.md), [#377](https://github.com/mgerhold/backseat/issues/377), *proposed*, pending the project owner's approval): `init` becomes a keyword ([§4](#4-keywords); [decision 0026 §1](0026-initialization-hooks-and-edit-ownership.md#1-the-initialization)).
+Amended 2026-12-27 (by [decision 0026](0026-initialization-hooks-and-edit-ownership.md), [#377](https://github.com/mgerhold/backseat/issues/377), *accepted* 2026-12-27): `init` becomes a keyword ([§4](#4-keywords); [decision 0026 §1](0026-initialization-hooks-and-edit-ownership.md#1-the-initialization)).
 
 ## Context
 
@@ -125,7 +125,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - *Milestone 3a.1:* [decision 0017](0017-first-output-slice.md#grammar) reserves `unsafe` and `extern`.
 - *Milestone 3b:* [decision 0020](0020-classes-and-type-values.md#2-parsing-and-recovery) reserves `class`, `public`, `private` and `protected`.
 - *Milestone 3c.1* (accepted 2026-12-27): [decision 0025](0025-modules-imports-and-the-scheduler.md#1-the-project-file) reserves `import` and `export`; `project` is only a contextual keyword of `project.bs` and stays an ordinary identifier elsewhere.
-- *Milestone 3c.2* (proposed 2026-12-27): [decision 0026](0026-initialization-hooks-and-edit-ownership.md#1-the-initialization) reserves `init`.
+- *Milestone 3c.2* (accepted 2026-12-27): [decision 0026](0026-initialization-hooks-and-edit-ownership.md#1-the-initialization) reserves `init`.
 
 ### 5. `I32`
 

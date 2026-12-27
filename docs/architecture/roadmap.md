@@ -421,7 +421,7 @@ Glob imports, aliases, relative paths and re-exports; restrictions on which modu
 
 #### Deliverables
 
-- At most one `init { … }` per module (provisional spelling); all initializations run before any module is constructed, in a fixed order, and may only register hooks: no injection, no capabilities. *Proposed 2026-12-27 by [decision 0026](../decisions/0026-initialization-hooks-and-edit-ownership.md#2-what-an-initialization-contains):* `init` stands directly after the imports and contains only registration statements, checked statically before construction; nothing in it runs.
+- At most one `init { … }` per module (provisional spelling); all initializations run before any module is constructed, in a fixed order, and may only register hooks: no injection, no capabilities. *Accepted 2026-12-27 with [decision 0026](../decisions/0026-initialization-hooks-and-edit-ownership.md#2-what-an-initialization-contains):* `init` stands directly after the imports and contains only registration statements, checked statically before construction; nothing in it runs.
 - One lifecycle event, "class complete", raised after a class's written members and blocks; handlers `(T: Type) ~> Unit` registered in `init` and in module-level blocks for the module's own classes, run in registration order, each in its own transaction, and may inject members into the class.
 - Edit ownership as a rule of the host: a block edits only its own module, a hook only the module that registered it; Finalized modules reject edits.
 - Provenance of members injected by hooks.
