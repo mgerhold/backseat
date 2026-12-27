@@ -251,7 +251,7 @@ The archive has the layout of [decision 0030 §4](../decisions/0030-distributabl
   extra-trusted-public-keys = backseat.cachix.org-1:SIdwoawqLizK3JXwFCfzW7wtolwOXoasyjvcHeFfW9w=
   ```
 
-  Without it, or after a nixpkgs or LLVM update that the cache does not have yet, the build compiles static LLVM and LLD locally.
+  Without it, or after a nixpkgs or LLVM update that the cache does not have yet, the build compiles static LLVM and LLD locally. On a GitHub-hosted runner that takes about 50 minutes (measured for LLVM 23.1.6); `dist.yml` then pushes the results, and later runs substitute them within a minute.
 
 ## 5. CLI and developer-facing tooling
 

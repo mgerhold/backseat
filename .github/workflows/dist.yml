@@ -3,7 +3,7 @@ name: Compiler archive
 # Builds the release archive of the compiler, the flake output `backseat-dist` (decision 0030 §7,
 # §10), and checks it. Static LLVM and LLD are not in cache.nixos.org: this workflow reads them
 # from the public Cachix cache `backseat` and pushes what it builds there, so that only the first
-# build after a nixpkgs or LLVM update compiles them (several hours). It is not a required check
+# build after a nixpkgs or LLVM update compiles them (about 50 minutes). It is not a required check
 # of the ruleset on `main`, so that such a rebuild never blocks unrelated merges.
 
 on:
@@ -38,9 +38,9 @@ jobs:
   dist:
     name: Build compiler archive
     runs-on: ubuntu-latest
-    # The limit of GitHub-hosted runners. A cold build compiles static LLVM and LLD; the cache
-    # keeps every finished derivation, so even a run that hits the limit makes the next one
-    # shorter.
+    # The limit of GitHub-hosted runners. A cold build compiles static LLVM and LLD (about 50
+    # minutes); the cache keeps every finished derivation, so even a run that hits the limit
+    # makes the next one shorter.
     timeout-minutes: 360
 
     steps:
