@@ -1,0 +1,68 @@
+// SYNTAX TEST "source.backseat" "imports, export, project declarations and qualified names"
+
+import shapes::Point;
+// <------ keyword.control.import.backseat
+//     ^^^^^^ - entity
+//     ^^^^^^ - support
+//           ^^ keyword.operator.path.backseat
+//             ^^^^^ - entity
+import geometry::shapes::area;
+// <------ keyword.control.import.backseat
+//     ^^^^^^^^ - entity
+//               ^^^^^^ - entity
+//                       ^^^^ - entity
+
+export function count() ~> I32 {
+// <------ keyword.control.export.backseat
+//     ^^^^^^^^ storage.type.function.backseat
+//              ^^^^^ entity.name.function.backseat
+    geometry::shapes::area()
+//  ^^^^^^^^ - entity
+//          ^^ keyword.operator.path.backseat
+//            ^^^^^^ - entity
+//                    ^^^^ - entity
+}
+
+export class Box {
+// <------ keyword.control.export.backseat
+//     ^^^^^ storage.type.class.backseat
+//           ^^^ entity.name.type.class.backseat
+    p: shapes::Point;
+//     ^^^^^^ - entity
+}
+
+export unsafe extern function putchar(c: I32) ~> I32;
+// <------ keyword.control.export.backseat
+//     ^^^^^^ keyword.other.backseat
+
+// The declaration of `project.bs`, recognized by its shape at the start of a line.
+project shapes_demo;
+// <------- keyword.other.project.backseat
+//      ^^^^^^^^^^^ - keyword
+project  demo2 ;
+// <------- keyword.other.project.backseat
+
+// Elsewhere, `project` is an ordinary name.
+function project() ~> I32 {
+//       ^^^^^^^ entity.name.function.backseat
+//       ^^^^^^^ - keyword
+    project
+//  ^^^^^^^ - keyword
+}
+project(1);
+// <------- - keyword
+project x y;
+// <------- - keyword
+    project indented;
+//  ^^^^^^^ - keyword
+let project = 1; x project y;
+//  ^^^^^^^ - keyword
+//                 ^^^^^^^ - keyword
+
+// Keywords are whole tokens.
+imports exported exporter reimport projects;
+// <------- - keyword
+//      ^^^^^^^^ - keyword
+//               ^^^^^^^^ - keyword
+//                        ^^^^^^^^ - keyword
+//                                 ^^^^^^^^ - keyword

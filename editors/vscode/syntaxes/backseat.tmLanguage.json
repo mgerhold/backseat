@@ -6,6 +6,7 @@
     { "include": "#token-sequence" },
     { "include": "#function-declaration" },
     { "include": "#class-declaration" },
+    { "include": "#project-declaration" },
     { "include": "#keywords" },
     { "include": "#unit" },
     { "include": "#self" },
@@ -90,8 +91,24 @@
         "2": { "name": "entity.name.type.class.backseat" }
       }
     },
+    "project-declaration": {
+      "comment": "`project` is a keyword only in the declaration `project <name>;` of `project.bs` (decision 0025, §1 and §19). A grammar cannot see the file name, so the shape is recognized at the start of a line in every file; elsewhere the parser reports it as `E0063`, and `project` used as an ordinary name stays unscoped.",
+      "match": "^(project)(?=\\s+[_\\p{XID_Start}]\\p{XID_Continue}*\\s*;)",
+      "captures": {
+        "1": { "name": "keyword.other.project.backseat" }
+      }
+    },
     "keywords": {
       "patterns": [
+        {
+          "comment": "Imports and exports (decision 0025, §6 and §8). The module segments of a path such as `shapes::Point` get no scope of their own.",
+          "name": "keyword.control.import.backseat",
+          "match": "(?<!\\p{XID_Continue})import(?!\\p{XID_Continue})"
+        },
+        {
+          "name": "keyword.control.export.backseat",
+          "match": "(?<!\\p{XID_Continue})export(?!\\p{XID_Continue})"
+        },
         {
           "name": "storage.type.function.backseat",
           "match": "(?<!\\p{XID_Continue})function(?!\\p{XID_Continue})"
