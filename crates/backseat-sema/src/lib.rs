@@ -817,7 +817,10 @@
 //! - **`Memoize`** (§8, #338): `Memoize(Box)` has the compile-time-only type
 //!   `Memoize(Box)`, which names the factory; its argument must name a
 //!   function that returns `Type` and whose parameters are `Type` or `I32`,
-//!   otherwise it is `E0060` (a path is `E0023` only). A call of a memoized
+//!   otherwise it is `E0060`. A module-qualified path that names a
+//!   declaration is a name of it (`Memoize(shapes::Box)`, decision
+//!   0025-modules-imports-and-the-scheduler, §7, #443); any other path is
+//!   `E0023` only. A call of a memoized
 //!   factory, directly or through a `comptime let` binding (no `E0040`), is
 //!   checked against the factory and returns `Type`; in BIR it is the
 //!   intrinsic `Memoize` with the factory as its first operand. The memo

@@ -5,9 +5,12 @@
 //!
 //! The argument must be a name that resolves directly to a declared
 //! function whose return type is `Type` and whose parameters all have type
-//! `Type` or `I32`. A path as the argument is `E0023` only (a path that is
-//! not called, decision 0020-classes-and-type-values, §8; owner preference
-//! 1 on #338), so static functions cannot be memoized yet.
+//! `Type` or `I32`. A module-qualified path that names a declaration counts
+//! as a name of it (`Memoize(shapes::Box)`, decision
+//! 0025-modules-imports-and-the-scheduler, §7). Any other path as the
+//! argument is `E0023` only (a path that is not called, decision
+//! 0020-classes-and-type-values, §8; owner preference 1 on #338), so static
+//! functions cannot be memoized yet.
 
 use backseat_ast::{ArgumentList, Expr, ExprId, FunctionId, Param};
 use backseat_base::Span;
@@ -37,12 +40,24 @@ pub(crate) fn memoized_factory(db: &Database, args: &ArgumentList) -> Option<Fun
     let [arg] = args.as_slice() else {
         return None;
     };
-    if args.is_malformed() || !matches!(db.program_now().expr(*arg), Some(Expr::Name(_))) {
+    if args.is_malformed() || !is_name(db, *arg) {
         return None;
     }
     match db.resolve_name_now(*arg) {
         Some(Definition::Function(function)) if is_memoizable(db, function) => Some(function),
         _ => None,
+    }
+}
+
+/// Whether the expression `expr` is a name: a name expression, or a
+/// module-qualified path that names a declaration, which denotes it as a
+/// plain name of it would (decision 0025-modules-imports-and-the-scheduler,
+/// §7).
+fn is_name(db: &Database, expr: ExprId) -> bool {
+    match db.program_now().expr(expr) {
+        Some(Expr::Name(_)) => true,
+        Some(Expr::Path { .. }) => db.body_scopes().qualified_definition(expr).is_some(),
+        Some(_) | None => false,
     }
 }
 
@@ -68,8 +83,9 @@ pub(crate) fn is_memoizable(db: &Database, function: FunctionId) -> bool {
 /// argument that is not a memoizable factory (`E0060`).
 ///
 /// Nothing is reported for a [malformed](ArgumentList::is_malformed)
-/// argument list, for an argument of the error type, or for a path, which
-/// is reported as a path that is not called (`E0023`).
+/// argument list, for an argument of the error type, or for a path that
+/// names no declaration, which reports its own problem: a path that is not
+/// called (`E0023`), or an error of a module-qualified path.
 pub(crate) fn check_arguments(
     db: &Database,
     args: &ArgumentList,
@@ -94,8 +110,8 @@ pub(crate) fn check_arguments(
 fn argument_problem(db: &Database, arg: ExprId) -> Option<Diagnostic> {
     let span = node_span(db, arg.into());
     let ty = match db.program_now().expr(arg)? {
-        Expr::Path { .. } => return None,
-        Expr::Name(_) => match db.resolve_name_now(arg)? {
+        Expr::Path { .. } if !is_name(db, arg) => return None,
+        Expr::Name(_) | Expr::Path { .. } => match db.resolve_name_now(arg)? {
             Definition::Function(function) => return function_problem(db, function, span),
             Definition::ExternFunction(_) => {
                 let ty = db.type_of_now(arg)?;
