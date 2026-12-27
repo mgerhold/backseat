@@ -35,7 +35,7 @@ use crate::imports::Imports;
 use crate::inject;
 use crate::instance::{CreatedFunctions, Markers, Printed};
 use crate::kept;
-use crate::module::AllModules;
+use crate::module::{AllModules, ModuleOf};
 use crate::naming;
 use crate::project::{ModuleTree, Project, ProjectModule};
 use crate::resolve::{self, node_span};
@@ -1873,7 +1873,26 @@ impl Database {
     /// a node of neither.
     pub(crate) fn module_of_node(&self, node: impl Into<NodeId>) -> Option<ModuleId> {
         let node = node.into();
-        self.program_now().module_of(node).or_else(|| {
+        self.attached_or_file(self.program_now().module_of(node), node)
+    }
+
+    /// The same as [`module_of_node`](Self::module_of_node), with the
+    /// module roots found through `modules`, which remembers them for the
+    /// program as it stands now.
+    pub(crate) fn module_of_node_in(
+        &self,
+        modules: &ModuleOf,
+        node: impl Into<NodeId>,
+    ) -> Option<ModuleId> {
+        let node = node.into();
+        self.attached_or_file(modules.module_of(self.program_now(), node), node)
+    }
+
+    /// `attached`, the module whose root the node `node` of the program as
+    /// it stands is attached to, or else the module of the file of its
+    /// span.
+    fn attached_or_file(&self, attached: Option<ModuleId>, node: NodeId) -> Option<ModuleId> {
+        attached.or_else(|| {
             let span = self.program_now().provenance(node)?.span()?;
             self.module_of_file(span.file())
         })

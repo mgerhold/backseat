@@ -27,7 +27,7 @@
 //! further diagnostics (§21, "Cascades"). In single-file mode there are no
 //! modules, and no path is module-qualified.
 
-use backseat_ast::{Ast, DeclId, Expr, ExprId, ImportId, NodeId, TypeExpr};
+use backseat_ast::{Ast, DeclId, Expr, ExprId, ImportId, ModuleId, NodeId, TypeExpr};
 use backseat_base::{ModulePath, Span};
 use backseat_diagnostics::Diagnostic;
 
@@ -100,10 +100,12 @@ fn chain(ast: &Ast, outer: ExprId) -> Option<(Vec<ExprId>, &str, NodeId)> {
 /// path out, or `None` if `outer` is not module-qualified.
 ///
 /// `candidate` looks up the first segment among the names of the file at
-/// the node of the first segment.
+/// the node of the first segment; `own` is the module of `outer`
+/// ([`Database::module_of_node`]).
 pub(crate) fn resolve(
     db: &Database,
     outer: ExprId,
+    own: Option<ModuleId>,
     candidate: &dyn Fn(&str, NodeId) -> Option<Candidate>,
 ) -> Option<Vec<(ExprId, Qualified)>> {
     let tree = db.tree();
@@ -144,9 +146,7 @@ pub(crate) fn resolve(
         (Some(_) | None, false) => return None,
         (None, true) => {}
     }
-    let own = db
-        .module_of_node(outer)
-        .and_then(|module| db.ast().module_path(module).cloned());
+    let own_path = own.and_then(|module| db.ast().module_path(module).cloned());
     let mut at = ModulePath::new([first]);
     let outermost = chain.len().saturating_sub(1);
     for (index, &path) in chain.iter().enumerate() {
@@ -163,11 +163,10 @@ pub(crate) fn resolve(
         };
         let text = name.text();
         let span = name.provenance().span();
-        let step = if Some(&at) == own.as_ref() && !tree.has_child(&at, text) {
+        let step = if Some(&at) == own_path.as_ref() && !tree.has_child(&at, text) {
             // One's own module: every declaration, injected and private
             // ones included (owner R9.11).
-            db.module_of_node(outer)
-                .and_then(|module| db.declaration_now(module, text))
+            own.and_then(|module| db.declaration_now(module, text))
                 .map_or(Step::Missing, Step::Decl)
         } else {
             segment(tree, db.ast(), &at, text)
@@ -178,7 +177,7 @@ pub(crate) fn resolve(
                 at = path_to;
             }
             Step::Decl(decl) => {
-                let checked = Some(&at) == own.as_ref() || is_exported(db.ast(), decl);
+                let checked = Some(&at) == own_path.as_ref() || is_exported(db.ast(), decl);
                 let Some(definition) = definition(decl).filter(|_| checked) else {
                     poison(
                         &mut resolved,

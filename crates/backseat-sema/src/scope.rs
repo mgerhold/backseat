@@ -14,7 +14,7 @@ use backseat_ast::{
 use crate::builtins;
 use crate::database::{Database, Definition};
 use crate::evaluation::EvaluationSite;
-use crate::module::AllModules;
+use crate::module::{AllModules, ModuleOf};
 use crate::qualified::{Candidate, Qualified};
 use crate::ty::Callable;
 use crate::walk::{ExprWalk, WalkEvent};
@@ -651,12 +651,23 @@ impl BodyScopes {
     /// Resolves the names of all function bodies, static functions, field
     /// types and compile-time blocks of the database's input.
     pub(crate) fn build(db: &Database) -> Self {
+        // The program does not change while the scopes are built, so one
+        // memo finds the module of every name in time linear in the size of
+        // the program (#422).
+        Self::build_with(db, &ModuleOf::default())
+    }
+
+    /// Builds the scopes like [`build`](Self::build), with the modules of
+    /// the nodes found through `modules`.
+    fn build_with(db: &Database, modules: &ModuleOf) -> Self {
         let ast = db.program_now();
         let mut scopes = Self::default();
         for decl in ast.all_decls() {
             match decl {
-                DeclId::Function(id) => scopes.function(db, id, None),
-                DeclId::ExternFunction(id) => scopes.header(db, Callable::Extern(id), None),
+                DeclId::Function(id) => scopes.function(db, modules, id, None),
+                DeclId::ExternFunction(id) => {
+                    scopes.header(db, modules, Callable::Extern(id), None);
+                }
                 DeclId::Class(class) => {
                     let Some(node) = ast.class(class).filter(|class| !class.is_anonymous()) else {
                         continue;
@@ -665,15 +676,15 @@ impl BodyScopes {
                         match member {
                             MemberId::Field(field) => {
                                 if let Some(field) = ast.field(field) {
-                                    scopes.type_position(db, field.ty(), Some(class));
+                                    scopes.type_position(db, modules, field.ty(), Some(class));
                                 }
                             }
                             MemberId::Function(function) => {
-                                scopes.function(db, function, Some(class));
+                                scopes.function(db, modules, function, Some(class));
                             }
                             // A class-level block, with `Self` in scope.
                             MemberId::ComptimeBlock(block) => {
-                                scopes.block(db, block, Some(class));
+                                scopes.block(db, modules, block, Some(class));
                             }
                         }
                     }
@@ -682,14 +693,14 @@ impl BodyScopes {
             }
         }
         for (id, _) in ast.all_comptime_blocks() {
-            scopes.block(db, id, None);
+            scopes.block(db, modules, id, None);
         }
         // The bodies of the static functions of anonymous classes, with
         // those found in them; each class expression is reached once.
         let mut next = 0;
         while let Some(&function) = scopes.pending_functions.get(next) {
             next = next.saturating_add(1);
-            scopes.anonymous_function(db, function);
+            scopes.anonymous_function(db, modules, function);
         }
         scopes
     }
@@ -698,7 +709,7 @@ impl BodyScopes {
     /// an anonymous class like the body of a function of the file root,
     /// with `Self` in scope (decision 0022-factories-and-identity, §4); its
     /// header is resolved with its class expression.
-    fn anonymous_function(&mut self, db: &Database, function: FunctionId) {
+    fn anonymous_function(&mut self, db: &Database, modules: &ModuleOf, function: FunctionId) {
         let ast = db.program_now();
         let Some(node) = ast.function(function) else {
             return;
@@ -707,13 +718,19 @@ impl BodyScopes {
             let params = params(ast, node);
             let owner = Owner::Function(function);
             self.owner_list.push(owner);
-            self.body(db, block, (owner, None), Context::Runtime, &params);
+            self.body(db, modules, block, (owner, None), Context::Runtime, &params);
         }
     }
 
     /// Resolves the names of the body of the compile-time block `id`, a
     /// class-level block of `class` if it is given.
-    fn block(&mut self, db: &Database, id: ComptimeBlockId, class: Option<ClassId>) {
+    fn block(
+        &mut self,
+        db: &Database,
+        modules: &ModuleOf,
+        id: ComptimeBlockId,
+        class: Option<ClassId>,
+    ) {
         let ast = db.program_now();
         let Some(block) = ast
             .comptime_block(id)
@@ -728,6 +745,7 @@ impl BodyScopes {
         }
         self.body(
             db,
+            modules,
             block,
             (owner, class),
             Context::CompileTime,
@@ -737,9 +755,15 @@ impl BodyScopes {
 
     /// Resolves the names of the header and the body of the function
     /// `function`, a static function of `class` if it is given.
-    fn function(&mut self, db: &Database, function: FunctionId, class: Option<ClassId>) {
+    fn function(
+        &mut self,
+        db: &Database,
+        modules: &ModuleOf,
+        function: FunctionId,
+        class: Option<ClassId>,
+    ) {
         let ast = db.program_now();
-        self.header(db, Callable::Function(function), class);
+        self.header(db, modules, Callable::Function(function), class);
         let Some(node) = ast.function(function) else {
             return;
         };
@@ -750,7 +774,14 @@ impl BodyScopes {
             if let Some(class) = class {
                 self.classes.insert(owner, class);
             }
-            self.body(db, block, (owner, class), Context::Runtime, &params);
+            self.body(
+                db,
+                modules,
+                block,
+                (owner, class),
+                Context::Runtime,
+                &params,
+            );
         }
     }
 
@@ -758,16 +789,28 @@ impl BodyScopes {
     /// `callable` that are not single names, each in a compile-time context
     /// with nothing but the file's namespace and the `Self` of `class` in
     /// scope.
-    fn header(&mut self, db: &Database, callable: Callable, class: Option<ClassId>) {
+    fn header(
+        &mut self,
+        db: &Database,
+        modules: &ModuleOf,
+        callable: Callable,
+        class: Option<ClassId>,
+    ) {
         for type_expr in header_types(db.program_now(), callable) {
-            self.type_position(db, type_expr, class);
+            self.type_position(db, modules, type_expr, class);
         }
     }
 
     /// Resolves the names of the type position `type_expr` of a header or a
     /// field if it is not a single name, in a compile-time context with
     /// nothing but the file's namespace and the `Self` of `class` in scope.
-    fn type_position(&mut self, db: &Database, type_expr: TypeExprId, class: Option<ClassId>) {
+    fn type_position(
+        &mut self,
+        db: &Database,
+        modules: &ModuleOf,
+        type_expr: TypeExprId,
+        class: Option<ClassId>,
+    ) {
         let Some(expr) = type_position_expr(db.program_now(), type_expr) else {
             return;
         };
@@ -777,6 +820,7 @@ impl BodyScopes {
             this: class,
             bindings: &bindings,
             params: &params,
+            modules,
         };
         let owner = Owner::TypePosition(type_expr);
         self.owner_list.push(owner);
@@ -795,6 +839,7 @@ impl BodyScopes {
     fn body(
         &mut self,
         db: &Database,
+        modules: &ModuleOf,
         block: &Block,
         (owner, class): (Owner, Option<ClassId>),
         context: Context,
@@ -815,6 +860,7 @@ impl BodyScopes {
                         this: class,
                         bindings: &bindings,
                         params,
+                        modules,
                     };
                     self.walk(
                         db,
@@ -836,6 +882,7 @@ impl BodyScopes {
                         this: class,
                         bindings: &bindings,
                         params,
+                        modules,
                     };
                     self.walk(db, (*expr, owner, context, None), &scope);
                 }
@@ -847,6 +894,7 @@ impl BodyScopes {
                 this: class,
                 bindings: &bindings,
                 params,
+                modules,
             };
             self.walk(db, (tail, owner, context, None), &scope);
         }
@@ -859,8 +907,9 @@ impl BodyScopes {
         if self.qualified.contains_key(&path) {
             return;
         }
+        let own = db.module_of_node_in(scope.modules, path);
         let Some(chain) =
-            crate::qualified::resolve(db, path, &|name, at| scope.candidate(db, name, at))
+            crate::qualified::resolve(db, path, own, &|name, at| scope.candidate(db, name, at))
         else {
             return;
         };
@@ -1179,6 +1228,8 @@ struct Scope<'names, 'ast> {
     bindings: &'names HashMap<&'ast str, BindingId>,
     /// The parameters of the function, by name.
     params: &'names HashMap<&'ast str, ParamId>,
+    /// The modules of the nodes of the program, found once for all scopes.
+    modules: &'names ModuleOf,
 }
 
 impl Scope<'_, '_> {
@@ -1201,7 +1252,7 @@ impl Scope<'_, '_> {
                     .map(|&binding| Definition::Binding(binding))
             })
             .or_else(|| self.params.get(name).map(|&param| Definition::Param(param)))
-            .or_else(|| db.lookup_in_now(db.module_of_node(at)?, name))
+            .or_else(|| db.lookup_in_now(db.module_of_node_in(self.modules, at)?, name))
     }
 
     /// What `name` at the node `at` names among the names of the file, for
@@ -1216,7 +1267,7 @@ impl Scope<'_, '_> {
         if let Some(&param) = self.params.get(name) {
             return Some(Candidate::Local(param.into(), "parameter"));
         }
-        let module = db.module_of_node(at);
+        let module = db.module_of_node_in(self.modules, at);
         if let Some((import, _)) = module.and_then(|module| db.imports().name(module, name)) {
             return Some(Candidate::Import(import));
         }
@@ -1258,4 +1309,51 @@ fn params<'ast>(ast: &'ast Ast, function: &Function) -> HashMap<&'ast str, Param
         }
     }
     params
+}
+
+#[cfg(test)]
+mod tests {
+    use backseat_ast::lower;
+    use backseat_base::SourceMap;
+    use backseat_diagnostics::Diagnostics;
+
+    use super::*;
+
+    #[test]
+    fn the_scopes_find_the_module_of_each_name_once_per_parent_edge() {
+        // `main(main(…main(0)…))`: the module of each name is found through
+        // one memo, which walks each parent edge at most once, instead of
+        // walking all the calls around each name (#422).
+        const DEPTH: usize = 100;
+        let body = format!("{}0{}", "main(".repeat(DEPTH), ")".repeat(DEPTH));
+        let text = format!("function main() ~> I32 {{ {body} }}");
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", &text).unwrap();
+        let parse = backseat_syntax::parse(file, &text).unwrap();
+        assert!(parse.diagnostics().is_empty());
+        let ast = lower(&parse).unwrap();
+        let (main, function) = ast.all_functions().next().unwrap();
+        let mut call = ast.block(function.body()).unwrap().tail().unwrap();
+        let mut callees = Vec::new();
+        while let Some(Expr::Call { callee, args }) = ast.expr(call) {
+            callees.push(*callee);
+            call = *args.iter().next().unwrap();
+        }
+        assert_eq!(callees.len(), DEPTH);
+
+        let db = Database::new(text.as_str(), ast, Diagnostics::new());
+        let modules = ModuleOf::default();
+        let scopes = BodyScopes::build_with(&db, &modules);
+        for &callee in &callees {
+            assert_eq!(scopes.name(callee), Some(&Definition::Function(main)));
+            assert!(modules.knows(callee));
+        }
+        // The expressions, the body block, the function and its header.
+        let nodes = 2 * DEPTH + 10;
+        assert!(
+            modules.steps() <= nodes,
+            "{} steps for {nodes} nodes",
+            modules.steps()
+        );
+    }
 }
