@@ -915,3 +915,65 @@ pub(crate) fn callable_name(db: &Database, function: Callable) -> Option<&Ident>
 pub(crate) fn callable_name_span(db: &Database, function: Callable) -> Option<Span> {
     ident_span(callable_name(db, function)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use backseat_ast::lower;
+    use backseat_base::SourceMap;
+    use backseat_diagnostics::Diagnostics;
+
+    use super::*;
+
+    /// A database whose input is the file `text`, which has no syntax
+    /// errors.
+    fn database(text: &str) -> Database {
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        assert!(parse.diagnostics().is_empty(), "{:#?}", parse.diagnostics());
+        Database::new(text, lower(&parse).unwrap(), Diagnostics::new())
+    }
+
+    #[test]
+    fn the_unresolved_names_find_their_module_once_per_parent_edge() {
+        // `missing(missing(…missing(0)…))`: the module of each unresolved
+        // name, which its diagnostic looks up for the import help, is found
+        // through the memo of the database, which walks each parent edge at
+        // most once, instead of walking all the calls around each name
+        // (#429).
+        const DEPTH: usize = 100;
+        let body = format!("{}0{}", "missing(".repeat(DEPTH), ")".repeat(DEPTH));
+        let text = format!("function main() ~> I32 {{ {body} }}");
+        let db = database(&text);
+        let diagnostics = db.diagnostics().unwrap();
+        assert_eq!(diagnostics.len(), DEPTH);
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code().unwrap().as_str() == UNRESOLVED_NAME)
+        );
+
+        let ast = db.program_now();
+        let (_, function) = crate::module::AllModules::all_functions(ast)
+            .next()
+            .unwrap();
+        let mut call = ast.block(function.body()).unwrap().tail().unwrap();
+        let mut callees = Vec::new();
+        while let Some(Expr::Call { callee, args }) = ast.expr(call) {
+            callees.push(*callee);
+            call = *args.iter().next().unwrap();
+        }
+        assert_eq!(callees.len(), DEPTH);
+        let modules = db.module_memo();
+        for &callee in &callees {
+            assert!(modules.knows(callee));
+        }
+        // The expressions, the body block, the function and its header.
+        let nodes = 2 * DEPTH + 10;
+        assert!(
+            modules.steps() <= nodes,
+            "{} steps for {nodes} nodes",
+            modules.steps()
+        );
+    }
+}

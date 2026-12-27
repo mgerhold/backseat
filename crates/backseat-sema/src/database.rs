@@ -299,6 +299,10 @@ struct Analysis {
     /// The program store as it stands in this internal revision, taken on
     /// first use while the program is constructed; unused afterwards.
     program: OnceLock<Rc<Ast>>,
+    /// The module of each node of the program of this analysis asked for so
+    /// far, and of the nodes on the way up (see
+    /// [`Database::module_of_node`]).
+    modules: ModuleOf,
     /// The functions the file declares.
     scope: OnceLock<FileScope>,
     /// The name resolution of the function bodies and the header type
@@ -1887,21 +1891,21 @@ impl Database {
     /// The module whose root the node `node` of the program as it stands is
     /// attached to, or else the module of the file of its span; `None` for
     /// a node of neither.
+    ///
+    /// The module roots are found through a memo of the analysis, which
+    /// walks each parent edge of the program at most once (#422, #429):
+    /// name resolution and the diagnostics of unresolved names share it.
     pub(crate) fn module_of_node(&self, node: impl Into<NodeId>) -> Option<ModuleId> {
         let node = node.into();
-        self.attached_or_file(self.program_now().module_of(node), node)
+        let attached = self.analysis().modules.module_of(self.program_now(), node);
+        self.attached_or_file(attached, node)
     }
 
-    /// The same as [`module_of_node`](Self::module_of_node), with the
-    /// module roots found through `modules`, which remembers them for the
-    /// program as it stands now.
-    pub(crate) fn module_of_node_in(
-        &self,
-        modules: &ModuleOf,
-        node: impl Into<NodeId>,
-    ) -> Option<ModuleId> {
-        let node = node.into();
-        self.attached_or_file(modules.module_of(self.program_now(), node), node)
+    /// The memo of [`module_of_node`](Self::module_of_node) of the analysis
+    /// that reads the program now.
+    #[cfg(test)]
+    pub(crate) fn module_memo(&self) -> &ModuleOf {
+        &self.analysis().modules
     }
 
     /// `attached`, the module whose root the node `node` of the program as
