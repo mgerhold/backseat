@@ -23,6 +23,7 @@ The milestone ordering and acceptance criteria below are proposed planning detai
 | 3c.1 | Modules, imports and the scheduler | Cross-module construction and compile-time cycles |
 | 3c.2 | Initialization, hooks and lifecycle | Ordering of initialization and lifecycle hooks |
 | 3c.3 | Dependency tracking and the IDE | Fine-grained invalidation and cancelable IDE analysis |
+| after 3c | Parameter-dependent paths (*proposed*, [decision 0029](../decisions/0029-parameter-dependent-paths.md)) | Two-phase checking of compile-time-only functions |
 | 4 | Library-defined language extension | Configurable grammar and transformation bootstrap |
 | 5 | Ownership and borrowing proof | Sound control-flow and destruction model |
 | 6 | Language expansion | Rich type system, libraries and runtime capabilities |
@@ -462,6 +463,32 @@ Other lifecycle events (module events, member events), hooks for classes of othe
 Reuse of analysis results across input revisions (a replay policy for reads and creations), completion, semantic tokens, persistent caches, and the deferred items of [decision 0024 §13](../decisions/0024-milestone-3c-plan.md#13-deferred-items) (parameter-dependent paths, factory composition, nested classes, compile-time I/O).
 
 *Accepted 2026-12-27* by [decision 0028](../decisions/0028-ide-semantic-services.md) ([#395](https://github.com/mgerhold/backseat/issues/395)): the deliverables also include quick fixes that add imports, the CLI command `backseat run` and the extension's Build and Run for projects through it; the criterion on `E0045` is tested as "the server reports `E0045` even when the variable is set in its process environment, and nothing can grant it". Find references, rename and the other services of [decision 0028 §17](../decisions/0028-ide-semantic-services.md#17-out-of-scope) are out of scope as well.
+
+*Proposed 2026-12-27* by [decision 0029](../decisions/0029-parameter-dependent-paths.md) ([#359](https://github.com/mgerhold/backseat/issues/359)): parameter-dependent paths and factory composition are decided by that record and stay out of 3c; they are implemented in their own slice after Milestone 3c ([§5.4](#54-parameter-dependent-paths-after-milestone-3c)).
+
+### 5.4 Parameter-dependent paths (after Milestone 3c)
+
+*Proposed 2026-12-27* by [decision 0029](../decisions/0029-parameter-dependent-paths.md) ([#359](https://github.com/mgerhold/backseat/issues/359)); a slice of its own after Milestone 3c and before Milestone 4, with no criterion of 3c ([decision 0029 §16](../decisions/0029-parameter-dependent-paths.md#16-slice-plan)).
+
+**Goal:** Let compile-time-only functions call the static functions of their type arguments (`T::Make()`), in every position, by checking once what does not depend on the argument and checking the rest each time the function runs ([decision 0029](../decisions/0029-parameter-dependent-paths.md)).
+
+#### Deliverables
+
+- A per-call IR type, the terminator `PathCall` and the instruction `Check` in BIR, with validation, dumps and codegen traps; the host lookup of a static function; program errors for mismatches at these two forms only.
+- Two-phase checking in `backseat-sema`: the type "known per call", check points, lowering, per-call diagnostics with the static codes and call-stack labels, `Memoize` and creations, the naming convention for bindings, hover; rule 39 removed except for the anonymous `Self` in field types and headers.
+- Lookups into other modules as requests (cycles as `E0041`), dependency records of lookups ([decision 0027](../decisions/0027-dependency-tracking-and-invalidation.md)), and `T::f()` in hook handlers.
+
+Three tasks, in order: IR and interpreter; two-phase checking in sema; across modules, tracking and hooks (needs the scheduler of 3c.1 and the dependency tracking of 3c.3).
+
+#### Acceptance criteria
+
+- Factory composition works: a factory may call the static functions of its type argument in every position (`~> Type { T::Make() }`, `class { inner: T::Make(); }`, chains, arguments, statements).
+- Errors that do not depend on the argument are reported once, also in a factory that is never called.
+- Each failing call reports the static code at the use site, with a label naming what was found and the call-stack labels; a hook run reports one diagnostic per class.
+
+#### Explicitly out of scope
+
+Dependent signatures (`~> T::Make()` in a header), lookups on a type that is still being created, per-call hover of the called function, and operators, field access and methods on values known per call.
 
 ## 6. Milestone 4 — Library-defined language extensions
 
