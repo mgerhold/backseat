@@ -1,0 +1,11 @@
+# An unclosed class ends before `export class` as before `class` (decision 0020 §2; owner, #386).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0022"
+message = "unclosed `{`"
+line = 1
+column = 13

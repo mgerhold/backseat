@@ -1,0 +1,8 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report_project(\"// nothing\\n\", None)"
+---
+[E0063] the project file has no `project` declaration @ 2:1 ""
+  label: expected a `project` declaration
+  help: add `project <name>;`
+no name

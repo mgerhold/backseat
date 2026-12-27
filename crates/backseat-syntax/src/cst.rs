@@ -87,8 +87,33 @@ typed_node!(
 );
 
 typed_node!(
+    /// An import declaration ([`SyntaxKind::ImportDecl`], decision 0025,
+    /// §6): `import a::b::Name;`.
+    ///
+    /// An `export` before `import` (a re-export, not supported yet) is its
+    /// first token. The path's names and `::` tokens are its children; the
+    /// unsupported or malformed rest of an import (a glob, a group, an
+    /// alias) is in error nodes before the `;`.
+    ImportDecl
+);
+
+typed_node!(
+    /// The root node of a project file ([`SyntaxKind::ProjectFile`],
+    /// decision 0025, §1): the `project` declaration, and the trivia and
+    /// extra tokens around it.
+    ProjectFile
+);
+
+typed_node!(
+    /// A `project` declaration ([`SyntaxKind::ProjectDecl`], decision 0025,
+    /// §1): `project name;`. `project` is an identifier token, a keyword
+    /// only by its position.
+    ProjectDecl
+);
+
+typed_node!(
     /// A class declaration ([`SyntaxKind::Class`], decision 0020, §1):
-    /// `class Name { members }`.
+    /// `class Name { members }`, optionally preceded by `export`.
     Class
 );
 
@@ -116,22 +141,26 @@ typed_node!(
 
 typed_node!(
     /// A function declaration ([`SyntaxKind::Function`]):
-    /// `function name(parameters) ~> Type { … }`.
+    /// `function name(parameters) ~> Type { … }`, optionally preceded by
+    /// `export` (decision 0025, §8).
     ///
     /// An `unsafe` before `function` is a syntax error (decision 0017, §4);
-    /// the parser keeps it as the first token of the node.
+    /// the parser keeps it in the node, after the `export`.
     Function
 );
 
 typed_node!(
     /// An extern declaration ([`SyntaxKind::ExternDecl`], decision 0017,
-    /// §3): `unsafe extern function name(parameters) ~> Type;`.
+    /// §3): `unsafe extern function name(parameters) ~> Type;`, optionally
+    /// preceded by `export` (decision 0025, §8).
     ExternDecl
 );
 
 typed_node!(
     /// A compile-time block among the declarations
     /// ([`SyntaxKind::ComptimeBlock`], decision 0013, §1): `comptime { … }`.
+    /// An `export` before it (not supported, decision 0025, §8) is its
+    /// first token.
     ComptimeBlock
 );
 
@@ -500,9 +529,82 @@ impl SourceFile {
     pub fn classes(&self) -> impl Iterator<Item = Class> + use<> {
         self.syntax.children().filter_map(Class::cast)
     }
+
+    /// The import declarations, in source order, also those after a
+    /// declaration (a syntax error).
+    pub fn imports(&self) -> impl Iterator<Item = ImportDecl> + use<> {
+        self.syntax.children().filter_map(ImportDecl::cast)
+    }
+}
+
+impl ImportDecl {
+    /// The `export` keyword of a re-export (not supported yet).
+    #[must_use]
+    pub fn export_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ExportKw)
+    }
+
+    /// The `import` keyword.
+    #[must_use]
+    pub fn import_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ImportKw)
+    }
+
+    /// The names of the path, identifier tokens, in source order: the
+    /// modules and the imported declaration's name.
+    pub fn segments(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+    }
+
+    /// The `;` that ends the import.
+    #[must_use]
+    pub fn semicolon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Semicolon)
+    }
+}
+
+impl ProjectFile {
+    /// The `project` declaration, if the file has one.
+    #[must_use]
+    pub fn declaration(&self) -> Option<ProjectDecl> {
+        child_node(&self.syntax)
+    }
+}
+
+impl ProjectDecl {
+    /// The identifier `project`.
+    #[must_use]
+    pub fn project_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// The name of the project, an identifier token.
+    #[must_use]
+    pub fn name(&self) -> Option<SyntaxToken> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+            .nth(1)
+    }
+
+    /// The `;` that ends the declaration.
+    #[must_use]
+    pub fn semicolon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Semicolon)
+    }
 }
 
 impl Class {
+    /// The `export` keyword before the declaration (decision 0025, §8).
+    #[must_use]
+    pub fn export_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ExportKw)
+    }
+
     /// The `class` keyword.
     #[must_use]
     pub fn class_kw(&self) -> Option<SyntaxToken> {
@@ -572,6 +674,12 @@ impl Field {
 }
 
 impl ExternDecl {
+    /// The `export` keyword before the declaration (decision 0025, §8).
+    #[must_use]
+    pub fn export_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ExportKw)
+    }
+
     /// The `unsafe` keyword, which is missing if the declaration lacks it
     /// (a syntax error).
     #[must_use]
@@ -617,6 +725,12 @@ impl ExternDecl {
 }
 
 impl ComptimeBlock {
+    /// The `export` keyword before the declaration (decision 0025, §8).
+    #[must_use]
+    pub fn export_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ExportKw)
+    }
+
     /// The `comptime` keyword.
     #[must_use]
     pub fn comptime_kw(&self) -> Option<SyntaxToken> {
@@ -632,6 +746,12 @@ impl ComptimeBlock {
 }
 
 impl Function {
+    /// The `export` keyword before the declaration (decision 0025, §8).
+    #[must_use]
+    pub fn export_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ExportKw)
+    }
+
     /// The `function` keyword.
     #[must_use]
     pub fn function_kw(&self) -> Option<SyntaxToken> {

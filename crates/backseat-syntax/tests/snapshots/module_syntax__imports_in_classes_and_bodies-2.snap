@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report_members(\"import a::b; x: I32;\")"
+---
+[E0021] expected a member, found `import` @ 1:1 "import"
+  label: expected a member
+  help: a member is a field `name: Type;` or a `function`

@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report_project(\"project ;\", None)"
+---
+[E0021] expected a project name, found `;` @ 1:9 ";"
+  label: expected a project name
+no name

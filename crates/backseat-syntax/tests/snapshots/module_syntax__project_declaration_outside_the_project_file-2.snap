@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report_injected(\"project x; function f() ~> I32 { 0 }\")"
+---
+[E0063] a `project` declaration is only allowed in `project.bs` @ 1:1 "project"
+  label: only allowed in `project.bs`

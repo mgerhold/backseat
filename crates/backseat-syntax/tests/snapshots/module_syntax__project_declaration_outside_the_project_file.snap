@@ -1,0 +1,37 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "render(&format!(\"project shapes_demo;\\n{MAIN}\"))"
+---
+SourceFile@0..50
+  ProjectDecl@0..20
+    Ident@0..7 "project"
+    Whitespace@7..8 " "
+    Ident@8..19 "shapes_demo"
+    Semicolon@19..20 ";"
+  Whitespace@20..21 "\n"
+  Function@21..49
+    FunctionKw@21..29 "function"
+    Whitespace@29..30 " "
+    Ident@30..34 "main"
+    ParameterList@34..36
+      LParen@34..35 "("
+      RParen@35..36 ")"
+    Whitespace@36..37 " "
+    ReturnType@37..43
+      Arrow@37..39 "~>"
+      Whitespace@39..40 " "
+      TypeName@40..43
+        Ident@40..43 "I32"
+    Whitespace@43..44 " "
+    Block@44..49
+      LBrace@44..45 "{"
+      TokenGroup@45..48
+        Whitespace@45..46 " "
+        Literal@46..47
+          IntLiteral@46..47 "0"
+        Whitespace@47..48 " "
+      RBrace@48..49 "}"
+  Whitespace@49..50 "\n"
+--- diagnostics ---
+[E0063] a `project` declaration is only allowed in `project.bs` @ 1:1 "project"
+  label: only allowed in `project.bs`

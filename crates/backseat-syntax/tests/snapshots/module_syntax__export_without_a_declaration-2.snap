@@ -1,0 +1,8 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(\"export\\nexport € x\")"
+---
+[E0021] expected a declaration after `export`, found `export` @ 1:7 ""
+  label: expected a declaration
+[E0014] unexpected character `€` (U+20AC) @ 2:8 "€"
+  label: not allowed outside comments

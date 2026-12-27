@@ -4,7 +4,8 @@
 //! statements, unit literal and token sequences of Milestone 3a, the
 //! parameters, extern declarations and unsafe blocks of Milestone 3a.1 and
 //! the classes, type positions, paths, anonymous classes and splices of
-//! Milestone 3b, the structural parser and the
+//! Milestone 3b, and the imports, `export` and project files of Milestone
+//! 3c.1, the structural parser and the
 //! configurable expression parser, which together build the lossless,
 //! error-tolerant concrete syntax tree (CST) with
 //! [Rowan](https://docs.rs/rowan).
@@ -24,7 +25,8 @@
 //! units, see [The parse mode with splices](#the-parse-mode-with-splices).
 //! [`parse_with_origins`] parses tokens that a splice put together from
 //! several places, each with its [`TokenOrigin`], see
-//! [Tokens with origins](#tokens-with-origins).
+//! [Tokens with origins](#tokens-with-origins). [`parse_project_file`]
+//! parses a project file, `project.bs`, see [Project files](#project-files).
 //!
 //! # Lexer
 //!
@@ -37,9 +39,10 @@
 //! (`docs/decisions/0013-compile-time-blocks.md`), §6, 0016
 //! (`docs/decisions/0016-token-sequences-and-inject.md`), §1, 0017
 //! (`docs/decisions/0017-first-output-slice.md`), §1, 0020
-//! (`docs/decisions/0020-classes-and-type-values.md`), §2 and §8, and 0021
-//! (`docs/decisions/0021-reflection.md`), §3, which are authoritative; in
-//! short:
+//! (`docs/decisions/0020-classes-and-type-values.md`), §2 and §8, 0021
+//! (`docs/decisions/0021-reflection.md`), §3, and 0025
+//! (`docs/decisions/0025-modules-imports-and-the-scheduler.md`), §1 and
+//! Grammar, which are authoritative; in short:
 //!
 //! - **Whitespace** ([`SyntaxKind::Whitespace`]) is a maximal run of space,
 //!   tab, `\n` and `\r\n`.
@@ -54,13 +57,15 @@
 //!   ([`SyntaxKind::ComptimeKw`]), `let` ([`SyntaxKind::LetKw`]), `unit`
 //!   ([`SyntaxKind::UnitKw`]), `unsafe` ([`SyntaxKind::UnsafeKw`]),
 //!   `extern` ([`SyntaxKind::ExternKw`]), `class` ([`SyntaxKind::ClassKw`])
-//!   and the access keywords `public` ([`SyntaxKind::PublicKw`]), `private`
+//!   the access keywords `public` ([`SyntaxKind::PublicKw`]), `private`
 //!   ([`SyntaxKind::PrivateKw`]) and `protected`
-//!   ([`SyntaxKind::ProtectedKw`]); a token is a keyword only if its whole
-//!   text is the keyword (`comptimes`, `let_`, `units` and `classes` are
-//!   identifiers, and so are `Type` and `Self`). A lone `_` is the separate
-//!   token
-//!   [`SyntaxKind::Underscore`].
+//!   ([`SyntaxKind::ProtectedKw`]), `import` ([`SyntaxKind::ImportKw`]) and
+//!   `export` ([`SyntaxKind::ExportKw`]); a token is a keyword only if its
+//!   whole text is the keyword (`comptimes`, `let_`, `units`, `classes` and
+//!   `imports` are identifiers, and so are `Type` and `Self`). `project` is
+//!   an identifier too: only its position makes it the contextual keyword of
+//!   a `project` declaration (see [Project files](#project-files)). A lone
+//!   `_` is the separate token [`SyntaxKind::Underscore`].
 //! - **Integer literals** ([`SyntaxKind::IntLiteral`]) are maximal sequences
 //!   that start with an ASCII digit and continue with `XID_Continue`
 //!   characters. Malformed literals keep this kind and get one diagnostic.
@@ -144,11 +149,14 @@
 //! functions and compile-time blocks; the contents of a body stay an
 //! unresolved token group for the [expression stage](#expression-parser).
 //! The grammar is that of decision 0005, §8, as amended by decision 0013,
-//! §1, decision 0017, Grammar, decision 0020, Grammar, and decision 0022, §2:
+//! §1, decision 0017, Grammar, decision 0020, Grammar, decision 0022, §2, and
+//! decision 0025, Grammar:
 //!
 //! ```text
-//! source_file    = { declaration } ;
-//! declaration    = function_decl | extern_decl | comptime_block | class_decl ;
+//! source_file    = { import_decl } , { declaration } ;
+//! import_decl    = "import" , IDENT , { "::" , IDENT } , ";" ;
+//! declaration    = [ "export" ] , ( function_decl | extern_decl | class_decl )
+//!                | comptime_block ;
 //! function_decl  = "function" , IDENT , parameters , "~>" , type_expr , block ;
 //! extern_decl    = "unsafe" , "extern" , "function" , IDENT , parameters ,
 //!                  "~>" , type_expr , ";" ;
@@ -164,7 +172,11 @@
 //! block          = "{" , token_group , "}" ;
 //! ```
 //!
-//! `":"` is a [`SyntaxKind::Punct`] token with the text `:`. An argument
+//! `":"` is a [`SyntaxKind::Punct`] token with the text `:`. An import may
+//! have a single name (`import shapes;`), which name resolution rejects.
+//! `project IDENT ";"` at the top level is recognized as a `project`
+//! declaration outside `project.bs`, an error, although `project` is no
+//! keyword. An argument
 //! group of a type position stays tokens for the expression stage, which
 //! parses the whole type position as one expression (`type_arguments`). An
 //! anonymous class in a type position has the member rules, except that a
@@ -236,6 +248,25 @@
 //!   Semicolon ";"
 //! ```
 //!
+//! An import is a [`SyntaxKind::ImportDecl`] node with the `import`
+//! keyword, the names and `::` tokens of its path and the `;`:
+//!
+//! ```text
+//! ImportDecl
+//!   ImportKw "import"
+//!   Ident "shapes"
+//!   ColonColon "::"
+//!   Ident "Point"
+//!   Semicolon ";"
+//! ```
+//!
+//! The `export` keyword ([`SyntaxKind::ExportKw`]) is the first token of the
+//! node of the declaration it marks, a function, a class, an extern
+//! declaration, and, where it is rejected, a compile-time block, an import
+//! or a member, so the declaration's range starts at `export`. A `project`
+//! declaration outside `project.bs` is a [`SyntaxKind::ProjectDecl`] node
+//! with its three tokens.
+//!
 //! Parts that are missing in erroneous input are absent from the tree; the
 //! typed accessors return `None` for them. Tokens that the parser skips
 //! during recovery are wrapped in [`SyntaxKind::ErrorNode`]s.
@@ -279,8 +310,9 @@
 //! One error produces one diagnostic:
 //!
 //! - **Stray tokens** outside declarations: the tokens up to the next
-//!   `function`, `comptime`, `unsafe`, `extern` or `class` keyword (the
-//!   synchronization points; or the end of the file) form one error node
+//!   `function`, `comptime`, `unsafe`, `extern`, `class`, `import` or
+//!   `export` keyword (the synchronization points; or the end of the file)
+//!   form one error node
 //!   with one diagnostic, "expected a declaration, found …", labeled on the
 //!   first stray token, with the help that a declaration starts with
 //!   `function`, `unsafe extern function`, `class` or `comptime` (without
@@ -290,6 +322,35 @@
 //!   modifiers apply to class members instead; if it is a `$(`, the
 //!   diagnostic is "unexpected `$(`", with the help that a splice is only
 //!   allowed inside a token-sequence literal.
+//! - **Imports** (decision 0025, §6): an import after the first
+//!   declaration of the file (a function, an extern function, a class or a
+//!   compile-time block; not stray tokens or a `project` declaration) is
+//!   reported on `import` as "imports must come before the declarations of a
+//!   file", with the help to move it, and parsed as an import. A glob
+//!   (`::*`), a group (`::{ … }`, skipped up to its matching `}`) and an
+//!   alias (`as`) are not supported yet (`E0023`, on `*`, `{` and `as`);
+//!   otherwise the first problem of the path is "expected a name, found …"
+//!   or "expected `::` or `;`, found …". After a problem, the tokens up to
+//!   the next `;`, which ends the import, or synchronization point form one
+//!   error node of the import. In injected tokens, an import is "imports in
+//!   injected code are not supported yet" (`E0023`) on `import`, without the
+//!   position rule.
+//! - **`export`** (decision 0025, §8): before a function, a class or an
+//!   extern declaration it is part of the declaration. Before a
+//!   compile-time block it is "exporting compile-time blocks is not
+//!   supported yet", before an import "re-exports are not supported yet",
+//!   and in injected tokens "injected declarations cannot be exported"
+//!   (`E0023`, on `export`); the declaration is parsed as if it were absent.
+//!   Followed by anything else, it is "expected a declaration after
+//!   `export`, found …" (labeled like a missing header item), and the
+//!   `export` keywords and the stray tokens after them up to the next
+//!   declaration form one error node; a run of `export` keywords is reported
+//!   once. `unsafe export extern …` is "expected `extern`, found `export`",
+//!   with the help to write `export` first, as the header's first problem;
+//!   the `export` stays in the extern declaration.
+//! - **`project` declarations** (decision 0025, §1): `project IDENT ;` at
+//!   the top level is "a `project` declaration is only allowed in
+//!   `project.bs`" (`E0063`), labeled on `project`.
 //! - **Compile-time blocks:** a `comptime` at the top level that is not
 //!   followed by `{` is reported as "expected `{`, found …" on the token
 //!   after it, with the help that compile-time code among the declarations
@@ -305,7 +366,8 @@
 //!   with braces and literals matched by kind. If it is not closed, "unclosed
 //!   `{`" is reported on the `{` with the note that the class ends before the
 //!   next `class` or at the end of the file, and the class ends before the
-//!   next `class` keyword that starts a member at its member level; a
+//!   next `class` keyword, or `export` followed by `class`, that starts a
+//!   member at its member level; a
 //!   `class` in a type position, such as the field type `a: class { … }`,
 //!   does not end it. An unclosed anonymous class follows the same rule
 //!   wherever it stands, see the type positions and bodies below. Among the
@@ -317,8 +379,11 @@
 //!     to the next `;` (included), member keyword or `}` form one error
 //!     node; braces and literals in it are skipped as units;
 //!   - access keywords before a member are reported once, on the first, as
-//!     "access modifiers are not supported yet" (`E0023`), and the member is
-//!     parsed as if they were absent;
+//!     "access modifiers are not supported yet" (`E0023`), and an `export`
+//!     before it as "class members cannot be exported" (`E0023`, decision
+//!     0025, §8), and the member is parsed as if they were absent;
+//!   - an `import` is "expected a member, found `import`", like another
+//!     token that cannot start a member;
 //!   - an extern declaration is "extern declarations in classes are not
 //!     supported yet" (`E0023`) on `unsafe` and is parsed as at the top
 //!     level; a nested class is "nested classes are not supported yet"
@@ -789,6 +854,59 @@
 //! `}` or `` }` `` among the tokens is reported as "expected a member,
 //! found …".
 //!
+//! Imports and `export` are not supported in injected tokens (decision
+//! 0025, §6, §8): an import is "imports in injected code are not supported
+//! yet", an `export` before a declaration "injected declarations cannot be
+//! exported" and before a member "class members cannot be exported"
+//! (`E0023`).
+//!
+//! # Project files
+//!
+//! [`parse_project_file`] lexes and parses the text of a project file,
+//! `project.bs` (decision 0025, §1, Grammar), as
+//!
+//! ```text
+//! project_file = "project" , IDENT , ";" ;
+//! ```
+//!
+//! surrounded by comments and whitespace. The root of its CST is a
+//! [`SyntaxKind::ProjectFile`] node with a [`SyntaxKind::ProjectDecl`] node,
+//! whose first token is the identifier `project`, and error nodes for the
+//! other tokens; [`ProjectParse::name`] is the project's name with its
+//! span if the declaration is valid. A missing name or `;` is `E0021`, the
+//! declaration's first problem, and the tokens up to the next `;` belong to
+//! the declaration (`project ;` has only that diagnostic and no name). A
+//! file without a declaration, and any other token in it, are `E0063`, once
+//! per file: ``the project file has no `project` declaration`` at the end of
+//! the file, with a help that adds a declaration named after the suggested
+//! name (the project directory's) if that is a valid name, and otherwise
+//! ``add `project <name>;` ``, or ``the project file contains only the
+//! `project` declaration`` on the first extra token, with a secondary label
+//! on the first declaration's name if it starts a second declaration. A name
+//! whose first character other than `_` is uppercase is `E0055`, with the
+//! help to lowercase it.
+//!
+//! ```
+//! use backseat_base::SourceMap;
+//! use backseat_syntax::parse_project_file;
+//!
+//! let mut sources = SourceMap::new();
+//! let text = "// The demo.\nproject shapes_demo;\n";
+//! let file = sources.add("project.bs", text)?;
+//!
+//! let parse = parse_project_file(file, text, Some("shapes_demo"))?;
+//! assert!(parse.diagnostics().is_empty());
+//! let name = parse.name().ok_or("no name")?;
+//! assert_eq!(name.text(), "shapes_demo");
+//! assert_eq!(sources.resolve(name.span())?, "shapes_demo");
+//!
+//! let parse = parse_project_file(file, "", Some("shapes_demo"))?;
+//! let diagnostic = &parse.diagnostics().as_slice()[0];
+//! assert_eq!(diagnostic.message(), "the project file has no `project` declaration");
+//! assert_eq!(diagnostic.help(), ["add `project shapes_demo;`"]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
 //! # Tokens with origins
 //!
 //! The tokens of a sequence that a splice created (decision 0021, §5, §8)
@@ -873,13 +991,15 @@
 //! | `E0018` | Byte order mark | "byte order mark is not allowed" |
 //! | `E0019` | Bidirectional formatting character in a comment | "bidirectional formatting character … in a comment" |
 //! | `E0020` | Identifier not in Unicode Normalization Form C | "identifier … is not in Unicode Normalization Form C" |
-//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{` and an empty splice), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "classes are only declared at the top level" |
+//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{`, an empty splice, a malformed import path, `export` without a declaration or after `unsafe`, and a missing project name or `;` in `project.bs`), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "classes are only declared at the top level", "imports must come before the declarations of a file" |
 //! | `E0022` | Unclosed delimiter | "unclosed `{`" (also of a class), "unclosed token sequence", "unclosed `$(`" |
-//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported" |
+//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported" |
 //! | `E0024` | Operator not in the operator environment | "unsupported operator …" |
 //! | `E0025` | Expression nested too deeply | "expression is nested too deeply" |
 //! | `E0037` | `comptime` inside a compile-time context (also a type position or a splice in one) | "nested `comptime` is not allowed" |
 //! | `E0052` | `extern` without `unsafe` | "extern functions must be declared `unsafe`" |
+//! | `E0055` | A project name that does not start with a lowercase letter | "project … must start with a lowercase letter" |
+//! | `E0063` | A malformed project file, or a `project` declaration outside it | "the project file has no `project` declaration", "the project file contains only the `project` declaration", "a `project` declaration is only allowed in `project.bs`" |
 
 mod codes;
 pub mod cst;
@@ -901,7 +1021,7 @@ pub use operator::{
 };
 pub use origin::{SpanMap, TokenOrigin};
 pub use parser::{
-    Fragment, Parse, parse, parse_members, parse_structure, parse_tokens, parse_with_environment,
-    parse_with_origins, parse_with_splices,
+    Fragment, Parse, ProjectName, ProjectParse, parse, parse_members, parse_project_file,
+    parse_structure, parse_tokens, parse_with_environment, parse_with_origins, parse_with_splices,
 };
 pub use syntax_kind::SyntaxKind;

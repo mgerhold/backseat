@@ -1,0 +1,12 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(\"comptime { }\\nimport a::b;\\nexport function f( import c::d;\")"
+---
+[E0021] imports must come before the declarations of a file @ 2:1 "import"
+  label: import after a declaration
+  help: move the import before the first declaration
+[E0021] expected `)`, found `import` @ 3:19 ""
+  label: expected `)`
+[E0021] imports must come before the declarations of a file @ 3:20 "import"
+  label: import after a declaration
+  help: move the import before the first declaration

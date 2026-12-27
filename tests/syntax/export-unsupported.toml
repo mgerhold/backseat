@@ -1,0 +1,19 @@
+# `export` before a compile-time block and before a class member (decision 0025 §8, §21): `E0023`
+# on `export`, and the block and the member are parsed as if it were absent.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "exporting compile-time blocks is not supported yet"
+line = 1
+column = 1
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "class members cannot be exported"
+line = 5
+column = 5

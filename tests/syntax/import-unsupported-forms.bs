@@ -1,0 +1,8 @@
+import shapes::*;
+import shapes::Point as P;
+import shapes::{Point, Line};
+export import shapes::Point;
+
+function main() ~> I32 {
+    0
+}

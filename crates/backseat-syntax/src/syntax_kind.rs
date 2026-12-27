@@ -46,6 +46,12 @@ pub enum SyntaxKind {
     /// The reserved keyword `protected`, an access modifier that is not
     /// supported yet (decision 0020, §2).
     ProtectedKw,
+    /// The keyword `import`, which starts an import declaration (decision
+    /// 0025, §6).
+    ImportKw,
+    /// The keyword `export`, which comes first in an exported declaration
+    /// (decision 0025, §8).
+    ExportKw,
     /// A lone `_`, which is not an identifier.
     Underscore,
     /// An integer literal, valid or malformed.
@@ -163,6 +169,15 @@ pub enum SyntaxKind {
     /// A splice inside a token-sequence literal (decision 0021, §4): `$(`,
     /// the expression and the matching `)`.
     Splice,
+    /// An import declaration (decision 0025, §6): an optional `export` (a
+    /// re-export, not supported yet), `import`, the path's names and `::`
+    /// tokens, and `;`.
+    ImportDecl,
+    /// The root node of a project file, `project.bs` (decision 0025, §1).
+    ProjectFile,
+    /// A `project` declaration (decision 0025, §1): the identifier
+    /// `project`, the name and `;`. Outside `project.bs` it is an error.
+    ProjectDecl,
     /// Tokens that a parsing stage skipped during error recovery.
     ErrorNode,
 }
@@ -210,6 +225,8 @@ impl SyntaxKind {
             Self::PublicKw => "PublicKw",
             Self::PrivateKw => "PrivateKw",
             Self::ProtectedKw => "ProtectedKw",
+            Self::ImportKw => "ImportKw",
+            Self::ExportKw => "ExportKw",
             Self::Underscore => "Underscore",
             Self::IntLiteral => "IntLiteral",
             Self::LParen => "LParen",
@@ -252,13 +269,16 @@ impl SyntaxKind {
             Self::UnsafeBlock => "UnsafeBlock",
             Self::TokenSequence => "TokenSequence",
             Self::Splice => "Splice",
+            Self::ImportDecl => "ImportDecl",
+            Self::ProjectFile => "ProjectFile",
+            Self::ProjectDecl => "ProjectDecl",
             Self::ErrorNode => "ErrorNode",
         }
     }
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 57] = [
+const ALL: [SyntaxKind; 62] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -273,6 +293,8 @@ const ALL: [SyntaxKind; 57] = [
     SyntaxKind::PublicKw,
     SyntaxKind::PrivateKw,
     SyntaxKind::ProtectedKw,
+    SyntaxKind::ImportKw,
+    SyntaxKind::ExportKw,
     SyntaxKind::Underscore,
     SyntaxKind::IntLiteral,
     SyntaxKind::LParen,
@@ -315,6 +337,9 @@ const ALL: [SyntaxKind; 57] = [
     SyntaxKind::UnsafeBlock,
     SyntaxKind::TokenSequence,
     SyntaxKind::Splice,
+    SyntaxKind::ImportDecl,
+    SyntaxKind::ProjectFile,
+    SyntaxKind::ProjectDecl,
     SyntaxKind::ErrorNode,
 ];
 
@@ -347,7 +372,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(57), None);
+        assert_eq!(SyntaxKind::from_raw(62), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -384,6 +409,9 @@ mod tests {
                 SyntaxKind::UnsafeBlock,
                 SyntaxKind::TokenSequence,
                 SyntaxKind::Splice,
+                SyntaxKind::ImportDecl,
+                SyntaxKind::ProjectFile,
+                SyntaxKind::ProjectDecl,
                 SyntaxKind::ErrorNode,
             ]
         );

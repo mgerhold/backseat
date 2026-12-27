@@ -1,0 +1,9 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report_project(\"project shapes_demo function main\", None)"
+---
+[E0021] expected `;`, found `function` @ 1:20 ""
+  label: expected `;`
+[E0063] the project file contains only the `project` declaration @ 1:21 "function"
+  label: not part of the `project` declaration
+no name

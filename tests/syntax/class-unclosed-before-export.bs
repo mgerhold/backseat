@@ -1,0 +1,9 @@
+class Point {
+    x: I32;
+
+export class Line {
+}
+
+function main() ~> I32 {
+    0
+}

@@ -1,0 +1,16 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(\"function main() ~> I32 { pick(class { export y: I32; }) }\\n\\\n         export comptime x\\nclass B { public export y: I32; }\")"
+---
+[E0023] class members cannot be exported @ 1:39 "export"
+  label: not supported yet
+[E0023] exporting compile-time blocks is not supported yet @ 2:1 "export"
+  label: not supported yet
+[E0021] expected `{`, found `x` @ 2:17 "x"
+  label: expected `{`
+  help: compile-time code among the declarations is a block: `comptime { … }`
+[E0023] access modifiers are not supported yet @ 3:11 "public"
+  label: not supported yet
+  help: members are private by default once classes have instances; remove `public`
+[E0023] class members cannot be exported @ 3:18 "export"
+  label: not supported yet

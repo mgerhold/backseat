@@ -1,0 +1,146 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: parse.dump()
+---
+SourceFile@0..316
+  LineComment@0..27 "// The imports of a module."
+  Whitespace@27..28 "\n"
+  ImportDecl@28..49
+    ImportKw@28..34 "import"
+    Whitespace@34..35 " "
+    Ident@35..41 "shapes"
+    ColonColon@41..43 "::"
+    Ident@43..48 "Point"
+    Semicolon@48..49 ";"
+  Whitespace@49..50 "\n"
+  BlockComment@50..63 "/* between */"
+  Whitespace@63..64 " "
+  ImportDecl@64..94
+    ImportKw@64..70 "import"
+    Whitespace@70..71 " "
+    Ident@71..79 "geometry"
+    ColonColon@79..81 "::"
+    Ident@81..87 "shapes"
+    ColonColon@87..89 "::"
+    Ident@89..93 "area"
+    Semicolon@93..94 ";"
+  Whitespace@94..95 "\n"
+  ImportDecl@95..110
+    ImportKw@95..101 "import"
+    Whitespace@101..102 " "
+    Ident@102..106 "self"
+    ColonColon@106..108 "::"
+    Ident@108..109 "x"
+    Semicolon@109..110 ";"
+  Whitespace@110..111 "\n"
+  ImportDecl@111..127
+    ImportKw@111..117 "import"
+    Whitespace@117..118 " "
+    Ident@118..123 "super"
+    ColonColon@123..125 "::"
+    Ident@125..126 "y"
+    Semicolon@126..127 ";"
+  Whitespace@127..128 "\n"
+  ImportDecl@128..143
+    ImportKw@128..134 "import"
+    Whitespace@134..135 " "
+    Ident@135..139 "this"
+    ColonColon@139..141 "::"
+    Ident@141..142 "z"
+    Semicolon@142..143 ";"
+  Whitespace@143..144 "\n"
+  ImportDecl@144..158
+    ImportKw@144..150 "import"
+    Whitespace@150..151 " "
+    Ident@151..157 "single"
+    Semicolon@157..158 ";"
+  Whitespace@158..160 "\n\n"
+  Function@160..218
+    ExportKw@160..166 "export"
+    Whitespace@166..167 " "
+    FunctionKw@167..175 "function"
+    Whitespace@175..176 " "
+    Ident@176..181 "count"
+    ParameterList@181..183
+      LParen@181..182 "("
+      RParen@182..183 ")"
+    Whitespace@183..184 " "
+    ReturnType@184..190
+      Arrow@184..186 "~>"
+      Whitespace@186..187 " "
+      TypeName@187..190
+        Ident@187..190 "I32"
+    Whitespace@190..191 " "
+    Block@191..218
+      LBrace@191..192 "{"
+      TokenGroup@192..217
+        Whitespace@192..197 "\n    "
+        Call@197..216
+          NameRef@197..201
+            Ident@197..201 "area"
+          ArgumentList@201..216
+            LParen@201..202 "("
+            Call@202..215
+              Path@202..213
+                NameRef@202..207
+                  Ident@202..207 "Point"
+                ColonColon@207..209 "::"
+                Ident@209..213 "seen"
+              ArgumentList@213..215
+                LParen@213..214 "("
+                RParen@214..215 ")"
+            RParen@215..216 ")"
+        Whitespace@216..217 "\n"
+      RBrace@217..218 "}"
+  Whitespace@218..219 "\n"
+  Class@219..261
+    ExportKw@219..225 "export"
+    Whitespace@225..226 " "
+    ClassKw@226..231 "class"
+    Whitespace@231..232 " "
+    Ident@232..235 "Box"
+    Whitespace@235..236 " "
+    ClassBody@236..261
+      LBrace@236..237 "{"
+      Whitespace@237..242 "\n    "
+      Field@242..259
+        Ident@242..243 "p"
+        Punct@243..244 ":"
+        Whitespace@244..245 " "
+        TypeExpr@245..258
+          Path@245..258
+            NameRef@245..251
+              Ident@245..251 "shapes"
+            ColonColon@251..253 "::"
+            Ident@253..258 "Point"
+        Semicolon@258..259 ";"
+      Whitespace@259..260 "\n"
+      RBrace@260..261 "}"
+  Whitespace@261..262 "\n"
+  ExternDecl@262..315
+    ExportKw@262..268 "export"
+    Whitespace@268..269 " "
+    UnsafeKw@269..275 "unsafe"
+    Whitespace@275..276 " "
+    ExternKw@276..282 "extern"
+    Whitespace@282..283 " "
+    FunctionKw@283..291 "function"
+    Whitespace@291..292 " "
+    Ident@292..299 "putchar"
+    ParameterList@299..307
+      LParen@299..300 "("
+      Parameter@300..306
+        Ident@300..301 "c"
+        Punct@301..302 ":"
+        Whitespace@302..303 " "
+        TypeName@303..306
+          Ident@303..306 "I32"
+      RParen@306..307 ")"
+    Whitespace@307..308 " "
+    ReturnType@308..314
+      Arrow@308..310 "~>"
+      Whitespace@310..311 " "
+      TypeName@311..314
+        Ident@311..314 "I32"
+    Semicolon@314..315 ";"
+  Whitespace@315..316 "\n"

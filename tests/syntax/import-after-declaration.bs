@@ -1,0 +1,5 @@
+function main() ~> I32 {
+    0
+}
+
+import shapes::Point;

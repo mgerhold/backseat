@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report(\"function f() ~> I32 { 1::a::b }\")"
+---
+[E0021] unexpected `::` @ 1:24 "::"
+  label: not after a type name or a call
+  help: the left side of `::` is a type name or a call that returns a type

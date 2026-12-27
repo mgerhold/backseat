@@ -1,0 +1,13 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "lex(parse.file(), text).unwrap().dump()"
+---
+LineComment@0..15 "// The project."
+Whitespace@15..16 "\n"
+Ident@16..23 "project"
+Whitespace@23..24 " "
+Ident@24..35 "shapes_demo"
+Semicolon@35..36 ";"
+Whitespace@36..37 " "
+BlockComment@37..51 "/* the name */"
+Whitespace@51..52 "\n"

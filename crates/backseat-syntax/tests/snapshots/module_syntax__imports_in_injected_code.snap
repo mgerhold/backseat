@@ -1,0 +1,14 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report_injected(\"import a::b;\\nfunction f() ~> I32 { 0 }\\nimport c::*;\\nexport import d::e;\")"
+---
+[E0023] imports in injected code are not supported yet @ 1:1 "import"
+  label: not supported yet
+[E0023] imports in injected code are not supported yet @ 3:1 "import"
+  label: not supported yet
+[E0023] glob imports are not supported yet @ 3:11 "*"
+  label: not supported yet
+[E0023] injected declarations cannot be exported @ 4:1 "export"
+  label: not supported yet
+[E0023] imports in injected code are not supported yet @ 4:8 "import"
+  label: not supported yet

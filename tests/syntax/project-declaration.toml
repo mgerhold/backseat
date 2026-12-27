@@ -1,0 +1,12 @@
+# A `project` declaration outside `project.bs` (decision 0025 §1, §21): recognized by its shape
+# `project IDENT ;` at the top level and reported as `E0063`. Elsewhere `project` is an identifier.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0063"
+message = "a `project` declaration is only allowed in `project.bs`"
+line = 1
+column = 1

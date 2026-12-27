@@ -1,0 +1,12 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "report_injected(\"export function f() ~> I32 { 0 }\\nexport class A { }\\n\\\n         export unsafe extern function g() ~> I32;\\nexport comptime { }\")"
+---
+[E0023] injected declarations cannot be exported @ 1:1 "export"
+  label: not supported yet
+[E0023] injected declarations cannot be exported @ 2:1 "export"
+  label: not supported yet
+[E0023] injected declarations cannot be exported @ 3:1 "export"
+  label: not supported yet
+[E0023] injected declarations cannot be exported @ 4:1 "export"
+  label: not supported yet

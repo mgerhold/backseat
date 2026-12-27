@@ -1,0 +1,37 @@
+---
+source: crates/backseat-syntax/tests/module_syntax.rs
+expression: "render(\"import a::b c::d } ;\\nimport 42;\\nimport\")"
+---
+SourceFile@0..38
+  ImportDecl@0..20
+    ImportKw@0..6 "import"
+    Whitespace@6..7 " "
+    Ident@7..8 "a"
+    ColonColon@8..10 "::"
+    Ident@10..11 "b"
+    Whitespace@11..12 " "
+    ErrorNode@12..18
+      Ident@12..13 "c"
+      ColonColon@13..15 "::"
+      Ident@15..16 "d"
+      Whitespace@16..17 " "
+      RBrace@17..18 "}"
+    Whitespace@18..19 " "
+    Semicolon@19..20 ";"
+  Whitespace@20..21 "\n"
+  ImportDecl@21..31
+    ImportKw@21..27 "import"
+    Whitespace@27..28 " "
+    ErrorNode@28..30
+      IntLiteral@28..30 "42"
+    Semicolon@30..31 ";"
+  Whitespace@31..32 "\n"
+  ImportDecl@32..38
+    ImportKw@32..38 "import"
+--- diagnostics ---
+[E0021] expected `::` or `;`, found `c` @ 1:13 "c"
+  label: expected `::` or `;`
+[E0021] expected a name, found `42` @ 2:8 "42"
+  label: expected a name
+[E0021] expected a name, found end of file @ 3:7 ""
+  label: expected a name
