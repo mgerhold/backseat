@@ -26,10 +26,17 @@
 //! ([`Markers`]), which [`render`] replaces with the name as it stands when
 //! the diagnostics or the units are reported: after the analysis, like the
 //! names of a dump (decision 0020-classes-and-type-values, §11).
+//!
+//! In a project, the name of a declared class or function is a marker too
+//! ([`Printed::Decl`]): a diagnostic names a declaration of the module that
+//! holds its primary label by its plain name and a declaration of another
+//! module by its path (decision 0025-modules-imports-and-the-scheduler, §10, owner
+//! R9.14), and only [`render_diagnostic`] knows that label. Everything
+//! else, a dump among them, prints the path ([`render`]).
 
 use std::cell::RefCell;
 
-use backseat_ast::FunctionId;
+use backseat_ast::{DeclId, FunctionId, ModuleId};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::TypeHandle;
 use backseat_ir::FuncId;
@@ -93,6 +100,10 @@ pub(crate) enum Printed {
     /// function of a created type if that is given:
     /// `class@L:C#n::comptime@L:C#n`.
     Unit(EvaluationSite, Option<TypeHandle>),
+    /// The name of a declaration of a module of a project: its plain name
+    /// in a diagnostic about its own module, its path otherwise
+    /// (`shapes::Point`).
+    Decl(DeclId),
 }
 
 /// The names that markers stand for, for the input revision.
@@ -123,8 +134,15 @@ impl Markers {
 }
 
 /// `text` with each marker replaced by the name it stands for, as it
-/// stands now.
+/// stands now, with the path of every declaration.
 pub(crate) fn render(db: &Database, text: &str) -> String {
+    render_in(db, text, None)
+}
+
+/// `text` with each marker replaced by the name it stands for, as it
+/// stands now, in a diagnostic about the module `context`, whose own
+/// declarations are named by their plain names.
+fn render_in(db: &Database, text: &str, context: Option<ModuleId>) -> String {
     let mut rendered = String::new();
     let mut rest = text;
     while let Some((before, after)) = rest.split_once(OPEN) {
@@ -139,7 +157,7 @@ pub(crate) fn render(db: &Database, text: &str) -> String {
             .ok()
             .and_then(|index| db.markers().get(index));
         match printed {
-            Some(printed) => rendered.push_str(&name(db, printed)),
+            Some(printed) => rendered.push_str(&name(db, printed, context)),
             None => rendered.push('?'),
         }
         rest = after;
@@ -148,14 +166,20 @@ pub(crate) fn render(db: &Database, text: &str) -> String {
     rendered
 }
 
-/// `diagnostic` with each marker of its texts replaced (see [`render`]).
+/// `diagnostic` with each marker of its texts replaced (see [`render`]),
+/// declarations of the module of its primary label by their plain names.
 pub(crate) fn render_diagnostic(db: &Database, diagnostic: Diagnostic) -> Diagnostic {
-    diagnostic.map_text(|text| render(db, text))
+    let context = diagnostic
+        .primary_label()
+        .and_then(|label| db.module_of_file(label.span().file()));
+    diagnostic.map_text(|text| render_in(db, text, context))
 }
 
-/// The name that `printed` stands for, as it stands now.
-fn name(db: &Database, printed: Printed) -> String {
+/// The name that `printed` stands for, as it stands now, in a diagnostic
+/// about the module `context`.
+fn name(db: &Database, printed: Printed, context: Option<ModuleId>) -> String {
     match printed {
+        Printed::Decl(decl) => decl_name(db, decl, context).unwrap_or_else(|| "?".to_owned()),
         Printed::Type(handle) => db
             .creations()
             .name(db, handle)
@@ -177,9 +201,26 @@ fn name(db: &Database, printed: Printed) -> String {
     }
 }
 
+/// The name of the declaration `decl` in a diagnostic about the module
+/// `context`: its plain name if it belongs to that module or the program
+/// is a single file, its path otherwise.
+fn decl_name(db: &Database, decl: DeclId, context: Option<ModuleId>) -> Option<String> {
+    let ast = db.program_now();
+    let name = ast.decl_name(decl)?.text();
+    let module = ast.module_of(decl);
+    let path = module
+        .filter(|&module| Some(module) != context)
+        .and_then(|module| ast.module_path(module))
+        .filter(|path| !path.segments().is_empty());
+    Some(path.map_or_else(
+        || name.to_owned(),
+        |path| format!("{}::{name}", path.segments().join("::")),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::module::SingleModule;
+    use crate::module::AllModules;
     use backseat_ast::lower;
     use backseat_base::SourceMap;
 
@@ -191,7 +232,7 @@ mod tests {
         let text = "function f() ~> I32 { 0 }\nfunction g() ~> I32 { 0 }\n";
         let file = sources.add("test.bs", text).unwrap();
         let ast = lower(&backseat_syntax::parse(file, text).unwrap()).unwrap();
-        let ids: Vec<FunctionId> = ast.file_functions().map(|(id, _)| id).collect();
+        let ids: Vec<FunctionId> = ast.all_functions().map(|(id, _)| id).collect();
         let handle = TypeHandle::new(7);
         let functions = CreatedFunctions::default();
         let id = functions.id(ids[0], handle).unwrap();

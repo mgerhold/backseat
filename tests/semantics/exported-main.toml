@@ -1,0 +1,12 @@
+# The entry point cannot be exported, in a single file too, so that the file stays valid as
+# `src/main.bs` of a project (decision 0025 §5, owner R9.12, R10): `E0071`, labeled on `export`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0071"
+message = "the entry point cannot be exported"
+line = 1
+column = 1

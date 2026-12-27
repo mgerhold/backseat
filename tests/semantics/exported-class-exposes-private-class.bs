@@ -1,0 +1,15 @@
+class Hidden {
+    x: I32;
+}
+
+export class Shown {
+    inner: Hidden;
+}
+
+export function helper() ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    helper()
+}

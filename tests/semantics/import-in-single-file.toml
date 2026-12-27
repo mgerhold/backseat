@@ -1,0 +1,19 @@
+# Every import of a single file is `E0065`, labeled on the import (decision 0025 §6); the imported
+# names are then unknown without further diagnostics, so `count()` adds no `E0005`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0065"
+message = "imports are not available in a single file"
+line = 1
+column = 1
+
+[[diagnostics]]
+severity = "error"
+code = "E0065"
+message = "imports are not available in a single file"
+line = 2
+column = 1

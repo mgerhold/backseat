@@ -59,7 +59,7 @@ use backseat_ir::Function;
 use crate::database::{Database, naming_decls, span_owns_error};
 use crate::evaluation::{self, BlockRunResult, Canceled, EvaluationInternalError};
 use crate::inject::{injected_at, injected_functions, label_injected};
-use crate::module::SingleModule;
+use crate::module::AllModules;
 use crate::naming;
 use crate::resolve::node_span;
 use crate::scope::{Owner, field_types, program_functions};
@@ -485,7 +485,7 @@ fn run_blocks(db: &Database) -> Result<(), Canceled> {
 /// are skipped.
 fn walk(ast: &Ast) -> Vec<Step> {
     let mut steps = Vec::new();
-    for decl in ast.file_decls() {
+    for decl in ast.all_decls() {
         match decl {
             DeclId::ComptimeBlock(block) => steps.push(Step::Block(block)),
             DeclId::Class(class) => {
@@ -700,7 +700,7 @@ fn detached_diagnostics(
             .is_some_and(|(injector, _)| injector == block)
     };
     let decls: Vec<DeclId> = program
-        .file_decls()
+        .all_decls()
         .filter(|&decl| injected_by_block(decl.into()))
         .collect();
     evaluation::ensure_decls(db, &decls)?;
@@ -714,7 +714,7 @@ fn detached_diagnostics(
         .flat_map(|function| db.own_check_diagnostics(function))
         .chain(
             program
-                .file_extern_functions()
+                .all_extern_functions()
                 .filter(|&(function, _)| injected_by_block(function.into()))
                 .flat_map(|(function, _)| db.own_extern_check_diagnostics(function)),
         )
@@ -728,7 +728,7 @@ fn detached_diagnostics(
     );
     // The fields that the block injected into a written class, with the
     // diagnostics of their fixings (decision 0021-reflection, §11).
-    for (class, _) in program.file_classes() {
+    for (class, _) in program.all_classes() {
         if injected_by_block(class.into()) {
             continue;
         }
@@ -741,7 +741,7 @@ fn detached_diagnostics(
             }
         }
     }
-    for (class, _) in program.file_classes() {
+    for (class, _) in program.all_classes() {
         if injected_by_block(class.into()) {
             for (field, _) in field_types(program, class) {
                 if let Some(record) = db.construction().field_record(field) {
@@ -776,10 +776,12 @@ fn block_has_own_syntax_errors(db: &Database, block: ComptimeBlockId) -> bool {
 /// The name `comptime@L:C` of the block `block` (decision
 /// 0013-compile-time-blocks, §1).
 pub(crate) fn block_name(db: &Database, block: ComptimeBlockId) -> String {
-    db.line_index().map_or_else(
-        || comptime_name(None),
-        |lines| db.ast().comptime_block_name(block, lines),
-    )
+    node_span(db, block.into())
+        .and_then(|span| db.line_index(span.file()))
+        .map_or_else(
+            || comptime_name(None),
+            |lines| db.ast().comptime_block_name(block, lines),
+        )
 }
 
 /// The span of the `comptime` keyword of the block `block`, the primary
@@ -818,7 +820,7 @@ mod tests {
 
     /// The blocks of the input of `db`, in source order.
     fn blocks(db: &Database) -> Vec<ComptimeBlockId> {
-        db.ast().file_comptime_blocks().map(|(id, _)| id).collect()
+        db.ast().all_comptime_blocks().map(|(id, _)| id).collect()
     }
 
     /// The function named `name`.
@@ -909,7 +911,7 @@ mod tests {
         assert_eq!(db.program().map(|_| ()), Err(Canceled));
         assert_eq!(db.construction().runs(), [b1, b2]);
         db.execution_policy().cancellation.reset();
-        assert_eq!(db.program().unwrap().file_decls().count(), 7);
+        assert_eq!(db.program().unwrap().all_decls().count(), 7);
         assert_eq!(db.construction().runs(), [b1, b2, b3]);
     }
 

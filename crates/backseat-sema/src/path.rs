@@ -23,12 +23,13 @@
 //! 1); in the field types and headers of the class, the type does not exist
 //! yet, and a path on `Self` is `E0023`.
 
-use backseat_ast::{ClassId, Expr, ExprId, Ident, MemberId, TypeExpr, TypeExprId};
+use backseat_ast::{ClassId, Expr, ExprId, Ident, MemberId, NodeId, TypeExpr, TypeExprId};
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::Value;
 
 use crate::database::{Database, Definition};
+use crate::qualified::Qualified;
 use crate::resolve::{node_span, parameter_at_compile_time, with_primary};
 use crate::runtime::is_compile_time_only;
 use crate::scope::{Owner, SELF, anonymous_class_of, anonymous_functions, is_called, site_expr};
@@ -53,6 +54,17 @@ pub(crate) const SELF_OUTSIDE_CLASS: &str = "`Self` is only available inside a c
 pub(crate) fn left_type(db: &Database, left: TypeExprId) -> Type {
     if requires_static_left(db, left) && !is_statically_known(db, left) {
         return Type::Error;
+    }
+    // A module-qualified path that names a declaration denotes it as a
+    // plain name would (decision 0025-modules-imports-and-the-scheduler,
+    // §7).
+    if let Some(TypeExpr::Expr(expr)) = db.program_now().type_expr(left)
+        && let Some(qualified) = db.body_scopes().qualified(*expr)
+    {
+        return match qualified {
+            Qualified::Decl(definition) => definition.as_type().unwrap_or(Type::Error),
+            Qualified::Module(_) | Qualified::Error(_) | Qualified::Poisoned => Type::Error,
+        };
     }
     match db.program_now().type_expr(left) {
         Some(TypeExpr::Name(_)) => match db.resolve_type_name(left) {
@@ -111,6 +123,14 @@ fn is_known_self(db: &Database, left: TypeExprId, class: ClassId) -> bool {
 /// class that has a static function with the name after `::`: the static
 /// function of a declared class, or of a created type for that type.
 pub(crate) fn path_callable(db: &Database, path: ExprId) -> Option<Callable> {
+    // A module-qualified path names a function as a plain name of it would
+    // (decision 0025-modules-imports-and-the-scheduler, §7).
+    if let Some(qualified) = db.body_scopes().qualified(path) {
+        return match qualified {
+            Qualified::Decl(definition) => definition.callable(),
+            Qualified::Module(_) | Qualified::Error(_) | Qualified::Poisoned => None,
+        };
+    }
     let Some(Expr::Path {
         left,
         name: Some(name),
@@ -169,7 +189,9 @@ pub(crate) fn requires_static_left(db: &Database, left: TypeExprId) -> bool {
 }
 
 /// Whether the left side `left` of a path is statically known: a name that
-/// denotes a built-in type, a declared class or `Self` (rule 39).
+/// denotes a built-in type, a declared class or `Self`, or a qualified name
+/// of a declared class (rule 39; decision
+/// 0025-modules-imports-and-the-scheduler, §7).
 fn is_statically_known(db: &Database, left: TypeExprId) -> bool {
     match db.resolve_type_name(left) {
         Some((_, Some(Definition::BuiltinType(_) | Definition::Class(_)))) => true,
@@ -186,13 +208,22 @@ pub(crate) fn parameter_dependent(db: &Database, left: TypeExprId) -> Option<Dia
         return None;
     }
     // A name that denotes nothing or no type is reported as such.
-    if let Some(TypeExpr::Name(_)) = db.program_now().type_expr(left)
-        && !matches!(
-            db.resolve_type_name(left),
-            Some((_, Some(Definition::Param(_) | Definition::Binding(_))))
-        )
-    {
-        return None;
+    match db.program_now().type_expr(left) {
+        Some(TypeExpr::Name(_))
+            if !matches!(
+                db.resolve_type_name(left),
+                Some((_, Some(Definition::Param(_) | Definition::Binding(_))))
+            ) =>
+        {
+            return None;
+        }
+        // So is a qualified name, exactly as if it were imported (decision
+        // 0025-modules-imports-and-the-scheduler, §7): it never denotes a
+        // parameter or binding.
+        Some(TypeExpr::Expr(expr)) if db.body_scopes().qualified(*expr).is_some() => {
+            return None;
+        }
+        Some(TypeExpr::Name(_) | TypeExpr::Expr(_) | TypeExpr::Error) | None => {}
     }
     Some(
         with_primary(
@@ -213,6 +244,10 @@ pub(crate) fn parameter_dependent(db: &Database, left: TypeExprId) -> Option<Dia
 /// position ([`Database::type_position_checks`]). A path without a name
 /// after `::` is an error-recovery artifact, which the parser has reported.
 pub(crate) fn check(db: &Database, path: ExprId, diagnostics: &mut Vec<Diagnostic>) {
+    if let Some(qualified) = db.body_scopes().qualified(path) {
+        check_qualified(db, path, qualified, diagnostics);
+        return;
+    }
     let Some(Expr::Path {
         left,
         name: Some(name),
@@ -236,6 +271,46 @@ pub(crate) fn check(db: &Database, path: ExprId, diagnostics: &mut Vec<Diagnosti
     }
 }
 
+/// Reports the problems of the path `path` of the module part of a
+/// module-qualified path, which denotes `qualified` (decision
+/// 0025-modules-imports-and-the-scheduler, §7): those of the path inside it,
+/// its own error, and, for the outermost path of the module part, that it
+/// ends at a module (`E0023`). A path that names a declaration may stand
+/// anywhere a plain name may, called or not (owner Q10).
+fn check_qualified(
+    db: &Database,
+    path: ExprId,
+    qualified: &Qualified,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let ast = db.program_now();
+    if let Some(Expr::Path { left, .. }) = ast.expr(path)
+        && let Some(TypeExpr::Expr(_)) = ast.type_expr(*left)
+    {
+        diagnostics.extend_from_slice(db.type_position_checks(*left));
+    }
+    match qualified {
+        Qualified::Error(diagnostic) => diagnostics.push(diagnostic.clone()),
+        Qualified::Module(_) => {
+            // The path inside a longer path of the module part is no
+            // module used as a value.
+            let continued = matches!(
+                ast.parent(path),
+                Some(NodeId::TypeExpr(type_expr))
+                    if matches!(
+                        ast.parent(type_expr),
+                        Some(NodeId::Expr(outer))
+                            if db.body_scopes().qualified(outer).is_some()
+                    )
+            );
+            if !continued {
+                diagnostics.push(crate::qualified::module_as_value(db, path));
+            }
+        }
+        Qualified::Decl(_) | Qualified::Poisoned => {}
+    }
+}
+
 /// Reports the problems of the left side `left` of a path and returns
 /// whether it has none of its own, so that its value can be looked into.
 fn check_left(db: &Database, left: TypeExprId, diagnostics: &mut Vec<Diagnostic>) -> bool {
@@ -248,8 +323,16 @@ fn check_left(db: &Database, left: TypeExprId, diagnostics: &mut Vec<Diagnostic>
                 diagnostics.push(diagnostic);
             }
         }
-        Some(TypeExpr::Expr(_)) => {
+        Some(TypeExpr::Expr(expr)) => {
             diagnostics.extend_from_slice(db.type_position_checks(left));
+            // A module-qualified path that names a declaration must name a
+            // type here, as a plain name must.
+            if let Some(Qualified::Decl(_)) = db.body_scopes().qualified(*expr)
+                && let Some((name, _)) = db.resolve_type_name(left)
+                && let Some(diagnostic) = check_left_name(db, left, &name)
+            {
+                diagnostics.push(diagnostic);
+            }
         }
         Some(TypeExpr::Error) | None => return false,
     }
@@ -272,7 +355,7 @@ fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagno
     };
     let (_, definition) = db.resolve_type_name(left)?;
     match definition {
-        None => Some(unknown_type(name, span)),
+        None => Some(crate::resolve::unknown_type_in(db, left.into(), name, span)),
         Some(Definition::BuiltinType(_) | Definition::Class(_)) => None,
         Some(Definition::AnonymousSelf(class)) => {
             (!is_known_self(db, left, class)).then(|| anonymous_self_left(span))

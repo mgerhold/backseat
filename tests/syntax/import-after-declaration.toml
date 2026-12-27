@@ -1,5 +1,6 @@
 # An import after the first declaration of a file (decision 0025 §6, §21): `E0021` on `import`,
-# with the help to move it. It is still parsed as an import.
+# with the help to move it. It is still parsed as an import, so in this single file name
+# resolution also reports it as `E0065` (decision 0025 §6).
 
 [compile]
 outcome = "failure"
@@ -8,5 +9,12 @@ outcome = "failure"
 severity = "error"
 code = "E0021"
 message = "imports must come before the declarations of a file"
+line = 5
+column = 1
+
+[[diagnostics]]
+severity = "error"
+code = "E0065"
+message = "imports are not available in a single file"
 line = 5
 column = 1
