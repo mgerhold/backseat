@@ -394,6 +394,8 @@ export function add_fields(T: Type) ~> Unit {
 
 **Goal:** Compile and run a program of several files, each a module, with imports, exports and qualified paths, constructed module by module under a deterministic scheduler that finalizes a module on demand and diagnoses a circular compile-time dependency across modules with its chain ([decision 0024 §1](../decisions/0024-milestone-3c-plan.md#1-roadmap-sub-slices-and-records)).
 
+*Implemented* by #386–#393 and *validated* by [#394](https://github.com/mgerhold/backseat/issues/394) (2026-12-27): every acceptance criterion below is covered by a test, a fixture in `tests/modules/` or a recorded manual check in VS Code; the example project [`examples/modules/`](../../examples/modules/) builds and exits with status 3.
+
 #### Deliverables
 
 - A project file that marks the root of a project; every `.bs` file below it is a module, named by its path; a single file passed to the compiler is an implicit root without imports. *Accepted 2026-12-27 with [decision 0025](../decisions/0025-modules-imports-and-the-scheduler.md#3-the-module-tree):* the project file is `project.bs`, and the modules are the `.bs` files below `src/`.
