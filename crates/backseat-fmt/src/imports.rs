@@ -17,8 +17,7 @@
 //! An import section with a verbatim region is written in source order by
 //! [`crate::write_items`], which keeps the verbatim regions where they are.
 
-use std::cmp::Ordering;
-
+use backseat_base::compare_paths;
 use backseat_syntax::SyntaxKind;
 
 use crate::function;
@@ -172,12 +171,4 @@ fn path<'a>(input: &Input<'a>, import: &Declaration) -> Vec<&'a str> {
         .filter(|element| element.kind == SyntaxKind::Ident)
         .map(|element| element.text)
         .collect()
-}
-
-/// Compares two import paths by the module-path order (decision 0025, §13): segment by
-/// segment, each by Unicode scalar values, a prefix first.
-fn compare_paths(left: &[&str], right: &[&str]) -> Ordering {
-    // `str` compares by UTF-8 bytes, which is the order of Unicode scalar values, and slices
-    // compare lexicographically with a prefix first.
-    left.cmp(right)
 }
