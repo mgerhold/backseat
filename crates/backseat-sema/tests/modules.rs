@@ -871,6 +871,118 @@ fn module_qualified_arguments_of_memoize_are_checked_like_names() {
     );
 }
 
+/// A module `shapes` with a class, for the tests that compare a
+/// module-qualified name with an imported one (#447).
+const CLASS_SHAPES: &str = "export class Shape {
+    x: I32;
+}
+";
+
+#[test]
+fn a_module_qualified_type_at_runtime_is_reported_like_an_imported_one() {
+    // Regression test for #447: the runtime check recorded type values only
+    // for plain names, so `shapes::Shape;` was accepted.
+    let analyzed = Analyzed::new(&[
+        (
+            "main",
+            "import shapes::Shape;
+
+function main() ~> I32 {
+    Shape;
+    shapes::Shape;
+    0
+}
+",
+        ),
+        ("shapes", CLASS_SHAPES),
+    ]);
+    let message = "a type can only be used as a value at compile time";
+    assert_eq!(
+        analyzed.pinned(),
+        [
+            pin("src/main.bs", 4, 5, "E0048", message),
+            pin("src/main.bs", 5, 5, "E0048", message),
+        ]
+    );
+    let [imported, qualified] = analyzed.diagnostics() else {
+        panic!("expected two diagnostics");
+    };
+    assert_eq!(qualified.help(), imported.help());
+    assert_eq!(qualified.notes(), imported.notes());
+}
+
+#[test]
+fn a_module_qualified_type_at_compile_time_is_a_value_like_an_imported_one() {
+    // The counterpart of the runtime check for #447: in a compile-time
+    // context both forms are the same type value.
+    let analyzed = Analyzed::new(&[
+        (
+            "main",
+            "import shapes::Shape;
+
+function main() ~> I32 {
+    comptime same_type(shapes::Shape, Shape)
+}
+",
+        ),
+        ("shapes", CLASS_SHAPES),
+    ]);
+    analyzed.assert_builds();
+    assert_eq!(
+        analyzed
+            .db
+            .interpret(analyzed.db.entry_function().unwrap().unwrap()),
+        Ok(Ok(backseat_sema::Value::I32(1)))
+    );
+}
+
+#[test]
+fn a_call_of_a_module_qualified_class_gets_the_note_of_an_imported_one() {
+    // Regression test for #447: the note was given only for a plain name.
+    let analyzed = Analyzed::new(&[
+        (
+            "main",
+            "import shapes::Shape;
+
+comptime {
+    Shape();
+    shapes::Shape();
+}
+
+function main() ~> I32 {
+    0
+}
+",
+        ),
+        ("shapes", CLASS_SHAPES),
+    ]);
+    assert_eq!(
+        analyzed.pinned(),
+        [
+            pin(
+                "src/main.bs",
+                4,
+                5,
+                "E0011",
+                "`Shape` of type `Type` is not callable"
+            ),
+            pin(
+                "src/main.bs",
+                5,
+                5,
+                "E0011",
+                "`shapes::Shape` of type `Type` is not callable"
+            ),
+        ]
+    );
+    let [imported, qualified] = analyzed.diagnostics() else {
+        panic!("expected two diagnostics");
+    };
+    assert_eq!(imported.notes(), ["classes have no constructors yet"]);
+    assert_eq!(qualified.notes(), imported.notes());
+    assert_eq!(qualified.help(), imported.help());
+}
+
 #[test]
 fn only_static_function_paths_on_a_type_must_be_called() {
     let analyzed = Analyzed::new(&[

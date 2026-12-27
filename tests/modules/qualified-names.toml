@@ -1,0 +1,37 @@
+# A class named by its module path is checked like the class named by an import (#447): both
+# calls are `E0011` (not callable), and both uses as a value at runtime are `E0048` (a type
+# used as a value at runtime).
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0011"
+message = "`Shape` of type `Type` is not callable"
+file = "src/main.bs"
+line = 4
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0011"
+message = "`shapes::Shape` of type `Type` is not callable"
+file = "src/main.bs"
+line = 5
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "a type can only be used as a value at compile time"
+file = "src/main.bs"
+line = 9
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "a type can only be used as a value at compile time"
+file = "src/main.bs"
+line = 10
+column = 5

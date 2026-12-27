@@ -1,0 +1,12 @@
+import shapes::Shape;
+
+comptime {
+    Shape();
+    shapes::Shape();
+}
+
+function main() ~> I32 {
+    Shape;
+    shapes::Shape;
+    0
+}
