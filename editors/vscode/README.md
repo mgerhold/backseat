@@ -6,7 +6,7 @@ The extension is a preview. Its design is recorded in [decision 0018](https://gi
 
 ## Installation
 
-1. Install the extension "Backseat Language" (`mgerhold.backseat`) from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=mgerhold.backseat) or, for VSCodium and other editors that use it, from [Open VSX](https://open-vsx.org/extension/mgerhold/backseat): search for "Backseat Language" in the Extensions view, or run `code --install-extension mgerhold.backseat`.
+1. Install the extension "Backseat Language" (`mgerhold.backseat-language`) from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=mgerhold.backseat-language) or, for VSCodium and other editors that use it, from [Open VSX](https://open-vsx.org/extension/mgerhold/backseat-language): search for "Backseat Language" in the Extensions view, or run `code --install-extension mgerhold.backseat-language`.
 2. Install the `backseat` executable (see [Requirements](#requirements)). The extension does not include it.
 3. If `backseat` is not on the `PATH` of VS Code, set `backseat.server.path` to its path (see [Settings](#settings)).
 
@@ -63,10 +63,10 @@ Instead of installing the published extension, it can be built and installed as 
 ```sh
 npm ci
 npm run package
-code --install-extension backseat-0.1.0.vsix
+code --install-extension backseat-language-0.1.0.vsix
 ```
 
-`npm run package` compiles the extension and writes `backseat-<version>.vsix`. Instead of `code --install-extension`, the `.vsix` can also be installed with the command **Extensions: Install from VSIX…** in VS Code.
+`npm run package` compiles the extension and writes `backseat-language-<version>.vsix`. Instead of `code --install-extension`, the `.vsix` can also be installed with the command **Extensions: Install from VSIX…** in VS Code.
 
 The other npm scripts are used during development:
 
