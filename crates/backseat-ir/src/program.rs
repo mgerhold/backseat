@@ -34,10 +34,20 @@ pub enum CapacityError {
 /// insertion order. A body may refer to functions that are added later, so
 /// callers that need forward references can add all functions first and
 /// fill in their bodies through [`Program::function_mut`].
+///
+/// A program may record its **entry function** ([`Program::set_entry`]),
+/// which semantic analysis determines: `main` of the module `main` in a
+/// project, the file's `main` in a single file (decision
+/// 0025-modules-imports-and-the-scheduler, §9). Native code generation
+/// calls it from the C `main` wrapper; it is not found by its name. The
+/// dump does not show it.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Program {
     /// All entries, indexed by their [`FuncId`].
     entries: Vec<Entry>,
+    /// The entry function, if the program records one
+    /// ([`Program::set_entry`]).
+    entry: Option<FuncId>,
     /// The names of the types that the program's type constants refer to,
     /// for the dump ([`Program::set_type_name`]).
     type_names: BTreeMap<TypeHandle, String>,
@@ -69,8 +79,25 @@ impl Program {
     pub const fn new() -> Self {
         Self {
             entries: Vec::new(),
+            entry: None,
             type_names: BTreeMap::new(),
         }
+    }
+
+    /// Records `id` as the entry function of the program, the function that
+    /// a native executable runs (decision
+    /// 0025-modules-imports-and-the-scheduler, §9). Nothing is checked
+    /// here: native code generation rejects an entry that names no function
+    /// with a body or does not have the signature `() ~> I32`.
+    pub const fn set_entry(&mut self, id: FuncId) {
+        self.entry = Some(id);
+    }
+
+    /// The entry function of the program, or `None` if it records none
+    /// ([`set_entry`](Self::set_entry)).
+    #[must_use]
+    pub const fn entry(&self) -> Option<FuncId> {
+        self.entry
     }
 
     /// Names the type that `handle` refers to `name`, for the dump: a type
@@ -566,6 +593,24 @@ mod tests {
         assert_eq!(program.signature(main), Some(Signature::new([], Type::I32)));
         assert_eq!(program.signature(FuncId::new(2)), None);
         assert!(program.extern_function(FuncId::new(2)).is_none());
+    }
+
+    #[test]
+    fn the_entry_function_is_recorded() {
+        let mut program = Program::new();
+        assert_eq!(program.entry(), None);
+        program
+            .add_function(Function::new("helper", [], Type::I32).unwrap())
+            .unwrap();
+        let main = program
+            .add_function(Function::new("main::main", [], Type::I32).unwrap())
+            .unwrap();
+        program.set_entry(main);
+        assert_eq!(program.entry(), Some(main));
+        // The dump does not show it.
+        let mut without = program.clone();
+        without.entry = None;
+        assert_eq!(program.dump(), without.dump());
     }
 
     #[test]

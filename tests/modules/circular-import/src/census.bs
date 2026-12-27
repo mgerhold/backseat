@@ -1,0 +1,5 @@
+import shapes::Point;
+
+export function count() ~> I32 {
+    Point::seen()
+}

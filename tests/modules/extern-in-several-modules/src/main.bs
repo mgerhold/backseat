@@ -1,0 +1,8 @@
+import a::hi;
+import b::newline;
+
+function main() ~> I32 {
+    hi();
+    newline();
+    0
+}

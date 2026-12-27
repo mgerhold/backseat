@@ -233,6 +233,12 @@
 //!   ``import it: `import m::x;` ``; of several modules a note naming them;
 //!   a name that is a top-level module a note that modules are not values
 //!   or types.
+//! - **Extern functions in several modules** (§9): extern declarations of
+//!   one C name in several modules share one symbol. With the same
+//!   signature they are merged into one extern entry of the BIR program;
+//!   with different ones, each later declaration (module-path order, then
+//!   position) whose signature differs from the first's is `E0070`. Within
+//!   one module, a second declaration stays `E0004`.
 //! - **Exposure** (§8): an exported class whose field's type is a declared
 //!   class without `export` is `E0069`, also in a single file and for an
 //!   injected field.
@@ -1003,6 +1009,7 @@
 //! | `E0067` | Declaration without `export` (§8) | ``class `Point` of module `shapes` is not exported`` (help: ``add `export` to its declaration``; for an injected declaration a note instead, as injected declarations cannot be exported) | the name | the declaration: "declared here without `export`" |
 //! | `E0068` | Ambiguous first segment of a path (§7) | ``the name `x` is ambiguous`` (notes on what it can be; help to rename the declaration, remove the import or import what is needed) | the segment: "ambiguous" | the declaration: "a name of this file" |
 //! | `E0069` | Exported class that exposes a class without `export` in a field type (§8, owner R8.3) | ``exported class `S` exposes the class `H`, which is not exported`` (help: ``export `H` `` unless `H` is injected) | the field type: "not exported" | the class: "declared here without `export`" |
+//! | `E0070` | Extern declarations of one C name with different signatures in several modules (§9, owner Q16), at each later declaration (module-path order, then position) | ``extern function `putchar` is declared with different signatures`` (note: `all declarations of a C function share one symbol`) | the later declaration's name: ``declared as `(c: I32) ~> Unit` here`` | the first declaration's name: ``first declared as `(c: I32) ~> I32` here`` |
 //! | `E0058` | A class type as a parameter or return type of a function, static function or extern function, once the type position's value is known (decision 0020-classes-and-type-values, §9) | `class values are not supported yet` (note: `` `Point` is a class, and classes have no values yet ``; help for a parameter: ``pass the class itself as a compile-time parameter `T: Type` ``, for a return type: ``return the class itself, with the return type `Type` ``, none for an extern function, where `Type` is `E0053`) | the type position: "a class type" | |
 //!
 //! Type checking reports:
@@ -1193,7 +1200,12 @@
 //!   [`Database::evaluation_units`], keep this numbering; an extern function
 //!   is numbered from the top of the ID space then, `u32::MAX` minus its
 //!   arena index, so that no injected function takes its ID. Since an error-free file has no duplicate names,
-//!   the names are unique. Each BIR function has its return place `%0`, one
+//!   the names are unique. In a project, every BIR name starts with the
+//!   module path and `::`, for every module including `main`
+//!   (`census::count`, `shapes::Point::seen`, `main::helper`,
+//!   `geometry::shapes::area`; decision
+//!   0025-modules-imports-and-the-scheduler, §9), and this name is the
+//!   function's symbol; a single file keeps plain names. Each BIR function has its return place `%0`, one
 //!   local per parameter (`%1` to `%n`, in order, with the parameter's name
 //!   for the dump: `local %1: I32 // parameter c`; decision
 //!   0017-first-output-slice, §2, §10) and one temporary local per
@@ -1205,7 +1217,19 @@
 //!   `extern function fn0 putchar(%1: I32) ~> I32;` (decision
 //!   0017-first-output-slice, §6, §7). [`Database::function_bir`] covers
 //!   only functions with a body; [`Database::extern_function_of`] names the
-//!   extern function of an ID.
+//!   extern function of an ID. In a project, the declarations of one C name
+//!   with the same signature in several modules (the same parameter types
+//!   and return type; parameter names do not matter) share one ID and are
+//!   one extern entry of the program, which every declaring module's calls
+//!   use; the entry is the first declaration in module-path order, then by
+//!   position (decision 0025-modules-imports-and-the-scheduler, §9).
+//!   Different signatures are `E0070`.
+//! - **The entry function:** the program records its entry function
+//!   ([`backseat_ir::Program::entry`]), [`Database::entry_function`]:
+//!   `main` of the module `main` in a project, the file's `main` in a single
+//!   file. Code generation calls it from the C `main` wrapper; no function
+//!   is found by its name (decision 0025-modules-imports-and-the-scheduler,
+//!   §9). The BIR dump has no line for it.
 //! - **Unsafe blocks** have no representation in BIR: their statements and
 //!   tail are built in place, like those of a body, into the destination of
 //!   the block, which is assigned `const unit` if the block has no tail

@@ -1,0 +1,10 @@
+# Qualified symbols in a project (decision 0025 §5, §9): the function `abs` of the module `main`
+# is the internal symbol `@"main::abs"` beside the C function `abs` of `cmath`
+# (`declare i32 @abs(i32)`) without a collision, and the `main` of `shapes` is the ordinary
+# function `@"shapes::main"`, not the entry point. Interpreting `main` stops at the `abs` call,
+# so only the native result is checked (decision 0017 §8).
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 3

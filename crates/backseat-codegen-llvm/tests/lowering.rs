@@ -31,6 +31,13 @@ fn lowering_error(program: &Program) -> LoweringError {
     lower(program).expect_err("lowering should fail")
 }
 
+/// Adds `function` to `program` and records it as the program's entry function.
+fn add_entry(program: &mut Program, function: Function) -> FuncId {
+    let id = program.add_function(function).unwrap();
+    program.set_entry(id);
+    id
+}
+
 /// A function `name() ~> I32` whose body returns `value`.
 fn constant_function(name: &str, value: i32) -> Function {
     let mut function = Function::new(name, [], Type::I32).unwrap();
@@ -85,9 +92,7 @@ fn reference_program() -> Program {
     let answer = program
         .add_function(constant_function("answer", 42))
         .unwrap();
-    program
-        .add_function(forwarding_function("main", answer))
-        .unwrap();
+    add_entry(&mut program, forwarding_function("main", answer));
     program
 }
 
@@ -152,7 +157,7 @@ fn first_output_program() -> Program {
         Terminator::return_(),
     ))
     .unwrap();
-    program.add_function(main).unwrap();
+    add_entry(&mut program, main);
     program
         .add_extern_function(ExternFunction::new(
             "exit",
@@ -204,7 +209,7 @@ fn calls_of_void_extern_functions_store_no_result() {
         Terminator::return_(),
     ))
     .unwrap();
-    program.add_function(main).unwrap();
+    add_entry(&mut program, main);
 
     let ir = lower(&program).unwrap();
 
@@ -239,7 +244,7 @@ fn extern_signatures_without_a_c_counterpart_are_unsupported() {
                 Signature::new(params, return_type),
             ))
             .unwrap();
-        program.add_function(constant_function("main", 0)).unwrap();
+        add_entry(&mut program, constant_function("main", 0));
 
         assert_eq!(
             lowering_error(&program),
@@ -286,9 +291,7 @@ fn nested_calls() {
     let three = program
         .add_function(forwarding_function("three", two))
         .unwrap();
-    program
-        .add_function(forwarding_function("main", three))
-        .unwrap();
+    add_entry(&mut program, forwarding_function("main", three));
 
     insta::assert_snapshot!(lower(&program).unwrap());
 }
@@ -297,7 +300,7 @@ fn nested_calls() {
 fn main_may_be_called_and_defined_before_its_callers() {
     // `main` is fn0 and also called by `other`, so calls to it use `backseat.main`.
     let mut program = Program::new();
-    let main = program.add_function(constant_function("main", 7)).unwrap();
+    let main = add_entry(&mut program, constant_function("main", 7));
     program
         .add_function(forwarding_function("other", main))
         .unwrap();
@@ -322,9 +325,7 @@ fn static_functions_are_internal_functions_named_by_their_path() {
     program
         .add_function(constant_function("Point::main", 1))
         .unwrap();
-    program
-        .add_function(forwarding_function("main", seen))
-        .unwrap();
+    add_entry(&mut program, forwarding_function("main", seen));
 
     let ir = lower(&program).unwrap();
 
@@ -380,7 +381,7 @@ fn parameters_locals_and_arguments() {
         Terminator::return_(),
     ))
     .unwrap();
-    program.add_function(main).unwrap();
+    add_entry(&mut program, main);
 
     insta::assert_snapshot!(lower(&program).unwrap());
 }
@@ -440,7 +441,7 @@ fn unit_is_erased() {
         Terminator::return_(),
     ))
     .unwrap();
-    program.add_function(main).unwrap();
+    add_entry(&mut program, main);
 
     insta::assert_snapshot!(lower(&program).unwrap());
 }
@@ -536,7 +537,7 @@ fn functions_involving_token_sequences_trap() {
     ))
     .unwrap();
     program.add_function(port).unwrap();
-    program.add_function(constant_function("main", 42)).unwrap();
+    add_entry(&mut program, constant_function("main", 42));
 
     insta::assert_snapshot!(lower(&program).unwrap());
 }
@@ -604,7 +605,7 @@ fn functions_involving_types_trap() {
         ))
         .unwrap();
     program.add_function(measure).unwrap();
-    program.add_function(constant_function("main", 42)).unwrap();
+    add_entry(&mut program, constant_function("main", 42));
 
     insta::assert_snapshot!(lower(&program).unwrap());
 }
@@ -669,7 +670,7 @@ fn copies_load_locals_and_intrinsic_calls_trap() {
         Terminator::return_(),
     ))
     .unwrap();
-    program.add_function(main).unwrap();
+    add_entry(&mut program, main);
 
     insta::assert_snapshot!(lower(&program).unwrap());
 }
@@ -702,7 +703,7 @@ fn a_function_that_splices_is_lowered_as_a_trap() {
         ))
         .unwrap();
     program.add_function(count).unwrap();
-    program.add_function(constant_function("main", 42)).unwrap();
+    add_entry(&mut program, constant_function("main", 42));
 
     let module = lower(&program).unwrap();
     assert!(
@@ -742,7 +743,7 @@ fn a_function_that_creates_a_type_is_lowered_as_a_trap() {
         ))
         .unwrap();
     program.add_function(count).unwrap();
-    program.add_function(constant_function("main", 42)).unwrap();
+    add_entry(&mut program, constant_function("main", 42));
 
     let module = lower(&program).unwrap();
     assert!(
@@ -765,7 +766,7 @@ fn main_returning_unit_is_rejected() {
         Terminator::return_(),
     ))
     .unwrap();
-    let main = program.add_function(main).unwrap();
+    let main = add_entry(&mut program, main);
 
     assert_eq!(
         lowering_error(&program),
@@ -789,7 +790,7 @@ fn call_may_return_to_the_entry_block() {
         ),
     ))
     .unwrap();
-    program.add_function(main).unwrap();
+    add_entry(&mut program, main);
 
     let ir = lower(&program).unwrap();
 
@@ -849,6 +850,102 @@ fn program_without_main_is_rejected() {
 }
 
 #[test]
+fn a_function_named_main_is_not_the_entry_function_by_its_name() {
+    // The entry is the function that the program records, never the one named `main`.
+    let mut program = Program::new();
+    program.add_function(constant_function("main", 1)).unwrap();
+    assert_eq!(lowering_error(&program), LoweringError::MissingMain);
+
+    let mut program = Program::new();
+    program
+        .add_function(constant_function("helper", 1))
+        .unwrap();
+    add_entry(&mut program, constant_function("start", 2));
+    let ir = lower(&program).unwrap();
+    assert!(ir.contains("define internal i32 @helper()"), "{ir}");
+    assert!(ir.contains("define internal i32 @backseat.main()"), "{ir}");
+    assert!(!ir.contains("@start"), "{ir}");
+}
+
+#[test]
+fn an_entry_that_names_an_extern_function_is_rejected() {
+    let mut program = Program::new();
+    let putchar = program
+        .add_extern_function(ExternFunction::new(
+            "putchar",
+            Signature::new([Type::I32], Type::I32),
+        ))
+        .unwrap();
+    program.set_entry(putchar);
+
+    assert_eq!(lowering_error(&program), LoweringError::MissingMain);
+}
+
+/// The BIR of a project (decision 0025-modules-imports-and-the-scheduler, §9), as semantic
+/// analysis builds it: every function is named with its module path, the extern function
+/// `helper` keeps its C name beside the function `main::helper`, `shapes::main` is an ordinary
+/// function, and the program records `main::main` as its entry function:
+///
+/// ```text
+/// // src/c.bs
+/// export unsafe extern function helper(x: I32) ~> I32;
+///
+/// // src/main.bs
+/// function helper() ~> I32 { unsafe { c::helper(1) } }
+/// function main() ~> I32 { helper() }
+///
+/// // src/shapes.bs
+/// export function main() ~> I32 { 2 }
+/// ```
+fn project_program() -> Program {
+    let mut program = Program::new();
+    let extern_helper = program
+        .add_extern_function(ExternFunction::new(
+            "helper",
+            Signature::new([Type::I32], Type::I32),
+        ))
+        .unwrap();
+    let mut helper = Function::new("main::helper", [], Type::I32).unwrap();
+    helper
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::call(
+                extern_helper,
+                vec![Constant::I32(1).into()],
+                LocalId::RETURN_PLACE.into(),
+                BlockId::new(1),
+            ),
+        ))
+        .unwrap();
+    helper
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::return_(),
+        ))
+        .unwrap();
+    let helper = program.add_function(helper).unwrap();
+    add_entry(&mut program, forwarding_function("main::main", helper));
+    program
+        .add_function(constant_function("shapes::main", 2))
+        .unwrap();
+    program
+}
+
+#[test]
+fn project_program_llvm_ir() {
+    let context = LlvmContext::new();
+    let module = lower_program(
+        &context,
+        &project_program(),
+        Target::x86_64_unknown_linux_gnu(),
+        "shapes_demo",
+    )
+    .unwrap();
+
+    insta::assert_snapshot!(module.llvm_ir());
+}
+
+#[test]
 fn main_with_parameters_is_rejected() {
     let mut program = Program::new();
     let mut main = Function::new("main", [Type::I32], Type::I32).unwrap();
@@ -857,7 +954,7 @@ fn main_with_parameters_is_rejected() {
         Terminator::return_(),
     ))
     .unwrap();
-    let main = program.add_function(main).unwrap();
+    let main = add_entry(&mut program, main);
 
     let error = lowering_error(&program);
 
@@ -883,7 +980,7 @@ fn main_with_function_reference_result_is_rejected() {
         Terminator::return_(),
     ))
     .unwrap();
-    let main = program.add_function(main).unwrap();
+    let main = add_entry(&mut program, main);
 
     assert_eq!(
         lowering_error(&program),

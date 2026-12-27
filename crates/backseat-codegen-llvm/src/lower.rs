@@ -20,9 +20,6 @@ use inkwell::values::{BasicMetadataValueEnum, FunctionValue, IntValue, PointerVa
 use crate::target_machine::{TargetMachine, TargetMachineError};
 use crate::{VerificationError, verify_module};
 
-/// The source name of the Backseat entry point.
-const MAIN_NAME: &str = "main";
-
 /// The LLVM name of the Backseat `main` function (decision 0006, §3).
 const BACKSEAT_MAIN_SYMBOL: &str = "backseat.main";
 
@@ -97,14 +94,15 @@ pub enum LoweringError {
         /// Every violation reported by the validator.
         errors: Vec<ValidationError>,
     },
-    /// The program has no function named `main`, so the entry-point wrapper cannot be generated.
+    /// The program records no entry function ([`Program::entry`]), or its entry names no
+    /// function with a body, so the entry-point wrapper cannot be generated.
     #[error("cannot lower a program without a `main` function")]
     MissingMain,
-    /// The function named `main` does not have the signature `() ~> I32` that the entry-point
-    /// wrapper calls.
+    /// The entry function does not have the signature `() ~> I32` that the entry-point wrapper
+    /// calls.
     #[error("cannot lower `main` ({function}): its signature must be `() ~> I32`")]
     InvalidMainSignature {
-        /// The function named `main`.
+        /// The entry function.
         function: FuncId,
     },
     /// A function has a parameter or return type that lowering does not support yet, or an
@@ -166,19 +164,25 @@ fn internal(message: impl Display) -> LoweringError {
 /// # Lowering scheme
 ///
 /// - Each BIR function becomes an LLVM function with internal linkage, the C calling convention
-///   and no function attributes, named after the BIR function. The Backseat `main` is named
-///   `backseat.main` instead, and a C-ABI wrapper `define i32 @main()` with external linkage
-///   calls it and returns its result. This wrapper is the only externally visible symbol that
-///   the module defines (`docs/decisions/0006-entry-point-and-linking.md`, §1 and §3). Any renaming by LLVM (e.g.
-///   `answer.1` for a second function named `answer`) is reported as
+///   and no function attributes, named after the BIR function. The entry function that the
+///   program records ([`Program::entry`]) is named `backseat.main` instead, and a C-ABI wrapper
+///   `define i32 @main()` with external linkage calls it and returns its result. The entry
+///   function is never found by its name. This wrapper is the only externally visible symbol
+///   that the module defines (`docs/decisions/0006-entry-point-and-linking.md`, §1 and §3, as
+///   amended by `docs/decisions/0025-modules-imports-and-the-scheduler.md`, §9). Any renaming
+///   by LLVM (e.g. `answer.1` for a second function named `answer`) is reported as
 ///   [`LoweringError::SymbolRenamed`]. A static function of a class is such a function, named
 ///   by its path, e.g. `define internal i32 @"Point::seen"()`; `::` cannot occur in the name
 ///   of any other function or extern function, so it collides with none of them, and
 ///   `Point::main` is not the Backseat `main`
-///   (`docs/decisions/0020-classes-and-type-values.md`, §13).
+///   (`docs/decisions/0020-classes-and-type-values.md`, §13). In a project, semantic analysis
+///   puts the module path into every BIR name (`define internal i32 @"census::count"()`,
+///   `@"main::helper"`), so no internal symbol is a plain C name there.
 /// - Each extern function becomes an LLVM declaration (no body) with external linkage, default
 ///   visibility and the C calling convention of the target, under its verbatim name, e.g.
-///   `declare i32 @putchar(i32)` (`docs/decisions/0017-first-output-slice.md`, §6). `I32` is C
+///   `declare i32 @putchar(i32)` (`docs/decisions/0017-first-output-slice.md`, §6). Semantic
+///   analysis merges the declarations of one C function in several modules of a project into
+///   one extern function, so two extern functions with one name are a renaming as well. `I32` is C
 ///   `int` (`i32`), and a `Unit` return type is `void`; any other parameter or return type has
 ///   no C counterpart and is reported as [`LoweringError::UnsupportedSignature`]. Extern
 ///   functions are declared whether or not the program calls them, and a call of one is an
@@ -219,7 +223,8 @@ fn internal(message: impl Display) -> LoweringError {
 /// The program does not have to be validated beforehand: this function runs
 /// [`Program::validate`] first and reports violations as [`LoweringError::InvalidProgram`]. It
 /// does not perform semantic checks such as initialization or entry-point validation beyond
-/// what the wrapper needs: `main` must exist and have the signature `() ~> I32`.
+/// what the wrapper needs: the program must record an entry function with a body and the
+/// signature `() ~> I32`.
 ///
 /// # Errors
 ///
@@ -243,7 +248,7 @@ pub fn lower_program<'ctx>(
     program
         .validate()
         .map_err(|errors| LoweringError::InvalidProgram { errors })?;
-    let main = find_main(program)?;
+    let main = entry_function(program)?;
     let machine = TargetMachine::new(target)?;
     let module = machine.create_module(&context.context, module_name);
     Lowerer::new(&context.context, &module, program).lower(main)?;
@@ -251,12 +256,10 @@ pub fn lower_program<'ctx>(
     Ok(LlvmModule { module, machine })
 }
 
-/// Finds the function named `main` and checks that the entry-point wrapper can call it.
-fn find_main(program: &Program) -> Result<FuncId, LoweringError> {
-    let (id, main) = program
-        .functions()
-        .find(|(_, function)| function.name() == MAIN_NAME)
-        .ok_or(LoweringError::MissingMain)?;
+/// The entry function that `program` records, checked that the entry-point wrapper can call it.
+fn entry_function(program: &Program) -> Result<FuncId, LoweringError> {
+    let id = program.entry().ok_or(LoweringError::MissingMain)?;
+    let main = program.function(id).ok_or(LoweringError::MissingMain)?;
     if main.param_types().next().is_some() || main.return_type() != Type::I32 {
         return Err(LoweringError::InvalidMainSignature { function: id });
     }
@@ -771,7 +774,7 @@ mod tests {
         let context = LlvmContext::default();
         let machine = TargetMachine::new(Target::x86_64_unknown_linux_gnu()).unwrap();
         let module = machine.create_module(&context.context, "test.bs");
-        let main = find_main(program).unwrap();
+        let main = entry_function(program).unwrap();
         Lowerer::new(&context.context, &module, program)
             .lower(main)
             .expect_err("lowering invalid BIR should fail")
@@ -780,7 +783,7 @@ mod tests {
     /// A program with a single function `main() ~> I32` whose entry block is `block`, followed
     /// by a block `bb1` that returns.
     fn main_with_block(block: BasicBlock) -> Program {
-        let mut main = Function::new(MAIN_NAME, [], Type::I32).unwrap();
+        let mut main = Function::new("main", [], Type::I32).unwrap();
         main.add_block(block).unwrap();
         main.add_block(BasicBlock::with_terminator(
             Vec::new(),
@@ -788,7 +791,8 @@ mod tests {
         ))
         .unwrap();
         let mut program = Program::new();
-        program.add_function(main).unwrap();
+        let main = program.add_function(main).unwrap();
+        program.set_entry(main);
         program
     }
 
