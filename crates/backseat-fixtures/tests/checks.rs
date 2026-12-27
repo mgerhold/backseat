@@ -51,11 +51,20 @@ fn mismatches(name: &str) -> Vec<String> {
             mismatches,
             ..
         } => {
-            assert_eq!(source_path, find("failing", name).source_path());
+            // A multi-file fixture is named by its directory.
+            let fixture = find("failing", name);
+            if fixture.directory_path().is_dir() {
+                assert_eq!(source_path, fixture.directory_path());
+            } else {
+                assert_eq!(source_path, fixture.source_path());
+            }
             mismatches.iter().map(ToString::to_string).collect()
         }
         error @ (FixtureError::InvalidName { .. }
         | FixtureError::MissingFile { .. }
+        | FixtureError::MissingSource { .. }
+        | FixtureError::Ambiguous { .. }
+        | FixtureError::MissingProjectFile { .. }
         | FixtureError::Read { .. }
         | FixtureError::Expectations { .. }
         | FixtureError::Outcome { .. }) => {
@@ -152,6 +161,20 @@ const FAILING: &[(&str, &[&str])] = &[
     (
         "missing-run",
         &["run: expected the program to run, but no execution was observed"],
+    ),
+    (
+        "project-interpretation",
+        &[
+            "interpretation: expected exit status 3, interpreted `main` returned 7 \
+           (exit status 7), native run: exit status 3",
+        ],
+    ),
+    (
+        "project-wrong-file",
+        &[
+            r#"missing diagnostic: expected error containing "missing" at src/main.bs:1:1"#,
+            r#"unexpected diagnostic: error "cannot find `missing`" at src/a.bs:1:1"#,
+        ],
     ),
     (
         "several-mismatches",
@@ -317,47 +340,134 @@ fn failing_outcome_function_fails_the_fixture() {
     );
 }
 
-/// Malformed fixtures, whether the error names the `.bs` file instead of the
-/// `.toml` file, and a fragment of the expected problem description.
-const MALFORMED: &[(&str, bool, &str)] = &[
-    ("Not_Kebab", true, "is not lowercase kebab-case"),
-    ("empty-message", false, "entry 2 must not be empty"),
+/// The file that the error of a malformed fixture names.
+#[derive(Clone, Copy)]
+enum Names {
+    /// The `.bs` file.
+    Source,
+    /// The `.toml` file.
+    Expectations,
+    /// The fixture directory.
+    Directory,
+}
+
+/// Malformed fixtures, the file their error names and a fragment of the
+/// expected problem description.
+const MALFORMED: &[(&str, Names, &str)] = &[
+    ("Not_Kebab", Names::Source, "is not lowercase kebab-case"),
+    (
+        "ambiguous",
+        Names::Directory,
+        "match one `.toml` file; keep only one",
+    ),
+    (
+        "empty-message",
+        Names::Expectations,
+        "entry 2 must not be empty",
+    ),
     (
         "failure-without-error",
-        false,
+        Names::Expectations,
         "requires at least one `[[diagnostics]]` entry with `severity = \"error\"`",
     ),
-    ("invalid-toml", false, "invalid expectations in"),
-    ("missing-compile", false, "missing field `compile`"),
-    ("missing-exit-status", false, "missing field `exit-status`"),
-    ("missing-expectations", true, "missing-expectations.toml"),
-    ("missing-source", false, "missing-source.bs"),
+    (
+        "file-key-in-single-file",
+        Names::Expectations,
+        "entry 1 has a `file` key, which only multi-file fixtures allow",
+    ),
+    (
+        "invalid-toml",
+        Names::Expectations,
+        "invalid expectations in",
+    ),
+    (
+        "missing-compile",
+        Names::Expectations,
+        "missing field `compile`",
+    ),
+    (
+        "missing-exit-status",
+        Names::Expectations,
+        "missing field `exit-status`",
+    ),
+    (
+        "missing-expectations",
+        Names::Source,
+        "missing-expectations.toml",
+    ),
+    ("missing-source", Names::Expectations, "has no matching `"),
+    (
+        "project-absolute-file",
+        Names::Expectations,
+        r#"`file = "/src/main.bs"` of `[[diagnostics]]` entry 2 is absolute"#,
+    ),
+    (
+        "project-dot-dot-file",
+        Names::Expectations,
+        r#"`file = "src/../project.bs"` of `[[diagnostics]]` entry 2 names no file of the fixture directory"#,
+    ),
+    (
+        "project-missing-file-key",
+        Names::Expectations,
+        "entry 2 has no `file` key, which every diagnostic of a multi-file fixture needs",
+    ),
+    (
+        "project-unknown-file",
+        Names::Expectations,
+        r#"`file = "src/b.bs"` of `[[diagnostics]]` entry 2 names no file of the fixture directory"#,
+    ),
+    (
+        "project-without-expectations",
+        Names::Directory,
+        "project-without-expectations.toml",
+    ),
+    (
+        "project-without-project-file",
+        Names::Directory,
+        "has no `project.bs`",
+    ),
     (
         "run-with-failure",
-        false,
+        Names::Expectations,
         "`[run]` is only allowed with `outcome = \"success\"`",
     ),
     (
         "success-with-error",
-        false,
+        Names::Expectations,
         "`outcome = \"success\"` contradicts",
     ),
-    ("unknown-diagnostic-key", false, "unknown field `span`"),
-    ("unknown-key", false, "unknown field `exit_status`"),
-    ("unknown-outcome", false, "unknown variant `crash`"),
+    (
+        "unknown-diagnostic-key",
+        Names::Expectations,
+        "unknown field `span`",
+    ),
+    (
+        "unknown-key",
+        Names::Expectations,
+        "unknown field `exit_status`",
+    ),
+    (
+        "unknown-outcome",
+        Names::Expectations,
+        "unknown variant `crash`",
+    ),
     (
         "unknown-severity",
-        false,
+        Names::Expectations,
         "unknown severity `fatal`, expected one of `error`, `warning`, `note`",
     ),
-    ("unknown-table", false, "unknown field `runs`"),
+    ("unknown-table", Names::Expectations, "unknown field `runs`"),
     (
         "wrong-type",
-        false,
+        Names::Expectations,
         "invalid type: string \"42\", expected i32",
     ),
-    ("zero-line", false, "expected a nonzero u32"),
-    ("zero-timeout", false, "expected a nonzero u64"),
+    ("zero-line", Names::Expectations, "expected a nonzero u32"),
+    (
+        "zero-timeout",
+        Names::Expectations,
+        "expected a nonzero u64",
+    ),
 ];
 
 #[test]
@@ -366,13 +476,13 @@ fn malformed_metadata_names_the_fixture_file() {
     let names: Vec<&str> = discovered.iter().map(DiscoveredFixture::name).collect();
     let expected_names: Vec<&str> = MALFORMED.iter().map(|(name, _, _)| *name).collect();
     assert_eq!(names, expected_names);
-    for (fixture, (name, names_source, problem)) in discovered.iter().zip(MALFORMED) {
+    for (fixture, (name, names, problem)) in discovered.iter().zip(MALFORMED) {
         let error = fixture.load().expect_err(name);
         let message = error.to_string();
-        let path = if *names_source {
-            fixture.source_path()
-        } else {
-            fixture.expectations_path()
+        let path = match names {
+            Names::Source => fixture.source_path(),
+            Names::Expectations => fixture.expectations_path(),
+            Names::Directory => fixture.directory_path(),
         };
         assert!(
             message.contains(&format!("`{}`", path.display())),
@@ -401,8 +511,9 @@ fn expectation_errors_carry_their_cause() {
     ));
 }
 
-/// The sorted names of the fixtures in `tests/fixtures/ordering/`.
-const ORDERING: [&str; 6] = ["a/c", "a/c/d", "a/z", "a-b", "a1", "b"];
+/// The sorted names of the fixtures in `tests/fixtures/ordering/`; `a/c/e`
+/// is a multi-file fixture, the others are single files.
+const ORDERING: [&str; 7] = ["a/c/d", "a/c/e", "a/c-d", "a/z", "a-b", "a1", "b"];
 
 #[test]
 fn discovery_is_sorted_component_by_component() {
@@ -539,7 +650,7 @@ fn span(file: backseat_base::FileId, start: u32, length: u32) -> Span {
 fn diagnostics_outside_the_fixture_file_never_match() {
     let fixture = compile_only();
     let mut sources = SourceMap::new();
-    let file = sources.add("main.bs", fixture.source()).unwrap();
+    let file = sources.add("main.bs", fixture.source().unwrap()).unwrap();
     let other = sources.add("other.bs", "x\n").unwrap();
 
     assert_eq!(
@@ -556,7 +667,12 @@ fn diagnostics_outside_the_fixture_file_never_match() {
     );
     // `other` is not part of a source map that only holds the fixture.
     let mut fixture_only = SourceMap::new();
-    assert_eq!(fixture_only.add("main.bs", fixture.source()).unwrap(), file);
+    assert_eq!(
+        fixture_only
+            .add("main.bs", fixture.source().unwrap())
+            .unwrap(),
+        file
+    );
     assert_eq!(
         location_of(
             Diagnostic::warning("w").with_primary_span(span(other, 0, 1)),
@@ -588,7 +704,8 @@ fn observed_location_exposes_the_position() {
     );
     let observed = ObservedOutcome::new(CompileOutcome::Failure, sources, file, diagnostics);
     assert_eq!(observed.compile(), CompileOutcome::Failure);
-    assert_eq!(observed.file(), file);
+    assert_eq!(observed.file(), Some(file));
+    assert!(!observed.is_project());
     assert!(observed.run().is_none());
     assert_eq!(observed.sources().get(file).unwrap().name(), "main.bs");
     let [diagnostic] = backseat_fixtures::observed_diagnostics(&observed)
@@ -609,7 +726,8 @@ fn expectations_expose_the_parsed_values() {
     let fixture = find("passing", "run/stdout").load().unwrap();
     assert_eq!(fixture.name(), "run/stdout");
     assert!(fixture.expectations_path().ends_with("run/stdout.toml"));
-    assert_eq!(fixture.source(), "print hello\nprint world\n");
+    assert_eq!(fixture.source(), Some("print hello\nprint world\n"));
+    assert!(!fixture.is_project());
     let expectations = fixture.expectations();
     assert_eq!(expectations.compile(), CompileOutcome::Success);
     assert_eq!(expectations.compile().to_string(), "success");
@@ -646,7 +764,7 @@ fn observed_run_exposes_its_parts() {
     assert_eq!(run.stdout(), "out");
     let fixture = find("passing", "run/exit-status").load().unwrap();
     let mut sources = SourceMap::new();
-    let file = sources.add("main.bs", fixture.source()).unwrap();
+    let file = sources.add("main.bs", fixture.source().unwrap()).unwrap();
     let observed = ObservedOutcome::new(CompileOutcome::Success, sources, file, Diagnostics::new())
         .with_run(ObservedRun::new(Termination::Exited(42), "ignored"))
         .with_interpretation(ObservedInterpretation::Returned(42));
@@ -660,7 +778,7 @@ fn diagnostic_without_location_does_not_satisfy_an_expectation() {
         .load()
         .unwrap();
     let mut sources = SourceMap::new();
-    let file = sources.add("main.bs", fixture.source()).unwrap();
+    let file = sources.add("main.bs", fixture.source().unwrap()).unwrap();
     let observed = ObservedOutcome::new(
         CompileOutcome::Success,
         sources,
@@ -690,5 +808,136 @@ fn unreadable_entry_is_a_discovery_error() {
     assert_eq!(
         error.path(),
         fs::canonicalize(&dir).unwrap().join("dangling.bs")
+    );
+}
+
+/// Loads the passing multi-file fixture `projects/diagnostics`.
+fn project_fixture() -> Fixture {
+    find("passing", "projects/diagnostics").load().unwrap()
+}
+
+#[test]
+fn multi_file_fixture_is_loaded_from_its_directory() {
+    let discovered = find("passing", "projects/diagnostics");
+    assert!(
+        discovered
+            .directory_path()
+            .ends_with("projects/diagnostics")
+    );
+    assert!(
+        discovered
+            .source_path()
+            .ends_with("projects/diagnostics.bs")
+    );
+    let fixture = discovered.load().unwrap();
+    assert!(fixture.is_project());
+    assert_eq!(fixture.source(), None);
+    assert_eq!(fixture.source_path(), discovered.directory_path());
+    let files: Vec<Option<&str>> = fixture
+        .expectations()
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.file())
+        .collect();
+    assert_eq!(
+        files,
+        [Some("src/main.bs"), Some("src/a.bs"), Some("project.bs")]
+    );
+    assert_eq!(
+        fixture.expectations().diagnostics()[1].to_string(),
+        r#"error[E0006] containing "missing" at src/a.bs:2:5"#
+    );
+}
+
+/// Checks the passing multi-file fixture `projects/diagnostics` against
+/// a project outcome with the files `project.bs`, `src/main.bs` and
+/// `src/a.bs`, the diagnostics it expects and the one that `diagnostic`
+/// creates from the file IDs (the last one in no file of the fixture), and
+/// returns the one mismatch.
+fn project_mismatch(diagnostic: impl FnOnce(&[backseat_base::FileId]) -> Diagnostic) -> String {
+    let fixture = project_fixture();
+    let mut sources = SourceMap::new();
+    let files: Vec<_> = ["project.bs", "src/main.bs", "src/a.bs"]
+        .into_iter()
+        .map(|name| {
+            let file = sources
+                .add(format!("demo/{name}"), "project diagnostics;\n0123456789\n")
+                .unwrap();
+            (file, name.to_owned())
+        })
+        .collect();
+    let other = sources.add("elsewhere.bs", "x\n").unwrap();
+    let mut ids: Vec<_> = files.iter().map(|(file, _)| *file).collect();
+    ids.push(other);
+    let mut diagnostics: Diagnostics = [
+        Diagnostic::error("cannot find `missing`")
+            .with_code("E0006")
+            .with_primary_span(span(ids[1], 25, 1)),
+        Diagnostic::error("cannot find `missing`")
+            .with_code("E0006")
+            .with_primary_span(span(ids[2], 25, 1)),
+        Diagnostic::warning("in the project file").with_primary_span(span(ids[0], 29, 1)),
+    ]
+    .into_iter()
+    .collect();
+    diagnostics.push(diagnostic(&ids));
+    let observed =
+        ObservedOutcome::for_project(CompileOutcome::Failure, sources, files, diagnostics);
+    assert!(observed.is_project());
+    assert_eq!(observed.file(), None);
+    assert_eq!(observed.relative_path(ids[2]), Some("src/a.bs"));
+    assert_eq!(observed.relative_path(other), None);
+    let mismatches = compare(fixture.expectations(), &observed);
+    let [mismatch] = mismatches.as_slice() else {
+        panic!("expected one mismatch, got {mismatches:?}");
+    };
+    mismatch.to_string()
+}
+
+#[test]
+fn project_diagnostics_are_compared_by_file() {
+    // The three expected diagnostics match; the fourth is unexpected.
+    assert_eq!(
+        project_mismatch(|ids| Diagnostic::warning("w").with_primary_span(span(ids[1], 24, 1))),
+        r#"unexpected diagnostic: warning "w" at src/main.bs:2:4"#
+    );
+    assert_eq!(
+        project_mismatch(|ids| Diagnostic::warning("w").with_primary_span(span(ids[3], 0, 1))),
+        r#"unexpected diagnostic: warning "w" in other file `elsewhere.bs`"#
+    );
+}
+
+#[test]
+fn project_diagnostic_without_location_never_matches() {
+    // Like `E0064`, which has no location: no expectation can pin it.
+    assert_eq!(
+        project_mismatch(
+            |_| Diagnostic::error("the file name `A.bs` is not a valid module name")
+                .with_code("E0064")
+        ),
+        "unexpected diagnostic: error[E0064] \"the file name `A.bs` is not a valid module name\" \
+         without primary label"
+    );
+}
+
+#[test]
+fn file_key_errors_carry_their_cause() {
+    let error = find("malformed", "project-unknown-file")
+        .load()
+        .unwrap_err();
+    let FixtureError::Expectations { path, source } = error else {
+        panic!("unexpected error {error}");
+    };
+    assert!(path.ends_with("project-unknown-file.toml"));
+    assert!(
+        matches!(&source, ExpectationError::UnknownFile { index: 1, file } if file == "src/b.bs"),
+        "{source}"
+    );
+    let error = find("malformed", "project-without-project-file")
+        .load()
+        .unwrap_err();
+    assert!(
+        matches!(error, FixtureError::MissingProjectFile { .. }),
+        "{error}"
     );
 }

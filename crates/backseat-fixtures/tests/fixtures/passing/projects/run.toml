@@ -1,0 +1,7 @@
+[compile]
+outcome = "success"
+
+# The stub interprets `main` with the expected exit status (the differential check).
+[run]
+exit-status = 3
+stdout = "hi\n"

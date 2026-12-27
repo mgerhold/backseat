@@ -22,9 +22,17 @@
 //!   optional): a diagnostic whose primary label starts at the `^`. Several
 //!   diagnostics at the same position are separated by ` | `.
 //!
+//! A multi-file fixture is read from its directory: every `.bs` file in it,
+//! recursively and in sorted order, is a file of the program under test,
+//! named by its path relative to the directory, and the directives of all
+//! files are interpreted in that order.
+//!
 //! This module is also compiled into the `harness = false` self-test
 //! target, which is not built with `cfg(test)`, so it is written without
 //! panicking constructs.
+
+use std::fs;
+use std::path::Path;
 
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, Diagnostics, Severity};
@@ -34,76 +42,43 @@ use backseat_fixtures::{
 
 /// The stub outcome function: interprets the directives of `fixture`.
 pub(crate) fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, String> {
-    let mut sources = SourceMap::new();
-    let file = sources
-        .add(
+    let mut files = Vec::new();
+    if let Some(source) = fixture.source() {
+        files.push((
             fixture.source_path().display().to_string(),
-            fixture.source(),
-        )
-        .map_err(|error| error.to_string())?;
-    let mut compile = None;
-    let mut termination = Termination::Exited(0);
-    let mut stdout = String::new();
-    let mut run = fixture.expectations().run().is_some();
-    let mut interpretation = fixture
-        .expectations()
-        .run()
-        .map(|run| ObservedInterpretation::Returned(run.exit_status()));
-    let mut diagnostics = Diagnostics::new();
-    let mut line_start = 0;
-    for line in fixture.source().split_inclusive('\n') {
-        let directive = line.trim();
-        match directive.split_once(' ').unwrap_or((directive, "")) {
-            ("compile", "success") => compile = Some(CompileOutcome::Success),
-            ("compile", "failure") => compile = Some(CompileOutcome::Failure),
-            ("exit", status) => {
-                termination = Termination::Exited(
-                    status
-                        .parse()
-                        .map_err(|_| format!("invalid exit status `{status}`"))?,
-                );
-            }
-            ("timeout", "") => termination = Termination::TimedOut,
-            ("abnormal", description) => {
-                termination = Termination::Abnormal(description.to_owned());
-            }
-            ("print", text) => {
-                stdout.push_str(text);
-                stdout.push('\n');
-            }
-            ("run", "") => run = true,
-            ("norun", "") => run = false,
-            ("interpret", "not-performed") => {
-                interpretation = Some(ObservedInterpretation::NotPerformed);
-            }
-            ("interpret", "not-applicable") => {
-                interpretation = Some(ObservedInterpretation::NotApplicable);
-            }
-            ("interpret", argument) => {
-                interpretation = Some(match argument.strip_prefix("failed ") {
-                    Some(message) => ObservedInterpretation::Failed(message.to_owned()),
-                    None => ObservedInterpretation::Returned(
-                        argument
-                            .parse()
-                            .map_err(|_| format!("invalid interpreted value `{argument}`"))?,
-                    ),
-                });
-            }
-            ("nointerpret", "") => interpretation = None,
-            ("crash", message) => return Err(message.to_owned()),
-            _ => {
-                if let Some(column) = line.find('^') {
-                    let offset = line_start + column;
-                    let span = span(file, offset)?;
-                    let text = line.get(column + 1..).unwrap_or_default().trim_end();
-                    for part in text.split(" | ") {
-                        diagnostics.push(diagnostic(part)?.with_primary_span(span));
-                    }
-                }
-            }
-        }
-        line_start += line.len();
+            source.to_owned(),
+        ));
+    } else {
+        read_directory(fixture.source_path(), "", &mut files)?;
     }
+    let mut sources = SourceMap::new();
+    let mut ids = Vec::new();
+    let mut state = State {
+        compile: None,
+        termination: Termination::Exited(0),
+        stdout: String::new(),
+        run: fixture.expectations().run().is_some(),
+        interpretation: fixture
+            .expectations()
+            .run()
+            .map(|run| ObservedInterpretation::Returned(run.exit_status())),
+        diagnostics: Diagnostics::new(),
+    };
+    for (name, text) in &files {
+        let file = sources
+            .add(name.as_str(), text.as_str())
+            .map_err(|error| error.to_string())?;
+        ids.push((file, name.clone()));
+        state.read(file, text)?;
+    }
+    let State {
+        compile,
+        termination,
+        stdout,
+        run,
+        interpretation,
+        diagnostics,
+    } = state;
     let compile = compile.unwrap_or_else(|| {
         if diagnostics.has_errors() {
             CompileOutcome::Failure
@@ -111,7 +86,12 @@ pub(crate) fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, String> {
             CompileOutcome::Success
         }
     });
-    let mut observed = ObservedOutcome::new(compile, sources, file, diagnostics);
+    let mut observed = match ids.as_slice() {
+        [(file, _)] if !fixture.is_project() => {
+            ObservedOutcome::new(compile, sources, *file, diagnostics)
+        }
+        _ => ObservedOutcome::for_project(compile, sources, ids, diagnostics),
+    };
     if run {
         observed = observed.with_run(ObservedRun::new(termination, stdout));
     }
@@ -119,6 +99,116 @@ pub(crate) fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, String> {
         Some(interpretation) => observed.with_interpretation(interpretation),
         None => observed,
     })
+}
+
+/// The observed outcome as far as the directives read so far describe it.
+struct State {
+    /// The compile outcome of `compile`, if given.
+    compile: Option<CompileOutcome>,
+    /// How the program terminates.
+    termination: Termination,
+    /// What the program writes to standard output.
+    stdout: String,
+    /// Whether the program is run.
+    run: bool,
+    /// How the interpretation of `main` ends, if it is interpreted.
+    interpretation: Option<ObservedInterpretation>,
+    /// The diagnostics.
+    diagnostics: Diagnostics,
+}
+
+impl State {
+    /// Interprets the directives in `text`, the contents of `file`.
+    fn read(&mut self, file: backseat_base::FileId, text: &str) -> Result<(), String> {
+        let mut line_start = 0;
+        for line in text.split_inclusive('\n') {
+            let directive = line.trim();
+            match directive.split_once(' ').unwrap_or((directive, "")) {
+                ("compile", "success") => self.compile = Some(CompileOutcome::Success),
+                ("compile", "failure") => self.compile = Some(CompileOutcome::Failure),
+                ("exit", status) => {
+                    self.termination = Termination::Exited(
+                        status
+                            .parse()
+                            .map_err(|_| format!("invalid exit status `{status}`"))?,
+                    );
+                }
+                ("timeout", "") => self.termination = Termination::TimedOut,
+                ("abnormal", description) => {
+                    self.termination = Termination::Abnormal(description.to_owned());
+                }
+                ("print", text) => {
+                    self.stdout.push_str(text);
+                    self.stdout.push('\n');
+                }
+                ("run", "") => self.run = true,
+                ("norun", "") => self.run = false,
+                ("interpret", "not-performed") => {
+                    self.interpretation = Some(ObservedInterpretation::NotPerformed);
+                }
+                ("interpret", "not-applicable") => {
+                    self.interpretation = Some(ObservedInterpretation::NotApplicable);
+                }
+                ("interpret", argument) => {
+                    self.interpretation = Some(match argument.strip_prefix("failed ") {
+                        Some(message) => ObservedInterpretation::Failed(message.to_owned()),
+                        None => ObservedInterpretation::Returned(
+                            argument
+                                .parse()
+                                .map_err(|_| format!("invalid interpreted value `{argument}`"))?,
+                        ),
+                    });
+                }
+                ("nointerpret", "") => self.interpretation = None,
+                ("crash", message) => return Err(message.to_owned()),
+                _ => {
+                    if let Some(column) = line.find('^') {
+                        let offset = line_start + column;
+                        let span = span(file, offset)?;
+                        let text = line.get(column + 1..).unwrap_or_default().trim_end();
+                        for part in text.split(" | ") {
+                            self.diagnostics
+                                .push(diagnostic(part)?.with_primary_span(span));
+                        }
+                    }
+                }
+            }
+            line_start += line.len();
+        }
+        Ok(())
+    }
+}
+
+/// Adds every `.bs` file below `directory` to `files`, recursively and in
+/// sorted order, named by its path relative to the fixture directory
+/// (`prefix` is that of `directory`).
+fn read_directory(
+    directory: &Path,
+    prefix: &str,
+    files: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    let mut entries = fs::read_dir(directory)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|error| format!("cannot read `{}`: {error}", directory.display()))?;
+    entries.sort();
+    for path in entries {
+        let name = path
+            .file_name()
+            .map(|name| format!("{prefix}{}", name.to_string_lossy()))
+            .unwrap_or_default();
+        if path.is_dir() {
+            read_directory(&path, &format!("{name}/"), files)?;
+        } else if path.extension().is_some_and(|extension| extension == "bs") {
+            let text = fs::read_to_string(&path)
+                .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+            files.push((name, text));
+        }
+    }
+    Ok(())
 }
 
 /// The one-byte span at `offset` in `file`.

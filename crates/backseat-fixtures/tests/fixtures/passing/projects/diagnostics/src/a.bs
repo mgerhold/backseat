@@ -1,0 +1,2 @@
+// The same position as in `src/main.bs`, in another file.
+    ^error[E0006]: cannot find `missing`

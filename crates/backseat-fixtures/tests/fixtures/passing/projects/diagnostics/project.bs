@@ -1,0 +1,2 @@
+project diagnostics;
+        ^warning[E0063]: in the project file

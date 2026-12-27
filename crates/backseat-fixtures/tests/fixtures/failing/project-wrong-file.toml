@@ -1,0 +1,10 @@
+[compile]
+outcome = "failure"
+
+# Observed at the same position, but in `src/a.bs`.
+[[diagnostics]]
+severity = "error"
+message = "missing"
+file = "src/main.bs"
+line = 1
+column = 1

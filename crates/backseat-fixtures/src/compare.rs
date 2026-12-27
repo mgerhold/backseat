@@ -79,11 +79,19 @@ pub enum Mismatch {
 /// Where an observed diagnostic's primary label starts.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ObservedLocation {
-    /// A position in the fixture's source file.
+    /// A position in the source file of a single-file fixture.
     Position(LineCol),
+    /// A position in a file of a multi-file fixture.
+    InFile {
+        /// The file's path relative to the fixture directory, with `/`
+        /// separators.
+        file: String,
+        /// The position in the file.
+        position: LineCol,
+    },
     /// The diagnostic has no primary label.
     NoPrimaryLabel,
-    /// The primary label is in another file than the fixture's source; the
+    /// The primary label is in a file that is not one of the fixture's; the
     /// string is the file's display name.
     OtherFile(String),
     /// The primary label's span cannot be resolved; the string describes
@@ -99,26 +107,39 @@ impl ObservedLocation {
         };
         let span = label.span();
         let sources: &SourceMap = observed.sources();
-        if span.file() != observed.file() {
+        let relative = observed.relative_path(span.file());
+        if observed.file() != Some(span.file()) && relative.is_none() {
             return Self::OtherFile(sources.get(span.file()).map_or_else(
                 || String::from("<unknown file>"),
                 |file| file.name().to_owned(),
             ));
         }
         match sources.line_col_range(span) {
-            Ok(range) => Self::Position(range.start()),
+            Ok(range) => relative.map_or_else(
+                || Self::Position(range.start()),
+                |file| Self::InFile {
+                    file: file.to_owned(),
+                    position: range.start(),
+                },
+            ),
             Err(error) => Self::Invalid(error.to_string()),
         }
     }
 
-    /// Returns `true` if this is the given one-based position in the
-    /// fixture's source file.
-    fn is_at(&self, line: u32, column: u32) -> bool {
+    /// Returns `true` if this is the given one-based position in `file` of a
+    /// multi-file fixture, or with `file` of `None` in the source file of a
+    /// single-file fixture.
+    fn is_at(&self, file: Option<&str>, line: u32, column: u32) -> bool {
+        let at = |position: &LineCol| {
+            u64::from(position.line()) + 1 == u64::from(line)
+                && u64::from(position.column()) + 1 == u64::from(column)
+        };
         match self {
-            Self::Position(position) => {
-                u64::from(position.line()) + 1 == u64::from(line)
-                    && u64::from(position.column()) + 1 == u64::from(column)
-            }
+            Self::Position(position) => file.is_none() && at(position),
+            Self::InFile {
+                file: observed,
+                position,
+            } => file == Some(observed.as_str()) && at(position),
             Self::NoPrimaryLabel | Self::OtherFile(_) | Self::Invalid(_) => false,
         }
     }
@@ -128,6 +149,7 @@ impl fmt::Display for ObservedLocation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Position(position) => write!(formatter, "at {position}"),
+            Self::InFile { file, position } => write!(formatter, "at {file}:{position}"),
             Self::NoPrimaryLabel => formatter.write_str("without primary label"),
             Self::OtherFile(name) => write!(formatter, "in other file `{name}`"),
             Self::Invalid(problem) => write!(formatter, "at an invalid location ({problem})"),
@@ -191,14 +213,17 @@ impl ObservedDiagnostic {
                 .code()
                 .is_none_or(|code| self.code.as_deref() == Some(code))
             && self.message.contains(expected.message())
-            && self
-                .location
-                .is_at(expected.line().get(), expected.column().get())
+            && self.location.is_at(
+                expected.file(),
+                expected.line().get(),
+                expected.column().get(),
+            )
     }
 }
 
 impl fmt::Display for ObservedDiagnostic {
-    /// Formats the diagnostic as `severity[code] "message" at line:column`.
+    /// Formats the diagnostic as `severity[code] "message" at line:column`,
+    /// with `file:` before the line in a multi-file fixture.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.severity.as_str())?;
         if let Some(code) = &self.code {

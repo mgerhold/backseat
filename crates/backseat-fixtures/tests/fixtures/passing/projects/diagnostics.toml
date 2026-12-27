@@ -1,0 +1,26 @@
+[compile]
+outcome = "failure"
+
+# Two diagnostics at the same position, told apart by their files.
+[[diagnostics]]
+severity = "error"
+code = "E0006"
+message = "missing"
+file = "src/main.bs"
+line = 2
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0006"
+message = "missing"
+file = "src/a.bs"
+line = 2
+column = 5
+
+[[diagnostics]]
+severity = "warning"
+message = "project file"
+file = "project.bs"
+line = 2
+column = 9

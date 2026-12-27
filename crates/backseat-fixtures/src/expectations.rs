@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::path::Path;
 use std::time::Duration;
 
 use backseat_diagnostics::Severity;
@@ -98,6 +99,44 @@ impl Expectations {
         }
     }
 
+    /// Checks the `file` keys of the expected diagnostics against the kind
+    /// of the fixture (decision 0025 §16): `directory` is the fixture
+    /// directory of a multi-file fixture, or `None` for a single-file one.
+    ///
+    /// In a single-file fixture no entry may have a `file` key. In a
+    /// multi-file fixture every entry needs one, and it must be a relative
+    /// path with `/` separators to a file inside `directory`.
+    pub(crate) fn check_files(&self, directory: Option<&Path>) -> Result<(), ExpectationError> {
+        for (index, diagnostic) in self.diagnostics.iter().enumerate() {
+            match (directory, diagnostic.file.as_deref()) {
+                (None, None) => {}
+                (None, Some(_)) => return Err(ExpectationError::FileInSingleFile { index }),
+                (Some(_), None) => return Err(ExpectationError::MissingFileKey { index }),
+                (Some(directory), Some(file)) => {
+                    if file.starts_with('/') || Path::new(file).is_absolute() {
+                        return Err(ExpectationError::AbsoluteFile {
+                            index,
+                            file: file.to_owned(),
+                        });
+                    }
+                    let canonical = file.split('/').all(|component| {
+                        !component.is_empty()
+                            && component != "."
+                            && component != ".."
+                            && !component.contains('\\')
+                    });
+                    if !canonical || !directory.join(file).is_file() {
+                        return Err(ExpectationError::UnknownFile {
+                            index,
+                            file: file.to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Expected compile outcome.
     #[must_use]
     pub const fn compile(&self) -> CompileOutcome {
@@ -147,6 +186,50 @@ pub enum ExpectationError {
     EmptyMessage {
         /// Zero-based index of the entry in the file.
         index: usize,
+    },
+    /// An expected diagnostic of a single-file fixture has a `file` key.
+    #[error(
+        "`[[diagnostics]]` entry {} has a `file` key, which only multi-file fixtures allow",
+        .index + 1
+    )]
+    FileInSingleFile {
+        /// Zero-based index of the entry in the file.
+        index: usize,
+    },
+    /// An expected diagnostic of a multi-file fixture has no `file` key.
+    #[error(
+        "`[[diagnostics]]` entry {} has no `file` key, which every diagnostic of a multi-file \
+         fixture needs",
+        .index + 1
+    )]
+    MissingFileKey {
+        /// Zero-based index of the entry in the file.
+        index: usize,
+    },
+    /// The `file` key of an expected diagnostic is an absolute path.
+    #[error(
+        "`file = {file:?}` of `[[diagnostics]]` entry {} is absolute; give the path relative to \
+         the fixture directory",
+        .index + 1
+    )]
+    AbsoluteFile {
+        /// Zero-based index of the entry in the file.
+        index: usize,
+        /// The value of the key.
+        file: String,
+    },
+    /// The `file` key of an expected diagnostic names no file of the
+    /// fixture directory, or is not a plain relative path with `/`
+    /// separators.
+    #[error(
+        "`file = {file:?}` of `[[diagnostics]]` entry {} names no file of the fixture directory",
+        .index + 1
+    )]
+    UnknownFile {
+        /// Zero-based index of the entry in the file.
+        index: usize,
+        /// The value of the key.
+        file: String,
     },
 }
 
@@ -205,6 +288,11 @@ pub struct ExpectedDiagnostic {
     code: Option<String>,
     /// Case-sensitive substring of the expected message.
     message: String,
+    /// The file of the primary label relative to the fixture directory, with
+    /// `/` separators; required in multi-file fixtures, forbidden in
+    /// single-file ones.
+    #[serde(default)]
+    file: Option<String>,
     /// One-based line of the start of the primary label.
     line: NonZeroU32,
     /// One-based column (in Unicode scalar values) of the start of the
@@ -231,6 +319,13 @@ impl ExpectedDiagnostic {
         &self.message
     }
 
+    /// The file of the primary label relative to the fixture directory
+    /// (`src/a.bs`, `project.bs`), or `None` in a single-file fixture.
+    #[must_use]
+    pub fn file(&self) -> Option<&str> {
+        self.file.as_deref()
+    }
+
     /// One-based line of the start of the primary label.
     #[must_use]
     pub const fn line(&self) -> NonZeroU32 {
@@ -246,17 +341,18 @@ impl ExpectedDiagnostic {
 }
 
 impl fmt::Display for ExpectedDiagnostic {
-    /// Formats the expectation as `severity[code] containing "message" at line:column`.
+    /// Formats the expectation as `severity[code] containing "message" at
+    /// line:column`, with `file:` before the line in a multi-file fixture.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.severity.as_str())?;
         if let Some(code) = &self.code {
             write!(formatter, "[{code}]")?;
         }
-        write!(
-            formatter,
-            " containing {:?} at {}:{}",
-            self.message, self.line, self.column
-        )
+        write!(formatter, " containing {:?} at ", self.message)?;
+        if let Some(file) = &self.file {
+            write!(formatter, "{file}:")?;
+        }
+        write!(formatter, "{}:{}", self.line, self.column)
     }
 }
 

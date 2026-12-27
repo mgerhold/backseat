@@ -1,15 +1,19 @@
 //! Runs the program-level fixtures under the repository's `tests/` directory through the driver
 //! API, one trial per fixture (decision record 0002, `backseat-fixtures`).
 //!
-//! The outcome function [`outcome`] compiles a fixture with [`Compilation::load`] and
-//! [`Compilation::build`], never through the CLI or its text output:
+//! The outcome function [`outcome`] compiles a single-file fixture with [`Compilation::load`]
+//! and a multi-file fixture (a project, decision 0025-modules-imports-and-the-scheduler, §16)
+//! with [`Compilation::load_project`], and both with [`Compilation::build`], never through the
+//! CLI or its text output:
 //!
 //! - The compile outcome is the result of the build: [`BuildOutcome::Executable`] is success,
 //!   [`BuildOutcome::HasErrors`] is failure. Every program without errors is therefore lowered
 //!   to LLVM IR, emitted and linked, also if the fixture has no `[run]` table, so that internal
 //!   errors of the back end fail compile-only fixtures as well.
 //! - The diagnostics are [`Compilation::diagnostics`] with the compilation's source map, from
-//!   which the harness computes the one-based line and column of each primary label.
+//!   which the harness computes the one-based line and column of each primary label. For a
+//!   project, every file of the compilation is named by its path relative to the fixture
+//!   directory (`project.bs`, `src/a.bs`), which the `file` keys of the expectations name.
 //! - If the fixture has a `[run]` table and the build succeeded, the executable is run without
 //!   arguments, with empty standard input and the fixture's timeout; its exit status and
 //!   standard output are captured, standard error is not compared.
@@ -19,7 +23,8 @@
 //!   which names the cause and the requirements. The trial `run-step/no-network` runs a probe
 //!   through the same run step and checks that it sees only the loopback interface and no
 //!   route ([`no_network`]).
-//! - If the fixture has a `[run]` table, `main` is also interpreted with
+//! - If the fixture has a `[run]` table, `main` (of a project: its entry point, `main` in
+//!   `src/main.bs`) is also interpreted with
 //!   [`Compilation::interpret_main`] and the default execution policy, whether or not the build
 //!   succeeded. The harness compares the low 8 bits of its result with the expected exit status
 //!   (differential execution, decision 0010-interpreter-and-host-interface, §9); this target only
@@ -41,7 +46,7 @@
 //! it has no fixed location; without it every fixture that builds fails with
 //! [`DriverError::MuslDirNotSet`]. Each fixture
 //! builds into its own temporary directory, which also holds the driver's temporary files and is
-//! removed afterwards.
+//! removed afterwards; a project is never built into its own `build/` directory.
 //!
 //! Run the fixtures with `cargo test -p backseat-driver --test fixtures`; append
 //! `-- codegen/answer` to run a single one.
@@ -67,6 +72,7 @@ use backseat_driver::{
 use backseat_fixtures::{
     CompileOutcome, Fixture, ObservedInterpretation, ObservedOutcome, ObservedRun, Termination,
 };
+use backseat_project::PROJECT_FILE_NAME;
 use libtest_mimic::{Arguments, Trial};
 use tempfile::TempDir;
 
@@ -172,7 +178,11 @@ fn main() -> ExitCode {
 /// Compiles `fixture` through the driver API and, if its expectations have a `[run]` table,
 /// runs the executable and interprets `main`.
 fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, OutcomeError> {
-    let compilation = Compilation::load(fixture.source_path())?;
+    let compilation = if fixture.is_project() {
+        Compilation::load_project(fixture.source_path())?
+    } else {
+        Compilation::load(fixture.source_path())?
+    };
     let dir = TempDir::new().map_err(OutcomeError::TempDir)?;
     let options = BuildOptions {
         linker: LinkerDriver::default(),
@@ -193,12 +203,21 @@ fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, OutcomeError> {
     };
 
     let diagnostics: Diagnostics = compilation.diagnostics()?.iter().cloned().collect();
-    let mut observed = ObservedOutcome::new(
-        compile,
-        compilation.sources().clone(),
-        compilation.file(),
-        diagnostics,
-    );
+    let sources = compilation.sources().clone();
+    let mut observed = match compilation.project_files() {
+        None => ObservedOutcome::new(compile, sources, compilation.file(), diagnostics),
+        Some(files) => ObservedOutcome::for_project(
+            compile,
+            sources,
+            std::iter::once((files.project_file(), PROJECT_FILE_NAME.to_owned())).chain(
+                files
+                    .modules()
+                    .iter()
+                    .map(|module| (module.file(), module.relative_file())),
+            ),
+            diagnostics,
+        ),
+    };
     if let Some(run) = fixture.expectations().run() {
         if let Some(executable) = executable {
             observed = observed.with_run(execute(&executable, run.timeout())?);
