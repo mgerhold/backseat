@@ -491,7 +491,7 @@ fn injected_declarations_have_no_export_and_injected_imports_are_not_lowered() {
     // Detached until the caller inserts it into the module of the
     // injecting unit.
     assert_eq!(ast.module_of(f), None);
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     ast.insert_decl(f.into(), DeclPosition::After(block.into()))
         .unwrap();
     ast.commit().unwrap();
@@ -524,7 +524,7 @@ fn declarations_are_inserted_into_the_named_module() {
     let at_end = copy_of(&mut ast, count);
     let after = copy_of(&mut ast, count);
 
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     ast.insert_decl(at_end.into(), DeclPosition::End(main))
         .unwrap();
     ast.insert_decl(after.into(), DeclPosition::After(origin_x.into()))
@@ -541,7 +541,7 @@ fn declarations_are_inserted_into_the_named_module() {
     );
 
     // A declaration moves within its module only.
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     assert_eq!(
         ast.move_decl(at_end.into(), DeclPosition::End(census)),
         Err(AstError::OtherModule {
@@ -585,7 +585,7 @@ fn a_position_in_an_unknown_module_is_rejected() {
     assert!(ast.module_path(unknown).is_none());
     let main = module(&ast, "main");
     let (block, _) = ast.comptime_blocks(main).next().unwrap();
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     ast.remove_decl(block.into()).unwrap();
     assert_eq!(
         ast.insert_decl(block.into(), DeclPosition::End(unknown)),
@@ -621,7 +621,7 @@ fn a_transaction_that_edits_one_module_leaves_the_others_unchanged() {
 
     let main_function = function(&ast, main, "main");
     let (block, _) = ast.comptime_blocks(main).next().unwrap();
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     ast.move_decl(block.into(), DeclPosition::Before(main_function.into()))
         .unwrap();
     ast.remove_decl(main_function.into()).unwrap();
@@ -631,7 +631,7 @@ fn a_transaction_that_edits_one_module_leaves_the_others_unchanged() {
     assert_eq!(rolled_back.detached, Vec::<DeclId>::new());
     assert_eq!(ast, before);
 
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     ast.remove_decl(main_function.into()).unwrap();
     ast.commit().unwrap();
     assert_eq!(others(&ast), untouched);
@@ -648,7 +648,7 @@ fn a_rollback_detaches_the_inserted_declarations_of_every_module_in_module_path_
     let (block, _) = ast.comptime_blocks(main).next().unwrap();
     let before = ast.clone();
 
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     ast.remove_decl(in_shapes.into()).unwrap();
     ast.remove_decl(in_census.into()).unwrap();
     // Inserted into the other module: the later module first.
@@ -664,7 +664,7 @@ fn a_rollback_detaches_the_inserted_declarations_of_every_module_in_module_path_
 
     // Declarations allocated in the transaction are reported in module-path
     // order: `census` before `shapes`.
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     let first = copy_of(&mut ast, in_shapes);
     let second = copy_of(&mut ast, in_census);
     ast.insert_decl(first.into(), DeclPosition::End(shapes))
@@ -753,7 +753,7 @@ fn modules_are_added_with_unique_paths_outside_transactions() {
     assert_eq!(ast.import(import), Some(&Import::new(Vec::new())));
     assert_eq!(ast.provenance(import), Some(&root));
 
-    ast.begin().unwrap();
+    ast.begin(first_module(&ast)).unwrap();
     assert_eq!(
         ast.add_module(ModulePath::new(["c"]), root.clone()),
         Err(AstError::TransactionActive)
@@ -814,8 +814,114 @@ file @ file #1 0..13
 
 // module b
 file @ file #0 0..13
-  comptime block: comptime0 comptime@?:? @ 0..12 committed
+  comptime block: comptime0 b::comptime@?:? @ 0..12 committed
     body: block0 @ 9..12
 "
     );
+}
+
+/// The first module of `ast` in module-path order, whose transaction a
+/// test begins.
+fn first_module(ast: &Ast) -> ModuleId {
+    ast.modules().next().unwrap()
+}
+
+#[test]
+fn each_module_has_at_most_one_open_transaction() {
+    // The block of a module that another module's block requested runs in
+    // its own transaction while the requester's is open (decision 0025,
+    // §14): transactions of different modules nest, those of one module
+    // don't.
+    let project = three_modules();
+    let mut ast = project.lower();
+    let [census, main, shapes] = ["census", "main", "shapes"].map(|path| module(&ast, path));
+    let count = function(&ast, census, "count");
+    let origin_x = function(&ast, shapes, "origin_x");
+
+    ast.begin(main).unwrap();
+    let in_main = copy_of(&mut ast, count);
+    ast.insert_decl(in_main.into(), DeclPosition::End(main))
+        .unwrap();
+    ast.begin(shapes).unwrap();
+    assert_eq!(ast.begin(shapes), Err(AstError::TransactionActive));
+    assert_eq!(ast.begin(main), Err(AstError::TransactionActive));
+    assert_eq!(
+        ast.transaction_modules().collect::<Vec<_>>(),
+        [main, shapes]
+    );
+    // The edits go to the innermost transaction; an allocation in it may
+    // not adopt a node allocated in the outer one.
+    let in_shapes = copy_of(&mut ast, origin_x);
+    ast.insert_decl(in_shapes.into(), DeclPosition::End(shapes))
+        .unwrap();
+    ast.commit().unwrap();
+    assert_eq!(ast.transaction_modules().collect::<Vec<_>>(), [main]);
+    assert!(ast.in_transaction());
+
+    // The outer rollback undoes its own edits and keeps those of the
+    // transaction that committed inside it.
+    let rolled_back = ast.roll_back().unwrap();
+    assert_eq!(rolled_back.detached, [DeclId::from(in_main)]);
+    assert!(!ast.in_transaction());
+    assert_eq!(ast.module_of(in_main), None);
+    assert_eq!(ast.module_of(in_shapes), Some(shapes));
+    assert_eq!(ast.decls(shapes).last(), Some(DeclId::from(in_shapes)));
+
+    // A rollback of the inner transaction leaves the outer one open with
+    // its edits.
+    ast.begin(main).unwrap();
+    let again = copy_of(&mut ast, count);
+    ast.insert_decl(again.into(), DeclPosition::End(main))
+        .unwrap();
+    ast.begin(census).unwrap();
+    ast.remove_decl(count.into()).unwrap();
+    let inner = ast.roll_back().unwrap();
+    assert_eq!(inner.detached, Vec::<DeclId>::new());
+    assert_eq!(ast.module_of(count), Some(census));
+    assert_eq!(ast.transaction_modules().collect::<Vec<_>>(), [main]);
+    ast.commit().unwrap();
+    assert_eq!(ast.module_of(again), Some(main));
+    assert_eq!(ast.commit(), Err(AstError::NoTransaction));
+}
+
+#[test]
+fn a_transaction_of_an_unknown_module_is_rejected() {
+    let project = three_modules();
+    let mut ast = project.lower();
+    let mut other = Ast::new();
+    let root = ast.provenance(module(&ast, "main")).unwrap().clone();
+    for name in ["a", "b", "c", "d"] {
+        other
+            .add_module(ModulePath::new([name]), root.clone())
+            .unwrap();
+    }
+    let unknown = other.modules().last().unwrap();
+    assert_eq!(
+        ast.begin(unknown),
+        Err(AstError::UnknownNode {
+            node: unknown.into()
+        })
+    );
+    assert!(!ast.in_transaction());
+}
+
+#[test]
+fn block_names_are_qualified_by_the_module_path() {
+    let project = three_modules();
+    let ast = project.lower();
+    let main = module(&ast, "main");
+    let (block, _) = ast.comptime_blocks(main).next().unwrap();
+    let lines = LineIndex::new(MAIN).unwrap();
+    assert_eq!(ast.comptime_block_name(block, &lines), "main::comptime@8:1");
+    assert_eq!(
+        ast.qualified_name(block, "type@1:1".to_owned()),
+        "main::type@1:1"
+    );
+    // A single file's module has the empty path: no qualification.
+    let mut sources = SourceMap::new();
+    let file = sources.add("main.bs", MAIN).unwrap();
+    let single = lower(&parse(file, MAIN).unwrap()).unwrap();
+    let module = single.modules().next().unwrap();
+    let (block, _) = single.comptime_blocks(module).next().unwrap();
+    assert_eq!(single.comptime_block_name(block, &lines), "comptime@8:1");
 }

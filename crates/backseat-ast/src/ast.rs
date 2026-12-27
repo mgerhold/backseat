@@ -233,9 +233,10 @@ pub struct Ast {
     stmts: Arena<Stmt>,
     /// All bindings.
     bindings: Arena<Binding>,
-    /// The journal of the active transaction, or `None` outside a
-    /// transaction.
-    journal: Option<transaction::Journal>,
+    /// The journals of the open transactions, at most one per module, the
+    /// innermost (the one that edits are recorded in) last; empty outside
+    /// a transaction.
+    journals: Vec<transaction::Journal>,
 }
 
 impl Default for Ast {
@@ -264,7 +265,7 @@ impl Ast {
             exprs: Arena::new(),
             stmts: Arena::new(),
             bindings: Arena::new(),
-            journal: None,
+            journals: Vec::new(),
         }
     }
 
@@ -1040,7 +1041,10 @@ impl Ast {
 
     /// The name of a compile-time block in diagnostics, dumps and internal
     /// errors: `comptime@L:C`, the one-based line and column of its
-    /// `comptime` keyword (decision 0013, §1).
+    /// `comptime` keyword (decision 0013, §1), qualified by the path of
+    /// its module in a project: `a::comptime@5:1` (decision
+    /// 0025-modules-imports-and-the-scheduler, §10). A block of the module
+    /// with the empty path, a single file, is not qualified.
     ///
     /// The name is derived from the start of the block's provenance with
     /// `lines`, the line index of the text of the block's file; it is not
@@ -1048,11 +1052,30 @@ impl Ast {
     /// is not a position of `lines`, the name is `comptime@?:?`.
     #[must_use]
     pub fn comptime_block_name(&self, id: ComptimeBlockId, lines: &LineIndex) -> String {
-        comptime_name(
-            self.provenance(id)
-                .and_then(Provenance::span)
-                .and_then(|span| lines.line_col(span.range().start()).ok()),
+        self.qualified_name(
+            id,
+            comptime_name(
+                self.provenance(id)
+                    .and_then(Provenance::span)
+                    .and_then(|span| lines.line_col(span.range().start()).ok()),
+            ),
         )
+    }
+
+    /// `name` qualified by the path of the module of `node`, `a::b::name`,
+    /// or `name` itself if the node belongs to the module with the empty
+    /// path or to no module (decision
+    /// 0025-modules-imports-and-the-scheduler, §10).
+    #[must_use]
+    pub fn qualified_name(&self, node: impl Into<NodeId>, name: String) -> String {
+        match self
+            .module_of(node)
+            .and_then(|module| self.module_path(module))
+            .filter(|path| !path.is_empty())
+        {
+            Some(path) => format!("{path}::{name}"),
+            None => name,
+        }
     }
 
     /// The origin of an injected node, such as a declaration or a member,
@@ -1248,7 +1271,7 @@ impl Ast {
                 return Err(AstError::Attached { node: child });
             }
         }
-        if let Some(journal) = &self.journal
+        if let Some(journal) = self.journals.last()
             && let Some(&child) = children
                 .iter()
                 .find(|&&child| journal.existed_before(child))

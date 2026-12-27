@@ -32,7 +32,7 @@ file @ file #2 0..94
       tail: expr2 call @ 70..77
         callee: expr1 name "count" @ 70..75
         arguments: list @ 75..77
-  comptime block: comptime0 comptime@8:1 @ 81..93
+  comptime block: comptime0 main::comptime@8:1 @ 81..93
     body: block2 @ 90..93
 
 // module shapes (src/shapes.bs)

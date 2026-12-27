@@ -116,23 +116,26 @@ fn lowering_builds_an_ast_without_a_transaction() {
 #[test]
 fn begin_starts_and_commit_ends_a_transaction() {
     let mut ast = program();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     assert!(ast.in_transaction());
     ast.commit().unwrap();
     assert!(!ast.in_transaction());
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     assert!(ast.in_transaction());
 }
 
 #[test]
 fn a_second_begin_is_rejected_and_changes_nothing() {
     let mut ast = program();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     let a = roots(&ast)[0];
     ast.rename_function(a, None).unwrap();
     let before = ast.clone();
 
-    assert_eq!(ast.begin(), Err(AstError::TransactionActive));
+    assert_eq!(
+        ast.begin(file_module(&ast)),
+        Err(AstError::TransactionActive)
+    );
     assert_eq!(ast, before);
 
     // The first transaction is still active and rolls back as a whole.
@@ -145,7 +148,7 @@ fn commit_and_rollback_without_a_transaction_are_rejected() {
     let mut ast = program();
     assert_eq!(ast.commit(), Err(AstError::NoTransaction));
     assert_eq!(ast.roll_back(), Err(AstError::NoTransaction));
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     ast.commit().unwrap();
     assert_eq!(ast.commit(), Err(AstError::NoTransaction));
     assert_eq!(ast, program());
@@ -184,7 +187,7 @@ fn every_edit_is_rejected_without_a_transaction() {
     assert_eq!(ast, before);
 
     // The same edits succeed inside a transaction.
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     ast.rename_function(a, None).unwrap();
     ast.insert_decl(detached.into(), DeclPosition::End(file_module(&ast)))
         .unwrap();
@@ -204,7 +207,7 @@ fn the_transaction_requirement_is_checked_before_other_preconditions() {
 #[test]
 fn allocation_works_inside_a_transaction_but_the_building_methods_are_refused() {
     let mut ast = program();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     let function = alloc_function(&mut ast, "new", 1);
     assert_eq!(ast.parent(function), None);
 
@@ -395,7 +398,7 @@ fn rollback_after_each_kind_of_edit_restores_the_previous_state() {
     for (name, edit) in EDITS {
         let (mut ast, fixture) = fixture();
         let before = ast.clone();
-        ast.begin().unwrap();
+        ast.begin(file_module(&ast)).unwrap();
         edit(&mut ast, fixture).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_ne!(dump(&ast), dump(&before), "{name} changed nothing");
 
@@ -410,11 +413,11 @@ fn commit_after_each_kind_of_edit_keeps_it() {
     for (name, edit) in EDITS {
         let (mut ast, fixture) = fixture();
         let mut expected = ast.clone();
-        expected.begin().unwrap();
+        expected.begin(file_module(&expected)).unwrap();
         edit(&mut expected, fixture).unwrap();
         expected.commit().unwrap();
 
-        ast.begin().unwrap();
+        ast.begin(file_module(&ast)).unwrap();
         edit(&mut ast, fixture).unwrap();
         ast.commit().unwrap();
         assert_eq!(ast, expected, "{name}");
@@ -425,13 +428,13 @@ fn commit_after_each_kind_of_edit_keeps_it() {
 #[test]
 fn a_rollback_keeps_the_edits_of_earlier_committed_transactions() {
     let (mut ast, fixture) = fixture();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     ast.insert_decl(fixture.new.into(), DeclPosition::End(file_module(&ast)))
         .unwrap();
     ast.commit().unwrap();
     let committed = ast.clone();
 
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     ast.remove_decl(fixture.new.into()).unwrap();
     ast.move_decl(fixture.a.into(), DeclPosition::End(file_module(&ast)))
         .unwrap();
@@ -453,7 +456,7 @@ fn a_rollback_keeps_the_edits_of_earlier_committed_transactions() {
 fn rollback_returns_the_declarations_the_transaction_attached() {
     let (mut ast, fixture) = fixture();
     let before = ast.clone();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     // A declaration allocated inside the transaction, inserted first.
     let inner = alloc_function(&mut ast, "inner", 3);
     ast.insert_decl(inner.into(), DeclPosition::End(file_module(&ast)))
@@ -496,7 +499,7 @@ fn rollback_returns_the_declarations_the_transaction_attached() {
         Some(&Expr::IntLiteral(IntValue::from(3_u64)))
     );
     // They can be attached by a later transaction.
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     ast.insert_decl(inner.into(), DeclPosition::End(file_module(&ast)))
         .unwrap();
     ast.commit().unwrap();
@@ -528,7 +531,7 @@ fn members_inserted_into_a_class_are_detached_by_a_rollback() {
         Err(AstError::NoTransaction)
     );
 
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     let first = field(&mut ast, "first", 2);
     let second = field(&mut ast, "second", 3);
     ast.insert_member(class, first, Some(members[0])).unwrap();
@@ -563,7 +566,7 @@ fn members_inserted_into_a_class_are_detached_by_a_rollback() {
     }
 
     // A commit keeps them.
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     ast.insert_member(class, first, None).unwrap();
     ast.commit().unwrap();
     assert_eq!(ast.class(class).unwrap().members().first(), Some(&first));
@@ -572,7 +575,7 @@ fn members_inserted_into_a_class_are_detached_by_a_rollback() {
 #[test]
 fn ids_are_not_reused_after_a_rollback() {
     let mut ast = program();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     let first = int(&mut ast, 1);
     ast.roll_back().unwrap();
     let second = int(&mut ast, 2);
@@ -593,7 +596,7 @@ fn an_expression_or_block_inside_a_transaction_cannot_adopt_an_older_node() {
     let older_name = ast
         .alloc_expr(Expr::Name("f".into()), provenance(0))
         .unwrap();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     let new_expr = int(&mut ast, 2);
     let before = ast.clone();
 
@@ -659,7 +662,7 @@ fn a_statement_or_function_inside_a_transaction_cannot_adopt_an_older_node() {
         .alloc_param_list(ParamList::new(), provenance(0))
         .unwrap();
     let older_block = ast.alloc_block(Block::new(None), provenance(0)).unwrap();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     let new_expr = int(&mut ast, 2);
     let new_binding = ast
         .alloc_binding(Binding::new(None), provenance(0))
@@ -733,7 +736,7 @@ fn a_parameter_or_extern_declaration_inside_a_transaction_cannot_adopt_an_older_
     let older_params = ast
         .alloc_param_list(ParamList::new(), provenance(0))
         .unwrap();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     let before = ast.clone();
     let older = |node: NodeId| Some(AstError::AdoptsOlderNode { node });
     assert_eq!(
@@ -768,7 +771,7 @@ fn a_parameter_or_extern_declaration_inside_a_transaction_cannot_adopt_an_older_
 fn an_attached_child_is_reported_before_an_older_one() {
     let mut ast = program();
     let a_call = tail(&ast, roots(&ast)[0]);
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     assert_eq!(
         ast.alloc_block(Block::new(Some(a_call)), provenance(0)),
         Err(AstError::Attached {
@@ -781,7 +784,7 @@ fn an_attached_child_is_reported_before_an_older_one() {
 fn an_allocation_inside_a_transaction_adopts_nodes_of_the_transaction() {
     let mut ast = program();
     let before = ast.clone();
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     let argument = int(&mut ast, 1);
     let new_call = call(&mut ast, "f", vec![argument]);
     let comptime = ast
@@ -807,14 +810,14 @@ fn an_allocation_inside_a_transaction_adopts_nodes_of_the_transaction() {
 fn an_allocation_outside_a_transaction_adopts_any_detached_node() {
     let mut ast = program();
     let older = int(&mut ast, 1);
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     ast.commit().unwrap();
     // `older` existed before the committed transaction; no transaction is
     // active now, so it can be adopted.
     let new_call = call(&mut ast, "f", vec![older]);
     assert_eq!(ast.parent(older), Some(new_call.into()));
     // A later transaction treats `new_call` as older.
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     assert_eq!(
         ast.alloc_block(Block::new(Some(new_call)), provenance(0)),
         Err(AstError::AdoptsOlderNode {
@@ -828,7 +831,7 @@ fn a_block_or_expression_statement_inside_a_transaction_cannot_adopt_an_older_no
     let mut ast = program();
     let older_body = ast.alloc_block(Block::new(None), provenance(0)).unwrap();
     let older_expr = int(&mut ast, 1);
-    ast.begin().unwrap();
+    ast.begin(file_module(&ast)).unwrap();
     let before = ast.clone();
     assert_eq!(
         ast.alloc_comptime_block(ComptimeBlock::new(older_body), provenance(0)),
@@ -1506,7 +1509,7 @@ fn rollback_of_generated_edit_sequences_restores_the_store() {
             known.at_begin = nodes.len();
             let before = snapshot(&ast, &nodes);
             let dumped = dump(&ast);
-            ast.begin().unwrap();
+            ast.begin(file_module(&ast)).unwrap();
             for _ in 0..=rng.below(12) {
                 let (kind, succeeded) = random_step(&mut ast, &mut known, &mut rng);
                 successes[kind] += usize::from(succeeded);
