@@ -13,6 +13,11 @@
 //!   library in `BACKSEAT_MUSL_DIR`; `x86_64-unknown-linux-gnu` links a dynamic executable
 //!   with the linker driver `clang`, or the value of `BACKSEAT_LINKER` (decision
 //!   0006-entry-point-and-linking). Empty variables count as unset.
+//! - `backseat run [PATH] [-o|--output <PATH>] [--target <TRIPLE>] [-- <ARGUMENTS>...]` builds
+//!   exactly like `build`, with the same options and output paths, and then runs the executable
+//!   with the arguments after `--`, in the working directory and the environment of `backseat`
+//!   and with its standard streams (decision 0028-ide-semantic-services, §14). It prints nothing
+//!   of its own on success and exits with the program's status. A failed build runs nothing.
 //! - `backseat dump <tokens|cst|ast|bir|llvm-ir> [PATH] [--target <TRIPLE>]` (internal, for
 //!   debugging) prints an intermediate representation of a source file or a project to stdout;
 //!   the LLVM IR is lowered for the target (default `x86_64-unknown-linux-musl`). `backseat dump
@@ -43,9 +48,13 @@
 //! - [`EXIT_SUCCESS`] (0): success, also with warnings, or help or version was printed.
 //! - [`EXIT_FAILURE`] (1): the program has errors, or the input could not be read, the output
 //!   could not be produced, linking failed or an internal compiler error occurred; for `fmt`,
-//!   also: a file has syntax errors, or (with `--check`) a file would be reformatted.
+//!   also: a file has syntax errors, or (with `--check`) a file would be reformatted; for `run`,
+//!   also: the built program cannot be started (`E0075`).
 //! - [`EXIT_USAGE`] (2): the command line was invalid (unknown command, unknown option, missing
 //!   or unexpected argument); an error message is printed to stderr.
+//!
+//! `run` exits with the status of the program once it ran, or with 128 plus the signal's number
+//! if a signal ended it; before that, with the statuses above.
 
 mod args;
 mod codes;
@@ -65,7 +74,8 @@ use crate::commands::Outcome;
 /// Exit status for a successful invocation, including printing help or version.
 const EXIT_SUCCESS: u8 = 0;
 
-/// Exit status for compile errors, I/O errors, linker failures and internal compiler errors.
+/// Exit status for compile errors, I/O errors, linker failures, internal compiler errors and
+/// built programs that `run` cannot start.
 const EXIT_FAILURE: u8 = 1;
 
 /// Exit status for an invalid command line (the conventional usage-error status).
@@ -109,6 +119,7 @@ where
     let outcome = match command {
         Command::Check(args) => commands::check(&args, color, &mut stderr),
         Command::Build(args) => commands::build(&args, color, &mut stderr),
+        Command::Run(args) => commands::run(&args, color, &mut stderr),
         Command::Dump(args) => {
             commands::dump(&args, color, &mut std::io::stdout().lock(), &mut stderr)
         }
@@ -118,5 +129,6 @@ where
     ExitCode::from(match outcome {
         Outcome::Success => EXIT_SUCCESS,
         Outcome::Failure => EXIT_FAILURE,
+        Outcome::Program(status) => status,
     })
 }

@@ -133,6 +133,13 @@ cargo run -q -p backseat-cli -- build examples/hi.bs
 echo $?   # 0
 ```
 
+`run` builds the same executable and runs it, and exits with the program's status:
+
+```sh
+cargo run -q -p backseat-cli -- run examples/hi.bs
+# Hi
+```
+
 A call of `putchar` outside an unsafe block is `E0051`, and a declaration without `unsafe` is `E0052`. A safe function can wrap the unsafe call, so that its callers need no unsafe block:
 
 ```text
@@ -260,6 +267,7 @@ export class Point {
 cargo run -q -p backseat-cli -- build examples/modules
 ./examples/modules/build/modules
 echo $?   # 3
+cargo run -q -p backseat-cli -- run examples/modules; echo $?   # builds and runs it: 3
 cargo run -q -p backseat-cli -- dump bir --comptime examples/modules
 # function fn0 census::fields() ~> I32 { // injected by census::comptime@1:1 at 2:5
 ```
@@ -295,18 +303,20 @@ backseat --help
 backseat --version
 backseat check program.bs               # report diagnostics, without generating code
 backseat build program.bs               # writes program next to program.bs (or -o <path>)
+backseat run program.bs -- <arguments>  # builds like build, runs it, exits with its status
 backseat dump <stage> program.bs        # (internal) print tokens, cst, ast, bir or llvm-ir
 backseat dump bir --comptime program.bs # (internal) BIR plus the compile-time evaluation units
 backseat fmt program.bs...              # format in place (--check: only report)
 backseat lsp                            # language server over stdin and stdout
 ```
 
-`check`, `build`, `dump` and `fmt` also take a **project**: a directory with the project file `project.bs`, which holds `project <name>;`, and its modules, the `.bs` files below `src/` ([decision 0025](docs/decisions/0025-modules-imports-and-the-scheduler.md)). The kind of the argument selects the mode: a `.bs` file is compiled on its own, a directory or a `project.bs` is a project, and without an argument the current directory must hold `project.bs` (parent directories are not searched). A module's path is its file's path below `src/` with `::` for `/` (`src/geometry/shapes.bs` is `geometry::shapes`), and the entry point is `main` in `src/main.bs`:
+`check`, `build`, `run`, `dump` and `fmt` also take a **project**: a directory with the project file `project.bs`, which holds `project <name>;`, and its modules, the `.bs` files below `src/` ([decision 0025](docs/decisions/0025-modules-imports-and-the-scheduler.md)). The kind of the argument selects the mode: a `.bs` file is compiled on its own, a directory or a `project.bs` is a project, and without an argument the current directory must hold `project.bs` (parent directories are not searched). A module's path is its file's path below `src/` with `::` for `/` (`src/geometry/shapes.bs` is `geometry::shapes`), and the entry point is `main` in `src/main.bs`:
 
 ```sh
 backseat check shapes_demo              # or `shapes_demo/project.bs`, or no argument inside it
 backseat build shapes_demo              # writes shapes_demo/build/shapes_demo (or -o <path>)
 ./shapes_demo/build/shapes_demo
+backseat run shapes_demo                # builds shapes_demo/build/shapes_demo and runs it
 backseat dump tokens shapes_demo        # project.bs, then every module under a heading
 backseat fmt shapes_demo                # formats project.bs and every module
 ```

@@ -1,6 +1,7 @@
-//! The subcommands `check`, `build` and `dump`: they call the driver, render diagnostics and
-//! errors to a writer (stderr in the executable) and return the [`Outcome`] of the command.
-//! `dump` writes its dump text to a second writer (stdout in the executable).
+//! The subcommands `check`, `build`, `run` and `dump`: they call the driver, render diagnostics
+//! and errors to a writer (stderr in the executable) and return the [`Outcome`] of the command.
+//! `dump` writes its dump text to a second writer (stdout in the executable); `run` starts the
+//! built program, which writes to the inherited standard streams.
 //!
 //! Each command takes one optional path, whose kind selects the mode (decision
 //! 0025-modules-imports-and-the-scheduler, §2; [`Compilation::open`]): a `.bs` file other than
@@ -23,7 +24,11 @@
 //! summary is not a diagnostic of its own and has no code. Successful commands and failures that
 //! are not errors in the program print no summary.
 
+use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
 
 use backseat_base::SourceMap;
 use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer, Severity};
@@ -31,7 +36,7 @@ use backseat_driver::{
     BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage, Installation,
 };
 
-use crate::args::{self, BuildArgs, CheckArgs, DumpArgs};
+use crate::args::{self, BuildArgs, CheckArgs, DumpArgs, RunArgs};
 use crate::codes;
 
 /// The note attached to internal compiler errors.
@@ -46,8 +51,12 @@ const INTERNAL_ERROR_NOTE: &str = concat!(
 pub(crate) enum Outcome {
     /// The command succeeded; the program may have warnings.
     Success,
-    /// The program has errors, or the command failed (I/O, linking, internal compiler error).
+    /// The program has errors, or the command failed (I/O, linking, internal compiler error,
+    /// a built program that cannot be started).
     Failure,
+    /// `run` started the built program, which ended with this exit status (128 plus the
+    /// signal's number if a signal ended it).
+    Program(u8),
 }
 
 /// Runs `backseat check`: loads and analyzes the file or the project and renders its
@@ -78,13 +87,27 @@ pub(crate) fn check(args: &CheckArgs, color: ColorMode, out: &mut impl Write) ->
 /// default to `<project directory>/build/<name>` or next to the source file. Nothing but
 /// diagnostics and errors is written.
 pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) -> Outcome {
+    match build_executable(args, color, out) {
+        Ok(_) => Outcome::Success,
+        Err(outcome) => outcome,
+    }
+}
+
+/// Builds the executable like [`build`] and returns its path as the driver reached it from the
+/// arguments, or the [`Outcome::Failure`] of a failed build after its diagnostics, errors and
+/// summary were rendered to `out`.
+fn build_executable(
+    args: &BuildArgs,
+    color: ColorMode,
+    out: &mut impl Write,
+) -> Result<PathBuf, Outcome> {
     let compilation = match Compilation::open(args.path.as_deref()) {
         Ok(compilation) => compilation,
-        Err(error) => return report_error(&error, color, out),
+        Err(error) => return Err(report_error(&error, color, out)),
     };
     let diagnostics = match compilation.diagnostics() {
         Ok(diagnostics) => diagnostics,
-        Err(error) => return report_error(&error, color, out),
+        Err(error) => return Err(report_error(&error, color, out)),
     };
     render_diagnostics(&compilation, diagnostics, color, out);
     let installation = Installation::from_current_exe();
@@ -93,12 +116,84 @@ pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) ->
         ..BuildOptions::from_environment(args.target, installation.as_ref())
     };
     match compilation.build(&options) {
-        Ok(BuildOutcome::Executable(_)) => Outcome::Success,
-        Ok(BuildOutcome::HasErrors) => {
-            report_compile_failure(&compilation, diagnostics, color, out)
-        }
-        Err(error) => report_error(&error, color, out),
+        Ok(BuildOutcome::Executable(executable)) => Ok(executable),
+        Ok(BuildOutcome::HasErrors) => Err(report_compile_failure(
+            &compilation,
+            diagnostics,
+            color,
+            out,
+        )),
+        Err(error) => Err(report_error(&error, color, out)),
     }
+}
+
+/// Runs `backseat run` (decision 0028-ide-semantic-services, §14): builds the executable exactly
+/// like [`build`], with the same options, output paths, diagnostics and summary, and then
+/// starts it with the arguments after `--` ([`start`]). A failed build starts nothing. On
+/// success, `run` writes nothing of its own; the outcome is the program's exit status
+/// ([`program_status`]). A program that cannot be started is reported as `E0075` and fails the
+/// command.
+pub(crate) fn run(args: &RunArgs, color: ColorMode, out: &mut impl Write) -> Outcome {
+    let executable = match build_executable(&args.build, color, out) {
+        Ok(executable) => executable,
+        Err(outcome) => return outcome,
+    };
+    // Warnings of the build precede the program's output.
+    let _ = out.flush();
+    let program = program_path(&executable);
+    match start(&program, &args.arguments) {
+        Ok(status) => program_status(status),
+        Err(error) => {
+            let diagnostic = error_diagnostic(
+                start_error_message(&program, &error),
+                codes::PROGRAM_START,
+                false,
+            );
+            let _ = Renderer::new(&SourceMap::new(), color).render(&diagnostic, out);
+            Outcome::Failure
+        }
+    }
+}
+
+/// The path by which `run` starts the built `executable`: the path itself, or, if it has no
+/// directory (`-o hi`), the path in the working directory (`./hi`), so that the program is
+/// never searched on `PATH`.
+fn program_path(executable: &Path) -> PathBuf {
+    if executable
+        .parent()
+        .is_some_and(|parent| parent.as_os_str().is_empty())
+    {
+        Path::new(".").join(executable)
+    } else {
+        executable.to_owned()
+    }
+}
+
+/// Starts `program` with `arguments` and waits for it to end. The program inherits the working
+/// directory, the environment and the standard streams of `backseat`; `run` handles no
+/// signals, so an interrupt from the terminal reaches both processes through the process group.
+///
+/// # Errors
+///
+/// The error of the system if the program cannot be started, for example because it is missing
+/// or not executable, or because its file system is mounted `noexec`.
+fn start(program: &Path, arguments: &[OsString]) -> std::io::Result<ExitStatus> {
+    Command::new(program).args(arguments).status()
+}
+
+/// The message of `E0075` for `program`, which could not be started because of `error`.
+fn start_error_message(program: &Path, error: &std::io::Error) -> String {
+    format!("could not start `{}`: {error}", program.display())
+}
+
+/// The outcome of `run` for a program that ended with `status`: its exit code, or 128 plus the
+/// number of the signal that ended it, as shells report it.
+fn program_status(status: ExitStatus) -> Outcome {
+    let code = status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal));
+    code.and_then(|code| u8::try_from(code).ok())
+        .map_or(Outcome::Failure, Outcome::Program)
 }
 
 /// Runs `backseat dump`: loads the file or the project, renders the diagnostics of the requested
@@ -339,6 +434,73 @@ mod tests {
         assert_eq!(
             write_error_message(Err(error)).as_deref(),
             Some("cannot write the dump to stdout: no space left")
+        );
+    }
+
+    #[test]
+    fn a_program_without_execute_permission_cannot_be_started() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let program = dir.path().join("demo");
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let error = start(&program, &[]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        let diagnostic = error_diagnostic(
+            start_error_message(Path::new("demo/build/demo"), &error),
+            codes::PROGRAM_START,
+            false,
+        );
+        assert_eq!(
+            render(&diagnostic),
+            "[E0075] Error: could not start `demo/build/demo`: Permission denied (os error 13)\n"
+        );
+    }
+
+    #[test]
+    fn a_missing_program_cannot_be_started() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let program = dir.path().join("demo");
+        let error = start(&program, &[]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(
+            start_error_message(Path::new("./demo"), &error),
+            "could not start `./demo`: No such file or directory (os error 2)"
+        );
+    }
+
+    #[test]
+    fn a_program_in_the_working_directory_is_started_by_a_path() {
+        assert_eq!(program_path(Path::new("hi")), Path::new("./hi"));
+        assert_eq!(program_path(Path::new("./hi")), Path::new("./hi"));
+        assert_eq!(
+            program_path(Path::new("demo/build/demo")),
+            Path::new("demo/build/demo")
+        );
+        assert_eq!(program_path(Path::new("/tmp/hi")), Path::new("/tmp/hi"));
+    }
+
+    #[test]
+    fn the_status_of_a_program_is_its_exit_code_or_128_plus_its_signal() {
+        // The raw wait statuses: an exit code in the second byte, a signal in the first.
+        assert_eq!(program_status(ExitStatus::from_raw(0)), Outcome::Program(0));
+        assert_eq!(
+            program_status(ExitStatus::from_raw(42 << 8)),
+            Outcome::Program(42)
+        );
+        assert_eq!(
+            program_status(ExitStatus::from_raw(255 << 8)),
+            Outcome::Program(255)
+        );
+        assert_eq!(
+            program_status(ExitStatus::from_raw(9)),
+            Outcome::Program(137)
+        );
+        assert_eq!(
+            program_status(ExitStatus::from_raw(15)),
+            Outcome::Program(143)
         );
     }
 
