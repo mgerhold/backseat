@@ -468,7 +468,7 @@ Reuse of analysis results across input revisions (a replay policy for reads and 
 
 ### 5.4 Parameter-dependent paths (after Milestone 3c)
 
-*Proposed 2026-12-27* by [decision 0029](../decisions/0029-parameter-dependent-paths.md) ([#359](https://github.com/mgerhold/backseat/issues/359)); a slice of its own after Milestone 3c and before Milestone 4, with no criterion of 3c ([decision 0029 §16](../decisions/0029-parameter-dependent-paths.md#16-slice-plan)).
+*Proposed 2026-12-27* by [decision 0029](../decisions/0029-parameter-dependent-paths.md) ([#359](https://github.com/mgerhold/backseat/issues/359)); a slice of its own after Milestone 3c and before Milestone 4, without a milestone number (it gets a GitHub milestone when its tasks are created) and with no criterion of 3c ([decision 0029 §16](../decisions/0029-parameter-dependent-paths.md#16-slice-plan)).
 
 **Goal:** Let compile-time-only functions call the static functions of their type arguments (`T::Make()`), in every position, by checking once what does not depend on the argument and checking the rest each time the function runs ([decision 0029](../decisions/0029-parameter-dependent-paths.md)).
 

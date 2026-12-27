@@ -223,7 +223,7 @@ Spellings are illustrative; the implementing task chooses them and the snapshots
 | `E0048` | semantic, after all blocks | an anonymous class expression or a `Memoize` call reachable at runtime (0019 §15) | `` `Memoize` can only be called at compile time ``; ``a class can only be created at compile time`` | the expression | as decision 0020 §15 | `function main() ~> I32 { class { }; 0 }` |
 | `E0056` | semantic, evaluation | reflection on a type being created, beyond the fields so far (extended) | as decision 0019 §15 | the index argument | call-stack and site labels | `b: FieldType(Self, 1);` as the second field |
 
-*Amended 2026-12-27 (by [decision 0029 §17](0029-parameter-dependent-paths.md#17-diagnostics), #359, proposed):* the `E0040` row also exempts a callee whose type is known per call, which is checked per call (`E0011` unless it holds a memoized factory); the `E0023` row stays as it is; `E0007`, `E0010`, `E0011`, `E0012`, `E0057` and `E0059` gain a per-call stage, and `E0055` covers bindings initialized by dependent path calls.
+*Amended 2026-12-27 (by [decision 0029 §17](0029-parameter-dependent-paths.md#17-diagnostics), #359, proposed):* the `E0040` row also exempts a callee whose type is known per call, which is a static `E0011` instead; the `E0023` row stays as it is; `E0007`, `E0010`, `E0012`, `E0057` and `E0059` gain a per-call stage, and `E0055` covers bindings initialized by dependent path calls.
 
 ### 12. Amendments
 
