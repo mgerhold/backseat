@@ -1,0 +1,126 @@
+name: Release VS Code extension
+
+# Publishes the VS Code extension in editors/vscode/ when a tag `vscode-v<version>` is pushed
+# (decision 0018 §7, #277). It runs the checks of the CI job "VS Code extension", packages the
+# `.vsix` once and publishes that file to the Visual Studio Marketplace, to Open VSX and as an
+# asset of a GitHub release. See development guide §8.5 for the release steps.
+
+on:
+  push:
+    tags:
+      - "vscode-v*"
+
+permissions:
+  contents: read
+
+# Two pushes of the same tag never publish concurrently; a running release is never canceled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release VS Code extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # `contents: write` is needed only to create the GitHub release.
+    permissions:
+      contents: write
+
+    defaults:
+      run:
+        working-directory: editors/vscode
+
+    env:
+      TAG: ${{ github.ref_name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      - name: Enter development shell
+        run: nix develop --no-update-lock-file --command node --version
+
+      # The tag `vscode-v<version>` must name the version of package.json, and CHANGELOG.md must
+      # have an entry `## <version>` for it, which becomes the text of the GitHub release.
+      - name: Check the tag against package.json and CHANGELOG.md
+        run: |
+          version="$(nix develop --no-update-lock-file --command node -p 'require("./package.json").version')"
+          if [[ "$TAG" != "vscode-v$version" ]]; then
+            echo "The tag $TAG does not match the version $version of package.json (expected vscode-v$version)."
+            exit 1
+          fi
+          awk -v heading="## $version" '
+            index($0, heading) == 1 && (length($0) == length(heading) || substr($0, length(heading) + 1, 1) == " ") { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          if [[ -z "$(tr -d '[:space:]' < "$RUNNER_TEMP/release-notes.md")" ]]; then
+            echo "CHANGELOG.md has no entry \"## $version\"."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "VSIX=backseat-$version.vsix" >> "$GITHUB_ENV"
+
+      # The same checks as the CI job "VS Code extension". npm's download cache is not restored:
+      # a release with publishing tokens does not use caches that other runs wrote.
+      - name: npm ci
+        run: nix develop --no-update-lock-file --command npm ci
+
+      - name: npm run lint
+        run: nix develop --no-update-lock-file --command npm run lint
+
+      - name: npm test
+        run: nix develop --no-update-lock-file --command npm test
+
+      - name: npm run compile
+        run: nix develop --no-update-lock-file --command npm run compile
+
+      - name: npm run package
+        run: nix develop --no-update-lock-file --command npm run package
+
+      - name: Check for modified files
+        run: |
+          changes="$(git status --porcelain)"
+          if [[ -n "$changes" ]]; then
+            echo "The checks modified the working tree:"
+            echo "$changes"
+            git diff
+            exit 1
+          fi
+          test -f "$VSIX"
+
+      # Both registries get the same file. `--skip-duplicate` lets a rerun of a partly failed
+      # release skip a registry that already has this version.
+      - name: Publish to the Visual Studio Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: nix develop --no-update-lock-file --command npx --no-install vsce publish --packagePath "$VSIX" --skip-duplicate
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: nix develop --no-update-lock-file --command npx --no-install ovsx publish --packagePath "$VSIX" --skip-duplicate
+
+      # The release never becomes the repository's "latest" release, which is left to compiler
+      # releases. A rerun uploads the file to the existing release.
+      - name: Attach the .vsix to a GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$VSIX" --clobber
+          else
+            gh release create "$TAG" "$VSIX" \
+              --verify-tag \
+              --latest=false \
+              --title "VS Code extension $VERSION" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi

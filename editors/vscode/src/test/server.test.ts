@@ -75,13 +75,43 @@ describe("serverCommand", () => {
 });
 
 describe("startFailureMessage", () => {
-    it("names the configured path, the reason and the setting", () => {
-        const message = startFailureMessage("/missing/backseat", new Error("spawn /missing/backseat ENOENT"));
+    it("says that a name without a slash was not found on the PATH", () => {
+        // The text with which vscode-languageclient rejects a start whose executable is missing.
+        const message = startFailureMessage(
+            "backseat",
+            "Launching server using command backseat failed. Error: spawn backseat ENOENT",
+        );
         assert.equal(
             message,
-            'The Backseat language server could not be started with "/missing/backseat" (spawn /missing/backseat ENOENT). Set backseat.server.path to the path of the backseat executable.',
+            'The backseat executable "backseat" was not found on the PATH, so the Backseat language server could not be started. Install backseat, or set backseat.server.path to the path of the backseat executable.',
         );
         assert.ok(message.includes(SERVER_PATH_SETTING));
+    });
+
+    it("says that a missing path was not found", () => {
+        const reason = Object.assign(new Error("spawn /missing/backseat ENOENT"), { code: "ENOENT" });
+        assert.equal(
+            startFailureMessage("/missing/backseat", reason),
+            'The backseat executable "/missing/backseat" was not found, so the Backseat language server could not be started. Install backseat, or set backseat.server.path to the path of the backseat executable.',
+        );
+    });
+
+    it("recognizes a missing executable by the error code alone", () => {
+        const reason = Object.assign(new Error("spawn failed"), { code: "ENOENT" });
+        assert.ok(startFailureMessage("target/debug/backseat", reason).includes("was not found,"));
+    });
+
+    it("names the configured path, the reason and the setting for other failures", () => {
+        const message = startFailureMessage("/usr/bin/backseat", new Error("spawn /usr/bin/backseat EACCES"));
+        assert.equal(
+            message,
+            'The Backseat language server could not be started with "/usr/bin/backseat" (spawn /usr/bin/backseat EACCES). Set backseat.server.path to the path of the backseat executable.',
+        );
+        assert.ok(message.includes(SERVER_PATH_SETTING));
+    });
+
+    it("does not mistake a word containing ENOENT for the error code", () => {
+        assert.ok(startFailureMessage("backseat", "XENOENTX").startsWith("The Backseat language server could not be started"));
     });
 
     it("accepts a string as the reason", () => {

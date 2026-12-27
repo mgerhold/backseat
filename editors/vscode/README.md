@@ -2,7 +2,15 @@
 
 Language support for [Backseat](https://github.com/mgerhold/backseat) source files (`*.bs`). The extension starts the Backseat language server (`backseat lsp`), which shows syntax diagnostics and lists functions, extern declarations and classes in the outline.
 
-The extension is distributed only as a local `.vsix` file for now; it is not published to the Visual Studio Marketplace. Its design is recorded in [decision 0018](https://github.com/mgerhold/backseat/blob/main/docs/decisions/0018-editor-integration.md).
+The extension is a preview. Its design is recorded in [decision 0018](https://github.com/mgerhold/backseat/blob/main/docs/decisions/0018-editor-integration.md), its changes in the [changelog](CHANGELOG.md).
+
+## Installation
+
+1. Install the extension "Backseat" (`mgerhold.backseat`) from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=mgerhold.backseat) or, for VSCodium and other editors that use it, from [Open VSX](https://open-vsx.org/extension/mgerhold/backseat): search for "Backseat" in the Extensions view, or run `code --install-extension mgerhold.backseat`.
+2. Install the `backseat` executable (see [Requirements](#requirements)). The extension does not include it.
+3. If `backseat` is not on the `PATH` of VS Code, set `backseat.server.path` to its path (see [Settings](#settings)).
+
+If the extension cannot find the executable, it shows an error message that names the path it tried and the setting `backseat.server.path`, with an **Open Settings** action.
 
 ## Features
 
@@ -36,17 +44,21 @@ The executable is written next to the source file. The terminal shows the compil
 
 ## Requirements
 
-The extension needs the `backseat` executable. Build and install it from the repository root inside the development environment (`nix develop` or direnv):
+The extension needs the `backseat` executable; there are no prebuilt binaries yet. Clone the [repository](https://github.com/mgerhold/backseat) and build and install it from the repository root inside the development environment (`nix develop` or direnv), which needs [Nix](https://nixos.org/download/) with flakes enabled:
 
 ```sh
-cargo install --path crates/backseat-cli
+git clone https://github.com/mgerhold/backseat.git
+cd backseat
+nix develop --command cargo install --path crates/backseat-cli
 ```
+
+`cargo install` puts `backseat` into `~/.cargo/bin`. If that directory is not on the `PATH` of VS Code, set `backseat.server.path` to its absolute path, such as `/home/me/.cargo/bin/backseat` (`~` is not expanded).
 
 Alternatively, build it with `cargo build` and point the setting `backseat.server.path` at `target/debug/backseat` (relative to the workspace folder of the repository) or at its absolute path.
 
-## Building and installing
+## Building the extension from source
 
-Inside the development environment, from `editors/vscode/`:
+Instead of installing the published extension, it can be built and installed as a local `.vsix`. Inside the development environment, from `editors/vscode/`:
 
 ```sh
 npm ci
@@ -65,6 +77,8 @@ The other npm scripts are used during development:
 | `npm test` | Compiles the sources, runs the unit tests in `src/test/` with Node's test runner and the grammar tests in `src/test/grammar/` with `vscode-tmgrammar-test` |
 | `npm run package` | Compiles the sources and packages the extension as a `.vsix` |
 
+Releases are published by a workflow when a tag `vscode-v<version>` is pushed; the steps are described in the [development guide §8.5](https://github.com/mgerhold/backseat/blob/main/docs/architecture/development.md#85-releasing-the-vs-code-extension).
+
 ## Settings
 
 | Setting | Default | Description |
@@ -77,7 +91,7 @@ The path is used in one of three ways:
 - A name without a slash, such as the default `backseat`, is looked up on the `PATH`.
 - Any other path, such as `target/debug/backseat`, is relative to the workspace folder: for **Build and Run** the workspace folder of the file, for the language server (one for the whole window) the first workspace folder. Without a workspace folder it is left as it is.
 
-If the language server cannot be started, for example because the path is wrong, the extension shows an error message with the configured path and an **Open Settings** action.
+If the language server cannot be started, the extension shows an error message with the configured path and an **Open Settings** action. When the executable does not exist, the message says so: a name such as `backseat` was not found on the `PATH`, or the configured path does not exist. Otherwise the message names the reason.
 
 ## BrightScript and `.bs` files
 

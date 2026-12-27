@@ -3,12 +3,32 @@
   "displayName": "Backseat",
   "description": "Backseat language support through the Backseat language server",
   "version": "0.1.0",
+  "preview": true,
   "publisher": "mgerhold",
+  "author": {
+    "name": "Michael Gerhold"
+  },
   "license": "MIT",
+  "homepage": "https://github.com/mgerhold/backseat/tree/main/editors/vscode#readme",
   "repository": {
     "type": "git",
     "url": "https://github.com/mgerhold/backseat.git",
     "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/mgerhold/backseat/issues"
+  },
+  "keywords": [
+    "backseat",
+    "language server",
+    "lsp",
+    "syntax highlighting",
+    "formatter",
+    "compile-time"
+  ],
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
   },
   "engines": {
     "vscode": "^1.91.0"
@@ -80,7 +100,7 @@
     "compile": "tsc -p ./",
     "lint": "eslint",
     "test": "tsc -p ./ && node --test \"out/test/**/*.test.js\" && vscode-tmgrammar-test \"src/test/grammar/*.bs\"",
-    "package": "vsce package",
+    "package": "vsce package --baseContentUrl https://github.com/mgerhold/backseat/blob/main/editors/vscode --baseImagesUrl https://github.com/mgerhold/backseat/raw/main/editors/vscode",
     "vscode:prepublish": "npm run compile"
   },
   "dependencies": {
@@ -92,6 +112,7 @@
     "@types/vscode": "1.91.0",
     "@vscode/vsce": "4.1.1",
     "eslint": "10.17.0",
+    "ovsx": "1.5.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.77.0",
     "vscode-tmgrammar-test": "0.1.3"

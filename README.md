@@ -221,15 +221,15 @@ backseat lsp                            # language server over stdin and stdout
 
 ### Editor integration (VS Code)
 
-The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions, extern declarations and classes with their members in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords, literals, comments, the built-in types and functions, `Self` and `::`, the contents of token sequences and the splices in them as embedded code, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is distributed as a local `.vsix` only; it is not published to the Marketplace ([decision 0018](docs/decisions/0018-editor-integration.md)).
+The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions, extern declarations and classes with their members in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords, literals, comments, the built-in types and functions, `Self` and `::`, the contents of token sequences and the splices in them as embedded code, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is published as a preview to the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=mgerhold.backseat) and [Open VSX](https://open-vsx.org/extension/mgerhold/backseat) as `mgerhold.backseat` ([decision 0018](docs/decisions/0018-editor-integration.md)); install it from there, or build a local `.vsix` as shown below.
 
-The extension needs the `backseat` executable. Install it from the repository root inside the environment, or build it with `cargo build` and use the setting below:
+The extension does not include the `backseat` executable. Install it from the repository root inside the environment, or build it with `cargo build` and use the setting below:
 
 ```sh
 cargo install --path crates/backseat-cli   # installs `backseat` into ~/.cargo/bin
 ```
 
-Build the `.vsix` inside the environment and install it into VS Code:
+To use the extension from the checkout instead of a registry, build the `.vsix` inside the environment and install it into VS Code:
 
 ```sh
 cd editors/vscode
@@ -238,7 +238,7 @@ npm run package                                   # writes backseat-0.1.0.vsix
 code --install-extension backseat-0.1.0.vsix
 ```
 
-The setting `backseat.server.path` names the `backseat` executable that the extension starts with `lsp` and uses for "Backseat: Build and Run". The default `backseat` is looked up on the `PATH`; an absolute path is used as it is, and another relative path, such as `target/debug/backseat` after `cargo build`, is resolved against the workspace folder. Changing it restarts the language server; "Backseat: Restart Language Server" restarts it by hand, for example after rebuilding the compiler. Since `build` links with `ld.lld` and the musl C library in `BACKSEAT_MUSL_DIR`, "Backseat: Build and Run" needs both in the terminal: use the environment there (direnv loads it when the terminal enters the repository) or start VS Code from `nix develop`. If the server cannot be started, the extension shows an error with the configured path and an "Open Settings" action. The BrightScript extension also uses `.bs`; with both installed, set `"files.associations": {"*.bs": "backseat"}`. The extension's [README](editors/vscode/README.md) describes the features, the npm scripts and the settings in detail.
+The setting `backseat.server.path` names the `backseat` executable that the extension starts with `lsp` and uses for "Backseat: Build and Run". The default `backseat` is looked up on the `PATH`; an absolute path is used as it is, and another relative path, such as `target/debug/backseat` after `cargo build`, is resolved against the workspace folder. Changing it restarts the language server; "Backseat: Restart Language Server" restarts it by hand, for example after rebuilding the compiler. Since `build` links with `ld.lld` and the musl C library in `BACKSEAT_MUSL_DIR`, "Backseat: Build and Run" needs both in the terminal: use the environment there (direnv loads it when the terminal enters the repository) or start VS Code from `nix develop`. If the server cannot be started, the extension shows an error with the configured path and an "Open Settings" action; it says when the executable was not found. The BrightScript extension also uses `.bs`; with both installed, set `"files.associations": {"*.bs": "backseat"}`. The extension's [README](editors/vscode/README.md) describes the features, the npm scripts and the settings in detail.
 
 ### Contributing
 
