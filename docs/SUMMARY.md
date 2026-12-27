@@ -40,3 +40,4 @@
   - [0023 — Portable executables](decisions/0023-portable-executables.md)
   - [0024 — Milestone 3c plan](decisions/0024-milestone-3c-plan.md)
   - [0025 — Modules, imports and the scheduler](decisions/0025-modules-imports-and-the-scheduler.md)
+  - [0026 — Initialization, hooks and edit ownership](decisions/0026-initialization-hooks-and-edit-ownership.md)

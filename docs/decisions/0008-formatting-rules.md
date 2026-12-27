@@ -20,6 +20,8 @@ Amended 2026-12-22 (by [decision 0021](0021-reflection.md), [#320](https://githu
 
 Amended 2026-12-25 (by [decision 0025](0025-modules-imports-and-the-scheduler.md), [#371](https://github.com/mgerhold/backseat/issues/371), *accepted* 2026-12-27): imports are sorted by path, one per line, with no blank line between them and exactly one after the last; an own-line comment directly above an import moves with it, a trailing comment stays on its import's line, and a section with an erroneous import is not sorted; `export` stays on the declaration's line; `project.bs` is formatted like a file; `backseat fmt` with a directory or `project.bs` formats `project.bs` and every module ([decision 0025 §18](0025-modules-imports-and-the-scheduler.md#18-formatting)).
 
+Amended 2026-12-27 (by [decision 0026](0026-initialization-hooks-and-edit-ownership.md), [#377](https://github.com/mgerhold/backseat/issues/377), *accepted* 2026-12-27): `init { … }` is formatted like a compile-time block, with one blank line after the imports before it and one after it ([decision 0026 §15](0026-initialization-hooks-and-edit-ownership.md#15-formatting-and-editor)).
+
 Rules marked **provisional** apply to Milestone 1 only. They are expected to be replaced or extended when the syntax grows (parameters, statements, operators, user-defined syntax), and they must not be read as long-term formatting policy. The other rules are intended to remain valid.
 
 ## Context

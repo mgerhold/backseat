@@ -161,6 +161,8 @@ class Resource {
 
 > **Milestone 3c subset** planned 2026-12-24 in [decision 0024](../decisions/0024-milestone-3c-plan.md) (*accepted* 2026-12-25): no member access control until instances. Every member is usable wherever its class is visible, and `public`, `protected` and `private` stay "not supported yet". When access control comes with instances (Milestone 5), members are private by default as decided below, and programs such as `examples/reflect.bs` will need `public`; this is an accepted breaking change ([decision 0024 §5](../decisions/0024-milestone-3c-plan.md#5-visibility-and-member-access)).
 
+> **Refined 2026-12-27** by [decision 0026](../decisions/0026-initialization-hooks-and-edit-ownership.md) ([#377](https://github.com/mgerhold/backseat/issues/377); *accepted* 2026-12-27): `init { … }` stands directly after the imports and contains only registration statements `on_class_complete(<handler>);`, checked statically, so nothing in an initialization runs and its order is unobservable; registrations are valid only directly in `init` or in a module-level block; the event "class complete" is raised when construction passes a class's last member, and for a class injected at the module level when its block commits; each hook run is a unit `<class>::hook@L:C` in its own transaction and may inject fields and static functions at the end of its class; a violation of module ownership is an internal error of the host, since no source form can reach it in 3c.
+
 - **Class members are private by default**.
 - The class access modifiers are `private`, `protected`, and `public`.
 - Private access is **class-private**, not module-private, except for the special test privilege described later.
