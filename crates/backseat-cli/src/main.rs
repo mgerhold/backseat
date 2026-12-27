@@ -38,6 +38,9 @@
 //! colored according to the global option `--color auto|always|never` (default `auto`: only if
 //! stderr is a terminal and `NO_COLOR` is unset or empty).
 //!
+//! Every build allocates with mimalloc ([`ALLOCATOR`]), which also replaces the C library's
+//! `malloc` for LLVM (decision 0030-distributable-compiler, §2).
+//!
 //! Exit statuses:
 //!
 //! - [`EXIT_SUCCESS`] (0): success, also with warnings, or help or version was printed.
@@ -61,6 +64,15 @@ use clap::CommandFactory;
 
 use crate::args::{Cli, Command};
 use crate::commands::Outcome;
+
+/// The memory allocator of the compiler: mimalloc, in every build (decision 0030 §2).
+///
+/// The static release build with musl's `malloc` was many times slower than the dev build on
+/// the benchmark of decision 0030 (allocation-heavy compile-time evaluation). With the crate's
+/// `override` feature, mimalloc also replaces `malloc`, `free` and the other functions of the C
+/// library, so that LLVM's C and C++ code allocates with it too.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Exit status for a successful invocation, including printing help or version.
 const EXIT_SUCCESS: u8 = 0;
@@ -119,4 +131,42 @@ where
         Outcome::Success => EXIT_SUCCESS,
         Outcome::Failure => EXIT_FAILURE,
     })
+}
+
+#[cfg(test)]
+#[expect(
+    unsafe_code,
+    reason = "the tests call the C allocation functions and mimalloc's heap check directly"
+)]
+mod tests {
+    use std::ffi::c_void;
+
+    // The C allocation functions, which mimalloc's `override` feature defines, and mimalloc's
+    // own test whether a pointer belongs to its heap.
+    unsafe extern "C" {
+        fn malloc(size: usize) -> *mut c_void;
+        fn free(pointer: *mut c_void);
+        fn mi_is_in_heap_region(pointer: *const c_void) -> bool;
+    }
+
+    #[test]
+    fn rust_allocations_come_from_mimalloc() {
+        let boxed = Box::new([0_u8; 64]);
+        let pointer = std::ptr::from_ref(&*boxed).cast::<c_void>();
+        // SAFETY: `mi_is_in_heap_region` only compares the address with mimalloc's regions.
+        assert!(unsafe { mi_is_in_heap_region(pointer) });
+    }
+
+    /// LLVM allocates through the C library's `malloc` and C++'s `operator new`, which calls it;
+    /// both must reach mimalloc (decision 0030 §2).
+    #[test]
+    fn c_allocations_come_from_mimalloc() {
+        // SAFETY: `malloc` has no preconditions.
+        let pointer = unsafe { malloc(64) };
+        assert!(!pointer.is_null());
+        // SAFETY: `mi_is_in_heap_region` only compares the address with mimalloc's regions.
+        assert!(unsafe { mi_is_in_heap_region(pointer) });
+        // SAFETY: `pointer` came from `malloc` and is freed once.
+        unsafe { free(pointer) };
+    }
 }

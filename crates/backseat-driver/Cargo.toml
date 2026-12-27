@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 backseat-ast = { path = "../backseat-ast" }
 backseat-base = { path = "../backseat-base" }
-backseat-codegen-llvm = { path = "../backseat-codegen-llvm" }
+backseat-codegen-llvm = { path = "../backseat-codegen-llvm", default-features = false }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
 backseat-ir = { path = "../backseat-ir" }
 # Loading projects (decision 0028 §2): the project file, the walk of `src/` and the project input.
@@ -20,6 +20,13 @@ backseat-sema = { path = "../backseat-sema" }
 backseat-syntax = { path = "../backseat-syntax" }
 tempfile.workspace = true
 thiserror.workspace = true
+
+# The LLVM linking mode, forwarded to `backseat-codegen-llvm` (decision 0030 §2): `llvm-dynamic`
+# by default, `llvm-static` for the release build.
+[features]
+default = ["llvm-dynamic"]
+llvm-dynamic = ["backseat-codegen-llvm/llvm-dynamic"]
+llvm-static = ["backseat-codegen-llvm/llvm-static"]
 
 [dev-dependencies]
 backseat-fixtures = { path = "../backseat-fixtures" }
