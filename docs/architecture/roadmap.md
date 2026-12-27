@@ -21,7 +21,7 @@ The milestone ordering and acceptance criteria below are proposed planning detai
 | 3b | Reflection and type factories | Reflection and nominal identity |
 | 3c | Modules and metaprogramming tooling | Semantic dependencies and declaration scheduling |
 | 3c.1 | Modules, imports and the scheduler | Cross-module construction and compile-time cycles |
-| after 3c.1 | Distributable compiler (*proposed*, [decision 0030](../decisions/0030-distributable-compiler.md); in parallel with 3c.2) | A compiler that runs and links on any x86-64 Linux system |
+| after 3c.1 | Distributable compiler ([decision 0030](../decisions/0030-distributable-compiler.md); in parallel with 3c.2) | A compiler that runs and links on any x86-64 Linux system |
 | 3c.2 | Initialization, hooks and lifecycle | Ordering of initialization and lifecycle hooks |
 | 3c.3 | Dependency tracking and the IDE | Fine-grained invalidation and cancelable IDE analysis |
 | after 3c | Parameter-dependent paths ([decision 0029](../decisions/0029-parameter-dependent-paths.md)) | Two-phase checking of compile-time-only functions |
@@ -493,7 +493,7 @@ Dependent signatures (`~> T::Make()` in a header), lookups on a type that is sti
 
 ### 5.5 Distributable compiler (after Milestone 3c.1)
 
-*Proposed 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)); a slice of its own after Milestone 3c.1 and in parallel with 3c.2, without a milestone number (it gets a GitHub milestone when its tasks are created) and with no criterion of 3c ([decision 0030 §11](../decisions/0030-distributable-compiler.md#11-scheduling), [§13](../decisions/0030-distributable-compiler.md#13-slice-plan)).
+*Accepted 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)); a slice of its own after Milestone 3c.1 and in parallel with 3c.2, without a milestone number (it gets a GitHub milestone when its tasks are created) and with no criterion of 3c ([decision 0030 §11](../decisions/0030-distributable-compiler.md#11-scheduling), [§13](../decisions/0030-distributable-compiler.md#13-slice-plan)).
 
 **Goal:** Release `backseat` as one archive that runs on any x86-64 Linux system and builds executables for the default target without Nix, LLVM, LLD or musl on the system ([decision 0030](../decisions/0030-distributable-compiler.md)).
 
@@ -589,4 +589,4 @@ For each slice, keep shared representations and tools aligned. At a minimum, sup
 
 No delivery dates or effort estimates are implied by this roadmap. Package management, distribution, optimized builds, production hardening and extensive platform coverage are intentionally outside the initial milestones.
 
-*Proposed 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)): the slice of [§5.5](#55-distributable-compiler-after-milestone-3c1), a release archive of the compiler for x86-64 Linux, is a first, narrow distribution step outside the numbered milestones; the rest of this paragraph stands.
+*Accepted 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)): the slice of [§5.5](#55-distributable-compiler-after-milestone-3c1), a release archive of the compiler for x86-64 Linux, is a first, narrow distribution step outside the numbered milestones; the rest of this paragraph stands.
