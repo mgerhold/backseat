@@ -45,7 +45,7 @@ use std::collections::HashMap;
 
 use backseat_ast::{
     Ast, AstError, ClassId, ComptimeBlockId, DeclId, DeclPosition, FieldId, MemberId, ModuleId,
-    NodeId, lower_injected, lower_members,
+    NodeId, Origin, lower_injected, lower_members,
 };
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
@@ -53,11 +53,12 @@ use backseat_interpreter::{Refusal, TokenSequenceHandle};
 use backseat_syntax::cst::{self, AstNode as _};
 use backseat_syntax::{Fragment, Parse, not_supported_yet, parse_with_origins};
 
-use crate::construct::{Injection, block_keyword_span};
+use crate::construct::{Injection, block_keyword_span, run_module};
 use crate::database::Database;
 use crate::intrinsics::{InjectionProblem, IntrinsicFailure, Rejection};
 use crate::module::AllModules;
 use crate::resolve::DUPLICATE_DEFINITION;
+use crate::scheduler::ModuleState;
 use crate::scope::{block_class, field_types};
 
 /// Code of the diagnostic for an unexpected token, here the end of tokens
@@ -81,21 +82,31 @@ const INJECTED_HERE: &str = "injected here";
 /// an edit the program store refuses).
 pub(crate) fn inject(
     db: &Database,
-    block: Option<ComptimeBlockId>,
+    run: Option<Origin>,
     handle: TokenSequenceHandle,
     call: Option<Span>,
 ) -> Result<Vec<FieldId>, IntrinsicFailure> {
     let rejected = |rejection| (Refusal::Rejected, Some(rejection));
     let internal = |description: String| (Refusal::Internal(description), None);
-    let Some(block) = block.filter(|&block| db.evaluation_state().only_runs(block)) else {
+    let Some(run) = run.filter(|&run| db.evaluation_state().only_runs(run)) else {
         return Err(rejected(Rejection::OutsideBlock));
     };
+    // The target of the edit: the module of the block or, for a hook run,
+    // of `T` (decision 0026-initialization-hooks-and-edit-ownership, §12).
+    let class = match run {
+        Origin::Block(block) => block_class(db.program_now(), block),
+        Origin::Hook { class, .. } => Some(class),
+    };
+    let target = class.map_or_else(
+        || run_module(db.program_now(), run),
+        |class| db.program_now().module_of(class),
+    );
+    check_ownership(db, run, target).map_err(internal)?;
     let call = call.ok_or_else(|| internal("the `inject` call has no span".to_owned()))?;
     let sequence = db
         .sequence(handle)
         .ok_or_else(|| internal(format!("the token sequence {handle} is unknown")))?;
     let closer = sequence.end;
-    let class = block_class(db.program_now(), block);
     if sequence.tokens.is_empty() {
         return Err(rejected(Rejection::Injection(vec![empty(
             closer,
@@ -126,10 +137,13 @@ pub(crate) fn inject(
     if !problems.is_empty() {
         return Err(rejected(Rejection::Injection(problems)));
     }
-    let inserted = class.map_or_else(
-        || inject_decls(db, block, &parse, call),
-        |class| inject_members(db, (block, class), &parse, call),
-    );
+    let inserted = match (run, class) {
+        (Origin::Block(block), None) => inject_decls(db, block, &parse, call),
+        (run, Some(class)) => inject_members(db, (run, class), &parse, call),
+        (Origin::Hook { .. }, None) => {
+            return Err(internal("a hook run has no class".to_owned()));
+        }
+    };
     match inserted {
         None => Err(internal(
             "a compile-time block runs without a program store".to_owned(),
@@ -169,7 +183,7 @@ fn inject_decls(db: &Database, block: ComptimeBlockId, parse: &Parse, call: Span
             return Ok(Err(duplicates));
         }
         let mut anchor = anchor;
-        let decls = lower_injected(parse, ast, block, call)?;
+        let decls = lower_injected(parse, ast, Origin::Block(block), call)?;
         for &decl in &decls {
             ast.insert_decl(decl, DeclPosition::After(anchor))?;
             anchor = decl;
@@ -206,13 +220,15 @@ fn inject_decls(db: &Database, block: ComptimeBlockId, parse: &Parse, call: Span
     }))
 }
 
-/// Inserts the members of `parse`, injected by the class-level block
-/// `block` of `class` with the call `call`, into the class after the block
-/// and the members that it injected before (decision 0021-reflection,
-/// §11), unless one is a duplicate of a member introduced so far (§12).
+/// Inserts the members of `parse`, injected by the run `run` into `class`
+/// with the call `call` (decision 0021-reflection, §11): for a class-level
+/// block, into its class after the block and the members that it injected
+/// before; for a hook run, at the end of `T` (decision
+/// 0026-initialization-hooks-and-edit-ownership, §8); unless one is a
+/// duplicate of a member introduced so far (§12).
 fn inject_members(
     db: &Database,
-    (block, class): (ComptimeBlockId, ClassId),
+    (run, class): (Origin, ClassId),
     parse: &Parse,
     call: Span,
 ) -> Inserted {
@@ -236,16 +252,23 @@ fn inject_members(
     if !duplicates.is_empty() {
         return Some(Ok(Err(duplicates)));
     }
-    let anchor = match construction.last_injected() {
-        Some(Injection::Member(member)) => member,
-        Some(Injection::Decl(_)) | None => MemberId::ComptimeBlock(block),
+    let anchor = match (run, construction.last_injected()) {
+        (Origin::Block(_), Some(Injection::Member(member))) => Some(member),
+        (Origin::Block(block), Some(Injection::Decl(_)) | None) => {
+            Some(MemberId::ComptimeBlock(block))
+        }
+        // At the end of `T`, after the injections of earlier hooks.
+        (Origin::Hook { .. }, _) => db
+            .program_now()
+            .class(class)
+            .and_then(|node| node.members().last().copied()),
     };
     let inserted = construction.with_program_store(|ast| -> Result<_, AstError> {
         let mut anchor = anchor;
-        let members = lower_members(parse, ast, block, call)?;
+        let members = lower_members(parse, ast, run, call)?;
         for &member in &members {
-            ast.insert_member(class, member, Some(anchor))?;
-            anchor = member;
+            ast.insert_member(class, member, anchor)?;
+            anchor = Some(member);
         }
         Ok((anchor, members))
     })?;
@@ -258,7 +281,9 @@ fn inject_members(
         for (&member, node) in members.iter().zip(nodes) {
             construction.set_foreign_spans(member.into(), foreign_spans(parse, node.syntax()));
         }
-        construction.set_last_injected(Injection::Member(last));
+        if let Some(last) = last {
+            construction.set_last_injected(Injection::Member(last));
+        }
         Ok(members
             .into_iter()
             .filter_map(|member| match member {
@@ -286,14 +311,14 @@ pub(crate) fn with_injection_labels(
 
 /// An injected declaration or class member: the spans of its tokens (its
 /// own span, then the runs of its tokens taken over from other literals,
-/// decision 0021-reflection, §8), the block that injected it and the span of
-/// the `inject` call.
-pub(crate) type Injected = (Vec<Span>, ComptimeBlockId, Span);
+/// decision 0021-reflection, §8), the run of the block or hook that
+/// injected it and the span of the `inject` call.
+pub(crate) type Injected = (Vec<Span>, Origin, Span);
 
 /// The declarations attached to the file root of the program as it stands
-/// and the members of its classes that were injected, by the block `by` if
+/// and the members of its classes that were injected, by the run `by` if
 /// it is given, in their order.
-pub(crate) fn injected_functions(db: &Database, by: Option<ComptimeBlockId>) -> Vec<Injected> {
+pub(crate) fn injected_functions(db: &Database, by: Option<Origin>) -> Vec<Injected> {
     let ast = db.program_now();
     let nodes = ast
         .all_decls()
@@ -376,6 +401,10 @@ pub(crate) fn label_injected(
     if injected.is_empty() {
         return diagnostics;
     }
+    // The same tokens injected several times, for example by one hook into
+    // several classes, give one diagnostic per copy at the same span: the
+    // n-th diagnostic at a span gets the n-th copy, in program order.
+    let mut seen: HashMap<Span, usize> = HashMap::new();
     diagnostics
         .into_iter()
         .map(|diagnostic| {
@@ -385,18 +414,72 @@ pub(crate) fn label_injected(
             else {
                 return diagnostic;
             };
-            let Some(&(_, block, call)) = injected_at(injected, label) else {
+            let copies: Vec<&Injected> = injected
+                .iter()
+                .filter(|(spans, ..)| spans.iter().any(|&span| contains(span, label)))
+                .collect();
+            let count = seen.entry(label).or_default();
+            let copy = copies.get(*count).or_else(|| copies.first()).copied();
+            *count += 1;
+            let Some(&(_, run, call)) = copy else {
                 return diagnostic;
             };
             let diagnostic = diagnostic.with_secondary_label(call, INJECTED_HERE);
-            match block_keyword_span(db, block) {
-                Some(keyword) => {
-                    diagnostic.with_secondary_label(keyword, "injected by this compile-time block")
-                }
-                None => diagnostic,
-            }
+            let diagnostic = match run {
+                Origin::Block(block) => match block_keyword_span(db, block) {
+                    Some(keyword) => diagnostic
+                        .with_secondary_label(keyword, "injected by this compile-time block"),
+                    None => diagnostic,
+                },
+                // The registration's argument (decision
+                // 0026-initialization-hooks-and-edit-ownership, §10).
+                Origin::Hook {
+                    registration,
+                    class,
+                } => match crate::hooks::argument_span(db, registration) {
+                    Some(argument) => diagnostic.with_secondary_label(
+                        argument,
+                        format!(
+                            "injected by this hook into `{}`",
+                            crate::hooks::class_name(db, class)
+                        ),
+                    ),
+                    None => diagnostic,
+                },
+            };
+            crate::hooks::with_tokens_note(db, diagnostic, label, run)
         })
         .collect()
+}
+
+/// Checks the invariant of edit ownership before an edit of the module
+/// `target` by the run `run` (decision
+/// 0026-initialization-hooks-and-edit-ownership, §12): the target is the
+/// run's own module, the block's or, for a hook run, the module of `T`,
+/// which registered the hook, and that module is not Finalized.
+///
+/// # Errors
+///
+/// Returns the description of the internal compiler error of a violation,
+/// which no source form reaches.
+pub(crate) fn check_ownership(
+    db: &Database,
+    run: Origin,
+    target: Option<ModuleId>,
+) -> Result<(), String> {
+    let own = run_module(db.program_now(), run);
+    let name = crate::construct::run_name(db, run);
+    let Some(target) = target.filter(|&target| Some(target) == own) else {
+        return Err(format!(
+            "edit ownership: {name} edits a module other than its own"
+        ));
+    };
+    if db.construction().scheduler().state(target) == ModuleState::Finalized {
+        return Err(format!(
+            "edit ownership: {name} edits its module after it is Finalized"
+        ));
+    }
+    Ok(())
 }
 
 /// The injected function among `injected` one of whose spans contains

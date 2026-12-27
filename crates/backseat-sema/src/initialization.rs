@@ -51,7 +51,9 @@
 
 use std::collections::HashMap;
 
-use backseat_ast::{Ast, Block, Expr, ExprId, FunctionId, InitId, ModuleId, Stmt, TokenSequence};
+use backseat_ast::{
+    Ast, Block, ComptimeBlockId, Expr, ExprId, FunctionId, InitId, ModuleId, Stmt, TokenSequence,
+};
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
@@ -70,10 +72,10 @@ use crate::walk::{ExprWalk, WalkEvent};
 const NOT_A_REGISTRATION: &str = "E0072";
 /// Code of the diagnostic for an argument of `on_class_complete` that is
 /// not a hook handler.
-const NOT_A_HANDLER: &str = "E0074";
+pub(crate) const NOT_A_HANDLER: &str = "E0074";
 
 /// The label of `E0074` on the argument.
-const HANDLER_SIGNATURE: &str = "expected `(T: Type) ~> Unit`";
+pub(crate) const HANDLER_SIGNATURE: &str = "expected `(T: Type) ~> Unit`";
 /// The label of `E0045` and `E0049` on a call in an initialization.
 const CALLED_IN_INIT: &str = "called in an initialization";
 
@@ -83,9 +85,9 @@ const CALLED_IN_INIT: &str = "called in an initialization";
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct RegistrationId {
     /// The module whose hook table holds the registration.
-    module: ModuleId,
+    pub(crate) module: ModuleId,
     /// The index of the registration in the hook table.
-    index: usize,
+    pub(crate) index: usize,
 }
 
 impl RegistrationId {
@@ -102,23 +104,34 @@ impl RegistrationId {
     }
 }
 
+/// Where a registration is written (decision
+/// 0026-initialization-hooks-and-edit-ownership, §3): in an initialization
+/// or in a module-level compile-time block.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Registrant {
+    /// An initialization, whose registrations are checked statically.
+    Init(InitId),
+    /// A module-level compile-time block, whose run registers it.
+    Block(ComptimeBlockId),
+}
+
 /// A registration of a hook of the event "class complete" (decision
 /// 0026-initialization-hooks-and-edit-ownership, §3, §5): an entry of its
 /// module's hook table.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Registration {
     /// The identity of the registration.
-    id: RegistrationId,
-    /// The initialization whose statement registers it.
-    init: InitId,
+    pub(crate) id: RegistrationId,
+    /// The initialization or block whose statement registers it.
+    pub(crate) registrant: Registrant,
     /// The registration's statement: the call of `on_class_complete`.
-    call: ExprId,
+    pub(crate) call: ExprId,
     /// The argument of the call, which names the handler.
-    argument: ExprId,
+    pub(crate) argument: ExprId,
     /// The span of the argument.
-    argument_span: Option<Span>,
+    pub(crate) argument_span: Option<Span>,
     /// The handler: the function that the argument names.
-    handler: FunctionId,
+    pub(crate) handler: FunctionId,
 }
 
 impl Registration {
@@ -128,10 +141,24 @@ impl Registration {
         self.id
     }
 
-    /// The initialization whose statement registers it.
+    /// The initialization whose statement registers it, or `None` if a
+    /// module-level compile-time block registers it.
     #[must_use]
-    pub const fn init(&self) -> InitId {
-        self.init
+    pub const fn init(&self) -> Option<InitId> {
+        match self.registrant {
+            Registrant::Init(init) => Some(init),
+            Registrant::Block(_) => None,
+        }
+    }
+
+    /// The module-level compile-time block whose run registers it, or
+    /// `None` if an initialization registers it.
+    #[must_use]
+    pub const fn block(&self) -> Option<ComptimeBlockId> {
+        match self.registrant {
+            Registrant::Block(block) => Some(block),
+            Registrant::Init(_) => None,
+        }
     }
 
     /// The registration's statement: the call of `on_class_complete`.
@@ -167,11 +194,16 @@ pub(crate) struct Hooks {
     tables: HashMap<ModuleId, Vec<Registration>>,
     /// The diagnostics of the checks, in check order.
     diagnostics: Vec<Diagnostic>,
+    /// The argument and the handler of every registration statement whose
+    /// argument passed the checks, a second `init`'s included, whose
+    /// handler's signature the analysis of the constructed program checks
+    /// (§4, owner R5.R6).
+    statements: Vec<(ExprId, FunctionId)>,
 }
 
 impl Hooks {
-    /// The hook table of the module `module`, in order; empty for a module
-    /// without registrations.
+    /// The hook table of the module `module` that its initialization
+    /// registered, in order; empty for a module without registrations.
     pub(crate) fn table(&self, module: ModuleId) -> &[Registration] {
         self.tables.get(&module).map_or(&[], Vec::as_slice)
     }
@@ -179,6 +211,12 @@ impl Hooks {
     /// The diagnostics of the checks of the initializations.
     pub(crate) fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
+    }
+
+    /// The argument and the handler of every registration statement of the
+    /// initializations whose argument passed the checks.
+    pub(crate) fn statements(&self) -> &[(ExprId, FunctionId)] {
+        &self.statements
     }
 }
 
@@ -192,6 +230,11 @@ pub(crate) fn check_all(db: &Database, checked: &mut dyn FnMut(InitId)) -> Hooks
         for (init, node) in ast.inits(module) {
             checked(init);
             let registrations = check_init(db, module, init, &mut hooks.diagnostics);
+            hooks.statements.extend(
+                registrations
+                    .iter()
+                    .map(|&(_, argument, handler)| (argument, handler)),
+            );
             // A second `init` registers nothing (§1).
             if node.is_duplicate() {
                 continue;
@@ -203,7 +246,7 @@ pub(crate) fn check_all(db: &Database, checked: &mut dyn FnMut(InitId)) -> Hooks
                         module,
                         index: table.len(),
                     },
-                    init,
+                    registrant: Registrant::Init(init),
                     call,
                     argument,
                     argument_span: node_span(db, argument.into()),
@@ -432,7 +475,7 @@ fn single_identifier(tokens: &TokenSequence) -> Option<&str> {
 /// Returns the problems of an argument that names no declared function;
 /// none for a name that an unresolved import adds, or a path after an
 /// erroneous one.
-fn handler(
+pub(crate) fn handler(
     db: &Database,
     module: ModuleId,
     argument: ExprId,
@@ -521,7 +564,7 @@ fn not_a_handler(message: String, span: Option<Span>) -> Diagnostic {
 
 /// The diagnostic `E0004` for the handler `handler`, registered by the
 /// argument `first` and again by the argument `again` of one `init`.
-fn registered_again(
+pub(crate) fn registered_again(
     db: &Database,
     handler: FunctionId,
     first: ExprId,

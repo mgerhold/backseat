@@ -876,7 +876,8 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
     let call = call_span(&mut sources);
     let before = ast.clone();
 
-    let lowered = lower_members(&members, &mut ast, block, call).unwrap();
+    let lowered =
+        lower_members(&members, &mut ast, backseat_ast::Origin::Block(block), call).unwrap();
     // Fields and static functions in member order; the compile-time block
     // is not lowered, since injecting one is an error the caller reports.
     assert!(matches!(
@@ -911,7 +912,11 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
         let mut stack = vec![NodeId::from(member)];
         while let Some(node) = stack.pop() {
             let provenance = ast.provenance(node).unwrap();
-            assert_eq!(provenance.injection(), Some((block, call)), "{node}");
+            assert_eq!(
+                provenance.injection(),
+                Some((backseat_ast::Origin::Block(block), call)),
+                "{node}"
+            );
             assert_eq!(provenance.span().unwrap().file(), file);
             stack.extend(children(&ast, node));
         }
@@ -920,7 +925,10 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
         panic!("a field expected");
     };
     let name = ast.field(x).unwrap().name().unwrap();
-    assert_eq!(name.provenance().injection(), Some((block, call)));
+    assert_eq!(
+        name.provenance().injection(),
+        Some((backseat_ast::Origin::Block(block), call))
+    );
     assert_eq!(resolve(&sources, name.provenance().span().unwrap()), "x");
     assert_eq!(
         text_of(&sources, &ast, ast.field(x).unwrap().ty()),
@@ -934,7 +942,10 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
         [(backseat_syntax::SyntaxKind::Whitespace, " ")],
     )
     .unwrap();
-    assert_eq!(lower_members(&tokens, &mut ast, block, call).unwrap(), &[]);
+    assert_eq!(
+        lower_members(&tokens, &mut ast, backseat_ast::Origin::Block(block), call).unwrap(),
+        &[]
+    );
 }
 
 #[test]
@@ -957,7 +968,13 @@ fn an_injected_class_declaration_is_lowered_detached_with_its_members() {
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = call_span(&mut sources);
 
-    let decls = lower_injected(&injected, &mut ast, block, call).unwrap();
+    let decls = lower_injected(
+        &injected,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+    )
+    .unwrap();
     let [DeclId::Class(class), DeclId::Function(_)] = decls.as_slice() else {
         panic!("a class and a function expected: {decls:?}");
     };
@@ -967,14 +984,14 @@ fn an_injected_class_declaration_is_lowered_detached_with_its_members() {
     assert_eq!(node.name().unwrap().text(), "Early");
     assert_eq!(
         node.name().unwrap().provenance().injection(),
-        Some((block, call))
+        Some((backseat_ast::Origin::Block(block), call))
     );
     assert_eq!(node.members().len(), 2);
     for &member in node.members() {
         assert_eq!(ast.parent(member), Some(NodeId::Class(*class)));
         assert_eq!(
             ast.provenance(member).unwrap().injection(),
-            Some((block, call))
+            Some((backseat_ast::Origin::Block(block), call))
         );
     }
     assert_eq!(
@@ -1016,7 +1033,8 @@ fn the_dump_notes_injected_members_of_a_written_class() {
     .unwrap();
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = Span::new(file, TextRange::new(TextSize::new(15), TextSize::new(60)));
-    let lowered = lower_members(&members, &mut ast, block, call).unwrap();
+    let lowered =
+        lower_members(&members, &mut ast, backseat_ast::Origin::Block(block), call).unwrap();
     let source = Provenance::Source(Span::new(file, TextRange::default()));
     let class = ast
         .add_class(
@@ -1034,6 +1052,65 @@ fn the_dump_notes_injected_members_of_a_written_class() {
         "{dump}"
     );
     assert_eq!(dump.matches("injected by").count(), 1, "{dump}");
+}
+
+#[test]
+fn members_injected_by_a_hook_name_the_hook_unit() {
+    // Decision 0026, §9, §10: the origin of a hook-injected member is the hook run, named
+    // `Point::hook@L:C` after its class and the position of its registration.
+    let text = "init {\n    on_class_complete(h);\n}\nclass Point { }\n\
+                comptime {\n    inject(`{ function seen() ~> I32 { 1 } }`);\n}\n";
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let mut ast = lower(&parse(file, text).unwrap()).unwrap();
+    let (start, tokens) = literal_tokens(&ast);
+    let members = parse_members(
+        file,
+        start,
+        tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+    )
+    .unwrap();
+    let (_, node) = ast.inits(file_module(&ast)).next().unwrap();
+    let body = ast.block(node.body()).unwrap();
+    let Some(backseat_ast::Stmt::Expr { expr: registration }) = ast.stmt(body.statements()[0])
+    else {
+        panic!("a registration statement expected");
+    };
+    let registration = *registration;
+    let (point, _) = ast.classes(file_module(&ast)).next().unwrap();
+    let call = Span::new(file, TextRange::new(TextSize::new(66), TextSize::new(110)));
+    let origin = backseat_ast::Origin::Hook {
+        registration,
+        class: point,
+    };
+    let lowered = lower_members(&members, &mut ast, origin, call).unwrap();
+    let lines = LineIndex::new(text).unwrap();
+    assert_eq!(
+        ast.hook_unit_name(registration, point, Some(&lines)),
+        "Point::hook@2:5"
+    );
+    assert_eq!(
+        ast.hook_unit_name(registration, point, None),
+        "Point::hook@?:?"
+    );
+    assert_eq!(
+        ast.injection_origin(lowered[0], &lines).as_deref(),
+        Some("Point::hook@2:5 at 6:5")
+    );
+    assert_eq!(ast.provenance(lowered[0]).unwrap().injecting_block(), None);
+    // The dump notes the hook unit on a class that adopts the member.
+    let source = Provenance::Source(Span::new(file, TextRange::default()));
+    ast.add_class(
+        file_module(&ast),
+        Class::declared(Some(Ident::new("Holder", source.clone())), lowered),
+        source,
+    )
+    .unwrap();
+    let dump = ast.dump(&lines);
+    assert!(
+        dump.contains("injected by Point::hook@2:5 at 6:5"),
+        "{dump}"
+    );
 }
 
 // Building methods and edits.

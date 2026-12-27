@@ -196,6 +196,17 @@ pub enum ValidationError {
         /// Type of the first argument, if there is one and its type is known.
         found: Option<Type>,
     },
+    /// A call of the registration intrinsic
+    /// [`Intrinsic::OnClassComplete`] does not have exactly one argument, a
+    /// constant function (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §3).
+    #[error("{location}: the argument of intrinsic on_class_complete is not a constant function")]
+    HookHandler {
+        /// The call.
+        location: Location,
+        /// Type of the first argument, if there is one and its type is known.
+        found: Option<Type>,
+    },
     /// A value of a step of a class creation is not a `Type` (decision
     /// 0022-factories-and-identity, §3), or the step has the wrong number of
     /// values: none for `begin`, one for `end`, at least one for `member`.
@@ -512,6 +523,10 @@ impl<'a> Validator<'a> {
             self.memo(function, location, args, destination);
             return;
         }
+        if intrinsic == Intrinsic::OnClassComplete {
+            self.registration(function, location, args, destination);
+            return;
+        }
         let arg_types: Vec<Option<Type>> = args
             .iter()
             .map(|arg| self.operand(function, location, *arg))
@@ -587,6 +602,30 @@ impl<'a> Validator<'a> {
             }),
         }
         self.store(function, location, destination, Some(Type::Type));
+    }
+
+    /// Validates a call of the registration intrinsic with `args`, whose
+    /// `Unit` is stored in `destination` (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §3): exactly one
+    /// argument, a constant function, whose signature the hook run checks.
+    fn registration(
+        &mut self,
+        function: &Function,
+        location: Location,
+        args: &[Operand],
+        destination: Place,
+    ) {
+        let arg_types: Vec<Option<Type>> = args
+            .iter()
+            .map(|arg| self.operand(function, location, *arg))
+            .collect();
+        if !matches!(args, [Operand::Constant(Constant::Function(_))]) {
+            self.errors.push(ValidationError::HookHandler {
+                location,
+                found: arg_types.first().copied().flatten(),
+            });
+        }
+        self.store(function, location, destination, Some(Type::Unit));
     }
 
     /// Validates the types `arg_types` of the arguments of a call of
@@ -2014,6 +2053,70 @@ mod tests {
                 location,
                 found: Some(Type::I32),
             }]
+        );
+    }
+
+    #[test]
+    fn registrations_pass_one_constant_function_and_store_unit() {
+        let register = |args: Vec<Operand>| {
+            let mut program = Program::new();
+            let mut handler = Function::new("handler", [], Type::I32).unwrap();
+            handler
+                .add_block(BasicBlock::with_terminator(
+                    Vec::new(),
+                    Terminator::return_(),
+                ))
+                .unwrap();
+            program.add_function(handler).unwrap();
+            let mut unit = Function::new("comptime@1:1", [], Type::Unit).unwrap();
+            unit.add_block(BasicBlock::with_terminator(
+                Vec::new(),
+                Terminator::intrinsic(
+                    Intrinsic::OnClassComplete,
+                    args,
+                    LocalId::RETURN_PLACE.into(),
+                    BlockId::new(1),
+                ),
+            ))
+            .unwrap();
+            unit.add_block(BasicBlock::with_terminator(
+                Vec::new(),
+                Terminator::return_(),
+            ))
+            .unwrap();
+            program.add_function(unit).unwrap();
+            program
+        };
+        let location = Location {
+            function: FuncId::new(1),
+            block: BlockId::ENTRY,
+            position: Position::Terminator,
+        };
+        // Any signature: the hook run checks it (decision 0026 §4).
+        assert_eq!(
+            register(vec![Constant::Function(FuncId::new(0)).into()]).validate(),
+            Ok(())
+        );
+        for (args, found) in [
+            (Vec::new(), None),
+            (vec![Constant::I32(0).into()], Some(Type::I32)),
+            (
+                vec![
+                    Constant::Function(FuncId::new(0)).into(),
+                    Constant::Function(FuncId::new(0)).into(),
+                ],
+                Some(Type::Function(FuncId::new(0))),
+            ),
+        ] {
+            assert_eq!(
+                errors(&register(args)),
+                [ValidationError::HookHandler { location, found }]
+            );
+        }
+        assert_eq!(
+            errors(&register(Vec::new()))[0].to_string(),
+            "fn1, bb0, terminator: the argument of intrinsic on_class_complete is not a constant \
+             function"
         );
     }
 

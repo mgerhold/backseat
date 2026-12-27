@@ -13,7 +13,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use backseat_ast::{Ast, DeclId, Provenance};
+use backseat_ast::{Ast, DeclId, Origin, Provenance};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::{Constant, Operand, TerminatorKind};
 use backseat_sema::{
@@ -129,7 +129,7 @@ fn a_block_injects_a_function_that_main_calls() {
     let answer = analyzed.function("answer");
     let provenance = analyzed.program().provenance(answer).unwrap();
     let Provenance::Injected {
-        block,
+        origin,
         call,
         span,
         splice: None,
@@ -137,7 +137,7 @@ fn a_block_injects_a_function_that_main_calls() {
     else {
         panic!("injected provenance expected: {provenance:?}");
     };
-    assert_eq!(*block, outcome.block());
+    assert_eq!(*origin, Origin::Block(outcome.block()));
     assert_eq!(
         analyzed.text(*call),
         "inject(`{\n        function answer() ~> I32 {\n            42\n        }\n    }`)"
@@ -163,11 +163,14 @@ fn a_helper_injects_at_the_block_that_calls_it() {
         ["emit", "comptime", "answer", "main"]
     );
     let answer = analyzed.function("answer");
-    let Some(Provenance::Injected { block, call, .. }) = analyzed.program().provenance(answer)
+    let Some(Provenance::Injected { origin, call, .. }) = analyzed.program().provenance(answer)
     else {
         panic!("injected provenance expected");
     };
-    assert_eq!(*block, analyzed.db.block_outcomes().unwrap()[0].block());
+    assert_eq!(
+        *origin,
+        Origin::Block(analyzed.db.block_outcomes().unwrap()[0].block())
+    );
     // The call is the one in the helper.
     assert_eq!(
         analyzed.text(*call),
@@ -479,7 +482,7 @@ fn a_duplicate_rolls_back_the_block_and_its_earlier_injections() {
     );
     assert!(matches!(
         program.provenance(helper),
-        Some(Provenance::Injected { block, .. }) if *block == outcome.block()
+        Some(Provenance::Injected { origin, .. }) if *origin == Origin::Block(outcome.block())
     ));
     assert_eq!(analyzed.db.lookup("helper").unwrap(), None);
 }

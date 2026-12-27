@@ -1,0 +1,13 @@
+# A block registers a handler that the initialization registered (decision 0026 §3): the host
+# refuses, `E0004` (a duplicate) with "registered again here" and "first registered here", and the
+# block fails and rolls back.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "the handler `add_tag` is registered more than once"
+line = 9
+column = 23

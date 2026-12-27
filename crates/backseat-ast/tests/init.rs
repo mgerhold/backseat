@@ -239,7 +239,13 @@ fn an_injected_initialization_is_not_lowered() {
     // The parser reports it (`E0023`).
     assert_eq!(injected.diagnostics().len(), 1);
     let call = span(ast.provenance(block).unwrap());
-    let decls = lower_injected(&injected, &mut ast, block, call).unwrap();
+    let decls = lower_injected(
+        &injected,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+    )
+    .unwrap();
     assert!(matches!(decls[..], [DeclId::Function(_)]));
     assert_eq!(ast.inits(module).count(), 0);
 }

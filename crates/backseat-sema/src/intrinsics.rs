@@ -139,6 +139,11 @@ pub(crate) enum Rejection {
     /// decision 0022-factories-and-identity, §8); the misses in between
     /// continue it to the miss of that key.
     Reentry(Box<crate::memo::Reentry>),
+    /// A module-level block registered a handler that its module has
+    /// registered already (`E0004`; decision
+    /// 0026-initialization-hooks-and-edit-ownership, §3), with its labels,
+    /// to which the call-stack and site labels are added.
+    Registration(Box<Diagnostic>),
 }
 
 /// A problem of the tokens of an `inject` call: its diagnostic with the
@@ -285,19 +290,7 @@ pub(crate) fn rejected_diagnostics(
         ))
     };
     if let Some(diagnostic) = crate::evaluation::fields::out_of_range(&rejection) {
-        let call = intrinsic_call(error);
-        let argument = call
-            .and_then(|call| crate::evaluation::fields::index_argument(db, call))
-            .or(call);
-        let mut diagnostic = with_frame_labels(
-            db,
-            with_primary(diagnostic, argument.or(site), "out of range"),
-            &error.stack,
-        );
-        if let (Some(_), Some(site)) = (argument, site) {
-            diagnostic = diagnostic.with_secondary_label(site, "evaluated at compile time here");
-        }
-        return vec![diagnostic];
+        return vec![out_of_range_diagnostic(db, site, error, diagnostic)];
     }
     let diagnostic = match rejection {
         Rejection::ArgumentForm { intrinsic } => refused_diagnostic(
@@ -361,7 +354,9 @@ pub(crate) fn rejected_diagnostics(
             .with_code(CANNOT_BE_SPLICED)
             .with_primary_label_message(splice, "cannot be spliced"),
         ),
-        Rejection::Creation(diagnostic) => with_stack_labels(db, site, error, *diagnostic),
+        Rejection::Creation(diagnostic) | Rejection::Registration(diagnostic) => {
+            with_stack_labels(db, site, error, *diagnostic)
+        }
         // A re-entry outside a miss: the re-entered entry reports it.
         Rejection::Reentry(reentry) => {
             reentry.report(db, &error.stack);
@@ -371,6 +366,32 @@ pub(crate) fn rejected_diagnostics(
         Rejection::FieldIndex { .. } => return Vec::new(),
     };
     vec![diagnostic]
+}
+
+/// The `E0056` `diagnostic` of a field index out of range with its labels:
+/// "out of range" on the index argument, the call-stack labels, and the
+/// site label if the argument has the primary label.
+fn out_of_range_diagnostic(
+    db: &Database,
+    site: Option<Span>,
+    error: &EvaluationError,
+    diagnostic: Diagnostic,
+) -> Diagnostic {
+    let call = intrinsic_call(error);
+    let argument = call
+        .and_then(|call| crate::evaluation::fields::index_argument(db, call))
+        .or(call);
+    let diagnostic = with_frame_labels(
+        db,
+        with_primary(diagnostic, argument.or(site), "out of range"),
+        &error.stack,
+    );
+    match (argument, site) {
+        (Some(_), Some(site)) => {
+            diagnostic.with_secondary_label(site, "evaluated at compile time here")
+        }
+        _ => diagnostic,
+    }
 }
 
 /// The diagnostic of the problem `problem` of injected tokens with the

@@ -486,10 +486,10 @@ pub(crate) fn not_exported(
     );
     let declared = program.decl_name(decl).or_else(|| db.ast().decl_name(decl));
     let injected = declared.and_then(|name| name.provenance().injection());
-    if let Some((block, _)) = injected {
+    if let Some((run, _)) = injected {
         // Unit names are qualified by their module (decision
         // 0025-modules-imports-and-the-scheduler, §10).
-        let unit = crate::construct::block_name(db, block);
+        let unit = crate::construct::run_name(db, run);
         return diagnostic.with_note(format!(
             "it was injected by `{unit}`, and injected declarations cannot be exported"
         ));

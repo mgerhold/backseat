@@ -58,8 +58,11 @@ pub enum Intrinsic {
     /// 0026-initialization-hooks-and-edit-ownership, §3). Its argument names
     /// a function, so [`params`](Self::params) is empty, as for
     /// [`Memoize`](Self::Memoize). The registrations of an initialization
-    /// are checked statically and never lowered to BIR; a call in a
-    /// compile-time block has no BIR form yet.
+    /// are checked statically and never lowered to BIR; a registration in a
+    /// module-level compile-time block is a call of this intrinsic with one
+    /// argument, the handler as a
+    /// [`Constant::Function`](crate::Constant::Function) of any signature,
+    /// which the host records in the block's transaction.
     OnClassComplete,
 }
 

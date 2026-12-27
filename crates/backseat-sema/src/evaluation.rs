@@ -144,7 +144,7 @@ use std::rc::Rc;
 
 use backseat_ast::{
     AstError, BindingId, ComptimeBlockId, DeclId, Expr, ExprId, FieldId, FunctionId, MemberId,
-    ModuleId, NodeId, Stmt, StmtId, TypeExpr, TypeExprId, comptime_name,
+    ModuleId, NodeId, Origin, Stmt, StmtId, TypeExpr, TypeExprId, comptime_name,
 };
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
@@ -156,7 +156,7 @@ use backseat_ir::{ClassLiteral, ClassStep, Constant, FuncId, Function};
 
 use crate::bir::{self, BirBuildError, BuildFailure, CheckedFunctionBir};
 use crate::chain::chain_note;
-use crate::construct::{block_keyword_span, block_name};
+use crate::construct::{block_keyword_span, run_name};
 use crate::database::{Database, span_owns_error};
 use crate::inject;
 use crate::instance::Printed;
@@ -537,16 +537,18 @@ enum Activity {
     /// static function of an anonymous class.
     Evaluate(EvaluationSite, Option<TypeHandle>),
     /// Running a compile-time block (decision
-    /// 0014-transactions-and-compile-time-blocks, §3): one level of nesting
-    /// that is never deferred, the root of the stack unless the block runs
-    /// in a nested construction (decision
+    /// 0014-transactions-and-compile-time-blocks, §3) or a hook (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §7): one level of
+    /// nesting that is never deferred, the root of the stack unless the run
+    /// belongs to a nested construction (decision
     /// 0025-modules-imports-and-the-scheduler, §14).
-    Run(ComptimeBlockId),
+    Run(Origin),
     /// Checking the body of a compile-time block before it runs, with the
-    /// header sites it needs: one level of nesting, like its run, so that a
-    /// request that the check raises nests the requested module's
-    /// construction on top of it (owner answer on #390).
-    Check(ComptimeBlockId),
+    /// header sites it needs, or the signature of a hook's handler before
+    /// the hook runs: one level of nesting, like its run, so that a request
+    /// that the check raises nests the requested module's construction on
+    /// top of it (owner answer on #390).
+    Check(Origin),
     /// Fixing the type of a field (decision 0021-reflection, §2, §9; see
     /// [`fields`]).
     Fix(FieldId),
@@ -1023,7 +1025,7 @@ impl EvaluationState {
             .iter()
             .rev()
             .find_map(|active| match active.activity {
-                Activity::Run(block) | Activity::Check(block) => Some(Unit::Block(block)),
+                Activity::Run(origin) | Activity::Check(origin) => Some(Unit::Run(origin)),
                 Activity::Fix(field) => Some(Unit::Field(field)),
                 Activity::Build(..) | Activity::Evaluate(..) | Activity::Memo(_) => None,
             })
@@ -1042,17 +1044,17 @@ impl EvaluationState {
         self.stack.cycles.replace(cycles);
     }
 
-    /// The innermost compile-time block on the active stack, whose module
-    /// is the one that its injections insert into (decision
-    /// 0025-modules-imports-and-the-scheduler, §7, owner R8.1).
-    pub(crate) fn running_block(&self) -> Option<ComptimeBlockId> {
+    /// The innermost run of a compile-time block or a hook on the active
+    /// stack, whose module is the one that its injections insert into
+    /// (decision 0025-modules-imports-and-the-scheduler, §7, owner R8.1).
+    pub(crate) fn running(&self) -> Option<Origin> {
         self.stack
             .active
             .borrow()
             .iter()
             .rev()
             .find_map(|active| match active.activity {
-                Activity::Run(block) => Some(block),
+                Activity::Run(origin) => Some(origin),
                 Activity::Build(..)
                 | Activity::Evaluate(..)
                 | Activity::Check(_)
@@ -1061,16 +1063,29 @@ impl EvaluationState {
             })
     }
 
-    /// Whether the run of the compile-time block `block` is the innermost
-    /// entry of the active stack: no BIR build or evaluation is in progress
-    /// inside it (decision 0014-transactions-and-compile-time-blocks, §8,
-    /// step 1). The entries below it are those of the units that wait for
-    /// the nested construction it belongs to, if any.
-    pub(crate) fn only_runs(&self, block: ComptimeBlockId) -> bool {
+    /// Whether the run `run` of a compile-time block or a hook is the
+    /// innermost entry of the active stack: no BIR build or evaluation is in
+    /// progress inside it (decision 0014-transactions-and-compile-time-blocks,
+    /// §8, step 1). The entries below it are those of the units that wait
+    /// for the nested construction it belongs to, if any.
+    pub(crate) fn only_runs(&self, run: Origin) -> bool {
         matches!(
             self.stack.active.borrow().last(),
-            Some(Active { activity: Activity::Run(running), .. }) if *running == block
+            Some(Active { activity: Activity::Run(running), .. }) if *running == run
         )
+    }
+
+    /// Puts the run `run` on the active stack, as a test that drives the
+    /// host directly needs it; returns its entry for [`Self::pop_run`].
+    #[cfg(test)]
+    pub(crate) fn push_run(&self, run: Origin) -> u64 {
+        self.push(Activity::Run(run))
+    }
+
+    /// Takes the entry `id` of [`Self::push_run`] off the active stack.
+    #[cfg(test)]
+    pub(crate) fn pop_run(&self, id: u64) {
+        self.pop(id);
     }
 
     /// The position of `activity` on the active stack, if it is in progress.
@@ -1570,7 +1585,9 @@ pub(crate) fn check_block(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), Canceled> {
     at_root(db, None, || {
-        let id = db.evaluation_state().push(Activity::Check(block));
+        let id = db
+            .evaluation_state()
+            .push(Activity::Check(Origin::Block(block)));
         let result = ensure_owner(db, Owner::Block(block));
         let state = db.evaluation_state();
         state.pop(id);
@@ -1581,6 +1598,30 @@ pub(crate) fn check_block(
     })?;
     crate::typeck::check_block(db, block, diagnostics);
     Ok(())
+}
+
+/// Checks the signature of the handler `handler` of the hook run `run`
+/// before it runs (decision 0026-initialization-hooks-and-edit-ownership,
+/// §4, §7): evaluates the header sites of the handler, with the run on the
+/// active stack as one level of nesting ([`Activity::Check`]); a handler
+/// of another module is a request into it, which constructs it first; a
+/// request that closes a cycle across modules dooms the run.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if an evaluation or the nested construction is
+/// canceled.
+pub(crate) fn check_hook(db: &Database, run: Origin, handler: FunctionId) -> Result<(), Canceled> {
+    at_root(db, None, || {
+        let id = db.evaluation_state().push(Activity::Check(run));
+        let result = ensure_signature(db, Callable::Function(handler), None);
+        let state = db.evaluation_state();
+        state.pop(id);
+        if result.is_err() {
+            state.abandon(id);
+        }
+        result
+    })
 }
 
 /// Evaluates the header sites of `callable` that are not memoized yet, in
@@ -2446,16 +2487,22 @@ pub(crate) fn run_block(db: &Database, block: ComptimeBlockId, unit: &str) -> Bl
             };
         }
     };
-    let result = run_block_unit(db, block, unit, Rc::clone(&built));
+    let result = run_unit_of(
+        db,
+        Origin::Block(block),
+        unit,
+        Rc::clone(&built),
+        block_keyword_span(db, block),
+    );
     BlockRun {
         result,
         unit: Some(built),
     }
 }
 
-/// The result of the run of a compile-time block, named `unit`, whose host
-/// stopped it with `stop` (see [`run_block_unit`]); `chain` is the
-/// [`stack_chain`] of the run's entry, `span` the block's `comptime`.
+/// The result of the run of a compile-time block or a hook, named `unit`,
+/// whose host stopped it with `stop` (see [`run_unit_of`]); `chain` is the
+/// [`stack_chain`] of the run's entry, `span` the run's site.
 fn stopped_block(
     db: &Database,
     span: Option<Span>,
@@ -2492,23 +2539,27 @@ fn stopped_block(
     }
 }
 
-/// Runs the built unit `built` of the block `block`, named `unit` (see
-/// [`run_block`]).
-fn run_block_unit(
+/// Runs the built unit `built`, named `unit`, of the run `run` of a
+/// compile-time block (see [`run_block`]) or a hook (decision
+/// 0026-initialization-hooks-and-edit-ownership, §7), with its diagnostics
+/// at the run's site `span`: the block's `comptime` keyword, or the name
+/// of the hook's class, where the hook labels replace them (see
+/// [`crate::hooks`]). Both are one level of nesting with fresh budgets.
+pub(crate) fn run_unit_of(
     db: &Database,
-    block: ComptimeBlockId,
+    run: Origin,
     unit: &str,
     built: Rc<Function>,
+    span: Option<Span>,
 ) -> BlockRunResult {
     let policy = db.execution_policy();
     let limit = policy.max_evaluation_nesting;
-    let span = block_keyword_span(db, block);
     let state = db.evaluation_state();
     // The levels of the units that wait for the nested construction this
     // block belongs to, and of their evaluations (decision
     // 0025-modules-imports-and-the-scheduler, §14).
     let below = u32::try_from(state.depth()).unwrap_or(u32::MAX);
-    let id = state.push(Activity::Run(block));
+    let id = state.push(Activity::Run(run));
     if below >= limit {
         let (names, depth, _) = stack_chain(db, id);
         state.pop(id);
@@ -2516,8 +2567,14 @@ fn run_block_unit(
         return BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)]);
     }
     let mut host = SemaHost::new(db, Some(limit.saturating_sub(below)));
-    host.block = Some(block);
-    host.creation = crate::created::Run::new(Some(crate::created::Owner::Block(block)));
+    host.run = Some(run);
+    host.creation = crate::created::Run::new(Some(match run {
+        Origin::Block(block) => crate::created::Owner::Block(block),
+        Origin::Hook {
+            registration,
+            class,
+        } => crate::created::Owner::Hook(registration, class),
+    }));
     let result = backseat_interpreter::evaluate(&host, built, policy);
     host.finish_creations();
     let stop = host.stop.take();
@@ -2929,7 +2986,7 @@ fn anchor_of(db: &Database, site: EvaluationSite) -> Option<Anchor> {
 fn unit_name(db: &Database, site: EvaluationSite) -> String {
     match anchor_of(db, site) {
         Some(Anchor::Site(anchor)) => return unit_name(db, anchor),
-        Some(Anchor::Block(block)) => return block_name(db, block),
+        Some(Anchor::Block(block)) => return crate::construct::block_name(db, block),
         None => {}
     }
     db.markers()
@@ -3363,7 +3420,9 @@ fn stack_chain(db: &Database, upto: ActivityId) -> (Vec<String>, u32, usize) {
     let mut module: Option<ModuleId> = None;
     for active in entries {
         let unit_module = match active.activity {
-            Activity::Run(block) | Activity::Check(block) => ast.module_of(block),
+            Activity::Run(origin) | Activity::Check(origin) => {
+                crate::construct::run_module(ast, origin)
+            }
             Activity::Fix(field) => ast.module_of(field),
             Activity::Build(..) | Activity::Evaluate(..) | Activity::Memo(_) => None,
         };
@@ -3377,7 +3436,7 @@ fn stack_chain(db: &Database, upto: ActivityId) -> (Vec<String>, u32, usize) {
             module = Some(unit_module);
         }
         let name = match active.activity {
-            Activity::Run(block) | Activity::Check(block) => Some(block_name(db, block)),
+            Activity::Run(origin) | Activity::Check(origin) => Some(run_name(db, origin)),
             Activity::Evaluate(site, _) => {
                 evaluations += 1;
                 Some(site_function_name(db, site))
@@ -3474,10 +3533,11 @@ struct SemaHost<'db> {
     /// Why the host rejected an intrinsic request with
     /// [`Refusal::Rejected`], for the diagnostic of the failed run.
     rejection: RefCell<Option<Rejection>>,
-    /// The compile-time block whose run the host serves, or `None` for an
-    /// evaluation or a run of [`interpret`]; only a block's run can inject
-    /// (decision 0014-transactions-and-compile-time-blocks, §8).
-    block: Option<ComptimeBlockId>,
+    /// The run of a compile-time block or a hook that the host serves, or
+    /// `None` for an evaluation or a run of [`interpret`]; only these runs
+    /// can inject (decision 0014-transactions-and-compile-time-blocks, §8;
+    /// decision 0026-initialization-hooks-and-edit-ownership, §8).
+    run: Option<Origin>,
     /// The creations of anonymous types by the run, with their owner
     /// (decision 0022-factories-and-identity, §7).
     creation: crate::created::Run,
@@ -3505,7 +3565,7 @@ impl<'db> SemaHost<'db> {
             too_deep: Cell::default(),
             uncached: Cell::default(),
             rejection: RefCell::default(),
-            block: None,
+            run: None,
             creation: crate::created::Run::new(None),
         }
     }
@@ -3567,7 +3627,7 @@ impl<'db> SemaHost<'db> {
     fn serving<T>(&self, serve: impl Fn() -> Result<T, HostError>) -> Result<T, HostError> {
         loop {
             let result = serve();
-            if self.block.is_some() && matches!(*self.stop.borrow(), Some(Stop::Restart)) {
+            if self.run.is_some() && matches!(*self.stop.borrow(), Some(Stop::Restart)) {
                 self.stop.replace(None);
                 continue;
             }
@@ -3643,17 +3703,24 @@ impl Host for SemaHost<'_> {
         intrinsics::read_env(self.db, name).map_err(|failure| self.refuse(failure))
     }
 
-    /// Serves `inject` for the block whose run the host serves (see
-    /// [`inject::inject`]) and records why it rejects a request; then fixes
-    /// the types of the inserted fields in member order (decision
-    /// 0021-reflection, §11, §13).
+    /// Serves `inject` for the run of the block or hook that the host
+    /// serves (see [`inject::inject`]) and records why it rejects a
+    /// request; then fixes the types of the inserted fields in member order
+    /// (decision 0021-reflection, §11, §13).
     fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
-        let inserted = inject::inject(self.db, self.block, tokens, call)
+        let inserted = inject::inject(self.db, self.run, tokens, call)
             .map_err(|failure| self.refuse(failure))?;
         for field in inserted {
             self.serving(|| self.fix(field))?;
         }
         Ok(())
+    }
+
+    /// Serves a registration in the run of a module-level block (see
+    /// [`crate::hooks::register`]) and records why it rejects one.
+    fn on_class_complete(&self, handler: FuncId, call: Option<Span>) -> Result<(), HostError> {
+        crate::hooks::register(self.db, self.run, handler, call)
+            .map_err(|failure| self.refuse(failure))
     }
 
     /// Serves `field_count` (see [`fields::field_count`]); a created type

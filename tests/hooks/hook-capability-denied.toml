@@ -1,0 +1,14 @@
+# A hook run that reads the environment without the capability (decision 0026 §7, §9): `E0045` (a
+# compile-time capability that the execution policy does not grant) with the hook labels, the
+# primary label on the class's name and "registered here" on the registration's argument. The run
+# rolls back.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0045"
+message = "reading the environment variable `PORT` at compile time is not permitted"
+line = 9
+column = 7

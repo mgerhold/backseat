@@ -448,7 +448,11 @@ pub(super) fn field_at(
         .and_then(|ty| type_name(db, &ty))
         .unwrap_or_else(|| "?".to_owned());
     let pending = class.and_then(|class| db.fields_pending_on_now(class));
-    let incomplete = class.is_some_and(|class| db.pending_block_now(class).is_some());
+    // A class is incomplete until its event's hook runs have finished
+    // (decision 0026-initialization-hooks-and-edit-ownership, §6).
+    let incomplete = class.is_some_and(|class| {
+        db.pending_block_now(class).is_some() || !crate::hooks::is_complete(db, class)
+    });
     Err((
         Refusal::Rejected,
         Some(Rejection::FieldIndex {

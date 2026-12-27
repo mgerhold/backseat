@@ -38,7 +38,7 @@ impl Analyzed {
     /// The hook table of the file's module.
     fn table(&self) -> Vec<Registration> {
         let module = self.db.ast().modules().next().unwrap();
-        self.db.hook_table(module).unwrap().to_vec()
+        self.db.hook_table(module).unwrap()
     }
 
     /// The handlers of the file's hook table, in order.
@@ -286,7 +286,7 @@ function main() ~> I32 { 0 }
         assert_eq!(registration.id().module(), module);
         assert_eq!(registration.id().index(), index);
         assert_eq!(
-            Some(registration.init()),
+            registration.init(),
             analyzed.db.ast().inits(module).next().map(|(id, _)| id)
         );
     }
@@ -687,9 +687,9 @@ fn on_class_complete_used_as_a_value_is_e0008() {
 }
 
 #[test]
-fn a_registration_outside_init_is_not_supported_yet() {
-    // `E0073` and the registrations of module-level blocks follow with #403; until then, each
-    // call outside `init` is `E0023` alone, also where it would run at runtime.
+fn a_registration_outside_init_and_the_module_level_blocks_is_e0073() {
+    // A registration in a function body is `E0073` alone, also where it would run at runtime; a
+    // module-level block checks its argument as a handler.
     let analyzed = Analyzed::new(
         "function add_tag(T: Type) ~> Unit { }
 
@@ -709,17 +709,21 @@ function main() ~> I32 {
     );
     assert_eq!(
         analyzed.codes(),
-        ["E0023", "E0023"],
+        ["E0073", "E0074"],
         "{}",
         analyzed.rendered()
     );
-    for (diagnostic, line) in analyzed.db.diagnostics().unwrap().iter().zip([4, 8]) {
-        assert_eq!(
-            diagnostic.message(),
-            "registering hooks outside `init` is not supported yet"
-        );
-        assert_eq!(analyzed.primary(diagnostic).0, (line, 5));
-    }
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    assert_eq!(
+        diagnostics[0].message(),
+        "hooks can only be registered in `init` or in a module-level compile-time block"
+    );
+    assert_eq!(analyzed.primary(&diagnostics[0]).0, (4, 5));
+    assert_eq!(
+        diagnostics[1].message(),
+        "the intrinsic `inject` cannot be a hook handler"
+    );
+    assert_eq!(analyzed.primary(&diagnostics[1]).0, (8, 23));
 }
 
 /// A project built in memory, with its database.

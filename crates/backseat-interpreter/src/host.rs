@@ -199,6 +199,24 @@ pub trait Host {
         let _ = (factory, args, call);
         Err(unsupported("Memoize"))
     }
+
+    /// Serves the intrinsic `on_class_complete` (decision 0026 §3): records
+    /// the function `handler` as a hook of the event "class complete" of the
+    /// module of the compile-time block whose run this host serves, in the
+    /// block's transaction. `call` is the span of the intrinsic terminator,
+    /// the registration, which names the registration and its hook unit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`HostError`] if the host does not serve the request: a
+    /// handler that the module has registered already is refused with
+    /// [`Refusal::Rejected`], for which the host records why. The default
+    /// implementation is a host without hooks, which refuses with
+    /// [`Refusal::Internal`].
+    fn on_class_complete(&self, handler: FuncId, call: Option<Span>) -> Result<(), HostError> {
+        let _ = (handler, call);
+        Err(unsupported("on_class_complete"))
+    }
 }
 
 /// The refusal of a host that does not support the intrinsic `name`

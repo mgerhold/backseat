@@ -1,0 +1,14 @@
+# A handler whose signature is not `(T: Type) ~> Unit` (decision 0026 §4): `E0074` (the argument
+# of `on_class_complete` is not a hook handler) on the argument, with "declared here" on the
+# function's name, reported once after construction. The hook run for `Point` is not performed and
+# reports nothing of its own.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "function `add_tag` cannot be a hook handler: its signature is `(T: Type) ~> I32`, not `(T: Type) ~> Unit`"
+line = 2
+column = 23

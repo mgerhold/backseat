@@ -10,15 +10,15 @@ use backseat_syntax::{Parse, SpanMap, SyntaxElement, SyntaxKind, SyntaxNode, Syn
 
 use crate::ast::{Ast, AstError};
 use crate::id::{
-    BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, FieldId, InitId, MemberId, ModuleId,
-    ParamId, ParamListId, StmtId, TypeExprId,
+    BlockId, ClassId, DeclId, ExprId, FieldId, InitId, MemberId, ModuleId, ParamId, ParamListId,
+    StmtId, TypeExprId,
 };
 use crate::int_value::IntValue;
 use crate::node::{
     ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
     Ident, Import, Init, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
-use crate::provenance::Provenance;
+use crate::provenance::{Origin, Provenance};
 
 /// Lowers the CST of a parsed file to an AST: a store with one module, whose
 /// path is empty (decision 0025, §11: a single file is a project with one
@@ -87,7 +87,7 @@ fn lower_module(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<Module
     )?;
     let mut lowerer = Lowerer {
         spans: parse.span_map(),
-        origin: Origin::Source { module },
+        origin: Lowering::Source { module },
         ast,
         decls: Vec::new(),
         classes: Vec::new(),
@@ -136,7 +136,7 @@ fn lower_module(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<Module
 /// `parse` is the result of [`backseat_syntax::parse_tokens`]: the
 /// tokens of a token-sequence literal parsed as a source file, whose ranges
 /// are relative to its [offset](Parse::offset). Every node gets
-/// [`Provenance::Injected`] with the originating block `block`, the span
+/// [`Provenance::Injected`] with the originating run `origin`, the span
 /// `call` of the `inject` call and the span of its tokens in the file. The
 /// declarations are allocated **detached**: the caller attaches them with
 /// [`Ast::insert_decl`], inside its transaction, at a position in the
@@ -155,12 +155,12 @@ fn lower_module(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<Module
 pub fn lower_injected(
     parse: &Parse,
     ast: &mut Ast,
-    block: ComptimeBlockId,
+    origin: Origin,
     call: Span,
 ) -> Result<Vec<DeclId>, AstError> {
     let mut lowerer = Lowerer {
         spans: parse.span_map(),
-        origin: Origin::Injected { block, call },
+        origin: Lowering::Injected { origin, call },
         ast,
         decls: Vec::new(),
         classes: Vec::new(),
@@ -199,12 +199,12 @@ pub fn lower_injected(
 pub fn lower_members(
     parse: &Parse,
     ast: &mut Ast,
-    block: ComptimeBlockId,
+    origin: Origin,
     call: Span,
 ) -> Result<Vec<MemberId>, AstError> {
     let mut lowerer = Lowerer {
         spans: parse.span_map(),
-        origin: Origin::Injected { block, call },
+        origin: Lowering::Injected { origin, call },
         ast,
         decls: Vec::new(),
         classes: Vec::new(),
@@ -216,18 +216,18 @@ pub fn lower_members(
 
 /// Where the lowered nodes come from, which determines their provenance.
 #[derive(Clone, Copy)]
-enum Origin {
+enum Lowering {
     /// A source file: [`Provenance::Source`], declarations appended to the
     /// root of `module`.
     Source {
         /// The module whose file is lowered.
         module: ModuleId,
     },
-    /// Tokens that a compile-time block injects: [`Provenance::Injected`],
+    /// Tokens that a block or a hook run injects: [`Provenance::Injected`],
     /// declarations allocated detached.
     Injected {
-        /// The originating block.
-        block: ComptimeBlockId,
+        /// The originating run.
+        origin: Origin,
         /// The span of the `inject` call.
         call: Span,
     },
@@ -240,10 +240,10 @@ struct Lowerer<'ast> {
     /// offset, or the origins of injected tokens (decision 0021, §8).
     spans: SpanMap,
     /// Where the nodes come from.
-    origin: Origin,
+    origin: Lowering,
     /// The AST under construction.
     ast: &'ast mut Ast,
-    /// The declarations allocated detached, for [`Origin::Injected`].
+    /// The declarations allocated detached, for [`Lowering::Injected`].
     decls: Vec<DeclId>,
     /// The anonymous classes allocated without their members, with their
     /// bodies, whose members [`Lowerer::finish_classes`] lowers.
@@ -310,9 +310,9 @@ impl Lowerer<'_> {
     /// The provenance of a node whose CST range is `range`.
     fn source(&self, range: TextRange) -> Provenance {
         match self.origin {
-            Origin::Source { .. } => Provenance::Source(self.span(range)),
-            Origin::Injected { block, call } => Provenance::Injected {
-                block,
+            Lowering::Source { .. } => Provenance::Source(self.span(range)),
+            Lowering::Injected { origin, call } => Provenance::Injected {
+                origin,
                 call,
                 span: self.spans.span(range),
                 splice: self.spans.splice(range),
@@ -397,8 +397,8 @@ impl Lowerer<'_> {
     /// (decision 0025, §8).
     fn export_span(&self, export: Option<SyntaxToken>) -> Option<Span> {
         match self.origin {
-            Origin::Source { .. } => export.map(|token| self.span(token.text_range())),
-            Origin::Injected { .. } => None,
+            Lowering::Source { .. } => export.map(|token| self.span(token.text_range())),
+            Lowering::Injected { .. } => None,
         }
     }
 
@@ -409,10 +409,10 @@ impl Lowerer<'_> {
         let (function, provenance) = self.function(function)?;
         let function = function.with_export(export);
         match self.origin {
-            Origin::Source { module } => {
+            Lowering::Source { module } => {
                 self.ast.add_function(module, function, provenance)?;
             }
-            Origin::Injected { .. } => {
+            Lowering::Injected { .. } => {
                 let id = self.ast.alloc_function(function, provenance)?;
                 self.decls.push(id.into());
             }
@@ -487,10 +487,10 @@ impl Lowerer<'_> {
             .with_export(self.export_span(decl.export_kw()));
         let provenance = self.source(syntax.text_range());
         match self.origin {
-            Origin::Source { module } => {
+            Lowering::Source { module } => {
                 self.ast.add_extern_function(module, function, provenance)?;
             }
-            Origin::Injected { .. } => {
+            Lowering::Injected { .. } => {
                 let id = self.ast.alloc_extern_function(function, provenance)?;
                 self.decls.push(id.into());
             }
@@ -528,10 +528,10 @@ impl Lowerer<'_> {
         let node = Class::declared(name, members).with_export(self.export_span(class.export_kw()));
         let provenance = self.source(class.syntax().text_range());
         match self.origin {
-            Origin::Source { module } => {
+            Lowering::Source { module } => {
                 self.ast.add_class(module, node, provenance)?;
             }
-            Origin::Injected { .. } => {
+            Lowering::Injected { .. } => {
                 let id = self.ast.alloc_class(node, provenance)?;
                 self.decls.push(id.into());
             }

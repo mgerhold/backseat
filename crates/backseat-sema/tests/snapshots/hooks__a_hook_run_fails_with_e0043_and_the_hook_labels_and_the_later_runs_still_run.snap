@@ -1,0 +1,22 @@
+---
+source: crates/backseat-sema/tests/hooks.rs
+assertion_line: 783
+expression: analyzed.rendered()
+---
+[E0043] Error: compile-time evaluation exceeded the call depth limit of 1024
+    ╭─[ hooks.bs:14:7 ]
+    │
+  2 │     on_class_complete(spin);
+    │                       ──┬─  
+    │                         ╰─── registered here
+    │ 
+  7 │     spin(T);
+    │     ───┬───  
+    │        ╰───── in `spin`, called here (1023 times)
+    │ 
+ 14 │ class A {
+    │       ┬  
+    │       ╰── this class is complete here; the hook `spin` runs for it
+    │ 
+    │ Help: this may be endless recursion
+────╯

@@ -87,6 +87,7 @@ use backseat_ir::{
 use crate::construct::{BlockFailure, BlockResult, block_name};
 use crate::database::{Database, Definition, qualified_name};
 use crate::evaluation::{self, Canceled, EvaluationInternalError, EvaluationSite};
+use crate::hooks::HookResult;
 use crate::memoize;
 use crate::module::AllModules;
 use crate::path::path_callable;
@@ -234,6 +235,23 @@ pub enum BirBuildError {
         /// The block.
         block: ComptimeBlockId,
         /// The name of the block, `comptime@L:C`.
+        name: String,
+    },
+    /// A hook run found an internal error (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §7): its unit could not
+    /// be built, the interpreter or the host reported an internal error, or
+    /// its AST transaction failed.
+    #[error("{error}")]
+    Hook {
+        /// The name of the hook run's unit, `Point::hook@L:C`.
+        name: String,
+        /// What went wrong.
+        error: EvaluationInternalError,
+    },
+    /// A hook run rolled back, although the file has no errors.
+    #[error("the hook run {name} failed, but the file has no errors")]
+    UnexpectedHookFailure {
+        /// The name of the hook run's unit, `Point::hook@L:C`.
         name: String,
     },
     /// The AST refers to a node that does not exist in it.
@@ -722,6 +740,50 @@ pub(crate) fn memo_unit(
     Ok(body.function)
 }
 
+/// Builds and validates the evaluation unit of a hook run, named `name`
+/// (decision 0026-initialization-hooks-and-edit-ownership, §7): a
+/// zero-parameter function returning `Unit` that calls the handler
+/// `handler` with the type value of the class `class` and returns.
+///
+/// # Errors
+///
+/// Returns [`BuildFailure::CalleeSignatureErrors`] if the handler's
+/// signature has errors, and a [`BuildFailure::Internal`] if the class has
+/// no type handle or the unit does not pass validation against the program
+/// table, such as for a handler whose signature is not `(T: Type) ~> Unit`.
+pub(crate) fn hook_unit(
+    db: &Database,
+    name: &str,
+    handler: FunctionId,
+    class: ClassId,
+) -> Result<Function, BuildFailure> {
+    let table = db.program_table().as_ref().map_err(Clone::clone)?;
+    let handler = table.func_id(handler)?;
+    if table.is_erroneous(db, handler) {
+        return Err(BuildFailure::CalleeSignatureErrors);
+    }
+    let handle = db
+        .type_handle(&Type::Class(class))
+        .ok_or_else(|| missing_node(class))?;
+    let mut body = Body::new(name, backseat_ir::Type::Unit)?;
+    let target = body.next_block()?;
+    body.finish(Terminator {
+        kind: TerminatorKind::Call {
+            callee: Constant::Function(handler).into(),
+            args: vec![Constant::Type(handle).into()],
+            destination: LocalId::RETURN_PLACE.into(),
+            target,
+        },
+        span: None,
+    })?;
+    body.finish(Terminator {
+        kind: TerminatorKind::Return,
+        span: None,
+    })?;
+    table.validate(db, &body.function, table.unit_id)?;
+    Ok(body.function)
+}
+
 /// Builds and validates the evaluation unit of the compile-time block
 /// `block`, named `name` (decision
 /// 0014-transactions-and-compile-time-blocks, §3).
@@ -787,7 +849,9 @@ pub(crate) fn block_unit(
 ///
 /// Returns [`BirBuildError::Block`] for the first compile-time block whose
 /// run found an internal error, [`BirBuildError::UnexpectedBlockFailure`]
-/// for a block that failed or was not performed, the internal error of the
+/// for a block that failed or was not performed, [`BirBuildError::Hook`]
+/// and [`BirBuildError::UnexpectedHookFailure`] likewise for the first hook
+/// run, the internal error of the
 /// first function that has one, [`BirBuildError::UnexpectedFunctionErrors`]
 /// for a function with errors, and [`BirBuildError::InvalidBir`] if the
 /// program does not pass [`Program::validate`]. Returns [`Canceled`] if
@@ -810,6 +874,25 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
                 let name = block_name(db, block);
                 return Ok(Err(BirBuildError::UnexpectedBlockFailure { block, name }));
             }
+        }
+    }
+    for outcome in db.hook_outcomes()? {
+        let name = || crate::hooks::hook_name(db, outcome.call(), outcome.class());
+        match outcome.result() {
+            HookResult::RolledBack {
+                failure: BlockFailure::Internal(error),
+            } => {
+                return Ok(Err(BirBuildError::Hook {
+                    name: name(),
+                    error: error.clone(),
+                }));
+            }
+            HookResult::RolledBack { .. } => {
+                return Ok(Err(BirBuildError::UnexpectedHookFailure { name: name() }));
+            }
+            // A run is not performed only for a handler whose signature is
+            // reported (`E0074`) or has errors.
+            HookResult::Committed | HookResult::NotPerformed => {}
         }
     }
     let mut built = Vec::new();
@@ -1240,6 +1323,26 @@ impl<'db> Builder<'db> {
             let factory = memoize::memoized_factory(self.db, args).ok_or_else(|| artifact(expr))?;
             let factory = self.table.func_id(factory)?;
             body.assign(destination, Constant::Memoized(factory), self.span(expr));
+            return Ok(());
+        }
+        // A registration in a module-level block: the handler is a constant
+        // function, whose argument is not evaluated (decision
+        // 0026-initialization-hooks-and-edit-ownership, §3); its signature
+        // is checked when the hook runs.
+        if intrinsic_callee(self.db, callee) == Some(Intrinsic::OnClassComplete) {
+            let handler =
+                crate::hooks::registered_handler(self.db, expr).ok_or_else(|| artifact(expr))?;
+            let handler = self.table.func_id(handler)?;
+            let target = body.next_block()?;
+            body.finish(Terminator {
+                kind: TerminatorKind::Intrinsic {
+                    intrinsic: Intrinsic::OnClassComplete,
+                    args: vec![Constant::Function(handler).into()],
+                    destination,
+                    target,
+                },
+                span: self.span(expr),
+            })?;
             return Ok(());
         }
         // A call of a memoized factory is a call of the memo

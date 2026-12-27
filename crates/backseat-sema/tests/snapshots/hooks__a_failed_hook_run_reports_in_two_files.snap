@@ -1,0 +1,27 @@
+---
+source: crates/backseat-sema/tests/hooks.rs
+assertion_line: 1131
+expression: projected.rendered()
+---
+[E0004] Error: field `tag` is declared more than once
+   ╭─[ src/shapes.bs:8:14 ]
+   │
+ 4 │     on_class_complete(add_tag);
+   │                       ───┬───  
+   │                          ╰───── registered here
+   │ 
+ 8 │ export class Point {
+   │              ──┬──  
+   │                ╰──── this class is complete here; the hook `derive::add_tag` runs for it
+ 9 │     tag: I32;
+   │     ─┬─  
+   │      ╰─── first declared here
+   │
+   ├─[ src/derive.bs:2:5 ]
+   │
+ 2 │     inject(`{ tag: I32; }`);
+   │     ───────────┬───────────  
+   │                ╰───────────── injected again here
+   │                │             
+   │                ╰───────────── injected here
+───╯

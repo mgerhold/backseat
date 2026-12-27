@@ -1,0 +1,19 @@
+function add_fields(T: Type) ~> Unit {
+    inject(`{ function fields() ~> I32 { $(field_count(T)) } }`);
+}
+
+class Before {
+    a: I32;
+}
+
+comptime {
+    on_class_complete(add_fields);
+}
+
+class After {
+    a: I32;
+}
+
+function main() ~> I32 {
+    Before::fields()
+}
