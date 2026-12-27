@@ -1,0 +1,95 @@
+name: Compiler archive
+
+# Builds the release archive of the compiler, the flake output `backseat-dist` (decision 0030 §7,
+# §10), and checks it. Static LLVM and LLD are not in cache.nixos.org: this workflow reads them
+# from the public Cachix cache `backseat` and pushes what it builds there, so that only the first
+# build after a nixpkgs or LLVM update compiles them (about 50 minutes). It is not a required check
+# of the ruleset on `main`, so that such a rebuild never blocks unrelated merges.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - Cargo.lock
+      - nix/**
+      - about.toml
+      - about.hbs
+      - crates/backseat-driver/**
+      - crates/backseat-codegen-llvm/**
+      - crates/backseat-cli/Cargo.toml
+      - .github/scripts/check-dist-archive.sh
+      - .github/workflows/dist.yml
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older runs. Runs on `main` always finish, so that the
+# cache fills.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  dist:
+    name: Build compiler archive
+    runs-on: ubuntu-latest
+    # The limit of GitHub-hosted runners. A cold build compiles static LLVM and LLD (about 50
+    # minutes); the cache keeps every finished derivation, so even a run that hits the limit
+    # makes the next one shorter.
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The cache `backseat` is public; its signing key is recorded here, so reading from it
+      # needs no secret.
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://backseat.cachix.org
+            extra-trusted-public-keys = backseat.cachix.org-1:SIdwoawqLizK3JXwFCfzW7wtolwOXoasyjvcHeFfW9w=
+
+      # The only step that receives the write token. It starts the Cachix daemon, which pushes
+      # each path that Nix builds in the next steps as soon as it is finished (a post-build hook);
+      # substituted paths are not pushed. Without the secret (pull requests from forks) nothing is
+      # pushed.
+      - name: Push built paths to Cachix
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: backseat
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipAddingSubstituter: true
+
+      - name: Build static LLVM and LLD
+        run: nix build --no-update-lock-file --print-build-logs --no-link '.#backseat-dist.llvm^*' .#backseat-dist.lld
+
+      - name: Build the archive
+        run: nix build --no-update-lock-file --print-build-logs .#backseat-dist
+
+      # Builds the archive derivation once more and compares the bytes.
+      - name: Check that the archive is reproducible
+        run: nix build --no-update-lock-file --rebuild .#backseat-dist
+
+      - name: Check the layout and the static executables
+        run: |
+          archive="$(echo result/backseat-*-x86_64-unknown-linux-musl.tar.gz)"
+          nix develop --no-update-lock-file --command .github/scripts/check-dist-archive.sh "$archive"
+          ls -l "$archive"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backseat-dist
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          retention-days: 14

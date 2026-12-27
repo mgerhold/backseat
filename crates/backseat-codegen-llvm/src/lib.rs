@@ -40,6 +40,21 @@
 //!   compiler's target facts (see [`TargetMachine`]);
 //! - reporting the linked LLVM version ([`linked_llvm_version`]).
 //!
+//! # Linking LLVM
+//!
+//! Two Cargo features select how LLVM 23 is linked; exactly one of them must be enabled, and
+//! the build script fails with a clear message otherwise
+//! (`docs/decisions/0030-distributable-compiler.md`, §2):
+//!
+//! - `llvm-dynamic` (the default) links the shared `libLLVM` of the Nix dev shell (Inkwell's
+//!   `llvm23-1-force-dynamic`, `docs/decisions/0001-toolchain-versions.md`). Every development
+//!   build, CI job and test uses it.
+//! - `llvm-static` links a static LLVM (Inkwell's `llvm23-1-force-static`). Only the release
+//!   build uses it: the flake output `backseat-dist` builds `backseat-cli` with
+//!   `--no-default-features --features llvm-static` against the static musl LLVM of `pkgsStatic`.
+//!
+//! `backseat-driver` and `backseat-cli` forward both features.
+//!
 //! # Example
 //!
 //! Lowering the BIR of the reference program
@@ -93,7 +108,10 @@ pub use target_machine::{
 };
 
 /// The LLVM major version that this crate is built against, as decided in
-/// `docs/decisions/0001-toolchain-versions.md` (Inkwell feature `llvm23-1-force-dynamic`).
+/// `docs/decisions/0001-toolchain-versions.md`.
+///
+/// Inkwell's feature `llvm23-1-force-dynamic` or, for the release build, `llvm23-1-force-static`
+/// selects it; see [the crate docs](crate#linking-llvm).
 pub const LLVM_MAJOR_VERSION: u32 = 23;
 
 /// A version of LLVM, as reported by the linked LLVM library.
