@@ -478,7 +478,7 @@ Reuse of analysis results across input revisions (a replay policy for reads and 
 - Two-phase checking in `backseat-sema`: the type "known per call", check points, lowering, per-call diagnostics with the static codes and call-stack labels, `Memoize` and creations, the naming convention for bindings, hover; rule 39 removed except for the anonymous `Self` in field types and headers.
 - Lookups into other modules as requests (cycles as `E0041`), dependency records of lookups ([decision 0027](../decisions/0027-dependency-tracking-and-invalidation.md)), and `T::f()` in hook handlers.
 
-Three tasks, in order: IR and interpreter; two-phase checking in sema; across modules, tracking and hooks (needs the scheduler of 3c.1 and the dependency tracking of 3c.3).
+Two tasks, in order: IR and interpreter; two-phase checking in sema, including lookups into other modules, the dependency records of lookups and hook handlers (needs the scheduler, [#390](https://github.com/mgerhold/backseat/issues/390), and dependency tracking, [#408](https://github.com/mgerhold/backseat/issues/408); owner, 2026-12-27).
 
 #### Acceptance criteria
 
