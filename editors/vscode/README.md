@@ -66,16 +66,17 @@ npm run package
 code --install-extension backseat-language-0.1.0.vsix
 ```
 
-`npm run package` compiles the extension and writes `backseat-language-<version>.vsix`. Instead of `code --install-extension`, the `.vsix` can also be installed with the command **Extensions: Install from VSIX…** in VS Code.
+`npm run package` bundles the extension into the single file `dist/extension.js` and writes `backseat-language-<version>.vsix`. Instead of `code --install-extension`, the `.vsix` can also be installed with the command **Extensions: Install from VSIX…** in VS Code.
 
 The other npm scripts are used during development:
 
 | Script | Purpose |
 | --- | --- |
-| `npm run compile` | Compiles the TypeScript sources in `src/` to `out/` |
+| `npm run compile` | Type-checks and compiles the TypeScript sources in `src/` to `out/` with `tsc`, and bundles the extension with esbuild into `dist/extension.js`, with a source map |
+| `npm run bundle` | Bundles the extension with esbuild into `dist/extension.js`, without type-checking; `-- --minify` minifies it, `-- --sourcemap` adds a source map |
 | `npm run lint` | Runs ESLint |
-| `npm test` | Compiles the sources, runs the unit tests in `src/test/` with Node's test runner and the grammar tests in `src/test/grammar/` with `vscode-tmgrammar-test` |
-| `npm run package` | Compiles the sources and packages the extension as a `.vsix` |
+| `npm test` | Compiles the sources, builds the minified bundle, runs the unit tests in `src/test/` with Node's test runner and the grammar tests in `src/test/grammar/` with `vscode-tmgrammar-test` |
+| `npm run package` | Type-checks the sources, builds the minified bundle and packages the extension as a `.vsix`; the `.vsix` contains the bundle, not `out/` or `node_modules/` |
 
 Releases are published by a workflow when a tag `vscode-v<version>` is pushed; the steps are described in the [development guide §8.5](https://github.com/mgerhold/backseat/blob/main/docs/architecture/development.md#85-releasing-the-vs-code-extension).
 

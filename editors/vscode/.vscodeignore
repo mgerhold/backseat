@@ -1,7 +1,10 @@
-# Files left out of the packaged extension (.vsix): sources, tests and development configuration.
+# Files left out of the packaged extension (.vsix): sources, tests, development configuration,
+# the unbundled compiler output in out/ and node_modules/, whose runtime code is part of the
+# bundle dist/extension.js.
 .vscode/**
 src/**
-out/test/**
+out/**
+node_modules/**
 **/*.map
 **/*.ts
 tsconfig.json

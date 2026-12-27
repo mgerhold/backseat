@@ -14,6 +14,8 @@ Amended 2026-12-27 ([#277](https://github.com/mgerhold/backseat/issues/277), dec
 
 Amended 2026-12-27 (by [decision 0030](0030-distributable-compiler.md), [#361](https://github.com/mgerhold/backseat/issues/361), *accepted* 2026-12-27): the compiler is released separately, as an archive `backseat-<version>-x86_64-unknown-linux-musl.tar.gz` with a `.sha256` file, by a workflow on tags `v<version>`; the archive contains a static `backseat`, a static `ld.lld` and the musl files ([§7](#7-binary-and-distribution); [decision 0030 §1](0030-distributable-compiler.md#1-platforms-and-format)–[§8](0030-distributable-compiler.md#8-releases)). The extension still does not bundle the compiler and `backseat.server.path` stays; a later task adds a command "Install compiler" that downloads the archive for the host, checks its SHA-256 and unpacks it into the extension's global storage ([decision 0030 §9](0030-distributable-compiler.md#9-the-extension-later)).
 
+Amended 2026-12-27 ([#434](https://github.com/mgerhold/backseat/issues/434), decided by the project owner): the extension is bundled with esbuild into the single file `dist/extension.js`, which `main` names, replacing "No bundler" ([§2](#2-the-extension)) and the rejected alternative "A bundler (esbuild)": since the extension is published, `vsce` warns about its 247 files, most of them from `node_modules/`. `tsc` still type-checks the sources and compiles the unit tests to `out/`; the `.vsix` contains neither `out/` nor `node_modules/`.
+
 ## Context
 
 Milestone 3a.1 made the first program with visible output possible: `backseat build examples/hi.bs && ./hi` prints `Hi`. The owner wants to write, format, build and run Backseat programs in an editor from now on (2026-12-21, #276).

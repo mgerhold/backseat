@@ -37,7 +37,7 @@
   "categories": [
     "Programming Languages"
   ],
-  "main": "./out/extension.js",
+  "main": "./dist/extension.js",
   "contributes": {
     "languages": [
       {
@@ -102,11 +102,12 @@
     }
   },
   "scripts": {
-    "compile": "tsc -p ./",
+    "compile": "tsc -p ./ && npm run bundle -- --sourcemap",
+    "bundle": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node20",
     "lint": "eslint",
-    "test": "tsc -p ./ && node --test \"out/test/**/*.test.js\" && vscode-tmgrammar-test \"src/test/grammar/*.bs\"",
+    "test": "tsc -p ./ && npm run bundle -- --minify && node --test \"out/test/**/*.test.js\" && vscode-tmgrammar-test \"src/test/grammar/*.bs\"",
     "package": "vsce package --baseContentUrl https://github.com/mgerhold/backseat/blob/main/editors/vscode --baseImagesUrl https://github.com/mgerhold/backseat/raw/main/editors/vscode",
-    "vscode:prepublish": "npm run compile"
+    "vscode:prepublish": "tsc -p ./ && npm run bundle -- --minify"
   },
   "dependencies": {
     "vscode-languageclient": "12.0.0"
@@ -116,6 +117,7 @@
     "@types/node": "20.19.43",
     "@types/vscode": "1.91.0",
     "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
     "eslint": "10.17.0",
     "ovsx": "1.5.0",
     "typescript": "6.0.3",
@@ -123,6 +125,7 @@
     "vscode-tmgrammar-test": "0.1.3"
   },
   "allowScripts": {
-    "@vscode/vsce-sign": false
+    "@vscode/vsce-sign": false,
+    "esbuild": false
   }
 }

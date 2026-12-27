@@ -14,9 +14,10 @@ result-*
 # Windows download metadata
 *:Zone.Identifier
 
-# VS Code extension (editors/vscode/): npm packages, compiled output and packaged extensions
+# VS Code extension (editors/vscode/): npm packages, compiled and bundled output and packaged extensions
 node_modules/
 /editors/vscode/out/
+/editors/vscode/dist/
 *.vsix
 
 # Executables that `backseat build` writes: next to a single source file (extensionless files

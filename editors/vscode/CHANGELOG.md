@@ -2,6 +2,10 @@
 
 All notable changes to the Backseat extension for Visual Studio Code. The extension has its own version, independent of the version of the Backseat compiler. Releases are tagged `vscode-v<version>` in the [repository](https://github.com/mgerhold/backseat).
 
+## Unreleased
+
+- The extension is bundled into a single JavaScript file with esbuild, so it loads faster and the `.vsix` is smaller (about 121 KB instead of 488 KB).
+
 ## 0.1.0 — preview
 
 The first release, published to the Visual Studio Marketplace and Open VSX as a preview.
