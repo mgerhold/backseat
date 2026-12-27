@@ -1,5 +1,9 @@
 // SYNTAX TEST "source.backseat" "keywords, the unit value, integer literals and the return arrow"
 
+init {
+// <---- keyword.other.backseat
+}
+
 function main() ~> I32 {
 // <-------- storage.type.function.backseat
 //              ^^ keyword.operator.arrow.backseat
@@ -32,3 +36,9 @@ functions letter unity units comptime_value x42 _1;
 //                           ^^^^^^^^^^^^^^ - keyword
 //                                          ^^^ - constant
 //                                              ^^ - constant
+
+// `init` is a keyword only as a whole token: `initial` and `init_hooks` stay identifiers.
+initial init_hooks reinit;
+// <------- - keyword
+//      ^^^^^^^^^^ - keyword
+//                 ^^^^^^ - keyword

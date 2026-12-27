@@ -2,6 +2,10 @@
 
 All notable changes to the Backseat extension for Visual Studio Code. The extension has its own version, independent of the version of the Backseat compiler. Releases are tagged `vscode-v<version>` in the [repository](https://github.com/mgerhold/backseat).
 
+## Unreleased
+
+- Syntax highlighting of the initialization `init { … }`: `init` as a keyword and `on_class_complete` as a built-in function.
+
 ## 0.1.0 — preview
 
 The first release, published to the Visual Studio Marketplace and Open VSX as a preview.

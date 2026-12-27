@@ -118,8 +118,9 @@
           "match": "(?<!\\p{XID_Continue})class(?!\\p{XID_Continue})"
         },
         {
+          "comment": "`init` is the initialization `init { … }` (decision 0026, §1 and §15).",
           "name": "keyword.other.backseat",
-          "match": "(?<!\\p{XID_Continue})(?:comptime|let|unsafe|extern)(?!\\p{XID_Continue})"
+          "match": "(?<!\\p{XID_Continue})(?:comptime|init|let|unsafe|extern)(?!\\p{XID_Continue})"
         },
         {
           "name": "storage.modifier.backseat",
@@ -142,7 +143,7 @@
     },
     "builtin-functions": {
       "name": "support.function.builtin.backseat",
-      "match": "(?<!\\p{XID_Continue})(?:inject|read_env|field_count|field_name|same_type|FieldType|Memoize)(?!\\p{XID_Continue})"
+      "match": "(?<!\\p{XID_Continue})(?:inject|on_class_complete|read_env|field_count|field_name|same_type|FieldType|Memoize)(?!\\p{XID_Continue})"
     },
     "integer-literal": {
       "comment": "Like the lexer, an ASCII digit and all following identifier characters, e.g. `42`, `1_000` or `0xff`.",

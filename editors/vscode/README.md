@@ -15,14 +15,14 @@ If the extension cannot find the executable, it shows an error message that name
 ## Features
 
 - The language "Backseat" (ID `backseat`) for files ending in `.bs`, with line comments `//`, block comments `/* */`, the brackets `{}` and `()`, and auto-closing and surrounding pairs for them and for the token-sequence delimiters `` `{ `` and `` }` ``.
-- Syntax diagnostics and document symbols (the outline) from the language server. A class is shown with its fields and static functions nested below it; compile-time blocks, anonymous classes, members injected by compile-time code, imports and the `project` declaration are not listed. Exported declarations are listed like the others. A file named `project.bs` is checked and formatted as a project file, unless it lies below the `src/` directory of a project, where it is the module `project`.
+- Syntax diagnostics and document symbols (the outline) from the language server. A class is shown with its fields and static functions nested below it; compile-time blocks, initializations (`init { … }`) and their registrations, anonymous classes, members injected by compile-time code, imports and the `project` declaration are not listed. Exported declarations are listed like the others. A file named `project.bs` is checked and formatted as a project file, unless it lies below the `src/` directory of a project, where it is the module `project`.
 - Formatting (**Format Document**) with the rules of `backseat fmt`, which sorts the imports of a file by their paths.
 - Syntax highlighting with a TextMate grammar (`syntaxes/backseat.tmLanguage.json`):
-  - the keywords `function`, `class`, `comptime`, `let`, `unsafe`, `extern`, `import` and `export`, the reserved access keywords `public`, `private` and `protected`, the unit value `unit`, the return arrow `~>` and the path operator `::`; the module segments of a qualified name such as `shapes::Point` are not colored;
+  - the keywords `function`, `class`, `comptime`, `init`, `let`, `unsafe`, `extern`, `import` and `export`, the reserved access keywords `public`, `private` and `protected`, the unit value `unit`, the return arrow `~>` and the path operator `::`; the module segments of a qualified name such as `shapes::Point` are not colored;
   - `project` in the declaration `project shapes_demo;` of `project.bs`: the grammar cannot see the file name, so it recognizes this shape at the start of a line in every file (elsewhere the language server reports the declaration as an error); `project` as an ordinary name, such as `function project()`, is not colored;
   - integer literals such as `42`, `1_000` and `0xff`;
   - line comments `//` and nesting block comments `/* */`;
-  - the built-in types `I32`, `Unit`, `TokenSequence` and `Type`, the built-in functions `inject` and `read_env` and the reflection intrinsics `field_count`, `field_name`, `same_type`, `FieldType` and `Memoize`;
+  - the built-in types `I32`, `Unit`, `TokenSequence` and `Type`, the built-in functions `inject`, `on_class_complete` and `read_env` and the reflection intrinsics `field_count`, `field_name`, `same_type`, `FieldType` and `Memoize`;
   - `Self`, the enclosing class;
   - function names in declarations, such as `answer` in `function answer()`, also in extern declarations and classes, and class names in declarations, such as `Point` in `class Point`;
   - token sequences: the delimiters `` `{ `` and `` }` ``, and their contents as Backseat code, so nested token sequences are highlighted too;
