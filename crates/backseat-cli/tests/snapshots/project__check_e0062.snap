@@ -1,0 +1,6 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0062] Error: no `project.bs` found in `empty`
+  Note: a project is a directory with `project.bs` and its modules in `src/`
