@@ -449,6 +449,10 @@ impl Evaluator<'_> {
                     .map(Value::Type)
                     .map_err(|error| at_call(halt(error)))
             }
+            // A registration has no BIR form yet (decision 0026 §3): the
+            // registrations of an initialization are checked statically,
+            // so no call of it matches its parameters.
+            Intrinsic::OnClassComplete => Err(mismatch()),
         }
     }
 

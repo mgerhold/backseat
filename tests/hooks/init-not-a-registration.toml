@@ -1,0 +1,13 @@
+# A statement of an initialization that is not a registration (decision 0026 §2): `E0072` (an
+# initialization can only register hooks) on the whole statement. Nothing in `init` is interpreted,
+# so calling a function is no registration, whatever it does.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0072"
+message = "an initialization can only register hooks"
+line = 2
+column = 5

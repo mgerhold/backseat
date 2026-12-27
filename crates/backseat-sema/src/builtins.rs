@@ -8,8 +8,9 @@
 //! intrinsics (every [`Intrinsic`] by its name: `read_env`, decision
 //! 0015-capability-gate, §5; `inject`, decision
 //! 0016-token-sequences-and-inject, §3; the reflection intrinsics of
-//! decision 0021-reflection; and `Memoize`, decision
-//! 0022-factories-and-identity, §8) are provided by this scope, which
+//! decision 0021-reflection; `Memoize`, decision
+//! 0022-factories-and-identity, §8; and `on_class_complete`, decision
+//! 0026-initialization-hooks-and-edit-ownership, §3) are provided by this scope, which
 //! contains exactly these entries. It is consulted only after the functions
 //! of the file, so a function with the name of a built-in type or
 //! intrinsic shadows the built-in entry. The scope is not a language rule: it is replaced by the
@@ -78,6 +79,10 @@ mod tests {
             Some(Builtin::Intrinsic(Intrinsic::Memoize))
         );
         assert_eq!(lookup("memoize"), None);
+        assert_eq!(
+            lookup("on_class_complete"),
+            Some(Builtin::Intrinsic(Intrinsic::OnClassComplete))
+        );
         assert_eq!(lookup(""), None);
     }
 }

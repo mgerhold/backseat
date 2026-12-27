@@ -1,0 +1,7 @@
+init {
+    on_class_complete(inject);
+}
+
+function main() ~> I32 {
+    0
+}

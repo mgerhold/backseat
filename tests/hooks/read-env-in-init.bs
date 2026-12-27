@@ -1,4 +1,5 @@
 init {
+    read_env(`{ PORT }`);
 }
 
 function main() ~> I32 {

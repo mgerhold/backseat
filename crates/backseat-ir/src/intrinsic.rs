@@ -53,11 +53,19 @@ pub enum Intrinsic {
     /// factory on a miss. Its signature depends on the factory, so
     /// [`params`](Self::params) is empty.
     Memoize,
+    /// `on_class_complete(handler)`: registers the function `handler` as a
+    /// hook of the event "class complete" of its module (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §3). Its argument names
+    /// a function, so [`params`](Self::params) is empty, as for
+    /// [`Memoize`](Self::Memoize). The registrations of an initialization
+    /// are checked statically and never lowered to BIR; a call in a
+    /// compile-time block has no BIR form yet.
+    OnClassComplete,
 }
 
 impl Intrinsic {
     /// Every intrinsic, in declaration order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::ReadEnv,
         Self::Inject,
         Self::FieldCount,
@@ -65,6 +73,7 @@ impl Intrinsic {
         Self::FieldName,
         Self::SameType,
         Self::Memoize,
+        Self::OnClassComplete,
     ];
 
     /// The intrinsic whose [name](Self::name) is `name`, or `None` if no
@@ -88,12 +97,14 @@ impl Intrinsic {
             Self::FieldName => "field_name",
             Self::SameType => "same_type",
             Self::Memoize => "Memoize",
+            Self::OnClassComplete => "on_class_complete",
         }
     }
 
     /// The types of the parameters, in order; none for
     /// [`Memoize`](Self::Memoize), whose arguments depend on the memoized
-    /// factory.
+    /// factory, and for [`OnClassComplete`](Self::OnClassComplete), whose
+    /// argument names a function.
     #[must_use]
     pub const fn params(self) -> &'static [Type] {
         match self {
@@ -101,7 +112,7 @@ impl Intrinsic {
             Self::FieldCount => &[Type::Type],
             Self::FieldType | Self::FieldName => &[Type::Type, Type::I32],
             Self::SameType => &[Type::Type, Type::Type],
-            Self::Memoize => &[],
+            Self::Memoize | Self::OnClassComplete => &[],
         }
     }
 
@@ -110,7 +121,7 @@ impl Intrinsic {
     pub const fn return_type(self) -> Type {
         match self {
             Self::ReadEnv | Self::FieldCount | Self::SameType => Type::I32,
-            Self::Inject => Type::Unit,
+            Self::Inject | Self::OnClassComplete => Type::Unit,
             Self::FieldType | Self::Memoize => Type::Type,
             Self::FieldName => Type::TokenSequence,
         }
@@ -167,6 +178,14 @@ mod tests {
         assert_eq!(Intrinsic::Memoize.params(), []);
         assert_eq!(Intrinsic::Memoize.return_type(), Type::Type);
         assert_eq!(Intrinsic::from_name("memoize"), None);
+    }
+
+    #[test]
+    fn the_hook_intrinsic_returns_unit_and_has_no_fixed_parameters() {
+        assert_eq!(Intrinsic::OnClassComplete.name(), "on_class_complete");
+        assert_eq!(Intrinsic::OnClassComplete.params(), []);
+        assert_eq!(Intrinsic::OnClassComplete.return_type(), Type::Unit);
+        assert_eq!(Intrinsic::from_name("onClassComplete"), None);
     }
 
     #[test]

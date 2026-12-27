@@ -4,7 +4,7 @@ expression: stdout(&output)
 ---
 // module census (src/census.bs)
 file @ file #1 0..82
-  init: init0 census::init @ 0..38
+  init: init0 census::init @ 0..38 registers census::count (2:5)
     body: block0 @ 5..38
       statement: stmt0 expression @ 11..36
         expression: expr2 call @ 11..35

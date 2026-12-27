@@ -32,6 +32,7 @@ use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
 use crate::imports::Imports;
+use crate::initialization::Registration;
 use crate::inject;
 use crate::instance::{CreatedFunctions, Markers, Printed};
 use crate::kept;
@@ -897,6 +898,21 @@ impl Database {
         Ok(self.function_of_now(id))
     }
 
+    /// The hook table of the module `module` (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §5): its registrations
+    /// in order, those of its initialization first, in source order. Every
+    /// initialization is checked before any module is constructed; a second
+    /// `init` of a module and a statement with an error register nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn hook_table(&self, module: ModuleId) -> Result<&[Registration], Canceled> {
+        self.construct()?;
+        Ok(self.construction().hooks().table(module))
+    }
+
     /// The name of the function `function` of the program as diagnostics,
     /// dumps and symbols print it: its name, qualified with its class's name
     /// for a static function (`Point::seen`; decision
@@ -1120,7 +1136,9 @@ impl Database {
         evaluation::ensure_all(self)?;
         let mut diagnostics = self.check_diagnostics().to_vec();
         diagnostics.extend_from_slice(self.runtime_diagnostics());
-        diagnostics.extend(unsupported_inits(self.program_now()));
+        // The initializations were checked before construction (decision
+        // 0026-initialization-hooks-and-edit-ownership, §5).
+        diagnostics.extend_from_slice(self.construction().hooks().diagnostics());
         for id in program_functions(self.program_now()) {
             self.function_bir(id)?;
         }
@@ -2799,25 +2817,6 @@ fn syntax_diagnostics_of(project: &Project) -> Diagnostics {
                 .flat_map(|module| module.syntax_diagnostics().iter()),
         )
         .cloned()
-        .collect()
-}
-
-/// The interim `E0023` of every initialization of `ast` (decision
-/// 0026-initialization-hooks-and-edit-ownership, §1), ``initializations are
-/// not supported yet``, labeled on its `init` keyword, until their check and
-/// their registrations are implemented (#402). An initialization whose
-/// position the parser reported already (a second one, an exported one or
-/// one after a declaration) gets no second error.
-fn unsupported_inits(ast: &Ast) -> Vec<Diagnostic> {
-    ast.modules()
-        .flat_map(|module| ast.inits(module))
-        .filter(|(_, init)| !init.has_position_error())
-        .map(|(_, init)| {
-            backseat_syntax::not_supported_yet(
-                "initializations are not supported yet",
-                init.keyword(),
-            )
-        })
         .collect()
 }
 

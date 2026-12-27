@@ -15,7 +15,7 @@ use crate::id::{
     FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, ParamId, ParamListId, StmtId,
     TypeExprId,
 };
-use crate::node::{ArgumentList, Expr, Ident, Splice, Stmt, Token, TypeExpr};
+use crate::node::{ArgumentList, Expr, Ident, Init, Splice, Stmt, Token, TypeExpr};
 use crate::provenance::Provenance;
 
 /// How the [dump of a project](Ast::dump_project) shows a module: the path
@@ -49,19 +49,22 @@ impl Ast {
     /// injected class.
     #[must_use]
     pub fn dump(&self, lines: &LineIndex) -> String {
-        self.dump_with_block_notes(lines, |_| None)
+        self.dump_with_notes(lines, |_| None)
     }
 
     /// Returns the [dump](Ast::dump) of the AST in which the line of each
-    /// compile-time block for which `notes` returns a text ends with that
-    /// text, after its span: `comptime block: comptime0 comptime@5:1 @
-    /// 80..104 committed`. The driver uses it to show the outcome of each
-    /// block in the dump of the constructed program.
+    /// compile-time block and each initialization for which `notes` returns
+    /// a text ends with that text, after its span: `comptime block:
+    /// comptime0 comptime@5:1 @ 80..104 committed`, `init: init0 @ 0..40
+    /// registers add_tag (2:5)`. The driver uses it to show the outcome of
+    /// each block and the registrations of each initialization in the dump
+    /// of the constructed program. The line of a second initialization ends
+    /// with `(duplicate)` instead.
     #[must_use]
-    pub fn dump_with_block_notes(
+    pub fn dump_with_notes(
         &self,
         lines: &LineIndex,
-        notes: impl Fn(ComptimeBlockId) -> Option<String>,
+        notes: impl Fn(NodeId) -> Option<String>,
     ) -> String {
         Dump {
             ast: self,
@@ -92,13 +95,13 @@ impl Ast {
     /// position of an `inject` call are derived with the line index of the
     /// module whose file holds them; a module without a display has the
     /// heading `// module shapes` and its positions are shown as `?:?`.
-    /// `notes` ends the line of a compile-time block, as for
-    /// [`Ast::dump_with_block_notes`].
+    /// `notes` ends the line of a compile-time block or an initialization,
+    /// as for [`Ast::dump_with_notes`].
     #[must_use]
     pub fn dump_project<'a>(
         &self,
         modules: impl Fn(ModuleId) -> Option<ModuleDisplay<'a>>,
-        notes: impl Fn(ComptimeBlockId) -> Option<String>,
+        notes: impl Fn(NodeId) -> Option<String>,
     ) -> String {
         Dump {
             ast: self,
@@ -118,7 +121,7 @@ impl Ast {
 }
 
 /// The [dump](Ast::dump) of an AST, with the line indexes for the names of
-/// compile-time blocks and the notes of the blocks.
+/// compile-time blocks and the notes of the blocks and initializations.
 struct Dump<'a> {
     /// The dumped AST.
     ast: &'a Ast,
@@ -127,8 +130,9 @@ struct Dump<'a> {
     /// The line index of every file, for the dump of a single file; `None`
     /// for a project, whose sections have their own.
     single: Option<&'a LineIndex>,
-    /// The text that ends the line of a compile-time block, if any.
-    notes: &'a dyn Fn(ComptimeBlockId) -> Option<String>,
+    /// The text that ends the line of a compile-time block or an
+    /// initialization, if any.
+    notes: &'a dyn Fn(NodeId) -> Option<String>,
 }
 
 /// A module in the dump.
@@ -292,11 +296,14 @@ impl<'ast> Dump<'ast> {
                 Node::ExternFunction(id) => self.injection_note(id.into()),
                 Node::Class(id) => self.injection_note(id.into()),
                 Node::Field(id) => self.injection_note(id.into()),
-                Node::ComptimeBlock(id) => (self.notes)(id),
-                Node::Init(id) => ast
-                    .init(id)
-                    .filter(|init| init.is_duplicate())
-                    .map(|_| "(duplicate)".to_owned()),
+                Node::ComptimeBlock(id) => (self.notes)(id.into()),
+                Node::Init(id) => {
+                    if ast.init(id).is_some_and(Init::is_duplicate) {
+                        Some("(duplicate)".to_owned())
+                    } else {
+                        (self.notes)(id.into())
+                    }
+                }
                 Node::Import(_)
                 | Node::Keyword(_)
                 | Node::Splice(_)

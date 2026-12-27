@@ -1175,8 +1175,9 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
         "{dump}"
     );
     // Only the lines of the blocks get notes; the rest of the dump is the same.
-    let noted =
-        ast.dump_with_block_notes(&lines, |id| (id == block).then(|| "committed".to_owned()));
+    let noted = ast.dump_with_notes(&lines, |id| {
+        (id == block.into()).then(|| "committed".to_owned())
+    });
     assert_eq!(
         noted,
         dump.replace(

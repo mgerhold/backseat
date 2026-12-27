@@ -1,0 +1,7 @@
+init {
+    inject(`{ function f() ~> I32 { 1 } }`);
+}
+
+function main() ~> I32 {
+    0
+}

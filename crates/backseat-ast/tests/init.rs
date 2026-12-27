@@ -194,6 +194,18 @@ fn a_second_initialization_is_kept_and_marked() {
       tail: expr0 int 0 @ 25..26
 "
     );
+    // A note ends the line of the first one; the second one keeps its mark.
+    let noted = ast.dump_with_notes(&lines, |node| {
+        matches!(node, NodeId::Init(_)).then(|| "registers f (1:1)".to_owned())
+    });
+    assert!(
+        noted.contains("  init: init0 @ 29..37 registers f (1:1)\n"),
+        "{noted}"
+    );
+    assert!(
+        noted.contains("  init: init1 @ 38..58 (duplicate)\n"),
+        "{noted}"
+    );
 }
 
 #[test]
