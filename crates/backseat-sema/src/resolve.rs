@@ -2,7 +2,8 @@
 //! parameters, unresolved names, unknown type names, type names that denote
 //! functions or intrinsics, intrinsics used as values,
 //! compile-time-only bindings used at runtime, parameters used at compile
-//! time and extern declarations without a C counterpart.
+//! time, extern declarations without a C counterpart and extern declarations
+//! of one C name with different signatures in several modules (`E0070`).
 
 use std::collections::HashMap;
 
@@ -42,6 +43,9 @@ const NO_C_COUNTERPART: &str = "E0053";
 /// Code of the diagnostic for a class type as a parameter type or return
 /// type.
 const CLASS_VALUE: &str = "E0058";
+/// Code of the diagnostic for extern declarations of one C name with
+/// different signatures in several modules.
+const EXTERN_SIGNATURE_CONFLICT: &str = "E0070";
 
 /// Reports the name resolution problems of the declaration of `function`
 /// (with ID `id`): a duplicate name, in the file's namespace or, for a
@@ -259,6 +263,102 @@ fn duplicate_param(name: &Ident, first: &Ident) -> Diagnostic {
         Some(first),
         "first declared here",
     )
+}
+
+/// Reports the extern declarations of one C name in several modules of a
+/// project whose signatures differ (`E0070`, decision
+/// 0025-modules-imports-and-the-scheduler, §9): all declarations of a C
+/// function share one symbol. Each later declaration, in module-path order,
+/// then by position, whose module is not that of the first declaration and
+/// whose signature differs from the first's is labeled on its name, with a
+/// secondary label on the first. Two declarations in one module are `E0004`
+/// instead, and a declaration with an erroneous signature has errors of its
+/// own, so neither is reported here. A single file has one module, so the
+/// check finds nothing there.
+pub(crate) fn extern_signature_conflicts(db: &Database) -> Vec<Diagnostic> {
+    use crate::module::AllModules;
+    let ast = db.program_now();
+    let mut firsts: HashMap<&str, (ExternFunctionId, backseat_ast::ModuleId)> = HashMap::new();
+    let mut diagnostics = Vec::new();
+    for (module, decl) in ast.module_decls() {
+        let DeclId::ExternFunction(id) = decl else {
+            continue;
+        };
+        let Some(name) = ast.extern_function(id).and_then(ExternFunction::name) else {
+            continue;
+        };
+        let Some(&(first, first_module)) = firsts.get(name.text()) else {
+            firsts.insert(name.text(), (id, module));
+            continue;
+        };
+        if first_module == module
+            || !is_error_free_extern(db, first)
+            || !is_error_free_extern(db, id)
+            || crate::bir::same_extern_signature(db, first, id)
+        {
+            continue;
+        }
+        let (Some(signature), Some(first_signature)) = (
+            extern_signature_text(db, id),
+            extern_signature_text(db, first),
+        ) else {
+            continue;
+        };
+        let mut diagnostic = with_primary(
+            Diagnostic::error(format!(
+                "extern function `{}` is declared with different signatures",
+                name.text()
+            ))
+            .with_code(EXTERN_SIGNATURE_CONFLICT),
+            ident_span(name),
+            &format!("declared as `{signature}` here"),
+        )
+        .with_note("all declarations of a C function share one symbol");
+        if let Some(span) = ast
+            .extern_function(first)
+            .and_then(ExternFunction::name)
+            .and_then(ident_span)
+        {
+            diagnostic = diagnostic
+                .with_secondary_label(span, format!("first declared as `{first_signature}` here"));
+        }
+        diagnostics.push(diagnostic);
+    }
+    diagnostics
+}
+
+/// Whether the signature of the extern declaration `id` has no errors: no
+/// parameter type or return type is the error type.
+fn is_error_free_extern(db: &Database, id: ExternFunctionId) -> bool {
+    db.extern_signature_now(id).is_some_and(|signature| {
+        !signature
+            .params()
+            .iter()
+            .chain([signature.return_type()])
+            .any(Type::is_error)
+    })
+}
+
+/// The signature of the extern declaration `id` as `E0070` shows it, with
+/// the parameter names: `(c: I32) ~> Unit`; `None` if a part has no name.
+fn extern_signature_text(db: &Database, id: ExternFunctionId) -> Option<String> {
+    let ast = db.program_now();
+    let function = ast.extern_function(id)?;
+    let signature = db.extern_signature_now(id)?;
+    let params = ast
+        .params(function.params())
+        .iter()
+        .zip(signature.params())
+        .map(|(&param, ty)| {
+            let name = ast.param(param)?.name()?;
+            Some(format!("{}: {}", name.text(), type_name(db, ty)?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(format!(
+        "({}) ~> {}",
+        params.join(", "),
+        type_name(db, signature.return_type())?
+    ))
 }
 
 /// The diagnostic `E0004` with the message of `diagnostic` for the name

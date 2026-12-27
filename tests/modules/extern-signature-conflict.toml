@@ -1,0 +1,13 @@
+# The example "Extern functions in several modules" of decision 0025 with different return
+# types: `E0070` (one C function declared with different signatures) at the later declaration,
+# in module-path order, with a secondary label on the first in `src/a.bs` at 1:31.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0070"
+message = "extern function `putchar` is declared with different signatures"
+file = "src/b.bs"
+line = 1
+column = 24

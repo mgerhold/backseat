@@ -1,0 +1,7 @@
+function abs(value: I32) ~> I32 {
+    value
+}
+
+function main() ~> I32 {
+    shapes::pick(shapes::main(), unsafe { cmath::abs(abs(3)) })
+}

@@ -44,6 +44,32 @@ const ERRONEOUS: &[(&str, &str)] = &[
     ),
 ];
 
+/// A valid project `symbols_demo` for the `bir` and `llvm-ir` dumps (decision
+/// 0025-modules-imports-and-the-scheduler, §9, §17): functions of the modules `main`, `census`
+/// and `geometry::shapes`, a static function, a `main` of another module and the extern function
+/// `putchar`, declared with one signature in `main` and in `census`.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("symbols_demo/project.bs", "project symbols_demo;\n"),
+    (
+        "symbols_demo/src/main.bs",
+        "import census::count;\nimport geometry::shapes::Square;\n\n\
+         unsafe extern function putchar(c: I32) ~> I32;\n\n\
+         function helper() ~> I32 {\n    Square::sides()\n}\n\n\
+         function main() ~> I32 {\n    unsafe { putchar(count()) };\n    \
+         geometry::shapes::main();\n    helper()\n}\n",
+    ),
+    (
+        "symbols_demo/src/census.bs",
+        "unsafe extern function putchar(character: I32) ~> I32;\n\n\
+         export function count() ~> I32 {\n    unsafe { putchar(10) }\n}\n",
+    ),
+    (
+        "symbols_demo/src/geometry/shapes.bs",
+        "export class Square {\n    side: I32;\n\n    function sides() ~> I32 {\n        4\n    }\n}\n\n\
+         export function main() ~> I32 {\n    0\n}\n",
+    ),
+];
+
 /// A temporary working directory for the `backseat` executable.
 struct Workspace {
     /// The directory; removed when the workspace is dropped.
@@ -262,6 +288,48 @@ fn dump_of_a_project_prints_every_file_under_a_heading() {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert_eq!(stderr(&output), "");
         insta::assert_snapshot!(format!("dump_{stage}"), stdout(&output));
+    }
+}
+
+#[test]
+fn bir_and_llvm_ir_of_a_project_are_one_program_with_qualified_names() {
+    let workspace = Workspace::with_files(SYMBOLS);
+    for stage in ["bir", "llvm-ir"] {
+        let output = workspace.backseat(&["dump", stage, "symbols_demo"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+        insta::assert_snapshot!(format!("dump_{stage}"), stdout(&output));
+    }
+    let output = workspace.backseat(&["build", "symbols_demo"]);
+    assert_silent_success(&output);
+    assert_eq!(
+        run(&workspace.path("symbols_demo/build/symbols_demo")),
+        Some(4)
+    );
+}
+
+#[test]
+fn the_legal_circular_import_example_holds_the_qualified_symbols() {
+    // The fixture `tests/modules/circular-import` (decision 0025, Examples), which the fixture
+    // runner builds, runs and interprets.
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/modules/circular-import"
+    );
+    let workspace = Workspace::with_files(&[]);
+    let output = workspace.backseat(&["dump", "llvm-ir", fixture]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let ir = stdout(&output);
+    for expected in [
+        "; ModuleID = 'shapes_demo'\n",
+        "source_filename = \"shapes_demo\"\n",
+        "define internal i32 @\"census::count\"()",
+        "define internal i32 @\"shapes::Point::seen\"()",
+        "define internal i32 @\"shapes::total\"()",
+        "define internal i32 @backseat.main()",
+        "define i32 @main()",
+    ] {
+        assert!(ir.contains(expected), "{expected}\n{ir}");
     }
 }
 

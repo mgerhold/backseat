@@ -1,0 +1,7 @@
+export function main() ~> I32 {
+    2
+}
+
+export function pick(first: I32, second: I32) ~> I32 {
+    second
+}

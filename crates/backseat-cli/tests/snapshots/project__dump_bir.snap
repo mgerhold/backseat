@@ -1,0 +1,52 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: stdout(&output)
+---
+extern function fn0 putchar(%1: I32) ~> I32;
+
+function fn1 census::count() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn0(const 10: I32) on_return bb1
+    bb1:
+        return
+}
+
+function fn2 geometry::shapes::Square::sides() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 4: I32
+        return
+}
+
+function fn3 geometry::shapes::main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 0: I32
+        return
+}
+
+function fn4 main::helper() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn2() on_return bb1
+    bb1:
+        return
+}
+
+function fn5 main::main() ~> I32 {
+    local %0: I32 // return place
+    local %1: I32
+    local %2: I32
+    local %3: I32
+    bb0:
+        %2 = call const fn1() on_return bb1
+    bb1:
+        %1 = call const fn0(copy %2) on_return bb2
+    bb2:
+        %3 = call const fn3() on_return bb3
+    bb3:
+        %0 = call const fn4() on_return bb4
+    bb4:
+        return
+}

@@ -15,6 +15,24 @@
 //!   symbol or the C `main` wrapper, also as `P::main`
 //!   (`docs/decisions/0020-classes-and-type-values.md`, §13); nothing else of a class reaches
 //!   LLVM;
+//! - projects (`docs/decisions/0025-modules-imports-and-the-scheduler.md`, §9): a project is
+//!   lowered into one LLVM module. Every function is named after its BIR function, into which
+//!   semantic analysis has put the module path (`@"census::count"`, `@"shapes::Point::seen"`,
+//!   `@"main::helper"`); in a single file the names stay plain. The **entry function** is the
+//!   one that the BIR program records ([`backseat_ir::Program::entry`]), `main` of the module
+//!   `main` or the file's `main`; it is named `backseat.main` and called by the C `main`
+//!   wrapper, and no function is found by the name `main`. Semantic analysis merges the extern
+//!   declarations of one C function in several modules into one extern function, so the module
+//!   gets one declaration (`declare i32 @putchar(i32)`). The **module name** and
+//!   `source_filename` are the project's name (`shapes_demo`) or, for a single file, the file's
+//!   name without directories (decision 0006, §5, as amended by decision 0025, §9); the caller
+//!   passes it;
+//! - **libcalls** (decision 0006, §3, "Known limitation"): LLVM may emit calls of C library
+//!   functions such as `memcpy` on its own and binds them to a function of the module with that
+//!   name. In a single file, a Backseat function named like such a C function is an internal
+//!   symbol with that plain name and could capture the call; in a project no internal symbol is
+//!   a plain C name, since every one carries its module path, so the capture cannot happen
+//!   there;
 //! - emitting a lowered module as a relocatable object file, to memory or to a file, with the
 //!   object settings of decision 0006 (see [`LlvmModule::object_code`] and
 //!   [`LlvmModule::write_object`]);
@@ -45,7 +63,8 @@
 //!     Terminator::call(answer, Vec::new(), LocalId::RETURN_PLACE.into(), BlockId::new(1)),
 //! ))?;
 //! main.add_block(BasicBlock::with_terminator(Vec::new(), Terminator::return_()))?;
-//! program.add_function(main)?;
+//! let main = program.add_function(main)?;
+//! program.set_entry(main);
 //!
 //! let context = LlvmContext::new();
 //! let module = lower_program(&context, &program, Target::x86_64_unknown_linux_gnu(), "answer.bs")?;

@@ -14,7 +14,11 @@
 //!   [`Function`]s with a body and [`ExternFunction`]s, which have a name
 //!   and a [`Signature`] but no body and are defined outside the program,
 //!   for example in the C library (decision 0017-first-output-slice, §3,
-//!   §6). Both kinds share the ID space and are called the same way.
+//!   §6). Both kinds share the ID space and are called the same way. The
+//!   program records its entry function ([`Program::entry`]), the function
+//!   that a native executable runs, which semantic analysis determines
+//!   (decision 0025-modules-imports-and-the-scheduler, §9); the dump does
+//!   not show it.
 //! - A [`Function`] has typed locals referenced by [`LocalId`]: the return
 //!   place `%0`, then one local per parameter (`%1` to `%n`), then all other
 //!   locals. Its basic blocks are referenced by [`BlockId`]; execution

@@ -2,14 +2,14 @@
 source: crates/backseat-cli/tests/project.rs
 expression: dump
 ---
-function fn0 seen() ~> I32 { // injected by main::comptime@3:1 at 4:5
+function fn0 main::seen() ~> I32 { // injected by main::comptime@3:1 at 4:5
     local %0: I32 // return place
     bb0:
         %0 = const 2: I32
         return
 }
 
-function fn1 main() ~> I32 {
+function fn1 main::main() ~> I32 {
     local %0: I32 // return place
     bb0:
         %0 = call const fn0() on_return bb1

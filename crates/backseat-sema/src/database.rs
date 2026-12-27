@@ -2431,6 +2431,9 @@ impl Database {
             // The imports belong to no declaration either (decision
             // 0025-modules-imports-and-the-scheduler, §6).
             diagnostics.extend(self.imports().diagnostics(self));
+            // Neither do the conflicts of extern declarations across
+            // modules (decision 0025-modules-imports-and-the-scheduler, §9).
+            diagnostics.extend(resolve::extern_signature_conflicts(self));
             self.sort_diagnostics(&mut diagnostics);
             diagnostics
         })

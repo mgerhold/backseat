@@ -55,7 +55,8 @@ fn reference_program() -> Program {
         Terminator::return_(),
     ))
     .unwrap();
-    program.add_function(main).unwrap();
+    let main = program.add_function(main).unwrap();
+    program.set_entry(main);
     program
 }
 
