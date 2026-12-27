@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(&format!(\"init\\n{MAIN}\"))"
+---
+[E0021] expected `{`, found `function` @ 1:5 ""
+  label: expected `{`
+  help: an initialization is a block: `init { … }`

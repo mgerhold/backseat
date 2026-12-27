@@ -539,6 +539,7 @@ impl Ast {
             NodeId::TypeExpr(ty) => Some(ExprSlot::TypeExpr(ty)),
             NodeId::Module(_)
             | NodeId::Import(_)
+            | NodeId::Init(_)
             | NodeId::Function(_)
             | NodeId::ExternFunction(_)
             | NodeId::ComptimeBlock(_)

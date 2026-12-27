@@ -1,0 +1,12 @@
+# An initialization in a class body (decision 0026 §1): `E0021`, an unexpected member. Recovery
+# skips the `init` and its block, so `y` is a field.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a member, found `init`"
+line = 4
+column = 5

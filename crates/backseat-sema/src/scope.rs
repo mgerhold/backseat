@@ -361,6 +361,7 @@ pub(crate) fn outermost_decl(ast: &Ast, node: impl Into<NodeId>) -> Option<DeclI
             NodeId::Class(class) => chain.push(DeclId::Class(class)),
             NodeId::Module(_)
             | NodeId::Import(_)
+            | NodeId::Init(_)
             | NodeId::ExternFunction(_)
             | NodeId::Field(_)
             | NodeId::ParamList(_)

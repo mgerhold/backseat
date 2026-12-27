@@ -1,0 +1,66 @@
+---
+source: crates/backseat-ast/tests/init.rs
+expression: dump
+---
+// module census (src/census.bs)
+file @ file #2 0..77
+  init: init0 census::init @ 0..33
+    body: block0 @ 5..33
+      tail: expr2 call @ 7..31
+        callee: expr0 name "on_class_complete" @ 7..24
+        arguments: list @ 24..31
+          argument: expr1 name "count" @ 25..30
+  function: fn0 export @ 34..76
+    name: "count" @ 50..55
+    params: params0 @ 55..64
+      param: param0 @ 56..63
+        name: "T" @ 56..57
+        type: type0 name "Type" @ 59..63
+    return type: type1 name "Unit" @ 68..72
+    body: block1 @ 73..76
+
+// module derive (src/derive.bs)
+file @ file #1 0..74
+  function: fn1 export @ 0..73
+    name: "add_tag" @ 16..23
+    params: params1 @ 23..32
+      param: param1 @ 24..31
+        name: "T" @ 24..25
+        type: type2 name "Type" @ 27..31
+    return type: type3 name "Unit" @ 36..40
+    body: block2 @ 41..73
+      statement: stmt0 expression @ 47..71
+        expression: expr5 call @ 47..70
+          callee: expr3 name "inject" @ 47..53
+          arguments: list @ 53..70
+            argument: expr4 tokens @ 54..69
+              token: Whitespace " " @ 56..57
+              token: Ident "tag" @ 57..60
+              token: Punct ":" @ 60..61
+              token: Whitespace " " @ 61..62
+              token: Ident "I32" @ 62..65
+              token: Semicolon ";" @ 65..66
+              token: Whitespace " " @ 66..67
+
+// module shapes (src/shapes.bs)
+file @ file #0 0..198
+  import: import0 census::count @ 0..21
+  import: import1 derive::add_fields @ 22..48
+  import: import2 derive::add_tag @ 49..72
+  init: init1 shapes::init @ 74..149
+    body: block3 @ 79..149
+      statement: stmt1 expression @ 85..112
+        expression: expr8 call @ 85..111
+          callee: expr6 name "on_class_complete" @ 85..102
+          arguments: list @ 102..111
+            argument: expr7 name "add_tag" @ 103..110
+      statement: stmt2 expression @ 117..147
+        expression: expr11 call @ 117..146
+          callee: expr9 name "on_class_complete" @ 117..134
+          arguments: list @ 134..146
+            argument: expr10 name "add_fields" @ 135..145
+  class: class0 "Point" export @ 151..197
+    field: field0 "x" @ 176..183
+      type: type4 name "I32" @ 179..182
+    field: field1 "y" @ 188..195
+      type: type5 name "I32" @ 191..194

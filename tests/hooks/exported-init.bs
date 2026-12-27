@@ -1,0 +1,6 @@
+export init {
+}
+
+function main() ~> I32 {
+    0
+}

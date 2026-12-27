@@ -165,6 +165,16 @@ typed_node!(
 );
 
 typed_node!(
+    /// The initialization of a module ([`SyntaxKind::InitBlock`], decision
+    /// 0026, §1): `init { … }`.
+    ///
+    /// An `export` before it (an error) is its first token. A misplaced or
+    /// second initialization is an [`InitBlock`] node as well; an `init`
+    /// without `{` is an error node.
+    InitBlock
+);
+
+typed_node!(
     /// The parameter list ([`SyntaxKind::ParameterList`]) of a function or
     /// an extern declaration: `(`, the parameters separated by `,` (with an
     /// optional trailing `,`), and `)`.
@@ -534,6 +544,35 @@ impl SourceFile {
     /// declaration (a syntax error).
     pub fn imports(&self) -> impl Iterator<Item = ImportDecl> + use<> {
         self.syntax.children().filter_map(ImportDecl::cast)
+    }
+
+    /// The initializations, in source order: at most one without syntax
+    /// errors, but also one after a declaration and a second one (syntax
+    /// errors, decision 0026, §1).
+    pub fn inits(&self) -> impl Iterator<Item = InitBlock> + use<> {
+        self.syntax.children().filter_map(InitBlock::cast)
+    }
+}
+
+impl InitBlock {
+    /// The `export` keyword before the initialization (an error, decision
+    /// 0026, §1).
+    #[must_use]
+    pub fn export_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ExportKw)
+    }
+
+    /// The `init` keyword.
+    #[must_use]
+    pub fn init_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::InitKw)
+    }
+
+    /// The body: `{`, the statements and the optional tail expression, and
+    /// `}`. The parser always creates it.
+    #[must_use]
+    pub fn body(&self) -> Option<Block> {
+        child_node(&self.syntax)
     }
 }
 

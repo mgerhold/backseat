@@ -1,0 +1,21 @@
+# A binding in an initialization (decision 0026 §2): its body is parsed as the contents of a
+# compile-time block, so a binding is `E0023`, here without the help to call a function, which an
+# initialization cannot do.
+# The initialization itself is well-formed, so it also gets the interim `E0023` until #402.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "initializations are not supported yet"
+line = 1
+column = 1
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "bindings are not supported in compile-time blocks yet"
+line = 2
+column = 5

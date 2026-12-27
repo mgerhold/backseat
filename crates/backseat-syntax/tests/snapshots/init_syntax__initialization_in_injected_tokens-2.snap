@@ -1,0 +1,10 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report_injected(\"export init { } init { }\")"
+---
+[E0023] injected declarations cannot be exported @ 1:1 "export"
+  label: not supported yet
+[E0023] injecting initializations is not supported yet @ 1:8 "init"
+  label: not supported yet
+[E0023] injecting initializations is not supported yet @ 1:17 "init"
+  label: not supported yet

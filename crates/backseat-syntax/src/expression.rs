@@ -132,15 +132,23 @@ fn group_context(group: &SyntaxNode, parser: &mut GroupParser<'_>) {
         .filter(|token| token.kind() == SyntaxKind::RBrace);
     // The `comptime` keyword of a compile-time block whose body this group
     // is.
+    // An initialization's body is parsed as the contents of a compile-time
+    // block (decision 0026, §2), with its `init` keyword in the place of
+    // `comptime`.
     parser.block = group
         .parent()
         .and_then(|body| body.parent())
-        .filter(|parent| parent.kind() == SyntaxKind::ComptimeBlock)
+        .filter(|parent| {
+            matches!(
+                parent.kind(),
+                SyntaxKind::ComptimeBlock | SyntaxKind::InitBlock
+            )
+        })
         .and_then(|parent| {
             parent
                 .children_with_tokens()
                 .filter_map(NodeOrToken::into_token)
-                .find(|token| token.kind() == SyntaxKind::ComptimeKw)
+                .find(|token| matches!(token.kind(), SyntaxKind::ComptimeKw | SyntaxKind::InitKw))
         });
     parser.contents = if parser.block.is_some() {
         Contents::ComptimeBlock
@@ -319,7 +327,8 @@ struct GroupParser<'parse> {
     /// The kind of the contents being parsed.
     contents: Contents,
     /// The `comptime` keyword of the compile-time block whose body the group
-    /// is, or `None` for a function body. The whole body of a block is a
+    /// is, or the `init` keyword of the initialization whose body it is
+    /// (decision 0026, §2), or `None` for a function body. The whole body of a block is a
     /// compile-time context (decision 0013, §1).
     block: Option<SyntaxToken>,
     /// The range of the type position whose tokens the group are, which is
@@ -1412,11 +1421,16 @@ impl GroupParser<'_> {
                 Diagnostic::error("bindings are not supported in unsafe blocks yet")
                     .with_help("compute the value in a function and call it"),
             )
-        } else if self.block.is_some() {
-            not_supported_yet(
-                Diagnostic::error("bindings are not supported in compile-time blocks yet")
-                    .with_help("compute the value in a function and call it from the block"),
-            )
+        } else if let Some(block) = &self.block {
+            let diagnostic =
+                Diagnostic::error("bindings are not supported in compile-time blocks yet");
+            // An initialization can only register hooks (decision 0026, §2),
+            // so calling a function from it does not help.
+            not_supported_yet(if block.kind() == SyntaxKind::InitKw {
+                diagnostic
+            } else {
+                diagnostic.with_help("compute the value in a function and call it from the block")
+            })
         } else {
             not_supported_yet(
                 Diagnostic::error("runtime `let` bindings are not supported yet")

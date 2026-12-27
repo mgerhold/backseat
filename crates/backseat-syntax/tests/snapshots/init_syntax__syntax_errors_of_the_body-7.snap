@@ -1,0 +1,27 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "render(\"init {\\n    on_class_complete(f);\\n\")"
+---
+SourceFile@0..33
+  InitBlock@0..33
+    InitKw@0..4 "init"
+    Whitespace@4..5 " "
+    Block@5..33
+      LBrace@5..6 "{"
+      TokenGroup@6..33
+        Whitespace@6..11 "\n    "
+        ExprStmt@11..32
+          Call@11..31
+            NameRef@11..28
+              Ident@11..28 "on_class_complete"
+            ArgumentList@28..31
+              LParen@28..29 "("
+              NameRef@29..30
+                Ident@29..30 "f"
+              RParen@30..31 ")"
+          Semicolon@31..32 ";"
+        Whitespace@32..33 "\n"
+--- diagnostics ---
+[E0022] unclosed `{` @ 1:6 "{"
+  label: this `{` is never closed
+  help: add a `}` that closes the body

@@ -1,5 +1,6 @@
 //! The plan of a file or of the members of a class: which declarations (functions, extern
-//! declarations, classes, compile-time blocks, imports and the `project` declaration) or members (fields, static functions and
+//! declarations, classes, compile-time blocks, initializations, imports and the `project`
+//! declaration) or members (fields, static functions and
 //! compile-time blocks) are formatted, which parts are kept byte-for-byte, and the comments
 //! between them (decision 0008, §7; decision 0020, §12).
 
@@ -27,8 +28,9 @@ pub(crate) enum Item {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Declaration {
     /// The node of the declaration or member: a [`SyntaxKind::Function`],
-    /// [`SyntaxKind::ExternDecl`], [`SyntaxKind::ComptimeBlock`], [`SyntaxKind::Class`],
-    /// [`SyntaxKind::ImportDecl`], [`SyntaxKind::ProjectDecl`] or [`SyntaxKind::Field`].
+    /// [`SyntaxKind::ExternDecl`], [`SyntaxKind::ComptimeBlock`], [`SyntaxKind::InitBlock`],
+    /// [`SyntaxKind::Class`], [`SyntaxKind::ImportDecl`], [`SyntaxKind::ProjectDecl`] or
+    /// [`SyntaxKind::Field`].
     pub(crate) node: SyntaxNode,
     /// The element indices of its first and last token.
     pub(crate) elements: RangeInclusive<usize>,
@@ -56,7 +58,8 @@ pub(crate) struct FilePlan {
 
 /// Plans the top level of `input`, whose CST is rooted at `root`, given its lexical and syntax
 /// diagnostics. The declarations are functions, extern declarations, compile-time blocks,
-/// classes and imports, and the `project` declaration of a project file (decision 0025, §1).
+/// initializations (formatted like compile-time blocks, decision 0026, §15), classes and
+/// imports, and the `project` declaration of a project file (decision 0025, §1).
 pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnostic]) -> FilePlan {
     let labels = label_ranges(diagnostics);
     let project_file = root.kind() == SyntaxKind::ProjectFile;
@@ -68,6 +71,7 @@ pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnost
                 SyntaxKind::Function
                     | SyntaxKind::ExternDecl
                     | SyntaxKind::ComptimeBlock
+                    | SyntaxKind::InitBlock
                     | SyntaxKind::Class
                     | SyntaxKind::ImportDecl
             ) || (project_file && node.kind() == SyntaxKind::ProjectDecl)

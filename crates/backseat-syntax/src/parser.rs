@@ -269,9 +269,9 @@ pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeEr
 /// of the stages apply as for a file: what ends the text is "the end of
 /// file" in their messages, a declaration is a function, an extern
 /// declaration, a class or a compile-time block, and every other token at
-/// the top level is a stray token. Imports and `export` are not supported
-/// in injected tokens (decision 0025, §6, §8; `E0023`). [`parse_members`]
-/// parses class members instead.
+/// the top level is a stray token. Imports, `export` and initializations are
+/// not supported in injected tokens (decision 0025, §6, §8; decision 0026,
+/// §1; `E0023`). [`parse_members`] parses class members instead.
 ///
 /// # Errors
 ///
@@ -301,7 +301,8 @@ pub fn parse_tokens<'text>(
 /// the members are fields, static functions and compile-time blocks, and
 /// every other token is reported as a member that is not supported yet
 /// (access modifiers, nested classes, extern declarations, `E0023`) or as a
-/// stray token (`E0021`, ``expected a member, found `42` ``). Tokens without
+/// stray token (`E0021`, ``expected a member, found `42` ``, also for
+/// `init`). Tokens without
 /// a member (empty, or only trivia) give an empty root without diagnostics;
 /// the caller reports them.
 ///
@@ -911,6 +912,9 @@ struct Parser<'lexed, 'src> {
     /// parsed a declaration, after which an import is reported (decision
     /// 0025, §6).
     section: Section,
+    /// The `init` keyword of the first initialization of the file, after
+    /// which another one is reported (decision 0026, §1).
+    first_init: Option<Token>,
 }
 
 /// Whether the tokens that the structural parser parses are written in the
@@ -929,10 +933,11 @@ pub(crate) enum Tokens {
 /// (decision 0025, §6).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
-    /// Before the first declaration, where imports belong.
+    /// Before the first declaration, where imports and the initialization
+    /// belong.
     Imports,
     /// After a declaration (a function, an extern function, a class or a
-    /// compile-time block).
+    /// compile-time block) or the initialization (decision 0026, §1).
     Declarations,
 }
 
@@ -1006,6 +1011,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             splices,
             tokens,
             section: Section::Imports,
+            first_init: None,
         }
     }
 
@@ -1150,11 +1156,14 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         (None, name)
     }
 
-    /// Parses the whole text: `source_file = { import_decl } , { declaration }
-    /// ;` with `declaration = [ "export" ] , ( function_decl | extern_decl |
-    /// class_decl ) | comptime_block ;` (decision 0025, Grammar). An import
-    /// after a declaration is parsed as an import and reported, and so is
-    /// `project IDENT ;` (decision 0025, §1).
+    /// Parses the whole text: `source_file = { import_decl } , [ init_block
+    /// ] , { declaration } ;` with `declaration = [ "export" ] , (
+    /// function_decl | extern_decl | class_decl ) | comptime_block ;`
+    /// (decision 0025, Grammar; decision 0026, Grammar). An import after a
+    /// declaration is parsed as an import and reported, and so is `project
+    /// IDENT ;` (decision 0025, §1); an initialization after a declaration
+    /// and a second one are parsed as initializations and reported (decision
+    /// 0026, §1).
     fn source_file(&mut self) {
         self.builder.start_node(raw(SyntaxKind::SourceFile));
         while let Some(token) = self.peek() {
@@ -1186,6 +1195,8 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             self.function();
         } else if kind == SyntaxKind::ComptimeKw {
             self.comptime_block();
+        } else if kind == SyntaxKind::InitKw {
+            self.init_block();
         } else if kind == SyntaxKind::UnsafeKw || kind == SyntaxKind::ExternKw {
             self.section = Section::Declarations;
             self.extern_decl();
@@ -1201,8 +1212,9 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// Parses the declaration after the `export` keyword `export`, the next
     /// token, with the `export` as its first token (decision 0025, §8).
     ///
-    /// `export` before a compile-time block, before an import (a re-export)
-    /// and in injected tokens is not supported (`E0023`), and the
+    /// `export` before a compile-time block, before an import (a re-export),
+    /// before an initialization and in injected tokens is not supported
+    /// (`E0023`), and the
     /// declaration is parsed as if it were absent. If no declaration
     /// follows, the `export` is reported (``expected a declaration after
     /// `export`, found …``, `E0021`), once for a run of `export` keywords.
@@ -1219,6 +1231,9 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             Some("injected declarations cannot be exported")
         } else if kind == SyntaxKind::ComptimeKw {
             Some("exporting compile-time blocks is not supported yet")
+        } else if kind == SyntaxKind::InitKw {
+            // Decision 0026, §1.
+            Some("initializations cannot be exported")
         } else if kind == SyntaxKind::ImportKw {
             Some("re-exports are not supported yet")
         } else {
@@ -1232,6 +1247,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                     | SyntaxKind::ExternKw
                     | SyntaxKind::ClassKw
                     | SyntaxKind::ComptimeKw
+                    | SyntaxKind::InitKw
             );
         if !starts {
             self.stray_export(export, next);
@@ -1268,6 +1284,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                         | SyntaxKind::ExternKw
                         | SyntaxKind::ClassKw
                         | SyntaxKind::ComptimeKw
+                        | SyntaxKind::InitKw
                         | SyntaxKind::ImportKw
                 )
             });
@@ -1617,6 +1634,104 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         self.diagnostics.push(diagnostic);
     }
 
+    /// Parses the initialization of a module among the declarations,
+    /// `init_block = "init" , "{" , block_contents , "}" ;` (decision 0026,
+    /// §1, Grammar); the next token is its `init` keyword, or an `export`
+    /// before it, whose `E0023` the caller reported.
+    ///
+    /// An initialization after a declaration is reported (`E0021`), a
+    /// second one in the file (`E0004`, which takes the place of the
+    /// position's `E0021`), and one in injected tokens is not supported
+    /// (`E0023`); all are parsed as initializations. After it, an import is
+    /// reported as after a declaration. If no `{` follows, the `init` and
+    /// the tokens up to the start of the next declaration form one error
+    /// node, which is not an initialization, and the token after `init` is
+    /// reported (`E0021`).
+    fn init_block(&mut self) {
+        let [keyword, next] = self.after_modifiers();
+        if next.is_none_or(|token| token.kind() != SyntaxKind::LBrace) {
+            self.malformed_init(keyword, next);
+            return;
+        }
+        if let Some(keyword) = keyword {
+            self.report_init(keyword);
+        }
+        self.section = Section::Declarations;
+        self.start_node(SyntaxKind::InitBlock);
+        self.bump_modifiers();
+        self.bump();
+        self.block();
+        self.finish_node();
+    }
+
+    /// Reports the `init` keyword `keyword` of a well-formed initialization
+    /// if it is injected (`E0023`), the second one of the file (`E0004`) or
+    /// after a declaration (`E0021`), and records the first one (decision
+    /// 0026, §1).
+    fn report_init(&mut self, keyword: Token) {
+        let span = self.span(keyword.range());
+        if self.tokens == Tokens::Injected {
+            self.diagnostics.push(codes::not_supported_yet(
+                "injecting initializations is not supported yet",
+                span,
+            ));
+        } else if let Some(first) = self.first_init {
+            self.diagnostics.push(
+                Diagnostic::error("the module has more than one `init`")
+                    .with_code(codes::DUPLICATE_DEFINITION)
+                    .with_primary_label_message(span, "declared again here")
+                    .with_secondary_label(self.span(first.range()), "first declared here"),
+            );
+        } else {
+            self.first_init = Some(keyword);
+            if self.section == Section::Declarations {
+                self.diagnostics.push(
+                    Diagnostic::error("an initialization must come directly after the imports")
+                        .with_code(codes::UNEXPECTED_TOKEN)
+                        .with_primary_label_message(span, "initialization after a declaration")
+                        .with_help("move `init` before the first declaration"),
+                );
+            }
+        }
+    }
+
+    /// Skips an `init` keyword `keyword` (with the `export` before it) that
+    /// no `{` follows, but `next` (`None` for the end of the text), and the
+    /// tokens up to the start of the next declaration into an error node,
+    /// and reports `next` (`E0021`; owner answer 1 on #401).
+    fn malformed_init(&mut self, keyword: Option<Token>, next: Option<Token>) {
+        let keyword_end = keyword.map_or(self.previous_end, |keyword| keyword.range().end());
+        self.start_node(SyntaxKind::ErrorNode);
+        self.bump_modifiers();
+        self.bump();
+        self.skip_to_declaration();
+        self.finish_node();
+        if next.is_some_and(|token| token.kind() == SyntaxKind::Error) {
+            // The lexer reported these characters.
+            return;
+        }
+        let range = match next {
+            Some(token) if !self.ends_before(token.kind()) => token.range(),
+            // The label lies within the error node, right after `init`.
+            Some(_) | None => TextRange::empty(keyword_end),
+        };
+        let diagnostic = if next.is_some_and(|token| token.kind() == SyntaxKind::SpliceOpen) {
+            unexpected_splice(self.span(range))
+        } else {
+            let diagnostic =
+                Diagnostic::error(format!("expected `{{`, found {}", self.describe(next)))
+                    .with_code(codes::UNEXPECTED_TOKEN)
+                    .with_primary_label_message(self.span(range), "expected `{`");
+            // In injected tokens, an initialization is not supported either.
+            if self.tokens == Tokens::Written {
+                diagnostic.with_help("an initialization is a block: `init { … }`")
+            } else {
+                diagnostic
+            }
+        };
+        self.diagnostics.push(diagnostic);
+    }
+
     /// Parses a function declaration; the next token is its `function`
     /// keyword, or an `unsafe` followed by `function`, or in a class an
     /// access keyword before them.
@@ -1912,6 +2027,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             splices: self.splices,
             tokens: self.tokens,
             section: Section::Imports,
+            first_init: None,
         };
         members.start_node(SyntaxKind::ClassBody);
         Err(members.unclosed_members())
@@ -2029,7 +2145,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             }
             Some(SyntaxKind::ComptimeKw) => self.comptime_block(),
             Some(SyntaxKind::ClassKw) => self.nested_class(),
-            Some(SyntaxKind::ImportKw) => self.stray_member(true),
+            Some(SyntaxKind::ImportKw | SyntaxKind::InitKw) => self.stray_member(true),
             Some(SyntaxKind::Ident) => self.field(),
             Some(SyntaxKind::SpliceOpen) if self.splices => self.field(),
             _ => self.stray_member(false),
@@ -2133,7 +2249,10 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         {
             let kind = first.kind();
             self.bump_member_unit();
-            if kind != SyntaxKind::Semicolon {
+            if kind == SyntaxKind::InitKw && self.peek_kind() == Some(SyntaxKind::LBrace) {
+                // An initialization in a class ends with its block (decision 0026, §1).
+                self.bump_braces();
+            } else if kind != SyntaxKind::Semicolon {
                 self.skip_member_rest(false);
             }
             if kind != SyntaxKind::Error {
@@ -3186,14 +3305,16 @@ fn stray_closer(span: Span) -> Diagnostic {
 }
 
 /// Whether a token of `kind` starts a declaration at the top level, where
-/// the structural parser synchronizes: the `function`, `comptime`, `unsafe`,
-/// `extern`, `class`, `import` or `export` keyword (decision 0017, Grammar;
-/// decision 0020, §2; decision 0025, Grammar).
+/// the structural parser synchronizes: the `function`, `comptime`, `init`,
+/// `unsafe`, `extern`, `class`, `import` or `export` keyword (decision 0017,
+/// Grammar; decision 0020, §2; decision 0025, Grammar; decision 0026,
+/// Grammar).
 const fn starts_declaration(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::FunctionKw
             | SyntaxKind::ComptimeKw
+            | SyntaxKind::InitKw
             | SyntaxKind::UnsafeKw
             | SyntaxKind::ExternKw
             | SyntaxKind::ClassKw

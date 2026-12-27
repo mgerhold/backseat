@@ -1,0 +1,10 @@
+function helper() ~> I32 {
+    0
+}
+
+init {
+}
+
+function main() ~> I32 {
+    helper()
+}

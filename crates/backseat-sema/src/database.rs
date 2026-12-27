@@ -1120,6 +1120,7 @@ impl Database {
         evaluation::ensure_all(self)?;
         let mut diagnostics = self.check_diagnostics().to_vec();
         diagnostics.extend_from_slice(self.runtime_diagnostics());
+        diagnostics.extend(unsupported_inits(self.program_now()));
         for id in program_functions(self.program_now()) {
             self.function_bir(id)?;
         }
@@ -2798,6 +2799,25 @@ fn syntax_diagnostics_of(project: &Project) -> Diagnostics {
                 .flat_map(|module| module.syntax_diagnostics().iter()),
         )
         .cloned()
+        .collect()
+}
+
+/// The interim `E0023` of every initialization of `ast` (decision
+/// 0026-initialization-hooks-and-edit-ownership, §1), ``initializations are
+/// not supported yet``, labeled on its `init` keyword, until their check and
+/// their registrations are implemented (#402). An initialization whose
+/// position the parser reported already (a second one, an exported one or
+/// one after a declaration) gets no second error.
+fn unsupported_inits(ast: &Ast) -> Vec<Diagnostic> {
+    ast.modules()
+        .flat_map(|module| ast.inits(module))
+        .filter(|(_, init)| !init.has_position_error())
+        .map(|(_, init)| {
+            backseat_syntax::not_supported_yet(
+                "initializations are not supported yet",
+                init.keyword(),
+            )
+        })
         .collect()
 }
 

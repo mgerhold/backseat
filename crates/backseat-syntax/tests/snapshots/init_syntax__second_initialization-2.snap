@@ -1,0 +1,10 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(&format!(\"init {{ }}\\n{MAIN}init {{ }}\\ninit {{ }}\\n\"))"
+---
+[E0004] the module has more than one `init` @ 3:1 "init"
+  label: declared again here
+  secondary: first declared here @ 1:1 "init"
+[E0004] the module has more than one `init` @ 4:1 "init"
+  label: declared again here
+  secondary: first declared here @ 1:1 "init"

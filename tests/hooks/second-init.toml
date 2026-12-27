@@ -1,0 +1,20 @@
+# A second initialization in a module (decision 0026 §1): `E0004` on the second `init`, with
+# "first declared here" on the first one.
+# The first one is well-formed, so it gets the interim `E0023` until #402 checks initializations.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "initializations are not supported yet"
+line = 1
+column = 1
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "the module has more than one `init`"
+line = 4
+column = 1

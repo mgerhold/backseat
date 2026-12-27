@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/init_syntax.rs
+expression: "report(\"init { f(comptime 1); }\")"
+---
+[E0037] nested `comptime` is not allowed @ 1:10 "comptime"
+  label: already in a compile-time context
+  secondary: compile-time context starts here @ 1:1 "init"

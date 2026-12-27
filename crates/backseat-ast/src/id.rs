@@ -58,6 +58,15 @@ node_id!(
 );
 
 node_id!(
+    /// ID of the [`Init`](crate::Init), the initialization, of a module
+    /// (decision 0026, §1). It is not a declaration ([`DeclId`]): an
+    /// initialization declares no name, and the module root holds it apart
+    /// from its declarations.
+    InitId,
+    "init"
+);
+
+node_id!(
     /// ID of a [`Function`](crate::Function) declaration.
     FunctionId,
     "fn"
@@ -242,6 +251,8 @@ pub enum NodeId {
     Module(ModuleId),
     /// An import of a module.
     Import(ImportId),
+    /// The initialization of a module.
+    Init(InitId),
     /// A function declaration.
     Function(FunctionId),
     /// An extern declaration.
@@ -274,6 +285,7 @@ impl fmt::Display for NodeId {
         match self {
             Self::Module(id) => id.fmt(f),
             Self::Import(id) => id.fmt(f),
+            Self::Init(id) => id.fmt(f),
             Self::Function(id) => id.fmt(f),
             Self::ExternFunction(id) => id.fmt(f),
             Self::ComptimeBlock(id) => id.fmt(f),
@@ -299,6 +311,12 @@ impl From<ModuleId> for NodeId {
 impl From<ImportId> for NodeId {
     fn from(id: ImportId) -> Self {
         Self::Import(id)
+    }
+}
+
+impl From<InitId> for NodeId {
+    fn from(id: InitId) -> Self {
+        Self::Init(id)
     }
 }
 
@@ -403,6 +421,8 @@ pub enum NodeKind {
     Module,
     /// Imports ([`ImportId`]).
     Import,
+    /// Initializations ([`InitId`]).
+    Init,
     /// Function declarations ([`FunctionId`]).
     Function,
     /// Extern declarations ([`ExternFunctionId`]).
@@ -435,6 +455,7 @@ impl fmt::Display for NodeKind {
         f.write_str(match self {
             Self::Module => "modules",
             Self::Import => "imports",
+            Self::Init => "initializations",
             Self::Function => "function declarations",
             Self::ExternFunction => "extern declarations",
             Self::ComptimeBlock => "compile-time blocks",
@@ -471,13 +492,15 @@ mod tests {
         assert_eq!(FieldId::new(12).index(), 12);
         assert_eq!(ModuleId::new(13).index(), 13);
         assert_eq!(ImportId::new(14).index(), 14);
+        assert_eq!(InitId::new(15).index(), 15);
     }
 
     #[test]
     fn node_ids_display_with_the_prefix_of_their_kind() {
-        let ids: [NodeId; 14] = [
+        let ids: [NodeId; 15] = [
             ModuleId::new(3).into(),
             ImportId::new(12).into(),
+            InitId::new(13).into(),
             FunctionId::new(0).into(),
             ExternFunctionId::new(8).into(),
             ComptimeBlockId::new(7).into(),
@@ -497,6 +520,7 @@ mod tests {
             [
                 "module3",
                 "import12",
+                "init13",
                 "fn0",
                 "extern8",
                 "comptime7",
@@ -566,6 +590,7 @@ mod tests {
         let kinds = [
             NodeKind::Module,
             NodeKind::Import,
+            NodeKind::Init,
             NodeKind::Function,
             NodeKind::ExternFunction,
             NodeKind::ComptimeBlock,
@@ -585,6 +610,7 @@ mod tests {
             [
                 "modules",
                 "imports",
+                "initializations",
                 "function declarations",
                 "extern declarations",
                 "compile-time blocks",
