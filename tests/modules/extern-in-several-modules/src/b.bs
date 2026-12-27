@@ -1,0 +1,5 @@
+unsafe extern function putchar(character: I32) ~> I32;
+
+export function newline() ~> I32 {
+    unsafe { putchar(10) }
+}

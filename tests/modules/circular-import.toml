@@ -1,0 +1,9 @@
+# The example "A legal circular import" of decision 0025: `shapes` imports `census`, which
+# imports `shapes`. Built, run and interpreted; the LLVM module `shapes_demo` holds
+# `@"census::count"`, `@"shapes::Point::seen"`, `@"shapes::total"` and `@backseat.main`
+# (decision 0025 §9, pinned by the snapshots of `backseat-driver/tests/dump.rs`).
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

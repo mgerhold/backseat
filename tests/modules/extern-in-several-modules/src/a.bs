@@ -1,0 +1,8 @@
+export unsafe extern function putchar(c: I32) ~> I32;
+
+export function hi() ~> I32 {
+    unsafe {
+        putchar(72);
+        putchar(105)
+    }
+}

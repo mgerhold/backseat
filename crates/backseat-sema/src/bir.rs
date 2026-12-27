@@ -58,7 +58,11 @@
 //! [`Function::validate_with`] against the signatures of all functions and
 //! extern functions of the file (the program table, [`ProgramTable`]), without
 //! their bodies. [`program`] assembles the functions and extern functions in
-//! declaration order and checks the program with [`Program::validate`].
+//! declaration order, one extern function for the merged declarations of one
+//! C function in several modules, records the entry function
+//! ([`Program::set_entry`]) and checks the program with [`Program::validate`].
+//! In a project, every function is named with its module path in front
+//! (decision 0025-modules-imports-and-the-scheduler, §9).
 //!
 //! The builder expects a function or site without errors of its own;
 //! anything that the parser or semantic analysis would have reported,
@@ -317,6 +321,15 @@ impl From<CapacityError> for BuildFailure {
 /// from the top of the ID space then, `u32::MAX` minus its arena index
 /// ([`ExternFunctionId::index`]), so that no function injected later can
 /// take its ID either.
+///
+/// In the constructed program, the extern declarations of one C name with
+/// the same signature, in several modules of a project, share **one** ID,
+/// that of the first declaration in module-path order, then by position
+/// (decision 0025-modules-imports-and-the-scheduler, §9), so that the BIR
+/// program has one extern entry for them, which every declaring module's
+/// calls use. Declarations with different signatures keep IDs of their own;
+/// they are `E0070`
+/// ([`extern_signature_conflicts`](crate::resolve::extern_signature_conflicts)).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct ProgramTable {
     /// The BIR function ID of every function and extern function of the
@@ -347,8 +360,11 @@ impl ProgramTable {
         let by_arena_index = !db.is_constructed();
         let ast = db.program_now();
         let mut ids = HashMap::new();
+        let mut entries = HashMap::new();
         let mut next: u32 = 0;
         let mut unit_index: u32 = 0;
+        // The first extern declaration of each C name, with its ID.
+        let mut first_externs: HashMap<&str, (ExternFunctionId, FuncId)> = HashMap::new();
         // The callables in the order of the table: the declarations of the
         // file root, with the static functions of each declared class at the
         // class's position, in member order (decision
@@ -363,6 +379,19 @@ impl ProgramTable {
             DeclId::ComptimeBlock(_) => Vec::new(),
         });
         for callable in callables {
+            if !by_arena_index
+                && let Callable::Extern(id) = callable
+                && let Some(name) = ast.extern_function(id).and_then(|node| node.name())
+            {
+                if let Some(&(first, first_id)) = first_externs.get(name.text()) {
+                    if same_extern_signature(db, first, id) {
+                        ids.insert(callable, first_id);
+                        continue;
+                    }
+                } else {
+                    first_externs.insert(name.text(), (id, FuncId::new(next)));
+                }
+            }
             let index = match callable {
                 Callable::Function(id) if by_arena_index => id.index(),
                 Callable::Extern(id) if by_arena_index => u32::MAX - id.index(),
@@ -378,12 +407,12 @@ impl ProgramTable {
             }
             next = next.checked_add(1).ok_or(CapacityError::TooManyFunctions)?;
             ids.insert(callable, FuncId::new(index));
+            entries.insert(FuncId::new(index), callable);
         }
         // The unit ID must name no extern function.
         if ids.values().any(|id| id.index() == unit_index) {
             return Err(CapacityError::TooManyFunctions.into());
         }
-        let entries = ids.iter().map(|(&callable, &id)| (id, callable)).collect();
         Ok(Self {
             ids,
             entries,
@@ -547,6 +576,29 @@ impl ProgramTable {
     fn is_erroneous(&self, db: &Database, id: FuncId) -> bool {
         self.lowered_signature(db, id).is_none()
     }
+}
+
+/// Whether the extern declarations `first` and `later` have the same
+/// signature, the same parameter types and return type, without errors;
+/// parameter names do not matter (decision
+/// 0025-modules-imports-and-the-scheduler, §9).
+pub(crate) fn same_extern_signature(
+    db: &Database,
+    first: ExternFunctionId,
+    later: ExternFunctionId,
+) -> bool {
+    let (Some(first), Some(later)) = (
+        db.extern_signature_now(first),
+        db.extern_signature_now(later),
+    ) else {
+        return false;
+    };
+    let erroneous = first
+        .params()
+        .iter()
+        .chain([first.return_type()])
+        .any(Type::is_error);
+    !erroneous && first == later
 }
 
 /// The checked BIR of the function `id` of the database's input, which has
@@ -880,7 +932,13 @@ fn assemble(
             // (decision 0020-classes-and-type-values, §4).
             DeclId::Class(id) => static_functions(db.program_now(), id),
             DeclId::ExternFunction(id) => {
-                program.add_extern_function(extern_function(db, id)?)?;
+                // A declaration merged into an earlier one of the same C
+                // function has no entry of its own (decision
+                // 0025-modules-imports-and-the-scheduler, §9).
+                let func_id = table.callable_id(Callable::Extern(id))?;
+                if table.entry(func_id) == Some(Callable::Extern(id)) {
+                    program.add_extern_function(extern_function(db, id)?)?;
+                }
                 continue;
             }
             DeclId::ComptimeBlock(_) => continue,
@@ -900,6 +958,11 @@ fn assemble(
         lowered.set_name(symbol_name(db, function, handle).ok_or_else(|| artifact(function))?);
         program.add_function(lowered)?;
     }
+    // The entry function, which native code generation calls from the C
+    // `main` wrapper (decision 0025-modules-imports-and-the-scheduler, §9).
+    if let Some(main) = db.entry_function_now() {
+        program.set_entry(table.func_id(main)?);
+    }
     // The dump prints type constants by name (decision
     // 0020-classes-and-type-values, §11).
     for (handle, name) in db.type_names() {
@@ -909,6 +972,28 @@ fn assemble(
         .validate()
         .map_err(|errors| BirBuildError::InvalidBir { errors })?;
     Ok(program)
+}
+
+/// The BIR name of the function `function`, which is also its symbol: its
+/// name, qualified with its class's name for a static function
+/// (`Point::seen`; decision 0020-classes-and-type-values, §13), and in a
+/// project with its module path in front (`census::count`,
+/// `shapes::Point::seen`, `main::main`; decision
+/// 0025-modules-imports-and-the-scheduler, §9). `None` if the function or
+/// its class has no name.
+fn function_symbol(db: &Database, function: FunctionId) -> Option<String> {
+    let name = qualified_name(db.program_now(), function)?;
+    if db.tree().is_single_file() {
+        return Some(name);
+    }
+    let path = db
+        .module_of_node(function)
+        .and_then(|module| db.program_now().module_path(module))
+        .filter(|path| !path.segments().is_empty());
+    Some(path.map_or_else(
+        || name.clone(),
+        |path| format!("{}::{name}", path.segments().join("::")),
+    ))
 }
 
 /// The symbol of the static function `function` of the created type
@@ -998,7 +1083,7 @@ impl<'db> Builder<'db> {
         // 0022-factories-and-identity, §6), which the BIR program prints.
         let name = match self.db.instance_of(id) {
             Some(handle) => self.db.created_function_name(id, handle),
-            None => qualified_name(ast, id),
+            None => function_symbol(self.db, id),
         }
         .ok_or_else(|| artifact(id))?;
         let signature = self.db.function_signature_now(id).ok_or_else(missing)?;

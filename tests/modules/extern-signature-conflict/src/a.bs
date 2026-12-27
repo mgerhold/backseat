@@ -1,0 +1,1 @@
+export unsafe extern function putchar(c: I32) ~> I32;

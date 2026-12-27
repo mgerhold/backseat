@@ -18,8 +18,8 @@ use backseat_diagnostics::{Diagnostic, Severity};
 use backseat_ir::Program;
 use backseat_project::{Input, LoadedModule, LoadedProject, ProjectDirectory, ProjectFiles};
 use backseat_sema::{
-    CheckedBir, Database, Definition, Environment, EvaluationErrorKind, ExecutionPolicy,
-    InterpretError, Refusal, Value,
+    CheckedBir, Database, Environment, EvaluationErrorKind, ExecutionPolicy, InterpretError,
+    Refusal, Value,
 };
 use backseat_syntax::Parse;
 
@@ -679,7 +679,10 @@ impl Compilation {
     /// analysis and adds nothing to [`diagnostics`](Self::diagnostics). The program may have
     /// errors in functions that `main` does not call; only the errors of `main` and of the
     /// functions it calls prevent the run ([`InterpretOutcome::NotPerformed`]), as does a
-    /// missing `main`. In a project, `main` is that of the module `main`. A run that exhausts
+    /// missing `main`. The run starts at the entry function that semantic analysis determines
+    /// (`backseat_sema::Database::entry_function`), the one that the checked BIR program
+    /// records for code generation: `main` of the module `main` in a project, the file's `main`
+    /// in a single file (decision 0025-modules-imports-and-the-scheduler, §9). A run that exhausts
     /// the step budget or exceeds the call-depth limit is [`InterpretOutcome::Failed`] with a
     /// message that names the error and the call stack. A run that reaches a call of an extern
     /// function stops there, since the interpreter cannot call C functions (decision
@@ -694,8 +697,13 @@ impl Compilation {
     /// invariant while building the BIR or interpreting it ([`InternalError::Interpretation`]),
     /// and if `main` returned a value that is not an `I32` ([`InternalError::MainResult`]).
     pub fn interpret_main(&self) -> Result<InterpretOutcome, DriverError> {
-        let main = self.database.lookup("main").map_err(InternalError::from)?;
-        let Some(Definition::Function(main)) = main else {
+        // The entry function that sema determines, the same that the checked BIR program
+        // records for code generation (decision 0025-modules-imports-and-the-scheduler, §9).
+        let main = self
+            .database
+            .entry_function()
+            .map_err(InternalError::from)?;
+        let Some(main) = main else {
             return Ok(InterpretOutcome::NotPerformed);
         };
         let result = self.database.interpret(main).map_err(InternalError::from)?;

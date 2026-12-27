@@ -7,6 +7,7 @@
 
 use backseat_base::{ModulePath, SourceMap};
 use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer};
+use backseat_ir::{FuncId, Program};
 use backseat_sema::{CheckedBir, Database, Definition, Project, ProjectModule};
 use backseat_syntax::cst::AstNode;
 
@@ -163,6 +164,16 @@ impl Analyzed {
             .render_all(self.diagnostics(), &mut output)
             .unwrap();
         String::from_utf8(output).unwrap()
+    }
+
+    /// The checked BIR program of the project, which must build.
+    fn program(&self) -> &Program {
+        match self.db.bir().unwrap() {
+            CheckedBir::Built(program) => program,
+            other @ (CheckedBir::HasErrors | CheckedBir::InternalError(_)) => {
+                panic!("expected a BIR program: {other:?}\n{}", self.rendered())
+            }
+        }
     }
 
     /// Asserts that the project has no diagnostics and that its BIR exists.
@@ -1466,4 +1477,265 @@ function main() ~> I32 {
         qualified.rendered()
     );
     assert_eq!(qualified.codes(), ["E0007"]);
+}
+
+/// The names of the functions with a body of `program`, in ID order.
+fn function_names(program: &Program) -> Vec<&str> {
+    program
+        .functions()
+        .map(|(_, function)| function.name())
+        .collect()
+}
+
+/// The ID of the function named `name` of `program`.
+fn function_id(program: &Program, name: &str) -> FuncId {
+    program
+        .functions()
+        .find(|(_, function)| function.name() == name)
+        .map_or_else(
+            || panic!("no function `{name}`: {:?}", function_names(program)),
+            |(id, _)| id,
+        )
+}
+
+#[test]
+fn project_functions_are_named_with_their_module_paths() {
+    let analyzed = Analyzed::new(&[
+        (
+            "main",
+            "import census::count;\nimport shapes::Point;\n\n\
+             function helper() ~> I32 {\n    Point::fields()\n}\n\n\
+             function main() ~> I32 {\n    count();\n    helper()\n}\n",
+        ),
+        (
+            "census",
+            "export function count() ~> I32 {\n    geometry::shapes::area()\n}\n",
+        ),
+        (
+            "geometry::shapes",
+            "export function area() ~> I32 {\n    4\n}\n",
+        ),
+        (
+            "shapes",
+            "export class Point {\n    x: I32;\n\n    function fields() ~> I32 {\n        1\n    }\n}\n",
+        ),
+    ]);
+    analyzed.assert_builds();
+    let program = analyzed.program();
+    assert_eq!(
+        function_names(program),
+        [
+            "census::count",
+            "geometry::shapes::area",
+            "main::helper",
+            "main::main",
+            "shapes::Point::fields",
+        ]
+    );
+    let dump = program.dump();
+    assert!(
+        dump.contains("function fn0 census::count() ~> I32 {"),
+        "{dump}"
+    );
+    // The entry function is recorded; the dump has no line for it.
+    assert_eq!(program.entry(), Some(function_id(program, "main::main")));
+    assert!(!dump.contains("entry"), "{dump}");
+}
+
+#[test]
+fn the_entry_function_of_a_single_file_keeps_its_plain_name() {
+    let analyzed = Analyzed::single(
+        "function helper() ~> I32 {\n    1\n}\n\nfunction main() ~> I32 {\n    helper()\n}\n",
+    );
+    analyzed.assert_builds();
+    let program = analyzed.program();
+    assert_eq!(function_names(program), ["helper", "main"]);
+    assert_eq!(program.entry(), Some(function_id(program, "main")));
+}
+
+#[test]
+fn a_main_of_another_module_is_an_ordinary_function() {
+    let analyzed = Analyzed::new(&[
+        ("main", "function main() ~> I32 {\n    shapes::main()\n}\n"),
+        ("shapes", "export function main() ~> I32 {\n    2\n}\n"),
+    ]);
+    analyzed.assert_builds();
+    let program = analyzed.program();
+    assert_eq!(function_names(program), ["main::main", "shapes::main"]);
+    assert_eq!(program.entry(), Some(function_id(program, "main::main")));
+    let Some(Definition::Function(main)) = analyzed.db.lookup("main").unwrap() else {
+        panic!("`main` is no function");
+    };
+    assert_eq!(analyzed.db.entry_function().unwrap(), Some(main));
+}
+
+#[test]
+fn a_function_named_like_an_extern_function_of_another_module_does_not_collide() {
+    let analyzed = Analyzed::new(&[
+        (
+            "main",
+            "function helper() ~> I32 {\n    unsafe { c::helper(1) }\n}\n\n\
+             function main() ~> I32 {\n    helper()\n}\n",
+        ),
+        (
+            "c",
+            "export unsafe extern function helper(x: I32) ~> I32;\n",
+        ),
+    ]);
+    analyzed.assert_builds();
+    let program = analyzed.program();
+    assert_eq!(function_names(program), ["main::helper", "main::main"]);
+    let externs: Vec<&str> = program
+        .extern_functions()
+        .map(|(_, function)| function.name())
+        .collect();
+    assert_eq!(externs, ["helper"]);
+}
+
+/// The modules of the example "Extern functions in several modules" of decision 0025, with
+/// the return type `b_return` in `src/b.bs`, and a `main` that calls a function of each.
+fn extern_modules(b_return: &str) -> Analyzed {
+    let b = format!(
+        "unsafe extern function putchar(c: I32) ~> {b_return};\n\n\
+         export function newline() ~> {b_return} {{\n    unsafe {{ putchar(10) }}\n}}\n"
+    );
+    Analyzed::new(&[
+        (
+            "a",
+            "export unsafe extern function putchar(c: I32) ~> I32;\n\n\
+             export function hi() ~> I32 {\n    unsafe { putchar(72) }\n}\n",
+        ),
+        ("b", &b),
+        (
+            "main",
+            "function main() ~> I32 {\n    b::newline();\n    a::hi()\n}\n",
+        ),
+    ])
+}
+
+#[test]
+fn extern_functions_in_several_modules_example() {
+    // Different signatures: `E0070` at the later declaration, labeled at the first.
+    let analyzed = extern_modules("Unit");
+    assert_eq!(
+        analyzed.pinned(),
+        [pin(
+            "src/b.bs",
+            1,
+            24,
+            "E0070",
+            "extern function `putchar` is declared with different signatures"
+        )]
+    );
+    let diagnostic = analyzed.single_diagnostic();
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("declared as `(c: I32) ~> Unit` here")
+    );
+    assert_eq!(
+        analyzed.secondary(diagnostic),
+        [(
+            "src/a.bs".to_owned(),
+            1,
+            31,
+            "first declared as `(c: I32) ~> I32` here".to_owned()
+        )]
+    );
+    assert_eq!(
+        diagnostic.notes(),
+        ["all declarations of a C function share one symbol"]
+    );
+    insta::assert_snapshot!(analyzed.rendered());
+
+    // The same signature: one extern entry, which both modules' calls use.
+    let analyzed = extern_modules("I32");
+    analyzed.assert_builds();
+    let program = analyzed.program();
+    let externs: Vec<_> = program.extern_functions().collect();
+    let [(putchar, function)] = externs[..] else {
+        panic!("expected one extern function: {}", program.dump());
+    };
+    assert_eq!(function.name(), "putchar");
+    // The first declaration, in `src/a.bs`, comes first in module-path order.
+    assert_eq!(putchar, FuncId::new(0));
+    let dump = program.dump();
+    assert_eq!(dump.matches("call const fn0(const").count(), 2, "{dump}");
+    assert_eq!(
+        function_names(program),
+        ["a::hi", "b::newline", "main::main"]
+    );
+}
+
+#[test]
+fn extern_declarations_differing_only_in_parameter_names_are_merged() {
+    let analyzed = Analyzed::new(&[
+        (
+            "a",
+            "export unsafe extern function abs(value: I32) ~> I32;\n",
+        ),
+        (
+            "main",
+            "unsafe extern function abs(x: I32) ~> I32;\n\n\
+             function main() ~> I32 {\n    unsafe { abs(a::abs(1)) }\n}\n",
+        ),
+    ]);
+    analyzed.assert_builds();
+    assert_eq!(analyzed.program().extern_functions().count(), 1);
+}
+
+#[test]
+fn every_later_declaration_with_another_signature_is_e0070() {
+    // `c` has the first signature again: only `b` conflicts.
+    let analyzed = Analyzed::new(&[
+        ("a", "unsafe extern function putchar(c: I32) ~> I32;\n"),
+        (
+            "b",
+            "unsafe extern function putchar(c: I32, d: I32) ~> I32;\n",
+        ),
+        ("c", "unsafe extern function putchar(x: I32) ~> I32;\n"),
+        MAIN,
+    ]);
+    assert_eq!(
+        analyzed.pinned(),
+        [pin(
+            "src/b.bs",
+            1,
+            24,
+            "E0070",
+            "extern function `putchar` is declared with different signatures"
+        )]
+    );
+    assert_eq!(
+        analyzed
+            .single_diagnostic()
+            .primary_label()
+            .unwrap()
+            .message(),
+        Some("declared as `(c: I32, d: I32) ~> I32` here")
+    );
+}
+
+#[test]
+fn two_extern_declarations_in_one_module_stay_e0004() {
+    let analyzed = Analyzed::new(&[
+        (
+            "a",
+            "unsafe extern function putchar(c: I32) ~> I32;\n\
+             unsafe extern function putchar(c: I32) ~> Unit;\n",
+        ),
+        MAIN,
+    ]);
+    assert_eq!(analyzed.codes(), ["E0004"]);
+}
+
+#[test]
+fn an_extern_declaration_with_an_erroneous_signature_is_not_e0070() {
+    let analyzed = Analyzed::new(&[
+        ("a", "unsafe extern function putchar(c: I32) ~> I32;\n"),
+        ("b", "unsafe extern function putchar(c: Missing) ~> I32;\n"),
+        MAIN,
+    ]);
+    let codes = analyzed.codes();
+    assert!(!codes.is_empty(), "{}", analyzed.rendered());
+    assert!(!codes.contains(&"E0070"), "{}", analyzed.rendered());
 }

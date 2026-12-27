@@ -1,0 +1,11 @@
+# The example "Extern functions in several modules" of decision 0025 with `~> I32` in both
+# modules (and different parameter names): sema merges the declarations into one extern entry,
+# so the program has one `declare i32 @putchar(i32)`, which both modules' calls use. The native
+# program prints `Hi` and a line feed; interpreting `main` stops at the first `putchar` call, so
+# only the native result is checked (decision 0017 §8).
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0
+stdout = "Hi\n"

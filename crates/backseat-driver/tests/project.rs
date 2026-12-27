@@ -121,6 +121,28 @@ fn a_valid_project_checks_and_interprets() {
 }
 
 #[test]
+fn the_differential_run_starts_at_the_entry_function_of_the_module_main() {
+    // A `main` of another module is an ordinary function (decision
+    // 0025-modules-imports-and-the-scheduler, §5); the run and the executable start at the one
+    // entry function that sema records (§9).
+    let tree = Tree::new();
+    tree.write(
+        "src/shapes.bs",
+        "export function main() ~> I32 {\n    9\n}\n",
+    );
+    tree.write(
+        "src/main.bs",
+        "function main() ~> I32 {\n    shapes::main();\n    5\n}\n",
+    );
+    let compilation = tree.load();
+    assert_eq!(compilation.diagnostics().unwrap(), []);
+    assert_eq!(
+        compilation.interpret_main().unwrap(),
+        InterpretOutcome::Returned(5)
+    );
+}
+
+#[test]
 fn open_selects_the_mode_by_the_kind_of_the_argument() {
     let tree = Tree::new();
     for argument in [tree.dir.path().to_owned(), tree.path("project.bs")] {

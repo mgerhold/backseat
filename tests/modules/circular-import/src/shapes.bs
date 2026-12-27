@@ -1,0 +1,19 @@
+import census::count;
+
+export class Point {
+    x: I32;
+
+    comptime {
+        inject(`{
+            function seen() ~> I32 {
+                $(field_count(Self))
+            }
+        }`);
+    }
+
+    y: I32;
+}
+
+export function total() ~> I32 {
+    count()
+}
