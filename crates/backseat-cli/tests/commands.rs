@@ -277,13 +277,30 @@ fn build_reports_an_unresolved_extern_function_as_linking_failure() {
 }
 
 #[test]
-fn build_derives_default_output_in_working_directory() {
+fn build_writes_default_output_next_to_the_source_file() {
+    // Decision 0025 §2 (owner R8.6): not into the working directory.
     let workspace = Workspace::new();
-    std::fs::create_dir(workspace.path("src")).unwrap();
-    std::fs::write(workspace.path("src/answer.bs"), REFERENCE_PROGRAM).unwrap();
-    assert_silent_success(&workspace.backseat(&["build", "src/answer.bs"]));
-    assert_eq!(workspace.files(), ["answer", "src"]);
-    assert_eq!(run(&workspace.path("answer")).code(), Some(42));
+    std::fs::create_dir(workspace.path("examples")).unwrap();
+    std::fs::write(workspace.path("examples/answer.bs"), REFERENCE_PROGRAM).unwrap();
+    assert_silent_success(&workspace.backseat(&["build", "examples/answer.bs"]));
+    assert_eq!(workspace.files(), ["examples"]);
+    assert_eq!(run(&workspace.path("examples/answer")).code(), Some(42));
+}
+
+#[test]
+fn build_rejects_a_default_output_that_is_a_directory() {
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    std::fs::create_dir(workspace.path("answer")).unwrap();
+    let output = workspace.backseat(&["build", "answer.bs"]);
+    assert_eq!(
+        assert_failure(
+            &output,
+            "E0030",
+            "the output path answer is an existing directory"
+        ),
+        "[E0030] Error: the output path answer is an existing directory\n  Help: choose the \
+         output path with `-o`\n"
+    );
 }
 
 #[test]
@@ -698,8 +715,8 @@ fn input_without_bs_extension_is_an_error() {
         let output = workspace.backseat(&[command, "answer.txt"]);
         assert_eq!(
             assert_failure(&output, "E0026", "answer.txt"),
-            "[E0026] Error: expected a Backseat source file with the extension `.bs`, found \
-             `answer.txt`\n"
+            "[E0026] Error: expected a Backseat source file with the extension `.bs` or a project \
+             directory, found `answer.txt`\n"
         );
     }
     assert_eq!(workspace.files(), ["answer.txt"]);
@@ -708,11 +725,19 @@ fn input_without_bs_extension_is_an_error() {
 #[test]
 fn unreadable_input_is_an_error() {
     let workspace = Workspace::new();
+    std::os::unix::fs::symlink(workspace.path("missing.bs"), workspace.path("dangling.bs"))
+        .unwrap();
+    assert_failure(
+        &workspace.backseat(&["check", "dangling.bs"]),
+        "E0027",
+        "cannot read the source file dangling.bs",
+    );
+    // A directory is a project, whatever its name (decision 0025 §2).
     std::fs::create_dir(workspace.path("dir.bs")).unwrap();
     assert_failure(
         &workspace.backseat(&["check", "dir.bs"]),
-        "E0027",
-        "cannot read the source file dir.bs",
+        "E0062",
+        "no `project.bs` found in `dir.bs`",
     );
     std::fs::write(workspace.path("binary.bs"), [0xff, 0xfe]).unwrap();
     assert_failure(
@@ -764,9 +789,7 @@ fn color_never_and_auto_without_terminal_do_not_color() {
 fn usage_errors_exit_with_status_2() {
     let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
     for args in [
-        &["check"][..],
-        &["build"],
-        &["check", "answer.bs", "extra.bs"],
+        &["check", "answer.bs", "extra.bs"][..],
         &["build", "answer.bs", "-o"],
         &["build", "answer.bs", "--output"],
         &["check", "answer.bs", "-o", "out"],
@@ -798,7 +821,13 @@ fn help_documents_commands_options_and_exit_statuses() {
         let output = workspace.backseat(&[command, "--help"]);
         assert_eq!(output.status.code(), Some(0));
         let help = stdout(&output);
-        for expected in ["<FILE>", "--color", "NO_COLOR", "Exit status:"] {
+        for expected in [
+            "[PATH]",
+            "project directory",
+            "--color",
+            "NO_COLOR",
+            "Exit status:",
+        ] {
             assert!(help.contains(expected), "missing `{expected}`:\n{help}");
         }
     }

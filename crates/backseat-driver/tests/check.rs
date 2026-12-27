@@ -296,7 +296,7 @@ fn input_without_bs_extension_is_rejected() {
         assert_eq!(
             error.to_string(),
             format!(
-                "expected a Backseat source file with the extension `.bs`, found `{}`",
+                "expected a Backseat source file with the extension `.bs` or a project directory, found `{}`",
                 path.display()
             )
         );
@@ -312,6 +312,6 @@ fn relative_path_is_reported_as_given() {
 
     assert_eq!(
         error.to_string(),
-        "expected a Backseat source file with the extension `.bs`, found `tests/prog.txt`"
+        "expected a Backseat source file with the extension `.bs` or a project directory, found `tests/prog.txt`"
     );
 }

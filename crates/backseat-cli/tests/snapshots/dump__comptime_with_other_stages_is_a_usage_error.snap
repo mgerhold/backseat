@@ -4,6 +4,6 @@ expression: stderr(&output)
 ---
 error: the argument '--comptime' cannot be used with the stage 'llvm-ir'
 
-Usage: backseat dump [OPTIONS] <STAGE> <FILE>
+Usage: backseat dump [OPTIONS] <STAGE> [PATH]
 
 For more information, try '--help'.

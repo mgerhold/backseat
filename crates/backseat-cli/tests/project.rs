@@ -1,0 +1,366 @@
+//! Tests of `backseat check`, `build`, `dump` and `fmt` on projects that run the built
+//! executable (decision 0025-modules-imports-and-the-scheduler, §1–§4, §11, §12, §17, §18).
+//!
+//! Every test works in a fresh temporary directory, which is the working directory of the
+//! executable, and names the project by a relative path (or by none), so diagnostics show stable
+//! file names. Building needs `clang` and `ld.lld` on `PATH` and `BACKSEAT_MUSL_DIR`, as
+//! provided by the Nix dev shell.
+#![cfg(test)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use tempfile::TempDir;
+
+/// Exit status for compile errors and I/O errors.
+const EXIT_FAILURE: i32 = 1;
+
+/// A valid project `shapes_demo`: `main` imports `count` from `census`.
+const VALID: &[(&str, &str)] = &[
+    ("shapes_demo/project.bs", "project shapes_demo;\n"),
+    (
+        "shapes_demo/src/main.bs",
+        "import census::count;\n\nfunction main() ~> I32 {\n    count()\n}\n",
+    ),
+    (
+        "shapes_demo/src/census.bs",
+        "export function count() ~> I32 {\n    42\n}\n",
+    ),
+];
+
+/// A project with diagnostics in every place: an invalid module name (`E0064`), `project.bs`
+/// (`E0063`), a syntax error in `census` and an import of a function that `census` does not
+/// export, whose secondary label is in `census.bs`.
+const ERRONEOUS: &[(&str, &str)] = &[
+    ("shapes_demo/project.bs", "project shapes_demo; extra\n"),
+    ("shapes_demo/src/Bad.bs", ""),
+    (
+        "shapes_demo/src/main.bs",
+        "import census::helper;\n\nfunction main() ~> I32 {\n    helper()\n}\n",
+    ),
+    (
+        "shapes_demo/src/census.bs",
+        "function helper() ~> I32 {\n    1 2\n}\n",
+    ),
+];
+
+/// A temporary working directory for the `backseat` executable.
+struct Workspace {
+    /// The directory; removed when the workspace is dropped.
+    dir: TempDir,
+}
+
+impl Workspace {
+    /// Creates a workspace with the files `files` (relative path and contents).
+    fn with_files(files: &[(&str, &str)]) -> Self {
+        let workspace = Self {
+            dir: TempDir::new().unwrap(),
+        };
+        for (name, text) in files {
+            workspace.write(name, text);
+        }
+        workspace
+    }
+
+    /// Writes the file `name` with `text`, creating its directories.
+    fn write(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// The path `name` in the workspace.
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// The contents of the file `name`.
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path(name)).unwrap()
+    }
+
+    /// Runs `backseat` with `args` in the directory `cwd` of the workspace, without color and
+    /// with the linker variables removed.
+    fn backseat_in(&self, cwd: &str, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_backseat"))
+            .args(args)
+            .current_dir(self.path(cwd))
+            .env_remove("BACKSEAT_LINKER")
+            .env_remove("BACKSEAT_LLD")
+            .env_remove("NO_COLOR")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// Runs `backseat` with `args` in the workspace.
+    fn backseat(&self, args: &[&str]) -> Output {
+        self.backseat_in("", args)
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+/// Asserts that `output` succeeded and printed nothing.
+fn assert_silent_success(output: &Output) {
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
+    assert_eq!(stdout(output), "");
+    assert_eq!(stderr(output), "");
+}
+
+/// Asserts that `output` failed with exit status 1 and printed nothing to stdout, and returns
+/// stderr.
+fn assert_failure(output: &Output) -> String {
+    assert_eq!(
+        output.status.code(),
+        Some(EXIT_FAILURE),
+        "{}",
+        stderr(output)
+    );
+    assert_eq!(stdout(output), "");
+    stderr(output)
+}
+
+/// Runs `executable` and returns its exit code.
+fn run(executable: &Path) -> Option<i32> {
+    Command::new(executable)
+        .stdin(Stdio::null())
+        .status()
+        .unwrap()
+        .code()
+}
+
+#[test]
+fn check_accepts_a_valid_project_by_directory_by_project_bs_and_without_argument() {
+    let workspace = Workspace::with_files(VALID);
+    assert_silent_success(&workspace.backseat(&["check", "shapes_demo"]));
+    assert_silent_success(&workspace.backseat(&["check", "shapes_demo/project.bs"]));
+    assert_silent_success(&workspace.backseat_in("shapes_demo", &["check"]));
+    assert_silent_success(&workspace.backseat_in("shapes_demo", &["check", "."]));
+}
+
+#[test]
+fn check_of_a_project_renders_diagnostics_in_order_across_files() {
+    let workspace = Workspace::with_files(ERRONEOUS);
+    let error = assert_failure(&workspace.backseat(&["check", "shapes_demo"]));
+    assert!(
+        error.ends_with("Error: could not compile `shapes_demo` due to 4 errors\n"),
+        "{error}"
+    );
+    insta::assert_snapshot!(error);
+    // `build` reports the same and writes nothing.
+    let build = assert_failure(&workspace.backseat(&["build", "shapes_demo"]));
+    assert_eq!(build, error);
+    assert!(!workspace.path("shapes_demo/build").exists());
+}
+
+#[test]
+fn display_names_follow_the_path_as_reached_from_the_argument() {
+    let workspace = Workspace::with_files(ERRONEOUS);
+    let without_argument = assert_failure(&workspace.backseat_in("shapes_demo", &["check"]));
+    assert!(
+        without_argument.contains("─[ src/main.bs:"),
+        "{without_argument}"
+    );
+    assert!(
+        without_argument.contains("─[ project.bs:"),
+        "{without_argument}"
+    );
+    let dot = assert_failure(&workspace.backseat_in("shapes_demo", &["check", "."]));
+    assert!(dot.contains("─[ ./src/main.bs:"), "{dot}");
+    let named = assert_failure(&workspace.backseat(&["check", "shapes_demo/project.bs"]));
+    assert!(named.contains("─[ shapes_demo/src/main.bs:"), "{named}");
+}
+
+#[test]
+fn a_project_without_a_name_is_summarized_by_its_directory() {
+    let workspace = Workspace::with_files(VALID);
+    workspace.write("shapes_demo/project.bs", "// no declaration\n");
+    let error = assert_failure(&workspace.backseat(&["check", "shapes_demo"]));
+    insta::assert_snapshot!(error);
+    let error = assert_failure(&workspace.backseat_in("shapes_demo", &["build"]));
+    assert!(
+        error.ends_with("Error: could not compile `.` due to 1 error\n"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_directory_without_project_bs_is_e0062() {
+    let workspace = Workspace::with_files(&[("empty/README.md", "")]);
+    for command in ["check", "build"] {
+        assert_eq!(
+            assert_failure(&workspace.backseat(&[command, "empty"])),
+            "[E0062] Error: no `project.bs` found in `empty`\n  Note: a project is a directory \
+             with `project.bs` and its modules in `src/`\n"
+        );
+        assert_eq!(
+            assert_failure(&workspace.backseat(&[command])),
+            "[E0062] Error: no `project.bs` found in the current directory\n  Help: pass a source \
+             file, for example `backseat check main.bs`\n  Note: a project is a directory with \
+             `project.bs` and its modules in `src/`\n"
+        );
+    }
+    assert_eq!(
+        assert_failure(&workspace.backseat(&["dump", "tokens"])),
+        "[E0062] Error: no `project.bs` found in the current directory\n  Help: pass a source \
+         file, for example `backseat check main.bs`\n  Note: a project is a directory with \
+         `project.bs` and its modules in `src/`\n"
+    );
+}
+
+#[test]
+fn build_of_a_project_writes_build_name_by_default_and_to_output_with_o() {
+    let workspace = Workspace::with_files(VALID);
+    assert_silent_success(&workspace.backseat(&["build", "shapes_demo"]));
+    assert_eq!(
+        run(&workspace.path("shapes_demo/build/shapes_demo")),
+        Some(42)
+    );
+
+    assert_silent_success(&workspace.backseat_in("shapes_demo", &["build"]));
+    assert_silent_success(&workspace.backseat(&["build", "shapes_demo", "-o", "demo"]));
+    assert_eq!(run(&workspace.path("demo")), Some(42));
+}
+
+#[test]
+fn build_of_a_project_rejects_invalid_output_paths() {
+    let workspace = Workspace::with_files(VALID);
+    workspace.write("shapes_demo/build", "");
+    assert_eq!(
+        assert_failure(&workspace.backseat(&["build", "shapes_demo"])),
+        "[E0030] Error: the build directory shapes_demo/build is a file\n  Help: choose the \
+         output path with `-o`\n"
+    );
+    assert_eq!(
+        assert_failure(&workspace.backseat(&[
+            "build",
+            "shapes_demo",
+            "-o",
+            "shapes_demo/src/census.bs"
+        ])),
+        "[E0030] Error: the output path shapes_demo/src/census.bs is a source file of the \
+         project; specify a different output path\n"
+    );
+    assert_eq!(
+        workspace.read("shapes_demo/src/census.bs"),
+        "export function count() ~> I32 {\n    42\n}\n"
+    );
+}
+
+#[test]
+fn dump_of_a_project_prints_every_file_under_a_heading() {
+    let workspace = Workspace::with_files(VALID);
+    for stage in ["tokens", "cst", "ast"] {
+        let output = workspace.backseat(&["dump", stage, "shapes_demo"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+        insta::assert_snapshot!(format!("dump_{stage}"), stdout(&output));
+    }
+}
+
+#[test]
+fn dump_of_a_project_with_errors_shows_the_diagnostics_of_the_stage() {
+    let workspace = Workspace::with_files(ERRONEOUS);
+    let output = workspace.backseat(&["dump", "cst", "shapes_demo"]);
+    let error = assert_failure_with_dump(&output);
+    assert!(
+        error.starts_with("[E0064] Error: the file name `Bad.bs`"),
+        "{error}"
+    );
+    assert!(
+        error.ends_with("Error: could not compile `shapes_demo` due to 3 errors\n"),
+        "{error}"
+    );
+    let output = workspace.backseat(&["dump", "bir", "shapes_demo"]);
+    assert!(assert_failure(&output).ends_with("due to 4 errors\n"));
+}
+
+/// Asserts that `output` failed with exit status 1 after printing a dump, and returns stderr.
+fn assert_failure_with_dump(output: &Output) -> String {
+    assert_eq!(
+        output.status.code(),
+        Some(EXIT_FAILURE),
+        "{}",
+        stderr(output)
+    );
+    assert!(stdout(output).starts_with("// project file (project.bs)\n"));
+    stderr(output)
+}
+
+/// An unformatted project: `project.bs`, two modules and a module with an invalid name.
+const UNFORMATTED: &[(&str, &str)] = &[
+    ("demo/project.bs", "project   demo ;\n"),
+    ("demo/src/main.bs", "function main()~>I32{0}\n"),
+    ("demo/src/util.bs", "function util()~>I32{1}\n"),
+    ("single.bs", "function single()~>I32{2}\n"),
+];
+
+#[test]
+fn fmt_formats_project_bs_and_every_module() {
+    let workspace = Workspace::with_files(UNFORMATTED);
+    assert_silent_success(&workspace.backseat(&["fmt", "demo"]));
+    assert_eq!(workspace.read("demo/project.bs"), "project demo;\n");
+    assert_eq!(
+        workspace.read("demo/src/main.bs"),
+        "function main() ~> I32 {\n    0\n}\n"
+    );
+    assert_eq!(
+        workspace.read("demo/src/util.bs"),
+        "function util() ~> I32 {\n    1\n}\n"
+    );
+    assert_eq!(workspace.read("single.bs"), "function single()~>I32{2}\n");
+
+    // Without an argument, the project in the current directory.
+    let workspace = Workspace::with_files(UNFORMATTED);
+    assert_silent_success(&workspace.backseat_in("demo", &["fmt"]));
+    assert_eq!(workspace.read("demo/project.bs"), "project demo;\n");
+}
+
+#[test]
+fn fmt_formats_a_file_named_by_several_arguments_once() {
+    let workspace = Workspace::with_files(UNFORMATTED);
+    let output = workspace.backseat(&[
+        "fmt",
+        "--check",
+        "demo",
+        "demo/project.bs",
+        "demo/src/main.bs",
+        "./demo/src/util.bs",
+        "single.bs",
+    ]);
+    assert_eq!(
+        assert_failure(&output),
+        "[E0035] Error: `demo/project.bs` would be reformatted\n\
+         [E0035] Error: `demo/src/main.bs` would be reformatted\n\
+         [E0035] Error: `demo/src/util.bs` would be reformatted\n\
+         [E0035] Error: `single.bs` would be reformatted\n"
+    );
+}
+
+#[test]
+fn fmt_reports_left_out_files_and_missing_project_files() {
+    let workspace = Workspace::with_files(UNFORMATTED);
+    workspace.write("demo/src/My-Util.bs", "function x()~>I32{3}\n");
+    workspace.write("empty/README.md", "");
+    let output = workspace.backseat(&["fmt", "demo", "empty"]);
+    assert_eq!(
+        assert_failure(&output),
+        "[E0064] Error: the file name `My-Util.bs` is not a valid module name\n  Help: rename \
+         it to `my_Util.bs`\n  Note: `My-Util` is not an identifier\n\
+         [E0062] Error: no `project.bs` found in `empty`\n  Note: a project is a directory with \
+         `project.bs` and its modules in `src/`\n"
+    );
+    // The valid files are formatted; the left-out one is not.
+    assert_eq!(workspace.read("demo/project.bs"), "project demo;\n");
+    assert_eq!(
+        workspace.read("demo/src/My-Util.bs"),
+        "function x()~>I32{3}\n"
+    );
+}

@@ -1104,12 +1104,29 @@ fn existing_output_is_replaced() {
 }
 
 #[test]
-fn default_output_path_is_derived_from_source_name() {
-    // A missing linker keeps the build from writing the default output `./answer` into the
-    // working directory; the failure happens after the output path was derived and checked.
+fn default_output_is_next_to_the_source_file() {
+    // Decision 0025 §2 (owner R8.6): the default output of a single file is its stem next to it,
+    // not in the working directory.
     let project = Project::new("answer.bs", REFERENCE_PROGRAM);
     let options = BuildOptions {
-        lld: Lld::new(project.path("no-such-linker")),
+        output: None,
+        ..project.options(PathBuf::new())
+    };
+
+    let outcome = project.build(&options).unwrap();
+
+    let output = project.path("answer");
+    assert_eq!(outcome, BuildOutcome::Executable(output.clone()));
+    assert_eq!(project.files(), ["answer", "answer.bs"]);
+    assert_eq!(run(&output).code(), Some(42));
+    project.assert_temp_root_empty();
+}
+
+#[test]
+fn a_default_output_that_is_a_directory_is_rejected() {
+    let project = Project::new("answer.bs", REFERENCE_PROGRAM);
+    std::fs::create_dir(project.path("answer")).unwrap();
+    let options = BuildOptions {
         output: None,
         ..project.options(PathBuf::new())
     };
@@ -1117,10 +1134,230 @@ fn default_output_path_is_derived_from_source_name() {
     let error = project.build(&options).unwrap_err();
 
     assert!(
-        matches!(error, DriverError::LldNotFound { .. }),
+        matches!(&error, DriverError::OutputIsDirectory { path } if *path == project.path("answer")),
         "{error:?}"
     );
+    assert_eq!(error.code().as_str(), "E0030");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the output path {} is an existing directory",
+            project.path("answer").display()
+        )
+    );
+    assert_eq!(error.help(), Some("choose the output path with `-o`"));
     project.assert_temp_root_empty();
+}
+
+/// A project directory with `project.bs` (`project demo;`) and the modules `src/main.bs`, which
+/// calls `helper::answer`, and `src/helper.bs`; and the root of the driver's temporary
+/// directories.
+struct ProjectTree {
+    /// The project directory.
+    dir: TempDir,
+    /// The directory passed as [`BuildOptions::temp_root`].
+    temp_root: TempDir,
+}
+
+impl ProjectTree {
+    /// Creates the project.
+    fn new() -> Self {
+        let tree = Self {
+            dir: TempDir::new().unwrap(),
+            temp_root: TempDir::new().unwrap(),
+        };
+        tree.write("project.bs", "project demo;\n");
+        tree.write(
+            "src/main.bs",
+            "import helper::answer;\n\nfunction main() ~> I32 {\n    answer()\n}\n",
+        );
+        tree.write(
+            "src/helper.bs",
+            "export function answer() ~> I32 {\n    42\n}\n",
+        );
+        tree
+    }
+
+    /// The path `relative` in the project directory.
+    fn path(&self, relative: &str) -> PathBuf {
+        self.dir.path().join(relative)
+    }
+
+    /// Writes the file `relative` with `text`, creating its directories.
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.path(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// The build options with the output `output` (`None` for the default).
+    fn options(&self, output: Option<PathBuf>) -> BuildOptions {
+        BuildOptions {
+            output,
+            temp_root: Some(self.temp_root.path().to_owned()),
+            ..default_options()
+        }
+    }
+
+    /// Loads the project and builds it with `options`.
+    fn build(&self, options: &BuildOptions) -> Result<BuildOutcome, DriverError> {
+        Compilation::load_project(self.dir.path())
+            .unwrap()
+            .build(options)
+    }
+}
+
+#[test]
+fn a_project_is_built_into_build_named_by_the_project() {
+    let tree = ProjectTree::new();
+
+    let outcome = tree.build(&tree.options(None)).unwrap();
+
+    let output = tree.path("build/demo");
+    assert_eq!(outcome, BuildOutcome::Executable(output.clone()));
+    assert_eq!(run(&output).code(), Some(42));
+    // An existing `build/` is used as it is.
+    std::fs::remove_file(&output).unwrap();
+    tree.build(&tree.options(None)).unwrap();
+    assert_eq!(run(&output).code(), Some(42));
+}
+
+#[test]
+fn a_project_with_an_output_option_writes_there_only() {
+    let tree = ProjectTree::new();
+    let output = tree.path("program");
+
+    let outcome = tree.build(&tree.options(Some(output.clone()))).unwrap();
+
+    assert_eq!(outcome, BuildOutcome::Executable(output.clone()));
+    assert_eq!(run(&output).code(), Some(42));
+    assert!(!tree.path("build").exists());
+}
+
+#[test]
+fn a_project_names_its_llvm_module_after_the_project() {
+    let tree = ProjectTree::new();
+    let compilation = Compilation::load_project(tree.dir.path()).unwrap();
+    let DumpOutcome::Text(llvm_ir) = compilation
+        .dump(DumpStage::LlvmIr, Target::x86_64_unknown_linux_musl())
+        .unwrap()
+    else {
+        panic!("no LLVM IR");
+    };
+    assert!(llvm_ir.starts_with("; ModuleID = 'demo'\n"), "{llvm_ir}");
+}
+
+#[test]
+fn invalid_output_paths_of_a_project_are_rejected() {
+    // `build` that is a file.
+    let tree = ProjectTree::new();
+    tree.write("build", "");
+    let error = tree.build(&tree.options(None)).unwrap_err();
+    assert!(
+        matches!(&error, DriverError::BuildDirectoryIsFile { path } if *path == tree.path("build")),
+        "{error:?}"
+    );
+    assert_eq!(error.code().as_str(), "E0030");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the build directory {} is a file",
+            tree.path("build").display()
+        )
+    );
+    assert_eq!(error.help(), Some("choose the output path with `-o`"));
+
+    // `build/demo` that is a directory.
+    let tree = ProjectTree::new();
+    std::fs::create_dir_all(tree.path("build/demo")).unwrap();
+    let error = tree.build(&tree.options(None)).unwrap_err();
+    assert!(
+        matches!(&error, DriverError::OutputIsDirectory { path } if *path == tree.path("build/demo")),
+        "{error:?}"
+    );
+    assert_eq!(error.help(), Some("choose the output path with `-o`"));
+
+    // `project.bs` or a module as the output.
+    let tree = ProjectTree::new();
+    for relative in ["project.bs", "src/helper.bs"] {
+        let output = tree.path(relative);
+        let error = tree.build(&tree.options(Some(output.clone()))).unwrap_err();
+        assert!(
+            matches!(&error, DriverError::OutputIsProjectFile { path } if *path == output),
+            "{error:?}"
+        );
+        assert_eq!(error.code().as_str(), "E0030");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the output path {} is a source file of the project; specify a different output \
+                 path",
+                output.display()
+            )
+        );
+        assert_eq!(error.help(), None);
+    }
+    assert_eq!(
+        std::fs::read_to_string(tree.path("project.bs")).unwrap(),
+        "project demo;\n"
+    );
+}
+
+#[test]
+fn a_build_directory_that_cannot_be_created_is_e0030() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tree = ProjectTree::new();
+    let locked = tree.path("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("project.bs"), "project demo;\n").unwrap();
+    std::fs::create_dir(locked.join("src")).unwrap();
+    std::fs::write(
+        locked.join("src/main.bs"),
+        "function main() ~> I32 {\n    0\n}\n",
+    )
+    .unwrap();
+    let compilation = Compilation::load_project(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = locked.join("probe");
+    if std::fs::write(&probe, "").is_ok() {
+        // The tests run with privileges that ignore permissions.
+        std::fs::remove_file(probe).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let error = compilation.build(&tree.options(None)).unwrap_err();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(&error, DriverError::CreateBuildDirectory { path, .. } if *path == locked.join("build")),
+        "{error:?}"
+    );
+    assert_eq!(error.code().as_str(), "E0030");
+    assert!(
+        error.to_string().starts_with(&format!(
+            "cannot create the build directory {}: ",
+            locked.join("build").display()
+        )),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_project_with_errors_writes_nothing() {
+    let tree = ProjectTree::new();
+    tree.write("src/Bad.bs", "");
+    let outcome = tree.build(&tree.options(None)).unwrap();
+    assert_eq!(outcome, BuildOutcome::HasErrors);
+    assert!(!tree.path("build").exists());
+
+    let tree = ProjectTree::new();
+    tree.write("project.bs", "// no declaration\n");
+    let compilation = Compilation::load_project(tree.dir.path()).unwrap();
+    assert_eq!(compilation.project_name(), None);
+    assert_eq!(
+        compilation.build(&tree.options(None)).unwrap(),
+        BuildOutcome::HasErrors
+    );
+    assert!(!tree.path("build").exists());
 }
 
 #[test]

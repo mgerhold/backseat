@@ -14,6 +14,8 @@ backseat-base = { path = "../backseat-base" }
 backseat-codegen-llvm = { path = "../backseat-codegen-llvm" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
 backseat-ir = { path = "../backseat-ir" }
+# Loading projects (decision 0028 §2): the project file, the walk of `src/` and the project input.
+backseat-project = { path = "../backseat-project" }
 backseat-sema = { path = "../backseat-sema" }
 backseat-syntax = { path = "../backseat-syntax" }
 tempfile.workspace = true

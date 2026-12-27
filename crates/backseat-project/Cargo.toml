@@ -1,0 +1,27 @@
+[package]
+name = "backseat-project"
+description = "Project loading of the Backseat toolchain: the project file, the walk of `src/`, module names and the project input of the semantic database, without LLVM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+backseat-ast = { path = "../backseat-ast" }
+backseat-base = { path = "../backseat-base" }
+backseat-diagnostics = { path = "../backseat-diagnostics" }
+# The project input of the database (`Project`, `ProjectModule`), which the loader builds
+# (owner, #388).
+backseat-sema = { path = "../backseat-sema" }
+backseat-syntax = { path = "../backseat-syntax" }
+thiserror.workspace = true
+# The NFC check of module names (decision 0025 §4); the same version as in `backseat-syntax`.
+unicode-normalization = "0.1.26"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

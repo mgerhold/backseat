@@ -86,21 +86,25 @@ impl Cli {
 /// The subcommands of `backseat`.
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Analyze a source file and report its diagnostics, without generating code.
+    /// Analyze a source file or a project and report its diagnostics, without generating code.
     #[command(after_help = EXIT_STATUS_HELP)]
     Check(CheckArgs),
-    /// Compile and link a source file into a native executable.
+    /// Compile and link a source file or a project into a native executable.
     ///
-    /// Prints nothing on success except warnings.
+    /// The executable goes to `<project directory>/build/<name>` for a project and next to the
+    /// source file, without `.bs`, for a single file, unless `-o` names another path. Prints
+    /// nothing on success except warnings.
     #[command(after_help = EXIT_STATUS_HELP)]
     Build(BuildArgs),
-    /// (internal) Print an intermediate representation of a source file for debugging.
+    /// (internal) Print an intermediate representation of a source file or a project for
+    /// debugging.
     ///
     /// The dump goes to stdout; its format is not a stable interface. Only the diagnostics of the
     /// stage are shown on stderr and decide the exit status: lexical for tokens, lexical and
     /// syntax for CST and AST, all for BIR and LLVM IR. Tokens, CST and AST are printed also for
-    /// a file with errors (exit status 1); BIR and LLVM IR need a file without errors. With
-    /// `--comptime`, the BIR is followed by the compile-time evaluation units.
+    /// a program with errors (exit status 1); BIR and LLVM IR need a program without errors. With
+    /// `--comptime`, the BIR is followed by the compile-time evaluation units. For a project,
+    /// tokens and CST start with `project.bs`, and every module follows under a heading.
     #[command(after_help = EXIT_STATUS_HELP)]
     Dump(DumpArgs),
     /// Start the language server, which speaks the Language Server Protocol over stdin and
@@ -109,10 +113,12 @@ pub(crate) enum Command {
     /// Writes nothing but protocol messages to stdout.
     #[command(after_help = LSP_EXIT_STATUS_HELP)]
     Lsp(LspArgs),
-    /// Format source files in place (rules: decision record 0008).
+    /// Format source files and projects in place (rules: decision record 0008).
     ///
-    /// A file is rewritten only if its text changes. In a file with syntax errors, only the
-    /// functions without errors are formatted; the errors are reported and the exit status is 1.
+    /// A directory or a `project.bs` formats `project.bs` and every module of the project;
+    /// without a path, the project in the current directory. A file is rewritten only if its
+    /// text changes. In a file with syntax errors, only the functions without errors are
+    /// formatted; the errors are reported and the exit status is 1.
     #[command(after_help = EXIT_STATUS_HELP)]
     Fmt(FmtArgs),
 }
@@ -120,9 +126,10 @@ pub(crate) enum Command {
 /// The arguments of `backseat fmt`.
 #[derive(Debug, Args)]
 pub(crate) struct FmtArgs {
-    /// The Backseat source files (extension `.bs`).
-    #[arg(value_name = "FILE", required = true)]
-    pub(crate) files: Vec<PathBuf>,
+    /// The Backseat source files (extension `.bs`), project directories or `project.bs` files
+    /// [default: the project in the current directory].
+    #[arg(value_name = "PATH")]
+    pub(crate) paths: Vec<PathBuf>,
 
     /// Write nothing; report every file that would be reformatted and exit with status 1 if
     /// there is one.
@@ -133,20 +140,23 @@ pub(crate) struct FmtArgs {
 /// The arguments of `backseat check`.
 #[derive(Debug, Args)]
 pub(crate) struct CheckArgs {
-    /// The Backseat source file (extension `.bs`).
-    #[arg(value_name = "FILE")]
-    pub(crate) file: PathBuf,
+    /// A Backseat source file (extension `.bs`), a project directory or its `project.bs`
+    /// [default: the project in the current directory]
+    #[arg(value_name = "PATH")]
+    pub(crate) path: Option<PathBuf>,
 }
 
 /// The arguments of `backseat build`.
 #[derive(Debug, Args)]
 pub(crate) struct BuildArgs {
-    /// The Backseat source file (extension `.bs`).
-    #[arg(value_name = "FILE")]
-    pub(crate) file: PathBuf,
+    /// A Backseat source file (extension `.bs`), a project directory or its `project.bs`
+    /// [default: the project in the current directory]
+    #[arg(value_name = "PATH")]
+    pub(crate) path: Option<PathBuf>,
 
-    /// The path of the executable, relative to the working directory [default: the file name
-    /// without `.bs`, in the working directory].
+    /// The path of the executable, relative to the working directory [default: the project's
+    /// name in the directory `build` of the project, or the file name without `.bs` next to the
+    /// source file].
     #[arg(short, long, value_name = "PATH")]
     pub(crate) output: Option<PathBuf>,
 
@@ -165,9 +175,10 @@ pub(crate) struct DumpArgs {
     #[arg(value_enum, value_name = "STAGE")]
     pub(crate) stage: DumpStage,
 
-    /// The Backseat source file (extension `.bs`).
-    #[arg(value_name = "FILE")]
-    pub(crate) file: PathBuf,
+    /// A Backseat source file (extension `.bs`), a project directory or its `project.bs`
+    /// [default: the project in the current directory]
+    #[arg(value_name = "PATH")]
+    pub(crate) path: Option<PathBuf>,
 
     /// Also print the compile-time evaluation units after the BIR, in source order (only with
     /// the stage `bir`).
@@ -259,7 +270,7 @@ mod tests {
                 panic!("not a dump command: {cli:?}");
             };
             assert_eq!(args.stage, stage);
-            assert_eq!(args.file, PathBuf::from("a.bs"));
+            assert_eq!(args.path, Some(PathBuf::from("a.bs")));
         }
     }
 

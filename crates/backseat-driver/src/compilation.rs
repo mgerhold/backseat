@@ -1,16 +1,22 @@
-//! The compilation of one source file: loading and analysis ([`Compilation::load`]), building
-//! an executable ([`Compilation::build`]) and dumping its intermediate representations
+//! The compilation of one source file or one project: loading and analysis
+//! ([`Compilation::load`], [`Compilation::load_project`], [`Compilation::open`]), building an
+//! executable ([`Compilation::build`]) and dumping its intermediate representations
 //! ([`Compilation::dump`]).
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use backseat_base::{FileId, LineIndex, SourceMap, Target};
+use backseat_ast::{ComptimeBlockId, ModuleDisplay};
+use backseat_base::{FileId, LineIndex, ModulePath, SourceMap, Target};
 use backseat_codegen_llvm::{LlvmContext, lower_program};
-use backseat_diagnostics::Diagnostic;
+use backseat_diagnostics::{Diagnostic, Severity};
 use backseat_ir::Program;
+use backseat_project::{Input, LoadedModule, LoadedProject, ProjectDirectory, ProjectFiles};
 use backseat_sema::{
     CheckedBir, Database, Definition, Environment, EvaluationErrorKind, ExecutionPolicy,
     InterpretError, Refusal, Value,
@@ -23,36 +29,54 @@ use crate::error::{DriverError, InternalError};
 use crate::interpret::{InterpretOutcome, extern_function_name, failure_message};
 use crate::link::link;
 
-/// The extension of Backseat source files, without the dot.
-const SOURCE_EXTENSION: &str = "bs";
-
 /// The prefix of the temporary directories that hold object files.
 const TEMP_DIR_PREFIX: &str = "backseat-";
 
 /// The name of the object file in the temporary directory.
 const OBJECT_FILE_NAME: &str = "program.o";
 
-/// A loaded and analyzed source file.
+/// The name of the directory of a project that holds its default output (decision
+/// 0025-modules-imports-and-the-scheduler, §2).
+const BUILD_DIRECTORY_NAME: &str = "build";
+
+/// A loaded and analyzed source file or project.
 ///
-/// [`Compilation::load`] reads, parses and lowers the file and sets up the semantic database
-/// with the default [`ExecutionPolicy`], which
-/// [`set_execution_policy`](Self::set_execution_policy) replaces, and with the
-/// [`ProcessEnvironment`], which [`set_environment`](Self::set_environment) replaces; semantic
-/// analysis runs on demand (e.g. by [`diagnostics`](Self::diagnostics)). The
-/// compilation owns the [`SourceMap`] with the file, so that its diagnostics can be rendered
-/// (e.g. with `backseat_diagnostics::Renderer`).
+/// [`Compilation::load`] reads, parses and lowers one source file (single-file mode);
+/// [`Compilation::load_project`] and [`Compilation::load_project_in_memory`] load a project with
+/// `backseat-project`, and [`Compilation::open`] selects the mode by the kind of a command-line
+/// argument. Every constructor sets up the semantic database with the default
+/// [`ExecutionPolicy`], which [`set_execution_policy`](Self::set_execution_policy) replaces, and
+/// with the [`ProcessEnvironment`], which [`set_environment`](Self::set_environment) replaces;
+/// semantic analysis runs on demand (e.g. by [`diagnostics`](Self::diagnostics)). The
+/// compilation owns the [`SourceMap`] with every file, so that its diagnostics can be rendered
+/// (e.g. with `backseat_diagnostics::Renderer`). Both modes offer the same `check`, `build`,
+/// `dump` and `interpret_main`.
 #[derive(Debug)]
 pub struct Compilation {
-    /// The path of the source file, as given to [`Compilation::load`].
+    /// The path of the source file, as given to [`Compilation::load`], or the project
+    /// directory, as reached from the argument.
     path: PathBuf,
-    /// The source map that holds the file.
-    sources: SourceMap,
-    /// The ID of the file in `sources`.
-    file: FileId,
-    /// The CST and the syntax diagnostics of the file.
-    parse: Parse,
-    /// The semantic database whose input is the file.
+    /// The source file or the project's files.
+    input: CompilationInput,
+    /// The semantic database whose input is the file or the project.
     database: Database,
+    /// The load diagnostics of a project followed by the database's diagnostics, once computed
+    /// in the current revision; unused in single-file mode.
+    diagnostics: OnceCell<Vec<Diagnostic>>,
+}
+
+/// What a [`Compilation`] compiles.
+#[derive(Debug)]
+enum CompilationInput {
+    /// One source file.
+    SingleFile {
+        /// The source map that holds the file.
+        sources: SourceMap,
+        /// The CST and the syntax diagnostics of the file.
+        parse: Parse,
+    },
+    /// A project, with its files, their parses and its load diagnostics.
+    Project(Box<ProjectFiles>),
 }
 
 /// The result of [`Compilation::build`] for a program that could be compiled or that has errors.
@@ -113,10 +137,28 @@ pub enum DumpOutcome {
 }
 
 impl Compilation {
-    /// Reads the source file at `path`, parses it and lowers it to the AST.
+    /// Loads what the command-line argument `argument` names, selecting the mode by its kind
+    /// (decision 0025-modules-imports-and-the-scheduler, §2; `backseat_project::Input::select`):
+    /// a `.bs` file other than `project.bs` with [`load`](Self::load), a directory or a file
+    /// named exactly `project.bs` with [`load_project`](Self::load_project), and no argument as
+    /// the project in the current directory. Parent directories are never searched.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::NotBackseatSource`] (`E0026`) for any other path, and the errors of
+    /// [`load`](Self::load) or [`load_project`](Self::load_project).
+    pub fn open(argument: Option<&Path>) -> Result<Self, DriverError> {
+        match Input::select(argument)? {
+            Input::SourceFile(path) => Self::load(path),
+            Input::Project(directory) => Self::load_directory(&directory),
+        }
+    }
+
+    /// Reads the source file at `path`, parses it and lowers it to the AST (single-file mode).
     ///
     /// The path must have the extension `.bs`, exactly and case-sensitively (`answer.bs`, not
-    /// `answer.BS` or `answer`), so `check`, `build` and `dump` accept the same inputs.
+    /// `answer.BS` or `answer`), so `check`, `build` and `dump` accept the same inputs. A module
+    /// of a project passed directly is compiled alone, and its imports are `E0065`.
     ///
     /// The file is added to a new source map under its path as given (lossily converted to
     /// UTF-8), which is the name that rendered diagnostics show.
@@ -131,10 +173,7 @@ impl Compilation {
     /// - [`DriverError::Internal`] if parsing or AST lowering fails.
     pub fn load(path: impl Into<PathBuf>) -> Result<Self, DriverError> {
         let path = path.into();
-        if path
-            .extension()
-            .is_none_or(|extension| extension != SOURCE_EXTENSION)
-        {
+        if !backseat_project::has_source_extension(&path) {
             return Err(DriverError::NotBackseatSource { path });
         }
         let bytes = std::fs::read(&path).map_err(|source| DriverError::ReadInput {
@@ -153,11 +192,74 @@ impl Compilation {
         database.set_environment(Rc::new(ProcessEnvironment));
         Ok(Self {
             path,
-            sources,
-            file,
-            parse,
+            input: CompilationInput::SingleFile { sources, parse },
             database,
+            diagnostics: OnceCell::new(),
         })
+    }
+
+    /// Loads the project whose directory, or whose `project.bs`, is `path` (decision
+    /// 0025-modules-imports-and-the-scheduler, §1–§4, §11) with `backseat_project::load`, and
+    /// builds the database from its project input.
+    ///
+    /// The source map holds `project.bs` first, then the modules in module-path order, each named
+    /// by its path as reached from `path` (`demo/src/shapes.bs`). Invalid module names (`E0064`)
+    /// do not fail the load: they are the first [diagnostics](Self::diagnostics), and the other
+    /// modules are analyzed. A malformed `project.bs` does not fail it either.
+    ///
+    /// # Errors
+    ///
+    /// - [`DriverError::Project`] with `E0062` if the directory has no `project.bs`, or with
+    ///   `E0027` if a directory below `src/` cannot be read.
+    /// - [`DriverError::ReadInput`] (`E0027`) or [`DriverError::InvalidUtf8`] (`E0028`) for a
+    ///   file that cannot be read or is not valid UTF-8, naming it; nothing is analyzed then.
+    /// - [`DriverError::Source`] (`E0029`) for a file that is too large, or more files than the
+    ///   source map holds.
+    /// - [`DriverError::Internal`] if parsing or AST lowering fails.
+    pub fn load_project(path: impl Into<PathBuf>) -> Result<Self, DriverError> {
+        Self::load_directory(&ProjectDirectory::new(path))
+    }
+
+    /// Loads a project from memory, for tests and the IDE: the text of its `project.bs` and the
+    /// path and text of each module (`backseat_project::load_in_memory`), as if they were the
+    /// files of a project in `directory`, which only names them.
+    ///
+    /// The compilation is the one that [`load_project`](Self::load_project) gives for such a
+    /// directory on disk, with the same diagnostics, except that the default output path of
+    /// [`build`](Self::build) is below `directory`.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Source`] (`E0029`) for a text that is too large or more files than the
+    /// source map holds, and [`DriverError::Internal`] if parsing or AST lowering fails.
+    pub fn load_project_in_memory(
+        directory: impl Into<PathBuf>,
+        project_text: &str,
+        modules: impl IntoIterator<Item = (ModulePath, String)>,
+    ) -> Result<Self, DriverError> {
+        Ok(Self::from_loaded(backseat_project::load_in_memory(
+            directory,
+            project_text,
+            modules,
+        )?))
+    }
+
+    /// Loads the project in `directory` from disk.
+    fn load_directory(directory: &ProjectDirectory) -> Result<Self, DriverError> {
+        Ok(Self::from_loaded(backseat_project::load(directory)?))
+    }
+
+    /// The compilation of the loaded project `loaded`.
+    fn from_loaded(loaded: LoadedProject) -> Self {
+        let (input, files) = loaded.into_parts();
+        let mut database = Database::from_project(input);
+        database.set_environment(Rc::new(ProcessEnvironment));
+        Self {
+            path: files.directory().path().to_owned(),
+            input: CompilationInput::Project(Box::new(files)),
+            database,
+            diagnostics: OnceCell::new(),
+        }
     }
 
     /// Replaces the execution policy of the compile-time evaluations of checking, building and
@@ -184,6 +286,7 @@ impl Compilation {
     /// the [environment](Self::set_environment).
     pub fn set_execution_policy(&mut self, policy: ExecutionPolicy) {
         self.database.set_execution_policy(policy);
+        self.diagnostics = OnceCell::new();
     }
 
     /// Replaces the provider of the environment variables that compile-time code reads through
@@ -199,82 +302,161 @@ impl Compilation {
     /// query analyzes the file again and reads anew.
     pub fn set_environment(&mut self, environment: Rc<dyn Environment>) {
         self.database.set_environment(environment);
+        self.diagnostics = OnceCell::new();
     }
 
-    /// The path of the source file, as given to [`load`](Self::load).
+    /// The path of the source file, as given to [`load`](Self::load), or the project
+    /// directory as reached from the argument (empty for the current directory).
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// The source map that holds the file; the diagnostics' spans refer to it.
+    /// Whether the compilation is a project, not a single file.
     #[must_use]
-    pub const fn sources(&self) -> &SourceMap {
-        &self.sources
+    pub const fn is_project(&self) -> bool {
+        matches!(self.input, CompilationInput::Project(_))
     }
 
-    /// The ID of the source file in [`sources`](Self::sources).
+    /// The project's name from its `project` declaration, or `None` for a single file and for a
+    /// project without a valid declaration.
     #[must_use]
-    pub const fn file(&self) -> FileId {
-        self.file
+    pub fn project_name(&self) -> Option<&str> {
+        match &self.input {
+            CompilationInput::SingleFile { .. } => None,
+            CompilationInput::Project(files) => files.name(),
+        }
     }
 
-    /// The CST of the file and its syntax diagnostics.
+    /// The name of the compilation in the error summary (decision 0025 §1): the source file's
+    /// path as given, the project's name, or for a project without a name its directory as
+    /// reached from the argument (`.` for the current directory).
     #[must_use]
-    pub const fn parse(&self) -> &Parse {
-        &self.parse
+    pub fn display_name(&self) -> String {
+        match &self.input {
+            CompilationInput::SingleFile { .. } => self.path.display().to_string(),
+            CompilationInput::Project(files) => files
+                .name()
+                .map_or_else(|| files.directory().display_name(), str::to_owned),
+        }
     }
 
-    /// The semantic database whose input is the file.
+    /// The source map that holds the file, or `project.bs` and every module of the project; the
+    /// diagnostics' spans refer to it.
+    #[must_use]
+    pub fn sources(&self) -> &SourceMap {
+        match &self.input {
+            CompilationInput::SingleFile { sources, .. } => sources,
+            CompilationInput::Project(files) => files.sources(),
+        }
+    }
+
+    /// The ID of the source file in [`sources`](Self::sources), or of `project.bs` for a
+    /// project.
+    #[must_use]
+    pub fn file(&self) -> FileId {
+        self.parse().file()
+    }
+
+    /// The CST of the file and its syntax diagnostics, or those of `project.bs` for a project
+    /// (whose modules' parses are `backseat_project::ProjectFiles::modules`).
+    #[must_use]
+    pub fn parse(&self) -> &Parse {
+        match &self.input {
+            CompilationInput::SingleFile { parse, .. } => parse,
+            CompilationInput::Project(files) => files.project_parse().as_parse(),
+        }
+    }
+
+    /// The files of the project: its directory, its `project.bs`, its modules with their parses
+    /// and its load diagnostics; `None` for a single file.
+    #[must_use]
+    pub fn project_files(&self) -> Option<&ProjectFiles> {
+        match &self.input {
+            CompilationInput::SingleFile { .. } => None,
+            CompilationInput::Project(files) => Some(files),
+        }
+    }
+
+    /// The semantic database whose input is the file or the project.
     #[must_use]
     pub const fn database(&self) -> &Database {
         &self.database
     }
 
-    /// All diagnostics of the file, syntax and semantic, in source order
-    /// (see `backseat_sema::Database::diagnostics`). This is the result of checking the file:
-    /// it includes the entry-point diagnostics, so the file has an error exactly when
+    /// All diagnostics of the file or the project, syntax and semantic (see
+    /// `backseat_sema::Database::diagnostics`). This is the result of checking: it includes
+    /// the entry-point diagnostics, so the program has an error exactly when
     /// [`build`](Self::build) would stop with [`BuildOutcome::HasErrors`].
+    ///
+    /// The order is that of decision 0025-modules-imports-and-the-scheduler, §12: the
+    /// diagnostics without location of loading a project (`E0064`) first, then those of
+    /// `project.bs`, then those of the modules in module-path order, each by source position.
     ///
     /// # Errors
     ///
     /// [`DriverError::Internal`] with [`InternalError::Canceled`] if semantic analysis was
     /// canceled through the flag of the [execution policy](Self::set_execution_policy).
     pub fn diagnostics(&self) -> Result<&[Diagnostic], DriverError> {
-        Ok(self.database.diagnostics().map_err(InternalError::from)?)
+        let analyzed = self.database.diagnostics().map_err(InternalError::from)?;
+        let load = self.load_diagnostics();
+        if load.is_empty() {
+            return Ok(analyzed);
+        }
+        Ok(self
+            .diagnostics
+            .get_or_init(|| load.iter().chain(analyzed).cloned().collect()))
     }
 
-    /// Whether the file has any error diagnostic.
+    /// Whether the file or the project has any error diagnostic.
     ///
     /// # Errors
     ///
     /// [`DriverError::Internal`] with [`InternalError::Canceled`] if semantic analysis was
     /// canceled (see [`diagnostics`](Self::diagnostics)).
     pub fn has_errors(&self) -> Result<bool, DriverError> {
-        Ok(self.database.has_errors().map_err(InternalError::from)?)
+        Ok(has_error(self.load_diagnostics())
+            || self.database.has_errors().map_err(InternalError::from)?)
     }
 
-    /// Compiles the file to a native executable with `options`.
+    /// The diagnostics without location of loading a project (`E0064`); none for a single file.
+    fn load_diagnostics(&self) -> &[Diagnostic] {
+        match &self.input {
+            CompilationInput::SingleFile { .. } => &[],
+            CompilationInput::Project(files) => files.diagnostics(),
+        }
+    }
+
+    /// Compiles the file or the project to a native executable with `options`.
     ///
     /// The pipeline is: checked BIR, LLVM lowering (including the LLVM verifier), object
     /// emission to memory, writing the object to a fresh temporary directory and linking it
     /// (decision 0006-entry-point-and-linking, §5–§8): statically against musl with `ld.lld`
     /// for a musl target, dynamically against glibc with the linker driver for a glibc target
-    /// (decision 0023-portable-executables). If the file has errors, it stops before
+    /// (decision 0023-portable-executables). If the program has errors, it stops before
     /// any LLVM work and returns [`BuildOutcome::HasErrors`]; the diagnostics are available from
-    /// [`diagnostics`](Self::diagnostics), also after a successful build (e.g. warnings).
+    /// [`diagnostics`](Self::diagnostics), also after a successful build (e.g. warnings). A
+    /// project without a name always has errors (`E0063` or `E0021` in `project.bs`).
     ///
-    /// The executable is written to [`BuildOptions::output`], or by default to the source file's
-    /// name without `.bs` in the current working directory. The temporary directory is
-    /// removed after linking, whether linking succeeded or failed; nothing else is written. A
-    /// failed link leaves no partial executable, because LLD writes the output through a
-    /// temporary file and a rename.
+    /// The executable is written to [`BuildOptions::output`], or by default (decision
+    /// 0025-modules-imports-and-the-scheduler, §2) to `<project directory>/build/<name>` for a
+    /// project, creating `build/` if it is missing, and next to the source file, named by its
+    /// stem, for a single file ([`default_output_path`]). The LLVM module is named by the
+    /// project's name or the source file's name. The temporary directory is removed after
+    /// linking, whether linking succeeded or failed; nothing else is written. A failed link
+    /// leaves no partial executable, because LLD writes the output through a temporary file and
+    /// a rename.
     ///
     /// # Errors
     ///
     /// - [`DriverError::NoOutputName`] if no output path is configured and the source path has
     ///   no file name.
-    /// - [`DriverError::OutputIsInput`] if the output path is the source file itself.
+    /// - [`DriverError::OutputIsDirectory`] if the default output path is an existing
+    ///   directory, and [`DriverError::BuildDirectoryIsFile`] or
+    ///   [`DriverError::CreateBuildDirectory`] if a project's `build` is a file or cannot be
+    ///   created.
+    /// - [`DriverError::OutputIsInput`] if the output path is the source file itself, and
+    ///   [`DriverError::OutputIsProjectFile`] if it is `project.bs` or a module of the project.
     /// - [`DriverError::CreateTempDir`] or [`DriverError::WriteObject`] if the object file cannot
     ///   be written.
     /// - [`DriverError::MuslDirNotSet`] for a musl target without
@@ -285,19 +467,19 @@ impl Compilation {
     ///   object emission, and if semantic analysis was canceled ([`InternalError::Canceled`],
     ///   see [`set_execution_policy`](Self::set_execution_policy)).
     pub fn build(&self, options: &BuildOptions) -> Result<BuildOutcome, DriverError> {
+        if has_error(self.load_diagnostics()) {
+            return Ok(BuildOutcome::HasErrors);
+        }
         let Some(program) = self.checked_bir()? else {
             return Ok(BuildOutcome::HasErrors);
         };
-        let output = match &options.output {
-            Some(output) => output.clone(),
-            None => default_output_path(&self.path)?,
+        let Some(module_name) = self.module_name() else {
+            return Ok(BuildOutcome::HasErrors);
         };
-        if is_same_file(&output, &self.path) {
-            return Err(DriverError::OutputIsInput { path: output });
-        }
+        let output = self.output_path(options, &module_name)?;
 
         let context = LlvmContext::new();
-        let module = lower_program(&context, program, options.target, &self.module_name())
+        let module = lower_program(&context, program, options.target, &module_name)
             .map_err(InternalError::from)?;
         let object_code = module.object_code().map_err(InternalError::from)?;
 
@@ -318,9 +500,56 @@ impl Compilation {
         Ok(BuildOutcome::Executable(output))
     }
 
-    /// The dump text of the intermediate representation `stage` of the file, as printed by
-    /// `backseat dump`. The formats are those of the crates that own the representations (see
-    /// [`DumpStage`]); they are meant for debugging and tests, not as a stable interface.
+    /// The output path of [`build`](Self::build): the configured one, or the default one,
+    /// whose directory `build/` is created for a project. `name` is the project's name.
+    ///
+    /// # Errors
+    ///
+    /// The errors of an invalid output path (`E0030`) listed in [`build`](Self::build).
+    fn output_path(&self, options: &BuildOptions, name: &str) -> Result<PathBuf, DriverError> {
+        let output = match (&options.output, &self.input) {
+            (Some(output), _) => output.clone(),
+            (None, CompilationInput::SingleFile { .. }) => {
+                derived_output(default_output_path(&self.path)?)?
+            }
+            (None, CompilationInput::Project(files)) => {
+                let build = files.directory().path().join(BUILD_DIRECTORY_NAME);
+                if build.exists() {
+                    if !build.is_dir() {
+                        return Err(DriverError::BuildDirectoryIsFile { path: build });
+                    }
+                } else {
+                    std::fs::create_dir(&build).map_err(|source| {
+                        DriverError::CreateBuildDirectory {
+                            path: build.clone(),
+                            source,
+                        }
+                    })?;
+                }
+                derived_output(build.join(name))?
+            }
+        };
+        match &self.input {
+            CompilationInput::SingleFile { .. } => {
+                if is_same_file(&output, &self.path) {
+                    return Err(DriverError::OutputIsInput { path: output });
+                }
+            }
+            CompilationInput::Project(files) => {
+                let mut inputs = std::iter::once(files.project_path())
+                    .chain(files.modules().iter().map(LoadedModule::file_path));
+                if inputs.any(|input| is_same_file(&output, input)) {
+                    return Err(DriverError::OutputIsProjectFile { path: output });
+                }
+            }
+        }
+        Ok(output)
+    }
+
+    /// The dump text of the intermediate representation `stage` of the file or the project, as
+    /// printed by `backseat dump`. The formats are those of the crates that own the
+    /// representations (see [`DumpStage`]); they are meant for debugging and tests, not as a
+    /// stable interface.
     ///
     /// The AST is that of the constructed program (`backseat_sema::Database::program`), after
     /// every compile-time block has run: the line of each block ends with its outcome
@@ -329,12 +558,20 @@ impl Compilation {
     /// position of the `inject` call. The BIR marks the header of an injected function with the
     /// comment `// injected by comptime@L:C at L:C`.
     ///
-    /// Tokens, CST and AST are dumped for every file, also if it has errors: they contain the
+    /// For a project (decision 0025-modules-imports-and-the-scheduler, §17), the tokens and the
+    /// CST start with `project.bs` under the heading `// project file (project.bs)`, followed by
+    /// every module in module-path order under `// module shapes (src/shapes.bs)`, with a blank
+    /// line between two sections; the AST has the modules with their headings
+    /// (`backseat_ast::Ast::dump_project`); BIR and LLVM IR are one program. A single file is
+    /// dumped without a heading.
+    ///
+    /// Tokens, CST and AST are dumped for every program, also if it has errors: they contain the
     /// error nodes that recovery produced. The diagnostics that belong to a dump are returned by
     /// [`dump_diagnostics`](Self::dump_diagnostics). BIR (also with the compile-time evaluation
-    /// units) and LLVM IR exist only for a program without errors; for a file with errors the
-    /// result is [`DumpOutcome::HasErrors`] and no BIR or LLVM work is done. The LLVM IR is lowered for `target` with the source file's name as
-    /// module name, as [`build`](Self::build) does, and has passed the LLVM verifier.
+    /// units) and LLVM IR exist only for a program without errors; for a program with errors the
+    /// result is [`DumpOutcome::HasErrors`] and no BIR or LLVM work is done. The LLVM IR is
+    /// lowered for `target` with the module name of [`build`](Self::build), and has passed the
+    /// LLVM verifier.
     ///
     /// # Errors
     ///
@@ -344,18 +581,34 @@ impl Compilation {
     /// [`set_execution_policy`](Self::set_execution_policy)).
     pub fn dump(&self, stage: DumpStage, target: Target) -> Result<DumpOutcome, DriverError> {
         let text = match stage {
-            DumpStage::Tokens => backseat_syntax::lex(self.file, self.database.source_text())
-                .map_err(InternalError::from)?
-                .dump(),
-            DumpStage::Cst => self.parse.dump(),
+            DumpStage::Tokens => self.dump_files(|file, text| {
+                Ok(backseat_syntax::lex(file, text)
+                    .map_err(InternalError::from)?
+                    .dump())
+            })?,
+            DumpStage::Cst => {
+                let parses: HashMap<FileId, &Parse> = self.parses().into_iter().collect();
+                self.dump_files(|file, _| {
+                    Ok(parses
+                        .get(&file)
+                        .map(|parse| parse.dump())
+                        .unwrap_or_default())
+                })?
+            }
             DumpStage::Ast => self.dump_ast()?,
             DumpStage::Bir | DumpStage::BirWithComptime | DumpStage::LlvmIr => {
+                if has_error(self.load_diagnostics()) {
+                    return Ok(DumpOutcome::HasErrors);
+                }
                 let Some(program) = self.checked_bir()? else {
                     return Ok(DumpOutcome::HasErrors);
                 };
                 if stage == DumpStage::LlvmIr {
+                    let Some(module_name) = self.module_name() else {
+                        return Ok(DumpOutcome::HasErrors);
+                    };
                     let context = LlvmContext::new();
-                    lower_program(&context, program, target, &self.module_name())
+                    lower_program(&context, program, target, &module_name)
                         .map_err(InternalError::from)?
                         .llvm_ir()
                 } else {
@@ -370,41 +623,48 @@ impl Compilation {
         Ok(DumpOutcome::Text(text))
     }
 
-    /// The diagnostics that belong to the dump of `stage`, in source order:
+    /// The diagnostics that belong to the dump of `stage`:
     ///
-    /// - [`DumpStage::Tokens`]: the lexical diagnostics, from lexing the file again with
+    /// - [`DumpStage::Tokens`]: the lexical diagnostics, from lexing every file again with
     ///   `backseat_syntax::lex`.
     /// - [`DumpStage::Cst`] and [`DumpStage::Ast`]: the lexical and syntax diagnostics (of the
     ///   structural parser and the expression stage), i.e. `backseat_syntax::Parse::diagnostics`
-    ///   of [`parse`](Self::parse). Lowering to the AST adds no diagnostics, and neither do the
+    ///   of every file. Lowering to the AST adds no diagnostics, and neither do the
     ///   compile-time blocks whose outcomes the AST dump shows.
     /// - [`DumpStage::Bir`], [`DumpStage::BirWithComptime`] and [`DumpStage::LlvmIr`]: all
-    ///   diagnostics of the file
-    ///   ([`diagnostics`](Self::diagnostics)), including the semantic ones, because these stages
-    ///   need a program without errors.
+    ///   diagnostics ([`diagnostics`](Self::diagnostics)), including the semantic ones, because
+    ///   these stages need a program without errors.
     ///
-    /// So a file whose only errors are semantic (e.g. an unresolved name) has no errors in the
-    /// diagnostics of tokens, CST and AST.
+    /// For a project, every stage starts with the load diagnostics (`E0064`), and the
+    /// diagnostics of tokens, CST and AST are those of `project.bs` followed by those of the
+    /// modules in module-path order. So a program whose only errors are semantic (e.g. an
+    /// unresolved name) has no errors in the diagnostics of tokens, CST and AST.
     ///
     /// # Errors
     ///
-    /// [`DriverError::Internal`] if lexing rejects the text that the source map accepted, or if
+    /// [`DriverError::Internal`] if lexing rejects a text that the source map accepted, or if
     /// semantic analysis was canceled ([`InternalError::Canceled`], see
     /// [`set_execution_policy`](Self::set_execution_policy)).
     pub fn dump_diagnostics(&self, stage: DumpStage) -> Result<Cow<'_, [Diagnostic]>, DriverError> {
-        Ok(match stage {
-            DumpStage::Tokens => Cow::Owned(
-                backseat_syntax::lex(self.file, self.database.source_text())
-                    .map_err(InternalError::from)?
-                    .diagnostics()
-                    .as_slice()
-                    .to_vec(),
-            ),
-            DumpStage::Cst | DumpStage::Ast => Cow::Borrowed(self.parse.diagnostics().as_slice()),
-            DumpStage::Bir | DumpStage::BirWithComptime | DumpStage::LlvmIr => {
-                Cow::Borrowed(self.diagnostics()?)
+        if stage.requires_error_free_program() {
+            return Ok(Cow::Borrowed(self.diagnostics()?));
+        }
+        let mut diagnostics = self.load_diagnostics().to_vec();
+        for (file, parse) in self.parses() {
+            if stage == DumpStage::Tokens {
+                let text = self.source_text(file);
+                diagnostics.extend(
+                    backseat_syntax::lex(file, text)
+                        .map_err(InternalError::from)?
+                        .diagnostics()
+                        .iter()
+                        .cloned(),
+                );
+            } else {
+                diagnostics.extend(parse.diagnostics().iter().cloned());
             }
-        })
+        }
+        Ok(Cow::Owned(diagnostics))
     }
 
     /// Runs the program's `main` function with the compile-time interpreter and the database's
@@ -415,15 +675,16 @@ impl Compilation {
     /// 0006-entry-point-and-linking, §1).
     ///
     /// The run uses `backseat_sema::Database::interpret`. It is not part of the program's
-    /// analysis and adds nothing to [`diagnostics`](Self::diagnostics). The file may have errors
-    /// in functions that `main` does not call; only the errors of `main` and of the functions
-    /// it calls prevent the run ([`InterpretOutcome::NotPerformed`]), as does a missing `main`.
-    /// A run that exhausts the step budget or exceeds the call-depth limit is
-    /// [`InterpretOutcome::Failed`] with a message that names the error and the call stack. A
-    /// run that reaches a call of an extern function stops there, since the interpreter cannot
-    /// call C functions (decision 0017-first-output-slice, §7, §8), and is
-    /// [`InterpretOutcome::ExternCall`] with the function's name; an extern call in a function
-    /// that the run never reaches does not stop it.
+    /// analysis and adds nothing to [`diagnostics`](Self::diagnostics). The program may have
+    /// errors in functions that `main` does not call; only the errors of `main` and of the
+    /// functions it calls prevent the run ([`InterpretOutcome::NotPerformed`]), as does a
+    /// missing `main`. In a project, `main` is that of the module `main`. A run that exhausts
+    /// the step budget or exceeds the call-depth limit is [`InterpretOutcome::Failed`] with a
+    /// message that names the error and the call stack. A run that reaches a call of an extern
+    /// function stops there, since the interpreter cannot call C functions (decision
+    /// 0017-first-output-slice, §7, §8), and is [`InterpretOutcome::ExternCall`] with the
+    /// function's name; an extern call in a function that the run never reaches does not stop
+    /// it.
     ///
     /// # Errors
     ///
@@ -466,63 +727,149 @@ impl Compilation {
         }
     }
 
+    /// The parses of every file with their IDs: the single file, or `project.bs` followed by
+    /// the modules in module-path order.
+    fn parses(&self) -> Vec<(FileId, &Parse)> {
+        match &self.input {
+            CompilationInput::SingleFile { parse, .. } => vec![(parse.file(), parse)],
+            CompilationInput::Project(files) => {
+                std::iter::once((files.project_file(), files.project_parse().as_parse()))
+                    .chain(
+                        files
+                            .modules()
+                            .iter()
+                            .map(|module| (module.file(), module.parse())),
+                    )
+                    .collect()
+            }
+        }
+    }
+
+    /// The text of the file `file` of the source map; empty for an unknown file.
+    fn source_text(&self, file: FileId) -> &str {
+        self.sources()
+            .get(file)
+            .map_or("", backseat_base::SourceFile::text)
+    }
+
+    /// The dump of every file by `dump_file`, which gets the file's ID and text: a single file
+    /// without a heading, or `project.bs` and the modules of a project, each after its heading
+    /// and with a blank line between two of them.
+    ///
+    /// # Errors
+    ///
+    /// The errors of `dump_file`.
+    fn dump_files(
+        &self,
+        mut dump_file: impl FnMut(FileId, &str) -> Result<String, DriverError>,
+    ) -> Result<String, DriverError> {
+        let CompilationInput::Project(files) = &self.input else {
+            let file = self.file();
+            return dump_file(file, self.source_text(file));
+        };
+        let project_file = files.project_file();
+        let mut text = format!(
+            "// project file ({})\n",
+            backseat_project::PROJECT_FILE_NAME
+        );
+        text.push_str(&dump_file(project_file, self.source_text(project_file))?);
+        for module in files.modules() {
+            let _ = write!(
+                text,
+                "\n// module {} ({})\n",
+                module.path(),
+                module.relative_file()
+            );
+            text.push_str(&dump_file(module.file(), self.source_text(module.file()))?);
+        }
+        Ok(text)
+    }
+
     /// The dump of the constructed program (`backseat_sema::Database::program`) for
     /// [`DumpStage::Ast`]: the line of each compile-time block ends with its outcome, and the
-    /// line of each injected function with its origin.
+    /// line of each injected function with its origin. A project's modules have their headings.
     ///
     /// # Errors
     ///
     /// [`DriverError::Internal`] if the construction was canceled.
     fn dump_ast(&self) -> Result<String, DriverError> {
         let program = self.database.program().map_err(InternalError::from)?;
-        let outcomes: HashMap<_, _> = self
+        let outcomes: HashMap<ComptimeBlockId, &str> = self
             .database
             .block_outcomes()
             .map_err(InternalError::from)?
             .iter()
             .map(|outcome| (outcome.block(), outcome.result().description()))
             .collect();
-        let lines = self.line_index()?;
-        Ok(program.dump_with_block_notes(&lines, |block| {
-            outcomes.get(&block).map(|&outcome| outcome.to_owned())
-        }))
+        let notes = |block| outcomes.get(&block).map(|&outcome| outcome.to_owned());
+        let CompilationInput::Project(files) = &self.input else {
+            let lines = self.line_index(self.file())?;
+            return Ok(program.dump_with_block_notes(&lines, notes));
+        };
+        let mut displays = HashMap::new();
+        for module in files.modules() {
+            displays.insert(
+                module.path().clone(),
+                (module.relative_file(), self.line_index(module.file())?),
+            );
+        }
+        Ok(program.dump_project(
+            |module| {
+                let (file, lines) = displays.get(program.module_path(module)?)?;
+                Some(ModuleDisplay { file, lines })
+            },
+            notes,
+        ))
     }
 
     /// The dump of the checked BIR `program` for [`DumpStage::Bir`]: the header of each
     /// function, and the line of each extern function, that a compile-time block injected ends
-    /// with the comment `// injected by comptime@L:C at L:C`.
+    /// with the comment `// injected by comptime@L:C at L:C`, the positions in the file of the
+    /// `inject` call.
     ///
     /// # Errors
     ///
     /// [`DriverError::Internal`] if the construction was canceled.
     fn dump_bir(&self, program: &Program) -> Result<String, DriverError> {
         let constructed = self.database.program().map_err(InternalError::from)?;
-        let lines = self.line_index()?;
+        let mut lines: HashMap<FileId, LineIndex> = HashMap::new();
         let mut origins = HashMap::new();
         for (id, _) in program.entries() {
-            if let Some(decl) = self
+            let Some(decl) = self
                 .database
                 .declaration_of(id)
                 .map_err(InternalError::from)?
-                && let Some(note) = constructed.injection_note(decl, &lines)
-            {
+            else {
+                continue;
+            };
+            let Some((_, call)) = constructed
+                .provenance(decl)
+                .and_then(backseat_ast::Provenance::injection)
+            else {
+                continue;
+            };
+            let lines = match lines.entry(call.file()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(self.line_index(call.file())?),
+            };
+            if let Some(note) = constructed.injection_note(decl, lines) {
                 origins.insert(id, note);
             }
         }
         Ok(program.dump_with_header_notes(|id| origins.get(&id).cloned()))
     }
 
-    /// The line index of the source text, which names compile-time blocks `comptime@L:C`.
+    /// The line index of the text of `file`, which names compile-time blocks `comptime@L:C`.
     ///
     /// # Errors
     ///
     /// [`DriverError::Internal`] if the text is too large for a line index, which the source
     /// map, having accepted it, rules out.
-    fn line_index(&self) -> Result<LineIndex, DriverError> {
-        Ok(LineIndex::new(self.database.source_text()).map_err(InternalError::from)?)
+    fn line_index(&self, file: FileId) -> Result<LineIndex, DriverError> {
+        Ok(LineIndex::new(self.source_text(file)).map_err(InternalError::from)?)
     }
 
-    /// Appends the compile-time evaluation units of the file to `text`, the dump of its
+    /// Appends the compile-time evaluation units of the program to `text`, the dump of its
     /// runtime program, in the format of [`DumpStage::BirWithComptime`].
     ///
     /// # Errors
@@ -553,7 +900,7 @@ impl Compilation {
         Ok(())
     }
 
-    /// The checked BIR of the file, or `None` if the file has errors.
+    /// The checked BIR of the program, or `None` if it has errors.
     ///
     /// # Errors
     ///
@@ -567,32 +914,57 @@ impl Compilation {
         }
     }
 
-    /// The LLVM module name: the source file's name without directories (decision 0006, §5).
-    fn module_name(&self) -> String {
-        self.path
-            .file_name()
-            .unwrap_or(self.path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
+    /// The LLVM module name (decision 0006, §5; decision 0025, §1): the source file's name
+    /// without directories, or the project's name; `None` for a project without a name.
+    fn module_name(&self) -> Option<String> {
+        match &self.input {
+            CompilationInput::SingleFile { .. } => Some(
+                self.path
+                    .file_name()
+                    .unwrap_or(self.path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            CompilationInput::Project(files) => files.name().map(str::to_owned),
+        }
     }
 }
 
-/// The default output path for the source file `input`.
+/// The default output path for the source file `input` in single-file mode.
 ///
 /// It is the file name of `input` without its extension (`.bs` for every file that
-/// [`Compilation::load`] accepts), relative to the current working
-/// directory (`examples/answer.bs` → `answer`; decision 0006-entry-point-and-linking, §8).
+/// [`Compilation::load`] accepts), next to the source file (`examples/answer.bs` →
+/// `examples/answer`, `answer.bs` → `answer`; decision 0025-modules-imports-and-the-scheduler,
+/// §2, which amends decision 0006-entry-point-and-linking, §8).
 ///
 /// # Errors
 ///
 /// Returns [`DriverError::NoOutputName`] if `input` has no file name (e.g. `..` or `/`).
 pub fn default_output_path(input: &Path) -> Result<PathBuf, DriverError> {
-    input
-        .file_stem()
-        .map(PathBuf::from)
-        .ok_or_else(|| DriverError::NoOutputName {
-            input: input.to_owned(),
-        })
+    let stem = input.file_stem().ok_or_else(|| DriverError::NoOutputName {
+        input: input.to_owned(),
+    })?;
+    Ok(input.with_file_name(stem))
+}
+
+/// The derived output path `output`, unless it is an existing directory.
+///
+/// # Errors
+///
+/// [`DriverError::OutputIsDirectory`] if `output` is an existing directory.
+fn derived_output(output: PathBuf) -> Result<PathBuf, DriverError> {
+    if output.is_dir() {
+        Err(DriverError::OutputIsDirectory { path: output })
+    } else {
+        Ok(output)
+    }
+}
+
+/// Whether `diagnostics` contain an error.
+fn has_error(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity() == Severity::Error)
 }
 
 /// Whether `output` names the existing file `input` (also through a different spelling or a
@@ -765,12 +1137,13 @@ mod tests {
     }
 
     #[test]
-    fn default_output_path_strips_directories_and_extension() {
+    fn default_output_path_is_next_to_the_source_without_extension() {
         let output = |input: &str| default_output_path(Path::new(input)).unwrap();
-        assert_eq!(output("examples/answer.bs"), Path::new("answer"));
-        assert_eq!(output("/abs/dir/answer.bs"), Path::new("answer"));
+        assert_eq!(output("examples/answer.bs"), Path::new("examples/answer"));
+        assert_eq!(output("/abs/dir/answer.bs"), Path::new("/abs/dir/answer"));
         assert_eq!(output("answer.bs"), Path::new("answer"));
-        assert_eq!(output("dir/answer.tar.bs"), Path::new("answer.tar"));
+        assert_eq!(output("./answer.bs"), Path::new("./answer"));
+        assert_eq!(output("dir/answer.tar.bs"), Path::new("dir/answer.tar"));
     }
 
     #[test]

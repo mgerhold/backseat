@@ -1,0 +1,39 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0064] Error: the file name `Bad.bs` is not a valid module name
+  Help: rename it to `bad.bs`
+  Note: `Bad` starts with an uppercase letter
+[E0063] Error: the project file contains only the `project` declaration
+   ╭─[ shapes_demo/project.bs:1:22 ]
+   │
+ 1 │ project shapes_demo; extra
+   │                      ──┬──  
+   │                        ╰──── not part of the `project` declaration
+───╯
+[E0021] Error: expected `;` or `}`, found `2`
+   ╭─[ shapes_demo/src/census.bs:2:7 ]
+   │
+ 2 │     1 2
+   │       ┬  
+   │       ╰── expected `;` or `}`
+   │ 
+   │ Help: end the statement before it with `;`
+───╯
+[E0067] Error: function `helper` of module `census` is not exported
+   ╭─[ shapes_demo/src/main.bs:1:16 ]
+   │
+ 1 │ import census::helper;
+   │                ───┬──  
+   │                   ╰──── not exported
+   │
+   ├─[ shapes_demo/src/census.bs:1:10 ]
+   │
+ 1 │ function helper() ~> I32 {
+   │          ───┬──  
+   │             ╰──── declared here without `export`
+   │ 
+   │ Help: add `export` to its declaration
+───╯
+Error: could not compile `shapes_demo` due to 4 errors

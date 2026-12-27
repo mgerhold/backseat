@@ -113,11 +113,11 @@ function main() ~> I32 {
 }
 ```
 
-`build` writes the executable `hi` into the working directory, and `putchar` is resolved against the C library when it is linked (with Milestone 3c.1 the executable moves next to the source file, `examples/hi`, as decided by [decision 0025](docs/decisions/0025-modules-imports-and-the-scheduler.md#2-selecting-the-mode)):
+`build` writes the executable `hi` next to the source file, `examples/hi` ([decision 0025 §2](docs/decisions/0025-modules-imports-and-the-scheduler.md#2-selecting-the-mode)), and `putchar` is resolved against the C library when it is linked:
 
 ```sh
 cargo run -q -p backseat-cli -- build examples/hi.bs
-./hi
+./examples/hi
 # Hi
 echo $?   # 0
 ```
@@ -162,7 +162,7 @@ The class-level compile-time block sees the field `x`, which is written before i
 
 ```sh
 cargo run -q -p backseat-cli -- build examples/reflect.bs
-./reflect
+./examples/reflect
 echo $?   # 1
 cargo run -q -p backseat-cli -- dump bir examples/reflect.bs
 # function fn0 Point::seen() ~> I32 { // injected by comptime@4:5 at 5:9
@@ -194,7 +194,7 @@ The two direct calls in `fresh` create two distinct types, so `same_type` is 0. 
 
 ```sh
 cargo run -q -p backseat-cli -- build examples/factories.bs
-./factories
+./examples/factories
 echo $?   # 1
 cargo run -q -p backseat-cli -- dump bir examples/factories.bs
 # in `fresh`: %0 = const 0: I32; in `shared`: %0 = const 1: I32
@@ -210,12 +210,24 @@ In the commands below, `backseat` stands for the built executable `target/debug/
 backseat --help
 backseat --version
 backseat check program.bs               # report diagnostics, without generating code
-backseat build program.bs               # writes ./program (or -o <path>)
+backseat build program.bs               # writes program next to program.bs (or -o <path>)
 backseat dump <stage> program.bs        # (internal) print tokens, cst, ast, bir or llvm-ir
 backseat dump bir --comptime program.bs # (internal) BIR plus the compile-time evaluation units
 backseat fmt program.bs...              # format in place (--check: only report)
 backseat lsp                            # language server over stdin and stdout
 ```
+
+`check`, `build`, `dump` and `fmt` also take a **project**: a directory with the project file `project.bs`, which holds `project <name>;`, and its modules, the `.bs` files below `src/` ([decision 0025](docs/decisions/0025-modules-imports-and-the-scheduler.md)). The kind of the argument selects the mode: a `.bs` file is compiled on its own, a directory or a `project.bs` is a project, and without an argument the current directory must hold `project.bs` (parent directories are not searched). A module's path is its file's path below `src/` with `::` for `/` (`src/geometry/shapes.bs` is `geometry::shapes`), and the entry point is `main` in `src/main.bs`:
+
+```sh
+backseat check shapes_demo              # or `shapes_demo/project.bs`, or no argument inside it
+backseat build shapes_demo              # writes shapes_demo/build/shapes_demo (or -o <path>)
+./shapes_demo/build/shapes_demo
+backseat dump tokens shapes_demo        # project.bs, then every module under a heading
+backseat fmt shapes_demo                # formats project.bs and every module
+```
+
+Diagnostics of a project are ordered by file (`project.bs` first, then the modules by path) and position, and the summary names the project (``could not compile `shapes_demo` due to 2 errors``). A file or directory below `src/` whose name is not a lowercase identifier (`my-shapes.bs`, `Shapes/`) is reported with `E0064` and left out.
 
 `backseat lsp` speaks the Language Server Protocol over stdin and stdout, so the VS Code extension ([below](#editor-integration-vs-code)) or an editor with a generic LSP client can start it for `.bs` files; it reports syntax diagnostics, lists functions, extern declarations and classes (with their fields and static functions) as document symbols and formats documents like `backseat fmt`. The global option `--color auto|always|never` controls colored diagnostics. Exit statuses: 0 success, 1 compile, I/O or link errors (for `fmt` also files with syntax errors and, with `--check`, files that would be reformatted), 2 usage errors. The details of every command are in [development §5](docs/architecture/development.md#5-cli-and-developer-facing-tooling).
 

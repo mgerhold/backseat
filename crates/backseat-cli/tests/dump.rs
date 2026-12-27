@@ -561,7 +561,6 @@ fn usage_errors_exit_with_status_2() {
     for args in [
         &["dump"][..],
         &["dump", "answer.bs"],
-        &["dump", "tokens"],
         &["dump", "hir", "answer.bs"],
         &["dump", "llvm_ir", "answer.bs"],
         &["dump", "ast", "answer.bs", "extra.bs"],
@@ -582,8 +581,8 @@ fn input_errors_exit_with_status_1() {
         assert_eq!(stdout(&output), "", "{stage}");
         assert_eq!(
             stderr(&output),
-            "[E0026] Error: expected a Backseat source file with the extension `.bs`, \
-             found `answer.txt`\n",
+            "[E0026] Error: expected a Backseat source file with the extension `.bs` or a project \
+             directory, found `answer.txt`\n",
             "{stage}"
         );
         let output = workspace.backseat(&["dump", stage, "missing.bs"]);
@@ -607,7 +606,7 @@ fn help_lists_dump_as_internal() {
     let output = workspace.backseat(&["dump", "--help"]);
     assert_eq!(output.status.code(), Some(0));
     let help = stdout(&output);
-    for expected in ["<STAGE>", "<FILE>", "--comptime", "Exit status:"]
+    for expected in ["<STAGE>", "[PATH]", "--comptime", "Exit status:"]
         .into_iter()
         .chain(STAGES)
     {

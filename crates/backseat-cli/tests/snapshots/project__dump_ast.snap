@@ -1,0 +1,24 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: stdout(&output)
+---
+// module census (src/census.bs)
+file @ file #1 0..42
+  function: fn0 export @ 0..41
+    name: "count" @ 16..21
+    params: params0 @ 21..23
+    return type: type0 name "I32" @ 27..30
+    body: block0 @ 31..41
+      tail: expr0 int 42 @ 37..39
+
+// module main (src/main.bs)
+file @ file #2 0..62
+  import: import0 census::count @ 0..21
+  function: fn1 @ 23..61
+    name: "main" @ 32..36
+    params: params1 @ 36..38
+    return type: type1 name "I32" @ 42..45
+    body: block1 @ 46..61
+      tail: expr2 call @ 52..59
+        callee: expr1 name "count" @ 52..57
+        arguments: list @ 57..59
