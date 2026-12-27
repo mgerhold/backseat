@@ -75,10 +75,28 @@ function describeReason(reason: unknown): string {
 }
 
 /**
+ * Returns whether the reason of a failed start says that the executable does not exist. Node
+ * reports this as an error with the code `ENOENT`; the language client passes it on either as
+ * that error or as a text that contains `ENOENT`.
+ */
+function isNotFound(reason: unknown): boolean {
+    if (reason instanceof Error && "code" in reason && reason.code === "ENOENT") {
+        return true;
+    }
+    return /\bENOENT\b/.test(describeReason(reason));
+}
+
+/**
  * Returns the error message shown when the language server cannot be started with the
- * configured path.
+ * configured path. If the executable does not exist, the message says so: a name without a
+ * slash was not found on the `PATH`, any other path does not exist. Otherwise it names the
+ * reason.
  */
 export function startFailureMessage(path: string, reason: unknown): string {
+    if (isNotFound(reason)) {
+        const where = path.includes("/") ? "" : " on the PATH";
+        return `The backseat executable "${path}" was not found${where}, so the Backseat language server could not be started. Install backseat, or set ${SERVER_PATH_SETTING} to the path of the backseat executable.`;
+    }
     const description = describeReason(reason).trim();
     const details = description === "" ? "" : ` (${description})`;
     return `The Backseat language server could not be started with "${path}"${details}. Set ${SERVER_PATH_SETTING} to the path of the backseat executable.`;
