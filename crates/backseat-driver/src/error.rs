@@ -131,9 +131,10 @@ pub enum DriverError {
         program: OsString,
     },
     /// The LLD linker, which links executables for a musl target, does not exist (decision
-    /// 0023-portable-executables, §3).
+    /// 0023-portable-executables, §3). The message ends with the reinstall hint of decision
+    /// 0030-distributable-compiler (§14), since an installation may bundle `ld.lld`.
     #[error(
-        "linker `{}` not found; install LLD or set {LLD_OVERRIDE_VARIABLE}",
+        "linker `{}` not found; install LLD or set {LLD_OVERRIDE_VARIABLE}, or reinstall backseat",
         program.display()
     )]
     LldNotFound {
@@ -142,19 +143,31 @@ pub enum DriverError {
     },
     /// The build is for a musl target, but no directory with the musl C library is configured
     /// ([`BuildOptions::musl_dir`](crate::BuildOptions::musl_dir) is `None`, e.g. because
-    /// `BACKSEAT_MUSL_DIR` is not set; decision 0023-portable-executables, §3).
+    /// `BACKSEAT_MUSL_DIR` is not set and the compiler's installation bundles no musl directory;
+    /// decision 0023-portable-executables, §3, and decision 0030-distributable-compiler, §5). The
+    /// message ends with the reinstall hint of decision 0030 (§14).
     #[error(
         "the target `{target}` needs the musl C library; set {MUSL_DIR_VARIABLE} to the \
-         directory with its `rcrt1.o`, `crti.o`, `crtn.o` and `libc.a`"
+         directory with its `rcrt1.o`, `crti.o`, `crtn.o` and `libc.a`, or reinstall backseat"
     )]
     MuslDirNotSet {
         /// The target of the build.
         target: Target,
     },
-    /// The linker driver or the LLD linker could not be started for a reason other than a
+    /// The linker driver of a glibc target could not be started for a reason other than a
     /// missing program, e.g. missing permissions.
     #[error("cannot run the linker `{}`: {source}", program.display())]
     LinkerSpawn {
+        /// The program that was tried.
+        program: OsString,
+        /// The underlying I/O error.
+        source: io::Error,
+    },
+    /// The LLD linker of a musl target could not be started for a reason other than a missing
+    /// program, e.g. a bundled `ld.lld` of a damaged installation without execute permission.
+    /// The message ends with the reinstall hint of decision 0030-distributable-compiler (§14).
+    #[error("cannot run the linker `{}`: {source}; reinstall backseat", program.display())]
+    LldSpawn {
         /// The program that was tried.
         program: OsString,
         /// The underlying I/O error.
@@ -220,7 +233,8 @@ impl DriverError {
             Self::LinkerNotFound { .. }
             | Self::LldNotFound { .. }
             | Self::MuslDirNotSet { .. }
-            | Self::LinkerSpawn { .. } => LINKER_UNAVAILABLE,
+            | Self::LinkerSpawn { .. }
+            | Self::LldSpawn { .. } => LINKER_UNAVAILABLE,
             Self::LinkerFailed { .. } => LINKING_FAILED,
             Self::Internal(_) => INTERNAL_COMPILER_ERROR,
         };
@@ -430,6 +444,61 @@ mod tests {
         ];
         for (error, expected) in cases {
             assert_eq!(error.code().as_str(), expected, "{error}");
+        }
+    }
+
+    #[test]
+    fn linker_messages_of_the_musl_target_end_with_the_reinstall_hint() {
+        // Decision 0030-distributable-compiler, §14: every `E0032` (the linker cannot be run, or
+        // a part of the toolchain that linking needs is not configured) message of the musl
+        // target ends with the hint; those of the glibc target are unchanged.
+        let permission_denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+        let cases = [
+            (
+                DriverError::LldNotFound {
+                    program: "ld.lld".into(),
+                },
+                "linker `ld.lld` not found; install LLD or set BACKSEAT_LLD, or reinstall backseat"
+                    .to_owned(),
+            ),
+            (
+                DriverError::MuslDirNotSet {
+                    target: Target::x86_64_unknown_linux_musl(),
+                },
+                "the target `x86_64-unknown-linux-musl` needs the musl C library; set \
+                 BACKSEAT_MUSL_DIR to the directory with its `rcrt1.o`, `crti.o`, `crtn.o` and \
+                 `libc.a`, or reinstall backseat"
+                    .to_owned(),
+            ),
+            (
+                DriverError::LldSpawn {
+                    program: "/opt/backseat/lib/backseat/bin/ld.lld".into(),
+                    source: permission_denied(),
+                },
+                format!(
+                    "cannot run the linker `/opt/backseat/lib/backseat/bin/ld.lld`: {}; reinstall \
+                     backseat",
+                    permission_denied()
+                ),
+            ),
+            (
+                DriverError::LinkerNotFound {
+                    program: "clang".into(),
+                },
+                "linker driver `clang` not found; install Clang and LLD or set BACKSEAT_LINKER"
+                    .to_owned(),
+            ),
+            (
+                DriverError::LinkerSpawn {
+                    program: "clang".into(),
+                    source: permission_denied(),
+                },
+                format!("cannot run the linker `clang`: {}", permission_denied()),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.code().as_str(), "E0032", "{error}");
+            assert_eq!(error.to_string(), expected);
         }
     }
 

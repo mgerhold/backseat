@@ -43,7 +43,8 @@
 //! 0023-portable-executables) and the linker is [`Lld::default`] (`ld.lld` on `PATH`, as in
 //! the Nix dev shell); `BACKSEAT_LINKER` and `BACKSEAT_LLD` are ignored. Only the musl
 //! directory comes from the environment (`BACKSEAT_MUSL_DIR`, set by the dev shell), because
-//! it has no fixed location; without it every fixture that builds fails with
+//! it has no fixed location; an installation of the compiler is ignored (decision
+//! 0030-distributable-compiler, §5). Without it every fixture that builds fails with
 //! [`DriverError::MuslDirNotSet`]. Each fixture
 //! builds into its own temporary directory, which also holds the driver's temporary files and is
 //! removed afterwards; a project is never built into its own `build/` directory.
@@ -66,8 +67,8 @@ use std::time::{Duration, Instant};
 
 use backseat_diagnostics::Diagnostics;
 use backseat_driver::{
-    BuildOptions, BuildOutcome, Compilation, DriverError, InterpretOutcome, LinkerDriver, Lld,
-    musl_dir_from_environment,
+    BuildOptions, BuildOutcome, Compilation, DEFAULT_TARGET, DriverError, InterpretOutcome,
+    LinkerDriver, Lld, musl_dir_from_environment,
 };
 use backseat_fixtures::{
     CompileOutcome, Fixture, ObservedInterpretation, ObservedOutcome, ObservedRun, Termination,
@@ -187,7 +188,7 @@ fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, OutcomeError> {
     let options = BuildOptions {
         linker: LinkerDriver::default(),
         lld: Lld::default(),
-        musl_dir: musl_dir_from_environment(),
+        musl_dir: musl_dir_from_environment(None, DEFAULT_TARGET),
         output: Some(dir.path().join(EXECUTABLE_NAME)),
         temp_root: Some(dir.path().to_owned()),
         ..BuildOptions::default()

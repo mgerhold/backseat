@@ -66,7 +66,17 @@ cargo run -q -p backseat-cli -- build examples/answer.bs -o target/answer
 echo $?   # 42
 ```
 
-`build` produces a static executable for the default target `x86_64-unknown-linux-musl`, which runs on any x86-64 Linux system, also without Nix ([decision 0023](docs/decisions/0023-portable-executables.md)). It links with `ld.lld` and the musl C library in `BACKSEAT_MUSL_DIR`, both provided by the development environment. `--target x86_64-unknown-linux-gnu` links a dynamic executable against glibc with `clang` instead ([decision 0006](docs/decisions/0006-entry-point-and-linking.md)); inside Nix it runs only where the Nix store is present.
+`build` produces a static executable for the default target `x86_64-unknown-linux-musl`, which runs on any x86-64 Linux system, also without Nix ([decision 0023](docs/decisions/0023-portable-executables.md)). It links with `ld.lld` and the musl C library (`rcrt1.o`, `crti.o`, `crtn.o` and `libc.a`). Each is found in this order ([decision 0030 §5](docs/decisions/0030-distributable-compiler.md#5-lookup-order)):
+
+1. the variable, if it is set and not empty: `BACKSEAT_LLD` names the linker, `BACKSEAT_MUSL_DIR` the musl directory;
+2. the file bundled with the compiler: an installed `backseat` in `<installation>/bin/` uses `<installation>/lib/backseat/bin/ld.lld` and `<installation>/lib/backseat/x86_64-unknown-linux-musl/`, also when it is started through a symbolic link;
+3. `ld.lld` on `PATH`; the musl directory has no such step, and without it `build` fails with `E0032` (a part of the toolchain that linking needs is not configured).
+
+The development environment sets `BACKSEAT_MUSL_DIR` and puts `ld.lld` on `PATH`, so a `backseat` built with `cargo` needs no installation. If a part is missing, the `E0032` (the linker cannot be run) message ends with "or reinstall backseat".
+
+Executables of the default target contain musl statically, which is distributed under the [MIT license](https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT); its copyright notice must be kept in copies. If you distribute programs built with Backseat, include musl's copyright notice with them ([decision 0030 §6](docs/decisions/0030-distributable-compiler.md#6-licenses)).
+
+`--target x86_64-unknown-linux-gnu` links a dynamic executable against glibc with `clang` instead ([decision 0006](docs/decisions/0006-entry-point-and-linking.md)); inside Nix it runs only where the Nix store is present.
 
 ### Compile-time examples
 

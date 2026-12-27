@@ -37,7 +37,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The directory with the musl C library, from `BACKSEAT_MUSL_DIR` (set by the Nix dev shell).
 fn musl_dir() -> PathBuf {
-    musl_dir_from_environment()
+    musl_dir_from_environment(None, backseat_driver::DEFAULT_TARGET)
         .expect("BACKSEAT_MUSL_DIR is not set; run the tests in the Nix dev shell (`nix develop`)")
 }
 
@@ -884,7 +884,7 @@ fn missing_lld_is_structured_error() {
         assert_eq!(
             error.to_string(),
             format!(
-                "linker `{}` not found; install LLD or set BACKSEAT_LLD",
+                "linker `{}` not found; install LLD or set BACKSEAT_LLD, or reinstall backseat",
                 lld.display()
             )
         );
@@ -912,7 +912,8 @@ fn missing_musl_dir_is_structured_error() {
     assert_eq!(
         error.to_string(),
         "the target `x86_64-unknown-linux-musl` needs the musl C library; set BACKSEAT_MUSL_DIR \
-         to the directory with its `rcrt1.o`, `crti.o`, `crtn.o` and `libc.a`"
+         to the directory with its `rcrt1.o`, `crti.o`, `crtn.o` and `libc.a`, or reinstall \
+         backseat"
     );
     assert_eq!(error.code().as_str(), "E0032");
     assert_eq!(project.files(), ["answer.bs"]);
@@ -961,32 +962,42 @@ fn unexecutable_linker_is_spawn_error() {
     // A directory cannot be executed.
     let linker = project.path("linker-dir");
     std::fs::create_dir(&linker).unwrap();
-    for options in [
-        BuildOptions {
-            target: Target::x86_64_unknown_linux_gnu(),
-            linker: LinkerDriver::new(&linker),
-            ..project.options(project.path("answer"))
-        },
-        BuildOptions {
-            lld: Lld::new(&linker),
-            ..project.options(project.path("answer"))
-        },
-    ] {
-        let error = project.build(&options).unwrap_err();
+    let prefix = format!("cannot run the linker `{}`: ", linker.display());
 
-        let DriverError::LinkerSpawn { program, source } = &error else {
-            panic!("unexpected error: {error:?}");
-        };
-        assert_eq!(program, linker.as_os_str());
-        assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
-        assert!(
-            error
-                .to_string()
-                .starts_with(&format!("cannot run the linker `{}`: ", linker.display())),
-            "{error}"
-        );
-        project.assert_temp_root_empty();
-    }
+    // The glibc target's message is unchanged.
+    let options = BuildOptions {
+        target: Target::x86_64_unknown_linux_gnu(),
+        linker: LinkerDriver::new(&linker),
+        ..project.options(project.path("answer"))
+    };
+    let error = project.build(&options).unwrap_err();
+    let DriverError::LinkerSpawn { program, source } = &error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(program, linker.as_os_str());
+    assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(error.to_string(), format!("{prefix}{source}"));
+    assert_eq!(error.code().as_str(), "E0032");
+    project.assert_temp_root_empty();
+
+    // The musl target's message ends with the reinstall hint (decision
+    // 0030-distributable-compiler, §14).
+    let options = BuildOptions {
+        lld: Lld::new(&linker),
+        ..project.options(project.path("answer"))
+    };
+    let error = project.build(&options).unwrap_err();
+    let DriverError::LldSpawn { program, source } = &error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(program, linker.as_os_str());
+    assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        error.to_string(),
+        format!("{prefix}{source}; reinstall backseat")
+    );
+    assert_eq!(error.code().as_str(), "E0032");
+    project.assert_temp_root_empty();
 }
 
 #[test]

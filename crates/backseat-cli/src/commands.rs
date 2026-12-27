@@ -28,7 +28,7 @@ use std::io::Write;
 use backseat_base::SourceMap;
 use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer, Severity};
 use backseat_driver::{
-    BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage,
+    BuildOptions, BuildOutcome, Compilation, DriverError, DumpOutcome, DumpStage, Installation,
 };
 
 use crate::args::{self, BuildArgs, CheckArgs, DumpArgs};
@@ -71,8 +71,10 @@ pub(crate) fn check(args: &CheckArgs, color: ColorMode, out: &mut impl Write) ->
 
 /// Runs `backseat build`: loads the file or the project, renders its diagnostics to `out` and,
 /// if it has no errors, builds the executable for the target of `--target` with the linkers and
-/// the musl directory selected by the environment ([`BuildOptions::from_environment`]:
-/// `BACKSEAT_LINKER`, `BACKSEAT_LLD`, `BACKSEAT_MUSL_DIR`). The executable goes to `-o`, or by
+/// the musl directory selected by the environment and the compiler's installation
+/// ([`BuildOptions::from_environment`]: `BACKSEAT_LINKER`, `BACKSEAT_LLD`, `BACKSEAT_MUSL_DIR`,
+/// then the files bundled in the installation of this binary, [`Installation::from_current_exe`],
+/// decision 0030-distributable-compiler, §5). The executable goes to `-o`, or by
 /// default to `<project directory>/build/<name>` or next to the source file. Nothing but
 /// diagnostics and errors is written.
 pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) -> Outcome {
@@ -85,10 +87,10 @@ pub(crate) fn build(args: &BuildArgs, color: ColorMode, out: &mut impl Write) ->
         Err(error) => return report_error(&error, color, out),
     };
     render_diagnostics(&compilation, diagnostics, color, out);
+    let installation = Installation::from_current_exe();
     let options = BuildOptions {
-        target: args.target,
         output: args.output.clone(),
-        ..BuildOptions::from_environment()
+        ..BuildOptions::from_environment(args.target, installation.as_ref())
     };
     match compilation.build(&options) {
         Ok(BuildOutcome::Executable(_)) => Outcome::Success,
