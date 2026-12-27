@@ -23,7 +23,7 @@ The milestone ordering and acceptance criteria below are proposed planning detai
 | 3c.1 | Modules, imports and the scheduler | Cross-module construction and compile-time cycles |
 | 3c.2 | Initialization, hooks and lifecycle | Ordering of initialization and lifecycle hooks |
 | 3c.3 | Dependency tracking and the IDE | Fine-grained invalidation and cancelable IDE analysis |
-| after 3c | Parameter-dependent paths (*proposed*, [decision 0029](../decisions/0029-parameter-dependent-paths.md)) | Two-phase checking of compile-time-only functions |
+| after 3c | Parameter-dependent paths ([decision 0029](../decisions/0029-parameter-dependent-paths.md)) | Two-phase checking of compile-time-only functions |
 | 4 | Library-defined language extension | Configurable grammar and transformation bootstrap |
 | 5 | Ownership and borrowing proof | Sound control-flow and destruction model |
 | 6 | Language expansion | Rich type system, libraries and runtime capabilities |
@@ -464,11 +464,11 @@ Reuse of analysis results across input revisions (a replay policy for reads and 
 
 *Accepted 2026-12-27* by [decision 0028](../decisions/0028-ide-semantic-services.md) ([#395](https://github.com/mgerhold/backseat/issues/395)): the deliverables also include quick fixes that add imports, the CLI command `backseat run` and the extension's Build and Run for projects through it; the criterion on `E0045` is tested as "the server reports `E0045` even when the variable is set in its process environment, and nothing can grant it". Find references, rename and the other services of [decision 0028 §17](../decisions/0028-ide-semantic-services.md#17-out-of-scope) are out of scope as well.
 
-*Proposed 2026-12-27* by [decision 0029](../decisions/0029-parameter-dependent-paths.md) ([#359](https://github.com/mgerhold/backseat/issues/359)): parameter-dependent paths and factory composition are decided by that record and stay out of 3c; they are implemented in their own slice after Milestone 3c ([§5.4](#54-parameter-dependent-paths-after-milestone-3c)).
+*Accepted 2026-12-27* by [decision 0029](../decisions/0029-parameter-dependent-paths.md) ([#359](https://github.com/mgerhold/backseat/issues/359)): parameter-dependent paths and factory composition are decided by that record and stay out of 3c; they are implemented in their own slice after Milestone 3c ([§5.4](#54-parameter-dependent-paths-after-milestone-3c)).
 
 ### 5.4 Parameter-dependent paths (after Milestone 3c)
 
-*Proposed 2026-12-27* by [decision 0029](../decisions/0029-parameter-dependent-paths.md) ([#359](https://github.com/mgerhold/backseat/issues/359)); a slice of its own after Milestone 3c and before Milestone 4, without a milestone number (it gets a GitHub milestone when its tasks are created) and with no criterion of 3c ([decision 0029 §16](../decisions/0029-parameter-dependent-paths.md#16-slice-plan)).
+*Accepted 2026-12-27* by [decision 0029](../decisions/0029-parameter-dependent-paths.md) ([#359](https://github.com/mgerhold/backseat/issues/359)); a slice of its own after Milestone 3c and before Milestone 4, without a milestone number (it gets a GitHub milestone when its tasks are created) and with no criterion of 3c ([decision 0029 §16](../decisions/0029-parameter-dependent-paths.md#16-slice-plan)).
 
 **Goal:** Let compile-time-only functions call the static functions of their type arguments (`T::Make()`), in every position, by checking once what does not depend on the argument and checking the rest each time the function runs ([decision 0029](../decisions/0029-parameter-dependent-paths.md)).
 
