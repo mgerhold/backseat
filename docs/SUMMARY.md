@@ -44,3 +44,4 @@
   - [0027 — Dependency tracking and invalidation](decisions/0027-dependency-tracking-and-invalidation.md)
   - [0028 — IDE semantic services](decisions/0028-ide-semantic-services.md)
   - [0029 — Parameter-dependent paths](decisions/0029-parameter-dependent-paths.md)
+  - [0030 — Distributable compiler](decisions/0030-distributable-compiler.md)

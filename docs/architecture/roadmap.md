@@ -21,6 +21,7 @@ The milestone ordering and acceptance criteria below are proposed planning detai
 | 3b | Reflection and type factories | Reflection and nominal identity |
 | 3c | Modules and metaprogramming tooling | Semantic dependencies and declaration scheduling |
 | 3c.1 | Modules, imports and the scheduler | Cross-module construction and compile-time cycles |
+| after 3c.1 | Distributable compiler (*proposed*, [decision 0030](../decisions/0030-distributable-compiler.md); in parallel with 3c.2) | A compiler that runs and links on any x86-64 Linux system |
 | 3c.2 | Initialization, hooks and lifecycle | Ordering of initialization and lifecycle hooks |
 | 3c.3 | Dependency tracking and the IDE | Fine-grained invalidation and cancelable IDE analysis |
 | after 3c | Parameter-dependent paths ([decision 0029](../decisions/0029-parameter-dependent-paths.md)) | Two-phase checking of compile-time-only functions |
@@ -490,6 +491,31 @@ Two tasks, in order: IR and interpreter; two-phase checking in sema, including l
 
 Dependent signatures (`~> T::Make()` in a header), lookups on a type that is still being created, per-call hover of the called function, and operators, field access and methods on values known per call.
 
+### 5.5 Distributable compiler (after Milestone 3c.1)
+
+*Proposed 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)); a slice of its own after Milestone 3c.1 and in parallel with 3c.2, without a milestone number (it gets a GitHub milestone when its tasks are created) and with no criterion of 3c ([decision 0030 §11](../decisions/0030-distributable-compiler.md#11-scheduling), [§13](../decisions/0030-distributable-compiler.md#13-slice-plan)).
+
+**Goal:** Release `backseat` as one archive that runs on any x86-64 Linux system and builds executables for the default target without Nix, LLVM, LLD or musl on the system ([decision 0030](../decisions/0030-distributable-compiler.md)).
+
+#### Deliverables
+
+- A flake output `backseat-dist`: a fully static musl `backseat` with static LLVM (`pkgsStatic`), a static `ld.lld`, musl's startup files and `libc.a`, `LICENSE` and a generated `THIRD-PARTY-NOTICES`, packed reproducibly as `backseat-<version>-x86_64-unknown-linux-musl.tar.gz`; a binary cache for the static LLVM build.
+- The driver's lookup: for LLD and the musl directory, the variable if set, then the bundled file relative to the `backseat` binary, then `ld.lld` on `PATH`; `E0032` (the linker cannot be run, or a part of the toolchain that linking needs is not configured) of the musl target gains "or reinstall backseat".
+- A release workflow on tags `v<version>` with version and changelog checks, a root `CHANGELOG.md`, the archive and a `.sha256` file; a smoke test in a plain `debian:12` container.
+
+Three tasks: the static build, with a go/no-go result (first); the lookup and its hint (independent, may start at once); the release (after go and the lookup).
+
+#### Acceptance criteria
+
+- A release archive built by CI from a `v<version>` tag, unpacked on a plain `debian:12` system without Nix, LLVM or musl, builds `examples/hi.bs` into an executable that prints `Hi`.
+- `bin/backseat`, the bundled `ld.lld` and the built executable have no program interpreter, no `NEEDED` library and no `RUNPATH`.
+- The archive carries the license notices of everything it contains.
+- In the dev shell, `backseat build` behaves as before: the variables win over an installation.
+
+#### Explicitly out of scope
+
+Other hosts (aarch64 Linux, macOS, Windows), bundling anything for the gnu target, LLD in process, compiler-rt builtins, the extension's "Install compiler" command, and package-manager packages.
+
 ## 6. Milestone 4 — Library-defined language extensions
 
 **Goal:** Implement at least one meaningful language convenience in Backseat itself rather than hardcoding it in Rust.
@@ -562,3 +588,5 @@ Each subsequent slice requires concrete language semantics, positive and negativ
 For each slice, keep shared representations and tools aligned. At a minimum, supported syntax should be handled consistently by the compiler, formatter and IDE; compiler errors must remain available as structured diagnostics; unsupported cases must not produce silently incorrect results. New semantic behavior should have focused regression tests and an end-to-end example where appropriate. Design changes must be recorded in the language or architecture documents according to their scope.
 
 No delivery dates or effort estimates are implied by this roadmap. Package management, distribution, optimized builds, production hardening and extensive platform coverage are intentionally outside the initial milestones.
+
+*Proposed 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)): the slice of [§5.5](#55-distributable-compiler-after-milestone-3c1), a release archive of the compiler for x86-64 Linux, is a first, narrow distribution step outside the numbered milestones; the rest of this paragraph stands.

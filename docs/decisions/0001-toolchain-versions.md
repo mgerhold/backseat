@@ -6,6 +6,8 @@
 
 Updated 2026-12-22 ([#309](https://github.com/mgerhold/backseat/issues/309)): the Dependabot nixpkgs update [#305](https://github.com/mgerhold/backseat/pull/305) moved the pin from `113c616` to `d33083e` on the same branch. The [Decision](#decision) table lists the new revision and versions: LLVM, Clang and LLD 23.1.5 → 23.1.6 (also the LLVM of the pinned `rustc`), Node.js 26.13.1 → 26.15.1 and npm 11.20.0 → 11.21.3. Rust, rustfmt, Clippy and rust-analyzer are unchanged. The [Context](#context) section still records the facts as of 2026-11-29.
 
+Amended 2026-12-27 (by [decision 0030](0030-distributable-compiler.md), [#361](https://github.com/mgerhold/backseat/issues/361), *proposed*): the linking mode below stays dynamic for every development build. The release build of a distributable compiler, a separate flake output built with `pkgsStatic`, links LLVM 23.1.6 statically with Inkwell's `llvm23-1-force-static`, selected by a Cargo feature of `backseat-codegen-llvm` (illustratively `llvm-static`; `llvm-dynamic` is the default), with every library static or disabled ([decision 0030 §2](0030-distributable-compiler.md#2-a-fully-static-compiler)). The update procedure renames that feature too, and the release output builds static LLVM unless the project's binary cache has it ([decision 0030 §7](0030-distributable-compiler.md#7-the-build)).
+
 ## Context
 
 [Development §3–§4](../architecture/development.md#3-technologies) and [architecture §11](../architecture/architecture.md#11-native-backend-and-target-model) (Decision 9) require a single pinned Nix flake that provides Rust, rustfmt, Clippy, rust-analyzer, LLVM, Clang and LLD, with the LLVM major version matching the Inkwell feature selection. No exact versions had been chosen. Constraints: `x86_64-linux` only, no system LLVM, all packages available as substitutes from `cache.nixos.org`, and a Rust version that satisfies the MSRV of Inkwell, `llvm-sys` and the planned Milestone 0 dependencies.
@@ -56,6 +58,8 @@ Bump nixpkgs, LLVM and Inkwell together, in one pull request:
 5. Run `nix build --dry-run .#devShells.x86_64-linux.default` and confirm that no LLVM, Clang or Rust derivation will be built locally.
 6. Run the quality gates (`cargo fmt`, `cargo clippy`, `cargo test`, all `--locked`), commit `flake.lock` and `Cargo.lock`, and update this record or supersede it.
 
+*Amended 2026-12-27 (by [decision 0030 §2](0030-distributable-compiler.md#2-a-fully-static-compiler), [decision 0030 §7](0030-distributable-compiler.md#7-the-build), #361, proposed):* step 3 also changes the static Inkwell feature of the release build (`llvmNN-M-force-static`). Step 5 applies to the dev shell only: the release output `backseat-dist` uses `pkgsStatic` LLVM, which cache.nixos.org does not provide, so it is built once in CI and substituted from the project's binary cache afterwards.
+
 ## Alternatives
 
 - **`nixos-26.05`** (Rust 1.95.0, LLVM 23.1.6): already released and stable, but its support ends about one month after 26.11 is released, so it would need a branch bump almost at once.
@@ -63,6 +67,7 @@ Bump nixpkgs, LLVM and Inkwell together, in one pull request:
 - **`rust-overlay` / `fenix` with `rust-toolchain.toml`**: these allow any Rust release and make it easy to match a rustup setup, but they add a second flake input. rust-analyzer would have to be matched by hand, and the nixpkgs toolchain already meets every MSRV. Revisit this if a newer Rust than nixpkgs provides becomes necessary.
 - **LLVM 22 (`llvm22-1`) or LLVM 21 (nixpkgs default)**: both are supported by Inkwell and both are cached, but upstream no longer maintains them. LLVM 23 is the current series, and the pinned `rustc` also uses it.
 - **Static linking (`force-static` / `prefer-static`, the `llvm-sys` default)**: the static archives exist in the Nix package and the prototype links. However, the binary then depends on `libffi`, `libz` and `libxml2` (`llvm-config --link-static --system-libs`: `-lrt -ldl -lm -lz -lxml2`) that are not on its RPATH: at runtime it failed with `libffi.so.8: cannot open shared object file`. Fixing that means listing these libraries in the shell, and it also makes binaries larger and links slower.
+  *Amended 2026-12-27 (by [decision 0030 §2](0030-distributable-compiler.md#2-a-fully-static-compiler), #361, proposed):* still rejected for the dev shell; adopted for the release build, where `pkgsStatic` makes every library static (or LLVM is built without libxml2 and libffi), so nothing is loaded at run time.
 - **`prefer-dynamic`**: this would fall back to static linking without telling anyone. `force-dynamic` fails loudly instead if the expected shared library is missing.
 - **Inkwell default features (`target-all`)**: these would initialize every LLVM target. Only x86-64 is supported for now ([architecture §11](../architecture/architecture.md#11-native-backend-and-target-model), Decision 10), so `target-x86` is enough. Add more targets when they are supported.
 - **`rust-version = "1.85"`** (the minimum that the dependencies and edition 2024 need): this would claim compatibility with versions that CI never tests.
@@ -72,6 +77,6 @@ Bump nixpkgs, LLVM and Inkwell together, in one pull request:
 - One flake input (`nixpkgs`) supplies the entire toolchain. rust-analyzer, rustc and Clippy always come from the same build.
 - The pin starts out on a beta release branch. Once 26.11 is released, move it to a revision on the released `nixos-26.11` channel (this record does not need to change unless the versions change).
 - Every nixpkgs bump that changes `rustc` also bumps `rust-version`. Every LLVM major bump renames `LLVM_SYS_<NNN>_PREFIX` and changes the Inkwell feature.
-- Binaries that use LLVM depend on `libLLVM.so` in the Nix store through their RPATH. This is fine for a development tool built inside the flake. A redistributable release build would need a separate decision.
+- Binaries that use LLVM depend on `libLLVM.so` in the Nix store through their RPATH. This is fine for a development tool built inside the flake. A redistributable release build would need a separate decision. *Amended 2026-12-27 (by [decision 0030](0030-distributable-compiler.md), #361, proposed):* decided there: a fully static musl `backseat` with static LLVM, built as a separate flake output.
 - CI fetches about 705 MiB (3.6 GiB unpacked) of substitutes on a cold cache. A Nix store cache in CI would reduce that.
 - Follow-up tasks apply these values: #13 (flake and direnv), #14 (Cargo workspace: edition, `rust-version`) and #20 (`backseat-codegen-llvm` with Inkwell).

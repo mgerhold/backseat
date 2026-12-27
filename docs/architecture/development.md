@@ -158,6 +158,8 @@ The following technology choices reflect the architecture discussion. All extern
 | Snapshot testing | `insta` | Recommended; in use (`backseat-ast`, `backseat-cli`, `backseat-codegen-llvm`, `backseat-diagnostics`, `backseat-ir`, `backseat-sema`, `backseat-syntax`) |
 | First editor integration | VS Code: an extension in TypeScript (compiled with `tsc`, linted with ESLint) that starts `backseat lsp` through `vscode-languageclient`, packaged as a `.vsix` with `@vscode/vsce` and published to the Visual Studio Marketplace (`vsce`) and Open VSX (`ovsx`) by a tag-triggered workflow ([§8.5](#85-releasing-the-vs-code-extension)); no bundler; a TextMate grammar for highlighting, tested with `vscode-tmgrammar-test` | Agreed ([decision 0018](../decisions/0018-editor-integration.md)); in use (`editors/vscode/`) |
 
+*Proposed 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)): the release build of the compiler uses nixpkgs' `pkgsStatic` (a static musl `backseat` with static LLVM, Inkwell's `force-static` linking selected by a Cargo feature), a Cachix binary cache for the static LLVM build, and `cargo-about` for the license notices of the Rust crates; all three only in the flake output `backseat-dist`, not in the dev shell ([decision 0030 §2](../decisions/0030-distributable-compiler.md#2-a-fully-static-compiler), [§6](../decisions/0030-distributable-compiler.md#6-licenses), [§7](../decisions/0030-distributable-compiler.md#7-the-build)).
+
 Introduce dependencies when their first vertical slice needs them, rather than installing every candidate during workspace initialization. Record decisions involving library substitution, architectural impact or significant maintenance cost.
 
 ## 4. Reproducible development environment
@@ -173,6 +175,8 @@ The Nix flake ([`flake.nix`](../../flake.nix), versions in [decision 0001](../de
 - Node.js (the current LTS release) with npm, which build, lint, test and package the VS Code extension in `editors/vscode/` ([decision 0018 §8](../decisions/0018-editor-integration.md#8-environment-and-ci)). The extension's npm dependencies are pinned in `editors/vscode/package-lock.json` and installed with `npm ci` only; see the extension's [README](../../editors/vscode/README.md).
 
 Still to be added when needed: debugging and profiling tools.
+
+*Proposed 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)): besides the dev shell, the flake gains the package output `packages.x86_64-linux.backseat-dist`, which builds the release archive with `pkgsStatic` from the same nixpkgs input (`nix build --no-update-lock-file .#backseat-dist`). The dev shell is unchanged: it keeps the dynamic LLVM and `BACKSEAT_MUSL_DIR`, and its variables win over the files of an installed archive ([decision 0030 §5](../decisions/0030-distributable-compiler.md#5-lookup-order), [§7](../decisions/0030-distributable-compiler.md#7-the-build)).
 
 The LLVM major version and corresponding Inkwell feature selection must match. Configure the workspace to use the LLVM installation provided by Nix, not an unrelated system installation. Add environment variables such as the version-specific `LLVM_SYS_<major>_PREFIX` only where required by the chosen binding configuration.
 
@@ -463,6 +467,8 @@ Every diagnostic that the toolchain reports has a code (#116). Codes are grouped
 
 *Accepted 2026-12-27* by [decision 0029 §17](../decisions/0029-parameter-dependent-paths.md#17-diagnostics) ([#359](https://github.com/mgerhold/backseat/issues/359)): when the slice of parameter-dependent paths is implemented, `E0023` no longer covers parameters, bindings and calls on the left of `::` in compile-time-only bodies; `E0007` covers a left side there whose static type is not `Type`; `E0007`, `E0010`, `E0012`, `E0057` and `E0059` gain a per-call stage, reported when the function runs with a label naming what was found and the call-stack labels; a call whose callee is known per call is a static `E0011` with the note ``no function can return a function yet``, and not `E0040`; `E0055` covers bindings initialized by a dependent path call; `E0041` covers a lookup into a module that is Processing. The rows above change with the implementing tasks.
 
+*Proposed 2026-12-27* by [decision 0030 §14](../decisions/0030-distributable-compiler.md#14-diagnostics) ([#361](https://github.com/mgerhold/backseat/issues/361)): `E0032` (the linker cannot be run) also covers a bundled `ld.lld` of an installation that cannot be started, and its messages for the musl target end with "or reinstall backseat"; `E0033` (linking failed) also covers an incomplete installation, with LLD's message naming the missing file. The rows above change with the implementing task.
+
 ## 7. Testing strategy
 
 Compiler development requires whole-program fixtures as well as ordinary Rust unit tests. Keep focused unit tests alongside implementation code. Use a shared fixture harness for program-level tests, initially in the workspace or a dedicated test package as appropriate. The repository-wide `tests/` directories are fixture organization; Cargo will not automatically discover them without a test target or harness.
@@ -593,6 +599,8 @@ nix develop --no-update-lock-file --command npm run package
 
 Inside an already active shell (`nix develop` or direnv), the `cargo` commands can be run directly, as listed in [§4.2](#42-common-rust-commands).
 
+*Proposed 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)): a separate workflow (illustratively `dist.yml`) builds the release archive `.#backseat-dist` with the project's Cachix binary cache, checks that its binaries are static and runs the smoke test in a plain `debian:12` container. It runs on pushes to `main`, on manual dispatch and on pull requests that change the flake, `Cargo.lock`, `backseat-driver` or the release workflows, and it is not a required check ([decision 0030 §10](../decisions/0030-distributable-compiler.md#10-tests)).
+
 ### 8.2 Contribution conventions
 
 Suggested development conventions:
@@ -606,6 +614,8 @@ Suggested development conventions:
 - Update design documentation when introducing or changing language semantics, architectural invariants or agreed implementation decisions.
 
 Branch, pull request and commit message conventions are established in [AGENTS.md §6](../../AGENTS.md#6-branches-and-pull-requests) and enforced by the [commit policy workflow](../../.github/workflows/commit-policy.yml). Pull requests start as drafts and are marked ready only when they can be merged. The ruleset on `main` requires every check of CI ([§8.1](#81-ci-workflow)), the documentation site ([§8.4](#84-documentation-site)) and the commit policy to pass. The VS Code extension is released by a tag ([§8.5](#85-releasing-the-vs-code-extension)); release policies for the compiler, licensing and governance policies are not defined yet.
+
+*Proposed 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)): the compiler is released by a workflow `release-compiler.yml` on tags `v<version>` (pattern `v[0-9]+.[0-9]+.[0-9]+*`, which the extension's `vscode-v…` tags do not match); it checks the tag against the workspace version and a root `CHANGELOG.md`, builds the archive, runs the smoke test and attaches the archive and a `.sha256` file to a GitHub release. The first version is `0.1.0`, a preview. The release steps will be described in a new §8.6 ([decision 0030 §8](../decisions/0030-distributable-compiler.md#8-releases)).
 
 ### 8.3 Dependency updates
 
