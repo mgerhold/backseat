@@ -43,3 +43,4 @@
   - [0026 — Initialization, hooks and edit ownership](decisions/0026-initialization-hooks-and-edit-ownership.md)
   - [0027 — Dependency tracking and invalidation](decisions/0027-dependency-tracking-and-invalidation.md)
   - [0028 — IDE semantic services](decisions/0028-ide-semantic-services.md)
+  - [0029 — Parameter-dependent paths](decisions/0029-parameter-dependent-paths.md)

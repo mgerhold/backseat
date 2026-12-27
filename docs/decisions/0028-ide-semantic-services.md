@@ -6,6 +6,8 @@
 
 This record amends [decision 0007](0007-lsp-library.md) (§1, §3), [decision 0015](0015-capability-gate.md) (§9, §10), [decision 0018](0018-editor-integration.md) (§2, §6, §8), [decision 0024](0024-milestone-3c-plan.md) (§1, §12), [decision 0025](0025-modules-imports-and-the-scheduler.md) (§7, §11, §19), [decision 0026](0026-initialization-hooks-and-edit-ownership.md) (§15), the [architecture document](../architecture/architecture.md) (§12), the [development guide](../architecture/development.md) (§2.2, §5, §5.2) and the [roadmap](../architecture/roadmap.md) (§5.3.3); see [§20](#20-amendments). Each amended document gets a dated note (2026-12-27, *accepted* 2026-12-27) that names this record.
 
+Amended 2026-12-27 (by [decision 0029](0029-parameter-dependent-paths.md), [#359](https://github.com/mgerhold/backseat/issues/359), *accepted* 2026-12-27): hover shows the type of a binding whose value is known per call as `known per call`; the name after `::` of a dependent path (`T::Make`) has no hover and no definition ([§8](#8-hover), [§9](#9-go-to-definition); [decision 0029 §13](0029-parameter-dependent-paths.md#13-headers-and-the-ide)).
+
 ## Context
 
 Decision 0024 §12 fixes the scope (owner 10 on #364): a **semantic language server** whose analysis runs on a **worker thread** and is **canceled by the next edit**; **semantic diagnostics**; **hover** with the kind, the signature and the provenance of a declaration; **go-to-definition** across files and **into injected code**; **open documents override the files on disk**; the server **never grants a capability**, and a blocked evaluation is reported by its budget diagnostics or ended by cancellation; **no completion and no semantic tokens** in 3c. Decision 0025 left the project of an open document, semantic diagnostics across files, per-file setters of the database and the quick fixes that add imports to this record ([§11](0025-modules-imports-and-the-scheduler.md#11-the-database-the-ast-and-the-driver), [§19](0025-modules-imports-and-the-scheduler.md#19-editor), R9.7 in [§7](0025-modules-imports-and-the-scheduler.md#7-paths-and-name-lookup)); decision 0026 left hover and go-to-definition on hook-injected members ([§15](0026-initialization-hooks-and-edit-ownership.md#15-formatting-and-editor)).
@@ -136,6 +138,7 @@ Guiding principle, as in decisions 0024–0027: **the smallest design that meets
 
   A link names the file and position as `src/derive.bs:6:5` and targets the file's URI with the fragment `#L6,5` (owner review R9). The signature is the declaration as written, without its body: `export function count() ~> I32`, `x: I32`, `unsafe extern function putchar(c: I32) ~> I32`, `class Point`; types that compile-time evaluation produced are printed by their names (decision 0020 §11, 0025 §10). The kind follows in words on the provenance line where the signature does not show it: ``field of `shapes::Point` ``, ``static function of `shapes::Point` ``, ``parameter of `derive::add_tag` `` (owner review R9; initial wording).
 - **The member list** (owner Q11): one line per member in member order, its signature and its origin (``written``, ``injected by `…` ``), as a Markdown list (owner review R9) after the provenance line.
+- *Amended 2026-12-27 (by [decision 0029 §13](0029-parameter-dependent-paths.md#13-headers-and-the-ide), #359, accepted 2026-12-27):* the type of a compile-time binding whose value is known per call (`comptime let k = T::size();`) is shown as `known per call`. The name after `::` of a dependent path (`T::Make`) has no hover: the function is known only per call.
 
 ### 9. Go-to-definition
 
@@ -148,6 +151,7 @@ Guiding principle, as in decisions 0024–0027: **the smallest design that meets
 
   The rule holds for members injected by blocks and by hooks (decision 0026 §15); the literal may be in another module than the class, as `derive.bs` is for `Point`.
 - **Where it answers** (owner D10, D11): on the same names as hover ([§8](#8-hover)), except inside literals.
+- *Amended 2026-12-27 (by [decision 0029 §13](0029-parameter-dependent-paths.md#13-headers-and-the-ide), #359, accepted 2026-12-27):* the name after `::` of a dependent path has no definition.
 
 ### 10. Quick fixes that add imports
 
