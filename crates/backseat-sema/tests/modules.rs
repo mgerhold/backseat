@@ -1386,3 +1386,84 @@ class Runner {
         Ok(Ok(backseat_sema::Value::I32(5)))
     );
 }
+
+#[test]
+fn a_qualified_class_is_a_statically_known_left_side() {
+    // In a compile-time-only function, `shapes::Point::Make()` names a
+    // declared class exactly as `Point::Make()` would after an import
+    // (decision 0025, §7; rule 39), in a type position and as the tail;
+    // a qualified function on the left gets the plain name's diagnostic.
+    let analyzed = Analyzed::new(&[
+        (
+            "main",
+            "function Wrap() ~> Type {
+    class {
+        inner: shapes::Point::Make();
+    }
+}
+
+function Pick() ~> Type {
+    shapes::Point::Make()
+}
+
+function main() ~> I32 {
+    comptime field_count(Wrap());
+    comptime field_count(Pick())
+}
+",
+        ),
+        (
+            "shapes",
+            "export class Point {
+    x: I32;
+
+    function Make() ~> Type {
+        I32
+    }
+}
+",
+        ),
+    ]);
+    analyzed.assert_builds();
+}
+
+#[test]
+fn a_qualified_left_side_that_is_no_class_gets_the_plain_names_diagnostic() {
+    let qualified = Analyzed::new(&[
+        (
+            "main",
+            "function Pick() ~> Type {
+    census::count::Make()
+}
+
+function main() ~> I32 {
+    comptime field_count(Pick())
+}
+",
+        ),
+        ("census", "export function count() ~> I32 {\n    1\n}\n"),
+    ]);
+    let imported = Analyzed::new(&[
+        (
+            "main",
+            "import census::count;
+
+function Pick() ~> Type {
+    count::Make()
+}
+
+function main() ~> I32 {
+    comptime field_count(Pick())
+}
+",
+        ),
+        ("census", "export function count() ~> I32 {\n    1\n}\n"),
+    ]);
+    assert_eq!(
+        qualified.codes(),
+        imported.codes(),
+        "{}",
+        qualified.rendered()
+    );
+    assert_eq!(qualified.codes(), ["E0007"]);
+}

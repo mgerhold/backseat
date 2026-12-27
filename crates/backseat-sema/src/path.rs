@@ -189,7 +189,9 @@ pub(crate) fn requires_static_left(db: &Database, left: TypeExprId) -> bool {
 }
 
 /// Whether the left side `left` of a path is statically known: a name that
-/// denotes a built-in type, a declared class or `Self` (rule 39).
+/// denotes a built-in type, a declared class or `Self`, or a qualified name
+/// of a declared class (rule 39; decision
+/// 0025-modules-imports-and-the-scheduler, §7).
 fn is_statically_known(db: &Database, left: TypeExprId) -> bool {
     match db.resolve_type_name(left) {
         Some((_, Some(Definition::BuiltinType(_) | Definition::Class(_)))) => true,
@@ -206,13 +208,22 @@ pub(crate) fn parameter_dependent(db: &Database, left: TypeExprId) -> Option<Dia
         return None;
     }
     // A name that denotes nothing or no type is reported as such.
-    if let Some(TypeExpr::Name(_)) = db.program_now().type_expr(left)
-        && !matches!(
-            db.resolve_type_name(left),
-            Some((_, Some(Definition::Param(_) | Definition::Binding(_))))
-        )
-    {
-        return None;
+    match db.program_now().type_expr(left) {
+        Some(TypeExpr::Name(_))
+            if !matches!(
+                db.resolve_type_name(left),
+                Some((_, Some(Definition::Param(_) | Definition::Binding(_))))
+            ) =>
+        {
+            return None;
+        }
+        // So is a qualified name, exactly as if it were imported (decision
+        // 0025-modules-imports-and-the-scheduler, §7): it never denotes a
+        // parameter or binding.
+        Some(TypeExpr::Expr(expr)) if db.body_scopes().qualified(*expr).is_some() => {
+            return None;
+        }
+        Some(TypeExpr::Name(_) | TypeExpr::Expr(_) | TypeExpr::Error) | None => {}
     }
     Some(
         with_primary(

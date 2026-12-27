@@ -219,7 +219,11 @@
 //!   used as a value or type, `E0023`; a relative first segment without a
 //!   declaration of that name `E0023`; a missing or private declaration
 //!   `E0066` and `E0067` as for imports. A path to the own module is not
-//!   checked for `export`. In a single file, `::` keeps its meaning of
+//!   checked for `export`. On the left of `::` in a compile-time-only
+//!   function, a qualified name of a declared class is statically known,
+//!   as an imported one is (rule 39), and any other qualified name gets
+//!   the diagnostic of the imported name, never `E0023`. In a single file,
+//!   `::` keeps its meaning of
 //!   decision 0020-classes-and-type-values.
 //! - **Child modules** (§4): a module-level declaration named like a child
 //!   module of its module is `E0004` (``the name `x` is also the name of the
