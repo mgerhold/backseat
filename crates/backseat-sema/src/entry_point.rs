@@ -5,6 +5,7 @@ use backseat_base::{Span, TextRange};
 use backseat_diagnostics::Diagnostic;
 
 use crate::database::{Database, Definition};
+use crate::module::SingleModule;
 use crate::resolve::{node_span, with_primary};
 use crate::scope::{class_of, program_functions};
 use crate::ty::Type;
@@ -81,15 +82,15 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
             // may be the intended `main`.
             if db
                 .program_now()
-                .functions()
+                .file_functions()
                 .any(|(_, function)| function.name().is_none())
             {
                 return Vec::new();
             }
             let end_of_file = db
                 .program_now()
-                .root_provenance()
-                .span()
+                .file_provenance()
+                .and_then(backseat_ast::Provenance::span)
                 .map(|span| Span::new(span.file(), TextRange::empty(span.range().end())));
             let mut diagnostic = with_primary(
                 Diagnostic::error("no `main` function found").with_code(NO_MAIN),

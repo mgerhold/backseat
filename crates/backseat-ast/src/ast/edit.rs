@@ -12,20 +12,26 @@ use std::fmt;
 use super::transaction::Change;
 use super::{Ast, AstError};
 use crate::id::{
-    BlockId, ClassId, DeclId, ExprId, ExternFunctionId, FunctionId, MemberId, NodeId, StmtId,
-    TypeExprId,
+    BlockId, ClassId, DeclId, ExprId, ExternFunctionId, FunctionId, MemberId, ModuleId, NodeId,
+    StmtId, TypeExprId,
 };
 use crate::node::{Expr, Ident, TypeExpr};
 
-/// A position in the file root, for inserting or moving a declaration.
+/// A position in a module root, for inserting or moving a declaration.
+///
+/// The position names its module: the module root of the anchor of
+/// [`DeclPosition::Before`] and [`DeclPosition::After`], the given module
+/// of [`DeclPosition::End`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum DeclPosition {
-    /// Directly before an attached declaration.
+    /// Directly before a declaration attached to a module root, in that
+    /// root.
     Before(DeclId),
-    /// Directly after an attached declaration.
+    /// Directly after a declaration attached to a module root, in that
+    /// root.
     After(DeclId),
-    /// After the last declaration of the file root.
-    End,
+    /// After the last declaration of the module root.
+    End(ModuleId),
 }
 
 /// A place in a parent node that holds an expression.
@@ -117,27 +123,33 @@ impl fmt::Display for ExprSlot {
 }
 
 impl Ast {
-    /// Attaches a detached declaration to the file root at `at`.
+    /// Attaches a detached declaration to the module root of `at`, at `at`.
     ///
     /// The declaration keeps its ID and its subtree. A declaration that was
-    /// removed and is inserted again is the same node.
+    /// removed and is inserted again is the same node, also in another
+    /// module.
     ///
     /// # Errors
     ///
     /// - [`AstError::NoTransaction`] if no transaction is active;
-    /// - [`AstError::UnknownNode`] if `decl` or the anchor of `at` does not
-    ///   exist;
+    /// - [`AstError::UnknownNode`] if `decl`, the anchor of `at` or the
+    ///   module of [`DeclPosition::End`] does not exist;
     /// - [`AstError::Attached`] if `decl` is attached;
-    /// - [`AstError::Detached`] if the anchor of `at` is detached.
+    /// - [`AstError::Detached`] if the anchor of `at` is not attached to a
+    ///   module root.
     pub fn insert_decl(&mut self, decl: DeclId, at: DeclPosition) -> Result<(), AstError> {
         self.require_transaction()?;
         if self.parent_of(decl.into())?.is_some() {
             return Err(AstError::Attached { node: decl.into() });
         }
-        let index = self.position_index(at)?;
-        self.items.insert(index, decl);
-        self.set_parent(decl.into(), Some(NodeId::Root))?;
-        self.record(Change::DeclInserted { decl, index });
+        let (module, index) = self.position_index(at)?;
+        self.items_mut(module)?.insert(index, decl);
+        self.set_parent(decl.into(), Some(module.into()))?;
+        self.record(Change::DeclInserted {
+            decl,
+            module,
+            index,
+        });
         Ok(())
     }
 
@@ -195,7 +207,7 @@ impl Ast {
         Ok(())
     }
 
-    /// Detaches an attached declaration from the file root.
+    /// Detaches a declaration from its module root.
     ///
     /// The declaration stays in the store with its ID and its whole
     /// subtree; it can be inspected through the getters and inserted again.
@@ -204,18 +216,22 @@ impl Ast {
     ///
     /// Returns [`AstError::NoTransaction`] if no transaction is active,
     /// [`AstError::UnknownNode`] if `decl` does not exist and
-    /// [`AstError::Detached`] if it is detached.
+    /// [`AstError::Detached`] if it is not attached to a module root.
     pub fn remove_decl(&mut self, decl: DeclId) -> Result<(), AstError> {
         self.require_transaction()?;
-        let index = self.decl_index(decl)?;
-        self.items.remove(index);
+        let (module, index) = self.decl_index(decl)?;
+        self.items_mut(module)?.remove(index);
         self.set_parent(decl.into(), None)?;
-        self.record(Change::DeclRemoved { decl, index });
+        self.record(Change::DeclRemoved {
+            decl,
+            module,
+            index,
+        });
         Ok(())
     }
 
-    /// Puts the detached declaration `new` in the place of the attached
-    /// declaration `old`, which is detached.
+    /// Puts the detached declaration `new` in the place of the declaration
+    /// `old` in its module root; `old` is detached.
     ///
     /// `new` keeps its own ID; `old` keeps its ID and its subtree and stays
     /// in the store.
@@ -224,31 +240,36 @@ impl Ast {
     ///
     /// - [`AstError::NoTransaction`] if no transaction is active;
     /// - [`AstError::UnknownNode`] if `old` or `new` does not exist;
-    /// - [`AstError::Detached`] if `old` is detached;
+    /// - [`AstError::Detached`] if `old` is not attached to a module root;
     /// - [`AstError::Attached`] if `new` is attached (including when `new`
     ///   is `old`).
     pub fn replace_decl(&mut self, old: DeclId, new: DeclId) -> Result<(), AstError> {
         self.require_transaction()?;
         let new_parent = self.parent_of(new.into())?;
-        let index = self.decl_index(old)?;
+        let (module, index) = self.decl_index(old)?;
         if new_parent.is_some() {
             return Err(AstError::Attached { node: new.into() });
         }
         let item = self
-            .items
+            .items_mut(module)?
             .get_mut(index)
             .ok_or_else(|| AstError::Detached { node: old.into() })?;
         *item = new;
         self.set_parent(old.into(), None)?;
-        self.set_parent(new.into(), Some(NodeId::Root))?;
-        self.record(Change::DeclReplaced { old, new, index });
+        self.set_parent(new.into(), Some(module.into()))?;
+        self.record(Change::DeclReplaced {
+            old,
+            new,
+            module,
+            index,
+        });
         Ok(())
     }
 
     /// Replaces the name of a function declaration (renaming).
     ///
     /// The function keeps its ID and its provenance, so IDs held elsewhere
-    /// (the file root, side tables of semantic analysis) still refer to it.
+    /// (the module root, side tables of semantic analysis) still refer to it.
     /// Name references in expressions are text and are not changed; which
     /// declaration they resolve to is derived information. Attached and
     /// detached functions can be renamed.
@@ -300,7 +321,7 @@ impl Ast {
         Ok(())
     }
 
-    /// Moves an attached declaration to `to` within the file root.
+    /// Moves a declaration to `to` within its module root.
     ///
     /// The declaration keeps its ID and its subtree. `to` is resolved as if
     /// the declaration had been taken out of the root first, so a position
@@ -309,20 +330,27 @@ impl Ast {
     /// # Errors
     ///
     /// - [`AstError::NoTransaction`] if no transaction is active;
-    /// - [`AstError::UnknownNode`] if `decl` or the anchor of `to` does not
-    ///   exist;
-    /// - [`AstError::Detached`] if `decl` or the anchor of `to` is detached.
+    /// - [`AstError::UnknownNode`] if `decl`, the anchor of `to` or the
+    ///   module of [`DeclPosition::End`] does not exist;
+    /// - [`AstError::Detached`] if `decl` or the anchor of `to` is not
+    ///   attached to a module root;
+    /// - [`AstError::OtherModule`] if `to` lies in another module root.
     pub fn move_decl(&mut self, decl: DeclId, to: DeclPosition) -> Result<(), AstError> {
         self.require_transaction()?;
-        let from = self.decl_index(decl)?;
-        let mut index = self.position_index(to)?;
+        let (module, from) = self.decl_index(decl)?;
+        let (target, mut index) = self.position_index(to)?;
+        if target != module {
+            return Err(AstError::OtherModule { node: decl.into() });
+        }
         if from < index {
             index -= 1;
         }
-        self.items.remove(from);
-        self.items.insert(index, decl);
+        let items = self.items_mut(module)?;
+        items.remove(from);
+        items.insert(index, decl);
         self.record(Change::DeclMoved {
             decl,
+            module,
             from,
             to: index,
         });
@@ -416,32 +444,62 @@ impl Ast {
         Ok(())
     }
 
-    /// The index of an attached declaration in the file root.
+    /// The module root of a declaration attached to one, and its index in
+    /// that root.
     ///
     /// # Errors
     ///
     /// Returns [`AstError::UnknownNode`] if the declaration does not exist
-    /// and [`AstError::Detached`] if it is not in the file root.
-    fn decl_index(&self, decl: DeclId) -> Result<usize, AstError> {
-        self.parent_of(decl.into())?;
-        self.items
-            .iter()
-            .position(|&item| item == decl)
-            .ok_or_else(|| AstError::Detached { node: decl.into() })
+    /// and [`AstError::Detached`] if it is not in a module root.
+    fn decl_index(&self, decl: DeclId) -> Result<(ModuleId, usize), AstError> {
+        let detached = AstError::Detached { node: decl.into() };
+        let Some(NodeId::Module(module)) = self.parent_of(decl.into())? else {
+            return Err(detached);
+        };
+        let index = self
+            .module_root(module)
+            .and_then(|root| root.items.iter().position(|&item| item == decl))
+            .ok_or(detached)?;
+        Ok((module, index))
     }
 
-    /// The index in the file root at which a declaration is inserted at
-    /// `position`.
+    /// The module root and the index in it at which a declaration is
+    /// inserted at `position`.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Ast::decl_index`] for the anchor.
-    fn position_index(&self, position: DeclPosition) -> Result<usize, AstError> {
+    /// Returns the errors of [`Ast::decl_index`] for the anchor, and
+    /// [`AstError::UnknownNode`] if the module of [`DeclPosition::End`]
+    /// does not exist.
+    fn position_index(&self, position: DeclPosition) -> Result<(ModuleId, usize), AstError> {
         match position {
             DeclPosition::Before(anchor) => self.decl_index(anchor),
-            DeclPosition::After(anchor) => Ok(self.decl_index(anchor)? + 1),
-            DeclPosition::End => Ok(self.items.len()),
+            DeclPosition::After(anchor) => {
+                let (module, index) = self.decl_index(anchor)?;
+                Ok((module, index + 1))
+            }
+            DeclPosition::End(module) => {
+                let root = self
+                    .module_root(module)
+                    .ok_or_else(|| AstError::UnknownNode {
+                        node: module.into(),
+                    })?;
+                Ok((module, root.items.len()))
+            }
         }
+    }
+
+    /// Mutable access to the declarations of the module root `module`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if the module does not exist.
+    pub(super) fn items_mut(&mut self, module: ModuleId) -> Result<&mut Vec<DeclId>, AstError> {
+        self.module_root_mut(module)
+            .map(|root| &mut root.items)
+            .ok_or_else(|| AstError::UnknownNode {
+                node: module.into(),
+            })
     }
 
     /// The slot of `parent` that holds `expr`, or `None` if `parent` has
@@ -479,7 +537,8 @@ impl Ast {
                 | Expr::Error => None,
             },
             NodeId::TypeExpr(ty) => Some(ExprSlot::TypeExpr(ty)),
-            NodeId::Root
+            NodeId::Module(_)
+            | NodeId::Import(_)
             | NodeId::Function(_)
             | NodeId::ExternFunction(_)
             | NodeId::ComptimeBlock(_)

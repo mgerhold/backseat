@@ -1420,6 +1420,7 @@ mod intrinsics;
 mod kept;
 mod memo;
 mod memoize;
+mod module;
 mod naming;
 mod path;
 mod resolve;

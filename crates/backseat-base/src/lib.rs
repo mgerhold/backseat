@@ -69,6 +69,17 @@
 //! The crate also holds the explicit, compiler-owned description of the
 //! compilation target ([`Target`]); see the [`target`] module.
 //!
+//! # Module paths
+//!
+//! A [`ModulePath`] names a module of a project by its segments
+//! (`geometry::shapes` for `src/geometry/shapes.bs`); a single source file
+//! is the one module with the empty path (decision 0025, §3, §11). Its
+//! [`Ord`] is the **module-path order** of decision 0025, §13: segment by
+//! segment, each segment by Unicode scalar values, a prefix first
+//! (`a` < `a::b` < `a::c` < `a_c` < `b`). The driver, the AST, semantic
+//! analysis and the formatter share it; [`compare_paths`] applies it to
+//! other sequences of segments, such as the path of an import.
+//!
 //! # Example
 //!
 //! ```
@@ -87,6 +98,7 @@
 //! ```
 
 mod line_index;
+mod module_path;
 mod source;
 mod span;
 pub mod target;
@@ -94,6 +106,7 @@ pub mod target;
 pub use line_index::{
     LineCol, LineColError, LineColRange, LineIndex, OffsetError, PositionError, TextTooLargeError,
 };
+pub use module_path::{ModulePath, compare_paths};
 pub use source::{AddFileError, FileId, SourceFile, SourceMap};
 pub use span::{Span, SpanError};
 pub use target::{Endianness, Libc, Target, UnsupportedTargetError};

@@ -1,5 +1,5 @@
-//! The AST store: per-kind node arenas, the parent column and the file
-//! root.
+//! The AST store: per-kind node arenas, the parent column and the module
+//! roots.
 
 mod edit;
 mod transaction;
@@ -7,15 +7,16 @@ mod transaction;
 pub use edit::{DeclPosition, ExprSlot};
 pub use transaction::RolledBack;
 
-use backseat_base::{LineCol, LineIndex};
+use backseat_base::{LineCol, LineIndex, ModulePath};
 
 use crate::id::{
     BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, MemberId, NodeId, NodeKind, ParamId, ParamListId, StmtId, TypeExprId,
+    FunctionId, ImportId, MemberId, ModuleId, NodeId, NodeKind, ParamId, ParamListId, StmtId,
+    TypeExprId,
 };
 use crate::node::{
-    Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident, Param,
-    ParamList, Stmt, TypeExpr,
+    Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident, Import,
+    Param, ParamList, Stmt, TypeExpr,
 };
 use crate::provenance::Provenance;
 
@@ -45,7 +46,9 @@ pub enum AstError {
     },
     /// A node must be attached but has no parent: the declaration of a
     /// remove or move, the anchor of a [`DeclPosition`], or the replaced
-    /// node of a replace.
+    /// node of a replace. A declaration that is not attached to a module
+    /// root, such as a member of a class, is not an attached declaration
+    /// either.
     #[error("{node} is detached")]
     Detached {
         /// The node without a parent.
@@ -85,7 +88,8 @@ pub enum AstError {
     #[error("no AST transaction is active")]
     NoTransaction,
     /// [`Ast::begin`] while a transaction is active (transactions do not
-    /// nest), or a building method ([`Ast::add_function`],
+    /// nest), or a building method ([`Ast::add_module`],
+    /// [`Ast::add_import`], [`Ast::add_function`],
     /// [`Ast::add_extern_function`], [`Ast::add_class`],
     /// [`Ast::add_comptime_block`]) inside a transaction.
     #[error("an AST transaction is already active")]
@@ -95,6 +99,20 @@ pub enum AstError {
     #[error("{node} existed before the active AST transaction and cannot be adopted inside it")]
     AdoptsOlderNode {
         /// The older node.
+        node: NodeId,
+    },
+    /// [`Ast::add_module`] with the path of a module that the store already
+    /// has.
+    #[error("{module} already has this module path")]
+    ModuleExists {
+        /// The module that has the path.
+        module: ModuleId,
+    },
+    /// A move of a declaration to a position in another module root;
+    /// declarations move within their module.
+    #[error("{node} cannot be moved into another module")]
+    OtherModule {
+        /// The moved declaration.
         node: NodeId,
     },
 }
@@ -163,16 +181,34 @@ impl<T> Arena<T> {
     }
 }
 
-/// The AST of one source file: the file root and arenas that own all nodes.
+/// The root of one module (decision 0025, §11): its path, the provenance
+/// of its file, its imports and its declarations.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct ModuleRoot {
+    /// The module path; empty for a single file.
+    path: ModulePath,
+    /// Provenance of the root: for a lowered module, the whole file.
+    provenance: Provenance,
+    /// The imports, in source order.
+    imports: Vec<ImportId>,
+    /// The declarations, in order.
+    items: Vec<DeclId>,
+}
+
+/// The AST of a program, one store for all of its modules: one root per
+/// module and arenas that own all nodes (decision 0025, §11).
 ///
+/// A single source file is a store with one module whose path is empty.
 /// See the [crate documentation](crate) for the ID scheme, the storage
 /// design and an example.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Ast {
-    /// Provenance of the file root.
-    root_provenance: Provenance,
-    /// The declarations of the file root, in order.
-    items: Vec<DeclId>,
+    /// The module roots, indexed by [`ModuleId`].
+    modules: Vec<ModuleRoot>,
+    /// The module IDs in module-path order (decision 0025, §13).
+    order: Vec<ModuleId>,
+    /// All imports.
+    imports: Arena<Import>,
     /// All function declarations.
     functions: Arena<Function>,
     /// All extern declarations.
@@ -202,14 +238,20 @@ pub struct Ast {
     journal: Option<transaction::Journal>,
 }
 
+impl Default for Ast {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Ast {
-    /// Creates an AST whose file root has the given provenance (for a lowered
-    /// file, the span of the whole file) and no declarations.
+    /// Creates an AST without modules; [`Ast::add_module`] adds them.
     #[must_use]
-    pub const fn new(root_provenance: Provenance) -> Self {
+    pub const fn new() -> Self {
         Self {
-            root_provenance,
-            items: Vec::new(),
+            modules: Vec::new(),
+            order: Vec::new(),
+            imports: Arena::new(),
             functions: Arena::new(),
             extern_functions: Arena::new(),
             comptime_blocks: Arena::new(),
@@ -226,8 +268,132 @@ impl Ast {
         }
     }
 
+    /// Adds a module root with the module path `path` and the provenance of
+    /// its file (for a lowered module, the span of the whole file), without
+    /// imports and declarations, and returns its ID.
+    ///
+    /// Module IDs are allocated in the order of the calls; [`Ast::modules`]
+    /// lists the modules in module-path order, whatever that order is.
+    /// This is a building method, like [`Ast::add_function`], so it is
+    /// refused inside a transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TransactionActive`] inside a transaction,
+    /// [`AstError::ModuleExists`] if a module has the path already, and
+    /// [`AstError::TooManyNodes`] if the store has `u32::MAX` modules.
+    pub fn add_module(
+        &mut self,
+        path: ModulePath,
+        provenance: Provenance,
+    ) -> Result<ModuleId, AstError> {
+        if self.in_transaction() {
+            return Err(AstError::TransactionActive);
+        }
+        let position = self
+            .order
+            .partition_point(|&module| self.module_path(module) < Some(&path));
+        if let Some(&module) = self.order.get(position)
+            && self.module_path(module) == Some(&path)
+        {
+            return Err(AstError::ModuleExists { module });
+        }
+        let id = u32::try_from(self.modules.len())
+            .map(ModuleId::new)
+            .map_err(|_| AstError::TooManyNodes {
+                kind: NodeKind::Module,
+            })?;
+        self.modules.push(ModuleRoot {
+            path,
+            provenance,
+            imports: Vec::new(),
+            items: Vec::new(),
+        });
+        self.order.insert(position, id);
+        Ok(id)
+    }
+
+    /// Allocates an import and appends it to the imports of the module root
+    /// `module`.
+    ///
+    /// This is a building method, like [`Ast::add_function`]: imports are
+    /// written in the file and have no edits (decision 0025, §6: an import
+    /// in injected code is not supported), so it is refused inside a
+    /// transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TransactionActive`] inside a transaction,
+    /// [`AstError::UnknownNode`] if the module does not exist, and
+    /// [`AstError::TooManyNodes`] if the import arena is full.
+    pub fn add_import(
+        &mut self,
+        module: ModuleId,
+        import: Import,
+        provenance: Provenance,
+    ) -> Result<ImportId, AstError> {
+        if self.in_transaction() {
+            return Err(AstError::TransactionActive);
+        }
+        self.module_root(module)
+            .ok_or_else(|| AstError::UnknownNode {
+                node: module.into(),
+            })?;
+        let id =
+            alloc(&mut self.imports, import, provenance, NodeKind::Import).map(ImportId::new)?;
+        self.set_parent(id.into(), Some(module.into()))?;
+        if let Some(root) = self.module_root_mut(module) {
+            root.imports.push(id);
+        }
+        Ok(id)
+    }
+
+    /// Appends the allocated, detached declaration `decl` to the
+    /// declarations of the module root `module`, for the building methods.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if the module does not exist.
+    fn append_decl(&mut self, module: ModuleId, decl: DeclId) -> Result<(), AstError> {
+        let root = self
+            .module_root_mut(module)
+            .ok_or_else(|| AstError::UnknownNode {
+                node: module.into(),
+            })?;
+        root.items.push(decl);
+        self.set_parent(decl.into(), Some(module.into()))
+    }
+
+    /// Checks that a building method may add a declaration to `module`: no
+    /// transaction is active and the module exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TransactionActive`] inside a transaction and
+    /// [`AstError::UnknownNode`] if the module does not exist.
+    fn check_building(&self, module: ModuleId) -> Result<(), AstError> {
+        if self.in_transaction() {
+            return Err(AstError::TransactionActive);
+        }
+        self.module_root(module)
+            .map(|_| ())
+            .ok_or_else(|| AstError::UnknownNode {
+                node: module.into(),
+            })
+    }
+
+    /// The root of `module`, or `None` if it does not exist.
+    fn module_root(&self, module: ModuleId) -> Option<&ModuleRoot> {
+        self.modules.get(usize::try_from(module.index()).ok()?)
+    }
+
+    /// Mutable access to the root of `module`.
+    fn module_root_mut(&mut self, module: ModuleId) -> Option<&mut ModuleRoot> {
+        self.modules.get_mut(usize::try_from(module.index()).ok()?)
+    }
+
     /// Allocates a function declaration, appends it to the declarations of
-    /// the file root and returns its ID.
+    /// the module root `module` and returns its ID.
     ///
     /// This is the building method that lowering uses; to create a
     /// declaration without attaching it, use [`Ast::alloc_function`]. It is
@@ -238,27 +404,25 @@ impl Ast {
     /// # Errors
     ///
     /// Returns [`AstError::TransactionActive`] inside a transaction,
-    /// [`AstError::UnknownNode`] if the parameter list, return type
-    /// or body does not exist, [`AstError::Attached`] if one of them already
-    /// has a parent, and [`AstError::TooManyNodes`] if the function arena is
-    /// full.
+    /// [`AstError::UnknownNode`] if the module, the parameter list, the
+    /// return type or the body does not exist, [`AstError::Attached`] if one
+    /// of them already has a parent, and [`AstError::TooManyNodes`] if the
+    /// function arena is full.
     pub fn add_function(
         &mut self,
+        module: ModuleId,
         function: Function,
         provenance: Provenance,
     ) -> Result<FunctionId, AstError> {
-        if self.in_transaction() {
-            return Err(AstError::TransactionActive);
-        }
+        self.check_building(module)?;
         let id = self.alloc_function(function, provenance)?;
-        self.items.push(id.into());
-        self.set_parent(id.into(), Some(NodeId::Root))?;
+        self.append_decl(module, id.into())?;
         Ok(id)
     }
 
     /// Allocates a detached function declaration and returns its ID.
     ///
-    /// The declaration is not part of the file root until
+    /// The declaration is not part of a module root until
     /// [`Ast::insert_decl`] attaches it.
     ///
     /// # Errors
@@ -293,7 +457,7 @@ impl Ast {
     }
 
     /// Allocates an extern declaration, appends it to the declarations of
-    /// the file root and returns its ID.
+    /// the module root `module` and returns its ID.
     ///
     /// This is the building method that lowering uses, like
     /// [`Ast::add_function`]; to create a declaration without attaching it,
@@ -303,27 +467,25 @@ impl Ast {
     /// # Errors
     ///
     /// Returns [`AstError::TransactionActive`] inside a transaction,
-    /// [`AstError::UnknownNode`] if the parameter list or return type does
-    /// not exist, [`AstError::Attached`] if one of them already has a
-    /// parent, and [`AstError::TooManyNodes`] if the extern declaration
-    /// arena is full.
+    /// [`AstError::UnknownNode`] if the module, the parameter list or the
+    /// return type does not exist, [`AstError::Attached`] if one of them
+    /// already has a parent, and [`AstError::TooManyNodes`] if the extern
+    /// declaration arena is full.
     pub fn add_extern_function(
         &mut self,
+        module: ModuleId,
         function: ExternFunction,
         provenance: Provenance,
     ) -> Result<ExternFunctionId, AstError> {
-        if self.in_transaction() {
-            return Err(AstError::TransactionActive);
-        }
+        self.check_building(module)?;
         let id = self.alloc_extern_function(function, provenance)?;
-        self.items.push(id.into());
-        self.set_parent(id.into(), Some(NodeId::Root))?;
+        self.append_decl(module, id.into())?;
         Ok(id)
     }
 
     /// Allocates a detached extern declaration and returns its ID.
     ///
-    /// The declaration is not part of the file root until
+    /// The declaration is not part of a module root until
     /// [`Ast::insert_decl`] attaches it.
     ///
     /// # Errors
@@ -354,7 +516,7 @@ impl Ast {
     }
 
     /// Allocates a compile-time block, appends it to the declarations of
-    /// the file root and returns its ID.
+    /// the module root `module` and returns its ID.
     ///
     /// This is the building method that lowering uses, like
     /// [`Ast::add_function`]; to create a block without attaching it, use
@@ -363,26 +525,24 @@ impl Ast {
     /// # Errors
     ///
     /// Returns [`AstError::TransactionActive`] inside a transaction,
-    /// [`AstError::UnknownNode`] if the body does not exist,
-    /// [`AstError::Attached`] if it already has a parent, and
+    /// [`AstError::UnknownNode`] if the module or the body does not exist,
+    /// [`AstError::Attached`] if the body already has a parent, and
     /// [`AstError::TooManyNodes`] if the compile-time block arena is full.
     pub fn add_comptime_block(
         &mut self,
+        module: ModuleId,
         block: ComptimeBlock,
         provenance: Provenance,
     ) -> Result<ComptimeBlockId, AstError> {
-        if self.in_transaction() {
-            return Err(AstError::TransactionActive);
-        }
+        self.check_building(module)?;
         let id = self.alloc_comptime_block(block, provenance)?;
-        self.items.push(id.into());
-        self.set_parent(id.into(), Some(NodeId::Root))?;
+        self.append_decl(module, id.into())?;
         Ok(id)
     }
 
     /// Allocates a detached compile-time block and returns its ID.
     ///
-    /// The block is not part of the file root until [`Ast::insert_decl`]
+    /// The block is not part of a module root until [`Ast::insert_decl`]
     /// attaches it.
     ///
     /// # Errors
@@ -412,7 +572,7 @@ impl Ast {
     }
 
     /// Allocates a class declaration, appends it to the declarations of the
-    /// file root and returns its ID.
+    /// module root `module` and returns its ID.
     ///
     /// This is the building method that lowering uses, like
     /// [`Ast::add_function`]; to create a class without attaching it, use
@@ -420,22 +580,25 @@ impl Ast {
     ///
     /// # Errors
     ///
-    /// Returns [`AstError::TransactionActive`] inside a transaction and the
+    /// Returns [`AstError::TransactionActive`] inside a transaction,
+    /// [`AstError::UnknownNode`] if the module does not exist, and the
     /// errors of [`Ast::alloc_class`].
-    pub fn add_class(&mut self, class: Class, provenance: Provenance) -> Result<ClassId, AstError> {
-        if self.in_transaction() {
-            return Err(AstError::TransactionActive);
-        }
+    pub fn add_class(
+        &mut self,
+        module: ModuleId,
+        class: Class,
+        provenance: Provenance,
+    ) -> Result<ClassId, AstError> {
+        self.check_building(module)?;
         let id = self.alloc_class(class, provenance)?;
-        self.items.push(id.into());
-        self.set_parent(id.into(), Some(NodeId::Root))?;
+        self.append_decl(module, id.into())?;
         Ok(id)
     }
 
     /// Allocates a detached class, declared or anonymous, and returns its
     /// ID; its members become its children.
     ///
-    /// A declared class is not part of the file root until
+    /// A declared class is not part of a module root until
     /// [`Ast::insert_decl`] attaches it; an anonymous class becomes part of
     /// the program when an [`Expr::Class`] refers to it.
     ///
@@ -697,70 +860,135 @@ impl Ast {
         alloc(&mut self.bindings, binding, provenance, NodeKind::Binding).map(BindingId::new)
     }
 
-    /// Provenance of the file root.
+    /// The modules of the store, in module-path order (decision 0025,
+    /// §13); for a single file, its one module.
+    pub fn modules(&self) -> impl Iterator<Item = ModuleId> {
+        self.order.iter().copied()
+    }
+
+    /// The module path of `module`, or `None` if it does not exist.
     #[must_use]
-    pub const fn root_provenance(&self) -> &Provenance {
-        &self.root_provenance
+    pub fn module_path(&self, module: ModuleId) -> Option<&ModulePath> {
+        self.module_root(module).map(|root| &root.path)
     }
 
-    /// The declarations of the file root, functions, extern declarations,
-    /// classes and compile-time blocks, in their order in the root (source
-    /// order for a lowered file).
+    /// The module with the path, or `None` if the store has none.
+    #[must_use]
+    pub fn module_by_path(&self, path: &ModulePath) -> Option<ModuleId> {
+        let position = self
+            .order
+            .binary_search_by(|&module| self.module_path(module).cmp(&Some(path)))
+            .ok()?;
+        self.order.get(position).copied()
+    }
+
+    /// The module whose root `node` is attached to, directly (an import or
+    /// a declaration) or through its ancestors; the module itself for a
+    /// module root.
     ///
-    /// Detached declarations are not part of the file root and are not
+    /// `None` for a node that does not exist and for a node in a detached
+    /// subtree, such as a removed declaration, a declaration that a
+    /// compile-time block injected before it is inserted, or the members of
+    /// an anonymous class that no expression refers to.
+    #[must_use]
+    pub fn module_of(&self, node: impl Into<NodeId>) -> Option<ModuleId> {
+        let mut current = node.into();
+        loop {
+            if let NodeId::Module(module) = current {
+                return self.module_root(module).map(|_| module);
+            }
+            current = self.parent_of(current).ok()??;
+        }
+    }
+
+    /// The imports of the module root `module` with their IDs, in source
+    /// order; none if the module does not exist.
+    pub fn imports(&self, module: ModuleId) -> impl Iterator<Item = (ImportId, &Import)> {
+        // Every import of a root is an allocated node, so the lookup
+        // succeeds.
+        self.module_root(module)
+            .map_or(&[][..], |root| &root.imports)
+            .iter()
+            .filter_map(|&id| Some((id, self.imports.get(id.index())?)))
+    }
+
+    /// The import with the ID, or `None` if it does not exist.
+    #[must_use]
+    pub fn import(&self, id: ImportId) -> Option<&Import> {
+        self.imports.get(id.index())
+    }
+
+    /// The declarations of the module root `module`, functions, extern
+    /// declarations, classes and compile-time blocks, in their order in the
+    /// root (source order for a lowered module); none if the module does not
+    /// exist.
+    ///
+    /// Detached declarations are not part of a module root and are not
     /// included.
-    pub fn decls(&self) -> impl Iterator<Item = DeclId> {
-        self.items.iter().copied()
+    pub fn decls(&self, module: ModuleId) -> impl Iterator<Item = DeclId> {
+        self.items(module).iter().copied()
     }
 
-    /// The function declarations of the file root with their IDs, in their
-    /// order in the root (source order for a lowered file).
+    /// The declarations of the module root `module`, empty if the module does
+    /// not exist.
+    fn items(&self, module: ModuleId) -> &[DeclId] {
+        self.module_root(module).map_or(&[], |root| &root.items)
+    }
+
+    /// The function declarations of the module root `module` with their
+    /// IDs, in their order in the root (source order for a lowered module).
     ///
-    /// Detached declarations are not part of the file root and are not
+    /// Detached declarations are not part of a module root and are not
     /// included; they are still available through [`Ast::function`].
-    pub fn functions(&self) -> impl Iterator<Item = (FunctionId, &Function)> {
+    pub fn functions(&self, module: ModuleId) -> impl Iterator<Item = (FunctionId, &Function)> {
         // Every item is an allocated node, so the lookup succeeds.
-        self.items.iter().filter_map(|&decl| match decl {
+        self.items(module).iter().filter_map(|&decl| match decl {
             DeclId::Function(id) => Some((id, self.functions.get(id.index())?)),
             DeclId::ExternFunction(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_) => None,
         })
     }
 
-    /// The extern declarations of the file root with their IDs, in their
-    /// order in the root (source order for a lowered file).
+    /// The extern declarations of the module root `module` with their IDs,
+    /// in their order in the root (source order for a lowered module).
     ///
-    /// Detached declarations are not part of the file root and are not
+    /// Detached declarations are not part of a module root and are not
     /// included; they are still available through [`Ast::extern_function`].
-    pub fn extern_functions(&self) -> impl Iterator<Item = (ExternFunctionId, &ExternFunction)> {
+    pub fn extern_functions(
+        &self,
+        module: ModuleId,
+    ) -> impl Iterator<Item = (ExternFunctionId, &ExternFunction)> {
         // Every item is an allocated node, so the lookup succeeds.
-        self.items.iter().filter_map(|&decl| match decl {
+        self.items(module).iter().filter_map(|&decl| match decl {
             DeclId::ExternFunction(id) => Some((id, self.extern_functions.get(id.index())?)),
             DeclId::Function(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_) => None,
         })
     }
 
-    /// The class declarations of the file root with their IDs, in their
-    /// order in the root (source order for a lowered file).
+    /// The class declarations of the module root `module` with their IDs,
+    /// in their order in the root (source order for a lowered module).
     ///
-    /// Detached classes and anonymous classes are not part of the file root
+    /// Detached classes and anonymous classes are not part of a module root
     /// and are not included; they are still available through
     /// [`Ast::class`].
-    pub fn classes(&self) -> impl Iterator<Item = (ClassId, &Class)> {
+    pub fn classes(&self, module: ModuleId) -> impl Iterator<Item = (ClassId, &Class)> {
         // Every item is an allocated node, so the lookup succeeds.
-        self.items.iter().filter_map(|&decl| match decl {
+        self.items(module).iter().filter_map(|&decl| match decl {
             DeclId::Class(id) => Some((id, self.classes.get(id.index())?)),
             DeclId::Function(_) | DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => None,
         })
     }
 
-    /// The compile-time blocks of the file root with their IDs, in their
-    /// order in the root (source order for a lowered file).
+    /// The compile-time blocks of the module root `module` with their IDs,
+    /// in their order in the root (source order for a lowered module).
     ///
-    /// Detached blocks are not part of the file root and are not included;
+    /// Detached blocks are not part of a module root and are not included;
     /// they are still available through [`Ast::comptime_block`].
-    pub fn comptime_blocks(&self) -> impl Iterator<Item = (ComptimeBlockId, &ComptimeBlock)> {
+    pub fn comptime_blocks(
+        &self,
+        module: ModuleId,
+    ) -> impl Iterator<Item = (ComptimeBlockId, &ComptimeBlock)> {
         // Every item is an allocated node, so the lookup succeeds.
-        self.items.iter().filter_map(|&decl| match decl {
+        self.items(module).iter().filter_map(|&decl| match decl {
             DeclId::ComptimeBlock(id) => Some((id, self.comptime_blocks.get(id.index())?)),
             DeclId::Function(_) | DeclId::ExternFunction(_) | DeclId::Class(_) => None,
         })
@@ -917,7 +1145,8 @@ impl Ast {
     #[must_use]
     pub fn provenance(&self, node: impl Into<NodeId>) -> Option<&Provenance> {
         match node.into() {
-            NodeId::Root => Some(&self.root_provenance),
+            NodeId::Module(id) => self.module_root(id).map(|root| &root.provenance),
+            NodeId::Import(id) => self.imports.provenance(id.index()),
             NodeId::Function(id) => self.functions.provenance(id.index()),
             NodeId::ExternFunction(id) => self.extern_functions.provenance(id.index()),
             NodeId::ComptimeBlock(id) => self.comptime_blocks.provenance(id.index()),
@@ -933,10 +1162,11 @@ impl Ast {
         }
     }
 
-    /// The parent of a node: the file root for an attached declaration, the
-    /// node that refers to it for every other attached node.
+    /// The parent of a node: its module root for an import and an attached
+    /// declaration, the node that refers to it for every other attached
+    /// node.
     ///
-    /// Returns `None` for the file root, for a detached node (allocated and
+    /// Returns `None` for a module root, for a detached node (allocated and
     /// not attached yet, or detached by a removal or replacement) and for an
     /// ID that does not exist. A node inside a detached subtree still has its
     /// parent; only the root of the detached subtree has none.
@@ -945,14 +1175,15 @@ impl Ast {
         self.parent_of(node.into()).ok().flatten()
     }
 
-    /// The parent of a node, `None` for a detached node or the file root.
+    /// The parent of a node, `None` for a detached node or a module root.
     ///
     /// # Errors
     ///
     /// Returns [`AstError::UnknownNode`] if the node does not exist.
     fn parent_of(&self, node: NodeId) -> Result<Option<NodeId>, AstError> {
         let parent = match node {
-            NodeId::Root => Some(&None),
+            NodeId::Module(id) => self.module_root(id).map(|_| &None),
+            NodeId::Import(id) => self.imports.parent(id.index()),
             NodeId::Function(id) => self.functions.parent(id.index()),
             NodeId::ExternFunction(id) => self.extern_functions.parent(id.index()),
             NodeId::ComptimeBlock(id) => self.comptime_blocks.parent(id.index()),
@@ -974,10 +1205,11 @@ impl Ast {
     /// # Errors
     ///
     /// Returns [`AstError::UnknownNode`] if the node does not exist or is
-    /// the file root, which has no parent entry.
+    /// a module root, which has no parent entry.
     fn set_parent(&mut self, node: NodeId, parent: Option<NodeId>) -> Result<(), AstError> {
         let entry = match node {
-            NodeId::Root => None,
+            NodeId::Module(_) => None,
+            NodeId::Import(id) => self.imports.parent_mut(id.index()),
             NodeId::Function(id) => self.functions.parent_mut(id.index()),
             NodeId::ExternFunction(id) => self.extern_functions.parent_mut(id.index()),
             NodeId::ComptimeBlock(id) => self.comptime_blocks.parent_mut(id.index()),

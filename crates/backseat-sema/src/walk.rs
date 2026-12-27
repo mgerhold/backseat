@@ -156,6 +156,7 @@ impl Iterator for ExprWalk<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::module::SingleModule;
     use backseat_ast::{ArgumentList, Provenance, lower};
     use backseat_base::{SourceMap, Span, TextRange};
 
@@ -169,7 +170,7 @@ mod tests {
         let parse = backseat_syntax::parse(file, text).unwrap();
         assert!(parse.diagnostics().is_empty(), "{text}");
         let ast = lower(&parse).unwrap();
-        let (_, function) = ast.functions().next().unwrap();
+        let (_, function) = ast.file_functions().next().unwrap();
         let tail = ast.block(function.body()).unwrap().tail().unwrap();
         (ast, tail)
     }
@@ -342,9 +343,7 @@ mod tests {
     #[test]
     fn an_unknown_expression_has_no_children() {
         let (_, tail) = parse_tail("function main() ~> I32 { f(1) }");
-        let mut sources = SourceMap::new();
-        let file = sources.add("empty.bs", "").unwrap();
-        let empty = Ast::new(Provenance::Source(Span::new(file, TextRange::default())));
+        let empty = Ast::new();
         let events: Vec<_> = ExprWalk::new(&empty, tail).collect();
         assert_eq!(events, [WalkEvent::Enter(tail), WalkEvent::Exit(tail)]);
     }
@@ -357,7 +356,7 @@ mod tests {
         let mut sources = SourceMap::new();
         let file = sources.add("deep.bs", "").unwrap();
         let provenance = Provenance::Source(Span::new(file, TextRange::default()));
-        let mut ast = Ast::new(provenance.clone());
+        let mut ast = Ast::new();
         let leaf = ast
             .alloc_expr(Expr::Name("f".to_owned()), provenance.clone())
             .unwrap();

@@ -304,7 +304,10 @@ fn error_nodes_without_syntax_diagnostics_are_internal_errors() {
         file,
         TextRange::new(TextSize::new(0), TextSize::new(0)),
     ));
-    let mut ast = Ast::new(source.clone());
+    let mut ast = Ast::new();
+    let module = ast
+        .add_module(backseat_base::ModulePath::empty(), source.clone())
+        .unwrap();
     let tail = ast.alloc_expr(Expr::Error, source.clone()).unwrap();
     let body = ast
         .alloc_block(Block::new(Some(tail)), source.clone())
@@ -316,8 +319,12 @@ fn error_nodes_without_syntax_diagnostics_are_internal_errors() {
         .alloc_type_expr(TypeExpr::Name("I32".into()), source.clone())
         .unwrap();
     let name = Ident::new("main", source.clone());
-    ast.add_function(Function::new(Some(name), params, return_type, body), source)
-        .unwrap();
+    ast.add_function(
+        module,
+        Function::new(Some(name), params, return_type, body),
+        source,
+    )
+    .unwrap();
 
     let db = Database::new("", ast, Diagnostics::new());
     assert_eq!(db.diagnostics().unwrap(), []);

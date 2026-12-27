@@ -10,15 +10,17 @@
 //! journal keeps the arena lengths at [`Ast::begin`] to tell them apart.
 
 use super::{Ast, AstError, ExprSlot};
-use crate::id::{ClassId, DeclId, ExprId, ExternFunctionId, FunctionId, MemberId, NodeId};
+use crate::id::{
+    ClassId, DeclId, ExprId, ExternFunctionId, FunctionId, MemberId, ModuleId, NodeId,
+};
 use crate::node::Ident;
 
 /// The result of [`Ast::roll_back`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RolledBack {
-    /// The declarations that the transaction had attached to the file root
-    /// and that the rollback detached, in their order in the root before
-    /// the rollback.
+    /// The declarations that the transaction had attached to a module root
+    /// and that the rollback detached, in their order before the rollback:
+    /// by module in module-path order, then in the order of each root.
     ///
     /// They stay in the store with their IDs, subtrees and provenance and
     /// can be inspected through the getters of the [`Ast`].
@@ -42,12 +44,13 @@ pub(super) struct Journal {
 }
 
 impl Journal {
-    /// Whether `node` existed before the transaction began. The file root
-    /// always did.
+    /// Whether `node` existed before the transaction began. Module roots and
+    /// imports always did: they are added by building methods, which are
+    /// refused inside a transaction.
     pub(super) const fn existed_before(&self, node: NodeId) -> bool {
         let w = &self.watermark;
         match node {
-            NodeId::Root => true,
+            NodeId::Module(_) | NodeId::Import(_) => true,
             NodeId::Function(id) => id.index() < w.functions,
             NodeId::ExternFunction(id) => id.index() < w.extern_functions,
             NodeId::ComptimeBlock(id) => id.index() < w.comptime_blocks,
@@ -104,11 +107,14 @@ fn length<T>(column: &[T]) -> u32 {
 /// One journaled edit, with what is needed to undo it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Change {
-    /// [`Ast::insert_decl`] attached `decl` at `index` of the file root.
+    /// [`Ast::insert_decl`] attached `decl` at `index` of the root of
+    /// `module`.
     DeclInserted {
         /// The inserted declaration.
         decl: DeclId,
-        /// Its index in the file root after the insert.
+        /// The module root.
+        module: ModuleId,
+        /// Its index in the module root after the insert.
         index: usize,
     },
     /// [`Ast::insert_member`] attached `member` at `index` of the members
@@ -121,20 +127,26 @@ pub(super) enum Change {
         /// Its index among the members of the class after the insert.
         index: usize,
     },
-    /// [`Ast::remove_decl`] detached `decl` from `index` of the file root.
+    /// [`Ast::remove_decl`] detached `decl` from `index` of the root of
+    /// `module`.
     DeclRemoved {
         /// The removed declaration.
         decl: DeclId,
-        /// Its index in the file root before the removal.
+        /// The module root.
+        module: ModuleId,
+        /// Its index in the module root before the removal.
         index: usize,
     },
-    /// [`Ast::replace_decl`] put `new` in the place of `old` at `index`.
+    /// [`Ast::replace_decl`] put `new` in the place of `old` at `index` of
+    /// the root of `module`.
     DeclReplaced {
         /// The replaced declaration, detached by the edit.
         old: DeclId,
         /// The replacement, attached by the edit.
         new: DeclId,
-        /// The index of both in the file root.
+        /// The module root.
+        module: ModuleId,
+        /// The index of both in the module root.
         index: usize,
     },
     /// [`Ast::rename_function`] replaced the name `old` of `function`.
@@ -152,11 +164,13 @@ pub(super) enum Change {
         /// The name before the edit.
         old: Option<Ident>,
     },
-    /// [`Ast::move_decl`] moved `decl` from index `from` of the file root
-    /// to index `to`.
+    /// [`Ast::move_decl`] moved `decl` from index `from` of the root of
+    /// `module` to index `to`.
     DeclMoved {
         /// The moved declaration.
         decl: DeclId,
+        /// The module root.
+        module: ModuleId,
         /// The index before the move.
         from: usize,
         /// The index after the move.
@@ -232,12 +246,12 @@ impl Ast {
 
     /// Ends the active transaction and undoes its edits, latest first.
     ///
-    /// Afterward every node that existed before [`Ast::begin`] and the file
-    /// root are exactly as they were then: an allocation inside the
+    /// Afterward every node that existed before [`Ast::begin`] and every
+    /// module root are exactly as they were then: an allocation inside the
     /// transaction could not adopt an older node
     /// ([`AstError::AdoptsOlderNode`]). Nodes allocated in the transaction stay in the store with
     /// their IDs; the declarations among them, and every other declaration
-    /// that the transaction had attached to the file root, are detached and
+    /// that the transaction had attached to a module root, are detached and
     /// returned in [`RolledBack::detached`].
     ///
     /// # Errors
@@ -248,7 +262,10 @@ impl Ast {
     /// transaction has ended then.
     pub fn roll_back(&mut self) -> Result<RolledBack, AstError> {
         let journal = self.journal.take().ok_or(AstError::NoTransaction)?;
-        let attached = self.items.clone();
+        let mut detached: Vec<DeclId> = self
+            .modules()
+            .flat_map(|module| self.decls(module))
+            .collect();
         let detached_members = journal
             .changes
             .iter()
@@ -267,10 +284,9 @@ impl Ast {
         for change in journal.changes.into_iter().rev() {
             self.undo(change)?;
         }
-        let detached = attached
-            .into_iter()
-            .filter(|decl| !self.items.contains(decl))
-            .collect();
+        // Of the declarations attached before the rollback, those that it
+        // detached.
+        detached.retain(|&decl| self.parent(decl).is_none());
         Ok(RolledBack {
             detached,
             detached_members,
@@ -312,8 +328,12 @@ impl Ast {
     /// not match the journal, which the edits rule out.
     fn undo(&mut self, change: Change) -> Result<(), AstError> {
         match change {
-            Change::DeclInserted { decl, index } => {
-                self.remove_item(index, decl)?;
+            Change::DeclInserted {
+                decl,
+                module,
+                index,
+            } => {
+                self.remove_item(module, index, decl)?;
                 self.set_parent(decl.into(), None)
             }
             Change::MemberInserted {
@@ -333,15 +353,24 @@ impl Ast {
                 node.members_mut().remove(index);
                 self.set_parent(member.into(), None)
             }
-            Change::DeclRemoved { decl, index } => {
-                self.insert_item(index, decl)?;
-                self.set_parent(decl.into(), Some(NodeId::Root))
+            Change::DeclRemoved {
+                decl,
+                module,
+                index,
+            } => {
+                self.insert_item(module, index, decl)?;
+                self.set_parent(decl.into(), Some(module.into()))
             }
-            Change::DeclReplaced { old, new, index } => {
-                self.remove_item(index, new)?;
-                self.insert_item(index, old)?;
+            Change::DeclReplaced {
+                old,
+                new,
+                module,
+                index,
+            } => {
+                self.remove_item(module, index, new)?;
+                self.insert_item(module, index, old)?;
                 self.set_parent(new.into(), None)?;
-                self.set_parent(old.into(), Some(NodeId::Root))
+                self.set_parent(old.into(), Some(module.into()))
             }
             Change::FunctionRenamed { function, old } => {
                 self.functions
@@ -361,9 +390,14 @@ impl Ast {
                     .set_name(old);
                 Ok(())
             }
-            Change::DeclMoved { decl, from, to } => {
-                self.remove_item(to, decl)?;
-                self.insert_item(from, decl)
+            Change::DeclMoved {
+                decl,
+                module,
+                from,
+                to,
+            } => {
+                self.remove_item(module, to, decl)?;
+                self.insert_item(module, from, decl)
             }
             Change::ExprReplaced { slot, old, new } => {
                 self.overwrite_slot(slot, old)?;
@@ -383,30 +417,43 @@ impl Ast {
         }
     }
 
-    /// Removes `decl` from `index` of the file root.
+    /// Removes `decl` from `index` of the root of `module`.
     ///
     /// # Errors
     ///
-    /// Returns [`AstError::Detached`] if `decl` is not at `index`.
-    fn remove_item(&mut self, index: usize, decl: DeclId) -> Result<(), AstError> {
-        if self.items.get(index) != Some(&decl) {
+    /// Returns [`AstError::UnknownNode`] if the module does not exist and
+    /// [`AstError::Detached`] if `decl` is not at `index`.
+    fn remove_item(
+        &mut self,
+        module: ModuleId,
+        index: usize,
+        decl: DeclId,
+    ) -> Result<(), AstError> {
+        let items = self.items_mut(module)?;
+        if items.get(index) != Some(&decl) {
             return Err(AstError::Detached { node: decl.into() });
         }
-        self.items.remove(index);
+        items.remove(index);
         Ok(())
     }
 
-    /// Inserts `decl` at `index` of the file root.
+    /// Inserts `decl` at `index` of the root of `module`.
     ///
     /// # Errors
     ///
-    /// Returns [`AstError::Detached`] if `index` lies after the end of the
-    /// file root.
-    fn insert_item(&mut self, index: usize, decl: DeclId) -> Result<(), AstError> {
-        if index > self.items.len() {
+    /// Returns [`AstError::UnknownNode`] if the module does not exist and
+    /// [`AstError::Detached`] if `index` lies after the end of the root.
+    fn insert_item(
+        &mut self,
+        module: ModuleId,
+        index: usize,
+        decl: DeclId,
+    ) -> Result<(), AstError> {
+        let items = self.items_mut(module)?;
+        if index > items.len() {
             return Err(AstError::Detached { node: decl.into() });
         }
-        self.items.insert(index, decl);
+        items.insert(index, decl);
         Ok(())
     }
 }

@@ -388,7 +388,7 @@ pub(crate) fn is_attached(db: &Database, node: NodeId) -> bool {
     while let Some(parent) = ast.parent(node) {
         node = parent;
     }
-    node == NodeId::Root
+    matches!(node, NodeId::Module(_))
 }
 
 /// The memoized factory of the entry `id` as diagnostics print it,

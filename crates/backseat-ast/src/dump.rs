@@ -9,21 +9,37 @@ use std::fmt;
 
 use backseat_base::{FileId, LineIndex, Span};
 
-use crate::ast::Ast;
+use crate::ast::{Ast, comptime_name};
 use crate::id::{
     BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, MemberId, NodeId, ParamId, ParamListId, StmtId, TypeExprId,
+    FunctionId, ImportId, MemberId, ModuleId, NodeId, ParamId, ParamListId, StmtId, TypeExprId,
 };
 use crate::node::{ArgumentList, Expr, Ident, Splice, Stmt, Token, TypeExpr};
 use crate::provenance::Provenance;
 
+/// How the [dump of a project](Ast::dump_project) shows a module: the path
+/// of its file in the heading and the line index of its text.
+#[derive(Clone, Copy, Debug)]
+pub struct ModuleDisplay<'a> {
+    /// The path of the module's file as the heading shows it, such as
+    /// `src/shapes.bs`.
+    pub file: &'a str,
+    /// The line index of the module's text, from which the names
+    /// `comptime@L:C` of its compile-time blocks and the positions of its
+    /// `inject` calls are derived.
+    pub lines: &'a LineIndex,
+}
+
 impl Ast {
-    /// Returns the textual dump of the AST: the file root and, below it, the
-    /// tree of every declaration in the order of the file root.
+    /// Returns the textual dump of the AST of a single file: the module
+    /// root and, below it, its imports and the tree of every declaration in
+    /// the order of the root, without a heading (decision 0025, §17).
     ///
     /// `lines` is the line index of the source text, from which the name
     /// `comptime@L:C` of a compile-time block is derived
-    /// ([`Ast::comptime_block_name`]).
+    /// ([`Ast::comptime_block_name`]). A store of several modules is dumped
+    /// module by module in module-path order, each without a heading and
+    /// with `lines` for all of them; [`Ast::dump_project`] dumps a project.
     ///
     /// The line of a function, an extern declaration, a class or a field
     /// that a compile-time block injected ends with its origin, `injected
@@ -48,28 +64,88 @@ impl Ast {
     ) -> String {
         Dump {
             ast: self,
-            lines,
+            sections: self
+                .modules()
+                .map(|module| Section {
+                    module,
+                    heading: false,
+                    display: None,
+                })
+                .collect(),
+            single: Some(lines),
+            notes: &notes,
+        }
+        .to_string()
+    }
+
+    /// Returns the textual dump of the AST of a project: every module in
+    /// module-path order (decision 0025, §17), each after the heading line
+    /// `// module shapes (src/shapes.bs)` with its path and the path of its
+    /// file, and a blank line between two modules. Below its heading, a
+    /// module is dumped as [`Ast::dump`] dumps a single file; the IDs are
+    /// numbered across the whole store, so the second module's section
+    /// continues the numbering of the first.
+    ///
+    /// `modules` gives the path of each module's file and its line index
+    /// ([`ModuleDisplay`]). The name of a compile-time block and the
+    /// position of an `inject` call are derived with the line index of the
+    /// module whose file holds them; a module without a display has the
+    /// heading `// module shapes` and its positions are shown as `?:?`.
+    /// `notes` ends the line of a compile-time block, as for
+    /// [`Ast::dump_with_block_notes`].
+    #[must_use]
+    pub fn dump_project<'a>(
+        &self,
+        modules: impl Fn(ModuleId) -> Option<ModuleDisplay<'a>>,
+        notes: impl Fn(ComptimeBlockId) -> Option<String>,
+    ) -> String {
+        Dump {
+            ast: self,
+            sections: self
+                .modules()
+                .map(|module| Section {
+                    module,
+                    heading: true,
+                    display: modules(module),
+                })
+                .collect(),
+            single: None,
             notes: &notes,
         }
         .to_string()
     }
 }
 
-/// The [dump](Ast::dump) of an AST, with the line index for the names of
+/// The [dump](Ast::dump) of an AST, with the line indexes for the names of
 /// compile-time blocks and the notes of the blocks.
-struct Dump<'ast> {
+struct Dump<'a> {
     /// The dumped AST.
-    ast: &'ast Ast,
-    /// The line index of the source text.
-    lines: &'ast LineIndex,
+    ast: &'a Ast,
+    /// The modules to dump, in module-path order.
+    sections: Vec<Section<'a>>,
+    /// The line index of every file, for the dump of a single file; `None`
+    /// for a project, whose sections have their own.
+    single: Option<&'a LineIndex>,
     /// The text that ends the line of a compile-time block, if any.
-    notes: &'ast dyn Fn(ComptimeBlockId) -> Option<String>,
+    notes: &'a dyn Fn(ComptimeBlockId) -> Option<String>,
+}
+
+/// A module in the dump.
+struct Section<'a> {
+    /// The module.
+    module: ModuleId,
+    /// Whether the module has a heading: in a project, not in a single
+    /// file.
+    heading: bool,
+    /// The display of the module in a project, if the caller gave one.
+    display: Option<ModuleDisplay<'a>>,
 }
 
 /// A node that remains to be written, with its depth and the role it has in
 /// its parent.
 struct Pending<'ast> {
-    /// Nesting depth; the declarations of the file root have depth 1.
+    /// Nesting depth; the imports and declarations of a module root have
+    /// depth 1.
     depth: usize,
     /// The role of the node in its parent, e.g. `callee`.
     label: &'static str,
@@ -80,6 +156,8 @@ struct Pending<'ast> {
 /// The nodes that the dump writes as a line of their own.
 #[derive(Clone, Copy)]
 enum Node<'ast> {
+    /// An import.
+    Import(ImportId),
     /// A function declaration.
     Function(FunctionId),
     /// An extern declaration.
@@ -119,44 +197,73 @@ enum Node<'ast> {
 }
 
 /// Formats the AST as its [dump](Ast::dump).
-///
-/// The tree is traversed with an explicit stack instead of recursion, so
-/// deeply nested expressions cannot overflow the call stack.
 impl fmt::Display for Dump<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, section) in self.sections.iter().enumerate() {
+            if section.heading {
+                if index > 0 {
+                    writeln!(f)?;
+                }
+                let path = self
+                    .ast
+                    .module_path(section.module)
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                write!(f, "// module {path}")?;
+                if let Some(display) = section.display {
+                    write!(f, " ({})", display.file)?;
+                }
+                writeln!(f)?;
+            }
+            self.write_module(f, section.module)?;
+        }
+        Ok(())
+    }
+}
+
+impl<'ast> Dump<'ast> {
+    /// Writes the root of `module` and its subtree.
+    ///
+    /// The tree is traversed with an explicit stack instead of recursion,
+    /// so deeply nested expressions cannot overflow the call stack.
+    fn write_module(&self, f: &mut fmt::Formatter<'_>, module: ModuleId) -> fmt::Result {
         let ast = self.ast;
+        let root = ast.provenance(module).and_then(Provenance::span);
         f.write_str("file")?;
-        if let Some(span) = ast.root_provenance().span() {
+        if let Some(span) = root {
             write_span(f, span, None)?;
         }
         writeln!(f)?;
-        let root_file = ast.root_provenance().span().map(Span::file);
+        let root_file = root.map(Span::file);
 
-        let mut stack: Vec<Pending<'_>> = ast
-            .decls()
-            .map(|decl| match decl {
-                DeclId::Function(id) => Pending {
-                    depth: 1,
-                    label: "function",
-                    node: Node::Function(id),
-                },
-                DeclId::ExternFunction(id) => Pending {
-                    depth: 1,
-                    label: "extern function",
-                    node: Node::ExternFunction(id),
-                },
-                DeclId::Class(id) => Pending {
-                    depth: 1,
-                    label: "class",
-                    node: Node::Class(id),
-                },
-                DeclId::ComptimeBlock(id) => Pending {
-                    depth: 1,
-                    label: "comptime block",
-                    node: Node::ComptimeBlock(id),
-                },
-            })
-            .collect();
+        let imports = ast.imports(module).map(|(id, _)| Pending {
+            depth: 1,
+            label: "import",
+            node: Node::Import(id),
+        });
+        let decls = ast.decls(module).map(|decl| match decl {
+            DeclId::Function(id) => Pending {
+                depth: 1,
+                label: "function",
+                node: Node::Function(id),
+            },
+            DeclId::ExternFunction(id) => Pending {
+                depth: 1,
+                label: "extern function",
+                node: Node::ExternFunction(id),
+            },
+            DeclId::Class(id) => Pending {
+                depth: 1,
+                label: "class",
+                node: Node::Class(id),
+            },
+            DeclId::ComptimeBlock(id) => Pending {
+                depth: 1,
+                label: "comptime block",
+                node: Node::ComptimeBlock(id),
+            },
+        });
+        let mut stack: Vec<Pending<'_>> = imports.chain(decls).collect();
         stack.reverse();
 
         while let Some(Pending { depth, label, node }) = stack.pop() {
@@ -178,7 +285,8 @@ impl fmt::Display for Dump<'_> {
                 Node::Class(id) => self.injection_note(id.into()),
                 Node::Field(id) => self.injection_note(id.into()),
                 Node::ComptimeBlock(id) => (self.notes)(id),
-                Node::Keyword(_)
+                Node::Import(_)
+                | Node::Keyword(_)
                 | Node::Splice(_)
                 | Node::Name(_)
                 | Node::ParamList(_)
@@ -204,9 +312,35 @@ impl fmt::Display for Dump<'_> {
         }
         Ok(())
     }
-}
 
-impl<'ast> Dump<'ast> {
+    /// The line index of the text of `file`: for a single file, the one
+    /// line index; for a project, that of the module whose file it is, if
+    /// the caller gave one.
+    fn lines(&self, file: FileId) -> Option<&'ast LineIndex> {
+        if let Some(lines) = self.single {
+            return Some(lines);
+        }
+        self.sections.iter().find_map(|section| {
+            let span = self.ast.provenance(section.module)?.span()?;
+            if span.file() == file {
+                section.display.map(|display| display.lines)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// The name `comptime@L:C` of the compile-time block `id`
+    /// ([`Ast::comptime_block_name`]), with the line index of its file.
+    fn block_name(&self, id: ComptimeBlockId) -> String {
+        comptime_name(
+            self.ast
+                .provenance(id)
+                .and_then(Provenance::span)
+                .and_then(|span| self.lines(span.file())?.line_col(span.range().start()).ok()),
+        )
+    }
+
     /// The injection note of the injected `node` ([`Ast::injection_note`]),
     /// or `None` if it was not injected or its parent was injected by the
     /// same `inject` call, whose line shows the note already.
@@ -220,7 +354,16 @@ impl<'ast> Dump<'ast> {
         if parent == Some(origin) {
             return None;
         }
-        ast.injection_note(node, self.lines)
+        // As `Ast::injection_note`, with the line index of each file.
+        let (block, call) = origin;
+        let position = self
+            .lines(call.file())
+            .and_then(|lines| lines.line_col(call.range().start()).ok())
+            .map_or_else(|| "?:?".to_owned(), |line_col| line_col.to_string());
+        Some(format!(
+            "injected by {} at {position}",
+            self.block_name(block)
+        ))
     }
 
     /// Writes the ID and the details of `node`, appends its children with
@@ -234,16 +377,8 @@ impl<'ast> Dump<'ast> {
         let ast = self.ast;
         let mut child = |label, node| children.push((label, node));
         let provenance = match node {
-            Node::Function(id) => {
-                write!(f, "{id}")?;
-                if let Some(function) = ast.function(id) {
-                    child("name", Node::Name(function.name()));
-                    child("params", Node::ParamList(function.params()));
-                    child("return type", Node::TypeExpr(function.return_type()));
-                    child("body", Node::Block(function.body()));
-                }
-                ast.provenance(id)
-            }
+            Node::Import(id) => self.write_import(f, id)?,
+            Node::Function(id) => self.write_signature_node(f, id.into(), children)?,
             Node::ExternFunction(id) => self.write_signature_node(f, id.into(), children)?,
             Node::Class(id) => self.write_class_node(f, id.into(), children)?,
             Node::Field(id) => self.write_class_node(f, id.into(), children)?,
@@ -253,7 +388,7 @@ impl<'ast> Dump<'ast> {
                 Some(splice.provenance())
             }
             Node::ComptimeBlock(id) => {
-                write!(f, "{id} {}", ast.comptime_block_name(id, self.lines))?;
+                write!(f, "{id} {}", self.block_name(id))?;
                 if let Some(block) = ast.comptime_block(id) {
                     child("body", Node::Block(block.body()));
                 }
@@ -332,12 +467,40 @@ impl<'ast> Dump<'ast> {
         Ok(provenance.and_then(Provenance::span))
     }
 
+    /// Writes the ID and the details of the import `id`, its path with `::`
+    /// between the segments, after `error` for an erroneous import and
+    /// before `after declaration` for one after a declaration, and returns
+    /// its provenance.
+    fn write_import(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        id: ImportId,
+    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+        let ast = self.ast;
+        write!(f, "{id}")?;
+        if let Some(import) = ast.import(id) {
+            if import.is_erroneous() {
+                f.write_str(" error")?;
+            }
+            let mut separator = " ";
+            for segment in import.segments() {
+                write!(f, "{separator}{}", segment.text())?;
+                separator = "::";
+            }
+            if import.is_after_declaration() {
+                f.write_str(" after declaration")?;
+            }
+        }
+        Ok(ast.provenance(id))
+    }
+
     /// Writes the ID and the details of `node`, a class or a field, appends
     /// its children with their roles to `children` in order and returns its
     /// provenance.
     ///
     /// The details of a class are its quoted name, `<missing>` or
-    /// `anonymous`, and its children are its members in member order; the
+    /// `anonymous`, followed by `export` for an exported class, and its
+    /// children are its members in member order; the
     /// details of a field are its quoted name or `<missing>`, and its child
     /// is its type.
     fn write_class_node(
@@ -348,6 +511,7 @@ impl<'ast> Dump<'ast> {
     ) -> Result<Option<&'ast Provenance>, fmt::Error> {
         let ast = self.ast;
         write!(f, "{node}")?;
+        let mut exported = false;
         let name = match node {
             NodeId::Class(id) => match ast.class(id) {
                 Some(class) if class.is_anonymous() => {
@@ -356,6 +520,7 @@ impl<'ast> Dump<'ast> {
                 }
                 Some(class) => {
                     children.extend(class.members().iter().map(|&member| member_child(member)));
+                    exported = class.is_exported();
                     Some(class.name())
                 }
                 None => None,
@@ -364,7 +529,8 @@ impl<'ast> Dump<'ast> {
                 children.push(("type", Node::TypeExpr(field.ty())));
                 field.name()
             }),
-            NodeId::Root
+            NodeId::Module(_)
+            | NodeId::Import(_)
             | NodeId::Function(_)
             | NodeId::ExternFunction(_)
             | NodeId::ComptimeBlock(_)
@@ -381,14 +547,20 @@ impl<'ast> Dump<'ast> {
             Some(None) => f.write_str(" <missing>")?,
             None => {}
         }
+        if exported {
+            f.write_str(" export")?;
+        }
         Ok(ast.provenance(node))
     }
 
-    /// Writes the ID of `node`, an extern declaration, a parameter list or
-    /// a parameter, appends its children with their roles to `children` in
+    /// Writes the ID of `node`, a function, an extern declaration, a
+    /// parameter list or a parameter, and the `export` marker of an exported
+    /// declaration, appends its children with their roles to `children` in
     /// order and returns its provenance.
     ///
-    /// The children of an extern declaration are its `unsafe`, if present,
+    /// The children of a function are its name, its parameter list, its
+    /// return type and its body; those of an extern declaration its
+    /// `unsafe`, if present,
     /// its name, its parameter list and its return type; those of a
     /// parameter list its parameters; those of a parameter its name and its
     /// type.
@@ -401,8 +573,22 @@ impl<'ast> Dump<'ast> {
         let ast = self.ast;
         write!(f, "{node}")?;
         match node {
+            NodeId::Function(id) => {
+                if let Some(function) = ast.function(id) {
+                    if function.is_exported() {
+                        f.write_str(" export")?;
+                    }
+                    children.push(("name", Node::Name(function.name())));
+                    children.push(("params", Node::ParamList(function.params())));
+                    children.push(("return type", Node::TypeExpr(function.return_type())));
+                    children.push(("body", Node::Block(function.body())));
+                }
+            }
             NodeId::ExternFunction(id) => {
                 if let Some(function) = ast.extern_function(id) {
+                    if function.is_exported() {
+                        f.write_str(" export")?;
+                    }
                     if let Some(span) = function.unsafe_span() {
                         children.push(("unsafe", Node::Keyword(span)));
                     }
@@ -424,8 +610,8 @@ impl<'ast> Dump<'ast> {
                     children.push(("type", Node::TypeExpr(param.ty())));
                 }
             }
-            NodeId::Root
-            | NodeId::Function(_)
+            NodeId::Module(_)
+            | NodeId::Import(_)
             | NodeId::ComptimeBlock(_)
             | NodeId::Class(_)
             | NodeId::Field(_)

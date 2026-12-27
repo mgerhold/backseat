@@ -831,10 +831,9 @@ fn a_wrong_number_of_arguments_reports_e0010() {
 fn blocks_are_numbered_in_the_program() {
     // Sanity check of the test file: `PORT_BLOCK` has one block between two functions.
     let analyzed = Analyzed::new(PORT_BLOCK);
-    let decls: Vec<bool> = analyzed
-        .db
-        .ast()
-        .decls()
+    let ast = analyzed.db.ast();
+    let decls: Vec<bool> = ast
+        .decls(ast.modules().next().unwrap())
         .map(|decl| matches!(decl, DeclId::ComptimeBlock(_)))
         .collect();
     assert_eq!(decls, [false, true, false]);
