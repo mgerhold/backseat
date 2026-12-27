@@ -6,6 +6,8 @@
 
 This record amends [decision 0006](0006-entry-point-and-linking.md) (§5, §6, §7, Consequences), the [architecture](../architecture/architecture.md) (§11 and §13) and the [development guide](../architecture/development.md) (§2, §4, §5, §6.1); see [§8](#8-amendments).
 
+Amended 2026-12-27 (by [decision 0030](0030-distributable-compiler.md), [#361](https://github.com/mgerhold/backseat/issues/361), *accepted* 2026-12-27): bundling ([§3](#3-discovery-of-musl-and-lld)) is decided: a release archive ships musl's `rcrt1.o`, `crti.o`, `crtn.o` and `libc.a` in `lib/backseat/x86_64-unknown-linux-musl/` and a static `ld.lld` executable, both found relative to the `backseat` binary; nothing is embedded in the compiler and LLD stays out of process. The lookup order is the variable if set, then the bundled file, then `ld.lld` on `PATH` (musl has no `PATH` step), and the `E0032` messages (the linker cannot be run, or a part of the toolchain that linking needs is not configured) of the musl target end with "or reinstall backseat" ([decision 0030 §3](0030-distributable-compiler.md#3-the-linker)–[§5](0030-distributable-compiler.md#5-lookup-order), [§14](0030-distributable-compiler.md#14-diagnostics)).
+
 ## Context
 
 [Decision 0006](0006-entry-point-and-linking.md#6-linking) links every executable with `clang --target=x86_64-unknown-linux-gnu -fuse-ld=lld -pie`, dynamically against the toolchain's glibc. Inside the pinned Nix environment, the executable's program interpreter is a Nix store path (`/nix/store/…-glibc-2.44-79/lib/ld-linux-x86-64.so.2`), so it runs only where that store path exists. Since Milestone 3a.1 programs print text, and since Milestone 3a.2 they are built and run from an editor; the owner wants executables that also run on other machines (#93).
@@ -95,6 +97,8 @@ The gnu executable fails in every container (`not found`, exit status 127), beca
   - A musl directory without these files is not checked by the driver: LLD reports the missing file (`E0033`, "linking failed", with its message, which names the path).
 - **Bundling** musl and LLD with the compiler, so that a distributed `backseat` needs neither variable, is follow-up [#361](https://github.com/mgerhold/backseat/issues/361). It needs the musl files embedded in the compiler (about one day) and LLD in process (several days of C++ FFI; decision 0006 rejected LLD as a library for now).
 
+  *Amended 2026-12-27 (by [decision 0030 §4](0030-distributable-compiler.md#4-musl-in-the-archive), [decision 0030 §5](0030-distributable-compiler.md#5-lookup-order), #361, accepted 2026-12-27):* the sketch above is replaced. The musl files ship as files in the release archive and `ld.lld` as a bundled static executable (`lib/backseat/bin/ld.lld`), both found relative to the directory of `current_exe()`; no `include_bytes!`, no temporary files, no LLD in process. For each part the variable wins if it is set and not empty, then the bundled file if it exists, then `ld.lld` on `PATH`; a missing musl directory stays `E0032` (a part of the toolchain that linking needs is not configured). `BuildOptions::from_environment` also receives the installation directory, which the CLI determines; the driver still reads no environment variable itself, and tests pass explicit values. The gnu target and `BACKSEAT_LINKER` are unchanged.
+
 ### 4. The musl link
 
 ```sh
@@ -156,4 +160,4 @@ Executables of the default target run on musl. For today's programs (exit status
 - The LLVM IR dumps of the default target show `target triple = "x86_64-unknown-linux-musl"`; snapshot tests that dump LLVM IR through the CLI change in that line only.
 - The VS Code command "Backseat: Build and Run" passes no target and therefore builds for musl; its terminal needs `ld.lld` and `BACKSEAT_MUSL_DIR`, which the dev shell provides.
 - Programs that call C functions get musl's implementations. Features that need `dlopen`, large thread stacks or glibc-only functions must use the gnu target or revisit the default ([§1](#1-default-target)).
-- Follow-ups: bundling musl and LLD ([#361](https://github.com/mgerhold/backseat/issues/361)); LLVM libcall builtins with the libcall naming rule (decision 0006 §3); more targets (other architectures, a dynamic musl target) when needed.
+- Follow-ups: bundling musl and LLD ([#361](https://github.com/mgerhold/backseat/issues/361); *amended 2026-12-27 by [decision 0030](0030-distributable-compiler.md), #361, accepted 2026-12-27:* decided there, with a distributable static compiler); LLVM libcall builtins with the libcall naming rule (decision 0006 §3); more targets (other architectures, a dynamic musl target) when needed.
