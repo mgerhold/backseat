@@ -4,7 +4,9 @@
 //! executable, and passes the source file by a relative path, so diagnostics show a stable file
 //! name. The environment variables the CLI reads (`BACKSEAT_LINKER`, `BACKSEAT_LLD`,
 //! `NO_COLOR`) are set or removed explicitly for every child process, except
-//! `BACKSEAT_MUSL_DIR`, which the child inherits unless a test removes it. Building needs `clang`
+//! `BACKSEAT_MUSL_DIR`, which the child inherits unless a test removes it. The tests of the
+//! bundled toolchain run the binary from a fake installation (decision
+//! 0030-distributable-compiler, §4) below Cargo's target directory. Building needs `clang`
 //! and `ld.lld` on `PATH` and `BACKSEAT_MUSL_DIR`, as provided by the Nix dev shell.
 #![cfg(test)]
 
@@ -635,7 +637,8 @@ fn build_uses_lld_from_environment_for_the_default_target() {
     assert_failure(
         &output,
         "E0032",
-        "linker `backseat-no-such-lld` not found; install LLD or set BACKSEAT_LLD",
+        "linker `backseat-no-such-lld` not found; install LLD or set BACKSEAT_LLD, or reinstall \
+         backseat",
     );
     assert_eq!(workspace.files(), ["answer.bs"]);
 
@@ -654,7 +657,7 @@ fn missing_or_empty_musl_dir_is_an_error_of_the_default_target_only() {
     let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
     let message = "the target `x86_64-unknown-linux-musl` needs the musl C library; set \
                    BACKSEAT_MUSL_DIR to the directory with its `rcrt1.o`, `crti.o`, `crtn.o` and \
-                   `libc.a`";
+                   `libc.a`, or reinstall backseat";
     let output = workspace
         .command(&["build", "answer.bs"])
         .env_remove("BACKSEAT_MUSL_DIR")
@@ -682,6 +685,148 @@ fn missing_or_empty_musl_dir_is_an_error_of_the_default_target_only() {
         .unwrap();
     assert_silent_success(&output);
     assert_eq!(run(&workspace.path("answer")).code(), Some(42));
+}
+
+/// A fake installation of the compiler (decision 0030-distributable-compiler, §4) in a
+/// temporary directory below Cargo's target directory: the built `backseat` as `bin/backseat`
+/// (a hard link, or a copy where a link is not possible), and, if `bundled`, the `ld.lld` found
+/// on `PATH` and the musl directory of `BACKSEAT_MUSL_DIR` as symbolic links in their bundled
+/// places `lib/backseat/bin/ld.lld` and `lib/backseat/x86_64-unknown-linux-musl`.
+struct FakeInstallation {
+    /// The installation directory; removed when the installation is dropped.
+    root: TempDir,
+}
+
+impl FakeInstallation {
+    /// Creates the installation, with the bundled parts if `bundled`.
+    fn new(bundled: bool) -> Self {
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        std::fs::create_dir(root.path().join("bin")).unwrap();
+        let backseat = root.path().join("bin/backseat");
+        if std::fs::hard_link(env!("CARGO_BIN_EXE_backseat"), &backseat).is_err() {
+            std::fs::copy(env!("CARGO_BIN_EXE_backseat"), &backseat).unwrap();
+        }
+        if bundled {
+            let lib = root.path().join("lib/backseat");
+            std::fs::create_dir_all(lib.join("bin")).unwrap();
+            std::os::unix::fs::symlink(program_on_path("ld.lld"), lib.join("bin/ld.lld")).unwrap();
+            let musl = std::env::var_os("BACKSEAT_MUSL_DIR")
+                .expect("BACKSEAT_MUSL_DIR is not set; run the tests in the Nix dev shell");
+            std::os::unix::fs::symlink(musl, lib.join("x86_64-unknown-linux-musl")).unwrap();
+        }
+        Self { root }
+    }
+
+    /// The path `name` in the installation.
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    /// A command that runs the `backseat` at `program` with `args` in `workspace`, with
+    /// `BACKSEAT_LLD`, `BACKSEAT_MUSL_DIR` and `NO_COLOR` removed and an empty `PATH`, so that
+    /// only the bundled parts can be found.
+    fn command(program: &Path, workspace: &Workspace, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(workspace.dir.path())
+            .env_remove("BACKSEAT_LLD")
+            .env_remove("BACKSEAT_MUSL_DIR")
+            .env_remove("NO_COLOR")
+            .env("PATH", "")
+            .stdin(Stdio::null());
+        command
+    }
+}
+
+/// The path of the program `name` in the first directory of `PATH` that contains it.
+fn program_on_path(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("`{name}` is not on PATH; run the tests in the Nix dev shell"))
+}
+
+#[test]
+fn build_finds_the_bundled_toolchain_relative_to_the_binary() {
+    // Decision 0030-distributable-compiler, §4 and §5: without the variables and without
+    // `ld.lld` on `PATH`, the default target links with the `ld.lld` and the musl files of the
+    // installation in which the binary is, also when it is started through a symbolic link.
+    let installation = FakeInstallation::new(true);
+    let links = TempDir::new().unwrap();
+    let link = links.path().join("backseat");
+    std::os::unix::fs::symlink(installation.path("bin/backseat"), &link).unwrap();
+    for program in [installation.path("bin/backseat"), link] {
+        let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+        let output = FakeInstallation::command(&program, &workspace, &["build", "answer.bs"])
+            .output()
+            .unwrap();
+        assert_silent_success(&output);
+        assert_eq!(run(&workspace.path("answer")).code(), Some(42));
+    }
+}
+
+#[test]
+fn build_prefers_the_variables_over_the_bundled_toolchain() {
+    let installation = FakeInstallation::new(true);
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let output = FakeInstallation::command(
+        &installation.path("bin/backseat"),
+        &workspace,
+        &["build", "answer.bs"],
+    )
+    .env("BACKSEAT_LLD", "backseat-no-such-lld")
+    .output()
+    .unwrap();
+    assert_failure(
+        &output,
+        "E0032",
+        "linker `backseat-no-such-lld` not found; install LLD or set BACKSEAT_LLD, or reinstall \
+         backseat",
+    );
+    let output = FakeInstallation::command(
+        &installation.path("bin/backseat"),
+        &workspace,
+        &["build", "answer.bs"],
+    )
+    .env("BACKSEAT_MUSL_DIR", workspace.path("no-such-musl"))
+    .output()
+    .unwrap();
+    let error = assert_failure(&output, "E0033", "no-such-musl/rcrt1.o");
+    assert!(!error.contains("reinstall"), "{error}");
+    assert_eq!(workspace.files(), ["answer.bs"]);
+}
+
+#[test]
+fn build_without_bundled_toolchain_falls_back_with_the_reinstall_hint() {
+    // A binary outside a complete installation finds no bundled parts: `ld.lld` is looked up on
+    // the (empty) `PATH`, and the missing musl directory is `E0032` (a part of the toolchain
+    // that linking needs is not configured) with the reinstall hint.
+    let installation = FakeInstallation::new(false);
+    let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
+    let program = installation.path("bin/backseat");
+    let output = FakeInstallation::command(&program, &workspace, &["build", "answer.bs"])
+        .output()
+        .unwrap();
+    assert_failure(
+        &output,
+        "E0032",
+        "the target `x86_64-unknown-linux-musl` needs the musl C library; set BACKSEAT_MUSL_DIR \
+         to the directory with its `rcrt1.o`, `crti.o`, `crtn.o` and `libc.a`, or reinstall \
+         backseat",
+    );
+    let musl = std::env::var_os("BACKSEAT_MUSL_DIR").unwrap();
+    let output = FakeInstallation::command(&program, &workspace, &["build", "answer.bs"])
+        .env("BACKSEAT_MUSL_DIR", musl)
+        .output()
+        .unwrap();
+    assert_failure(
+        &output,
+        "E0032",
+        "linker `ld.lld` not found; install LLD or set BACKSEAT_LLD, or reinstall backseat",
+    );
+    assert_eq!(workspace.files(), ["answer.bs"]);
 }
 
 #[test]

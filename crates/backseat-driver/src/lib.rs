@@ -82,6 +82,31 @@
 //! (and [`LinkerDriver::from_environment`], [`Lld::from_environment`],
 //! [`musl_dir_from_environment`]), which applications call; tests pass the values explicitly.
 //!
+//! # The installation directory
+//!
+//! A release of the compiler is an installation directory with the `backseat` binary in `bin/`
+//! and the toolchain parts of the musl target bundled in `lib/backseat/`: the LLD linker
+//! `lib/backseat/bin/ld.lld` and musl's `rcrt1.o`, `crti.o`, `crtn.o` and `libc.a` in
+//! `lib/backseat/x86_64-unknown-linux-musl/`, a directory named by the target triple (decision
+//! 0030-distributable-compiler, §4). [`Installation`] names it; applications determine it at
+//! their edge with [`Installation::from_current_exe`] (the parent of the binary's directory;
+//! `current_exe` resolves symbolic links on Linux) and pass it to
+//! [`BuildOptions::from_environment`]. If `current_exe` fails, there is no installation.
+//!
+//! For the musl target, each part is looked up in this order, and the first step that applies
+//! wins (decision 0030, §5; [`Lld::lookup`], [`musl_dir_lookup`]):
+//!
+//! | Part | 1. Variable (set and not empty) | 2. Bundled (exists) | 3. Fallback |
+//! | --- | --- | --- | --- |
+//! | LLD | `BACKSEAT_LLD` | `<installation>/lib/backseat/bin/ld.lld`, a file | `ld.lld` on `PATH` |
+//! | musl directory | `BACKSEAT_MUSL_DIR` | `<installation>/lib/backseat/x86_64-unknown-linux-musl/`, a directory | none: [`DriverError::MuslDirNotSet`] |
+//!
+//! An empty variable counts as unset, and without an installation step 2 is skipped. The
+//! variables come first, so the dev shell, which sets `BACKSEAT_MUSL_DIR` and has `ld.lld` on
+//! `PATH`, works as before. The musl directory's contents are not checked: an incomplete
+//! installation fails at the link with [`DriverError::LinkerFailed`], whose message names the
+//! missing file. The glibc target bundles nothing.
+//!
 //! The [`ExecutionPolicy`] of compile-time evaluations (decision 0011-execution-policy, §2) is
 //! part of the compilation, not of [`BuildOptions`], because checking and dumping evaluate too:
 //! [`Compilation::load`] starts with [`ExecutionPolicy::default`] (10 000 000 steps, a call
@@ -133,7 +158,8 @@
 //!   `<lld> -static -pie --no-dynamic-linker -o <output> <musl>/rcrt1.o <musl>/crti.o <object>
 //!   <musl>/libc.a <musl>/crtn.o`. The LLD linker defaults to `ld.lld` on `PATH`; `<musl>` is
 //!   [`BuildOptions::musl_dir`], without which the build fails with
-//!   [`DriverError::MuslDirNotSet`] naming `BACKSEAT_MUSL_DIR`. The executable runs on any
+//!   [`DriverError::MuslDirNotSet`] naming `BACKSEAT_MUSL_DIR`. [`BuildOptions::from_environment`]
+//!   selects both with the lookup above. The executable runs on any
 //!   x86-64 Linux system; musl defines the extern functions that the program calls.
 //! - **glibc** (`x86_64-unknown-linux-gnu`): a dynamic executable, linked with
 //!   `<linker> --target=<triple> -fuse-ld=lld -pie -o <output> <object>`, where the linker
@@ -145,7 +171,10 @@
 //!   are passed unchanged.
 //! - The linker's standard output and standard error are captured. A missing linker driver is
 //!   [`DriverError::LinkerNotFound`], naming the program and `BACKSEAT_LINKER`, and a missing
-//!   LLD linker [`DriverError::LldNotFound`], naming the program and `BACKSEAT_LLD`; a non-zero
+//!   LLD linker [`DriverError::LldNotFound`], naming the program and `BACKSEAT_LLD`; a linker
+//!   that cannot be started for another reason is [`DriverError::LinkerSpawn`] for the glibc
+//!   target and [`DriverError::LldSpawn`] for the musl target. The messages of the musl target's
+//!   errors end with the hint to reinstall backseat (decision 0030, §14); a non-zero
 //!   exit status is [`DriverError::LinkerFailed`] with the command, the exit status and the
 //!   standard error output. This includes a called extern function that no linked library defines, which
 //!   only the linker detects (`undefined symbol: …`).
@@ -165,10 +194,11 @@
 //! # Example
 //!
 //! ```no_run
-//! use backseat_driver::{BuildOptions, BuildOutcome, Compilation};
+//! use backseat_driver::{BuildOptions, BuildOutcome, Compilation, DEFAULT_TARGET, Installation};
 //!
 //! let compilation = Compilation::load("examples/answer.bs")?;
-//! let options = BuildOptions::from_environment();
+//! let installation = Installation::from_current_exe();
+//! let options = BuildOptions::from_environment(DEFAULT_TARGET, installation.as_ref());
 //! match compilation.build(&options)? {
 //!     BuildOutcome::Executable(path) => println!("built {}", path.display()),
 //!     BuildOutcome::HasErrors => {
@@ -189,9 +219,9 @@ mod link;
 
 pub use compilation::{BuildOutcome, Compilation, DumpOutcome, DumpStage, default_output_path};
 pub use config::{
-    BuildOptions, DEFAULT_LINKER_DRIVER, DEFAULT_LLD, DEFAULT_TARGET, LINKER_OVERRIDE_VARIABLE,
-    LLD_OVERRIDE_VARIABLE, LinkerDriver, Lld, MUSL_DIR_VARIABLE, musl_dir_from_environment,
-    musl_dir_from_override,
+    BuildOptions, DEFAULT_LINKER_DRIVER, DEFAULT_LLD, DEFAULT_TARGET, Installation,
+    LINKER_OVERRIDE_VARIABLE, LLD_OVERRIDE_VARIABLE, LinkerDriver, Lld, MUSL_DIR_VARIABLE,
+    musl_dir_from_environment, musl_dir_lookup,
 };
 pub use environment::ProcessEnvironment;
 pub use error::{DriverError, InternalError};

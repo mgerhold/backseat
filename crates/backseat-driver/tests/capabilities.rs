@@ -12,7 +12,8 @@ use std::process::Command;
 
 use backseat_base::Target;
 use backseat_driver::{
-    BuildOptions, BuildOutcome, DumpOutcome, DumpStage, ExecutionPolicy, musl_dir_from_environment,
+    BuildOptions, BuildOutcome, DEFAULT_TARGET, DumpOutcome, DumpStage, ExecutionPolicy,
+    musl_dir_from_environment,
 };
 use common::{diagnostics, dump, environment, load, load_port, policy};
 
@@ -53,7 +54,7 @@ fn a_granted_read_works_in_check_dump_and_build() {
     let output = dir.path().join("port");
     let options = BuildOptions {
         output: Some(output.clone()),
-        musl_dir: musl_dir_from_environment(),
+        musl_dir: musl_dir_from_environment(None, DEFAULT_TARGET),
         ..BuildOptions::default()
     };
     assert_eq!(
@@ -83,7 +84,7 @@ fn without_a_grant_the_read_is_denied_in_check_dump_and_build() {
         let output = dir.path().join("port");
         let options = BuildOptions {
             output: Some(output.clone()),
-            musl_dir: musl_dir_from_environment(),
+            musl_dir: musl_dir_from_environment(None, DEFAULT_TARGET),
             ..BuildOptions::default()
         };
         assert_eq!(

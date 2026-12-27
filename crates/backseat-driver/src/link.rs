@@ -116,7 +116,8 @@ fn display_command(command: &Command) -> String {
 /// - [`DriverError::MuslDirNotSet`] for a musl target without a musl directory.
 /// - [`DriverError::LinkerNotFound`] if the linker driver of a glibc target does not exist, and
 ///   [`DriverError::LldNotFound`] if the LLD linker of a musl target does not exist.
-/// - [`DriverError::LinkerSpawn`] if the linker cannot be started for another reason.
+/// - [`DriverError::LinkerSpawn`] if the linker driver of a glibc target cannot be started for
+///   another reason, and [`DriverError::LldSpawn`] if the LLD linker of a musl target cannot.
 /// - [`DriverError::LinkerFailed`] with the command, the exit status and the standard error
 ///   output if it does not exit successfully, e.g. because a file of the musl directory is
 ///   missing.
@@ -133,7 +134,8 @@ pub(crate) fn link(
                 DriverError::LinkerNotFound { program }
             }
             (io::ErrorKind::NotFound, LinkerKind::Lld) => DriverError::LldNotFound { program },
-            _ => DriverError::LinkerSpawn { program, source },
+            (_, LinkerKind::Driver) => DriverError::LinkerSpawn { program, source },
+            (_, LinkerKind::Lld) => DriverError::LldSpawn { program, source },
         }
     })?;
     if result.status.success() {
@@ -222,6 +224,30 @@ mod tests {
     }
 
     #[test]
+    fn musl_command_with_an_installation_changes_only_the_paths() {
+        // Decision 0030-distributable-compiler, §3: the bundled parts change only the program
+        // path and the musl directory of the command line of decision 0023, §4.
+        let installation = crate::Installation::new("/opt/backseat");
+        let options = BuildOptions {
+            lld: Lld::new(installation.lld()),
+            musl_dir: Some(installation.musl_dir(Target::x86_64_unknown_linux_musl())),
+            ..BuildOptions::default()
+        };
+        let (command, kind) = command(&options);
+
+        assert_eq!(kind, LinkerKind::Lld);
+        let musl = "/opt/backseat/lib/backseat/x86_64-unknown-linux-musl";
+        assert_eq!(
+            display_command(&command),
+            format!(
+                "/opt/backseat/lib/backseat/bin/ld.lld -static -pie --no-dynamic-linker -o answer \
+                 {musl}/rcrt1.o {musl}/crti.o /tmp/backseat-x/answer.o {musl}/libc.a \
+                 {musl}/crtn.o"
+            )
+        );
+    }
+
+    #[test]
     fn each_target_uses_only_its_own_linker() {
         let options = BuildOptions {
             linker: LinkerDriver::new("my-clang"),
@@ -259,7 +285,7 @@ mod tests {
             error.to_string(),
             "the target `x86_64-unknown-linux-musl` needs the musl C library; set \
              BACKSEAT_MUSL_DIR to the directory with its `rcrt1.o`, `crti.o`, `crtn.o` and \
-             `libc.a`"
+             `libc.a`, or reinstall backseat"
         );
     }
 

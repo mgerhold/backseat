@@ -462,7 +462,8 @@ impl Compilation {
     /// - [`DriverError::MuslDirNotSet`] for a musl target without
     ///   [`BuildOptions::musl_dir`].
     /// - [`DriverError::LinkerNotFound`], [`DriverError::LldNotFound`],
-    ///   [`DriverError::LinkerSpawn`] or [`DriverError::LinkerFailed`] if linking fails.
+    ///   [`DriverError::LinkerSpawn`], [`DriverError::LldSpawn`] or [`DriverError::LinkerFailed`]
+    ///   if linking fails.
     /// - [`DriverError::Internal`] for a compiler bug in BIR construction, LLVM lowering or
     ///   object emission, and if semantic analysis was canceled ([`InternalError::Canceled`],
     ///   see [`set_execution_policy`](Self::set_execution_policy)).
