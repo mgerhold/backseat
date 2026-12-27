@@ -66,7 +66,7 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "VSIX=backseat-$version.vsix" >> "$GITHUB_ENV"
+          echo "VSIX=backseat-language-$version.vsix" >> "$GITHUB_ENV"
 
       # The same checks as the CI job "VS Code extension". npm's download cache is not restored:
       # a release with publishing tokens does not use caches that other runs wrote.
