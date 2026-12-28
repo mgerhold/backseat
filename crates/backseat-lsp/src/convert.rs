@@ -2,7 +2,9 @@
 
 use backseat_base::{TextRange, TextSize};
 use backseat_diagnostics::Severity;
-use backseat_ide::{Document, DocumentSymbol, FileDiagnostic, FileName, Publication, SymbolKind};
+use backseat_ide::{
+    Document, DocumentSymbol, FileDiagnostic, FileName, Hover, Location, Publication, SymbolKind,
+};
 use gen_lsp_types as lsp;
 
 use crate::position::{PositionEncoding, PositionMapper};
@@ -18,6 +20,29 @@ pub(crate) fn file_uri(file: &FileName) -> lsp::Uri {
         || lsp::Uri::from(file.path().map(uri::file_uri).unwrap_or_default()),
         |document| lsp::Uri::from(document.as_str().to_owned()),
     )
+}
+
+/// The result of `textDocument/hover` for `hover` (decision 0028 §8): the Markdown text, whose
+/// links target the URIs of their files, and the range of the hovered name, in `encoding`.
+pub(crate) fn hover(hover: &Hover, encoding: PositionEncoding) -> lsp::Hover {
+    let mapper = PositionMapper::new(hover.text(), encoding);
+    lsp::Hover {
+        contents: lsp::MarkupContent {
+            kind: lsp::MarkupKind::Markdown,
+            value: hover.markdown(&|file| file_uri(file).0),
+        }
+        .into(),
+        range: Some(mapper.range(hover.range())),
+    }
+}
+
+/// The result of `textDocument/definition` for `location` (decision 0028 §9), in `encoding`.
+pub(crate) fn location(location: &Location, encoding: PositionEncoding) -> lsp::Location {
+    let mapper = PositionMapper::new(location.text(), encoding);
+    lsp::Location {
+        uri: file_uri(location.file()),
+        range: mapper.range(location.range()),
+    }
 }
 
 /// The parameters of `textDocument/publishDiagnostics` for `publication`, with positions in

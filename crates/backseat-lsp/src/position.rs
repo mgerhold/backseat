@@ -124,6 +124,30 @@ impl<'a> PositionMapper<'a> {
         }
     }
 
+    /// The byte offset of the LSP `position`.
+    ///
+    /// A line beyond the last is treated as the end of the text, a character beyond the end
+    /// of its line as the end of the line (before its line break), and a character inside a
+    /// character of the text (half of a UTF-16 surrogate pair) as the start of that character.
+    pub(crate) fn offset(&self, position: Position) -> TextSize {
+        let line = usize::try_from(position.line).unwrap_or(usize::MAX);
+        let Some(&start) = self.line_starts.get(line) else {
+            return TextSize::new(saturating_u32(self.text.len()));
+        };
+        let target = usize::try_from(position.character).unwrap_or(usize::MAX);
+        let mut units = 0_usize;
+        let mut offset = start;
+        for character in self.text.get(start..).unwrap_or_default().chars() {
+            let width = self.encoding.len(character.encode_utf8(&mut [0; 4]));
+            if matches!(character, '\n' | '\r') || units.saturating_add(width) > target {
+                break;
+            }
+            units = units.saturating_add(width);
+            offset = offset.saturating_add(character.len_utf8());
+        }
+        TextSize::new(saturating_u32(offset))
+    }
+
     /// The LSP range of the byte `range`.
     pub(crate) fn range(&self, range: TextRange) -> Range {
         Range {
@@ -214,6 +238,33 @@ mod tests {
         assert_eq!(position("ab", PositionEncoding::Utf8, 9), pos(0, 2));
         // Offset 1 lies inside `ä`.
         assert_eq!(position("äb", PositionEncoding::Utf8, 1), pos(0, 0));
+    }
+
+    #[test]
+    fn positions_convert_back_to_offsets_in_every_encoding() {
+        let text = "ä😀x\r\nb\rc";
+        for encoding in [
+            PositionEncoding::Utf8,
+            PositionEncoding::Utf16,
+            PositionEncoding::Utf32,
+        ] {
+            let mapper = PositionMapper::new(text, encoding);
+            for offset in [0, 2, 6, 7, 9, 10, 11, 12] {
+                let offset = TextSize::new(offset);
+                assert_eq!(
+                    mapper.offset(mapper.position(offset)),
+                    offset,
+                    "{encoding:?}"
+                );
+            }
+        }
+        let mapper = PositionMapper::new(text, PositionEncoding::Utf16);
+        // Beyond the end of a line, the line ends before its break.
+        assert_eq!(mapper.offset(pos(0, 99)), TextSize::new(7));
+        // The second half of a surrogate pair is the start of its character.
+        assert_eq!(mapper.offset(pos(0, 2)), TextSize::new(2));
+        // Beyond the last line, the text ends.
+        assert_eq!(mapper.offset(pos(9, 0)), TextSize::new(12));
     }
 
     #[test]

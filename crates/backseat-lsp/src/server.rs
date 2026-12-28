@@ -11,7 +11,7 @@ use gen_lsp_types::{self as lsp, Notification as _, Request as _};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use serde_json::{Value, json};
 
-use crate::position::PositionEncoding;
+use crate::position::{PositionEncoding, PositionMapper};
 use crate::{ExitStatus, ServerError, convert, uri};
 
 /// Method of the `initialize` request.
@@ -22,6 +22,10 @@ const SHUTDOWN: &str = lsp::ShutdownRequest::METHOD.as_str();
 const DOCUMENT_SYMBOL: &str = lsp::DocumentSymbolRequest::METHOD.as_str();
 /// Method of the `textDocument/formatting` request.
 const FORMATTING: &str = lsp::DocumentFormattingRequest::METHOD.as_str();
+/// Method of the `textDocument/hover` request.
+const HOVER: &str = lsp::HoverRequest::METHOD.as_str();
+/// Method of the `textDocument/definition` request.
+const DEFINITION: &str = lsp::DefinitionRequest::METHOD.as_str();
 /// Method of the `exit` notification.
 const EXIT: &str = lsp::ExitNotification::METHOD.as_str();
 /// Method of the `textDocument/didOpen` notification.
@@ -170,7 +174,8 @@ impl<'a> Server<'a> {
                 Output::Answer { request, answer } => {
                     // A request that the client canceled is already answered.
                     if let Some(id) = self.pending.remove(&request) {
-                        self.respond(Response::new_ok(id, answer_value(answer.as_ref())))?;
+                        let value = answer_value(answer.as_ref(), self.encoding);
+                        self.respond(Response::new_ok(id, value))?;
                     }
                 }
                 Output::Log(message) => self.log_message(message)?,
@@ -182,13 +187,6 @@ impl<'a> Server<'a> {
     /// Sends `query` for the document `id` to its project's worker, which
     /// answers the request `request` later; without a project, answers
     /// `null` at once.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the semantic requests come with hover and go-to-definition (#410, #411)"
-        )
-    )]
     fn semantic_request(
         &mut self,
         request: RequestId,
@@ -228,6 +226,8 @@ impl<'a> Server<'a> {
             (Phase::Running, DOCUMENT_SYMBOL) => self.document_symbol(request),
             (Phase::Running, FORMATTING) => self.formatting(request),
             (Phase::Running, PROJECT) => self.project(request),
+            (Phase::Running, HOVER) => self.hover(request),
+            (Phase::Running, DEFINITION) => self.definition(request),
             #[cfg(test)]
             (Phase::Running, MODULE_PATHS) => {
                 let id = DocumentId::new(document_uri(&request.params).unwrap_or_default());
@@ -370,6 +370,44 @@ impl<'a> Server<'a> {
         self.respond(Response::new_ok(request.id, result))
     }
 
+    /// Answers `textDocument/hover` (decision 0028 §8) from the analysis of
+    /// the document's project; `null` for a document that is not open or
+    /// belongs to no analyzed project.
+    fn hover(&mut self, request: Request) -> Result<(), ServerError> {
+        let Some(params) = self.request_params::<lsp::HoverRequest>(&request)? else {
+            return Ok(());
+        };
+        let position = params.text_document_position_params;
+        self.position_request(request.id, position, Query::Hover)
+    }
+
+    /// Answers `textDocument/definition` (decision 0028 §9) with one
+    /// location or `null`, from the analysis of the document's project.
+    fn definition(&mut self, request: Request) -> Result<(), ServerError> {
+        let Some(params) = self.request_params::<lsp::DefinitionRequest>(&request)? else {
+            return Ok(());
+        };
+        let position = params.text_document_position_params;
+        self.position_request(request.id, position, Query::Definition)
+    }
+
+    /// Sends the query `query` at `position` to the worker of the document's
+    /// project. The position is converted with the document's current text;
+    /// a document that is not open is answered with `null` at once.
+    fn position_request(
+        &mut self,
+        request: RequestId,
+        position: lsp::TextDocumentPositionParams,
+        query: fn(backseat_base::TextSize) -> Query,
+    ) -> Result<(), ServerError> {
+        let id = DocumentId::new(position.text_document.uri.0);
+        let Ok(document) = self.workspace.document(&id) else {
+            return self.respond(Response::new_ok(request, Value::Null));
+        };
+        let offset = PositionMapper::new(document.text(), self.encoding).offset(position.position);
+        self.semantic_request(request, &id, query(offset))
+    }
+
     /// Answers `initialize`: negotiates the position encoding and announces
     /// the capabilities.
     fn initialize(&mut self, request: Request) -> Result<(), ServerError> {
@@ -404,6 +442,8 @@ impl<'a> Server<'a> {
                 ),
                 document_symbol_provider: Some(true.into()),
                 document_formatting_provider: Some(true.into()),
+                hover_provider: Some(true.into()),
+                definition_provider: Some(true.into()),
                 ..lsp::ServerCapabilities::default()
             },
             server_info: Some(lsp::ServerInfo {
@@ -619,19 +659,18 @@ fn document_uri(params: &Value) -> Option<&str> {
     params.get("textDocument")?.get("uri")?.as_str()
 }
 
-/// The result of a semantic request: the answer, or `null` without one.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::missing_const_for_fn,
-        reason = "the answers of hover and go-to-definition come with #410 and #411"
-    )
-)]
-fn answer_value(answer: Option<&Answer>) -> Value {
-    match answer {
+/// The result of a semantic request, with positions in `encoding`: the
+/// answer, or `null` without one.
+fn answer_value(answer: Option<&Answer>, encoding: PositionEncoding) -> Value {
+    let value = match answer {
+        Some(Answer::Hover(hover)) => serde_json::to_value(convert::hover(hover, encoding)),
+        Some(Answer::Definition(location)) => {
+            serde_json::to_value(convert::location(location, encoding))
+        }
         #[cfg(test)]
-        Some(Answer::ModulePaths(paths)) => json!(paths),
-        // The answers of hover and go-to-definition come with #410 and #411.
-        _ => Value::Null,
-    }
+        Some(Answer::ModulePaths(paths)) => Ok(json!(paths)),
+        _ => Ok(Value::Null),
+    };
+    // The protocol types always serialize.
+    value.unwrap_or(Value::Null)
 }
