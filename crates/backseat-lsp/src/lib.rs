@@ -169,9 +169,11 @@
 //! ```
 
 mod convert;
-mod kind;
 mod position;
 mod server;
+#[cfg(test)]
+mod tests;
+mod uri;
 
 use lsp_server::Connection;
 
@@ -216,6 +218,7 @@ pub fn run(connection: &Connection) -> Result<ExitStatus, ServerError> {
 /// (or stdout cannot be written), and [`ServerError::Io`] if reading or
 /// writing failed.
 pub fn run_stdio() -> Result<ExitStatus, ServerError> {
+    std::panic::set_hook(quiet_workers(std::panic::take_hook()));
     let (connection, io_threads) = Connection::stdio();
     let status = run(&connection)?;
     // Dropping the connection lets the writer thread finish once it has
@@ -223,4 +226,54 @@ pub fn run_stdio() -> Result<ExitStatus, ServerError> {
     drop(connection);
     io_threads.join().map_err(ServerError::Io)?;
     Ok(status)
+}
+
+/// A panic hook.
+type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>;
+
+/// The panic hook that passes the panics of every thread but the workers'
+/// to `previous`. A worker's panic is caught and logged to the client as an
+/// internal compiler error (`E0034`, decision 0028 §12, owner on #409); the
+/// default hook would print it to stderr, which the server keeps empty
+/// (decision 0007, §4).
+fn quiet_workers(previous: PanicHook) -> PanicHook {
+    Box::new(move |info| {
+        if std::thread::current().name() != Some(backseat_ide::WORKER_THREAD_NAME) {
+            previous(info);
+        }
+    })
+}
+
+#[cfg(test)]
+mod hook_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// The name of the thread whose panics the test counts.
+    const PROBE: &str = "panic-probe";
+
+    #[test]
+    fn panics_of_workers_are_not_passed_to_the_previous_hook() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let previous = std::panic::take_hook();
+        // The panics of other tests still reach the previous hook.
+        std::panic::set_hook(quiet_workers(Box::new(move |info| {
+            if std::thread::current().name() == Some(PROBE) {
+                counted.fetch_add(1, Ordering::Relaxed);
+            } else {
+                previous(info);
+            }
+        })));
+        for name in [backseat_ide::WORKER_THREAD_NAME, PROBE] {
+            let thread = std::thread::Builder::new()
+                .name(name.to_owned())
+                .spawn(|| std::panic::panic_any("probe"))
+                .unwrap();
+            assert!(thread.join().is_err());
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
 }
