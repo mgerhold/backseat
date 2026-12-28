@@ -30,17 +30,32 @@ If the extension cannot find the executable, it shows an error message that name
 
   The grammar does not resolve names: a function that the program itself declares with a built-in name, such as `inject`, is still colored as a built-in. A declaration whose keyword and name are on different lines does not get the name's color.
 - The command **Backseat: Restart Language Server** (`backseat.restartServer`), for example after rebuilding the compiler.
-- The command **Backseat: Build and Run** (`backseat.buildAndRun`), which builds the active file and runs the program in a terminal (see below).
+- The command **Backseat: Build and Run** (`backseat.buildAndRun`), which builds and runs the project of the active file, or the file alone, in a terminal (see below).
 
 ## Build and Run
 
-**Backseat: Build and Run** is offered in the command palette and as a play button in the editor title bar while a Backseat file is open. It saves the file, opens the terminal "Backseat" in the file's folder (or reuses it) and sends the commands one would type there, for example for `hi.bs`:
+**Backseat: Build and Run** is offered in the command palette and as a play button in the editor title bar while a Backseat file is open. It asks the language server for the project of the file (the request `backseat/project`), saves the files that `backseat run` reads, opens the terminal "Backseat" (or reuses it) and sends the command one would type there:
 
-```sh
-backseat build hi.bs && ./hi
-```
+- **A module of a project** (a file in the `src/` folder of a directory with a `project.bs`, or `project.bs` itself): it saves every modified Backseat file below the project directory and runs the whole project in the project directory, whichever module is active, for example for `/home/u/shapes_demo/src/shapes.bs`:
 
-The executable is written next to the source file. The terminal shows the compiler's diagnostics, or else the program's output. `backseat` stands for the setting `backseat.server.path` (a relative path is resolved against the file's workspace folder, see [Settings](#settings)); it and the file name are quoted for the shell when needed (`backseat build 'my program.bs' && './my program'`). When the terminal is reused, the commands are preceded by `cd <folder> &&`, because the terminal may be in another folder. A file that was never saved cannot be built; the command then shows a message, as it does when no Backseat file is active. The command line is written for a POSIX shell (Linux). `backseat build` links for its default target `x86_64-unknown-linux-musl` with `ld.lld` and the musl C library. A `backseat` from the release archive brings both and needs nothing else. A `backseat` built from source with `cargo` needs `ld.lld` on the terminal's `PATH` and the variable `BACKSEAT_MUSL_DIR`, for example through the repository's development environment (`nix develop` or direnv), which provides both.
+  ```sh
+  backseat run /home/u/shapes_demo
+  ```
+
+  The executable is written to `build/<name>` in the project directory.
+- **A file in no project** (also a file inside a project directory but outside its `src/` folder, such as `tests/scratch.bs`): it saves the file and runs it alone in its folder, for example for `examples/hi.bs`:
+
+  ```sh
+  backseat run hi.bs
+  ```
+
+  The executable is written next to the source file.
+
+`backseat run` builds like `backseat build` and then runs the program. The terminal shows the compiler's diagnostics, or else the program's output. `backseat` stands for the setting `backseat.server.path` (a relative path is resolved against the file's workspace folder, see [Settings](#settings)); it and the paths are quoted for the shell when needed (`backseat run 'my program.bs'`). When the terminal is reused, the command is preceded by `cd <folder> &&`, because the terminal may be in another folder. A file that was never saved cannot be built; the command then shows a message, as it does when no Backseat file is active, and when a file cannot be saved. The command line is written for a POSIX shell (Linux).
+
+The command needs the language server, which knows the projects. If the server is not running or does not answer within 5 seconds, the command shows an error with a **Restart Language Server** action and runs nothing (the action restarts the server; run the command again afterwards). A `backseat` older than `backseat run` (before Milestone 3c.3) does not know the request; the command then shows ``This `backseat` (<path>) is too old for Build and Run; it needs `backseat run` `` with an **Open Settings** action, and runs nothing.
+
+`backseat run` links for its default target `x86_64-unknown-linux-musl` with `ld.lld` and the musl C library. A `backseat` from the release archive brings both and needs nothing else. A `backseat` built from source with `cargo` needs `ld.lld` on the terminal's `PATH` and the variable `BACKSEAT_MUSL_DIR`, for example through the repository's development environment (`nix develop` or direnv), which provides both.
 
 ## Requirements
 
@@ -65,7 +80,7 @@ Instead of installing the published extension, it can be built and installed as 
 ```sh
 npm ci
 npm run package
-code --install-extension backseat-language-0.1.0.vsix
+code --install-extension backseat-language-0.2.0.vsix
 ```
 
 `npm run package` bundles the extension into the single file `dist/extension.js` and writes `backseat-language-<version>.vsix`. Instead of `code --install-extension`, the `.vsix` can also be installed with the command **Extensions: Install from VSIX…** in VS Code.
@@ -86,7 +101,7 @@ Releases are published by a workflow when a tag `vscode-v<version>` is pushed; t
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `backseat.server.path` | `backseat` | The `backseat` executable. The extension starts the language server with `<path> lsp` and builds with `<path> build`; the default is looked up on the `PATH`. A change restarts the language server. |
+| `backseat.server.path` | `backseat` | The `backseat` executable. The extension starts the language server with `<path> lsp`, and **Build and Run** builds and runs with `<path> run`; the default is looked up on the `PATH`. A change restarts the language server. |
 
 The path is used in one of three ways:
 
