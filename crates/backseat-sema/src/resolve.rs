@@ -542,7 +542,7 @@ pub(crate) fn check_member_name(
 /// problems of a type position that is not a single name (see
 /// [`check_type_position`](crate::typeck::check_type_position)).
 pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut Vec<Diagnostic>) {
-    diagnostics.extend_from_slice(db.type_position_checks(type_expr));
+    diagnostics.extend_from_slice(&db.type_position_checks(type_expr));
     let Some((name, definition)) = db.resolve_type_name(type_expr) else {
         return;
     };

@@ -1760,6 +1760,7 @@ mod scheduler;
 mod scope;
 mod splice;
 mod tokens;
+mod tracking;
 mod ty;
 mod typeck;
 mod walk;

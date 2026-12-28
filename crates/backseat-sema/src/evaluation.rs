@@ -125,15 +125,11 @@
 //!   (`field_count`, `field_name`, `FieldType`).
 //!
 //! A request into a `NotStarted` module constructs it inside the request, on
-//! top of the active stack. That advances the internal revision, which
-//! discards every result derived before, also those that the operations
-//! in progress for the unit had read. The request therefore stops these
-//! operations with [`Stop::Restart`]: they are abandoned and repeated from
-//! the unit's **boundary**, where nothing derived before the request is
-//! read afterwards: the host call of a block's run (its interpreter run is
-//! suspended in it and continues), the fixing of a field, or the check of
-//! a block (see [`at_root`]). The repeated request finds the module
-//! Finalized. A request that fails (a cycle across modules) makes the
+//! top of the active stack, and the operations in progress for the unit go
+//! on afterwards: the events of the nested construction change keys of the
+//! requested module only, which the requester has not read (decision
+//! 0027-dependency-tracking-and-invalidation, §8; see [`ActiveStack`]).
+//! A request that fails (a cycle across modules) makes the
 //! host refuse the call as one into code with errors, so that the run
 //! fails without a diagnostic of its own; a check continues, and its unit
 //! fails afterwards.
@@ -171,6 +167,7 @@ use crate::scope::{
     program_functions, site_expr,
 };
 use crate::splice;
+use crate::tracking::{Captured, Computed, Read, Record, Reported, Tracker};
 use crate::ty::{Callable, Type};
 use crate::typeck::owner_roots;
 use crate::walk::{ExprWalk, WalkEvent};
@@ -613,11 +610,9 @@ struct Active {
     id: ActivityId,
     /// The operation.
     activity: Activity,
-    /// The length of the journal when the operation started.
+    /// The length of the journal of its evaluation state when the
+    /// operation started.
     mark: usize,
-    /// The internal revision whose journal `mark` refers to (see
-    /// [`ActiveStack`]).
-    epoch: u64,
 }
 
 /// A request for the signature of a function that a call needs, which
@@ -651,17 +646,34 @@ struct SiteMemo {
     /// that far ([`Database::evaluation_units`]). It is memoized and rolled
     /// back with the result, so no unit of an abandoned evaluation remains.
     unit: Option<Rc<Function>>,
+    /// What the evaluation read, once it is memoized (see
+    /// [`crate::tracking`]).
+    record: Rc<Record>,
+    /// The diagnostics of failed evaluations reported in the evaluation
+    /// itself, outside of the results it read, once it is memoized.
+    diagnostics: Rc<[Reported]>,
+    /// The serial number of the memoized result, `0` before it is
+    /// memoized.
+    serial: u64,
 }
 
 impl SiteMemo {
+    /// This memo with the result `result`.
+    fn with_result(self, result: Result<Value, EvaluationFailure>) -> Self {
+        Self { result, ..self }
+    }
+
     /// The memo of an evaluation that failed or was not performed, without
     /// a unit.
-    const fn failed(failure: EvaluationFailure) -> Self {
+    fn failed(failure: EvaluationFailure) -> Self {
         Self {
             result: Err(failure),
             height: 0,
             deepest: None,
             unit: None,
+            record: Rc::default(),
+            diagnostics: Rc::new([]),
+            serial: 0,
         }
     }
 }
@@ -678,6 +690,30 @@ struct BirMemo {
     /// The site of the body with that height, if it is above zero: the next
     /// evaluation of the longest chain.
     deepest: Option<EvaluationSite>,
+    /// What the build read, once it is memoized (see
+    /// [`crate::tracking`]).
+    record: Rc<Record>,
+    /// The diagnostics of failed evaluations reported in the build itself,
+    /// outside of the results it read, once it is memoized.
+    diagnostics: Rc<[Reported]>,
+    /// The serial number of the memoized result, `0` before it is
+    /// memoized.
+    serial: u64,
+}
+
+impl BirMemo {
+    /// The memo of a build with the result `result`, height `height` and
+    /// deepest site `deepest`, not memoized yet.
+    fn new(result: CheckedFunctionBir, height: u32, deepest: Option<EvaluationSite>) -> Self {
+        Self {
+            result,
+            height,
+            deepest,
+            record: Rc::default(),
+            diagnostics: Rc::new([]),
+            serial: 0,
+        }
+    }
 }
 
 /// Why an operation stopped without a result; it is then
@@ -690,11 +726,6 @@ enum Stop {
     /// [nesting](self#nesting)). It is boxed to keep the results that pass a
     /// stop through every nested evaluation small.
     Deferred(Box<Deferral>),
-    /// A request constructed another module inside it, which discarded
-    /// every result derived before (see [requests](self#requests-into-other-modules)):
-    /// the operations started for the current unit stop and are repeated
-    /// from the unit's boundary.
-    Restart,
 }
 
 /// An evaluation that could not start because the active stack already
@@ -715,10 +746,10 @@ struct Deferral {
 /// [abandoned operations](self#abandoned-operations)).
 #[derive(Clone, Copy, Debug)]
 enum Memo {
-    /// The result of evaluating a site.
-    Value(EvaluationSite),
-    /// The checked BIR of a function.
-    Bir(FunctionId),
+    /// The result of evaluating a site, with its serial number.
+    Value(EvaluationSite, u64),
+    /// The checked BIR of a function, with its serial number.
+    Bir(FunctionId, u64),
     /// A diagnostic of a failed evaluation, the last one at the time.
     Diagnostic,
 }
@@ -728,12 +759,9 @@ enum Memo {
 pub(crate) struct PendingCycle {
     /// The entry that the cycle starts and ends at.
     start: ActivityId,
-    /// The length of the journal when the start's operation began, or `0`
-    /// if it began in an earlier internal revision.
+    /// The length of the journal of the evaluation state of the start when
+    /// the start's operation began.
     mark: usize,
-    /// The internal revision in which the cycle was detected, whose
-    /// journal `mark` refers to.
-    epoch: u64,
     /// The entries from the start to the top of the stack when the cycle was
     /// detected, the start included.
     members: Vec<ActivityId>,
@@ -775,16 +803,26 @@ struct Segment {
     via: Option<Step>,
 }
 
-/// The evaluation state of one internal revision (decision
-/// 0014-transactions-and-compile-time-blocks, §5): the memoized values and
-/// BIR, the diagnostics of failed evaluations and the journal of these
-/// memoizations, together with the operations in progress, which it shares
-/// with the states of the other internal revisions of the input revision
-/// ([`following`](Self::following)).
+/// The evaluation state of the construction or of the constructed program,
+/// or of the bodies of a created type's static functions in one of them:
+/// the memoized values and BIR, each with its dependency record and the
+/// diagnostics of failed evaluations reported in it (see
+/// [`crate::tracking`]), the list of all diagnostics of failed evaluations,
+/// the journal of these memoizations, and the operations in progress, which
+/// it shares with the states of the created types ([`sibling`](Self::sibling)).
+///
+/// A memoized result is read only while it is valid: an event that changed
+/// a key it read discards it (decision
+/// 0027-dependency-tracking-and-invalidation, §4), and it is evaluated or
+/// built again when it is requested next. Rolling back a memoization that
+/// an event discarded and that was memoized again since is a no-op: the
+/// journal names each memoization by its serial number, and a rollback
+/// removes a result only if it is still that one; it never restores a
+/// discarded result (§7).
 ///
 /// No borrow of these cells is held across an operation that may evaluate,
 /// so evaluations can nest.
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub(crate) struct EvaluationState {
     /// The memoized result of each evaluated site.
     values: RefCell<HashMap<EvaluationSite, SiteMemo>>,
@@ -797,50 +835,54 @@ pub(crate) struct EvaluationState {
     /// included, in the order they were made, so that they can be rolled
     /// back.
     journal: RefCell<Vec<Memo>>,
-    /// The diagnostics of failed evaluations, in the order they were found.
+    /// The diagnostics of failed evaluations, in the order they were found:
+    /// those of the analysis of the constructed program, which no event
+    /// changes. While the program is constructed, a unit reads the
+    /// diagnostics of the results it read instead (see
+    /// [`kept_diagnostics`](crate::construct::kept_diagnostics)).
     diagnostics: RefCell<Vec<Diagnostic>>,
     /// The operations in progress and the pending cycles, shared by the
-    /// states of all internal revisions of the input revision.
+    /// states of the created types.
     stack: Rc<ActiveStack>,
-    /// The number of the internal revision of this state, counted from `0`
-    /// in the input revision.
-    epoch: u64,
+    /// The dependency tracker of the input revision.
+    tracker: Rc<Tracker>,
+    /// The created type whose static functions' bodies this state
+    /// evaluates, if any.
+    instance: Option<TypeHandle>,
 }
 
 /// The operations in progress and the cycles detected among them, which are
-/// not derived results: they survive an advance of the internal revision
-/// (decision 0014-transactions-and-compile-time-blocks, §5).
+/// not derived results: no event discards them.
 ///
-/// The internal revision advances (an injection, a commit, a rollback, the
-/// end of the construction) in two situations, and in neither does a
-/// pending cycle or a journal mark of one internal revision affect a
-/// later one:
+/// Events (an injection, a commit, a rollback, the end of a block, a fixed
+/// field, a completed class, a Finalized module) may happen while
+/// operations are in progress (decision
+/// 0027-dependency-tracking-and-invalidation, §7):
 ///
-/// - **No operation above a unit:** the run of a compile-time block is the
-///   innermost entry of the stack (an injection), or the stack holds no
-///   operation of the block's module (a commit or a rollback, which follow
-///   the run). An injection happens only directly in a block's run, and a
-///   run or an entry of a waiting unit cannot start a cycle, so no cycle
-///   of the block's operations is pending.
+/// - **No operation above a unit:** an injection happens only directly in
+///   the run of a block or a hook, which is then the innermost entry of
+///   the stack; a commit or a rollback follows the run. A run or an entry
+///   of a waiting unit cannot start a cycle, so no cycle of the unit's
+///   operations is pending.
 /// - **In a nested construction** (decision
-///   0025-modules-imports-and-the-scheduler, §14): the blocks of the
-///   requested module commit, roll back and inject while the requester's
-///   operations are on the stack, suspended in the request. Until record
-///   0027 tracks dependencies, the nested construction starts with its own
-///   empty set of pending cycles ([`set_aside_cycles`](EvaluationState::set_aside_cycles)),
-///   which the requester's get back afterwards, and the request then stops
-///   every operation that was started for the requesting unit
-///   ([`Stop::Restart`]): they are abandoned without memoizing anything and
-///   repeated in the new internal revision. Their journal marks refer to
-///   the journal of an earlier internal revision ([`Active::epoch`]), which
-///   is never read again, so abandoning them rolls nothing back there; a
-///   cycle detected later at such an entry rolls back the journal of its
-///   own revision from its start.
+///   0025-modules-imports-and-the-scheduler, §14) and in a hook run inside
+///   one: the blocks and hooks of the requested module commit, roll back
+///   and inject while the requester's operations are on the stack,
+///   suspended in the request. The events change keys of the requested
+///   module only, which the requester has not read: it read the module's
+///   lifecycle key only if it observed the module while it was not
+///   Finalized, and a request that constructs the module records nothing
+///   (§8). So the requester's operations go on, and what they memoize stays
+///   valid. A cycle pending among them may span the events: its journal
+///   segment then holds results of both sides, and rolling it back removes
+///   only those still memoized ([`EvaluationState::roll_back`]).
+/// - **Fixing a field** inside an operation (a request for its type) fixes
+///   the record that the operation reads afterwards; the event changes the
+///   field's key before the operation reads it.
 ///
-/// Every advance discards all derived results, as before; only the stack,
-/// the pending cycles set aside, and the record of the construction and
-/// its scheduler (the module states and the cycles across modules)
-/// survive.
+/// The stack, the pending cycles and the record of the construction and its
+/// scheduler (the module states and the cycles across modules) are never
+/// discarded.
 #[derive(Default, Debug)]
 struct ActiveStack {
     /// The operations in progress, innermost last.
@@ -849,8 +891,6 @@ struct ActiveStack {
     cycles: RefCell<Vec<PendingCycle>>,
     /// The identity of the next entry of the active stack.
     next_id: Cell<ActivityId>,
-    /// The number of the newest internal revision.
-    epoch: Cell<u64>,
 }
 
 /// A point at which a test sets the cancellation flag, to cancel during an
@@ -870,31 +910,88 @@ pub(crate) enum CancelPoint {
 }
 
 impl EvaluationState {
-    /// The memoized value of `site`, if it was evaluated successfully.
+    /// An empty evaluation state that records its dependencies with
+    /// `tracker`.
+    pub(crate) fn new(tracker: &Rc<Tracker>) -> Self {
+        Self {
+            values: RefCell::default(),
+            bir: RefCell::default(),
+            journal: RefCell::default(),
+            diagnostics: RefCell::default(),
+            stack: Rc::default(),
+            tracker: Rc::clone(tracker),
+            instance: None,
+        }
+    }
+
+    /// The memoized value of `site`, if it was evaluated successfully and
+    /// is valid, which the innermost computation reads.
+    ///
+    /// A site that is not memoized is in progress or not requested yet: the
+    /// absence depends on the run's context, so the computation that reads
+    /// it is context-dependent (decision
+    /// 0027-dependency-tracking-and-invalidation, §6).
     pub(crate) fn value(&self, site: EvaluationSite) -> Option<Value> {
-        self.values
-            .borrow()
-            .get(&site)
-            .and_then(|memo| memo.result.as_ref().ok().copied())
+        let Some(memo) = self.site_memo(site) else {
+            self.tracker.mark_context();
+            return None;
+        };
+        memo.result.ok()
     }
 
-    /// The memoized result of `site` with its height.
+    /// The memoized result of `site` with its height, if it is valid, which
+    /// the innermost computation reads.
     fn site_memo(&self, site: EvaluationSite) -> Option<SiteMemo> {
-        self.values.borrow().get(&site).cloned()
+        let memo = self.values.borrow().get(&site).cloned()?;
+        if !self.tracker.is_valid(&memo.record) {
+            self.tracker.discarded(Computed::Site(site, self.instance));
+            return None;
+        }
+        self.tracker.merge(&memo.record);
+        self.tracker
+            .note(Read::Site(site, self.instance, memo.serial));
+        Some(memo)
     }
 
-    /// The memoized checked BIR of `function` with its height.
+    /// The memoized checked BIR of `function` with its height, if it is
+    /// valid, which the innermost computation reads.
     fn bir_memo(&self, function: FunctionId) -> Option<BirMemo> {
-        self.bir.borrow().get(&function).cloned()
+        let memo = self.bir.borrow().get(&function).cloned()?;
+        if !self.tracker.is_valid(&memo.record) {
+            self.tracker
+                .discarded(Computed::Bir(function, self.instance));
+            return None;
+        }
+        self.tracker.merge(&memo.record);
+        self.tracker
+            .note(Read::Bir(function, self.instance, memo.serial));
+        Some(memo)
     }
 
-    /// The evaluation unit of `site`, if its result is memoized and its
-    /// evaluation built one; never evaluates.
-    pub(crate) fn unit(&self, site: EvaluationSite) -> Option<Rc<Function>> {
+    /// The memoized result of `site` if it is valid, without recording
+    /// anything.
+    fn peek_site(&self, site: EvaluationSite) -> Option<SiteMemo> {
         self.values
             .borrow()
             .get(&site)
-            .and_then(|memo| memo.unit.clone())
+            .filter(|memo| self.tracker.is_valid(&memo.record))
+            .cloned()
+    }
+
+    /// The memoized checked BIR of `function` if it is valid, without
+    /// recording anything.
+    fn peek_bir(&self, function: FunctionId) -> Option<BirMemo> {
+        self.bir
+            .borrow()
+            .get(&function)
+            .filter(|memo| self.tracker.is_valid(&memo.record))
+            .cloned()
+    }
+
+    /// The evaluation unit of `site`, if its result is memoized and valid
+    /// and its evaluation built one; never evaluates or records anything.
+    pub(crate) fn unit(&self, site: EvaluationSite) -> Option<Rc<Function>> {
+        self.peek_site(site).and_then(|memo| memo.unit)
     }
 
     /// The diagnostics of the failed evaluations so far.
@@ -902,17 +999,15 @@ impl EvaluationState {
         self.diagnostics.borrow().clone()
     }
 
-    /// The memoized checked BIR of `function`, if it was built.
+    /// The memoized checked BIR of `function`, if it was built and is
+    /// valid.
     #[cfg(test)]
     pub(crate) fn memoized_bir(&self, function: FunctionId) -> Option<CheckedFunctionBir> {
-        self.bir
-            .borrow()
-            .get(&function)
-            .map(|memo| memo.result.clone())
+        self.peek_bir(function).map(|memo| memo.result)
     }
 
     /// Memoizes `result` with height zero as the checked BIR of `function`,
-    /// unless a result is memoized already, and returns the memoized
+    /// unless a valid result is memoized already, and returns the memoized
     /// result.
     #[cfg(test)]
     pub(crate) fn memoize_bir(
@@ -920,45 +1015,86 @@ impl EvaluationState {
         function: FunctionId,
         result: CheckedFunctionBir,
     ) -> CheckedFunctionBir {
-        self.memoize_built(
-            function,
-            BirMemo {
-                result,
-                height: 0,
-                deepest: None,
-            },
-        )
-        .result
+        self.memoize_built(function, BirMemo::new(result, 0, None), Captured::default())
+            .result
     }
 
-    /// Memoizes `memo` for the BIR of `function`, unless a result is
-    /// memoized already, and returns the memoized one.
-    fn memoize_built(&self, function: FunctionId, memo: BirMemo) -> BirMemo {
-        let mut bir = self.bir.borrow_mut();
-        if let Some(memoized) = bir.get(&function) {
-            return memoized.clone();
+    /// Memoizes `memo` for the BIR of `function` with what its build
+    /// recorded, `captured`, unless a valid result is memoized already, and
+    /// returns the memoized one, which the innermost computation reads.
+    fn memoize_built(
+        &self,
+        function: FunctionId,
+        mut memo: BirMemo,
+        captured: Captured,
+    ) -> BirMemo {
+        if let Some(memoized) = self.bir_memo(function) {
+            self.tracker.pass_up(captured.diagnostics);
+            return memoized;
         }
-        bir.insert(function, memo.clone());
-        self.journal.borrow_mut().push(Memo::Bir(function));
+        let serial = self.tracker.serial();
+        memo.record = Rc::new(captured.record);
+        memo.diagnostics = captured.diagnostics.into();
+        memo.serial = serial;
+        self.tracker
+            .computed(Computed::Bir(function, self.instance));
+        self.bir.borrow_mut().insert(function, memo.clone());
+        self.journal.borrow_mut().push(Memo::Bir(function, serial));
+        self.tracker.merge(&memo.record);
+        self.tracker
+            .note(Read::Bir(function, self.instance, serial));
         memo
     }
 
-    /// Memoizes `memo` for the evaluation of `site`, unless a result is
-    /// memoized already, and returns the memoized one.
-    fn memoize_value(&self, site: EvaluationSite, memo: SiteMemo) -> SiteMemo {
-        let mut values = self.values.borrow_mut();
-        if let Some(memoized) = values.get(&site) {
-            return memoized.clone();
+    /// Memoizes `memo` for the evaluation of `site` with what the
+    /// evaluation recorded, `captured`, unless a valid result is memoized
+    /// already, and returns the memoized one, which the innermost
+    /// computation reads.
+    fn memoize_value(
+        &self,
+        site: EvaluationSite,
+        mut memo: SiteMemo,
+        captured: Captured,
+    ) -> SiteMemo {
+        if let Some(memoized) = self.site_memo(site) {
+            self.tracker.pass_up(captured.diagnostics);
+            return memoized;
         }
-        values.insert(site, memo.clone());
-        self.journal.borrow_mut().push(Memo::Value(site));
+        let serial = self.tracker.serial();
+        memo.record = Rc::new(captured.record);
+        memo.diagnostics = captured.diagnostics.into();
+        memo.serial = serial;
+        self.tracker.computed(Computed::Site(site, self.instance));
+        self.values.borrow_mut().insert(site, memo.clone());
+        self.journal.borrow_mut().push(Memo::Value(site, serial));
+        self.tracker.merge(&memo.record);
+        self.tracker.note(Read::Site(site, self.instance, serial));
         memo
     }
 
-    /// Adds `diagnostic` to the diagnostics of failed evaluations.
+    /// Adds `diagnostic` to the diagnostics of failed evaluations, and to
+    /// those of the innermost computation.
     fn report(&self, diagnostic: Diagnostic) {
-        self.diagnostics.borrow_mut().push(diagnostic);
+        self.diagnostics.borrow_mut().push(diagnostic.clone());
         self.journal.borrow_mut().push(Memo::Diagnostic);
+        // Without a computation in progress, the list above is the only
+        // place of the diagnostic.
+        let _ = self.tracker.report(diagnostic);
+    }
+
+    /// The diagnostics of failed evaluations of the valid result `read`,
+    /// with their sequence numbers, if it is still the one that was read.
+    pub(crate) fn read_diagnostics(&self, read: Read) -> Option<Rc<[Reported]>> {
+        match read {
+            Read::Site(site, _, serial) => self
+                .peek_site(site)
+                .filter(|memo| memo.serial == serial)
+                .map(|memo| memo.diagnostics),
+            Read::Bir(function, _, serial) => self
+                .peek_bir(function)
+                .filter(|memo| memo.serial == serial)
+                .map(|memo| memo.diagnostics),
+        }
     }
 
     /// Pushes `activity` on the active stack and returns its identity.
@@ -966,12 +1102,10 @@ impl EvaluationState {
         let id = self.stack.next_id.get();
         self.stack.next_id.set(id.saturating_add(1));
         let mark = self.journal.borrow().len();
-        self.stack.active.borrow_mut().push(Active {
-            id,
-            activity,
-            mark,
-            epoch: self.epoch,
-        });
+        self.stack
+            .active
+            .borrow_mut()
+            .push(Active { id, activity, mark });
         id
     }
 
@@ -1029,19 +1163,6 @@ impl EvaluationState {
                 Activity::Fix(field) => Some(Unit::Field(field)),
                 Activity::Build(..) | Activity::Evaluate(..) | Activity::Memo(_) => None,
             })
-    }
-
-    /// Takes the pending cycles out of the active stack, so that a nested
-    /// construction starts with none (see [`ActiveStack`]).
-    pub(crate) fn set_aside_cycles(&self) -> Vec<PendingCycle> {
-        self.stack.cycles.take()
-    }
-
-    /// Gives back the pending cycles that
-    /// [`set_aside_cycles`](Self::set_aside_cycles) took; those that the
-    /// nested construction left are dropped.
-    pub(crate) fn restore_cycles(&self, cycles: Vec<PendingCycle>) {
-        self.stack.cycles.replace(cycles);
     }
 
     /// The innermost run of a compile-time block or a hook on the active
@@ -1146,15 +1267,7 @@ impl EvaluationState {
         }
         cycles.push(PendingCycle {
             start: start.id,
-            // A start of an earlier internal revision marks a journal that
-            // is never read again; everything memoized in this one may
-            // depend on the cycle.
-            mark: if start.epoch == self.epoch {
-                start.mark
-            } else {
-                0
-            },
-            epoch: self.epoch,
+            mark: start.mark,
             members: entries.iter().map(|active| active.id).collect(),
             chain: chain.clone(),
             segments: Vec::new(),
@@ -1213,7 +1326,6 @@ impl EvaluationState {
         if let Some(mark) = self
             .take_started_by(id)
             .iter()
-            .filter(|cycle| cycle.epoch == self.epoch)
             .map(|cycle| cycle.mark)
             .min()
         {
@@ -1223,15 +1335,27 @@ impl EvaluationState {
 
     /// Removes the memoizations after the first `mark` entries of the
     /// journal, the latest first.
+    ///
+    /// A memoization that an event discarded and that was memoized again
+    /// since names another result: rolling it back is a no-op, so a
+    /// rollback never removes a later result and never restores a
+    /// discarded one (decision 0027-dependency-tracking-and-invalidation,
+    /// §7).
     fn roll_back(&self, mark: usize) {
         let mut journal = self.journal.borrow_mut();
         while journal.len() > mark {
             match journal.pop() {
-                Some(Memo::Value(site)) => {
-                    self.values.borrow_mut().remove(&site);
+                Some(Memo::Value(site, serial)) => {
+                    let mut values = self.values.borrow_mut();
+                    if values.get(&site).is_some_and(|memo| memo.serial == serial) {
+                        values.remove(&site);
+                    }
                 }
-                Some(Memo::Bir(function)) => {
-                    self.bir.borrow_mut().remove(&function);
+                Some(Memo::Bir(function, serial)) => {
+                    let mut bir = self.bir.borrow_mut();
+                    if bir.get(&function).is_some_and(|memo| memo.serial == serial) {
+                        bir.remove(&function);
+                    }
                 }
                 Some(Memo::Diagnostic) => {
                     self.diagnostics.borrow_mut().pop();
@@ -1241,46 +1365,44 @@ impl EvaluationState {
         }
     }
 
-    /// An empty evaluation state in the internal revision of this one, for
-    /// the bodies of a created type's static functions, which shares the
-    /// operations in progress and the pending cycles of this one.
-    pub(crate) fn sibling(&self) -> Self {
-        Self {
-            stack: Rc::clone(&self.stack),
-            epoch: self.epoch,
-            ..Self::default()
+    /// Adds the dependency record of the innermost computation to the
+    /// results memoized after the first `mark` entries of the journal: they
+    /// were memoized while a cycle that the computation starts was pending,
+    /// and may depend on its members, which fail with it. They are then
+    /// discarded whenever the computation's result is, so that a repeated
+    /// computation detects the cycle again.
+    fn tie_to_cycle(&self, mark: usize) {
+        let record = self.tracker.current_record();
+        let journal = self.journal.borrow();
+        for memo in journal.iter().skip(mark) {
+            match *memo {
+                Memo::Value(site, serial) => {
+                    let mut values = self.values.borrow_mut();
+                    if let Some(memo) = values.get_mut(&site).filter(|memo| memo.serial == serial) {
+                        memo.record = Rc::new(memo.record.with(&record));
+                    }
+                }
+                Memo::Bir(function, serial) => {
+                    let mut bir = self.bir.borrow_mut();
+                    if let Some(memo) = bir.get_mut(&function).filter(|memo| memo.serial == serial)
+                    {
+                        memo.record = Rc::new(memo.record.with(&record));
+                    }
+                }
+                Memo::Diagnostic => {}
+            }
         }
     }
 
-    /// An empty evaluation state for the next internal revision, which
-    /// shares the operations in progress and the pending cycles of this one
-    /// (see [`ActiveStack`]).
-    pub(crate) fn following(&self) -> Self {
-        let epoch = self.stack.epoch.get().saturating_add(1);
-        self.stack.epoch.set(epoch);
+    /// An empty evaluation state for the bodies of the static functions of
+    /// the created type `handle`, which shares the operations in progress
+    /// and the pending cycles of this one.
+    pub(crate) fn sibling(&self, handle: TypeHandle) -> Self {
         Self {
             stack: Rc::clone(&self.stack),
-            epoch,
-            ..Self::default()
+            instance: Some(handle),
+            ..Self::new(&self.tracker)
         }
-    }
-
-    /// The type positions of the header sites whose result is memoized, in
-    /// no particular order.
-    pub(crate) fn evaluated_header_sites(&self) -> Vec<TypeExprId> {
-        self.values
-            .borrow()
-            .keys()
-            .filter_map(|site| match site {
-                EvaluationSite::Type(type_expr) => Some(*type_expr),
-                EvaluationSite::Transfer(_) | EvaluationSite::Binding(_) => None,
-            })
-            .collect()
-    }
-
-    /// The functions whose BIR is memoized, in no particular order.
-    pub(crate) fn built_functions(&self) -> Vec<FunctionId> {
-        self.bir.borrow().keys().copied().collect()
     }
 
     /// Sets the cancellation flag of `db` if a test asked to cancel before
@@ -1372,19 +1494,32 @@ fn build_for(
         // A request that closed a cycle across modules, or of a unit on
         // one: the call fails like one of a function with errors, which is
         // not memoized.
-        return Ok((
-            BirMemo {
-                result: CheckedFunctionBir::HasErrors,
-                height: 0,
-                deepest: None,
-            },
-            None,
-        ));
+        return Ok((BirMemo::new(CheckedFunctionBir::HasErrors, 0, None), None));
     }
     let state = db.evaluation_state();
     if let Some(memo) = state.bir_memo(function) {
         return Ok((memo, None));
     }
+    let tracker = db.tracker();
+    let (built, captured) = tracker.capture(|| build_new(db, function, instance));
+    match built {
+        Ok((memo, cycle)) => Ok((state.memoize_built(function, memo, captured), cycle)),
+        Err(stop) => {
+            tracker.pass_on(captured);
+            Err(stop)
+        }
+    }
+}
+
+/// Builds the BIR of `function` for the created type `instance` (see
+/// [`build_for`]), which is not memoized yet, in a computation of its own
+/// whose dependency record the memoized result gets.
+fn build_new(
+    db: &Database,
+    function: FunctionId,
+    instance: Option<TypeHandle>,
+) -> Result<(BirMemo, Option<Vec<FuncId>>), Stop> {
+    let state = db.evaluation_state();
     let id = state.push(Activity::Build(function, instance));
     let mut internal = None;
     let mut failed = false;
@@ -1450,12 +1585,7 @@ fn build_for(
     } else {
         bir::function(db, function)
     };
-    let memo = BirMemo {
-        result,
-        height,
-        deepest,
-    };
-    Ok((state.memoize_built(function, memo), cycle))
+    Ok((BirMemo::new(result, height, deepest), cycle))
 }
 
 /// The result of evaluating `site` (see [`Database::comptime_value`]),
@@ -1537,8 +1667,15 @@ fn request_for(
         Closing::Signature(step) => step,
         Closing::Function(_) => None,
     };
-    let memo = perform(db, site, via)?;
-    Ok(state.memoize_value(site, memo))
+    let tracker = db.tracker();
+    let (memo, captured) = tracker.capture(|| perform(db, site, via));
+    match memo {
+        Ok(memo) => Ok(state.memoize_value(site, memo, captured)),
+        Err(stop) => {
+            tracker.pass_on(captured);
+            Err(stop)
+        }
+    }
 }
 
 /// Requests the module of `node` for the unit that the analysis works for
@@ -1548,8 +1685,8 @@ fn request_for(
 ///
 /// # Errors
 ///
-/// Returns [`Stop::Restart`] if the request constructed the module, and
-/// [`Stop::Canceled`] if that construction was canceled.
+/// Returns [`Stop::Canceled`] if a construction that the request started
+/// was canceled.
 fn request_module_of(db: &Database, node: NodeId, span: Option<Span>) -> Result<bool, Stop> {
     if !db.construction().is_running() {
         return Ok(true);
@@ -1560,7 +1697,6 @@ fn request_module_of(db: &Database, node: NodeId, span: Option<Span>) -> Result<
     match crate::scheduler::request(db, target, span) {
         Ok(Requested::Served) => Ok(true),
         Ok(Requested::Failed) => Ok(false),
-        Ok(Requested::Constructed) => Err(Stop::Restart),
         Err(Canceled) => Err(Stop::Canceled),
     }
 }
@@ -1572,9 +1708,7 @@ fn request_module_of(db: &Database, node: NodeId, span: Option<Span>) -> Result<
 /// `diagnostics` ([`typeck::check_block`](crate::typeck::check_block)).
 ///
 /// The evaluations are a root request (see [nesting](self#nesting)): the
-/// check is repeated after a deferred evaluation, and after a request that
-/// constructed another module ([`Stop::Restart`]), so that the type check
-/// reads the results of the current internal revision.
+/// check is repeated after a deferred evaluation.
 ///
 /// # Errors
 ///
@@ -1913,9 +2047,6 @@ fn at_root<T>(
                 pending.pop();
             }
             Err(Stop::Canceled) => return Err(Canceled),
-            // A request constructed another module: the attempt is repeated
-            // in the new internal revision.
-            Err(Stop::Restart) => {}
             Err(Stop::Deferred(deferral)) => {
                 let Deferral {
                     work,
@@ -2058,12 +2189,23 @@ fn walk(pending: &[Pending]) -> Vec<Work> {
 
 /// Memoizes every evaluation of `walk` as failed, without a diagnostic of
 /// its own, so that the retry ends; the chain is reported by the caller.
+///
+/// The failures and the root request depend on the nesting of the run's
+/// context: they are context-dependent (decision
+/// 0027-dependency-tracking-and-invalidation, §6), with what the root
+/// request read so far.
 fn fail_walk(db: &Database, walk: Vec<Work>) {
     let state = db.evaluation_state();
+    let tracker = db.tracker();
+    tracker.mark_context();
     for work in walk {
         match work {
             Work::Site(site) => {
-                state.memoize_value(site, SiteMemo::failed(EvaluationFailure::Failed));
+                let captured = Captured {
+                    record: tracker.current_record(),
+                    diagnostics: Vec::new(),
+                };
+                state.memoize_value(site, SiteMemo::failed(EvaluationFailure::Failed), captured);
             }
             Work::Memo(id, _) => db.memos().fail(id, Vec::new()),
         }
@@ -2272,11 +2414,11 @@ fn run_site(
     state.pop(id);
     let mut memo = match result {
         Ok((value, served)) => SiteMemo {
-            result: Ok(value),
             height: served.height.saturating_add(1),
             deepest: served.deep,
-            unit: None,
-        },
+            ..SiteMemo::failed(EvaluationFailure::Failed)
+        }
+        .with_result(Ok(value)),
         Err(Run::Stop(stop)) => {
             state.abandon(id);
             return Err(stop);
@@ -2466,8 +2608,10 @@ pub(crate) enum BlockRunResult {
 ///
 /// The run itself is not memoized. What it memoizes in the transactional
 /// view (the BIR of the functions it calls, their evaluations) belongs to
-/// the internal revision, which the caller advances when it commits or
-/// rolls back the block's transaction.
+/// the one analysis of the construction, each result with its dependency
+/// record: the caller's commit discards none of it, and its rollback only
+/// the results that read the keys of the undone injections (decision
+/// 0027-dependency-tracking-and-invalidation, §5).
 pub(crate) fn run_block(db: &Database, block: ComptimeBlockId, unit: &str) -> BlockRun {
     let built = match bir::block_unit(db, block, unit) {
         Ok(built) => Rc::new(built),
@@ -2500,13 +2644,12 @@ pub(crate) fn run_block(db: &Database, block: ComptimeBlockId, unit: &str) -> Bl
     }
 }
 
-/// The result of the run of a compile-time block or a hook, named `unit`,
-/// whose host stopped it with `stop` (see [`run_unit_of`]); `chain` is the
+/// The result of the run of a compile-time block or a hook whose host
+/// stopped it with `stop` (see [`run_unit_of`]); `chain` is the
 /// [`stack_chain`] of the run's entry, `span` the run's site.
 fn stopped_block(
     db: &Database,
     span: Option<Span>,
-    unit: &str,
     stop: Stop,
     chain: (Vec<String>, u32, usize),
 ) -> BlockRunResult {
@@ -2525,17 +2668,6 @@ fn stopped_block(
             let note = format!("nesting: {} ({})", chain_note(&names, false), levels(depth));
             BlockRunResult::Failed(vec![nesting_diagnostic_at(db, span, note)])
         }
-        // The block's host repeats its calls after a restart, so none
-        // reaches the run.
-        Stop::Restart => BlockRunResult::Internal(EvaluationInternalError::UnitEvaluation {
-            unit: unit.to_owned(),
-            error: EvaluationError {
-                kind: EvaluationErrorKind::Host(Refusal::Internal(
-                    "a request restarted the run of a compile-time block".to_owned(),
-                )),
-                stack: Vec::new(),
-            },
-        }),
     }
 }
 
@@ -2587,7 +2719,7 @@ pub(crate) fn run_unit_of(
     state.pop(id);
     if let Some(stop) = stop {
         state.abandon(id);
-        return stopped_block(db, span, unit, stop, chain);
+        return stopped_block(db, span, stop, chain);
     }
     if let Some(deep) = too_deep {
         let (names, below_levels, _) = chain;
@@ -2838,9 +2970,63 @@ fn rejected_without_reason(error: EvaluationError) -> EvaluationError {
     }
 }
 
+/// The results of the current evaluation state that a unit or a field's
+/// fixing read, as its dependency record holds them, that are still valid
+/// as read (decision 0027-dependency-tracking-and-invalidation, §9).
+pub(crate) struct ReadResults {
+    /// The functions whose BIR it read, in no particular order.
+    pub(crate) functions: Vec<FunctionId>,
+    /// The type positions of the header sites whose results it read, in no
+    /// particular order.
+    pub(crate) header_sites: Vec<TypeExprId>,
+    /// The diagnostics of failed evaluations of these results and those
+    /// reported in it, `own`, in the order they were found.
+    pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+/// The results of the current evaluation state that `record` read and the
+/// diagnostics `own` reported outside of them (see [`ReadResults`]).
+pub(crate) fn read_results(db: &Database, record: &Record, own: &[Reported]) -> ReadResults {
+    let state = db.evaluation_state();
+    let mut results = ReadResults {
+        functions: Vec::new(),
+        header_sites: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let mut found: Vec<Reported> = own.to_vec();
+    for &read in record.reads() {
+        let instance = match read {
+            Read::Site(_, instance, _) | Read::Bir(_, instance, _) => instance,
+        };
+        if instance != state.instance {
+            continue;
+        }
+        let Some(diagnostics) = state.read_diagnostics(read) else {
+            continue;
+        };
+        found.extend(diagnostics.iter().cloned());
+        match read {
+            Read::Bir(function, ..) => results.functions.push(function),
+            Read::Site(EvaluationSite::Type(type_expr), ..) => {
+                results.header_sites.push(type_expr);
+            }
+            Read::Site(..) => {}
+        }
+    }
+    found.sort_by_key(|reported| reported.sequence);
+    found.dedup_by_key(|reported| reported.sequence);
+    results.diagnostics = found
+        .into_iter()
+        .map(|reported| reported.diagnostic)
+        .collect();
+    results
+}
+
 /// Reports the cycles that start at the finished entry `id`.
 fn finish(db: &Database, id: ActivityId) {
-    for cycle in db.evaluation_state().take_started_by(id) {
+    let state = db.evaluation_state();
+    for cycle in state.take_started_by(id) {
+        state.tie_to_cycle(cycle.mark);
         let mut segments = cycle.segments;
         segments.reverse();
         if let Some(diagnostic) = cycle_diagnostic(db, segments) {
@@ -2925,12 +3111,12 @@ fn site_has_own_errors(db: &Database, site: EvaluationSite) -> bool {
 /// root expression that contains it, of `checks` (the check of its type
 /// position) if given, or a syntax error: an error that is reported, unlike
 /// the error type of a call whose callee's header site is in progress.
-fn site_owns_error(db: &Database, site: EvaluationSite, checks: Option<&[Diagnostic]>) -> bool {
+fn site_owns_error(db: &Database, site: EvaluationSite, checks: Option<Rc<[Diagnostic]>>) -> bool {
     let Some(span) = own_span(db, site) else {
         return false;
     };
     let checks = checks.unwrap_or_else(|| {
-        site_root(db, site).map_or(&[][..], |root| db.root_check_diagnostics(root))
+        site_root(db, site).map_or_else(|| Rc::from([]), |root| db.root_check_diagnostics(root))
     });
     checks
         .iter()
@@ -3475,7 +3661,12 @@ fn nesting_diagnostic(db: &Database, site: EvaluationSite, note: String) -> Diag
 
 /// The diagnostic `E0044` with the primary label at `span` and the note
 /// `note`.
+///
+/// It depends on the nesting of the run's context, so the computation that
+/// finds it is context-dependent (decision
+/// 0027-dependency-tracking-and-invalidation, §6).
 fn nesting_diagnostic_at(db: &Database, span: Option<Span>, note: String) -> Diagnostic {
+    db.tracker().mark_context();
     let limit = db.execution_policy().max_evaluation_nesting;
     with_primary(
         Diagnostic::error(format!(
@@ -3612,27 +3803,10 @@ impl<'db> SemaHost<'db> {
     fn stopped(&self, stop: Stop) -> HostError {
         let error = match stop {
             Stop::Canceled => HostError::Canceled,
-            Stop::Deferred(_) | Stop::Restart => HostError::Abandoned,
+            Stop::Deferred(_) => HostError::Abandoned,
         };
         self.stop.replace(Some(stop));
         error
-    }
-
-    /// Serves a request with `serve`, the host call of the run (see
-    /// [requests](self#requests-into-other-modules)). The host of a
-    /// compile-time block's run is the boundary of the block's unit: when a
-    /// request in the call constructed another module, it repeats the call,
-    /// so that the run continues in the new internal revision. Any other
-    /// host passes the restart on to its run.
-    fn serving<T>(&self, serve: impl Fn() -> Result<T, HostError>) -> Result<T, HostError> {
-        loop {
-            let result = serve();
-            if self.run.is_some() && matches!(*self.stop.borrow(), Some(Stop::Restart)) {
-                self.stop.replace(None);
-                continue;
-            }
-            return result;
-        }
     }
 
     /// Requests the class `ty`, if it is a declared class, for reflection
@@ -3694,7 +3868,7 @@ impl<'db> SemaHost<'db> {
 
 impl Host for SemaHost<'_> {
     fn function(&self, id: FuncId) -> Result<Rc<Function>, HostError> {
-        self.serving(|| self.serve_function(id))
+        self.serve_function(id)
     }
 
     /// Serves `read_env` through the capability gate (see
@@ -3711,7 +3885,7 @@ impl Host for SemaHost<'_> {
         let inserted = inject::inject(self.db, self.run, tokens, call)
             .map_err(|failure| self.refuse(failure))?;
         for field in inserted {
-            self.serving(|| self.fix(field))?;
+            self.fix(field)?;
         }
         Ok(())
     }
@@ -3732,10 +3906,8 @@ impl Host for SemaHost<'_> {
             return i32::try_from(created.visible().fields.len())
                 .map_err(|_| Refusal::Internal("too many fields for an `I32`".to_owned()).into());
         }
-        self.serving(|| {
-            self.request_class(ty, call)?;
-            fields::field_count(self.db, ty)
-        })
+        self.request_class(ty, call)?;
+        fields::field_count(self.db, ty)
     }
 
     /// Serves `FieldType`: the fixed type of the field, fixed now if it is
@@ -3750,12 +3922,10 @@ impl Host for SemaHost<'_> {
         let ty = if let Some(found) = crate::created::field_at(self.db, ty, index) {
             found.map_err(|failure| self.refuse(failure))?.1
         } else {
-            self.serving(|| {
-                self.request_class(ty, call)?;
-                let field =
-                    fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
-                self.fix(field)
-            })?
+            self.request_class(ty, call)?;
+            let field =
+                fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?;
+            self.fix(field)?
         };
         if ty.is_error() {
             return Err(Refusal::HasErrors.into());
@@ -3774,10 +3944,10 @@ impl Host for SemaHost<'_> {
     ) -> Result<TokenSequenceHandle, HostError> {
         let field = match crate::created::field_at(self.db, ty, index) {
             Some(found) => found.map_err(|failure| self.refuse(failure))?.0,
-            None => self.serving(|| {
+            None => {
                 self.request_class(ty, call)?;
-                fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))
-            })?,
+                fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?
+            }
         };
         fields::field_name(self.db, field)
     }
@@ -3824,11 +3994,11 @@ impl Host for SemaHost<'_> {
             return Err(Refusal::Internal(format!("the factory {factory} is unknown")).into());
         };
         // A factory of another module is a request into it.
-        self.serving(|| match request_module_of(db, function.into(), call) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(Refusal::HasErrors.into()),
-            Err(stop) => Err(self.stopped(stop)),
-        })?;
+        match request_module_of(db, function.into(), call) {
+            Ok(true) => {}
+            Ok(false) => return Err(Refusal::HasErrors.into()),
+            Err(stop) => return Err(self.stopped(stop)),
+        }
         let memos = db.memos();
         let id = memos
             .intern(MemoKey {
@@ -3856,8 +4026,7 @@ impl Host for SemaHost<'_> {
                 }))),
             ))),
             None => {
-                let missed =
-                    self.serving(|| miss(db, id, call).map_err(|stop| self.stopped(stop)))?;
+                let missed = miss(db, id, call).map_err(|stop| self.stopped(stop))?;
                 if missed.uncached {
                     self.uncached.set(true);
                 }
@@ -4091,6 +4260,7 @@ mod tests {
 
     use super::*;
     use crate::CheckedBir;
+    use crate::tracking::Key;
 
     /// A database whose input is `text`.
     fn database(text: &str) -> Database {
@@ -4649,80 +4819,73 @@ mod tests {
         (db, early, transfer)
     }
 
-    /// The number of diagnostics of failed evaluations that `state` holds.
-    fn reported(state: &EvaluationState) -> usize {
-        state.diagnostics.borrow().len()
-    }
-
     #[test]
-    fn a_following_state_is_empty_and_shares_the_operations_in_progress() {
-        // The invariant of `ActiveStack`: an advance discards every derived
-        // result, also while operations are on the stack, as in a nested
-        // construction; the stack and the pending cycles survive.
-        let (db, early, _) = two_sites();
-        let first = EvaluationState::default();
-        first.report(Diagnostic::error("derived"));
-        let id = first.push(Activity::Evaluate(early, None));
-        let index = first.position(Activity::Evaluate(early, None)).unwrap();
-        first.close_cycle(&db, index, Closing::Function(None));
-        let second = first.following();
-        assert_eq!(reported(&second), 0);
-        assert!(second.journal.borrow().is_empty());
-        assert_eq!(second.epoch, first.epoch + 1);
-        assert_eq!(
-            second.position(Activity::Evaluate(early, None)),
-            Some(index)
-        );
-        assert_eq!(second.stack.cycles.borrow().len(), 1);
-        // A sibling for a created type stays in the same internal revision.
-        assert_eq!(second.sibling().epoch, second.epoch);
-        // Abandoning the entry in the later revision drops its cycle but
-        // rolls back nothing there: its mark refers to the first journal,
-        // which is never read again.
-        second.report(Diagnostic::error("later"));
-        second.pop(id);
-        second.abandon(id);
-        assert_eq!(reported(&second), 1);
-        assert!(second.stack.cycles.borrow().is_empty());
-        assert_eq!(reported(&first), 1);
-    }
-
-    #[test]
-    fn a_cycle_started_before_an_advance_rolls_back_the_later_journal_from_its_start() {
-        let (db, early, _) = two_sites();
-        let first = EvaluationState::default();
-        first.report(Diagnostic::error("before"));
-        let id = first.push(Activity::Evaluate(early, None));
-        let second = first.following();
-        second.report(Diagnostic::error("may depend on the cycle"));
-        second.report(Diagnostic::error("so may this"));
-        let index = second.position(Activity::Evaluate(early, None)).unwrap();
-        second.close_cycle(&db, index, Closing::Function(None));
-        second.pop(id);
-        second.abandon(id);
-        assert_eq!(reported(&second), 0);
-        assert_eq!(reported(&first), 1);
-    }
-
-    #[test]
-    fn a_nested_construction_starts_without_the_pending_cycles() {
+    fn rolling_back_a_segment_that_spans_an_event_never_restores_a_discarded_result() {
+        // A pending cycle whose journal segment spans an event (decision
+        // 0027-dependency-tracking-and-invalidation, §7): the rollback removes what the
+        // segment memoized, as far as it is still memoized, and restores nothing.
         let (db, early, transfer) = two_sites();
-        let state = EvaluationState::default();
-        let requester = state.push(Activity::Evaluate(early, None));
-        state.close_cycle(&db, 0, Closing::Function(None));
-        let set_aside = state.set_aside_cycles();
-        assert_eq!(set_aside.len(), 1);
+        let tracker = Rc::new(Tracker::default());
+        tracker.set_active(true);
+        let state = EvaluationState::new(&tracker);
+        let key = Key::Lifecycle(db.entry_module().unwrap());
+        let memoize = |site| {
+            let ((), captured) = tracker.capture(|| tracker.read(key.clone(), None));
+            state
+                .memoize_value(site, SiteMemo::failed(EvaluationFailure::Failed), captured)
+                .serial
+        };
+        let before = memoize(transfer);
+        let id = state.push(Activity::Evaluate(early, None));
+        let index = state.position(Activity::Evaluate(early, None)).unwrap();
+        state.close_cycle(&db, index, Closing::Function(None));
+        let discarded = memoize(early);
+        tracker.change(key.clone());
+        assert!(state.peek_site(early).is_none());
+        assert!(state.peek_site(transfer).is_none());
+        // Both are memoized again after the event, inside the segment.
+        let again = memoize(early);
+        let replaced = memoize(transfer);
+        assert!(before < discarded && discarded < again && again < replaced);
+        state.pop(id);
+        state.abandon(id);
         assert!(state.stack.cycles.borrow().is_empty());
-        // A cycle of the nested construction is dropped when the requester's
-        // cycles are given back.
-        state.push(Activity::Evaluate(transfer, None));
-        state.close_cycle(&db, 1, Closing::Function(None));
-        state.restore_cycles(set_aside);
-        let cycles = state.stack.cycles.borrow();
-        assert_eq!(cycles.len(), 1);
-        assert_eq!(
-            cycles.first().map(|cycle| cycle.members.clone()),
-            Some(vec![requester])
-        );
+        // Rolling back the later results removes them; rolling back `discarded` then finds
+        // nothing to remove, and the result that `transfer` had before the cycle, which
+        // the event discarded, is not restored.
+        assert!(state.values.borrow().get(&early).is_none());
+        assert!(state.values.borrow().get(&transfer).is_none());
+        assert_eq!(state.journal.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_result_memoized_while_a_cycle_was_pending_is_discarded_with_the_cycle_start() {
+        // Results memoized while a cycle is pending may depend on its members; when the
+        // cycle is reported, they get the record of its start, so that a repeated start
+        // detects the cycle again.
+        let (db, early, transfer) = two_sites();
+        let tracker = Rc::new(Tracker::default());
+        tracker.set_active(true);
+        let state = EvaluationState::new(&tracker);
+        let key = Key::Lifecycle(db.entry_module().unwrap());
+        let ((), captured) = tracker.capture(|| {
+            tracker.read(key.clone(), None);
+            let id = state.push(Activity::Evaluate(early, None));
+            let index = state.position(Activity::Evaluate(early, None)).unwrap();
+            state.close_cycle(&db, index, Closing::Function(None));
+            state.memoize_value(
+                transfer,
+                SiteMemo::failed(EvaluationFailure::Failed),
+                Captured::default(),
+            );
+            state.pop(id);
+            let cycle = state.take_started_by(id);
+            assert_eq!(cycle.len(), 1);
+            state.tie_to_cycle(cycle[0].mark);
+        });
+        assert!(captured.record.has(&key));
+        assert!(state.peek_site(transfer).is_some());
+        tracker.change(key);
+        assert!(state.peek_site(transfer).is_none());
     }
 }

@@ -293,7 +293,7 @@ fn check_qualified(
     if let Some(Expr::Path { left, .. }) = ast.expr(path)
         && let Some(TypeExpr::Expr(_)) = ast.type_expr(*left)
     {
-        diagnostics.extend_from_slice(db.type_position_checks(*left));
+        diagnostics.extend_from_slice(&db.type_position_checks(*left));
     }
     match qualified {
         Qualified::Error(diagnostic) => diagnostics.push(diagnostic.clone()),
@@ -330,7 +330,7 @@ fn check_left(db: &Database, left: TypeExprId, diagnostics: &mut Vec<Diagnostic>
             }
         }
         Some(TypeExpr::Expr(expr)) => {
-            diagnostics.extend_from_slice(db.type_position_checks(left));
+            diagnostics.extend_from_slice(&db.type_position_checks(left));
             // A module-qualified path that names a declaration must name a
             // type here, as a plain name must.
             if let Some(Qualified::Decl(_)) = db.body_scopes().qualified(*expr)

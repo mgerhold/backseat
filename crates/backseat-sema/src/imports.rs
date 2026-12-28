@@ -444,6 +444,9 @@ pub(crate) fn missing_decl(
 ) -> Diagnostic {
     let program = db.program_now();
     let injected = db.tree().module(module).and_then(|id| {
+        // The help reads the name slot like a lookup (decision
+        // 0027-dependency-tracking-and-invalidation, §3).
+        db.read_name(id, name);
         program.decls(id).find(|&decl| {
             !matches!(decl, DeclId::ComptimeBlock(_))
                 && program

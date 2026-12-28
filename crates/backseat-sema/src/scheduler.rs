@@ -26,9 +26,12 @@
 //!
 //! - a Finalized module is served as it stands;
 //! - a `NotStarted` module is constructed first, inside the request, while
-//!   the requester waits ([`Requested::Constructed`]): its blocks run in
-//!   their own transactions, on top of the active stack, so that each of
-//!   its blocks counts as one level of the nesting limit;
+//!   the requester waits: its blocks run in their own transactions, on top
+//!   of the active stack, so that each of its blocks counts as one level of
+//!   the nesting limit; then the request is served (or fails, if the
+//!   construction doomed the requester), and the requester's operations go
+//!   on: the nested construction invalidates nothing of them (decision
+//!   0027-dependency-tracking-and-invalidation, §8);
 //! - a Processing module closes a cycle ([`Requested::Failed`]).
 //!
 //! A use of the requester's own module is no request.
@@ -47,8 +50,7 @@
 //! of the unit that comes first in module-path order, then source order.
 //!
 //! The cycles and the doomed units are not derived results: like the
-//! active stack, they survive every advance of the internal revision, and
-//! a cancellation. A canceled analysis repeats the same requests in the
+//! active stack, no event discards them, nor does a cancellation. A canceled analysis repeats the same requests in the
 //! same order, so a cycle detected before the cancellation is detected
 //! again, and reported once.
 //!
@@ -71,6 +73,7 @@ use crate::construct::{self, block_keyword_span, run_name};
 use crate::database::Database;
 use crate::evaluation::{Canceled, field_unit_name};
 use crate::resolve::{node_span, with_primary};
+use crate::tracking::Key;
 
 /// Code of the diagnostic for a compile-time evaluation that depends on
 /// its own result, here a cycle of requests across modules.
@@ -183,11 +186,6 @@ pub(crate) enum Requested {
     Served,
     /// The request fails: it closed a cycle, or its unit is on one.
     Failed,
-    /// The module was `NotStarted` and has been constructed inside the
-    /// request. Every result derived before is discarded, so the requester
-    /// repeats the operations it had started for this unit (see
-    /// [`crate::evaluation`]); its repeated request is served.
-    Constructed,
 }
 
 /// The state of the scheduler in one revision; it is not a derived result
@@ -287,6 +285,7 @@ fn construct_module(db: &Database, module: ModuleId) -> Result<(), Canceled> {
         scheduler.pass(module, index);
     }
     scheduler.set_state(module, ModuleState::Finalized);
+    db.tracker().finalize(module);
     Ok(())
 }
 
@@ -328,14 +327,15 @@ pub(crate) fn request(
                 target,
                 request,
             });
+            // The requester's operations go on afterwards: the events of
+            // the nested construction change keys of `target` only, which
+            // they have not read (decision
+            // 0027-dependency-tracking-and-invalidation, §8).
             let suspended = construction.suspend();
-            let cycles = db.evaluation_state().set_aside_cycles();
             let constructed = construct_module(db, target);
-            db.evaluation_state().restore_cycles(cycles);
             construction.resume(suspended);
             scheduler.waiting.borrow_mut().pop();
             constructed?;
-            return Ok(Requested::Constructed);
         }
         ModuleState::Processing => {
             let waiting = Waiting {
@@ -345,11 +345,18 @@ pub(crate) fn request(
                 request,
             };
             if close_cycle(db, waiting) {
+                // The failure depends on the module being Processing, and on
+                // the context of the run (§6, §8).
+                let tracker = db.tracker();
+                tracker.read(Key::Lifecycle(target), None);
+                tracker.mark_context();
                 return Ok(Requested::Failed);
             }
         }
     }
     Ok(if scheduler.is_doomed(unit) {
+        // A unit on a cycle fails in its own context only.
+        db.tracker().mark_context();
         Requested::Failed
     } else {
         Requested::Served

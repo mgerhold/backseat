@@ -312,7 +312,7 @@ pub(crate) fn check_body(
         return;
     };
     for root in body_roots(db, block) {
-        diagnostics.extend_from_slice(db.root_check_diagnostics(root));
+        diagnostics.extend_from_slice(&db.root_check_diagnostics(root));
     }
     check_anonymous_names(db, DeclId::Function(id), diagnostics);
     if block.tail().is_some() {
@@ -431,7 +431,7 @@ pub(crate) fn check_type_position(
     let parameter_dependent = path::parameter_dependent(db, type_expr);
     let rejected = parameter_dependent.is_some();
     diagnostics.extend(parameter_dependent);
-    diagnostics.extend_from_slice(db.root_check_diagnostics(root));
+    diagnostics.extend_from_slice(&db.root_check_diagnostics(root));
     if rejected || site_expr(db.program_now(), type_expr).is_none() {
         return;
     }
@@ -477,7 +477,7 @@ pub(crate) fn check_block(
         return;
     };
     for root in body_roots(db, body) {
-        diagnostics.extend_from_slice(db.root_check_diagnostics(root));
+        diagnostics.extend_from_slice(&db.root_check_diagnostics(root));
     }
     check_anonymous_names(db, DeclId::ComptimeBlock(block), diagnostics);
 }
