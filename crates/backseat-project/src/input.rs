@@ -182,12 +182,10 @@ impl ProjectDirectory {
     /// for the current directory; the location of a [located](Self::located) directory.
     #[must_use]
     pub fn display_name(&self) -> String {
-        if let Some(base) = &self.base {
-            base.display().to_string()
-        } else if self.path.as_os_str().is_empty() {
-            ".".to_owned()
-        } else {
-            self.path.display().to_string()
+        match &self.base {
+            Some(base) => base.display().to_string(),
+            None if self.path.as_os_str().is_empty() => ".".to_owned(),
+            None => self.path.display().to_string(),
         }
     }
 

@@ -183,7 +183,10 @@ fn an_unsaved_file_below_src_is_a_module_if_its_name_is_valid() {
     assert_eq!(
         modules,
         [
-            ("geometry::lines".to_owned(), "src/geometry/lines.bs".to_owned()),
+            (
+                "geometry::lines".to_owned(),
+                "src/geometry/lines.bs".to_owned()
+            ),
             ("main".to_owned(), "src/main.bs".to_owned()),
             ("shapes".to_owned(), "src/shapes.bs".to_owned()),
         ]
@@ -192,7 +195,7 @@ fn an_unsaved_file_below_src_is_a_module_if_its_name_is_valid() {
         .files()
         .diagnostics()
         .iter()
-        .map(|diagnostic| diagnostic.message())
+        .map(backseat_diagnostics::Diagnostic::message)
         .collect();
     assert_eq!(
         messages,
@@ -225,7 +228,7 @@ fn unsaved_files_are_walked_in_order_with_the_files_on_disk() {
     let messages: Vec<&str> = discovery
         .diagnostics()
         .iter()
-        .map(|diagnostic| diagnostic.message())
+        .map(backseat_diagnostics::Diagnostic::message)
         .collect();
     assert_eq!(
         messages,

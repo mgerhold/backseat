@@ -301,8 +301,10 @@ fn the_frontend_chooses_the_note_and_help_of_e0045() {
     let diagnostic = analyzed.single_diagnostic();
     assert_eq!(
         diagnostic.notes(),
-        ["capabilities are granted through the execution policy of the driver API; the \
-          command line grants none"]
+        [
+            "capabilities are granted through the execution policy of the driver API; the \
+          command line grants none"
+        ]
     );
     assert_eq!(
         diagnostic.help(),
@@ -324,7 +326,7 @@ fn the_frontend_chooses_the_note_and_help_of_e0045() {
         diagnostic.notes(),
         ["the language server grants no capabilities"]
     );
-    assert!(diagnostic.help().is_empty());
+    assert_eq!(diagnostic.help(), Vec::<String>::new());
     insta::assert_snapshot!(analyzed.rendered());
     // An initialization keeps its own note in the language server (decision 0026 §16).
     let mut analyzed = Analyzed::new(
@@ -338,7 +340,10 @@ fn the_frontend_chooses_the_note_and_help_of_e0045() {
         .iter()
         .map(|diagnostic| diagnostic.notes().to_vec())
         .collect();
-    assert_eq!(notes, [vec!["initializations are granted nothing".to_owned()]]);
+    assert_eq!(
+        notes,
+        [vec!["initializations are granted nothing".to_owned()]]
+    );
 }
 
 #[test]

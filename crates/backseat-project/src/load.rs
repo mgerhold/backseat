@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use backseat_base::{FileId, ModulePath, SourceMap, Span};
 use backseat_diagnostics::Diagnostic;
-use backseat_sema::{CancellationFlag, Canceled, Project, ProjectModule};
+use backseat_sema::{Canceled, CancellationFlag, Project, ProjectModule};
 use backseat_syntax::{Parse, ProjectParse, SyntaxKind};
 
 use crate::discover::{Discovery, discover_names, discover_with};

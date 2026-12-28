@@ -99,11 +99,12 @@ pub fn discover(directory: &ProjectDirectory) -> Result<Discovery, LoadError> {
 }
 
 /// Finds the files of the project in `directory` as [`discover`] does, with the files of
-/// `overlay` that do not exist on disk as if they were there (decision
-/// 0028-ide-semantic-services, §2): a path of the overlay below `src/` is a module if its names
-/// are valid, and is reported with `E0064` otherwise, in the order of the walk; a directory that
-/// only the overlay has is walked like one on disk. A `project.bs` that only the overlay has
-/// counts as existing.
+/// `overlay` that do not exist on disk as if they were there.
+///
+/// A path of the overlay below `src/` (decision 0028-ide-semantic-services, §2) is a module if
+/// its names are valid, and is reported with `E0064` otherwise, in the order of the walk; a
+/// directory that only the overlay has is walked like one on disk. A `project.bs` that only the
+/// overlay has counts as existing.
 ///
 /// # Errors
 ///
