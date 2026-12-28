@@ -105,6 +105,7 @@ dependencies = [
  "clap",
  "insta",
  "mimalloc",
+ "serde_json",
  "tempfile",
 ]
 
