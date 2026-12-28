@@ -21,7 +21,7 @@ use backseat_ir::Intrinsic;
 use backseat_sema::{
     BlockResult, Canceled, CancellationFlag, Capability, CheckedBir, CheckedFunctionBir, Database,
     Definition, Environment, EvaluationErrorKind, EvaluationFailure, EvaluationSite,
-    ExecutionPolicy, InterpretError, Refusal, Type, Value,
+    ExecutionPolicy, Frontend, InterpretError, Refusal, Type, Value,
 };
 use common::Analyzed;
 
@@ -290,6 +290,55 @@ fn a_denied_read_in_a_block_reports_e0045_and_rolls_the_block_back() {
     assert_eq!(provider.calls(), Vec::<String>::new());
     assert_eq!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors);
     insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn the_frontend_chooses_the_note_and_help_of_e0045() {
+    // The driver's setting is the default: the note names the driver API, and the help the
+    // capability to grant (decision 0015 §10, unchanged by decision 0028 §7).
+    let mut analyzed = Analyzed::new(PORT_BLOCK);
+    assert_eq!(analyzed.db.frontend(), Frontend::Driver);
+    let diagnostic = analyzed.single_diagnostic();
+    assert_eq!(
+        diagnostic.notes(),
+        ["capabilities are granted through the execution policy of the driver API; the \
+          command line grants none"]
+    );
+    assert_eq!(
+        diagnostic.help(),
+        ["grant `Capability::ReadEnv(\"PORT\")` to read `PORT`"]
+    );
+    // In the language server, the note says that nothing is granted, without help (decision
+    // 0028 §7); setting the input starts a new revision.
+    let revision = analyzed.db.revision();
+    analyzed.db.set_frontend(Frontend::LanguageServer);
+    assert!(analyzed.db.revision() > revision);
+    assert_eq!(analyzed.db.frontend(), Frontend::LanguageServer);
+    assert_eq!(analyzed.codes(), ["E0045"]);
+    let diagnostic = analyzed.single_diagnostic();
+    assert_eq!(
+        diagnostic.message(),
+        "reading the environment variable `PORT` at compile time is not permitted"
+    );
+    assert_eq!(
+        diagnostic.notes(),
+        ["the language server grants no capabilities"]
+    );
+    assert!(diagnostic.help().is_empty());
+    insta::assert_snapshot!(analyzed.rendered());
+    // An initialization keeps its own note in the language server (decision 0026 §16).
+    let mut analyzed = Analyzed::new(
+        "init {\n    read_env(`{ PORT }`);\n}\n\nfunction main() ~> I32 {\n    0\n}\n",
+    );
+    analyzed.db.set_frontend(Frontend::LanguageServer);
+    let notes: Vec<Vec<String>> = analyzed
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic.notes().to_vec())
+        .collect();
+    assert_eq!(notes, [vec!["initializations are granted nothing".to_owned()]]);
 }
 
 #[test]

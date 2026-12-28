@@ -54,7 +54,9 @@
 //! modules in module-path order.
 //!
 //! - **Input changes:** [`Database::set_input`], [`Database::set_project`],
-//!   [`Database::set_execution_policy`] and [`Database::set_environment`]
+//!   [`Database::set_execution_policy`], [`Database::set_environment`] and
+//!   [`Database::set_frontend`] (the tool that runs the analysis, which
+//!   chooses the note of `E0045`, decision 0028-ide-semantic-services, §7)
 //!   replace the input, increment the revision and discard *all* derived
 //!   results, the read log of the environment included. This is the
 //!   conservative invalidation that the first implementation may use
@@ -1261,7 +1263,7 @@
 //!
 //! | Code | Problem | Message | Primary label |
 //! | --- | --- | --- | --- |
-//! | `E0045` | A read without the capability | ``reading the environment variable `PORT` at compile time is not permitted`` (note: ``capabilities are granted through the execution policy of the driver API; the command line grants none``; help: ``grant `Capability::ReadEnv("PORT")` to read `PORT` ``) | ``needs the capability `ReadEnv(PORT)` `` |
+//! | `E0045` | A read without the capability | ``reading the environment variable `PORT` at compile time is not permitted`` (note: ``capabilities are granted through the execution policy of the driver API; the command line grants none``; help: ``grant `Capability::ReadEnv("PORT")` to read `PORT` ``); with the input [`Frontend::LanguageServer`] (decision 0028-ide-semantic-services, §7) the note ``the language server grants no capabilities`` and no help | ``needs the capability `ReadEnv(PORT)` `` |
 //! | `E0046` | A variable that is not set, or whose value is not valid Unicode or not an `I32` | ``environment variable `PORT` is not set``, ``the value of the environment variable `PORT` is not valid Unicode``, ``the value of the environment variable `PORT` is not an `I32` `` (help: ``set `PORT` to a decimal integer from -2147483648 to 2147483647``) | "read at compile time here" |
 //! | `E0047` | An argument that is not a single identifier | ``the argument of `read_env` is not a single identifier`` (help: ``write the name as the only token: `read_env(`{ PORT }`)` ``) | "expected one identifier, the variable's name" |
 //!
@@ -1770,7 +1772,7 @@ pub use backseat_interpreter::{
 };
 pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
 pub use construct::{BlockFailure, BlockOutcome, BlockResult};
-pub use database::{Database, Definition, FunctionSignature, Revision};
+pub use database::{Database, Definition, Frontend, FunctionSignature, Revision};
 pub use environment::Environment;
 pub use evaluation::{
     Canceled, EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError,
