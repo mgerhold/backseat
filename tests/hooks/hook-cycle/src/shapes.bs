@@ -1,0 +1,11 @@
+import derive::add_tag;
+
+// `add_tag` belongs to `derive`, which is still being constructed.
+
+init {
+    on_class_complete(add_tag);
+}
+
+export class Point {
+    x: I32;
+}

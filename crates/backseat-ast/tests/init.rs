@@ -195,9 +195,11 @@ fn a_second_initialization_is_kept_and_marked() {
 "
     );
     // A note ends the line of the first one; the second one keeps its mark.
-    let noted = ast.dump_with_notes(&lines, |node| {
-        matches!(node, NodeId::Init(_)).then(|| "registers f (1:1)".to_owned())
-    });
+    let noted = ast.dump_with_notes(
+        &lines,
+        |node| matches!(node, NodeId::Init(_)).then(|| "registers f (1:1)".to_owned()),
+        |_| Vec::new(),
+    );
     assert!(
         noted.contains("  init: init0 @ 29..37 registers f (1:1)\n"),
         "{noted}"
@@ -206,6 +208,39 @@ fn a_second_initialization_is_kept_and_marked() {
         noted.contains("  init: init1 @ 38..58 (duplicate)\n"),
         "{noted}"
     );
+}
+
+#[test]
+fn hook_runs_end_their_class_in_the_dump() {
+    // Decision 0026 §14 (#404): one `hook:` line per run after the class's members, in the
+    // order given; a class without runs has none.
+    let (_, _, parse) = parsed(SHAPES);
+    let ast = lower(&parse).unwrap();
+    let lines = LineIndex::new(SHAPES).unwrap();
+    let dump = ast.dump_with_notes(
+        &lines,
+        |_| None,
+        |_| {
+            vec![
+                "Point::hook@6:5 add_tag committed".to_owned(),
+                "Point::hook@7:5 add_fields rolled back".to_owned(),
+            ]
+        },
+    );
+    assert!(
+        dump.ends_with(
+            "      type: type1 name \"I32\" @ 191..194
+    hook: Point::hook@6:5 add_tag committed
+    hook: Point::hook@7:5 add_fields rolled back
+"
+        ),
+        "{dump}"
+    );
+    assert_eq!(
+        ast.dump_with_notes(&lines, |_| None, |_| Vec::new()),
+        ast.dump(&lines)
+    );
+    assert!(!ast.dump(&lines).contains("hook:"));
 }
 
 #[test]
@@ -297,6 +332,7 @@ fn initializations_of_a_project_are_lowered_in_module_path_order_and_dumped() {
             Some(ModuleDisplay { file: name, lines })
         },
         |_| None,
+        |_| Vec::new(),
     );
     insta::assert_snapshot!("project_with_initializations_dump", dump);
 }

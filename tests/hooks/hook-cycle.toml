@@ -1,0 +1,15 @@
+# A cycle through a hook run (decision 0026 §7, §16): the block of `derive` reflects on `Point`,
+# which constructs `shapes`; when `Point` is complete, its hook needs `derive`, which is waiting on
+# `shapes`. `E0041` (a circular compile-time dependency between modules) with the hook unit in the
+# chain `derive::comptime@8:1 → module shapes → shapes::Point::hook@6:5 → module derive`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0041"
+message = "circular compile-time dependency between modules `derive` and `shapes`"
+file = "src/derive.bs"
+line = 9
+column = 50

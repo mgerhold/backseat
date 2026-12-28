@@ -1,0 +1,11 @@
+# The reference program of Milestone 3c (decision 0024 §14, decision 0026, Examples), a copy of
+# `examples/shapes_demo/`: `shapes` registers `add_tag` and then `add_fields` of `derive` in its
+# initialization. When `Point` is complete, `add_tag` injects `tag`, and `add_fields` sees three
+# fields and injects `fields` returning 3, which `main` and `census` call. `shapes` and `census`
+# import each other, a legal circular import.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 3

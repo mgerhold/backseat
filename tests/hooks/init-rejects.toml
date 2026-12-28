@@ -1,0 +1,29 @@
+# The example "What an initialization rejects" of decision 0026 (§2, Examples), with a `main`
+# added after it: `E0049` (`inject` outside a running block or hook) with the help to inject from a
+# module-level block, `E0045` (a compile-time capability that is not granted) with the note
+# "initializations are granted nothing" and no help, and `E0072` (an initialization can only
+# register hooks). Nothing is registered and nothing runs.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0049"
+message = "`inject` can only be called while a compile-time block or a hook runs"
+line = 2
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0045"
+message = "reading the environment variable `PORT` at compile time is not permitted"
+line = 3
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0072"
+message = "an initialization can only register hooks"
+line = 4
+column = 5

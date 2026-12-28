@@ -1,0 +1,10 @@
+import shapes::Point;
+
+export function add_tag(T: Type) ~> Unit {
+    inject(`{ tag: I32; }`);
+}
+
+// Reflecting on `Point` constructs `shapes`, whose hook needs `derive`.
+comptime {
+    inject(`{ function point_fields() ~> I32 { $(field_count(Point)) } }`);
+}

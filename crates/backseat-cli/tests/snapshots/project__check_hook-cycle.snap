@@ -1,0 +1,20 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0041] Error: circular compile-time dependency between modules `derive` and `shapes`
+   ╭─[ hook-cycle/src/derive.bs:9:50 ]
+   │
+ 9 │     inject(`{ function point_fields() ~> I32 { $(field_count(Point)) } }`);
+   │                                                  ─────────┬────────  
+   │                                                           ╰────────── needs module `shapes` finalized
+   │
+   ├─[ hook-cycle/src/shapes.bs:6:23 ]
+   │
+ 6 │     on_class_complete(add_tag);
+   │                       ───┬───  
+   │                          ╰───── needs module `derive` finalized
+   │ 
+   │ Note: cycle: derive::comptime@8:1 → module shapes → shapes::Point::hook@6:5 → module derive
+───╯
+Error: could not compile `hook_cycle` due to 1 error

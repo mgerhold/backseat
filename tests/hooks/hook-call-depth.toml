@@ -1,0 +1,13 @@
+# A hook run that exceeds the call-depth limit (decision 0026 §7, §16): `E0043` (the call-depth
+# limit of compile-time evaluation) with the hook labels, the primary label on the class's name and
+# "registered here" on the registration. The run rolls back.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0043"
+message = "compile-time evaluation exceeded the call depth limit of 1024"
+line = 9
+column = 7

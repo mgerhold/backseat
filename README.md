@@ -318,6 +318,18 @@ Every function is named with its module path, and the units are listed in the or
 
 A single `.bs` file is still compiled on its own, as one module without imports; an import there is `E0065` (imports are not available in a single file). The fixtures in [`tests/modules/`](tests/modules/), each a project beside a `.toml` file, show more cases with their diagnostics, for example a missing module or declaration (`E0066`), a declaration that is not exported (`E0067`), a name that is both a declaration of the file and a module (`E0068`), an exported class that exposes a class without `export` (`E0069`), an extern function declared with different signatures in two modules (`E0070`), an exported entry point (`E0071`), a conflicting import (`E0004`) and an unsupported import form such as `import shapes::*;` (`E0023`).
 
+### Initialization and hooks
+
+The example project [`examples/shapes_demo/`](examples/shapes_demo/) is the reference program of Milestone 3c ([decision 0026](docs/decisions/0026-initialization-hooks-and-edit-ownership.md)): the `init` block of `shapes` registers the hooks `add_tag` and `add_fields` of `derive`, which run when the class `Point` is complete and inject a field and the static function `fields`:
+
+```sh
+cargo run -q -p backseat-cli -- run examples/shapes_demo; echo $?   # builds and runs it: 3
+cargo run -q -p backseat-cli -- dump ast examples/shapes_demo
+# hook: shapes::Point::hook@6:5 derive::add_tag committed
+```
+
+The fixtures in [`tests/hooks/`](tests/hooks/) show more cases with their diagnostics.
+
 ### Using the CLI
 
 In the commands below, `backseat` stands for the built executable `target/debug/backseat` (after `cargo build`) or for `cargo run -q -p backseat-cli --`.

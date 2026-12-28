@@ -1,0 +1,36 @@
+# The example "Registrations in the wrong place and wrong handlers" of decision 0026 (§3, §4,
+# Examples): `E0073` (a registration outside `init` and module-level blocks) in a function body and
+# in a class-level block; in the module-level block, the third statement registers `add_tag` again,
+# `E0004` (a duplicate) with "first registered here" at 17:23, so the block fails and rolls back;
+# after construction, `E0074` (not a hook handler) for `main`, with "declared here" at 21:10.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0073"
+message = "hooks can only be registered in `init` or in a module-level compile-time block"
+line = 6
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0073"
+message = "hooks can only be registered in `init` or in a module-level compile-time block"
+line = 11
+column = 9
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "the handler `add_tag` is registered more than once"
+line = 18
+column = 23
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "function `main` cannot be a hook handler: its signature is `() ~> I32`, not `(T: Type) ~> Unit`"
+line = 16
+column = 23

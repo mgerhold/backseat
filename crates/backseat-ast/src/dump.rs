@@ -16,7 +16,7 @@ use crate::id::{
     TypeExprId,
 };
 use crate::node::{ArgumentList, Expr, Ident, Init, Splice, Stmt, Token, TypeExpr};
-use crate::provenance::{Origin, Provenance};
+use crate::provenance::Provenance;
 
 /// How the [dump of a project](Ast::dump_project) shows a module: the path
 /// of its file in the heading and the line index of its text.
@@ -49,7 +49,7 @@ impl Ast {
     /// injected class.
     #[must_use]
     pub fn dump(&self, lines: &LineIndex) -> String {
-        self.dump_with_notes(lines, |_| None)
+        self.dump_with_notes(lines, |_| None, |_| Vec::new())
     }
 
     /// Returns the [dump](Ast::dump) of the AST in which the line of each
@@ -60,11 +60,18 @@ impl Ast {
     /// each block and the registrations of each initialization in the dump
     /// of the constructed program. The line of a second initialization ends
     /// with `(duplicate)` instead.
+    ///
+    /// `hooks` gives the hook runs of each declared class, which end the
+    /// class, one line `hook: …` each after its members, in the order given
+    /// (decision 0026-initialization-hooks-and-edit-ownership, §14): the
+    /// driver shows each run's unit, handler and outcome, `hook:
+    /// Point::hook@2:5 add_tag committed`.
     #[must_use]
     pub fn dump_with_notes(
         &self,
         lines: &LineIndex,
         notes: impl Fn(NodeId) -> Option<String>,
+        hooks: impl Fn(ClassId) -> Vec<String>,
     ) -> String {
         Dump {
             ast: self,
@@ -78,6 +85,7 @@ impl Ast {
                 .collect(),
             single: Some(lines),
             notes: &notes,
+            hooks: &hooks,
         }
         .to_string()
     }
@@ -96,12 +104,17 @@ impl Ast {
     /// module whose file holds them; a module without a display has the
     /// heading `// module shapes` and its positions are shown as `?:?`.
     /// `notes` ends the line of a compile-time block or an initialization,
-    /// as for [`Ast::dump_with_notes`].
+    /// and `hooks` ends a class with its hook runs, as for
+    /// [`Ast::dump_with_notes`]. The line of an injected node whose `inject`
+    /// call lies in another module's file names that file:
+    /// `injected by shapes::Point::hook@6:5 at src/derive.bs:2:5`
+    /// ([`Ast::injection_note_in`]).
     #[must_use]
     pub fn dump_project<'a>(
         &self,
         modules: impl Fn(ModuleId) -> Option<ModuleDisplay<'a>>,
         notes: impl Fn(NodeId) -> Option<String>,
+        hooks: impl Fn(ClassId) -> Vec<String>,
     ) -> String {
         Dump {
             ast: self,
@@ -115,6 +128,7 @@ impl Ast {
                 .collect(),
             single: None,
             notes: &notes,
+            hooks: &hooks,
         }
         .to_string()
     }
@@ -133,6 +147,8 @@ struct Dump<'a> {
     /// The text that ends the line of a compile-time block or an
     /// initialization, if any.
     notes: &'a dyn Fn(NodeId) -> Option<String>,
+    /// The hook runs that end a declared class, one `hook:` line each.
+    hooks: &'a dyn Fn(ClassId) -> Vec<String>,
 }
 
 /// A module in the dump.
@@ -201,6 +217,9 @@ enum Node<'ast> {
     Binding(BindingId),
     /// A token of a token-sequence literal.
     Token(&'ast Token),
+    /// The hook run with the index in the [hook runs](Dump::hooks) of the
+    /// class, written as the label and the text of the run.
+    HookRun(ClassId, usize),
 }
 
 /// Formats the AST as its [dump](Ast::dump).
@@ -316,7 +335,8 @@ impl<'ast> Dump<'ast> {
                 | Node::Arguments(_)
                 | Node::Stmt(_)
                 | Node::Binding(_)
-                | Node::Token(_) => None,
+                | Node::Token(_)
+                | Node::HookRun(..) => None,
             };
             if let Some(note) = note {
                 write!(f, " {note}")?;
@@ -343,6 +363,20 @@ impl<'ast> Dump<'ast> {
             let span = self.ast.provenance(section.module)?.span()?;
             if span.file() == file {
                 section.display.map(|display| display.lines)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// The path of `file` as the heading of its module shows it, such as
+    /// `src/derive.bs`: for a project, that of the module whose file it is,
+    /// if the caller gave one; `None` for a single file.
+    fn file_name(&self, file: FileId) -> Option<&'ast str> {
+        self.sections.iter().find_map(|section| {
+            let span = self.ast.provenance(section.module)?.span()?;
+            if span.file() == file {
+                section.display.map(|display| display.file)
             } else {
                 None
             }
@@ -377,26 +411,7 @@ impl<'ast> Dump<'ast> {
         if parent == Some(origin) {
             return None;
         }
-        // As `Ast::injection_note`, with the line index of each file.
-        let (origin, call) = origin;
-        let position = self
-            .lines(call.file())
-            .and_then(|lines| lines.line_col(call.range().start()).ok())
-            .map_or_else(|| "?:?".to_owned(), |line_col| line_col.to_string());
-        let name = match origin {
-            Origin::Block(block) => self.block_name(block),
-            Origin::Hook {
-                registration,
-                class,
-            } => {
-                let lines = ast
-                    .provenance(registration)
-                    .and_then(Provenance::span)
-                    .and_then(|span| self.lines(span.file()));
-                ast.hook_unit_name(registration, class, lines)
-            }
-        };
-        Some(format!("injected by {name} at {position}"))
+        ast.injection_note_in(node, |file| self.lines(file), |file| self.file_name(file))
     }
 
     /// Writes the ID and the details of `node`, appends its children with
@@ -431,6 +446,12 @@ impl<'ast> Dump<'ast> {
             Node::Token(token) => {
                 write!(f, "{:?} {:?}", token.kind(), token.text())?;
                 return Ok(Some(token.span()));
+            }
+            Node::HookRun(class, index) => {
+                if let Some(run) = (self.hooks)(class).get(index) {
+                    f.write_str(run)?;
+                }
+                return Ok(None);
             }
             Node::Name(None) => {
                 f.write_str("<missing>")?;
@@ -578,6 +599,8 @@ impl<'ast> Dump<'ast> {
                 }
                 Some(class) => {
                     children.extend(class.members().iter().map(|&member| member_child(member)));
+                    let runs = (self.hooks)(id).len();
+                    children.extend((0..runs).map(|index| ("hook", Node::HookRun(id, index))));
                     exported = class.is_exported();
                     Some(class.name())
                 }
