@@ -136,6 +136,12 @@
 //!   goes to the worker of the document's project and is answered after
 //!   its current analysis; a request whose analysis was canceled or whose
 //!   worker stopped is answered with no answer.
+//! - **Quick fixes** ([`Query::QuickFixes`], [`QuickFix`], §10): the
+//!   suggestions of the diagnostics of the last analysis whose primary
+//!   label lies in the document and intersects a byte range, one
+//!   [`QuickFix`] per distinct title and edits with the diagnostics that
+//!   suggest it, and its edits per file ([`FileEdits`]) with the text and
+//!   the document version that the analysis read (owner answers on #411).
 //! - **Failures** (owner on #409): a panic in an analysis is caught per
 //!   analysis and reported as a log message, internal compiler error
 //!   `E0034`; nothing is published, and the next change starts a new

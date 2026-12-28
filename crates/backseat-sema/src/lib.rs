@@ -239,7 +239,19 @@
 //!   exported declaration of exactly one other module has gets the help
 //!   ``import it: `import m::x;` ``; of several modules a note naming them;
 //!   a name that is a top-level module a note that modules are not values
-//!   or types.
+//!   or types. With the help or the note comes one
+//!   [`Suggestion`](backseat_diagnostics::Suggestion) per exporting module
+//!   (decision 0028-ide-semantic-services, §10), ``import `x` from `m` ``,
+//!   which inserts `import m::x;` into the file of the module that uses the
+//!   name: before the first import whose path sorts after it (with the
+//!   comments that move with that import), else after the last import's
+//!   line; without imports before the first declaration or `init` and the
+//!   comments that touch it, after the file header, followed by a blank
+//!   line. Nothing else is reordered or formatted. A name in code injected
+//!   from a literal of another module gets neither the help nor
+//!   suggestions (decision 0026-initialization-hooks-and-edit-ownership,
+//!   §11). [`Database::exporting_modules`] answers the modules that export
+//!   a name.
 //! - **Extern functions in several modules** (§9): extern declarations of
 //!   one C name in several modules share one symbol. With the same
 //!   signature they are merged into one extern entry of the BIR program;
@@ -1183,7 +1195,7 @@
 //! | `E0055` | A declaration named `Self` (decision 0020-classes-and-type-values, §5) | `` the name `Self` is reserved for the enclosing class `` (help: `choose another name`) | the name: "reserved name" | |
 //! | `E0004` | Two imports of one name, or a declaration named like an import (decision 0025-modules-imports-and-the-scheduler, §6) | ``the name `x` is defined more than once`` | the later import: "imported again here"; the declaration: "declared again here" | the first import: "first imported here" |
 //! | `E0004` | Module-level declaration named like a child module (§4) | ``the name `x` is also the name of the module `a::x` `` (note: `a module's declarations and its child modules share one namespace`; help: ``rename the function or the module``) | the name: "also a module" | |
-//! | `E0005`, `E0006` | Unknown name that another module exports (§6) | as above (help: ``import it: `import m::x;` ``, or note: ``exported by `a` and `b` ``; for a top-level module: note `` `x` is a module, which is not a value `` / ``a type``) | the name | |
+//! | `E0005`, `E0006` | Unknown name that another module exports (§6) | as above (help: ``import it: `import m::x;` ``, or note: ``exported by `a` and `b` ``, with one suggestion per exporting module, decision 0028 §10; for a top-level module: note `` `x` is a module, which is not a value `` / ``a type``) | the name | |
 //! | `E0023` | Unsupported import or path (§6, §7) | `importing class members is not supported yet`, `importing modules is not supported yet`, `relative imports are not supported yet`, `relative paths are not supported yet`, `modules are not values or types` | the segment or path | |
 //! | `E0065` | Import in a single file (§6) | `imports are not available in a single file` (note: ``a single source file is compiled on its own; a project is a directory with `project.bs` and its modules in `src/` ``) | the import | |
 //! | `E0066` | Missing module or declaration (§6, §7) | ``no module `shape` in this project``, ``no declaration `Pointt` in module `shapes` `` | the first missing segment | |
