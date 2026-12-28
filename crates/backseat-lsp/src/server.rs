@@ -26,6 +26,8 @@ const FORMATTING: &str = lsp::DocumentFormattingRequest::METHOD.as_str();
 const HOVER: &str = lsp::HoverRequest::METHOD.as_str();
 /// Method of the `textDocument/definition` request.
 const DEFINITION: &str = lsp::DefinitionRequest::METHOD.as_str();
+/// Method of the `textDocument/codeAction` request.
+const CODE_ACTION: &str = lsp::CodeActionRequest::METHOD.as_str();
 /// Method of the `exit` notification.
 const EXIT: &str = lsp::ExitNotification::METHOD.as_str();
 /// Method of the `textDocument/didOpen` notification.
@@ -228,6 +230,7 @@ impl<'a> Server<'a> {
             (Phase::Running, PROJECT) => self.project(request),
             (Phase::Running, HOVER) => self.hover(request),
             (Phase::Running, DEFINITION) => self.definition(request),
+            (Phase::Running, CODE_ACTION) => self.code_action(request),
             #[cfg(test)]
             (Phase::Running, MODULE_PATHS) => {
                 let id = DocumentId::new(document_uri(&request.params).unwrap_or_default());
@@ -444,6 +447,13 @@ impl<'a> Server<'a> {
                 document_formatting_provider: Some(true.into()),
                 hover_provider: Some(true.into()),
                 definition_provider: Some(true.into()),
+                code_action_provider: Some(
+                    lsp::CodeActionOptions {
+                        code_action_kinds: Some(vec![lsp::CodeActionKind::QuickFix]),
+                        ..lsp::CodeActionOptions::default()
+                    }
+                    .into(),
+                ),
                 ..lsp::ServerCapabilities::default()
             },
             server_info: Some(lsp::ServerInfo {
@@ -500,6 +510,39 @@ impl<'a> Server<'a> {
         };
         let result: <lsp::DocumentFormattingRequest as lsp::Request>::Result = Some(edits);
         self.respond(Response::new_ok(request.id, result))
+    }
+
+    /// Answers `textDocument/codeAction` (decision 0028 §10, §12) from the
+    /// worker of the document's project: one quick fix per distinct
+    /// suggestion of the diagnostics whose primary range intersects the
+    /// requested range (owner answers 2 and 3 on #411). The range is
+    /// converted with the document's current text, which the analysis that
+    /// answers has read. The answer is an empty list if `context.only`
+    /// excludes `quickfix` or the document is not open, and `null` if it
+    /// belongs to no analyzed project.
+    fn code_action(&mut self, request: Request) -> Result<(), ServerError> {
+        let Some(params) = self.request_params::<lsp::CodeActionRequest>(&request)? else {
+            return Ok(());
+        };
+        let id = DocumentId::new(params.text_document.uri.0);
+        let wanted = params.context.only.as_deref().is_none_or(|only| {
+            only.iter().any(|kind| {
+                let kind = String::from(kind.clone());
+                kind.is_empty() || kind == "quickfix"
+            })
+        });
+        // The store's only error for a query is `NotOpen`.
+        let range = match self.workspace.document(&id) {
+            Ok(document) if wanted => {
+                PositionMapper::new(document.text(), self.encoding).text_range(params.range)
+            }
+            _ => return self.respond(Response::new_ok(request.id, Vec::<Value>::new())),
+        };
+        let query = Query::QuickFixes {
+            document: id.clone(),
+            range,
+        };
+        self.semantic_request(request.id, &id, query)
     }
 
     /// Opens a document, publishes its syntax diagnostics and starts the
@@ -667,8 +710,12 @@ fn answer_value(answer: Option<&Answer>, encoding: PositionEncoding) -> Value {
         Some(Answer::Definition(location)) => {
             serde_json::to_value(convert::location(location, encoding))
         }
+        Some(Answer::QuickFixes(fixes)) => {
+            serde_json::to_value(convert::code_actions(fixes, encoding))
+        }
         #[cfg(test)]
         Some(Answer::ModulePaths(paths)) => Ok(json!(paths)),
+        // `Answer` is non-exhaustive.
         _ => Ok(Value::Null),
     };
     // The protocol types always serialize.

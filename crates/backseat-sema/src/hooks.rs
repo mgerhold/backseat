@@ -81,6 +81,7 @@ use crate::intrinsics::{IntrinsicFailure, Rejection};
 use crate::resolve::{node_span, with_primary};
 use crate::scheduler::Unit;
 use crate::scope::block_class;
+use crate::tracking::Key;
 use crate::ty::Type;
 use crate::typeck::intrinsic_callee;
 use crate::typeck::{describe, wrong_argument_count};
@@ -249,18 +250,22 @@ impl HookRecord {
 /// have finished, or the construction has run to its end. An anonymous
 /// class raises no event; its state does not depend on it.
 pub(crate) fn is_complete(db: &Database, class: ClassId) -> bool {
-    db.is_constructed()
+    if db.is_constructed()
         || !db.construction().is_running()
         || db
             .program_now()
             .class(class)
             .is_none_or(backseat_ast::Class::is_anonymous)
-        || db
-            .construction()
-            .hook_record
-            .complete
-            .borrow()
-            .contains(&class)
+    {
+        return true;
+    }
+    db.tracker()
+        .read(Key::Complete(class), db.program_now().module_of(class));
+    db.construction()
+        .hook_record
+        .complete
+        .borrow()
+        .contains(&class)
 }
 
 /// The classes that the module-level block `block` injected, in injection
@@ -324,7 +329,9 @@ pub(crate) fn complete(db: &Database, class: ClassId) -> Result<(), Canceled> {
         db.advance_internal_revision();
     }
     record.complete.borrow_mut().insert(class);
-    // The class's state moves on: it is complete now.
+    // The class's state moves on: it is complete now (decision
+    // 0027-dependency-tracking-and-invalidation, §4).
+    db.tracker().change(Key::Complete(class));
     db.advance_internal_revision();
     Ok(())
 }
@@ -337,6 +344,24 @@ pub(crate) fn complete(db: &Database, class: ClassId) -> Result<(), Canceled> {
 /// Returns [`Canceled`] if the flag is set before the run starts or while
 /// it runs; its transaction is then rolled back.
 fn run_hook(
+    db: &Database,
+    registration: &Registration,
+    class: ClassId,
+) -> Result<HookOutcome, Canceled> {
+    // The check and the run are one unit, like those of a block (decision
+    // 0027-dependency-tracking-and-invalidation, §6, §9).
+    db.tracker()
+        .unit(|| run_unit_of_hook(db, registration, class))
+}
+
+/// Checks the handler of `registration` and runs the hook for the class
+/// `class` as a unit of its own (see [`run_hook`]).
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the flag is set before the run starts or while
+/// it runs; its transaction is then rolled back.
+fn run_unit_of_hook(
     db: &Database,
     registration: &Registration,
     class: ClassId,
@@ -413,7 +438,7 @@ fn run_hook(
     let end = construct::end_of_run(db, run, &result, doomed);
     outcome.kept = end.kept;
     let ended = construction.end_hook_transaction(db, commit);
-    // Commit and rollback discard everything derived in the transaction.
+    // A commit discards nothing by itself; a rollback is the reverse edits.
     db.advance_internal_revision();
     if end.canceled {
         return Err(Canceled);
@@ -928,7 +953,9 @@ pub(crate) fn with_tokens_note(
         rebuilt = rebuilt.with_note(note.clone());
     }
     rebuilt = rebuilt.with_note(note);
-    // The fix belongs in the literal: the import help does not apply.
+    // The fix belongs in the literal: the import help does not apply, and
+    // neither do the suggestions that add the import (decision
+    // 0028-ide-semantic-services, §10), which are not copied.
     for help in diagnostic.help() {
         if !help.starts_with("import it: ") {
             rebuilt = rebuilt.with_help(help.clone());

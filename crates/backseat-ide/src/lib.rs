@@ -160,6 +160,12 @@
 //!   splice that produced the name, or else the `inject` call; the start of
 //!   a module's file. Built-in names, modules without a file and positions
 //!   inside literals have none.
+//! - **Quick fixes** ([`Query::QuickFixes`], [`QuickFix`], §10): the
+//!   suggestions of the diagnostics of the last analysis whose primary
+//!   label lies in the document and intersects a byte range, one
+//!   [`QuickFix`] per distinct title and edits with the diagnostics that
+//!   suggest it, and its edits per file ([`FileEdits`]) with the text and
+//!   the document version that the analysis read (owner answers on #411).
 //! - **Failures** (owner on #409): a panic in an analysis is caught per
 //!   analysis and reported as a log message, internal compiler error
 //!   `E0034`; nothing is published, and the next change starts a new
@@ -287,6 +293,7 @@ mod format;
 mod navigate;
 mod project;
 mod publish;
+mod quick_fix;
 mod symbols;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
@@ -300,6 +307,7 @@ pub use format::Formatting;
 pub use navigate::{Hover, Location};
 pub use project::{Membership, ProjectId, ProjectInfo};
 pub use publish::{FileDiagnostic, FileName, Publication, Related};
+pub use quick_fix::{FileEdits, QuickFix, TextEdit};
 pub use symbols::{DocumentSymbol, SymbolKind};
 pub use worker::{Answer, Event, Query, RequestToken, WORKER_THREAD_NAME};
 pub use workspace::{Output, Requested, Workspace};

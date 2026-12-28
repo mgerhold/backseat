@@ -1015,3 +1015,133 @@ fn rejected_document_operations_change_nothing() {
     assert_eq!(harness.workspace.projects().count(), 1);
     let _ = Workspace::default();
 }
+
+/// Sends `query` for the open file `path` and waits for its answer.
+fn answer_of(harness: &mut Harness, path: &Path, query: Query) -> Option<Answer> {
+    let Requested::Pending(token) = harness
+        .workspace
+        .request(&DocumentId::new(uri(path)), query)
+    else {
+        panic!("the request should go to the worker");
+    };
+    loop {
+        for output in harness.next() {
+            if let Output::Answer { request, answer } = output {
+                assert_eq!(request, token);
+                return answer;
+            }
+        }
+    }
+}
+
+/// A quick fix as the tests show it: its title, the edited files with their versions and edits
+/// (`line:column "text"`), and the number of the diagnostics that it fixes.
+type ShownFix = (String, Vec<(String, Option<i32>, Vec<String>)>, usize);
+
+/// The quick fixes at the byte range `start..end` of the open file `path`, each as its title,
+/// the edited files (relative to the tree, `*` for an open document) with their versions and
+/// edits, and the number of the diagnostics that it fixes.
+fn quick_fixes_at(
+    harness: &mut Harness,
+    tree: &Tree,
+    path: &Path,
+    start: u32,
+    end: u32,
+) -> Vec<ShownFix> {
+    let query = Query::QuickFixes {
+        document: DocumentId::new(uri(path)),
+        range: backseat_base::TextRange::new(start.into(), end.into()),
+    };
+    let Some(Answer::QuickFixes(fixes)) = answer_of(harness, path, query) else {
+        panic!("quick fixes expected");
+    };
+    fixes
+        .iter()
+        .map(|fix| {
+            let edits = fix
+                .edits()
+                .iter()
+                .map(|file| {
+                    let edits = file
+                        .edits()
+                        .iter()
+                        .map(|edit| {
+                            format!(
+                                "{} {:?}",
+                                position(file.text(), Some(edit.range())),
+                                edit.new_text()
+                            )
+                        })
+                        .collect();
+                    (
+                        name(tree, file.file()),
+                        file.version().map(DocumentVersion::get),
+                        edits,
+                    )
+                })
+                .collect();
+            (fix.title().to_owned(), edits, fix.diagnostics().len())
+        })
+        .collect()
+}
+
+#[test]
+fn quick_fixes_add_the_imports_of_the_example_of_decision_0028() {
+    let census = "// src/census.bs\nexport function count() ~> I32 {\n    Point::fields()\n}\n";
+    let point = "export class Point {\n    x: I32;\n}\n";
+    let tree = demo();
+    tree.file("demo/src/census.bs", census)
+        .file("demo/src/shapes.bs", point);
+    let mut harness = Harness::new();
+    let path = tree.path("demo/src/census.bs");
+    harness.open(&path, census, 4);
+    harness.settle();
+    // At the cursor before `Point` (3:5) and on all of it.
+    let at = u32::try_from(census.find("Point").unwrap()).unwrap();
+    let expected = vec![(
+        "import `Point` from `shapes`".to_owned(),
+        vec![(
+            "demo/src/census.bs*".to_owned(),
+            Some(4),
+            vec!["1:1 \"import shapes::Point;\\n\\n\"".to_owned()],
+        )],
+        1,
+    )];
+    assert_eq!(quick_fixes_at(&mut harness, &tree, &path, at, at), expected);
+    assert_eq!(
+        quick_fixes_at(&mut harness, &tree, &path, at, at + 5),
+        expected
+    );
+    // Not on the declaration's line.
+    assert_eq!(quick_fixes_at(&mut harness, &tree, &path, 17, 20), []);
+
+    // With a second exporting module, one fix per module (none is preferred).
+    tree.file("demo/src/geometry/shapes.bs", point);
+    harness
+        .workspace
+        .files_changed([tree.path("demo/src/geometry/shapes.bs")]);
+    harness.settle();
+    let titles: Vec<String> = quick_fixes_at(&mut harness, &tree, &path, at, at)
+        .into_iter()
+        .map(|(title, _, _)| title)
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "import `Point` from `geometry::shapes`",
+            "import `Point` from `shapes`"
+        ]
+    );
+}
+
+#[test]
+fn a_single_file_has_no_quick_fixes() {
+    let tree = Tree::new();
+    let text = "function main() ~> I32 {\n    count()\n}\n";
+    tree.file("alone.bs", text);
+    let mut harness = Harness::new();
+    let path = tree.path("alone.bs");
+    harness.open(&path, text, 1);
+    harness.settle();
+    assert_eq!(quick_fixes_at(&mut harness, &tree, &path, 0, 40), []);
+}

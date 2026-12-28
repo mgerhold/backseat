@@ -93,6 +93,14 @@ impl TokenSequences {
         table
     }
 
+    /// This table with a handle or a reference for every literal of the
+    /// function bodies and the compile-time blocks of `ast` that has none
+    /// yet: the handles it has stay as they are.
+    pub(crate) fn grown(mut self, ast: &Ast) -> Self {
+        self.add_bodies(ast);
+        self
+    }
+
     /// Assigns a handle or a reference to every literal of the function
     /// bodies and the compile-time blocks of `ast` that has none yet, in
     /// the order of the [module documentation](self).

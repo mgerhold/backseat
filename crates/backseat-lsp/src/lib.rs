@@ -19,8 +19,10 @@
 //! - **`initialize`** negotiates the position encoding and announces the
 //!   capabilities: the negotiated `positionEncoding`, full document
 //!   synchronization (`openClose: true`, `change: Full`), document symbols,
-//!   document formatting, hover and go-to-definition (decision 0028 §12).
-//!   Before it, requests are answered with `ServerNotInitialized`
+//!   document formatting, hover, go-to-definition (decision 0028 §12) and
+//!   code actions of the kind `quickfix`
+//!   (`codeActionProvider: { codeActionKinds: ["quickfix"] }`, without
+//!   `resolveProvider`). Before it, requests are answered with `ServerNotInitialized`
 //!   and notifications other than `exit` are dropped; a second
 //!   `initialize` is answered with `InvalidRequest`.
 //! - **`initialized`** registers the file watchers with a
@@ -179,6 +181,27 @@
 //! texts, so this does not happen in practice. Range and on-type
 //! formatting are not offered.
 //!
+//! # Quick fixes
+//!
+//! `textDocument/codeAction` (decision 0028 §10, §12) is answered by the
+//! worker of the document's project, after its current analysis, with the
+//! quick fixes that add imports: for the worker's own diagnostics whose
+//! primary range intersects the requested range (an empty range touching
+//! a diagnostic included; `context.diagnostics` is not used), one
+//! `CodeAction` per distinct suggestion, that is per distinct title and
+//! edit, with every diagnostic that suggests it in its `diagnostics` (owner
+//! answers on #411). An action has the kind `quickfix`, the suggestion's
+//! message as its title (``import `Point` from `shapes` ``) and
+//! `isPreferred: false`, also when only one module exports the name. Its
+//! `edit` is a `WorkspaceEdit` with `documentChanges`: a `TextDocumentEdit`
+//! per file with the version of the analyzed document (`null` for a file
+//! that is not open), so that the client rejects the edit if the document
+//! has changed since. The requested range is converted to byte offsets
+//! with the document's current text, which the answering analysis has
+//! read. The answer is an empty list if `context.only` asks for no kind
+//! that includes `quickfix` or the document is not open, and `null` for a
+//! document of no analyzed project (a syntax-only document).
+//!
 //! # Positions
 //!
 //! During `initialize`, the server chooses the position encoding from the
@@ -186,7 +209,9 @@
 //! else UTF-32 if offered, else UTF-16, regardless of the order of the
 //! client's list. The encoding is stored per connection and used for every
 //! position, those of formatting edits included. Positions are computed from the byte offsets of
-//! `backseat-base` in this crate; the IDE services never see LSP positions.
+//! `backseat-base` in this crate, and the positions of requests are converted back to byte
+//! offsets there (a character beyond the end of its line means the end of the line); the IDE
+//! services never see LSP positions.
 //! Lines end at `\n`, `\r\n` and, as in LSP, at a lone `\r`, which
 //! `backseat-base` does not count as a line break. A lone `\r` is a lexical
 //! error in Backseat, but counting it keeps the positions of all

@@ -6,7 +6,9 @@
 #![cfg(test)]
 
 use backseat_base::{FileId, SourceMap, Span, TextRange, TextSize};
-use backseat_diagnostics::{ColorMode, Diagnostic, Diagnostics, PrimaryLabel, Renderer};
+use backseat_diagnostics::{
+    ColorMode, Diagnostic, Diagnostics, Edit, PrimaryLabel, Renderer, Suggestion,
+};
 
 /// Span of the byte range `start..end` in `file`.
 fn span(file: FileId, start: u32, end: u32) -> Span {
@@ -75,6 +77,28 @@ fn all_parts_are_shown() {
         .with_note("the value of `main` is the exit status");
 
     insta::assert_snapshot!(render(&sources, &diagnostic));
+}
+
+#[test]
+fn suggestions_do_not_change_the_output() {
+    let mut sources = SourceMap::new();
+    let file = sources
+        .add(
+            "census.bs",
+            "export function count() ~> I32 {\n    Point::fields()\n}\n",
+        )
+        .unwrap();
+    let diagnostic = Diagnostic::error("unknown type `Point`")
+        .with_code("E0006")
+        .with_primary_label_message(span_of(&sources, file, "Point"), "not declared")
+        .with_help("import it: `import shapes::Point;`");
+    let suggested = diagnostic.clone().with_suggestion(Suggestion::new(
+        "import `Point` from `shapes`",
+        Edit::new(span(file, 0, 0), "import shapes::Point;\n\n"),
+    ));
+
+    assert_ne!(suggested, diagnostic);
+    assert_eq!(render(&sources, &suggested), render(&sources, &diagnostic));
 }
 
 #[test]

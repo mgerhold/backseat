@@ -126,7 +126,11 @@ pub struct FileDiagnostic {
 impl FileDiagnostic {
     /// The texts of `diagnostic` with the primary range `range` and the related locations
     /// `related`.
-    fn new(diagnostic: &Diagnostic, range: Option<TextRange>, related: Vec<Related>) -> Self {
+    pub(crate) fn new(
+        diagnostic: &Diagnostic,
+        range: Option<TextRange>,
+        related: Vec<Related>,
+    ) -> Self {
         Self {
             severity: diagnostic.severity(),
             code: diagnostic.code().cloned(),
@@ -325,21 +329,12 @@ pub(crate) fn place(
         if !file.own {
             continue;
         }
-        let related = diagnostic
-            .secondary_labels()
-            .iter()
-            .filter_map(|label| {
-                let (_, other) = find(label.span().file())?;
-                Some(Related {
-                    file: other.name.clone(),
-                    text: Arc::clone(&other.text),
-                    range: label.span().range(),
-                    message: label.message().to_owned(),
-                })
-            })
-            .collect();
         if let Some(list) = lists.get_mut(index) {
-            list.push(FileDiagnostic::new(diagnostic, range, related));
+            list.push(FileDiagnostic::new(
+                diagnostic,
+                range,
+                related(files, diagnostic),
+            ));
         }
     }
     files
@@ -355,6 +350,24 @@ pub(crate) fn place(
                 Arc::clone(&file.text),
                 list,
             )
+        })
+        .collect()
+}
+
+/// The secondary labels of `diagnostic` as locations in their files among `files`; a label in
+/// another file is left out.
+pub(crate) fn related(files: &[(FileId, AnalyzedFile)], diagnostic: &Diagnostic) -> Vec<Related> {
+    diagnostic
+        .secondary_labels()
+        .iter()
+        .filter_map(|label| {
+            let (_, other) = files.iter().find(|(id, _)| *id == label.span().file())?;
+            Some(Related {
+                file: other.name.clone(),
+                text: Arc::clone(&other.text),
+                range: label.span().range(),
+                message: label.message().to_owned(),
+            })
         })
         .collect()
 }

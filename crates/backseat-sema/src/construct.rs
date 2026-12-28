@@ -21,8 +21,10 @@
 //!    interpreter on the active stack with fresh budgets
 //!    ([`evaluation::run_block`]).
 //! 3. **Finish:** `commit` if the run succeeded, `roll_back` otherwise. The
-//!    outcome is recorded, and the internal revision advances, which
-//!    discards everything derived in the transaction.
+//!    outcome is recorded, and the internal revision advances. A commit
+//!    discards nothing by itself; a rollback is the reverse edits, which
+//!    discard the results that read their keys (decision
+//!    0027-dependency-tracking-and-invalidation, §5).
 //!
 //! A canceled run rolls back, records no outcome and leaves the blocks
 //! before it committed; the next query runs it again from the start.
@@ -45,20 +47,27 @@
 //! The analysis that a block's check and run request reads the program
 //! store as it stands (decision 0014-transactions-and-compile-time-blocks,
 //! §5): the committed injections of the earlier blocks and the uncommitted
-//! ones of the running block. Its results belong to an internal revision,
-//! which every injection ([`Construction::with_program_store`]), commit and
-//! rollback advances, also in a nested construction, and the end of the
-//! construction once more; each advance discards all derived results. The
-//! active stack, its pending cycles and this construction record survive. While the program is
+//! ones of the running block. Every injection
+//! ([`Construction::with_program_store`]), commit and rollback, also in a
+//! nested construction, and the end of the construction once more, advance
+//! the internal revision: the next read takes a new snapshot of the store.
+//! The results of the construction live in one analysis, each with its
+//! dependency record (decision 0027-dependency-tracking-and-invalidation,
+//! §7; see [`crate::tracking`]); an event discards only those that read a
+//! key it changed. The active stack, its pending cycles and this
+//! construction record are never discarded. While the program is
 //! constructed, a function's BIR function ID is its arena index, which an
 //! injection does not change (see [`ProgramTable`](crate::bir::ProgramTable)).
 //!
 //! When a run fails, the diagnostics of the functions that the block itself
 //! injected are taken into its outcome before the rollback detaches them,
 //! and the diagnostics of the other code that it requested are kept: those
-//! of the functions it built, of the header sites that its check or run
-//! requested (owner preference on #332) and of its nested evaluations, also
-//! when the block is not performed (owner preference 2 on #336). The fields
+//! of the functions whose BIR it read, of the header sites that its check
+//! or run requested (owner preference on #332) and of its nested
+//! evaluations, also when the block is not performed (owner preference 2
+//! on #336). What it requested is the set of results that its unit's
+//! dependency record holds and that are still valid when it ends (decision
+//! 0027-dependency-tracking-and-invalidation, §9). The fields
 //! fixed during a run record their types and diagnostics the same way;
 //! [`kept`](crate::kept) reports both after the last block.
 
@@ -84,6 +93,7 @@ use crate::naming;
 use crate::resolve::node_span;
 use crate::scheduler::{self, Scheduler, Unit};
 use crate::scope::{field_types, program_functions};
+use crate::tracking::Key;
 use crate::ty::Type;
 
 /// The keyword that starts a compile-time block.
@@ -258,9 +268,9 @@ pub(crate) enum Step {
 #[derive(Default, Debug)]
 pub(crate) struct Construction {
     /// The program store while the action runs: a copy of the input, made
-    /// when the action starts. The analysis of each internal revision
-    /// reads it through a shared snapshot ([`snapshot`](Self::snapshot)),
-    /// so an edit copies it if a snapshot still shares it.
+    /// when the action starts. Analysis reads it through a shared snapshot
+    /// per internal revision ([`snapshot`](Self::snapshot)), so an edit
+    /// copies it if a snapshot still shares it.
     store: RefCell<Option<Rc<Ast>>>,
     /// The outcomes of the blocks that have run so far, in source order.
     outcomes: RefCell<Vec<BlockOutcome>>,
@@ -530,18 +540,21 @@ impl Construction {
         } else {
             self.with_store(db, Ast::roll_back).map(|_| ())
         };
-        self.end_field_records(commit);
+        self.end_field_records(db, commit);
         ended
     }
 
     /// Ends the field records of a block's transaction: keeps them on
-    /// commit and discards them on rollback (decision 0021-reflection, §9).
-    fn end_field_records(&self, commit: bool) {
+    /// commit and discards them on rollback (decision 0021-reflection, §9),
+    /// which changes the key of each discarded record (decision
+    /// 0027-dependency-tracking-and-invalidation, §4).
+    fn end_field_records(&self, db: &Database, commit: bool) {
         let journal = self.field_journal.borrow_mut().take().unwrap_or_default();
         if !commit {
-            let mut fields = self.fields.borrow_mut();
             for field in journal {
-                fields.remove(&field);
+                if self.fields.borrow_mut().remove(&field).is_some() {
+                    db.tracker().change(Key::Field(field));
+                }
             }
         }
     }
@@ -616,6 +629,7 @@ pub(crate) fn construct(db: &Database) -> Result<(), Canceled> {
 fn construct_modules(db: &Database) -> Result<(), Canceled> {
     let construction = db.construction();
     construction.with_store(db, |_| ());
+    db.begin_tracking();
     scheduler::construct_all(db)?;
     let program = construction.store.borrow_mut().take().map_or_else(
         || db.ast().clone(),
@@ -625,8 +639,9 @@ fn construct_modules(db: &Database) -> Result<(), Canceled> {
     // The action runs to its end once per revision; `finished` is empty.
     let _ = construction.finished.set((program, outcomes));
     // The analysis of the constructed program starts empty (see
-    // `Database::program_now`); advancing keeps the chain consistent.
+    // `Database::program_now`) and records nothing.
     db.advance_internal_revision();
+    db.tracker().set_active(false);
     Ok(())
 }
 
@@ -656,6 +671,20 @@ pub(crate) fn check_initializations(db: &Database) {
 ///
 /// Returns [`Canceled`] if the block or the fixing is canceled.
 pub(crate) fn run_step(db: &Database, step: Step) -> Result<(), Canceled> {
+    // A step of a nested construction runs inside the requester's
+    // operations; what it reads is its own (decision
+    // 0027-dependency-tracking-and-invalidation, §8).
+    let tracker = db.tracker();
+    let (result, _) = tracker.capture(|| step_of_walk(db, step));
+    result
+}
+
+/// Runs the step `step` of a module's walk (see [`run_step`]).
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the block or the fixing is canceled.
+fn step_of_walk(db: &Database, step: Step) -> Result<(), Canceled> {
     let construction = db.construction();
     match step {
         Step::Block(block) => {
@@ -674,8 +703,12 @@ pub(crate) fn run_step(db: &Database, step: Step) -> Result<(), Canceled> {
                 crate::hooks::complete(db, class)?;
             }
         }
+        // Fixing a field at its walk step is a unit without a transaction:
+        // its context-dependent results end with the step (decision
+        // 0027-dependency-tracking-and-invalidation, §6).
         Step::Field(field) => {
-            evaluation::fix_field_at_root(db, field)?;
+            db.tracker()
+                .unit(|| evaluation::fix_field_at_root(db, field))?;
         }
         Step::Complete(class) => crate::hooks::complete(db, class)?,
     }
@@ -823,12 +856,27 @@ pub(crate) fn end_of_run(
 /// Returns [`Canceled`] if the flag is set before the block starts or
 /// while it runs; its transaction is then rolled back.
 fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canceled> {
-    let construction = db.construction();
     #[cfg(test)]
     db.evaluation_state().reach_block(db, block);
     if db.execution_policy().cancellation.is_canceled() {
         return Err(Canceled);
     }
+    // The check and the run are one unit: its dependency record holds what
+    // it read, from which its kept diagnostics come, and its
+    // context-dependent results end with its transaction (decision
+    // 0027-dependency-tracking-and-invalidation, §6, §9).
+    db.tracker().unit(|| run_unit_of_block(db, block))
+}
+
+/// Checks, runs and finishes the block `block` as a unit of its own (see
+/// [`run_block`]).
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the flag is set while the block runs; its
+/// transaction is then rolled back.
+fn run_unit_of_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canceled> {
+    let construction = db.construction();
     let mut outcome = BlockOutcome {
         block,
         result: BlockResult::NotPerformed,
@@ -883,10 +931,11 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
             .with_store(db, Ast::roll_back)
             .map(|rolled_back| rolled_back.detached)
     };
-    construction.end_field_records(commit);
+    construction.end_field_records(db, commit);
     construction.end_registrations(db, block, commit);
-    // Commit and rollback discard everything derived in the transaction
-    // (decision 0014-transactions-and-compile-time-blocks, §5).
+    // A commit discards nothing by itself; a rollback is the reverse edits
+    // (decision 0027-dependency-tracking-and-invalidation, §5), whose keys
+    // the advance finds changed.
     db.advance_internal_revision();
     if ended.canceled {
         return Err(Canceled);
@@ -917,18 +966,19 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
 }
 
 /// The error diagnostics of the checks of the functions whose BIR the run
-/// `run` of a block or hook requested in the current internal revision, of
-/// the header sites that its check or run evaluated, and of the evaluations
-/// nested in its run, except those of the code that the run injected,
-/// which [`detached_diagnostics`] reports, and `own`, the run's own
-/// (owner preference 2 on #336, extending decision
-/// 0016-token-sequences-and-inject, §8).
+/// `run` of a block or hook requested, of the header sites that its check
+/// or run evaluated, and of the evaluations nested in its run, except
+/// those of the code that the run injected, which [`detached_diagnostics`]
+/// reports, and `own`, the run's own (owner preference 2 on #336,
+/// extending decision 0016-token-sequences-and-inject, §8).
 ///
-/// A request for a function with errors fails the run, so the functions
-/// with errors that a failed run requested are those built since its last
-/// injection, whose BIR the evaluation state of the current internal
-/// revision holds; likewise, a header site with errors is memoized as not
-/// performed.
+/// What the run requested is the set of results that it read, from the
+/// dependency record of its unit, that are still valid now, before its
+/// rollback detaches injected code (decision
+/// 0027-dependency-tracking-and-invalidation, §9): the caller calls this in
+/// the unit (see [`Tracker::unit`](crate::tracking::Tracker::unit)). A
+/// request for a function with errors fails the run, and a header site
+/// with errors is memoized as not performed.
 pub(crate) fn kept_diagnostics(db: &Database, run: Origin, own: &[Diagnostic]) -> Vec<Diagnostic> {
     let program = db.program_now();
     let not_injected = |node: NodeId| {
@@ -938,34 +988,39 @@ pub(crate) fn kept_diagnostics(db: &Database, run: Origin, own: &[Diagnostic]) -
             .is_none_or(|(injector, _)| injector != run)
     };
     let injected = injected_functions(db, Some(run));
-    let state = db.evaluation_state();
-    let mut functions = state.built_functions();
+    let tracker = db.tracker();
+    let read = evaluation::read_results(
+        db,
+        &tracker.current_record(),
+        &tracker.current_diagnostics(),
+    );
+    let mut functions = read.functions;
     functions.retain(|&function| not_injected(function.into()));
     functions.sort_unstable();
-    let mut sites = state.evaluated_header_sites();
+    let mut sites = read.header_sites;
     sites.retain(|&type_expr| not_injected(type_expr.into()));
     sites.sort_unstable();
-    let evaluations = state.diagnostics();
+    let evaluations = read.diagnostics;
     let mut kept: Vec<Diagnostic> = Vec::new();
     let checks = functions
         .into_iter()
-        .flat_map(|function| db.own_check_diagnostics(function))
+        .flat_map(|function| db.own_check_diagnostics(function).to_vec())
         .chain(
             sites
                 .into_iter()
-                .flat_map(|type_expr| db.type_position_checks(type_expr)),
+                .flat_map(|type_expr| db.type_position_checks(type_expr).to_vec()),
         )
-        .chain(evaluations.iter().filter(|diagnostic| {
+        .chain(evaluations.into_iter().filter(|diagnostic| {
             diagnostic
                 .primary_label()
                 .is_none_or(|label| injected_at(&injected, label.span()).is_none())
         }));
     for diagnostic in checks {
         if diagnostic.severity() == Severity::Error
-            && !kept.contains(diagnostic)
-            && !own.contains(diagnostic)
+            && !kept.contains(&diagnostic)
+            && !own.contains(&diagnostic)
         {
-            kept.push(diagnostic.clone());
+            kept.push(diagnostic);
         }
     }
     kept
@@ -1012,14 +1067,13 @@ pub(crate) fn detached_diagnostics(
         evaluation::ensure_callable(db, crate::ty::Callable::Function(function))?;
     }
     let mut diagnostics: Vec<Diagnostic> = functions
-        .flat_map(|function| db.own_check_diagnostics(function))
+        .flat_map(|function| db.own_check_diagnostics(function).to_vec())
         .chain(
             program
                 .all_extern_functions()
                 .filter(|&(function, _)| injected_by_block(function.into()))
-                .flat_map(|(function, _)| db.own_extern_check_diagnostics(function)),
+                .flat_map(|(function, _)| db.own_extern_check_diagnostics(function).to_vec()),
         )
-        .cloned()
         .collect();
     diagnostics.extend(
         naming_decls(program)
@@ -1036,7 +1090,7 @@ pub(crate) fn detached_diagnostics(
         for (field, _) in field_types(program, class) {
             if injected_by_block(field.into()) {
                 diagnostics.extend(naming::check_field(db, field));
-                if let Some(record) = db.construction().field_record(field) {
+                if let Some(record) = db.field_record(field) {
                     diagnostics.extend(record.diagnostics);
                 }
             }
@@ -1045,21 +1099,26 @@ pub(crate) fn detached_diagnostics(
     for (class, _) in program.all_classes() {
         if injected_by_block(class.into()) {
             for (field, _) in field_types(program, class) {
-                if let Some(record) = db.construction().field_record(field) {
+                if let Some(record) = db.field_record(field) {
                     diagnostics.extend(record.diagnostics);
                 }
             }
         }
     }
+    let tracker = db.tracker();
     diagnostics.extend(
-        db.evaluation_state()
-            .diagnostics()
-            .into_iter()
-            .filter(|diagnostic| {
-                diagnostic
-                    .primary_label()
-                    .is_some_and(|label| injected_at(&injected, label.span()).is_some())
-            }),
+        evaluation::read_results(
+            db,
+            &tracker.current_record(),
+            &tracker.current_diagnostics(),
+        )
+        .diagnostics
+        .into_iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .primary_label()
+                .is_some_and(|label| injected_at(&injected, label.span()).is_some())
+        }),
     );
     Ok(label_injected(db, &injected, diagnostics))
 }
@@ -1210,8 +1269,14 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].block(), b1);
         assert_eq!(recorded[0].result(), &BlockResult::Committed);
-        // Nothing of the canceled run is memoized.
-        assert_eq!(db.evaluation_state().built_functions(), []);
+        // The canceled run memoized nothing after the flag was set; the BIR of
+        // `second`, built before, read nothing that the rollback changed, so it stays
+        // (decision 0027-dependency-tracking-and-invalidation, §5).
+        assert!(
+            db.evaluation_state()
+                .memoized_bir(function(&db, "second"))
+                .is_some()
+        );
 
         db.execution_policy().cancellation.reset();
         assert_eq!(db.diagnostics().unwrap(), []);

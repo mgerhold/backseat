@@ -259,6 +259,7 @@ fn initialize_announces_the_capabilities() {
                 "documentFormattingProvider": true,
                 "hoverProvider": true,
                 "definitionProvider": true,
+                "codeActionProvider": { "codeActionKinds": ["quickfix"] },
             },
             "serverInfo": { "name": "backseat", "version": env!("CARGO_PKG_VERSION") },
         })

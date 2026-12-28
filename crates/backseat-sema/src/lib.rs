@@ -58,17 +58,19 @@
 //!   [`Database::set_frontend`] (the tool that runs the analysis, which
 //!   chooses the note of `E0045`, decision 0028-ide-semantic-services, §7)
 //!   replace the input, increment the revision and discard *all* derived
-//!   results, the read log of the environment included. This is the
-//!   conservative invalidation that the first implementation may use
-//!   (architecture document §6, §9): there is no dependency tracking yet,
-//!   and no result survives an input change.
+//!   results, the read log of the environment included. No result survives
+//!   an input change (architecture document §6, §9); dependency tracking
+//!   applies within one input revision only (decision
+//!   0027-dependency-tracking-and-invalidation, §11).
 //! - **Memoization:** within a revision, the scope of the file (its declared
 //!   functions), the types of all expressions, the entry-point diagnostics,
 //!   the semantic and all diagnostics, the result of each compile-time
 //!   evaluation, the BIR of each function and the BIR program are computed on
 //!   first use and memoized; the other queries are cheap lookups on top of
 //!   the scope and are recomputed on each call. While the compile-time
-//!   blocks run, results are memoized per internal revision instead (see
+//!   blocks run, results are memoized in one analysis of the construction,
+//!   each with the keys it read, and an event discards only the results
+//!   that read a key it changes (see
 //!   [Compile-time blocks](#compile-time-blocks)). Queries take `&self`; only
 //!   input changes need `&mut self`, so the database is not `Send`: the BIR
 //!   of each function is shared through an [`Rc`](std::rc::Rc) (decision
@@ -299,7 +301,19 @@
 //!   exported declaration of exactly one other module has gets the help
 //!   ``import it: `import m::x;` ``; of several modules a note naming them;
 //!   a name that is a top-level module a note that modules are not values
-//!   or types.
+//!   or types. With the help or the note comes one
+//!   [`Suggestion`](backseat_diagnostics::Suggestion) per exporting module
+//!   (decision 0028-ide-semantic-services, §10), ``import `x` from `m` ``,
+//!   which inserts `import m::x;` into the file of the module that uses the
+//!   name: before the first import whose path sorts after it (with the
+//!   comments that move with that import), else after the last import's
+//!   line; without imports before the first declaration or `init` and the
+//!   comments that touch it, after the file header, followed by a blank
+//!   line. Nothing else is reordered or formatted. A name in code injected
+//!   from a literal of another module gets neither the help nor
+//!   suggestions (decision 0026-initialization-hooks-and-edit-ownership,
+//!   §11). [`Database::exporting_modules`] answers the modules that export
+//!   a name.
 //! - **Extern functions in several modules** (§9): extern declarations of
 //!   one C name in several modules share one symbol. With the same
 //!   signature they are merged into one extern entry of the BIR program;
@@ -450,12 +464,12 @@
 //!   The note of `E0044` (an evaluation nested too deeply) names the modules
 //!   on the chain: `nesting: a::comptime@3:1 → module b → b::comptime@5:1 →
 //!   f (3 levels)`.
-//! - **Restart:** a nested construction advances the internal revision,
-//!   which discards every derived result (see the transactional view
-//!   below). The operations that the requesting unit had started stop
-//!   without memoizing anything and run again in the new internal revision:
-//!   the check or run of the waiting block continues where its host call
-//!   waited, and nothing it derived before the request is read again.
+//! - **No restart:** a nested construction invalidates nothing of the
+//!   requester's work (decision 0027-dependency-tracking-and-invalidation,
+//!   §8): its events change only keys of the requested module, which the
+//!   requester read only while that module was not Finalized, through the
+//!   module's lifecycle key. The check or run of the waiting block
+//!   continues where its host call waited.
 //! - **Cycles:** a request into a module that is Processing closes a cycle
 //!   across modules, reported once as `E0041` (a circular compile-time
 //!   dependency), ``circular compile-time dependency between modules `a`
@@ -709,18 +723,24 @@
 //! sees the injected declarations; the block's body, checked before the
 //! run, does not.
 //!
-//! - **Internal revisions:** the derived results of the construction belong
-//!   to an internal revision of the database, which every injection,
-//!   commit and rollback advances, and the end of the construction once
-//!   more. Each advance discards every derived result, so no query returns
-//!   a result computed in another transaction state: after a rollback,
-//!   nothing derived from the rolled-back declarations, and after a commit
-//!   nothing computed before it. The active stack, its pending cycles and
-//!   the construction record survive. Internal revisions are private;
-//!   [`Database::revision`] stays the revision of the input. Invalidation
-//!   is conservative: there is no dependency tracking, so a file is
-//!   analyzed again after each of these events, at most once per
-//!   injection and per block.
+//! - **Dependency tracking** (decision
+//!   0027-dependency-tracking-and-invalidation): the derived results of the
+//!   construction live in one analysis, each with a dependency record of
+//!   the keys it read (name slots, member slots, member lists, class
+//!   completeness, field records, module lifecycles). Every injection,
+//!   commit and rollback, the end of a block and the end of the
+//!   construction is an event that advances the internal revision; an
+//!   event discards only the results that read a key it changes, lazily,
+//!   when they are next read. An injection changes the slots it fills, a
+//!   commit changes nothing, a rollback is the reverse edits. Results that
+//!   depend on the context of a unit (an `E0044` at a nesting depth, a
+//!   failure caused by a module that is Processing) are discarded when the
+//!   unit's transaction ends. So no query returns a result computed in
+//!   another transaction state, while a result that read nothing an event
+//!   changed is reused. The active stack, its pending cycles and the
+//!   construction record survive the events. Internal revisions are
+//!   private; [`Database::revision`] stays the revision of the input. The
+//!   analysis of the constructed program is computed once, from scratch.
 //! - **Inconsistent states:** between two injections the program may be
 //!   invalid, for example a function that calls a name injected only
 //!   later. Queries answer such a state with their ordinary results (no
@@ -1087,7 +1107,7 @@
 //!   asks for its own field or a later one of its class is a cycle
 //!   (`E0041`, ``needs the type of field `b` ``, note `cycle: type@2:8 →
 //!   type@3:8 → type@2:8`). A fixed type and its diagnostics are recorded
-//!   and survive the construction's internal revisions; `inject` in a field
+//!   and survive the construction's events; `inject` in a field
 //!   type is `E0049`.
 //! - **Reflection:** `field_count(T)`, `FieldType(T, i)` and
 //!   `field_name(T, i)` answer from the class's current state, `0` fields
@@ -1243,7 +1263,7 @@
 //! | `E0055` | A declaration named `Self` (decision 0020-classes-and-type-values, §5) | `` the name `Self` is reserved for the enclosing class `` (help: `choose another name`) | the name: "reserved name" | |
 //! | `E0004` | Two imports of one name, or a declaration named like an import (decision 0025-modules-imports-and-the-scheduler, §6) | ``the name `x` is defined more than once`` | the later import: "imported again here"; the declaration: "declared again here" | the first import: "first imported here" |
 //! | `E0004` | Module-level declaration named like a child module (§4) | ``the name `x` is also the name of the module `a::x` `` (note: `a module's declarations and its child modules share one namespace`; help: ``rename the function or the module``) | the name: "also a module" | |
-//! | `E0005`, `E0006` | Unknown name that another module exports (§6) | as above (help: ``import it: `import m::x;` ``, or note: ``exported by `a` and `b` ``; for a top-level module: note `` `x` is a module, which is not a value `` / ``a type``) | the name | |
+//! | `E0005`, `E0006` | Unknown name that another module exports (§6) | as above (help: ``import it: `import m::x;` ``, or note: ``exported by `a` and `b` ``, with one suggestion per exporting module, decision 0028 §10; for a top-level module: note `` `x` is a module, which is not a value `` / ``a type``) | the name | |
 //! | `E0023` | Unsupported import or path (§6, §7) | `importing class members is not supported yet`, `importing modules is not supported yet`, `relative imports are not supported yet`, `relative paths are not supported yet`, `modules are not values or types` | the segment or path | |
 //! | `E0065` | Import in a single file (§6) | `imports are not available in a single file` (note: ``a single source file is compiled on its own; a project is a directory with `project.bs` and its modules in `src/` ``) | the import | |
 //! | `E0066` | Missing module or declaration (§6, §7) | ``no module `shape` in this project``, ``no declaration `Pointt` in module `shapes` `` | the first missing segment | |
@@ -1804,6 +1824,7 @@ mod environment;
 mod evaluation;
 mod hooks;
 mod ide;
+mod import_fix;
 mod imports;
 mod initialization;
 mod inject;
@@ -1823,6 +1844,7 @@ mod scheduler;
 mod scope;
 mod splice;
 mod tokens;
+mod tracking;
 mod ty;
 mod typeck;
 mod walk;
