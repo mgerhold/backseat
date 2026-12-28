@@ -1,0 +1,44 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at src/main.bs:2:23: type name `derive`
+symbol: module
+signature: module derive
+name: derive
+location: src/derive.bs:1:1 ``
+
+at src/main.bs:2:31: path name `add_tag`
+symbol: function
+signature: export function add_tag(T: Type) ~> Unit
+name: derive::add_tag
+module: `derive`
+location: src/derive.bs:1:17 `add_tag`
+
+at src/main.bs:7:35: declaration `y`
+symbol: field
+signature: y: I32
+name: y
+module: `main`
+location: src/main.bs:7:35 `y`
+
+at src/main.bs:9:31: declaration `putchar`
+symbol: extern function
+signature: export unsafe extern function putchar(c: I32) ~> I32
+name: main::putchar
+module: `main`
+location: src/main.bs:9:31 `putchar`
+
+at src/main.bs:12:14: name `putchar`
+symbol: extern function
+signature: export unsafe extern function putchar(c: I32) ~> I32
+name: main::putchar
+module: `main`
+location: src/main.bs:9:31 `putchar`
+
+at src/main.bs:15:10: declaration `takes`
+symbol: function
+signature: function takes(p: main::class@7:27) ~> I32
+name: main::takes
+module: `main`
+location: src/main.bs:15:10 `takes`

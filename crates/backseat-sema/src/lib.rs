@@ -132,13 +132,73 @@
 //!   interpreter, for differential tests.
 //! - [`Database::execution_policy`]: the execution policy of compile-time
 //!   evaluations, part of the input.
+//! - The queries of the IDE services (see [IDE queries](#ide-queries)):
+//!   [`Database::name_at`], [`Database::symbol_of`],
+//!   [`Database::symbol_module`], [`Database::module_file`],
+//!   [`Database::symbol_name`], [`Database::symbol_owner`],
+//!   [`Database::is_static_function`], [`Database::symbol_signature`],
+//!   [`Database::symbol_origin`], [`Database::symbol_location`] and
+//!   [`Database::class_members`].
 //!
 //! Every query that reads the program can run the compile-time blocks first,
-//! so all of them except [`Database::execution_policy`] and the accessors of
+//! so all of them except [`Database::execution_policy`],
+//! [`Database::module_file`] and the accessors of
 //! the input ([`Database::ast`], [`Database::source_text`],
 //! [`Database::syntax_diagnostics`], [`Database::revision`]) return
 //! `Result<_, Canceled>` (decision 0014-transactions-and-compile-time-blocks,
 //! §6); see [Cancellation](#cancellation).
+//!
+//! # IDE queries
+//!
+//! Hover and go-to-definition of the language server (decision
+//! 0028-ide-semantic-services, §8, §9, §11) are answered from the
+//! **constructed program**, so a class has its injected members:
+//!
+//! - **From a position to a name** ([`Database::name_at`], [`NameAt`],
+//!   [`NameNode`]): the name written in a file at a byte offset, also at its
+//!   end: the name of a declaration (function, static function, extern
+//!   function, class, field, parameter, compile-time binding), a name in a
+//!   body, a compile-time block or an initialization, a type name, the name
+//!   after `::` of a path, or a segment of an import. Keywords, literals and
+//!   punctuation are no names, and neither is anything inside a
+//!   token-sequence literal, its splices included (owner D11), nor injected
+//!   code, which has no text of its own.
+//! - **Definitions** ([`Database::symbol_of`], [`Symbol`]): what a name
+//!   denotes, as the analysis resolved it: a declaration (through an import,
+//!   the exporting module's), a static function named by a path, the module
+//!   that a segment of a module-qualified path or an import names, or a
+//!   built-in type or intrinsic. Names in an initialization resolve as its
+//!   checks resolve them. An unresolved or erroneous name, the import of a
+//!   class member and the name after `::` of a path whose left side is known
+//!   only per call denote nothing.
+//! - **Modules** ([`Database::symbol_module`], [`Database::module_file`]):
+//!   the module of a declaration (for injected code the module it was
+//!   inserted into; none in a single file) and the file of a module (none for
+//!   a directory only).
+//! - **Names** ([`Database::symbol_name`], [`Database::symbol_owner`],
+//!   [`Database::is_static_function`]): a declaration by its path in a
+//!   project (`shapes::Point::fields`), by its plain name in a single file;
+//!   the class of a field or static function, the function of a parameter or
+//!   binding.
+//! - **Signatures** ([`Database::symbol_signature`]): the declaration as
+//!   written without its body, `export function count() ~> I32`, `x: I32`,
+//!   `unsafe extern function putchar(c: I32) ~> I32`, `export class Point`,
+//!   `comptime let n: I32` (the type of the initializer, left out if it has
+//!   no name), `module shapes`, a built-in type by its name and an intrinsic
+//!   as a function, `function inject(tokens: TokenSequence) ~> Unit`; a type
+//!   position that compile-time evaluation fixes is printed by its type's
+//!   name, a path as written.
+//! - **Origins** ([`Database::symbol_origin`], [`Injection`]): for an
+//!   injected declaration or member, the unit that injected it
+//!   (`shapes::comptime@5:1`, `shapes::Point::hook@7:5`), the handler of a
+//!   hook run by its path, the `inject` call, its name's tokens and the
+//!   splice through which the name came.
+//! - **Locations** ([`Database::symbol_location`]): the name of a written
+//!   declaration; for an injected one the splice that produced the name, else
+//!   the name's tokens in the literal, else the `inject` call; the start of a
+//!   module's file; none for a built-in name.
+//! - **Members** ([`Database::class_members`]): the fields and static
+//!   functions of a class in member order, injected ones included.
 //!
 //! # Name resolution
 //!
@@ -1743,6 +1803,7 @@ mod entry_point;
 mod environment;
 mod evaluation;
 mod hooks;
+mod ide;
 mod imports;
 mod initialization;
 mod inject;
@@ -1778,6 +1839,7 @@ pub use evaluation::{
     Canceled, EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError,
 };
 pub use hooks::{HookOutcome, HookResult};
+pub use ide::{Injection, NameAt, NameNode, Symbol};
 pub use initialization::{Registration, RegistrationId};
 pub use project::{Project, ProjectModule};
 pub use tokens::SequenceToken;
