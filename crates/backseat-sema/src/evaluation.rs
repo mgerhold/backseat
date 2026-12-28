@@ -3928,6 +3928,8 @@ impl<'db> SemaHost<'db> {
         };
         #[cfg(test)]
         state.reach(self.db, CancelPoint::Host(function));
+        #[cfg(any(test, feature = "test-hooks"))]
+        self.db.reach_evaluation_hook();
         result
     }
 }
@@ -4427,6 +4429,30 @@ mod tests {
             Ok(CheckedFunctionBir::Built(_))
         ));
         assert_eq!(db.memoized_value(early), Some(Value::I32(1)));
+    }
+
+    #[test]
+    fn the_evaluation_hook_runs_inside_the_evaluation_before_the_next_step() {
+        let mut db = database(NESTED);
+        let [early, _transfer] = sites(&db, "main")[..] else {
+            panic!("`main` should have two sites");
+        };
+        let calls = Rc::new(Cell::new(0_u32));
+        let flag = db.execution_policy().cancellation.clone();
+        let seen = Rc::clone(&calls);
+        let revision = db.revision();
+        // Like a test that pauses there and cancels: the hook sets the flag
+        // when the host has served a function, so the interpreter stops
+        // before its next step.
+        db.set_evaluation_hook(move || {
+            seen.set(seen.get() + 1);
+            flag.cancel();
+        });
+        assert_eq!(db.function_bir(function(&db, "main")), Err(Canceled));
+        assert_eq!(calls.get(), 1);
+        assert!(!is_memoized(&db, early));
+        // Setting the hook is not an input.
+        assert_eq!(db.revision(), revision);
     }
 
     /// The factory of the examples of decision 0022, called through its memo

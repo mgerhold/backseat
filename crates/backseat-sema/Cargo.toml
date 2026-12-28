@@ -8,6 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Test-only: `Database::set_evaluation_hook`, a callback inside compile-time evaluations at which
+# the worker of `backseat-ide` pauses in tests (decision 0028 §16). Never enabled outside tests:
+# only `backseat-ide`'s feature `test-hooks` and its dev-dependency enable it.
+test-hooks = []
+
 [dependencies]
 backseat-ast = { path = "../backseat-ast" }
 backseat-base = { path = "../backseat-base" }

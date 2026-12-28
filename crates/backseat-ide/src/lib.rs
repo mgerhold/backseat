@@ -150,7 +150,11 @@
 //!   directory and its executable (`backseat/project`, §7).
 //!
 //! The feature `test-hooks` adds pause and panic points to the workers for
-//! tests of other crates; it is not part of the stable API.
+//! tests of other crates; it is not part of the stable API. The points are
+//! after loading, before the analysis and inside a compile-time evaluation
+//! (`testing::PausePoint`); the last is sema's hook of its own feature
+//! `test-hooks`, which this crate's feature and its own tests enable. No
+//! normal build enables either feature.
 //!
 //! # Document symbols
 //!

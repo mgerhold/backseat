@@ -11,8 +11,8 @@ publish.workspace = true
 [features]
 # Test-only hooks: pause points and panics in the worker, and a query that answers the module
 # paths of an analysis (decision 0028 §16). Never enabled outside tests; `backseat-lsp` enables
-# it for its own tests.
-test-hooks = []
+# it for its own tests. The pause inside an evaluation needs sema's hook of the same name.
+test-hooks = ["backseat-sema/test-hooks"]
 
 [dependencies]
 backseat-ast = { path = "../backseat-ast" }
@@ -30,6 +30,9 @@ crossbeam-channel = "0.5.17"
 thiserror.workspace = true
 
 [dev-dependencies]
+# Sema's test-only hook inside evaluations, for the pause point `InEvaluation` in this crate's own
+# tests (decision 0028 §16); `cfg(test)` of this crate does not reach its dependencies.
+backseat-sema = { path = "../backseat-sema", features = ["test-hooks"] }
 tempfile.workspace = true
 
 [lints]

@@ -843,6 +843,44 @@ fn an_edit_cancels_a_long_analysis_the_example_of_decision_0028() {
 }
 
 #[test]
+fn an_edit_during_a_pause_inside_an_evaluation_cancels_it_and_the_next_publishes_the_new_version() {
+    let tree = demo();
+    let census = "import shapes::Point;\n\nfunction spin(n: I32) ~> I32 {\n    spin(n)\n}\n\nexport function count() ~> I32 {\n    Point::fields()\n}\n\ncomptime {\n    spin(0);\n}\n";
+    tree.file("demo/src/census.bs", census).file(
+        "demo/src/shapes.bs",
+        "export class Point {\n    x: I32;\n\n    function fields() ~> I32 {\n        2\n    }\n}\n",
+    );
+    let mut harness = Harness::new();
+    let main = tree.path("demo/src/main.bs");
+    // The block's evaluation of the endless recursion pauses when the host has served `spin`
+    // to the interpreter, which then finds the flag before its next step.
+    harness.hooks.pause_at(PausePoint::InEvaluation);
+    harness.open(&main, MAIN, 1);
+    assert!(harness.hooks.wait_until_paused(TIMEOUT));
+    // The edit publishes the new version's syntax diagnostics at once.
+    let outputs = harness.change(&main, "function main() ~> I32 {\n    z\n}\n", 2);
+    assert_eq!(
+        shown(&tree, &outputs),
+        [publication("demo/src/main.bs*", Some(2), &[])]
+    );
+    harness.hooks.resume();
+    // The canceled analysis publishes nothing; the first publications are the next analysis's.
+    let outputs = harness.settle();
+    let files = by_file(&tree, &outputs);
+    assert_eq!(files["demo/src/main.bs*"].version, Some(2));
+    assert_eq!(files["demo/src/main.bs*"].diagnostics.len(), 1);
+    let census_diagnostics = &files["demo/src/census.bs"].diagnostics;
+    assert_eq!(census_diagnostics.len(), 1, "{census_diagnostics:?}");
+    assert!(
+        census_diagnostics[0].starts_with(
+            "E0043 compile-time evaluation exceeded the call depth limit of 1024 @ 11:1"
+        ),
+        "{census_diagnostics:?}"
+    );
+    assert!(harness.quiet());
+}
+
+#[test]
 fn a_request_during_an_analysis_is_answered_from_the_next_completed_one() {
     let tree = demo();
     tree.file("demo/src/shapes.bs", "");

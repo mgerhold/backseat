@@ -627,6 +627,26 @@ pub struct Database {
     conservative: bool,
     /// Results derived from the input in the current revision.
     derived: Derived,
+    /// The test-only hook inside evaluations (see
+    /// [`set_evaluation_hook`](Self::set_evaluation_hook)).
+    #[cfg(any(test, feature = "test-hooks"))]
+    evaluation_hook: EvaluationHook,
+}
+
+/// A test-only callback that the host calls inside compile-time
+/// evaluations (see [`Database::set_evaluation_hook`]).
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Default)]
+struct EvaluationHook(Option<Box<dyn Fn()>>);
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl std::fmt::Debug for EvaluationHook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("EvaluationHook")
+            .field(&self.0.as_ref().map(|_| "Fn()"))
+            .finish()
+    }
 }
 
 /// The tool that runs the analysis, an input of the [`Database`] that
@@ -689,6 +709,8 @@ impl Database {
             revision: Revision::INITIAL,
             conservative: false,
             derived: Derived::new(false),
+            #[cfg(any(test, feature = "test-hooks"))]
+            evaluation_hook: EvaluationHook::default(),
         }
     }
 
@@ -1834,6 +1856,30 @@ impl Database {
     /// current revision, so that analysis reads the constructed program.
     pub(crate) fn is_constructed(&self) -> bool {
         self.derived.construction.program().is_some()
+    }
+
+    /// Sets the test-only hook inside compile-time evaluations: `hook` is
+    /// called each time the host has served a function to the interpreter
+    /// during an evaluation or a run, before the interpreter's next step,
+    /// which checks the cancellation flag of the [`ExecutionPolicy`].
+    ///
+    /// A test can pause the analysis there, set the flag and resume it: the
+    /// interpreter then stops the evaluation before its next step (decision
+    /// 0028-ide-semantic-services, §16). The hook is not an input: setting it
+    /// keeps the revision and the derived results. It exists only in this
+    /// crate's tests and with the feature `test-hooks`, which only tests
+    /// enable.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_evaluation_hook(&mut self, hook: impl Fn() + 'static) {
+        self.evaluation_hook = EvaluationHook(Some(Box::new(hook)));
+    }
+
+    /// Calls the test-only hook inside evaluations, if a test set one.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn reach_evaluation_hook(&self) {
+        if let Some(hook) = &self.evaluation_hook.0 {
+            hook();
+        }
     }
 
     /// Makes a test cancel the analysis at `point`, in the analysis during
