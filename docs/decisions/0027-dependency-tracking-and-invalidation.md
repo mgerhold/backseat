@@ -8,6 +8,8 @@ This record amends [decision 0014](0014-transactions-and-compile-time-blocks.md)
 
 Amended 2026-12-27 (by [decision 0029](0029-parameter-dependent-paths.md), [#359](https://github.com/mgerhold/backseat/issues/359), *accepted* 2026-12-27): a lookup that the host makes during an evaluation (the static function of a dependent path, `T::Make()`) records its member slot, found or not, for a declared class of a module that is not Finalized, the class's completeness key when the "so far" wording is used, and the callee's signature and BIR; lookups on created types and Finalized modules record nothing ([§3](#3-which-results-record-dependencies); [decision 0029 §10](0029-parameter-dependent-paths.md#10-memoize-creations-and-dependency-tracking)).
 
+Amended 2026-12-28 ([#408](https://github.com/mgerhold/backseat/issues/408), owner decision): a field fixed at its walk step before a block is not one of the block's requests, so the program of #375 loses the label "needed when this compile-time block runs" ([§9](#9-kept-diagnostics)).
+
 ## Context
 
 Decision 0024 §11 fixes the scope (owner 9 on #364):
@@ -150,6 +152,7 @@ The keys (owner Q1, Q2, Q9, Q11):
 - **What a unit requested** (owner Q10): "the code a unit requested" (decision 0016 §8, decision 0021 §14, decision 0026 §9) becomes **the set of derived results that the unit read**, taken from **its own dependency record**, whether each was computed in the run or reused from earlier. The kept diagnostics of a failed or not performed block or hook run, and of a field's fixing, are collected from those results.
 - **Mechanism only** (owner Q10): which diagnostics are kept, when they are reported, their labels, notes and helps, and the rule "unless the analysis of the constructed program reports the same code at the same primary span" are unchanged. Today's mechanism, the results of the current internal revision (`kept_diagnostics`, `construct.rs:631`), relies on a fresh analysis per event, which reuse removes.
 - **Results still valid** (owner review Q2): the set is the results the unit read that are **still valid when the unit ends**, before its rollback detaches injected code. A result that an injection of the same run discarded described a state that no longer exists, for example "there is no `a`" before the run injected `a`; keeping its diagnostic would report an error the program does not have. Since a request for code with errors fails the run at once, this set has the same errors as today's.
+- *Amended 2026-12-28 ([#408](https://github.com/mgerhold/backseat/issues/408), owner decision):* a field whose type its walk step fixes before a block runs is **not** one of the block's requests: the block did not read it. Today's mechanism kept it only because fixing a field was no event, so the fixing and the block shared an internal revision. This is the one change of output of this record: in the program of #375 (`y: Make(x);` before `comptime { helper(); }` in a class), the `E0005` (a name that is not found) at `y`'s type is still reported once, as the field's own diagnostic, and loses the label "needed when this compile-time block runs".
 
 ### 10. The final analysis
 

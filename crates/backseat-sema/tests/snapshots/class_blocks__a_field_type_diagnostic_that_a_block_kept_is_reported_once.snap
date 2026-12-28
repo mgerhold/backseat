@@ -9,10 +9,6 @@ expression: analyzed.rendered()
    │             ┬  
    │             ╰── not declared
    │ 
- 7 │     comptime { helper(); }
-   │     ────┬───  
-   │         ╰───── needed when this compile-time block runs
-   │ 
    │ Note: `x` is a field of `C`; a type position has no object whose fields it could read
 ───╯
 
