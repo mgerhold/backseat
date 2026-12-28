@@ -262,6 +262,7 @@ mod document;
 mod format;
 mod project;
 mod publish;
+mod quick_fix;
 mod symbols;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
@@ -274,6 +275,7 @@ pub use document::{
 pub use format::Formatting;
 pub use project::{Membership, ProjectId, ProjectInfo};
 pub use publish::{FileDiagnostic, FileName, Publication, Related};
+pub use quick_fix::{FileEdits, QuickFix, TextEdit};
 pub use symbols::{DocumentSymbol, SymbolKind};
 pub use worker::{Answer, Event, Query, RequestToken, WORKER_THREAD_NAME};
 pub use workspace::{Output, Requested, Workspace};
