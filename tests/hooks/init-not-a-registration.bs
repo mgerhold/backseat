@@ -1,0 +1,10 @@
+init {
+    helper();
+}
+
+function helper() ~> Unit {
+}
+
+function main() ~> I32 {
+    0
+}

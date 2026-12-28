@@ -449,6 +449,17 @@ impl Evaluator<'_> {
                     .map(Value::Type)
                     .map_err(|error| at_call(halt(error)))
             }
+            // A registration in a compile-time block: the handler
+            // (decision 0026 §3).
+            Intrinsic::OnClassComplete => {
+                let [Value::Function(handler)] = args[..] else {
+                    return Err(mismatch());
+                };
+                self.host
+                    .on_class_complete(handler, span)
+                    .map(|()| Value::Unit)
+                    .map_err(|error| at_call(halt(error)))
+            }
         }
     }
 

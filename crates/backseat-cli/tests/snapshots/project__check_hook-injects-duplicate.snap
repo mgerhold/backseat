@@ -1,0 +1,27 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0004] Error: field `tag` is declared more than once
+   ╭─[ hook-injects-duplicate/src/shapes.bs:7:14 ]
+   │
+ 4 │     on_class_complete(add_tag);
+   │                       ───┬───  
+   │                          ╰───── registered here
+   │ 
+ 7 │ export class Point {
+   │              ──┬──  
+   │                ╰──── this class is complete here; the hook `derive::add_tag` runs for it
+ 8 │     tag: I32;
+   │     ─┬─  
+   │      ╰─── first declared here
+   │
+   ├─[ hook-injects-duplicate/src/derive.bs:2:5 ]
+   │
+ 2 │     inject(`{ tag: I32; }`);
+   │     ───────────┬───────────  
+   │                ╰───────────── injected again here
+   │                │             
+   │                ╰───────────── injected here
+───╯
+Error: could not compile `hook_injects_duplicate` due to 1 error

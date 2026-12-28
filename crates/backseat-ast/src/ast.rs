@@ -7,7 +7,7 @@ mod transaction;
 pub use edit::{DeclPosition, ExprSlot};
 pub use transaction::RolledBack;
 
-use backseat_base::{LineCol, LineIndex, ModulePath};
+use backseat_base::{FileId, LineCol, LineIndex, ModulePath, Span};
 
 use crate::id::{
     BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
@@ -18,7 +18,7 @@ use crate::node::{
     Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident, Import,
     Init, Param, ParamList, Stmt, TypeExpr,
 };
-use crate::provenance::Provenance;
+use crate::provenance::{Origin, Provenance};
 
 /// Error returned when the AST rejects an allocation or edit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
@@ -1151,14 +1151,52 @@ impl Ast {
     /// [`comptime_block_name`]: Self::comptime_block_name
     #[must_use]
     pub fn injection_origin(&self, id: impl Into<NodeId>, lines: &LineIndex) -> Option<String> {
-        let (block, call) = self.provenance(id)?.injection()?;
+        let (origin, call) = self.provenance(id)?.injection()?;
         let position = lines
             .line_col(call.range().start())
             .map_or_else(|_| "?:?".to_owned(), |line_col| line_col.to_string());
-        Some(format!(
-            "{} at {position}",
-            self.comptime_block_name(block, lines)
-        ))
+        Some(format!("{} at {position}", self.origin_name(origin, lines)))
+    }
+
+    /// The name of the run `origin` in dumps and diagnostics: the
+    /// [name of the block](Self::comptime_block_name) or the
+    /// [name of the hook unit](Self::hook_unit_name).
+    #[must_use]
+    pub fn origin_name(&self, origin: Origin, lines: &LineIndex) -> String {
+        match origin {
+            Origin::Block(block) => self.comptime_block_name(block, lines),
+            Origin::Hook {
+                registration,
+                class,
+            } => self.hook_unit_name(registration, class, Some(lines)),
+        }
+    }
+
+    /// The name of the hook unit of the registration `registration`, the
+    /// call of `on_class_complete`, for the class `class` (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §9): `Point::hook@6:5`,
+    /// the class's name and the one-based line and column of the start of
+    /// the call in `lines`, the line index of the call's file, qualified by
+    /// the class's module path in a project (`shapes::Point::hook@6:5`). A
+    /// class without a name is `?`, a position without `lines` or that
+    /// `lines` lacks `?:?`.
+    #[must_use]
+    pub fn hook_unit_name(
+        &self,
+        registration: ExprId,
+        class: ClassId,
+        lines: Option<&LineIndex>,
+    ) -> String {
+        let class_name = self
+            .class(class)
+            .and_then(Class::name)
+            .map_or_else(|| "?".to_owned(), |name| name.text().to_owned());
+        let position = self
+            .provenance(registration)
+            .and_then(Provenance::span)
+            .and_then(|span| lines?.line_col(span.range().start()).ok())
+            .map_or_else(|| "?:?".to_owned(), |line_col| line_col.to_string());
+        self.qualified_name(class, format!("{class_name}::hook@{position}"))
     }
 
     /// The note that the dumps add to an injected declaration or member:
@@ -1172,6 +1210,62 @@ impl Ast {
     pub fn injection_note(&self, id: impl Into<NodeId>, lines: &LineIndex) -> Option<String> {
         self.injection_origin(id, lines)
             .map(|origin| format!("injected by {origin}"))
+    }
+
+    /// The [injection note](Self::injection_note) of a node of a program of
+    /// several files (decision 0026-initialization-hooks-and-edit-ownership,
+    /// §14): each position is derived with the line index of its own file,
+    /// `lines(file)`, so that the name of a hook unit has the position of
+    /// its registration even if the `inject` call lies in another file. If
+    /// the call lies in another file than the node's module, the position of
+    /// the call starts with the file's name, `file_name(file)`: `injected by
+    /// shapes::Point::hook@6:5 at src/derive.bs:2:5`.
+    ///
+    /// `None` if the node does not exist or was not injected. A position
+    /// without a line index, or that the line index lacks, is `?:?`; a file
+    /// without a name is left out.
+    #[must_use]
+    pub fn injection_note_in<'a>(
+        &self,
+        id: impl Into<NodeId>,
+        lines: impl Fn(FileId) -> Option<&'a LineIndex>,
+        file_name: impl Fn(FileId) -> Option<&'a str>,
+    ) -> Option<String> {
+        let id = id.into();
+        let (origin, call) = self.provenance(id)?.injection()?;
+        let line_col = |span: Span| lines(span.file())?.line_col(span.range().start()).ok();
+        let mut position = line_col(call).map_or_else(|| "?:?".to_owned(), |at| at.to_string());
+        let module_file = self
+            .module_of(id)
+            .and_then(|module| self.provenance(module))
+            .and_then(Provenance::span)
+            .map(Span::file);
+        if module_file != Some(call.file())
+            && let Some(file) = file_name(call.file())
+        {
+            position = format!("{file}:{position}");
+        }
+        let name = match origin {
+            Origin::Block(block) => self.qualified_name(
+                block,
+                comptime_name(
+                    self.provenance(block)
+                        .and_then(Provenance::span)
+                        .and_then(line_col),
+                ),
+            ),
+            Origin::Hook {
+                registration,
+                class,
+            } => self.hook_unit_name(
+                registration,
+                class,
+                self.provenance(registration)
+                    .and_then(Provenance::span)
+                    .and_then(|span| lines(span.file())),
+            ),
+        };
+        Some(format!("injected by {name} at {position}"))
     }
 
     /// The parameter list with the ID, or `None` if it does not exist.

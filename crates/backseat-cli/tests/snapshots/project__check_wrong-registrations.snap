@@ -1,0 +1,44 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0073] Error: hooks can only be registered in `init` or in a module-level compile-time block
+   ╭─[ wrong-registrations.bs:6:5 ]
+   │
+ 6 │     on_class_complete(add_tag);
+   │     ─────────────┬────────────  
+   │                  ╰────────────── registered in a function body
+───╯
+[E0073] Error: hooks can only be registered in `init` or in a module-level compile-time block
+    ╭─[ wrong-registrations.bs:11:9 ]
+    │
+ 11 │         on_class_complete(add_tag);
+    │         ─────────────┬────────────  
+    │                      ╰────────────── registered in a class-level block
+────╯
+[E0074] Error: function `main` cannot be a hook handler: its signature is `() ~> I32`, not `(T: Type) ~> Unit`
+    ╭─[ wrong-registrations.bs:16:23 ]
+    │
+ 16 │     on_class_complete(main);
+    │                       ──┬─  
+    │                         ╰─── expected `(T: Type) ~> Unit`
+    │ 
+ 21 │ function main() ~> I32 { 0 }
+    │          ──┬─  
+    │            ╰─── declared here
+────╯
+[E0004] Error: the handler `add_tag` is registered more than once
+    ╭─[ wrong-registrations.bs:18:23 ]
+    │
+ 15 │ comptime {
+    │ ────┬───  
+    │     ╰───── evaluated at compile time here
+    │ 
+ 17 │     on_class_complete(add_tag);
+    │                       ───┬───  
+    │                          ╰───── first registered here
+ 18 │     on_class_complete(add_tag);
+    │                       ───┬───  
+    │                          ╰───── registered again here
+────╯
+Error: could not compile `wrong-registrations.bs` due to 4 errors

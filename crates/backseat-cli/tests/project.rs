@@ -488,8 +488,15 @@ fn fmt_reports_left_out_files_and_missing_project_files() {
 /// Copies the multi-file fixture `tests/modules/<name>` (decision 0025, §16) into the workspace
 /// as `<name>`, so that its diagnostics show the stable display names `<name>/src/…`.
 fn copy_fixture(workspace: &Workspace, name: &str) {
+    copy_directory(workspace, "tests/modules", name);
+}
+
+/// Copies the directory `<parent>/<name>` of the repository, a multi-file fixture or an example
+/// project, into the workspace as `<name>`.
+fn copy_directory(workspace: &Workspace, parent: &str, name: &str) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/modules")
+        .join("../..")
+        .join(parent)
         .join(name);
     let mut pending = vec![PathBuf::new()];
     while let Some(relative) = pending.pop() {
@@ -548,4 +555,90 @@ fn check_renders_the_diagnostics_without_location() {
     insta::assert_snapshot!("check_e0064", error);
     let error = assert_failure(&workspace.backseat(&["check", "empty"]));
     insta::assert_snapshot!("check_e0062", error);
+}
+
+#[test]
+fn the_reference_program_of_milestone_3c_builds_runs_and_dumps_its_hook_runs() {
+    // `examples/shapes_demo/` (decision 0024 §14, decision 0026, Examples): `build` and `run`
+    // give exit status 3. The AST dump shows the `init` line with its registrations, the
+    // members that the hook runs injected with their origins in `src/derive.bs` and a `hook:`
+    // line per run at the end of `Point`; `dump bir --comptime` lists the hook units in the
+    // fixed order, after the runtime program with the injected `shapes::Point::fields` (decision
+    // 0026 §14).
+    let workspace = Workspace::with_files(&[]);
+    copy_directory(&workspace, "examples", "shapes_demo");
+    let output = workspace.backseat(&["build", "shapes_demo"]);
+    assert_silent_success(&output);
+    assert_eq!(
+        run(&workspace.path("shapes_demo/build/shapes_demo")),
+        Some(3)
+    );
+    let output = workspace.backseat(&["run", "shapes_demo"]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+
+    let output = workspace.backseat(&["dump", "ast", "shapes_demo"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    let ast = stdout(&output);
+    for expected in [
+        " registers derive::add_tag (6:5), derive::add_fields (7:5)\n",
+        " injected by shapes::Point::hook@6:5 at src/derive.bs:2:5\n",
+        " injected by shapes::Point::hook@7:5 at src/derive.bs:6:5\n",
+        "    hook: shapes::Point::hook@6:5 derive::add_tag committed\n    \
+         hook: shapes::Point::hook@7:5 derive::add_fields committed\n",
+    ] {
+        assert!(ast.contains(expected), "{expected}\n{ast}");
+    }
+    insta::assert_snapshot!("dump_ast_shapes_demo", ast);
+
+    let output = workspace.backseat(&["dump", "bir", "--comptime", "shapes_demo"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    let bir = stdout(&output);
+    let first = bir
+        .find("function shapes::Point::hook@6:5() ~> Unit {")
+        .unwrap();
+    let second = bir
+        .find("function shapes::Point::hook@7:5() ~> Unit {")
+        .unwrap();
+    assert!(first < second, "{bir}");
+    insta::assert_snapshot!("dump_bir_comptime_shapes_demo", bir);
+}
+
+#[test]
+fn check_renders_the_diagnostics_of_the_hook_fixtures() {
+    // The rendered diagnostics of the examples of decision 0026 whose labels, notes and helps
+    // the fixtures cannot pin: "A failed hook run" (`E0004`, a duplicate, with labels in
+    // `src/shapes.bs` and `src/derive.bs`); "A name of the handler's module" (`E0005`, a name
+    // that is not declared, with the note, without and with the help); a cycle through a hook
+    // run (`E0041`, a circular compile-time dependency between modules, with the hook unit in
+    // the chain); "Future events only" rejected (`E0059`, no such static function, with the
+    // label at 10:23, the note and the help); "Registrations in the wrong place and wrong
+    // handlers" (`E0073`, `E0004`, `E0074`); and "What an initialization rejects" (`E0049`,
+    // `E0045`, `E0072`). `build` reports the same.
+    for name in [
+        "hook-injects-duplicate",
+        "handler-module-name-private",
+        "handler-module-name",
+        "hook-cycle",
+    ] {
+        let workspace = Workspace::with_files(&[]);
+        copy_directory(&workspace, "tests/hooks", name);
+        let error = assert_failure(&workspace.backseat(&["check", name]));
+        insta::assert_snapshot!(format!("check_{name}"), error);
+        let build = assert_failure(&workspace.backseat(&["build", name]));
+        assert_eq!(build, error, "{name}");
+    }
+    for name in ["late-registration", "wrong-registrations", "init-rejects"] {
+        let file = format!("{name}.bs");
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/hooks")
+                .join(&file),
+        )
+        .unwrap();
+        let workspace = Workspace::with_files(&[(&file, &text)]);
+        let error = assert_failure(&workspace.backseat(&["check", &file]));
+        insta::assert_snapshot!(format!("check_{name}"), error);
+    }
 }

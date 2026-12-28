@@ -1,0 +1,14 @@
+init {
+    on_class_complete(add_tag);
+}
+
+function add_tag(T: Type) ~> Unit {
+}
+
+comptime {
+    on_class_complete(add_tag);
+}
+
+function main() ~> I32 {
+    0
+}

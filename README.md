@@ -22,7 +22,31 @@ The compiler translates a single `.bs` file or a project of several modules thro
 
 Next are module initialization and lifecycle hooks ([Milestone 3c.2](docs/architecture/roadmap.md#532-milestone-3c2--initialization-hooks-and-lifecycle)) and dependency tracking with semantic IDE features ([Milestone 3c.3](docs/architecture/roadmap.md#533-milestone-3c3--dependency-tracking-and-the-ide)), planned in [decision 0024](docs/decisions/0024-milestone-3c-plan.md), and in parallel a distributable compiler ([roadmap §5.5](docs/architecture/roadmap.md#55-distributable-compiler-after-milestone-3c1)).
 
+## Installation
+
+The compiler is released as a preview for **x86-64 Linux** (WSL2 included): one archive per version on the [releases page](https://github.com/mgerhold/backseat/releases), with a `.sha256` file next to it ([decision 0030](docs/decisions/0030-distributable-compiler.md)). It needs nothing from the system: `backseat` is a static executable with LLVM linked in, and the archive brings its own `ld.lld` and the musl C library that `backseat build` links against; no Nix, LLVM, C compiler or linker has to be installed. The changes of each version are in the [changelog](CHANGELOG.md).
+
+Download the archive and its `.sha256` file, verify the archive, unpack it anywhere and link `bin/backseat` into a directory on the `PATH`:
+
+```sh
+version=0.1.0
+archive=backseat-$version-x86_64-unknown-linux-musl.tar.gz
+curl -LO "https://github.com/mgerhold/backseat/releases/download/v$version/$archive"
+curl -LO "https://github.com/mgerhold/backseat/releases/download/v$version/$archive.sha256"
+sha256sum --check "$archive.sha256"   # backseat-0.1.0-x86_64-unknown-linux-musl.tar.gz: OK
+mkdir -p ~/.local/opt ~/.local/bin
+tar -xzf "$archive" -C ~/.local/opt
+ln -sf ~/.local/opt/backseat-$version-x86_64-unknown-linux-musl/bin/backseat ~/.local/bin/backseat
+backseat --version                    # backseat 0.1.0
+```
+
+If `~/.local/bin` is not on the `PATH` yet, add it in your shell's start-up file (`export PATH="$HOME/.local/bin:$PATH"`).
+
+The archive holds one directory, `backseat-<version>-x86_64-unknown-linux-musl/`, with `bin/backseat`, the bundled linker and musl files in `lib/backseat/`, and Backseat's `LICENSE` and the `THIRD-PARTY-NOTICES` of everything it contains in `share/doc/backseat/`. Keep the directory together: `backseat` finds the bundled files relative to its own location, also through the symbolic link ([below](#building-and-running-the-reference-program)). To uninstall, delete the directory and the link; to update, unpack the new version and point the link at it. Executables built with it contain musl; see [below](#building-and-running-the-reference-program) for what that means when you distribute them.
+
 ## Getting started
+
+To work on Backseat itself, build the compiler from source in the pinned development environment.
 
 ### Prerequisites
 
@@ -294,6 +318,18 @@ Every function is named with its module path, and the units are listed in the or
 
 A single `.bs` file is still compiled on its own, as one module without imports; an import there is `E0065` (imports are not available in a single file). The fixtures in [`tests/modules/`](tests/modules/), each a project beside a `.toml` file, show more cases with their diagnostics, for example a missing module or declaration (`E0066`), a declaration that is not exported (`E0067`), a name that is both a declaration of the file and a module (`E0068`), an exported class that exposes a class without `export` (`E0069`), an extern function declared with different signatures in two modules (`E0070`), an exported entry point (`E0071`), a conflicting import (`E0004`) and an unsupported import form such as `import shapes::*;` (`E0023`).
 
+### Initialization and hooks
+
+The example project [`examples/shapes_demo/`](examples/shapes_demo/) is the reference program of Milestone 3c ([decision 0026](docs/decisions/0026-initialization-hooks-and-edit-ownership.md)): the `init` block of `shapes` registers the hooks `add_tag` and `add_fields` of `derive`, which run when the class `Point` is complete and inject a field and the static function `fields`:
+
+```sh
+cargo run -q -p backseat-cli -- run examples/shapes_demo; echo $?   # builds and runs it: 3
+cargo run -q -p backseat-cli -- dump ast examples/shapes_demo
+# hook: shapes::Point::hook@6:5 derive::add_tag committed
+```
+
+The fixtures in [`tests/hooks/`](tests/hooks/) show more cases with their diagnostics.
+
 ### Using the CLI
 
 In the commands below, `backseat` stands for the built executable `target/debug/backseat` (after `cargo build`) or for `cargo run -q -p backseat-cli --`.
@@ -329,7 +365,7 @@ Diagnostics of a project are ordered by file (`project.bs` first, then the modul
 
 The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions, extern declarations and classes with their members in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords (also `import` and `export`, and `project` in the declaration `project <name>;` of `project.bs`), literals, comments, the built-in types and functions, `Self` and `::`, the contents of token sequences and the splices in them as embedded code, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is published as a preview to the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=mgerhold.backseat-language) and [Open VSX](https://open-vsx.org/extension/mgerhold/backseat-language) as `mgerhold.backseat-language` ([decision 0018](docs/decisions/0018-editor-integration.md)); install it from there, or build a local `.vsix` as shown below.
 
-The extension does not include the `backseat` executable. Install it from the repository root inside the environment, or build it with `cargo build` and use the setting below:
+The extension does not include the `backseat` executable. Install the release archive ([above](#installation)), or install it from the repository root inside the environment, or build it with `cargo build` and use the setting below:
 
 ```sh
 cargo install --path crates/backseat-cli   # installs `backseat` into ~/.cargo/bin
@@ -344,7 +380,7 @@ npm run package                                   # writes backseat-language-0.1
 code --install-extension backseat-language-0.1.0.vsix
 ```
 
-The setting `backseat.server.path` names the `backseat` executable that the extension starts with `lsp` and uses for "Backseat: Build and Run". The default `backseat` is looked up on the `PATH`; an absolute path is used as it is, and another relative path, such as `target/debug/backseat` after `cargo build`, is resolved against the workspace folder. Changing it restarts the language server; "Backseat: Restart Language Server" restarts it by hand, for example after rebuilding the compiler. Since `build` links with `ld.lld` and the musl C library in `BACKSEAT_MUSL_DIR`, "Backseat: Build and Run" needs both in the terminal: use the environment there (direnv loads it when the terminal enters the repository) or start VS Code from `nix develop`. If the server cannot be started, the extension shows an error with the configured path and an "Open Settings" action; it says when the executable was not found. The BrightScript extension also uses `.bs`; with both installed, set `"files.associations": {"*.bs": "backseat"}`. The extension's [README](editors/vscode/README.md) describes the features, the npm scripts and the settings in detail.
+The setting `backseat.server.path` names the `backseat` executable that the extension starts with `lsp` and uses for "Backseat: Build and Run". The default `backseat` is looked up on the `PATH`; an absolute path is used as it is, and another relative path, such as `target/debug/backseat` after `cargo build`, is resolved against the workspace folder. Changing it restarts the language server; "Backseat: Restart Language Server" restarts it by hand, for example after rebuilding the compiler. A `backseat` from the release archive brings its linker and musl, so "Backseat: Build and Run" needs nothing else. A `backseat` built with `cargo` links with `ld.lld` and the musl C library in `BACKSEAT_MUSL_DIR`, so it needs both in the terminal: use the environment there (direnv loads it when the terminal enters the repository) or start VS Code from `nix develop`. If the server cannot be started, the extension shows an error with the configured path and an "Open Settings" action; it says when the executable was not found. The BrightScript extension also uses `.bs`; with both installed, set `"files.associations": {"*.bs": "backseat"}`. The extension's [README](editors/vscode/README.md) describes the features, the npm scripts and the settings in detail.
 
 ### Contributing
 

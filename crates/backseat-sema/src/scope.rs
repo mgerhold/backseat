@@ -1224,19 +1224,7 @@ impl Scope<'_, '_> {
         if let Some(&param) = self.params.get(name) {
             return Some(Candidate::Local(param.into(), "parameter"));
         }
-        let module = db.module_of_node(at);
-        if let Some((import, _)) = module.and_then(|module| db.imports().name(module, name)) {
-            return Some(Candidate::Import(import));
-        }
-        if let Some(decl) = module.and_then(|module| db.declaration_now(module, name)) {
-            return Some(Candidate::Decl(decl));
-        }
-        builtins::lookup(name).map(|builtin| {
-            Candidate::Builtin(match builtin {
-                builtins::Builtin::Type(_) => "type",
-                builtins::Builtin::Intrinsic(_) => "intrinsic",
-            })
-        })
+        module_candidate(db, db.module_of_node(at), name)
     }
 
     /// The bindings and parameters in scope by name, a binding before a
@@ -1254,6 +1242,29 @@ impl Scope<'_, '_> {
         );
         visible
     }
+}
+
+/// What `name` names among the names of the module `module`, for the first
+/// segment of a path (decision 0025-modules-imports-and-the-scheduler, §7):
+/// an import or a declaration of the module (an unresolved import
+/// included), or a name of the built-in scope.
+pub(crate) fn module_candidate(
+    db: &Database,
+    module: Option<ModuleId>,
+    name: &str,
+) -> Option<Candidate> {
+    if let Some((import, _)) = module.and_then(|module| db.imports().name(module, name)) {
+        return Some(Candidate::Import(import));
+    }
+    if let Some(decl) = module.and_then(|module| db.declaration_now(module, name)) {
+        return Some(Candidate::Decl(decl));
+    }
+    builtins::lookup(name).map(|builtin| {
+        Candidate::Builtin(match builtin {
+            builtins::Builtin::Type(_) => "type",
+            builtins::Builtin::Intrinsic(_) => "intrinsic",
+        })
+    })
 }
 
 /// The parameters of `function` in `ast` by name; of two parameters with

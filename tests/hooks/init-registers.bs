@@ -1,0 +1,14 @@
+init {
+    on_class_complete(add_tag);
+    on_class_complete(add_fields)
+}
+
+function add_tag(T: Type) ~> Unit {
+}
+
+function add_fields(T: Type) ~> Unit {
+}
+
+function main() ~> I32 {
+    0
+}

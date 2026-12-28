@@ -1,0 +1,9 @@
+import derive::add_tag;
+
+init {
+    on_class_complete(add_tag);
+}
+
+export class Point {
+    tag: I32;
+}

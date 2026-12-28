@@ -686,7 +686,12 @@ pub(crate) fn check_name_use(
 /// for the name of a member of the enclosing class, which a plain name does
 /// not find (§4; owner preference 6 on #333), the help to use `Self::` for
 /// a static function and the note on fields for a field.
-fn unresolved_name(db: &Database, id: ExprId, name: &str, span: Option<Span>) -> Diagnostic {
+pub(crate) fn unresolved_name(
+    db: &Database,
+    id: ExprId,
+    name: &str,
+    span: Option<Span>,
+) -> Diagnostic {
     let diagnostic = with_primary(
         Diagnostic::error(format!("cannot find `{name}` in this file")).with_code(UNRESOLVED_NAME),
         span,

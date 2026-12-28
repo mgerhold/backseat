@@ -1,0 +1,14 @@
+# A hook whose handler has errors (decision 0026 §9): the run fails without a diagnostic of its
+# own and keeps the handler's `E0005` (a name that is not declared), labeled "needed when this hook
+# runs for `Point`" on the registration, with the help to move the later block that injects
+# `later` before `Point`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `later` in this file"
+line = 6
+column = 5

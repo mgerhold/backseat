@@ -626,7 +626,8 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
     // The callees of the calls entered so far; a call is entered before its
     // callee.
     let mut callees = HashSet::new();
-    for event in ExprWalk::new(db.program_now(), root) {
+    let mut walk = ExprWalk::new(db.program_now(), root);
+    while let Some(event) = walk.next() {
         let WalkEvent::Enter(id) = event else {
             continue;
         };
@@ -668,6 +669,14 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                             .filter(|&&arg| intrinsic_callee(db, arg).is_some()),
                     );
                     memoize::check_arguments(db, args, diagnostics);
+                    continue;
+                }
+                if intrinsic_callee(db, *callee) == Some(Intrinsic::OnClassComplete) {
+                    // A registration (decision
+                    // 0026-initialization-hooks-and-edit-ownership, §3) checks
+                    // its argument as a handler, not as an expression.
+                    walk.skip_children();
+                    crate::hooks::check_call(db, id, args, diagnostics);
                     continue;
                 }
                 if let Some(intrinsic) = intrinsic_callee(db, *callee) {

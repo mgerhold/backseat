@@ -1,0 +1,20 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0059] Error: no static function `fields` in class `Before`
+    ╭─[ late-registration.bs:19:13 ]
+    │
+ 10 │     on_class_complete(add_fields);
+    │                       ─────┬────  
+    │                            ╰────── registered after `Before` was complete
+    │ 
+ 19 │     Before::fields()
+    │             ───┬──  
+    │                ╰──── not a static function of `Before`
+    │ 
+    │ Help: register it in `init`
+    │ 
+    │ Note: hooks apply only to classes completed after their registration: `Before` was complete before `add_fields` was registered
+────╯
+Error: could not compile `late-registration.bs` due to 1 error

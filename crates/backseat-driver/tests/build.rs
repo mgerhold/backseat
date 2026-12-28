@@ -390,6 +390,112 @@ fn modules_example_builds_and_exits_with_3() {
     assert!(bir.contains("function fn2 main::main() ~> I32 {"), "{bir}");
 }
 
+/// Builds the project `directory` through the driver API into a fresh directory, runs the
+/// executable and interprets `main`, and returns the compilation, the exit code and the result
+/// of the interpretation.
+fn build_and_run_project(directory: &Path) -> (Compilation, Option<i32>, InterpretOutcome) {
+    let compilation = Compilation::load_project(directory).unwrap();
+    assert!(
+        !compilation.has_errors().unwrap(),
+        "{:?}",
+        compilation.diagnostics().unwrap()
+    );
+    let dir = TempDir::new().unwrap();
+    let output = dir.path().join("program");
+    let options = BuildOptions {
+        output: Some(output.clone()),
+        temp_root: Some(dir.path().to_owned()),
+        ..default_options()
+    };
+    assert_eq!(
+        compilation.build(&options).unwrap(),
+        BuildOutcome::Executable(output.clone())
+    );
+    let status = run(&output).code();
+    let interpreted = compilation.interpret_main().unwrap();
+    (compilation, status, interpreted)
+}
+
+#[test]
+fn shapes_demo_example_builds_and_exits_with_3() {
+    // The reference program of Milestone 3c (#404; decision 0024 §14, decision 0026,
+    // Examples): `shapes` registers `add_tag` and then `add_fields` of `derive`, which run when
+    // `Point` is complete. `add_fields` sees three fields, so `fields` returns 3, natively and
+    // interpreted. The injected static function is part of the program, named after its hook
+    // run, whose registration lies in `src/shapes.bs`, and the `inject` call in `src/derive.bs`.
+    let (compilation, status, interpreted) = build_and_run_project(&example("shapes_demo"));
+    assert_eq!(status, Some(3));
+    assert_eq!(interpreted, InterpretOutcome::Returned(3));
+    let bir = bir(&compilation);
+    let (_, fields) = bir
+        .split_once(
+            "function fn4 shapes::Point::fields() ~> I32 { // injected by \
+             shapes::Point::hook@7:5 at src/derive.bs:6:5\n",
+        )
+        .unwrap();
+    assert!(
+        fields.starts_with(
+            "    local %0: I32 // return place\n    bb0:\n        %0 = const 3: I32\n"
+        ),
+        "{bir}"
+    );
+    // Initializations have no BIR, and the hook units are compile-time units only.
+    assert!(!bir.contains("init"), "{bir}");
+    assert!(!bir.contains("hook@6:5"), "{bir}");
+
+    // With the two registrations swapped, `add_fields` runs first and sees two fields.
+    let (_, status, interpreted) =
+        build_and_run_project(&fixture_directory("hooks/shapes-demo-swapped"));
+    assert_eq!(status, Some(2));
+    assert_eq!(interpreted, InterpretOutcome::Returned(2));
+}
+
+/// The path of the multi-file fixture `name` in the repository's `tests/` directory, e.g.
+/// `hooks/shapes-demo`.
+fn fixture_directory(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests")
+        .join(name)
+}
+
+#[test]
+fn the_shapes_demo_fixture_is_a_copy_of_the_example() {
+    // The fixture that builds, runs and interprets the reference program of Milestone 3c must
+    // not drift from the example; the swapped variant differs only in the order of the two
+    // registrations.
+    for file in [
+        "project.bs",
+        "src/main.bs",
+        "src/shapes.bs",
+        "src/census.bs",
+        "src/derive.bs",
+    ] {
+        let example = std::fs::read_to_string(example("shapes_demo").join(file)).unwrap();
+        assert_eq!(
+            example,
+            std::fs::read_to_string(fixture_directory("hooks/shapes-demo").join(file)).unwrap(),
+            "{file}"
+        );
+        let swapped =
+            std::fs::read_to_string(fixture_directory("hooks/shapes-demo-swapped").join(file))
+                .unwrap();
+        if file == "src/shapes.bs" {
+            let registrations =
+                "    on_class_complete(add_tag);\n    on_class_complete(add_fields);\n";
+            assert!(example.contains(registrations));
+            assert_eq!(
+                swapped,
+                example.replace(
+                    registrations,
+                    "    on_class_complete(add_fields);\n    on_class_complete(add_tag);\n"
+                )
+            );
+        } else {
+            assert_eq!(swapped, example, "{file}");
+        }
+    }
+}
+
 #[test]
 fn example_fixtures_are_copies_of_the_examples() {
     // The fixtures that build, run and interpret the examples of Milestone 3b (decision 0002)

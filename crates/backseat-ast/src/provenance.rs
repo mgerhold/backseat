@@ -2,16 +2,47 @@
 
 use backseat_base::Span;
 
-use crate::id::ComptimeBlockId;
+use crate::id::{ClassId, ComptimeBlockId, ExprId};
+
+/// The run that injected a node (decision 0026-initialization-hooks-and-edit-ownership, §10):
+/// a compile-time block's run or a hook run.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Origin {
+    /// The run of a compile-time block (decision
+    /// 0014-transactions-and-compile-time-blocks, §1): the injection site.
+    Block(ComptimeBlockId),
+    /// A hook run (decision 0026-initialization-hooks-and-edit-ownership,
+    /// §7): the registration, named by its call of `on_class_complete`, and
+    /// the class it ran for, into which it injects.
+    Hook {
+        /// The call of `on_class_complete` that registered the hook.
+        registration: ExprId,
+        /// The class for which the hook ran.
+        class: ClassId,
+    },
+}
+
+impl Origin {
+    /// The originating compile-time block, or `None` for a hook run.
+    #[must_use]
+    pub const fn block(self) -> Option<ComptimeBlockId> {
+        match self {
+            Self::Block(block) => Some(block),
+            Self::Hook { .. } => None,
+        }
+    }
+}
 
 /// The origin of an AST node, used to associate diagnostics with source
 /// text (architecture document §3.2).
 ///
 /// Every node has exactly one provenance, given when the node is allocated.
-/// A lowered source file has [`Provenance::Source`]; the declarations that a
-/// compile-time block injects have [`Provenance::Injected`] (decision
+/// A lowered source file has [`Provenance::Source`]; the declarations and
+/// members that a compile-time block or a hook run injects have
+/// [`Provenance::Injected`] (decision
 /// 0014-transactions-and-compile-time-blocks, §1, decision
-/// 0016-token-sequences-and-inject, §4). Later kinds of generated code may
+/// 0016-token-sequences-and-inject, §4, decision
+/// 0026-initialization-hooks-and-edit-ownership, §10). Later kinds of generated code may
 /// add variants; the enum is therefore `#[non_exhaustive]`, and consumers
 /// that only need a location should use [`Provenance::span`] instead of
 /// matching.
@@ -20,14 +51,14 @@ use crate::id::ComptimeBlockId;
 pub enum Provenance {
     /// The node was written in source: the span covers its text.
     Source(Span),
-    /// The node is part of a declaration that a compile-time block
-    /// injected; every node of the declaration has it, the declaration
-    /// included.
+    /// The node is part of a declaration or member that a compile-time
+    /// block or a hook run injected; every node of the declaration has it,
+    /// the declaration included.
     Injected {
-        /// The originating block, the injection site (language design
-        /// record §15), also when a helper called by the block injected the
-        /// node.
-        block: ComptimeBlockId,
+        /// The originating run: a block, the injection site (language
+        /// design record §15), or a hook run, also when a helper called by
+        /// the run injected the node.
+        origin: Origin,
         /// The span of the `inject` call that injected the node, also when
         /// the call is in a helper.
         call: Span,
@@ -79,13 +110,27 @@ impl Provenance {
         }
     }
 
-    /// The originating compile-time block and the span of the `inject` call
-    /// of an injected node, or `None` for a node written in source.
+    /// The originating run and the span of the `inject` call of an
+    /// injected node, or `None` for a node written in source.
     #[must_use]
-    pub const fn injection(&self) -> Option<(ComptimeBlockId, Span)> {
+    pub const fn injection(&self) -> Option<(Origin, Span)> {
         match self {
             Self::Source(_) => None,
-            Self::Injected { block, call, .. } => Some((*block, *call)),
+            Self::Injected { origin, call, .. } => Some((*origin, *call)),
+        }
+    }
+
+    /// The originating compile-time block of a node that a block's run
+    /// injected, or `None` for a node written in source or injected by a
+    /// hook run.
+    #[must_use]
+    pub const fn injecting_block(&self) -> Option<ComptimeBlockId> {
+        match self {
+            Self::Injected {
+                origin: Origin::Block(block),
+                ..
+            } => Some(*block),
+            Self::Source(_) | Self::Injected { .. } => None,
         }
     }
 }
@@ -117,22 +162,35 @@ mod tests {
         };
         let block = ComptimeBlockId::new(1);
         let injected = Provenance::Injected {
-            block,
+            origin: Origin::Block(block),
             call: span(0, 9),
             span: Some(span(3, 5)),
             splice: None,
         };
         assert_eq!(injected.span(), Some(span(3, 5)));
-        assert_eq!(injected.injection(), Some((block, span(0, 9))));
+        assert_eq!(
+            injected.injection(),
+            Some((Origin::Block(block), span(0, 9)))
+        );
+        assert_eq!(injected.injecting_block(), Some(block));
         assert_eq!(injected.splice(), None);
+        let hook = Origin::Hook {
+            registration: ExprId::new(3),
+            class: ClassId::new(0),
+        };
         let without_text = Provenance::Injected {
-            block,
+            origin: hook,
             call: span(0, 9),
             span: None,
             splice: Some(span(6, 8)),
         };
         assert_eq!(without_text.span(), None);
         assert_eq!(without_text.splice(), Some(span(6, 8)));
+        assert_eq!(without_text.injection(), Some((hook, span(0, 9))));
+        assert_eq!(without_text.injecting_block(), None);
+        assert_eq!(hook.block(), None);
+        assert_eq!(Origin::Block(block).block(), Some(block));
+        assert_eq!(Provenance::Source(span(1, 2)).injecting_block(), None);
         assert_eq!(Provenance::Source(span(1, 2)).splice(), None);
     }
 }

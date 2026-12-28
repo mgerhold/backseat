@@ -998,3 +998,28 @@ fn dumps_tokens_cst_and_ast_of_an_initialization() {
     insta::assert_snapshot!("init_cst", dump_program("init.bs", INIT_PROGRAM, &["cst"]));
     insta::assert_snapshot!("init_ast", dump_program("init.bs", INIT_PROGRAM, &["ast"]));
 }
+
+#[test]
+fn the_ast_dump_lists_the_registrations_of_an_initialization() {
+    // The `init` line ends with the handlers that the initialization registers, each with the
+    // position of its registration (decision 0026, §14; #402).
+    let program = "init {
+    on_class_complete(add_tag);
+    on_class_complete(add_fields)
+}
+
+function add_tag(T: Type) ~> Unit {
+}
+
+function add_fields(T: Type) ~> Unit {
+}
+
+function main() ~> I32 {
+    0
+}
+";
+    insta::assert_snapshot!(
+        "init_registrations_ast",
+        dump_program("init.bs", program, &["ast"])
+    );
+}

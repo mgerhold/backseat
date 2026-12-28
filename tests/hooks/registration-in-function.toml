@@ -1,0 +1,13 @@
+# A registration in a function body (decision 0026 §3): `E0073` (hooks can only be registered in
+# `init` or in a module-level compile-time block) on the call, labeled "registered in a function
+# body", also where the function would run at runtime.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0073"
+message = "hooks can only be registered in `init` or in a module-level compile-time block"
+line = 5
+column = 5

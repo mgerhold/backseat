@@ -16,8 +16,10 @@
 //! # Requests
 //!
 //! The **units** of the construction are the compile-time blocks, while
-//! their bodies are checked and while they run, and the fixings of field
-//! types ([`Unit`]). The unit that the analysis currently works for is the
+//! their bodies are checked and while they run, the hook runs (decision
+//! 0026-initialization-hooks-and-edit-ownership, §7), while their handler's
+//! signature is checked and while they run, and the fixings of field types
+//! ([`Unit`]). The unit that the analysis currently works for is the
 //! innermost one on the active stack. When the analysis needs more of a
 //! declaration of another module than its written name and identity (the
 //! table of decision 0025 §15), it **requests** that module ([`request`]):
@@ -61,11 +63,11 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use backseat_ast::{ComptimeBlockId, FieldId, ModuleId, NodeId};
+use backseat_ast::{ComptimeBlockId, FieldId, ModuleId, NodeId, Origin};
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 
-use crate::construct::{self, block_keyword_span, block_name};
+use crate::construct::{self, block_keyword_span, run_name};
 use crate::database::Database;
 use crate::evaluation::{Canceled, field_unit_name};
 use crate::resolve::{node_span, with_primary};
@@ -90,36 +92,49 @@ pub(crate) enum ModuleState {
 /// A unit of the construction, which requests other modules.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Unit {
-    /// A compile-time block, while its body is checked or while it runs.
-    Block(ComptimeBlockId),
+    /// A compile-time block, while its body is checked or while it runs, or
+    /// a hook run, while its handler's signature is checked or while it
+    /// runs (decision 0026-initialization-hooks-and-edit-ownership, §7).
+    Run(Origin),
     /// The fixing of the type of a field.
     Field(FieldId),
 }
 
 impl Unit {
-    /// The node of the unit.
+    /// The unit of the compile-time block `block`.
+    pub(crate) const fn block(block: ComptimeBlockId) -> Self {
+        Self::Run(Origin::Block(block))
+    }
+
+    /// The node of the unit: the block, the class of a hook run, whose
+    /// module registered the hook, or the field.
     fn node(self) -> NodeId {
         match self {
-            Self::Block(block) => block.into(),
+            Self::Run(Origin::Block(block)) => block.into(),
+            Self::Run(Origin::Hook { class, .. }) => class.into(),
             Self::Field(field) => field.into(),
         }
     }
 
     /// The name of the unit in the note of `E0041`: `a::comptime@5:1` for
-    /// a block, `a::type@3:8` for the site of a field's type.
+    /// a block, `a::Point::hook@6:5` for a hook run, `a::type@3:8` for the
+    /// site of a field's type.
     fn name(self, db: &Database) -> String {
         match self {
-            Self::Block(block) => block_name(db, block),
+            Self::Run(origin) => run_name(db, origin),
             Self::Field(field) => field_unit_name(db, field),
         }
     }
 
     /// The span of the unit, the label of a request without a span of its
-    /// own: the `comptime` keyword of a block, the type position of a
-    /// field.
+    /// own: the `comptime` keyword of a block, the argument of the
+    /// registration of a hook run, the type position of a field.
     fn span(self, db: &Database) -> Option<Span> {
         match self {
-            Self::Block(block) => block_keyword_span(db, block),
+            Self::Run(Origin::Block(block)) => block_keyword_span(db, block),
+            Self::Run(Origin::Hook { registration, .. }) => {
+                crate::hooks::argument_span(db, registration)
+            }
             Self::Field(field) => db
                 .program_now()
                 .field(field)
@@ -199,7 +214,7 @@ impl Scheduler {
     }
 
     /// Sets the state of the module `module`.
-    fn set_state(&self, module: ModuleId, state: ModuleState) {
+    pub(crate) fn set_state(&self, module: ModuleId, state: ModuleState) {
         self.walks.borrow_mut().entry(module).or_default().state = state;
     }
 
@@ -230,14 +245,16 @@ impl Scheduler {
     }
 }
 
-/// Constructs every module that is not Finalized, in module-path order
-/// (see the [module documentation](self)).
+/// Checks the initializations of all modules, once, and then constructs
+/// every module that is not Finalized, in module-path order (see the
+/// [module documentation](self)).
 ///
 /// # Errors
 ///
 /// Returns [`Canceled`] if a step is canceled; the interrupted walks stay
 /// resumable.
 pub(crate) fn construct_all(db: &Database) -> Result<(), Canceled> {
+    construct::check_initializations(db);
     let modules: Vec<ModuleId> = db.ast().modules().collect();
     for module in modules {
         if db.construction().scheduler().state(module) != ModuleState::Finalized {

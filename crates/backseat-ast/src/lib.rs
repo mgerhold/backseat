@@ -419,23 +419,28 @@
 //! [`Ast`], inside the transaction of the compile-time block that injects
 //! them (decision 0016-token-sequences-and-inject, §4, §5). It follows the
 //! same rules, with two differences: every node has
-//! [`Provenance::Injected`], which names the originating block, the span of
-//! the `inject` call and the span of the node's tokens inside the literal;
+//! [`Provenance::Injected`], which names the run that injected it, its
+//! [`Origin`] (a block's run, or a hook run given by its registration and
+//! class, decision 0026-initialization-hooks-and-edit-ownership, §10), the
+//! span of the `inject` call and the span of the node's tokens inside the
+//! literal;
 //! and the declarations are allocated **detached** and returned in source
 //! order, so that the caller attaches them with [`Ast::insert_decl`] at the
 //! injection site. Compile-time blocks among the tokens are not lowered;
 //! injecting one is an error that the caller reports. An extern
 //! declaration may be injected (decision 0017, §3) and is lowered like one
 //! of the file. [`Ast::injection_origin`] names the origin of an injected
-//! function, extern declaration, class or field for dumps: the block and
-//! the position of the `inject` call (`comptime@5:1 at 6:5`). An injected
-//! class is lowered with its members; attaching it is the caller's.
+//! function, extern declaration, class or field for dumps: the block or the
+//! hook unit ([`Ast::hook_unit_name`], `Point::hook@2:5`) and the position
+//! of the `inject` call (`comptime@5:1 at 6:5`). An injected class is
+//! lowered with its members; attaching it is the caller's.
 //!
 //! [`lower_members`] lowers tokens injected into a class, as parsed by
 //! [`backseat_syntax::parse_members`] (decision 0021, §11): its fields and
 //! static functions, with the rules of a class's members, the provenance of
 //! [`lower_injected`] and allocated **detached** in member order, for the
-//! caller to attach to the class. Compile-time blocks and the erroneous
+//! caller to attach to the class: after a class-level block, or for a hook
+//! run at the end of its class. Compile-time blocks and the erroneous
 //! members that every class drops are not lowered.
 //!
 //! ## Diagnostics
@@ -738,9 +743,16 @@
 //! `function: fn1 @ 66..97 injected by comptime@5:1 at 6:5`, unless its
 //! parent has the same origin; its other lines are as usual, with the
 //! spans of their tokens inside the literal.
-//! [`Ast::dump_with_block_notes`] also ends the line of chosen compile-time
-//! blocks with a note, which the driver uses for the outcome of each block
-//! (`comptime block: comptime0 comptime@5:1 @ 41..104 committed`). The body
+//! [`Ast::dump_with_notes`] also ends the line of chosen compile-time
+//! blocks and initializations with a note, which the driver uses for the
+//! outcome of each block (`comptime block: comptime0 comptime@5:1 @
+//! 41..104 committed`) and the registrations of each initialization
+//! (`init: init0 @ 0..40 registers add_tag (2:5)`); its last argument ends
+//! each declared class with its hook runs, one line each after the
+//! members, which the driver fills with the unit, the handler and the
+//! outcome (`hook: Point::hook@2:5 add_tag committed`). In a project, the
+//! note of a node injected by a call in another module's file names that
+//! file ([`Ast::injection_note_in`]). The body
 //! of `main` in the
 //! second compile-time reference program of Milestone 2,
 //! `comptime let value = answer(); comptime value`, is dumped as:
@@ -913,4 +925,4 @@ pub use node::{
     ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
     Ident, Import, Init, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
-pub use provenance::Provenance;
+pub use provenance::{Origin, Provenance};

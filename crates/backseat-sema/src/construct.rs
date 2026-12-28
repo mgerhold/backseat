@@ -27,6 +27,14 @@
 //! A canceled run rolls back, records no outcome and leaves the blocks
 //! before it committed; the next query runs it again from the start.
 //!
+//! A module-level block's registrations of hooks belong to its transaction:
+//! they join the module's hook table when it commits. When the walk has
+//! passed a declared class's last member, and when a module-level block
+//! that injected classes commits, the event "class complete" runs the
+//! hooks of each class ([`crate::hooks`]; decision
+//! 0026-initialization-hooks-and-edit-ownership, §6, §7), each in its own
+//! transaction like a block.
+//!
 //! A block on a cycle of requests across modules is doomed (see
 //! [`scheduler`]): it is rolled back without a
 //! diagnostic of its own and without kept diagnostics, and if its check
@@ -54,14 +62,14 @@
 //! fixed during a run record their types and diagnostics the same way;
 //! [`kept`](crate::kept) reports both after the last block.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use backseat_ast::{
-    Ast, AstError, ComptimeBlockId, DeclId, FieldId, MemberId, ModuleId, NodeId, Provenance,
-    comptime_name,
+    Ast, AstError, ClassId, ComptimeBlockId, DeclId, FieldId, MemberId, ModuleId, NodeId, Origin,
+    Provenance, comptime_name,
 };
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, Severity};
@@ -69,6 +77,7 @@ use backseat_ir::Function;
 
 use crate::database::{Database, naming_decls, span_owns_error};
 use crate::evaluation::{self, BlockRunResult, Canceled, EvaluationInternalError};
+use crate::initialization::{Hooks, Registration};
 use crate::inject::{injected_at, injected_functions, label_injected};
 use crate::module::AllModules;
 use crate::naming;
@@ -231,13 +240,18 @@ pub(crate) struct FieldRecord {
 }
 
 /// One step of the construction walk of a module (decision
-/// 0021-reflection, §9).
+/// 0021-reflection, §9; decision 0026-initialization-hooks-and-edit-ownership,
+/// §6).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Step {
-    /// Run a compile-time block.
+    /// Run a compile-time block; for a module-level block, then raise the
+    /// event "class complete" of each class that it injected.
     Block(ComptimeBlockId),
     /// Fix the type of a written field.
     Field(FieldId),
+    /// Raise the event "class complete" of a declared class, after its
+    /// last member.
+    Complete(ClassId),
 }
 
 /// The record of the action "construct the program" in one revision.
@@ -277,9 +291,26 @@ pub(crate) struct Construction {
     /// The states of the modules, the requests waiting on nested
     /// constructions and the cycles across modules.
     scheduler: Scheduler,
+    /// The hook tables and the diagnostics of the initializations, once
+    /// they are checked, before any module is constructed (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §5).
+    hooks: OnceCell<Hooks>,
+    /// The registrations of the committed module-level blocks of each
+    /// module, in the order of the blocks' runs, each block's in the order
+    /// of its statements: the rest of its hook table (§5).
+    registered: RefCell<HashMap<ModuleId, Vec<Registration>>>,
+    /// The registrations of the running block, in its transaction (§3):
+    /// appended to its module's table when it commits, dropped otherwise.
+    pending: RefCell<Vec<Registration>>,
+    /// The record of the hook runs (see [`crate::hooks`]).
+    pub(crate) hook_record: crate::hooks::HookRecord,
     /// The blocks in the order their runs started, for tests.
     #[cfg(test)]
     runs: RefCell<Vec<ComptimeBlockId>>,
+    /// The initializations in the order their checks started and the
+    /// blocks in the order their runs started, for tests.
+    #[cfg(test)]
+    trace: RefCell<Vec<NodeId>>,
 }
 
 impl Construction {
@@ -305,13 +336,15 @@ impl Construction {
         self.running.get() && self.finished.get().is_none()
     }
 
-    /// Sets aside the state of the running block's transaction (its last
-    /// injection and its field journal) for a nested construction, whose
-    /// blocks have transactions of their own.
+    /// Sets aside the state of the running block's or hook's transaction
+    /// (its last injection, its field journal and its registrations) for a
+    /// nested construction, whose blocks and hooks have transactions of
+    /// their own.
     pub(crate) fn suspend(&self) -> Suspended {
         Suspended {
             last_injected: self.last_injected.take(),
             field_journal: self.field_journal.take(),
+            pending: self.pending.take(),
         }
     }
 
@@ -319,12 +352,63 @@ impl Construction {
     pub(crate) fn resume(&self, suspended: Suspended) {
         self.last_injected.set(suspended.last_injected);
         self.field_journal.replace(suspended.field_journal);
+        self.pending.replace(suspended.pending);
+    }
+
+    /// The hook table of the module `module` as it stands (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §5): the registrations
+    /// of its initialization, then those of its committed module-level
+    /// blocks.
+    pub(crate) fn table(&self, module: ModuleId) -> Vec<Registration> {
+        let mut table = self.hooks().table(module).to_vec();
+        if let Some(registered) = self.registered.borrow().get(&module) {
+            table.extend(registered.iter().cloned());
+        }
+        table
+    }
+
+    /// The registrations of the running block so far, in its transaction.
+    pub(crate) fn pending(&self) -> Vec<Registration> {
+        self.pending.borrow().clone()
+    }
+
+    /// Records `registration` in the running block's transaction.
+    pub(crate) fn add_pending(&self, registration: Registration) {
+        self.pending.borrow_mut().push(registration);
+    }
+
+    /// Ends the registrations of the transaction of the block `block`
+    /// (decision 0026-initialization-hooks-and-edit-ownership, §3): appends
+    /// them to its module's hook table if it commits, in statement order,
+    /// and drops them otherwise.
+    fn end_registrations(&self, db: &Database, block: ComptimeBlockId, commit: bool) {
+        let pending = self.pending.take();
+        if commit && let Some(module) = db.program_now().module_of(block) {
+            self.registered
+                .borrow_mut()
+                .entry(module)
+                .or_default()
+                .extend(pending);
+        }
     }
 
     /// The blocks in the order their runs started in this revision.
     #[cfg(test)]
     pub(crate) fn runs(&self) -> Vec<ComptimeBlockId> {
         self.runs.borrow().clone()
+    }
+
+    /// The initializations in the order their checks started and the blocks
+    /// in the order their runs started in this revision, in one sequence.
+    #[cfg(test)]
+    pub(crate) fn trace(&self) -> Vec<NodeId> {
+        self.trace.borrow().clone()
+    }
+
+    /// The hook tables and the diagnostics of the initializations, empty
+    /// before they are checked.
+    pub(crate) fn hooks(&self) -> &Hooks {
+        self.hooks.get_or_init(Hooks::default)
     }
 
     /// The outcomes recorded so far, also before the action has run to its
@@ -419,6 +503,29 @@ impl Construction {
             .map(|diagnostic| diagnostic.into_iter().collect())
     }
 
+    /// Starts the records of the transaction of a hook run: no injection
+    /// yet, an empty field journal.
+    pub(crate) fn start_hook_records(&self) {
+        self.last_injected.set(None);
+        self.field_journal.replace(Some(Vec::new()));
+    }
+
+    /// Ends the transaction of a hook run: commits it if `commit`, rolls it
+    /// back otherwise, and ends its field records.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the program store.
+    pub(crate) fn end_hook_transaction(&self, db: &Database, commit: bool) -> Result<(), AstError> {
+        let ended = if commit {
+            self.with_store(db, Ast::commit)
+        } else {
+            self.with_store(db, Ast::roll_back).map(|_| ())
+        };
+        self.end_field_records(commit);
+        ended
+    }
+
     /// Ends the field records of a block's transaction: keeps them on
     /// commit and discards them on rollback (decision 0021-reflection, §9).
     fn end_field_records(&self, commit: bool) {
@@ -468,6 +575,8 @@ pub(crate) struct Suspended {
     last_injected: Option<Injection>,
     /// The fields recorded in the running block's transaction.
     field_journal: Option<Vec<FieldId>>,
+    /// The registrations of the running block.
+    pending: Vec<Registration>,
 }
 
 /// Runs the action "construct the program" to its end, unless it has done
@@ -513,6 +622,25 @@ fn construct_modules(db: &Database) -> Result<(), Canceled> {
     Ok(())
 }
 
+/// Checks every initialization and records the hook tables, once per
+/// revision, before any module is constructed (decision
+/// 0026-initialization-hooks-and-edit-ownership, §5; see
+/// [`crate::initialization`]).
+pub(crate) fn check_initializations(db: &Database) {
+    let construction = db.construction();
+    if construction.hooks.get().is_some() {
+        return;
+    }
+    let hooks = crate::initialization::check_all(db, &mut |init| {
+        #[cfg(test)]
+        construction.trace.borrow_mut().push(init.into());
+        #[cfg(not(test))]
+        let _ = init;
+    });
+    // Checked once per revision; `hooks` is empty.
+    let _ = construction.hooks.set(hooks);
+}
+
 /// Runs the step `step` of a module's walk: runs a block that has not
 /// finished and records its outcome, or fixes a field's type.
 ///
@@ -523,18 +651,25 @@ pub(crate) fn run_step(db: &Database, step: Step) -> Result<(), Canceled> {
     let construction = db.construction();
     match step {
         Step::Block(block) => {
-            if construction.is_finished(block) {
-                return Ok(());
+            if !construction.is_finished(block) {
+                let outcome = run_block(db, block)?;
+                construction.outcomes.borrow_mut().push(outcome);
+                // The block has finished: the state of its class moves on
+                // (decision 0021-reflection, §10).
+                db.advance_internal_revision();
             }
-            let outcome = run_block(db, block)?;
-            construction.outcomes.borrow_mut().push(outcome);
-            // The block has finished: the state of its class moves on
-            // (decision 0021-reflection, §10).
-            db.advance_internal_revision();
+            // The classes that a module-level block injected complete when
+            // it commits, in injection order (decision
+            // 0026-initialization-hooks-and-edit-ownership, §6); a resumed
+            // walk continues with the first that is not complete.
+            for class in crate::hooks::injected_classes(db, block) {
+                crate::hooks::complete(db, class)?;
+            }
         }
         Step::Field(field) => {
             evaluation::fix_field_at_root(db, field)?;
         }
+        Step::Complete(class) => crate::hooks::complete(db, class)?,
     }
     Ok(())
 }
@@ -542,7 +677,9 @@ pub(crate) fn run_step(db: &Database, step: Step) -> Result<(), Canceled> {
 /// The steps of the construction walk of the module `module` of the input
 /// `ast` (decision 0021-reflection, §9): its declarations in source order,
 /// a module-level block run, a declared class walked in member order, each
-/// written field fixed and each class-level block run; functions and
+/// written field fixed and each class-level block run, and then its event
+/// "class complete" raised (decision
+/// 0026-initialization-hooks-and-edit-ownership, §6); functions and
 /// extern declarations are skipped.
 pub(crate) fn steps(ast: &Ast, module: ModuleId) -> Vec<Step> {
     let mut steps = Vec::new();
@@ -550,17 +687,17 @@ pub(crate) fn steps(ast: &Ast, module: ModuleId) -> Vec<Step> {
         match decl {
             DeclId::ComptimeBlock(block) => steps.push(Step::Block(block)),
             DeclId::Class(class) => {
-                let members = ast
-                    .class(class)
-                    .filter(|class| !class.is_anonymous())
-                    .map_or(&[][..], backseat_ast::Class::members);
-                for &member in members {
+                let Some(node) = ast.class(class).filter(|class| !class.is_anonymous()) else {
+                    continue;
+                };
+                for &member in node.members() {
                     match member {
                         MemberId::Field(field) => steps.push(Step::Field(field)),
                         MemberId::ComptimeBlock(block) => steps.push(Step::Block(block)),
                         MemberId::Function(_) => {}
                     }
                 }
+                steps.push(Step::Complete(class));
             }
             DeclId::Function(_) | DeclId::ExternFunction(_) => {}
         }
@@ -573,10 +710,20 @@ pub(crate) fn steps(ast: &Ast, module: ModuleId) -> Vec<Step> {
 /// construction it belongs to (decision
 /// 0025-modules-imports-and-the-scheduler, §14).
 fn begin(db: &Database, block: ComptimeBlockId) -> Result<(), AstError> {
-    let module = db.program_now().module_of(block);
+    begin_run(db, Origin::Block(block))
+}
+
+/// Begins the transaction of the run `run` of a block or hook in the
+/// program store, one of the run's module (see [`run_module`]).
+pub(crate) fn begin_run(db: &Database, run: Origin) -> Result<(), AstError> {
+    let module = run_module(db.program_now(), run);
+    let node: NodeId = match run {
+        Origin::Block(block) => block.into(),
+        Origin::Hook { class, .. } => class.into(),
+    };
     db.construction().with_store(db, |ast| {
         module.map_or_else(
-            || Err(AstError::UnknownNode { node: block.into() }),
+            || Err(AstError::UnknownNode { node }),
             |module| ast.begin(module),
         )
     })
@@ -596,7 +743,7 @@ fn check(db: &Database, outcome: &mut BlockOutcome) -> Result<bool, Canceled> {
     // The header sites of the functions that the block calls are evaluated
     // first, as part of its run (owner preference on #332).
     evaluation::check_block(db, block, &mut outcome.diagnostics)?;
-    if db.construction().scheduler().is_doomed(Unit::Block(block)) {
+    if db.construction().scheduler().is_doomed(Unit::block(block)) {
         outcome.result = BlockResult::RolledBack {
             detached: Vec::new(),
             failure: BlockFailure::Failed,
@@ -609,10 +756,55 @@ fn check(db: &Database, outcome: &mut BlockOutcome) -> Result<bool, Canceled> {
         .any(|diagnostic| diagnostic.severity() == Severity::Error)
         || block_has_own_syntax_errors(db, block);
     if has_errors {
-        outcome.kept = kept_diagnostics(db, block, &outcome.diagnostics);
+        outcome.kept = kept_diagnostics(db, Origin::Block(block), &outcome.diagnostics);
         return Ok(false);
     }
     Ok(true)
+}
+
+/// What a block's or hook's run leaves to its outcome before its
+/// transaction ends (see [`end_of_run`]).
+pub(crate) struct EndOfRun {
+    /// The kept diagnostics of a failed or not performed run.
+    pub(crate) kept: Vec<Diagnostic>,
+    /// The diagnostics about the members that a failed run injected, which
+    /// the rollback detaches.
+    pub(crate) detached: Vec<Diagnostic>,
+    /// Whether taking the detached diagnostics was canceled.
+    pub(crate) canceled: bool,
+}
+
+/// Takes, in the transaction's state of the run `run` that ended with
+/// `result`, what its outcome keeps: the diagnostics about the members it
+/// injected if it failed, before the rollback discards them, and its kept
+/// diagnostics if it failed or was not performed. A run that failed on a
+/// cycle across modules (`doomed`) keeps nothing.
+pub(crate) fn end_of_run(
+    db: &Database,
+    run: Origin,
+    result: &BlockRunResult,
+    doomed: bool,
+) -> EndOfRun {
+    let mut ended = EndOfRun {
+        kept: Vec::new(),
+        detached: Vec::new(),
+        canceled: false,
+    };
+    if doomed {
+        return ended;
+    }
+    match result {
+        BlockRunResult::Failed(own) => {
+            match detached_diagnostics(db, run) {
+                Ok(diagnostics) => ended.detached = diagnostics,
+                Err(Canceled) => ended.canceled = true,
+            }
+            ended.kept = kept_diagnostics(db, run, own);
+        }
+        BlockRunResult::NotPerformed => ended.kept = kept_diagnostics(db, run, &[]),
+        BlockRunResult::Succeeded | BlockRunResult::Internal(_) | BlockRunResult::Canceled => {}
+    }
+    ended
 }
 
 /// Checks, runs and finishes the block `block` (see the
@@ -653,36 +845,27 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
         return Ok(outcome);
     }
     #[cfg(test)]
-    construction.runs.borrow_mut().push(block);
+    {
+        construction.runs.borrow_mut().push(block);
+        construction.trace.borrow_mut().push(block.into());
+    }
     construction.last_injected.set(None);
     construction.field_journal.replace(Some(Vec::new()));
+    construction.pending.replace(Vec::new());
     let run = evaluation::run_block(db, block, &name);
     outcome.unit = run.unit;
     // A block on a cycle across modules fails without a diagnostic of its
     // own (decision 0025-modules-imports-and-the-scheduler, §14).
     let doomed =
-        scheduler.is_doomed(Unit::Block(block)) && !matches!(run.result, BlockRunResult::Canceled);
+        scheduler.is_doomed(Unit::block(block)) && !matches!(run.result, BlockRunResult::Canceled);
     let run_result = if doomed {
         BlockRunResult::Failed(Vec::new())
     } else {
         run.result
     };
     let commit = matches!(run_result, BlockRunResult::Succeeded);
-    let mut detached = Vec::new();
-    let mut canceled = false;
-    if matches!(run_result, BlockRunResult::Failed(_)) && !doomed {
-        // Taken in the transaction's state, before the rollback discards it.
-        match detached_diagnostics(db, block) {
-            Ok(diagnostics) => detached = diagnostics,
-            Err(Canceled) => canceled = true,
-        }
-    }
-    match &run_result {
-        BlockRunResult::Failed(_) if doomed => {}
-        BlockRunResult::Failed(own) => outcome.kept = kept_diagnostics(db, block, own),
-        BlockRunResult::NotPerformed => outcome.kept = kept_diagnostics(db, block, &[]),
-        BlockRunResult::Succeeded | BlockRunResult::Internal(_) | BlockRunResult::Canceled => {}
-    }
+    let ended = end_of_run(db, Origin::Block(block), &run_result, doomed);
+    outcome.kept = ended.kept;
     let finished = if commit {
         construction
             .with_store(db, Ast::commit)
@@ -693,10 +876,11 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
             .map(|rolled_back| rolled_back.detached)
     };
     construction.end_field_records(commit);
+    construction.end_registrations(db, block, commit);
     // Commit and rollback discard everything derived in the transaction
     // (decision 0014-transactions-and-compile-time-blocks, §5).
     db.advance_internal_revision();
-    if canceled {
+    if ended.canceled {
         return Err(Canceled);
     }
     let failure = match run_result {
@@ -711,7 +895,7 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
         }
         BlockRunResult::Failed(diagnostics) => {
             outcome.diagnostics.extend(diagnostics);
-            outcome.diagnostics.extend(detached);
+            outcome.diagnostics.extend(ended.detached);
             Some(BlockFailure::Failed)
         }
         BlockRunResult::Internal(error) => Some(BlockFailure::Internal(error)),
@@ -725,10 +909,10 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
 }
 
 /// The error diagnostics of the checks of the functions whose BIR the run
-/// of the block `block` requested in the current internal revision, of the
-/// header sites that its check or run evaluated, and of the evaluations
-/// nested in its run, except those of the code that the block injected,
-/// which [`detached_diagnostics`] reports, and `own`, the block's own
+/// `run` of a block or hook requested in the current internal revision, of
+/// the header sites that its check or run evaluated, and of the evaluations
+/// nested in its run, except those of the code that the run injected,
+/// which [`detached_diagnostics`] reports, and `own`, the run's own
 /// (owner preference 2 on #336, extending decision
 /// 0016-token-sequences-and-inject, §8).
 ///
@@ -737,15 +921,15 @@ fn run_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutcome, Canc
 /// injection, whose BIR the evaluation state of the current internal
 /// revision holds; likewise, a header site with errors is memoized as not
 /// performed.
-fn kept_diagnostics(db: &Database, block: ComptimeBlockId, own: &[Diagnostic]) -> Vec<Diagnostic> {
+pub(crate) fn kept_diagnostics(db: &Database, run: Origin, own: &[Diagnostic]) -> Vec<Diagnostic> {
     let program = db.program_now();
     let not_injected = |node: NodeId| {
         program
             .provenance(node)
             .and_then(Provenance::injection)
-            .is_none_or(|(injector, _)| injector != block)
+            .is_none_or(|(injector, _)| injector != run)
     };
-    let injected = injected_functions(db, Some(block));
+    let injected = injected_functions(db, Some(run));
     let state = db.evaluation_state();
     let mut functions = state.built_functions();
     functions.retain(|&function| not_injected(function.into()));
@@ -779,10 +963,11 @@ fn kept_diagnostics(db: &Database, block: ComptimeBlockId, own: &[Diagnostic]) -
     kept
 }
 
-/// The diagnostics about the functions and extern functions that the failed
-/// block `block` injected, which its rollback is about to detach (decision
-/// 0014-transactions-and-compile-time-blocks, §7): the diagnostics of their
-/// checks and of the evaluations in them, with the injection labels.
+/// The diagnostics about the functions, extern functions and members that
+/// the failed run `run` of a block or hook injected, which its rollback is
+/// about to detach (decision 0014-transactions-and-compile-time-blocks, §7):
+/// the diagnostics of their checks and of the evaluations in them, with the
+/// injection labels.
 ///
 /// Analysis of the program never sees these functions again, so without
 /// them a run that failed because of an error in code that the block itself
@@ -792,12 +977,12 @@ fn kept_diagnostics(db: &Database, block: ComptimeBlockId, own: &[Diagnostic]) -
 ///
 /// Returns [`Canceled`] if evaluating the header sites that the checks of
 /// these functions need is canceled.
-fn detached_diagnostics(
+pub(crate) fn detached_diagnostics(
     db: &Database,
-    block: ComptimeBlockId,
+    run: Origin,
 ) -> Result<Vec<Diagnostic>, Canceled> {
     let program = db.program_now();
-    let injected = injected_functions(db, Some(block));
+    let injected = injected_functions(db, Some(run));
     if injected.is_empty() {
         return Ok(Vec::new());
     }
@@ -805,7 +990,7 @@ fn detached_diagnostics(
         program
             .provenance(node)
             .and_then(Provenance::injection)
-            .is_some_and(|(injector, _)| injector == block)
+            .is_some_and(|(injector, _)| injector == run)
     };
     let decls: Vec<DeclId> = program
         .all_decls()
@@ -879,6 +1064,29 @@ fn block_has_own_syntax_errors(db: &Database, block: ComptimeBlockId) -> bool {
             .iter()
             .any(|diagnostic| span_owns_error(span, diagnostic))
     })
+}
+
+/// The name of the run `run`: `comptime@L:C` of a block, `Point::hook@L:C`
+/// of a hook run (decision 0026-initialization-hooks-and-edit-ownership,
+/// §9), qualified by the module path in a project.
+pub(crate) fn run_name(db: &Database, run: Origin) -> String {
+    match run {
+        Origin::Block(block) => block_name(db, block),
+        Origin::Hook {
+            registration,
+            class,
+        } => crate::hooks::hook_name(db, registration, class),
+    }
+}
+
+/// The module of the run `run` in `ast`: the block's, or for a hook run the
+/// module of its class, which registered the hook and owns its edits
+/// (decision 0026-initialization-hooks-and-edit-ownership, §12).
+pub(crate) fn run_module(ast: &Ast, run: Origin) -> Option<ModuleId> {
+    match run {
+        Origin::Block(block) => ast.module_of(block),
+        Origin::Hook { class, .. } => ast.module_of(class),
+    }
 }
 
 /// The name `comptime@L:C` of the block `block` (decision

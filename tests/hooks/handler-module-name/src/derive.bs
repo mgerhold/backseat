@@ -1,0 +1,7 @@
+export function helper() ~> I32 {
+    1
+}
+
+export function add_one(T: Type) ~> Unit {
+    inject(`{ function one() ~> I32 { helper() } }`);
+}

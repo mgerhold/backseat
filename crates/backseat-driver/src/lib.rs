@@ -38,7 +38,11 @@
 //!   `rolled back` or `not performed`), and an injected function appears where it was inserted,
 //!   its line ending with its origin (`injected by comptime@1:1 at 1:12`, the block and the
 //!   position of the `inject` call); the BIR marks the header of an injected function with the
-//!   comment `// injected by comptime@1:1 at 1:12`. For a project, tokens and CST start with
+//!   comment `// injected by comptime@1:1 at 1:12`. An initialization's line ends with its
+//!   registrations, each declared class ends with one line per hook run (`hook:
+//!   shapes::Point::hook@6:5 derive::add_tag committed`), and a member that a hook run injected
+//!   names the hook unit, and the file of the `inject` call if it lies in another module
+//!   (`injected by shapes::Point::hook@6:5 at src/derive.bs:2:5`). For a project, tokens and CST start with
 //!   `project.bs` under `// project file (project.bs)`, and tokens, CST and AST show every module
 //!   under `// module shapes (src/shapes.bs)`; BIR and LLVM IR are one program, whose LLVM
 //!   module is named after the project. Tokens, CST and AST are dumped also for a

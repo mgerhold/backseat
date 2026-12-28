@@ -33,6 +33,8 @@ struct EnvHost {
     injected: Result<(), HostError>,
     /// The handles and call spans of the `inject` requests, in request order.
     injections: RefCell<Vec<(TokenSequenceHandle, Option<Span>)>>,
+    /// The handlers and call spans of the `on_class_complete` requests, in request order.
+    registrations: RefCell<Vec<(FuncId, Option<Span>)>>,
 }
 
 impl EnvHost {
@@ -44,6 +46,7 @@ impl EnvHost {
             requests: RefCell::new(Vec::new()),
             injected: Ok(()),
             injections: RefCell::new(Vec::new()),
+            registrations: RefCell::new(Vec::new()),
         }
     }
 
@@ -67,6 +70,11 @@ impl Host for EnvHost {
     fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError> {
         self.requests.borrow_mut().push(name);
         self.answer.clone()
+    }
+
+    fn on_class_complete(&self, handler: FuncId, call: Option<Span>) -> Result<(), HostError> {
+        self.registrations.borrow_mut().push((handler, call));
+        self.injected.clone()
     }
 
     fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
@@ -118,12 +126,18 @@ const ANSWER: TokenSequenceHandle = TokenSequenceHandle::new(5);
 /// `span(10)`: the intrinsic terminator stores `unit` in a local and continues at `bb1`, which
 /// returns `unit`.
 fn injects(args: Vec<Operand>) -> Function {
+    calls_unit(Intrinsic::Inject, args)
+}
+
+/// The unit `comptime@1:1() ~> Unit` of a block that calls the intrinsic `intrinsic` with `args`
+/// at `span(10)`, as [`injects`] does for `inject`.
+fn calls_unit(intrinsic: Intrinsic, args: Vec<Operand>) -> Function {
     let mut function = Function::new("comptime@1:1", [], Type::Unit).unwrap();
     let result = function.add_local(Type::Unit).unwrap();
     function
         .add_block(BasicBlock::with_terminator(
             Vec::new(),
-            Terminator::intrinsic(Intrinsic::Inject, args, result.into(), BlockId::new(1))
+            Terminator::intrinsic(intrinsic, args, result.into(), BlockId::new(1))
                 .with_span(span(10)),
         ))
         .unwrap();
@@ -444,4 +458,58 @@ fn arguments_that_do_not_match_inject_are_internal_errors() {
         );
     }
     assert!(host.injections.borrow().is_empty());
+}
+
+#[test]
+fn a_registration_passes_the_handler_and_the_call_span_and_returns_unit() {
+    let host = EnvHost::injecting(Ok(()));
+    let unit = calls_unit(
+        Intrinsic::OnClassComplete,
+        vec![Constant::Function(FuncId::new(4)).into()],
+    );
+    assert_eq!(
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+        Ok(Value::Unit)
+    );
+    assert_eq!(
+        *host.registrations.borrow(),
+        [(FuncId::new(4), Some(span(10)))]
+    );
+}
+
+#[test]
+fn a_refused_registration_fails_with_the_call_as_innermost_entry() {
+    let host = EnvHost::injecting(Err(Refusal::Rejected.into()));
+    let unit = calls_unit(
+        Intrinsic::OnClassComplete,
+        vec![Constant::Function(FuncId::new(0)).into()],
+    );
+    assert_eq!(
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+        Err(Stopped::Failed(EvaluationError {
+            kind: EvaluationErrorKind::Host(Refusal::Rejected),
+            stack: vec![intrinsic_call(), ENTRY],
+        }))
+    );
+}
+
+#[test]
+fn arguments_that_do_not_match_on_class_complete_are_internal_errors() {
+    let host = EnvHost::injecting(Ok(()));
+    for args in [Vec::new(), vec![Constant::I32(1).into()]] {
+        assert_eq!(
+            evaluate(
+                &host,
+                Rc::new(calls_unit(Intrinsic::OnClassComplete, args)),
+                &ExecutionPolicy::default()
+            ),
+            Err(Stopped::Failed(EvaluationError {
+                kind: EvaluationErrorKind::Internal(InternalError::IntrinsicArguments {
+                    intrinsic: Intrinsic::OnClassComplete,
+                }),
+                stack: vec![intrinsic_call(), ENTRY],
+            }))
+        );
+    }
+    assert!(host.registrations.borrow().is_empty());
 }

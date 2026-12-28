@@ -365,6 +365,7 @@ pub(crate) fn owner_key(
     let attached = match owner {
         Owner::Site(site) | Owner::Instance(_, site) => is_attached(db, site_node(site)),
         Owner::Block(block) => is_attached(db, block.into()),
+        Owner::Hook(_, class) => is_attached(db, class.into()),
         Owner::Memo(id) => {
             return db.memos().first_use(db, id, visiting).map(|(key, _)| key);
         }

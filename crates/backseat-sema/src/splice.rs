@@ -224,16 +224,16 @@ fn spliced(
 /// The segments of the name that a splice at `splice` gives the declared
 /// class `class` in a project (decision 0025-modules-imports-and-the-scheduler, §7,
 /// owner R8.1): its plain name if it belongs to the module that the
-/// injection inserts into, the module of the running compile-time block
-/// (or, outside a block, of the splice), and its path otherwise, so that
+/// injection inserts into, the module of the running compile-time block or
+/// hook (or, outside a run, of the splice), and its path otherwise, so that
 /// the injected code names the same class wherever it lands.
 fn class_path(db: &Database, class: ClassId, splice: Span) -> Option<Vec<String>> {
     let ast = db.program_now();
     let name = ast.decl_name(DeclId::Class(class))?.text().to_owned();
     let target = db
         .evaluation_state()
-        .running_block()
-        .and_then(|block| ast.module_of(block))
+        .running()
+        .and_then(|run| crate::construct::run_module(ast, run))
         .or_else(|| db.module_of_file(splice.file()));
     let module = ast.module_of(class)?;
     if target == Some(module) {

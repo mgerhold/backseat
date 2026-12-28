@@ -87,6 +87,11 @@
 //!   blocks.
 //! - [`Database::block_outcomes`]: the [`BlockOutcome`] of every
 //!   compile-time block.
+//! - [`Database::hook_table`]: the [`Registration`]s of a module, those of
+//!   its initialization first, then those of its committed module-level
+//!   blocks.
+//! - [`Database::hook_outcomes`]: the [`HookOutcome`] of every hook run, in
+//!   the order the runs finished.
 //! - [`Database::declared_functions`]: the functions the file declares.
 //! - [`Database::lookup`]: what a name denotes in the namespace of the
 //!   entry module (`main`, or the single file).
@@ -255,6 +260,104 @@
 //!   source-map order (`project.bs` first, then the modules in module-path
 //!   order), then by position.
 //!
+//! # Initializations
+//!
+//! A module's initialization `init { … }` (decision
+//! 0026-initialization-hooks-and-edit-ownership, §1–§5) only registers
+//! hooks: its statements are `on_class_complete(<handler>);`, checked
+//! statically and recorded in source order, and nothing in it is
+//! interpreted. When the action "construct the program" starts, **before
+//! any module is constructed**, every initialization is checked once, in
+//! module-path order, each module's in source order; a canceled
+//! construction does not check them again. Names in `init` resolve in the
+//! program as written, among the module's declarations, its imports, the
+//! built-in names and module-qualified paths, so a function that a block of
+//! the module injects does not exist yet (`E0005`). The handler is a name
+//! or path that names a declared function, written or imported; resolving
+//! it needs only the written exported names of its module, so it is no
+//! request and constructs nothing.
+//!
+//! Each statement registers at most one handler: one with an error
+//! registers nothing, while the other registrations are recorded. The
+//! valid registrations of the first `init` form the module's **hook table**
+//! ([`Database::hook_table`]), each with its [`RegistrationId`]; a second
+//! `init` is checked but registers nothing, and a misplaced one registers
+//! like any other. A module-level block registers too (see
+//! [Hooks](#hooks)). See [Diagnostics](#diagnostics) for what the checks
+//! report.
+//!
+//! # Hooks
+//!
+//! A hook is a handler `(T: Type) ~> Unit` that runs once for each class of
+//! its module that becomes complete after its registration (decision
+//! 0026-initialization-hooks-and-edit-ownership, §3–§13):
+//!
+//! - **Registration:** `on_class_complete(handler)` is valid only directly
+//!   as a statement or the tail of an `init` or a module-level compile-time
+//!   block; anywhere else type checking reports `E0073` (a registration
+//!   outside `init` and the module-level blocks). In a block, the argument
+//!   gets the checks of an initialization's when the body is checked, and
+//!   the block's run registers the handler through the host
+//!   ([`Host::on_class_complete`](backseat_interpreter::Host::on_class_complete)),
+//!   in the block's transaction: a block that fails or is canceled
+//!   registers nothing, and one that runs again does not register twice. A
+//!   handler that the module registered already is refused (`E0004`), and
+//!   the block rolls back. A committed block's registrations join the hook
+//!   table in statement order.
+//! - **The event "class complete":** a declared class raises it when the
+//!   walk has passed its last member, before the walk moves on; a class
+//!   that a module-level block injects raises it when that block commits, in
+//!   injection order; anonymous classes raise none. A class is incomplete
+//!   until its event's hook runs have finished, so `E0056` (a field index out
+//!   of range) says "so far" before the event, also without blocks and
+//!   hooks.
+//! - **Hook runs:** at the event, each registration of the module's hook
+//!   table at that moment runs once for the class, in order, as the unit
+//!   `<class>::hook@L:C` (`shapes::Point::hook@6:5` in a project), which
+//!   calls the handler with the class's type value. The run first checks
+//!   the handler's signature, a request into the handler's module; a handler
+//!   whose signature is not `(T: Type) ~> Unit` or has errors is not
+//!   performed ([`HookResult::NotPerformed`]) without a diagnostic of its
+//!   own, and the analysis of the constructed program reports `E0074` (the
+//!   argument of `on_class_complete` is not a hook handler) once per
+//!   registration statement. Otherwise the run executes in its own
+//!   transaction of the class's module, with fresh budgets, as one level of
+//!   nesting like a block's, and commits ([`HookResult::Committed`]) or
+//!   rolls back ([`HookResult::RolledBack`]); the later runs still run. A
+//!   canceled run rolls back and records no outcome; the next analysis of
+//!   the revision runs it again from the start. Hook runs are never
+//!   memoized; the conservative invalidation of the
+//!   [transactional view](#compile-time-blocks) applies to them.
+//! - **What a hook sees and injects:** the class as the walk left it plus
+//!   the injections of the earlier hooks of the same event. `inject` in the
+//!   run parses class members and inserts them at the end of the class; a
+//!   class, an extern declaration, a block or an `init` among the tokens is
+//!   `E0023` (not supported yet), a name the class has already `E0004`, and
+//!   `Self` in the injected code is the class. Names in it resolve in the
+//!   module of the class, where it is inserted; a name not found in tokens
+//!   of another module gets the note on the module of the tokens.
+//! - **Reports:** a failed run reports one diagnostic per class with the
+//!   hook labels: the primary label ``this class is complete here; the hook
+//!   `derive::add_tag` runs for it`` on the class's name, "registered here"
+//!   on the registration's argument, then the labels that the failure has
+//!   in a block's run, as secondary labels. Its kept diagnostics are
+//!   reported after construction with ``needed when this hook runs for
+//!   `Point` `` (see [Kept diagnostics](#kept-diagnostics)). Code that a
+//!   hook injected is labeled "injected here" and ``injected by this hook
+//!   into `Point` ``, its provenance has the origin
+//!   [`Origin::Hook`](backseat_ast::Origin::Hook), and its creations are
+//!   logged under the owner `Hook(registration, class)`. An internal error
+//!   of a run is the internal error [`BirBuildError::Hook`] of the program.
+//! - **Late registrations:** an `E0059` (a path that names no static
+//!   function) for a static function that a hook registered by a
+//!   module-level block after the class's event injected into another class
+//!   of the module gets the label ``registered after `Before` was
+//!   complete``, a note and, if an `init` could name the handler, the help
+//!   ``register it in `init` ``.
+//! - **Edit ownership:** before every edit, the host checks that the target
+//!   module is the run's own module and is not Finalized; a violation, which
+//!   no source form reaches, is an internal error.
+//!
 //! # The scheduler
 //!
 //! In a project, the program is constructed module by module (decision
@@ -369,7 +472,8 @@
 //! # Built-in scope
 //!
 //! The types `I32`, `Unit`, `TokenSequence` and `Type` and the intrinsics
-//! `read_env` and `inject` come from a **provisional built-in scope**, a bootstrap mechanism
+//! (`read_env`, `inject`, the reflection intrinsics, `Memoize` and
+//! `on_class_complete`) come from a **provisional built-in scope**, a bootstrap mechanism
 //! (architecture document §13) isolated in a private module: it contains
 //! only these four types (decision 0013-compile-time-blocks, §4,
 //! decision 0016-token-sequences-and-inject, §2, and decision
@@ -381,7 +485,10 @@
 //! [naming convention](#naming-convention)) shadows the built-in type, and
 //! `~> I32`, `~> Unit` or `~> TokenSequence` then reports that the name is
 //! not a type; a function
-//! named `read_env` or `inject` shadows the intrinsic. Any other name is unresolved
+//! named `read_env`, `inject` or `on_class_complete` shadows the intrinsic.
+//! A call of `on_class_complete` has type `Unit`; it registers a hook in an
+//! initialization or a module-level block (see [Hooks](#hooks)), and
+//! anywhere else it is `E0073`. Any other name is unresolved
 //! (`E0005`): there is no fallback that asks the host for an intrinsic it
 //! does not know (decision 0015, §5).
 //!
@@ -570,9 +677,10 @@
 //! block of a class, fields and static functions to that class (decision
 //! 0016-token-sequences-and-inject, §5–§8, decision 0021-reflection, §9). It is
 //! compile-time-only like `read_env` (`E0048` when reachable at runtime)
-//! and can only be executed while a compile-time block runs, also from a
-//! function that the block calls; elsewhere, in a `comptime` expression or
-//! a `comptime let` initializer, it is refused (`E0049`). The host
+//! and can only be executed while a compile-time block or a hook runs, also
+//! from a function that the block or hook calls; elsewhere, in a `comptime`
+//! expression or a `comptime let` initializer, it is refused (`E0049`). A
+//! hook run injects members at the end of its class (see [Hooks](#hooks)). The host
 //! ([`Host::inject`](backseat_interpreter::Host::inject)) then:
 //!
 //! 1. parses the sequence's tokens as a source file
@@ -599,17 +707,22 @@
 //! gets a handle after those of the input. The diagnostics of the
 //! constructed program that lie in injected code are labeled with the
 //! injecting call ("injected here") and block ("injected by this
-//! compile-time block").
+//! compile-time block") or hook (``injected by this hook into `Point` ``);
+//! the same tokens injected several times, by one hook into several
+//! classes, give one diagnostic per copy, each labeled with its class.
 //!
 //! # Kept diagnostics
 //!
-//! Every diagnostic of code that a block or a field type requested while
-//! the program was incomplete is kept (decision 0021-reflection, §12, owner
-//! preference 2 on #336): by the block's outcome
-//! ([`BlockOutcome::kept_diagnostics`]) or the field's record. After the
+//! Every diagnostic of code that a block, a hook run or a field type
+//! requested while the program was incomplete is kept (decision
+//! 0021-reflection, §12, owner preference 2 on #336; decision
+//! 0026-initialization-hooks-and-edit-ownership, §9): by the block's outcome
+//! ([`BlockOutcome::kept_diagnostics`]), the hook's
+//! ([`HookOutcome::kept_diagnostics`]) or the field's record. After the
 //! last block, each one is reported once, labeled "needed when this
-//! compile-time block runs" on the block's `comptime` or "needed when this
-//! type is fixed" on the field type, unless the analysis of the constructed
+//! compile-time block runs" on the block's `comptime`, ``needed when this
+//! hook runs for `Point` `` on the registration's argument or "needed when
+//! this type is fixed" on the field type, unless the analysis of the constructed
 //! program reports the same code at the same primary span; a diagnostic of
 //! a block's outcome or a field's fixing with the same code and primary
 //! span as a reported kept one is dropped for it (#375). A kept
@@ -619,9 +732,9 @@
 //! order", the later block labeled "injected by this later compile-time
 //! block" and the help that moves the block before what needed the name
 //! ("move that block before this one"; ``move that block before `P` `` in
-//! a field type of `P` or a block of `P`, ``move that block before the
-//! field `y` `` for a block of the field's own class, ``move `Q` before
-//! `P` `` for a block of another class `Q`); an `E0059` for a static function written
+//! a field type of `P`, a block of `P` or a hook run for `P`, ``move that
+//! block before the field `y` `` for a block of the field's own class,
+//! ``move `Q` before `P` `` for a block of another class `Q`); an `E0059` for a static function written
 //! after an unfinished block of its class gets the note ``a class is built
 //! in source order: `later` is written after `comptime@2:5`, which had not
 //! finished``, the label "written after the block" and the help "move it
@@ -1095,7 +1208,7 @@
 //! | `E0059` | Path whose left side has no such static function | ``type `I32` has no static functions`` (note: `only classes have static functions`), ``no static function `seen` in class `Point` `` (note if a field has the name: `` `x` is a field of `Point`, not a static function ``) | the name after `::`: ``not a static function of `Point` `` | |
 //! | `E0023` | Path whose left side is the `Self` of an anonymous class in a member type position (decision 0022-factories-and-identity, §4) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the class is created`) | the left side: "not known before the class is created" | |
 //! | `E0023` | Path that is not called | `paths that are not called are not supported yet` | the path: "not called" | |
-//! | `E0023` | Initialization of a module, from #401 until #402 checks initializations and runs their registrations (decision 0026-initialization-hooks-and-edit-ownership, §1); not for a second one, an exported one or one after a declaration, which have their syntax error | `initializations are not supported yet` | the `init` keyword: "not supported yet" | |
+//! | `E0073` | Call of `on_class_complete` anywhere but directly in an initialization or a module-level block (decision 0026-initialization-hooks-and-edit-ownership, §3) | ``hooks can only be registered in `init` or in a module-level compile-time block`` | the call: ``registered in a function body``, ``registered in a class-level block``, ``registered in a `comptime` expression`` or ``registered inside another expression`` | |
 //! | `E0023` | Left side of a path in the body of a compile-time-only function that is not known in advance (rule 39) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the function is called`) | the left side: "not known before the function is called" | |
 //! | `E0057` | Splice of a value of type `Unit`, a function or an extern function (decision 0021-reflection, §6; see [Splices](#splices)) | ``a value of type `Unit` cannot be spliced into a token sequence``, ``the function `main` cannot be spliced into a token sequence`` (note: ``only `I32`, `TokenSequence` and named types can be spliced``) | the splice from `$(` to its `)`: "cannot be spliced" | |
 //! | `E0060` | Argument of `Memoize` that is no memoizable factory (decision 0022-factories-and-identity, §8) | ``function `answer` cannot be memoized: it does not return `Type` ``, ``function `Pick` cannot be memoized: its parameter `flag` has type `TokenSequence` ``, ``the intrinsic `FieldType` cannot be memoized``, ``a memoized factory cannot be memoized again``, ``the argument of `Memoize` must name a function`` (help, where the argument holds a function or a memoized factory: ``memoize the function itself: `Memoize(Box)` ``) | the argument: ``returns `I32` ``, ``has a parameter of type `TokenSequence` ``, "an intrinsic", "already a memoized factory", ``a binding of function `Box` `` | the parameter: "parameter declared here" |
@@ -1164,7 +1277,35 @@
 //! | `E0021` | An empty token sequence | `expected a declaration, found the end of the token sequence` (help: `inject one or more declarations`); from a block of a class `expected a member, …` (help: `inject one or more fields or static functions`) | the closing `` }` ``: "expected a declaration", "expected a member" |
 //! | `E0023` | An injected compile-time block | `injecting compile-time blocks is not supported yet` (help: `call the block's code from the injecting block instead`) | the injected `comptime`: "not supported yet" |
 //! | `E0004` | An injected declaration or member whose name is already declared | ``function `answer` is defined more than once``, ``field `x` is declared more than once``; across kinds ``the name `Point` is defined more than once`` (help: `rename one of them`) (secondary label on the existing name: "first injected here" with "injected here" on its call if it was injected, else "first declared here" or "first defined here") | the injected name: "injected again here" |
-//! | `E0049` | `inject` outside a block's run | `` `inject` can only be called while a compile-time block runs `` (note: ``only compile-time blocks among the declarations can inject declarations; `comptime` expressions and `comptime let` cannot``; help: ``call it from a `comptime { … }` block``) | the call: "called outside a compile-time block" |
+//! | `E0049` | `inject` outside a block's run | `` `inject` can only be called while a compile-time block or a hook runs `` (note: ``only compile-time blocks among the declarations can inject declarations; `comptime` expressions and `comptime let` cannot``; help: ``call it from a `comptime { … }` block``) | the call: "called outside a compile-time block" |
+//!
+//! Initializations report, before any module is constructed (see
+//! [Initializations](#initializations)); none has a note or help unless
+//! given:
+//!
+//! | Code | Problem | Message | Primary label | Secondary label |
+//! | --- | --- | --- | --- | --- |
+//! | `E0072` | A statement of `init` that is not a registration, also a call of a function or of a declared `on_class_complete`, and a registration inside another expression | `an initialization can only register hooks` (note: ``each statement of `init` is `on_class_complete(<handler>);` ``) | the whole statement with its `;`: "not a registration" | |
+//! | `E0049` | Each call of `inject` in a statement of `init` (no `E0072`) | `` `inject` can only be called while a compile-time block or a hook runs `` (note: `an initialization can only register hooks`; help: ``inject from a module-level `comptime { … }` block``) | the call: "called in an initialization" | |
+//! | `E0045` | Each call of `read_env` in a statement of `init` (no `E0072`), also when the policy grants the capability | ``reading the environment variable `PORT` at compile time is not permitted`` for a literal that holds one identifier, otherwise `reading an environment variable at compile time is not permitted` (note: `initializations are granted nothing`) | the call: "called in an initialization" | |
+//! | `E0010` | A registration with a number of arguments other than one | ``intrinsic `on_class_complete` takes 1 argument but 0 arguments were supplied`` | the argument list | |
+//! | `E0074` | An argument of a registration that is no hook handler: an intrinsic, an extern function, a type, or no name or path | ``the intrinsic `inject` cannot be a hook handler``, ``the extern function `putchar` cannot be a hook handler``, ``the argument of `on_class_complete` must name a function`` | the argument: ``expected `(T: Type) ~> Unit` `` | |
+//! | `E0023` | A path on a declaration as the argument, such as a static function | `paths that are not called are not supported yet` | the path: "not called" | |
+//! | `E0004` | The same function registered twice in one `init`, also by its import and its path; the later registration is not recorded | ``the handler `add_tag` is registered more than once`` | the later argument: "registered again here" | the earlier argument: "first registered here" |
+//!
+//! A name or module-qualified path as the argument that names nothing
+//! reports what ordinary resolution reports (`E0005`, `E0066`, `E0067`,
+//! `E0068`, and `E0023` for a path that ends at a module).
+//!
+//! Hooks report (see [Hooks](#hooks)):
+//!
+//! | Code | Problem | Message | Primary label | Secondary label |
+//! | --- | --- | --- | --- | --- |
+//! | `E0004` | A module-level block registers a handler that its module registered already | ``the handler `add_tag` is registered more than once`` | the later argument: "registered again here" | the earlier argument: "first registered here"; the block: "evaluated at compile time here" |
+//! | `E0074` | A handler whose signature is not `(T: Type) ~> Unit`, once per registration statement, after construction | ``function `main` cannot be a hook handler: its signature is `() ~> I32`, not `(T: Type) ~> Unit` `` | the argument: ``expected `(T: Type) ~> Unit` `` | the function's name: "declared here" |
+//! | any | A hook run that fails (a budget, the nesting limit, a capability, a refused injection) | the failure's message | the class's name: ``this class is complete here; the hook `add_tag` runs for it`` | the argument: "registered here"; the failure's own labels; the call-stack labels |
+//! | `E0059` | A static function that a hook registered too late would have injected | ``no static function `fields` in class `Before` `` | the name after `::` | the argument: ``registered after `Before` was complete``; note ``hooks apply only to classes completed after their registration: `Before` was complete before `add_fields` was registered``; help ``register it in `init` `` if an `init` could name the handler |
+//! | `E0005`, `E0006` | A name not found in code that a hook injected from a literal of another module | as for any name | the name's tokens | "injected here", ``injected by this hook into `Point` ``; note ``these tokens come from module `derive`; injected code is resolved in module `shapes`, where it is inserted``; help ``name it by its path: `derive::helper` `` if that module exports the name |
 //!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was
@@ -1599,7 +1740,9 @@ mod database;
 mod entry_point;
 mod environment;
 mod evaluation;
+mod hooks;
 mod imports;
+mod initialization;
 mod inject;
 mod instance;
 mod intrinsics;
@@ -1632,6 +1775,8 @@ pub use environment::Environment;
 pub use evaluation::{
     Canceled, EvaluationFailure, EvaluationInternalError, EvaluationSite, InterpretError,
 };
+pub use hooks::{HookOutcome, HookResult};
+pub use initialization::{Registration, RegistrationId};
 pub use project::{Project, ProjectModule};
 pub use tokens::SequenceToken;
 pub use ty::Type;

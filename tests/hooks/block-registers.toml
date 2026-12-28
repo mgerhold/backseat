@@ -1,0 +1,9 @@
+# A module-level block registers a handler (decision 0026 §3): when the block commits, the
+# registration joins the hook table, and the hook runs when `Point` is complete, injecting the
+# static function `tag` at the end of the class.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 7

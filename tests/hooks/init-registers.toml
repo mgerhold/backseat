@@ -1,0 +1,9 @@
+# An initialization that registers two handlers (decision 0026 §2, §3): the second registration is
+# the body's tail. Both are recorded in the module's hook table; no class completes, so no hook
+# runs.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0

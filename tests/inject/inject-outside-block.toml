@@ -7,6 +7,6 @@ outcome = "failure"
 [[diagnostics]]
 severity = "error"
 code = "E0049"
-message = "`inject` can only be called while a compile-time block runs"
+message = "`inject` can only be called while a compile-time block or a hook runs"
 line = 2
 column = 5

@@ -32,6 +32,7 @@ use crate::evaluation::{
     self, Canceled, EvaluationFailure, EvaluationSite, EvaluationState, InterpretError, Sites,
 };
 use crate::imports::Imports;
+use crate::initialization::Registration;
 use crate::inject;
 use crate::instance::{CreatedFunctions, Markers, Printed};
 use crate::kept;
@@ -897,6 +898,38 @@ impl Database {
         Ok(self.function_of_now(id))
     }
 
+    /// The hook table of the module `module` (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §5): its registrations
+    /// in order, those of its initialization first, in source order, then
+    /// those of its module-level blocks in the order the blocks committed
+    /// and, within a block, in statement order. Every initialization is
+    /// checked before any module is constructed; a second `init` of a
+    /// module, a statement with an error and a block that failed or was
+    /// canceled register nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn hook_table(&self, module: ModuleId) -> Result<Vec<Registration>, Canceled> {
+        self.construct()?;
+        Ok(self.construction().table(module))
+    }
+
+    /// The outcomes of the hook runs of the construction (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §6), in the order they
+    /// ran: one per event and registration of the hook table at the event,
+    /// committed, rolled back or not performed. A canceled run has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn hook_outcomes(&self) -> Result<Vec<crate::HookOutcome>, Canceled> {
+        self.construct()?;
+        Ok(self.construction().hook_record.outcomes())
+    }
+
     /// The name of the function `function` of the program as diagnostics,
     /// dumps and symbols print it: its name, qualified with its class's name
     /// for a static function (`Point::seen`; decision
@@ -1120,7 +1153,12 @@ impl Database {
         evaluation::ensure_all(self)?;
         let mut diagnostics = self.check_diagnostics().to_vec();
         diagnostics.extend_from_slice(self.runtime_diagnostics());
-        diagnostics.extend(unsupported_inits(self.program_now()));
+        // The initializations were checked before construction (decision
+        // 0026-initialization-hooks-and-edit-ownership, §5).
+        diagnostics.extend_from_slice(self.construction().hooks().diagnostics());
+        // The handlers' signatures are checked after construction (decision
+        // 0026-initialization-hooks-and-edit-ownership, §4).
+        diagnostics.extend(crate::hooks::signature_diagnostics(self));
         for id in program_functions(self.program_now()) {
             self.function_bir(id)?;
         }
@@ -1139,6 +1177,7 @@ impl Database {
         // 0025-modules-imports-and-the-scheduler, §14).
         diagnostics.extend(self.construction().scheduler().diagnostics());
         kept::report(self, outcomes, &mut diagnostics);
+        let diagnostics = crate::hooks::with_late_registrations(self, diagnostics);
         let diagnostics = inject::with_injection_labels(self, diagnostics);
         // The names of created types and units are printed as they stand at
         // the end of the analysis (see `crate::instance`).
@@ -1370,6 +1409,17 @@ impl Database {
                             ),
                         }
                     }
+                    // The hook units of the class, at its end in registration
+                    // order (decision
+                    // 0026-initialization-hooks-and-edit-ownership, §10).
+                    units.extend(
+                        self.construction()
+                            .hook_record
+                            .outcomes()
+                            .iter()
+                            .filter(|outcome| outcome.class() == class)
+                            .filter_map(|outcome| outcome.unit().cloned()),
+                    );
                 }
             }
         }
@@ -2799,25 +2849,6 @@ fn syntax_diagnostics_of(project: &Project) -> Diagnostics {
                 .flat_map(|module| module.syntax_diagnostics().iter()),
         )
         .cloned()
-        .collect()
-}
-
-/// The interim `E0023` of every initialization of `ast` (decision
-/// 0026-initialization-hooks-and-edit-ownership, §1), ``initializations are
-/// not supported yet``, labeled on its `init` keyword, until their check and
-/// their registrations are implemented (#402). An initialization whose
-/// position the parser reported already (a second one, an exported one or
-/// one after a declaration) gets no second error.
-fn unsupported_inits(ast: &Ast) -> Vec<Diagnostic> {
-    ast.modules()
-        .flat_map(|module| ast.inits(module))
-        .filter(|(_, init)| !init.has_position_error())
-        .map(|(_, init)| {
-            backseat_syntax::not_supported_yet(
-                "initializations are not supported yet",
-                init.keyword(),
-            )
-        })
         .collect()
 }
 

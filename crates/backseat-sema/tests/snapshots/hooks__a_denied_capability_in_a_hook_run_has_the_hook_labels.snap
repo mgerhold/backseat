@@ -1,0 +1,24 @@
+---
+source: crates/backseat-sema/tests/hooks.rs
+assertion_line: 863
+expression: analyzed.rendered()
+---
+[E0045] Error: reading the environment variable `PORT` at compile time is not permitted
+   ╭─[ hooks.bs:9:7 ]
+   │
+ 2 │     on_class_complete(add_port);
+   │                       ────┬───  
+   │                           ╰───── registered here
+   │ 
+ 6 │     inject(`{ function port() ~> I32 { $(read_env(`{ PORT }`)) } }`);
+   │                                          ──────────┬─────────  
+   │                                                    ╰─────────── needs the capability `ReadEnv(PORT)`
+   │ 
+ 9 │ class Server {
+   │       ───┬──  
+   │          ╰──── this class is complete here; the hook `add_port` runs for it
+   │ 
+   │ Help: grant `Capability::ReadEnv("PORT")` to read `PORT`
+   │ 
+   │ Note: capabilities are granted through the execution policy of the driver API; the command line grants none
+───╯
