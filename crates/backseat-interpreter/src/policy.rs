@@ -48,6 +48,12 @@ pub struct ExecutionPolicy {
     /// evaluation that would be nested more deeply fails with a diagnostic;
     /// with `0`, every evaluation fails without running. The interpreter
     /// ignores it.
+    ///
+    /// Each level holds the compiler's and the interpreter's frames on the
+    /// Rust stack, about 20 KiB in a debug build. The compiler grows the
+    /// stack on demand at each level, so that nesting up to the limit fits
+    /// on any thread; `backseat-sema` documents the budget in its
+    /// compile-time evaluation ("Stack").
     pub max_evaluation_nesting: u32,
     /// The flag checked before every step; once set, the evaluation stops
     /// with [`Stopped::Canceled`](crate::Stopped::Canceled).

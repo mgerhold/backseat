@@ -225,6 +225,33 @@ fn check_accepts_valid_file_silently() {
 }
 
 #[test]
+fn check_reports_a_chain_longer_than_the_nesting_limit_without_overflowing_the_stack() {
+    // 301 nested evaluations on the CLI's main thread end in `E0044` (an evaluation nested too
+    // deeply) at one site, since sema grows the stack on demand at each level (#470).
+    let links = (0..300)
+        .map(|index| {
+            format!(
+                "function f{index}() ~> I32 {{\n    comptime f{}()\n}}\n",
+                index + 1
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    let text = format!(
+        "{links}function f300() ~> I32 {{\n    comptime 300\n}}\nfunction main() ~> I32 {{ 0 }}\n"
+    );
+    let workspace = Workspace::with_file("chain.bs", &text);
+    let output = workspace.backseat(&["check", "chain.bs"]);
+    let error = assert_failure(
+        &output,
+        "E0044",
+        "compile-time evaluation is nested more than 64 levels deep",
+    );
+    assert_eq!(error.matches("[E0044]").count(), 1, "{error}");
+    assert!(error.contains("comptime f237()"), "{error}");
+}
+
+#[test]
 fn check_reports_diagnostics_of_invalid_file() {
     let workspace = Workspace::with_file("invalid.bs", INVALID_PROGRAM);
     let output = workspace.backseat(&["check", "invalid.bs"]);
