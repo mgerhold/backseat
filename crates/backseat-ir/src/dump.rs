@@ -35,9 +35,13 @@ impl Names<'_> {
         match ty {
             Type::Memoized(function) => (self.functions)(function)
                 .map_or_else(|| ty.to_string(), |name| format!("Memoize({name})")),
-            Type::I32 | Type::Unit | Type::TokenSequence | Type::Type | Type::Function(_) => {
-                ty.to_string()
-            }
+            Type::I32
+            | Type::Unit
+            | Type::TokenSequence
+            | Type::Type
+            | Type::Function(_)
+            | Type::PerCall
+            | Type::Spliceable => ty.to_string(),
         }
     }
 }
@@ -324,6 +328,19 @@ fn write_block(
                 };
                 writeln!(f, "        {place} = {value}")?;
             }
+            StatementKind::Check {
+                check,
+                place,
+                value,
+                expected,
+            } => {
+                let value = NamedOperand {
+                    operand: *value,
+                    names,
+                };
+                let expected = names.ty(*expected);
+                writeln!(f, "        {place} = check {check} {value} as {expected}")?;
+            }
         }
     }
     match block.terminator.as_ref().map(|terminator| &terminator.kind) {
@@ -371,6 +388,22 @@ fn write_block(
             target,
         }) => {
             write!(f, "        {destination} = class {step} {literal}(")?;
+            write_args(f, args, names)?;
+            writeln!(f, ") on_return {target}")
+        }
+        Some(TerminatorKind::PathCall {
+            left,
+            name,
+            args,
+            destination,
+            target,
+            ..
+        }) => {
+            let left = NamedOperand {
+                operand: *left,
+                names,
+            };
+            write!(f, "        {destination} = path_call {left}::{name}(")?;
             write_args(f, args, names)?;
             writeln!(f, ") on_return {target}")
         }

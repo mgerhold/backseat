@@ -241,8 +241,11 @@ const fn intrinsic_type(ty: backseat_ir::Type) -> Type {
         backseat_ir::Type::TokenSequence => Type::TokenSequence,
         backseat_ir::Type::Type => Type::Type,
         // No intrinsic takes or returns a function or a memoized factory
-        // with a fixed signature.
-        backseat_ir::Type::Function(_) | backseat_ir::Type::Memoized(_) => Type::Error,
+        // with a fixed signature, or a value known per call.
+        backseat_ir::Type::Function(_)
+        | backseat_ir::Type::Memoized(_)
+        | backseat_ir::Type::PerCall
+        | backseat_ir::Type::Spliceable => Type::Error,
     }
 }
 

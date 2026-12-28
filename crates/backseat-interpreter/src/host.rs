@@ -202,6 +202,43 @@ pub trait Host {
         Err(unsupported("Memoize"))
     }
 
+    /// Looks up the static function `name` of the type `ty` for the
+    /// terminator
+    /// [`TerminatorKind::PathCall`](backseat_ir::TerminatorKind::PathCall),
+    /// a dependent path call `T::name(…)` (decision 0029 §6–§8; decision
+    /// 0010 §4, amended), and returns the callee's ID. `name_span` is the
+    /// span of the name after `::` and `call` the span of the terminator,
+    /// for the host's diagnostics and for labeling a request into another
+    /// module (decision 0025 §14).
+    ///
+    /// The interpreter then requests the callee's BIR through
+    /// [`function`](Self::function), as for a call, and checks the arguments
+    /// against its parameters itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`HostError`] if the host does not serve the request: a
+    /// type without a static function of that name is refused with
+    /// [`Refusal::Rejected`], for which the host records the diagnostic
+    /// (`E0059`, a static function that does not exist); a lookup that
+    /// closes a cycle is refused with [`Refusal::Cycle`]; a canceled or
+    /// abandoned request stops the evaluation as for other requests. The
+    /// default implementation is a host without dependent paths, which
+    /// refuses with [`Refusal::Internal`].
+    fn static_function(
+        &self,
+        ty: TypeHandle,
+        name: &str,
+        name_span: Option<Span>,
+        call: Option<Span>,
+    ) -> Result<FuncId, HostError> {
+        let _ = (ty, name, name_span, call);
+        Err(Refusal::Internal(
+            "the host does not support the lookup of static functions".to_owned(),
+        )
+        .into())
+    }
+
     /// Serves the intrinsic `on_class_complete` (decision 0026 §3): records
     /// the function `handler` as a hook of the event "class complete" of the
     /// module of the compile-time block whose run this host serves, in the

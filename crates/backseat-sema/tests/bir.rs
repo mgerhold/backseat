@@ -535,10 +535,11 @@ fn token_sequence_constants_resolve_to_their_literals() {
     for (_, function) in program.functions() {
         for (_, block) in function.blocks() {
             for statement in &block.statements {
-                let StatementKind::Assign { value, .. } = &statement.kind;
-                if let backseat_ir::Operand::Constant(backseat_ir::Constant::TokenSequence(
-                    handle,
-                )) = value
+                if let StatementKind::Assign {
+                    value:
+                        backseat_ir::Operand::Constant(backseat_ir::Constant::TokenSequence(handle)),
+                    ..
+                } = &statement.kind
                 {
                     let literal = analyzed.db.token_sequence(*handle).unwrap().unwrap();
                     let ast = analyzed.db.ast();

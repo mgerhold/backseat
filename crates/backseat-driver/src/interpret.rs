@@ -59,7 +59,11 @@ pub(crate) fn failure_message(db: &Database, error: &EvaluationError) -> String 
         EvaluationErrorKind::CallDepthExceeded { limit } => {
             format!("interpreting `main` exceeded the call depth limit of {limit}")
         }
-        kind @ (EvaluationErrorKind::Host(_) | EvaluationErrorKind::Internal(_)) => {
+        kind @ (EvaluationErrorKind::Host(_)
+        | EvaluationErrorKind::Internal(_)
+        | EvaluationErrorKind::Mismatch { .. }
+        | EvaluationErrorKind::PathCallArgumentCount { .. }
+        | EvaluationErrorKind::PathCallArgumentType { .. }) => {
             format!("interpreting `main` failed: {kind}")
         }
     };

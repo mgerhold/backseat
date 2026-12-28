@@ -338,7 +338,10 @@ fn description(error: &EvaluationError) -> String {
             | Refusal::Extern(_),
         )
         | EvaluationErrorKind::StepBudgetExhausted { .. }
-        | EvaluationErrorKind::CallDepthExceeded { .. } => error.to_string(),
+        | EvaluationErrorKind::CallDepthExceeded { .. }
+        | EvaluationErrorKind::Mismatch { .. }
+        | EvaluationErrorKind::PathCallArgumentCount { .. }
+        | EvaluationErrorKind::PathCallArgumentType { .. } => error.to_string(),
     }
 }
 
@@ -2605,8 +2608,13 @@ fn interpret_once(
         // The run is not on the active stack, so a request of the host closes
         // no cycle, and a function on a cycle has no BIR: a cycle error
         // here is a compiler bug.
+        // Sema lowers no check points and no dependent path calls yet
+        // (decision 0029 §16, task 2), so their errors are compiler bugs.
         EvaluationErrorKind::Host(Refusal::Cycle { .. } | Refusal::Internal(_))
-        | EvaluationErrorKind::Internal(_) => {
+        | EvaluationErrorKind::Internal(_)
+        | EvaluationErrorKind::Mismatch { .. }
+        | EvaluationErrorKind::PathCallArgumentCount { .. }
+        | EvaluationErrorKind::PathCallArgumentType { .. } => {
             InterpretError::Internal(EvaluationInternalError::FunctionInterpretation {
                 function,
                 error,
@@ -2839,8 +2847,14 @@ pub(crate) fn run_unit_of(
                     )),
                     None => internal(rejected_without_reason(error)),
                 },
+                // Sema lowers no check points and no dependent path calls
+                // yet (decision 0029 §16, task 2): their errors are compiler
+                // bugs.
                 EvaluationErrorKind::Host(Refusal::Internal(_))
-                | EvaluationErrorKind::Internal(_) => internal(error),
+                | EvaluationErrorKind::Internal(_)
+                | EvaluationErrorKind::Mismatch { .. }
+                | EvaluationErrorKind::PathCallArgumentCount { .. }
+                | EvaluationErrorKind::PathCallArgumentType { .. } => internal(error),
             }
         }
         Err(Stopped::Canceled { .. }) => BlockRunResult::Canceled,
@@ -3016,9 +3030,13 @@ fn failure(
             }
             EvaluationFailure::Failed
         }
-        EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
-            internal(error)
-        }
+        // Sema lowers no check points and no dependent path calls yet
+        // (decision 0029 §16, task 2): their errors are compiler bugs.
+        EvaluationErrorKind::Host(Refusal::Internal(_))
+        | EvaluationErrorKind::Internal(_)
+        | EvaluationErrorKind::Mismatch { .. }
+        | EvaluationErrorKind::PathCallArgumentCount { .. }
+        | EvaluationErrorKind::PathCallArgumentType { .. } => internal(error),
     }
 }
 
@@ -4034,6 +4052,23 @@ impl Host for SemaHost<'_> {
             .map_err(|failure| self.refuse(failure))
     }
 
+    /// The lookup of a static function for a dependent path call (decision
+    /// 0029-parameter-dependent-paths, §6, §8): a placeholder that refuses
+    /// with an internal error, since sema lowers no dependent path calls
+    /// yet; task 2 of decision 0029 §16 serves the lookup.
+    fn static_function(
+        &self,
+        ty: TypeHandle,
+        name: &str,
+        _name_span: Option<Span>,
+        _call: Option<Span>,
+    ) -> Result<FuncId, HostError> {
+        Err(Refusal::Internal(format!(
+            "sema does not look up the static function `{name}` of {ty} yet"
+        ))
+        .into())
+    }
+
     /// Creates the token sequence of an evaluation of a literal with
     /// splices (see [`splice::splice`]) and records why it rejects a
     /// request.
@@ -4310,7 +4345,13 @@ fn failed_miss(
                 return failed((Refusal::Internal(error.kind.to_string()), None), true);
             }
         },
-        EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
+        // Sema lowers no check points and no dependent path calls yet
+        // (decision 0029 §16, task 2): their errors are compiler bugs.
+        EvaluationErrorKind::Host(Refusal::Internal(_))
+        | EvaluationErrorKind::Internal(_)
+        | EvaluationErrorKind::Mismatch { .. }
+        | EvaluationErrorKind::PathCallArgumentCount { .. }
+        | EvaluationErrorKind::PathCallArgumentType { .. } => {
             memos.discard(id);
             return failed((Refusal::Internal(error.kind.to_string()), None), true);
         }
@@ -4695,6 +4736,21 @@ mod tests {
             .filter_map(|diagnostic| diagnostic.code().map(DiagnosticCode::as_str))
             .collect();
         assert_eq!(codes, ["E0041"]);
+    }
+
+    #[test]
+    fn the_lookup_of_static_functions_is_not_served_yet() {
+        // Sema lowers no dependent path calls yet (decision 0029 §16, task
+        // 2), so a lookup is a compiler bug.
+        let db = database(include_str!("../../../examples/comptime-answer.bs"));
+        let host = SemaHost::new(&db, None);
+        assert_eq!(
+            host.static_function(TypeHandle::new(0), "Make", None, None),
+            Err(Refusal::Internal(
+                "sema does not look up the static function `Make` of type0 yet".to_owned()
+            )
+            .into())
+        );
     }
 
     #[test]

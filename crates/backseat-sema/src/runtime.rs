@@ -657,7 +657,9 @@ fn intrinsic_help(
             backseat_ir::Type::I32
             | backseat_ir::Type::Unit
             | backseat_ir::Type::Function(_)
-            | backseat_ir::Type::Memoized(_) => written,
+            | backseat_ir::Type::Memoized(_)
+            | backseat_ir::Type::PerCall
+            | backseat_ir::Type::Spliceable => written,
         }
     };
     format!(

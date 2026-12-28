@@ -197,7 +197,8 @@ fn a_block_injects_spliced_integers_sequences_and_type_names_that_main_calls() {
             TerminatorKind::Return
             | TerminatorKind::Call { .. }
             | TerminatorKind::Intrinsic { .. }
-            | TerminatorKind::Class { .. } => None,
+            | TerminatorKind::Class { .. }
+            | TerminatorKind::PathCall { .. } => None,
         })
         .collect();
     assert_eq!(

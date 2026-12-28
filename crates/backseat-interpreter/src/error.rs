@@ -1,7 +1,7 @@
 //! The structured error of an evaluation.
 
 use backseat_base::Span;
-use backseat_ir::{BlockId, FuncId, Intrinsic, LocalId, Type};
+use backseat_ir::{BlockId, CheckPoint, FuncId, Intrinsic, LocalId, Type};
 
 use crate::host::Refusal;
 use crate::value::Value;
@@ -82,6 +82,47 @@ pub enum EvaluationErrorKind {
         /// The call-depth limit of the policy in use.
         limit: u32,
     },
+    /// The value of a check point does not match its expected type or form
+    /// (decision 0029 §8): an error of the program, which the producer of
+    /// the BIR reports with the static code of the check point, such as
+    /// `E0012` (a type mismatch) or `E0007` (a value where a type was
+    /// expected). The innermost stack entry is the frame of the check.
+    #[error("{check} expected {expected}, found a value of type {found}")]
+    Mismatch {
+        /// The check point of the failed
+        /// [`StatementKind::Check`](backseat_ir::StatementKind::Check).
+        check: CheckPoint,
+        /// The expected type of the check; `Spliceable` for the form "can
+        /// be spliced".
+        expected: Type,
+        /// The type of the value that was checked.
+        found: Type,
+    },
+    /// A path call passes a different number of arguments than the callee
+    /// that the host looked up has parameters (decision 0029 §8): an error
+    /// of the program, reported as `E0010` (a wrong number of arguments).
+    /// The innermost stack entry is the callee that the host looked up,
+    /// with the span of the path call.
+    #[error("the callee takes {expected} arguments, but {found} were passed")]
+    PathCallArgumentCount {
+        /// Number of parameters of the callee.
+        expected: usize,
+        /// Number of passed arguments.
+        found: usize,
+    },
+    /// An argument of a path call does not have the type of the callee's
+    /// parameter (decision 0029 §8): an error of the program, reported as
+    /// `E0012` (a type mismatch). The innermost stack entry is the callee
+    /// that the host looked up, with the span of the path call.
+    #[error("argument {index} has type {found}, but the callee expects {expected}")]
+    PathCallArgumentType {
+        /// Zero-based position of the argument.
+        index: usize,
+        /// Type of the parameter.
+        expected: Type,
+        /// Type of the argument's value.
+        found: Type,
+    },
 }
 
 /// An entry of the frame stack of an [`EvaluationError`].
@@ -136,6 +177,13 @@ pub enum InternalError {
         expected: Type,
         /// Type of the stored value.
         found: Type,
+    },
+    /// The left side of a path call is not a type value (decision 0029
+    /// §8).
+    #[error("the left side of a path call has type {}", .value.ty())]
+    PathCallLeft {
+        /// The value that is not a type.
+        value: Value,
     },
     /// The callee of a call is not a function value.
     #[error("cannot call a value of type {}", .callee.ty())]
@@ -223,6 +271,29 @@ mod tests {
                 EvaluationErrorKind::Host(Refusal::Internal("broken".to_owned())),
                 "internal compiler error: broken",
             ),
+            (
+                EvaluationErrorKind::Mismatch {
+                    check: CheckPoint::new(2),
+                    expected: Type::Type,
+                    found: Type::I32,
+                },
+                "point2 expected Type, found a value of type I32",
+            ),
+            (
+                EvaluationErrorKind::PathCallArgumentCount {
+                    expected: 0,
+                    found: 2,
+                },
+                "the callee takes 0 arguments, but 2 were passed",
+            ),
+            (
+                EvaluationErrorKind::PathCallArgumentType {
+                    index: 1,
+                    expected: Type::I32,
+                    found: Type::Unit,
+                },
+                "argument 1 has type Unit, but the callee expects I32",
+            ),
         ];
         for (kind, text) in cases {
             let error = EvaluationError {
@@ -280,6 +351,12 @@ mod tests {
                 "cannot store a value of type function fn0 in %2 of type I32",
             ),
             (InternalError::MissingBlock { block }, "unknown block bb1"),
+            (
+                InternalError::PathCallLeft {
+                    value: Value::I32(3),
+                },
+                "the left side of a path call has type I32",
+            ),
             (InternalError::MissingLocal { local }, "unknown local %2"),
             (
                 InternalError::MissingTerminator { block },

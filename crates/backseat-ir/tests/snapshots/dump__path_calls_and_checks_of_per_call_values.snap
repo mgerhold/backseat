@@ -1,0 +1,22 @@
+---
+source: crates/backseat-ir/tests/dump.rs
+expression: program.dump()
+---
+function fn0 Wrap(%1: Type) ~> TokenSequence {
+    local %0: TokenSequence // return place
+    local %1: Type // parameter T
+    local %2: PerCall
+    local %3: PerCall
+    local %4: Type
+    local %5: Spliceable
+    bb0:
+        %2 = path_call copy %1::size() on_return bb1
+    bb1:
+        %3 = path_call copy %1::Make(copy %2, const 1: I32) on_return bb2
+    bb2:
+        %4 = check point0 copy %3 as Type
+        %5 = check point1 copy %3 as Spliceable
+        %0 = splice literal0(copy %4, copy %5) on_return bb3
+    bb3:
+        return
+}

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use backseat_base::Span;
 use backseat_ir::{
     BlockId, ClassLiteral, ClassStep, Constant, FuncId, Function, Intrinsic, LocalId, Operand,
-    Place, SpliceLiteral, StatementKind, TerminatorKind,
+    Place, SpliceLiteral, StatementKind, TerminatorKind, Type,
 };
 
 use crate::error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError, Stopped};
@@ -211,12 +211,7 @@ impl Evaluator<'_> {
             .block(block_id)
             .ok_or(InternalError::MissingBlock { block: block_id })?;
         if let Some(statement) = block.statements.get(self.current.statement) {
-            match &statement.kind {
-                StatementKind::Assign { place, value } => {
-                    let value = self.current.operand(*value)?;
-                    self.current.store(place.local(), value)?;
-                }
-            }
+            self.statement(&statement.kind)?;
             self.current.statement += 1;
             return Ok(None);
         }
@@ -232,26 +227,39 @@ impl Evaluator<'_> {
                 destination,
                 target,
             } => {
-                let frame = self.callee_frame(*callee, args, terminator.span)?;
-                let caller = mem::replace(&mut self.current, frame);
-                self.callers.push(Suspended {
-                    frame: caller,
-                    destination: *destination,
-                    target: *target,
-                });
+                // The frame is entered from here, so that a nested
+                // evaluation that the host starts for the callee adds as
+                // few Rust frames as possible.
+                let callee = self.callee(*callee)?;
+                let frame = self.enter(callee, args, terminator.span, false)?;
+                self.push(frame, *destination, *target);
                 Ok(None)
             }
+            TerminatorKind::PathCall {
+                left,
+                name,
+                name_span,
+                args,
+                destination,
+                target,
+            } => self.path_call(
+                (*left, name, *name_span),
+                args,
+                terminator.span,
+                (*destination, *target),
+            ),
+            // The other terminators are executed by methods of their own, so
+            // that their locals do not enlarge the Rust frame of this method,
+            // which a nested evaluation started by the host stacks once per
+            // level.
             TerminatorKind::Intrinsic {
                 intrinsic,
                 args,
                 destination,
                 target,
             } => {
-                let value = self.intrinsic(*intrinsic, args, terminator.span)?;
-                self.current.store(destination.local(), value)?;
-                self.current.block = *target;
-                self.current.statement = 0;
-                Ok(None)
+                let value = self.intrinsic(*intrinsic, args, terminator.span);
+                self.continue_with(value, *destination, *target)
             }
             TerminatorKind::Splice {
                 literal,
@@ -259,11 +267,8 @@ impl Evaluator<'_> {
                 destination,
                 target,
             } => {
-                let value = self.splice(*literal, args, terminator.span)?;
-                self.current.store(destination.local(), value)?;
-                self.current.block = *target;
-                self.current.statement = 0;
-                Ok(None)
+                let value = self.splice(*literal, args, terminator.span);
+                self.continue_with(value, *destination, *target)
             }
             TerminatorKind::Class {
                 literal,
@@ -272,13 +277,75 @@ impl Evaluator<'_> {
                 destination,
                 target,
             } => {
-                let value = self.class(*literal, *step, args, terminator.span)?;
-                self.current.store(destination.local(), value)?;
-                self.current.block = *target;
-                self.current.statement = 0;
-                Ok(None)
+                let value = self.class(*literal, *step, args, terminator.span);
+                self.continue_with(value, *destination, *target)
             }
         }
+    }
+
+    /// Continues after a terminator that pushes no frame and produced
+    /// `value`: stores it in `destination` and continues at the start of
+    /// `target`.
+    fn continue_with(
+        &mut self,
+        value: Result<Value, Failure>,
+        destination: Place,
+        target: BlockId,
+    ) -> Result<Option<Value>, Failure> {
+        self.current.store(destination.local(), value?)?;
+        self.current.block = target;
+        self.current.statement = 0;
+        Ok(None)
+    }
+
+    /// Executes the statement `statement` of the current frame. A method of
+    /// its own, so that its locals do not enlarge the Rust frame of
+    /// [`step`](Self::step), which a nested evaluation started by the host
+    /// stacks once per level.
+    fn statement(&mut self, statement: &StatementKind) -> Result<(), Failure> {
+        match statement {
+            StatementKind::Assign { place, value } => {
+                let value = self.current.operand(*value)?;
+                self.current.store(place.local(), value)?;
+            }
+            // The value keeps its type, so comparing it needs no host
+            // (decision 0029 §8), as for `same_type` (decision 0021 §1).
+            StatementKind::Check {
+                check,
+                place,
+                value,
+                expected,
+            } => {
+                let value = self.current.operand(*value)?;
+                if !expected.holds(value.ty()) {
+                    return Err(EvaluationErrorKind::Mismatch {
+                        check: *check,
+                        expected: *expected,
+                        found: value.ty(),
+                    }
+                    .into());
+                }
+                self.current.store(place.local(), value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Executes the dependent path call `left::name(args)` by the path call
+    /// terminator with `span`, whose name has `name_span` (decision 0029
+    /// §8): looks the callee up, enters it and suspends the current frame
+    /// with `destination` and `target`.
+    fn path_call(
+        &mut self,
+        (left, name, name_span): (Operand, &str, Option<Span>),
+        args: &[Operand],
+        span: Option<Span>,
+        (destination, target): (Place, BlockId),
+    ) -> Result<Option<Value>, Failure> {
+        let callee = self.look_up(left, name, name_span, span)?;
+        let frame = self.enter(callee, args, span, true)?;
+        self.push(frame, destination, target);
+        Ok(None)
     }
 
     /// Executes the step `step` of the creation of a type by the class
@@ -478,15 +545,20 @@ impl Evaluator<'_> {
         Ok(None)
     }
 
-    /// Prepares the call of `callee` with `args` by the call terminator
-    /// with `span`: checks that one more frame stays within the call-depth
-    /// limit, obtains the callee from the host and returns its new frame.
-    fn callee_frame(
-        &self,
-        callee: Operand,
-        args: &[Operand],
-        span: Option<Span>,
-    ) -> Result<Frame, Failure> {
+    /// Suspends the current frame at its call terminator, with the
+    /// terminator's `destination` and `target`, and continues in `frame`,
+    /// the callee's.
+    fn push(&mut self, frame: Frame, destination: Place, target: BlockId) {
+        let caller = mem::replace(&mut self.current, frame);
+        self.callers.push(Suspended {
+            frame: caller,
+            destination,
+            target,
+        });
+    }
+
+    /// The function that the callee operand `callee` of a call refers to.
+    fn callee(&self, callee: Operand) -> Result<FuncId, Failure> {
         let callee = match self.current.operand(callee)? {
             Value::Function(callee) => callee,
             value @ (Value::I32(_)
@@ -497,6 +569,60 @@ impl Evaluator<'_> {
                 return Err(InternalError::NotAFunction { callee: value }.into());
             }
         };
+        Ok(callee)
+    }
+
+    /// The callee of the dependent path call `left::name(…)` by the path
+    /// call terminator with `span` (decision 0029 §8): the host looks up
+    /// the static function `name` of the type `left`, whose name has
+    /// `name_span`. The caller then enters it like a call, except that a
+    /// wrong argument count or argument type is an error of the program.
+    ///
+    /// The lookup is part of the terminator's step and pushes no frame; if
+    /// the host refuses it, the innermost stack entry has no function and
+    /// the span of the terminator, as for an intrinsic. Every later failure
+    /// names the callee, as for a call.
+    fn look_up(
+        &self,
+        left: Operand,
+        name: &str,
+        name_span: Option<Span>,
+        span: Option<Span>,
+    ) -> Result<FuncId, Failure> {
+        let ty = match self.current.operand(left)? {
+            Value::Type(ty) => ty,
+            value @ (Value::I32(_)
+            | Value::Unit
+            | Value::TokenSequence(_)
+            | Value::Function(_)
+            | Value::Memoized(_)) => {
+                return Err(InternalError::PathCallLeft { value }.into());
+            }
+        };
+        self.host
+            .static_function(ty, name, name_span, span)
+            .map_err(|error| Failure {
+                halt: halt(error),
+                call: Some(FrameInfo {
+                    function: None,
+                    call_span: span,
+                }),
+            })
+    }
+
+    /// Enters `callee` with `args` by the call terminator with `span`:
+    /// checks that one more frame stays within the call-depth limit, obtains
+    /// the callee from the host and returns its new frame. For a path call
+    /// (`path_call`), a wrong argument count or argument type is an error
+    /// of the program (decision 0029 §8); for every other call, it is an
+    /// internal error (decision 0010 §8).
+    fn enter(
+        &self,
+        callee: FuncId,
+        args: &[Operand],
+        span: Option<Span>,
+        path_call: bool,
+    ) -> Result<Frame, Failure> {
         let at_call = |halt| Failure {
             halt,
             call: Some(FrameInfo {
@@ -518,10 +644,13 @@ impl Evaluator<'_> {
             .host
             .function(callee)
             .map_err(|error| at_call(halt(error)))?;
-        let args = args
+        let args: Vec<Value> = args
             .iter()
             .map(|&arg| self.current.operand(arg))
             .collect::<Result<_, _>>()?;
+        if path_call {
+            check_arguments(&function, &args).map_err(|kind| at_call(Halt::Failed(kind)))?;
+        }
         Frame::new(function, Some(callee), span, args)
             .map_err(|error| at_call(Halt::Failed(EvaluationErrorKind::Internal(error))))
     }
@@ -567,14 +696,16 @@ impl Frame {
         }
     }
 
-    /// Stores `value` in `local`, which must have the value's type.
+    /// Stores `value` in `local`, which must have the value's type, or a
+    /// type of values known per call that [holds](Type::holds) it; the value
+    /// keeps its type.
     fn store(&mut self, local: LocalId, value: Value) -> Result<(), InternalError> {
         let expected = self
             .function
             .local(local)
             .ok_or(InternalError::MissingLocal { local })?
             .ty();
-        if expected != value.ty() {
+        if !expected.holds(value.ty()) {
             return Err(InternalError::TypeMismatch {
                 local,
                 expected,
@@ -610,6 +741,30 @@ impl Frame {
             .and_then(|index| self.locals.get_mut(index))
             .ok_or(InternalError::MissingLocal { local })
     }
+}
+
+/// Checks the values `args` of the arguments of a path call against the
+/// parameters of its callee `function` (decision 0029 §8):
+/// returns the error of the program for a wrong argument count or the first
+/// argument whose type differs from its parameter's.
+fn check_arguments(function: &Function, args: &[Value]) -> Result<(), EvaluationErrorKind> {
+    let params: Vec<Type> = function.param_types().collect();
+    if params.len() != args.len() {
+        return Err(EvaluationErrorKind::PathCallArgumentCount {
+            expected: params.len(),
+            found: args.len(),
+        });
+    }
+    for (index, (expected, arg)) in iter::zip(params, args).enumerate() {
+        if !expected.holds(arg.ty()) {
+            return Err(EvaluationErrorKind::PathCallArgumentType {
+                index,
+                expected,
+                found: arg.ty(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// How the evaluation stops when the host does not serve a request with

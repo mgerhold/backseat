@@ -64,7 +64,8 @@ fn callees(function: &Function) -> Vec<FuncId> {
             | TerminatorKind::Call { .. }
             | TerminatorKind::Intrinsic { .. }
             | TerminatorKind::Splice { .. }
-            | TerminatorKind::Class { .. } => None,
+            | TerminatorKind::Class { .. }
+            | TerminatorKind::PathCall { .. } => None,
         })
         .collect()
 }

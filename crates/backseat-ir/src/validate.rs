@@ -10,7 +10,7 @@ use crate::id::{BlockId, FuncId, LocalId};
 use crate::instruction::{Operand, Place, StatementKind, TerminatorKind};
 use crate::intrinsic::Intrinsic;
 use crate::program::{Function, LocalDecl, Program, Signature, position};
-use crate::ty::{ClassLiteral, ClassStep, Constant, SpliceLiteral, Type};
+use crate::ty::{CheckPoint, ClassLiteral, ClassStep, Constant, SpliceLiteral, Type};
 
 /// Position of an instruction within a basic block.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -223,6 +223,82 @@ pub enum ValidationError {
         /// Type of the first value that is not a `Type`, if there is one.
         found: Option<Type>,
     },
+    /// An operand of a type of values known per call (decision
+    /// 0029-parameter-dependent-paths, §8) is used where that type is not
+    /// allowed: an operand of type `PerCall` is allowed only as the operand
+    /// of a check and as an argument of a path call, an operand of type
+    /// `Spliceable` only as a value of a splice, and either in an assignment
+    /// to a local of its own type.
+    #[error("{location}: {}", per_call_message(*.found))]
+    PerCallOperand {
+        /// The instruction using the operand.
+        location: Location,
+        /// Type of the operand, `PerCall` or `Spliceable`.
+        found: Type,
+    },
+    /// A parameter or the return type of a function or an extern function
+    /// has a type of values known per call, `PerCall` or `Spliceable`
+    /// (decision 0029-parameter-dependent-paths, §8): such values exist
+    /// only in the body that looks them up.
+    #[error("{function}: a signature cannot have the type {found}")]
+    PerCallSignature {
+        /// The function whose signature has the type.
+        function: FuncId,
+        /// The type, `PerCall` or `Spliceable`.
+        found: Type,
+    },
+    /// The operand of a check is not of type `PerCall`, or the check
+    /// expects the type `PerCall` (decision
+    /// 0029-parameter-dependent-paths, §8).
+    #[error(
+        "{location}: {check} checks a value of type {found} as {expected}, but it checks only per-call values as another type"
+    )]
+    CheckOperand {
+        /// The check.
+        location: Location,
+        /// The check point of the check.
+        check: CheckPoint,
+        /// Type of the checked operand.
+        found: Type,
+        /// The expected type of the check.
+        expected: Type,
+    },
+    /// The left operand of a path call is not of type `Type` (decision
+    /// 0029-parameter-dependent-paths, §8).
+    #[error("{location}: the left side of the path call of `{name}` has type {found}, not Type")]
+    PathCallLeft {
+        /// The path call.
+        location: Location,
+        /// The name after `::`.
+        name: String,
+        /// Type of the left operand.
+        found: Type,
+    },
+}
+
+/// The message of [`ValidationError::PerCallOperand`] for an operand of
+/// type `found`.
+fn per_call_message(found: Type) -> String {
+    let allowed = if found == Type::Spliceable {
+        "a splice"
+    } else {
+        "a check or a path call"
+    };
+    format!(
+        "an operand of type {found} can only be used by {allowed} or assigned to a local of type {found}"
+    )
+}
+
+/// Which type of values known per call a use of an operand accepts
+/// (decision 0029-parameter-dependent-paths, §8).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Accepts {
+    /// Neither `PerCall` nor `Spliceable`.
+    Neither,
+    /// `PerCall`: the operand of a check, an argument of a path call.
+    PerCall,
+    /// `Spliceable`: a value of a splice.
+    Spliceable,
 }
 
 impl Program {
@@ -245,8 +321,19 @@ impl Program {
     ///   an `I32` and that returns `Type`, then one argument per parameter
     ///   of the factory, and stores a `Type`.
     /// - The values of a splice terminator are each an `I32`, a
-    ///   `TokenSequence` or a `Type`, and its destination is a
-    ///   `TokenSequence`.
+    ///   `TokenSequence`, a `Type` or a `Spliceable`, and its destination is
+    ///   a `TokenSequence`.
+    /// - The types of values known per call (decision
+    ///   0029-parameter-dependent-paths, §8): an operand of type `PerCall`
+    ///   is used only as the operand of a check, as an argument of a path
+    ///   call and in assignments to `PerCall` locals; an operand of type
+    ///   `Spliceable` only as a value of a splice and in assignments to
+    ///   `Spliceable` locals. No signature has either type.
+    /// - A check takes an operand of type `PerCall`, expects any other type
+    ///   (`Spliceable` for the form "can be spliced") and stores in a place
+    ///   of the expected type. The left operand of a path call has the type
+    ///   `Type`, and its destination the type `PerCall`; its arguments are
+    ///   checked when it runs, not here.
     ///
     /// # Errors
     ///
@@ -256,6 +343,9 @@ impl Program {
         let mut validator = Validator::new(Callees::Program(self));
         for (id, function) in self.functions() {
             validator.function(id, function);
+        }
+        for (id, function) in self.extern_functions() {
+            validator.signature(id, function.signature());
         }
         validator.finish()
     }
@@ -365,8 +455,22 @@ impl<'a> Validator<'a> {
         }
     }
 
+    /// Validates that the signature `signature` of the function `id` has
+    /// no type of values known per call.
+    fn signature(&mut self, id: FuncId, signature: &Signature) {
+        for &found in signature.params().iter().chain([&signature.return_type()]) {
+            if found.is_per_call() {
+                self.errors.push(ValidationError::PerCallSignature {
+                    function: id,
+                    found,
+                });
+            }
+        }
+    }
+
     /// Validates the function `function` with ID `id`.
     fn function(&mut self, id: FuncId, function: &Function) {
+        self.signature(id, &function.signature());
         if function.block(BlockId::ENTRY).is_none() {
             self.errors
                 .push(ValidationError::MissingEntryBlock { function: id });
@@ -383,6 +487,12 @@ impl<'a> Validator<'a> {
                         let value_type = self.operand(function, location, *value);
                         self.store(function, location, *place, value_type);
                     }
+                    StatementKind::Check {
+                        check,
+                        place,
+                        value,
+                        expected,
+                    } => self.check(function, location, (*check, *expected), *value, *place),
                 }
             }
             let Some(terminator) = &block.terminator else {
@@ -436,8 +546,67 @@ impl<'a> Validator<'a> {
                     self.class(function, location, (*literal, *step), args, *destination);
                     self.target(function, location, *target);
                 }
+                TerminatorKind::PathCall {
+                    left,
+                    name,
+                    args,
+                    destination,
+                    target,
+                    ..
+                } => {
+                    self.path_call(function, location, (*left, name), args, *destination);
+                    self.target(function, location, *target);
+                }
             }
         }
+    }
+
+    /// Validates the check of the check point `check` that compares the
+    /// per-call `value` with `expected` and stores it in `place`.
+    fn check(
+        &mut self,
+        function: &Function,
+        location: Location,
+        (check, expected): (CheckPoint, Type),
+        value: Operand,
+        place: Place,
+    ) {
+        if let Some(found) = self.used(function, location, value, Accepts::PerCall)
+            && (found != Type::PerCall || expected == Type::PerCall)
+        {
+            self.errors.push(ValidationError::CheckOperand {
+                location,
+                check,
+                found,
+                expected,
+            });
+        }
+        self.store(function, location, place, Some(expected));
+    }
+
+    /// Validates the path call `left::name(args)` whose per-call result is
+    /// stored in `destination`.
+    fn path_call(
+        &mut self,
+        function: &Function,
+        location: Location,
+        (left, name): (Operand, &str),
+        args: &[Operand],
+        destination: Place,
+    ) {
+        if let Some(found) = self.used(function, location, left, Accepts::Neither)
+            && found != Type::Type
+        {
+            self.errors.push(ValidationError::PathCallLeft {
+                location,
+                name: name.to_owned(),
+                found,
+            });
+        }
+        for arg in args {
+            self.used(function, location, *arg, Accepts::PerCall);
+        }
+        self.store(function, location, destination, Some(Type::PerCall));
     }
 
     /// Validates that the block `target` of the terminator at `location`
@@ -460,8 +629,11 @@ impl<'a> Validator<'a> {
         destination: Place,
     ) {
         for (index, arg) in args.iter().enumerate() {
-            if let Some(found) = self.operand(function, location, *arg)
-                && !matches!(found, Type::I32 | Type::TokenSequence | Type::Type)
+            if let Some(found) = self.used(function, location, *arg, Accepts::Spliceable)
+                && !matches!(
+                    found,
+                    Type::I32 | Type::TokenSequence | Type::Type | Type::Spliceable
+                )
             {
                 self.errors.push(ValidationError::SpliceValueType {
                     location,
@@ -486,7 +658,7 @@ impl<'a> Validator<'a> {
     ) {
         let types: Vec<Option<Type>> = args
             .iter()
-            .map(|arg| self.operand(function, location, *arg))
+            .map(|arg| self.used(function, location, *arg, Accepts::Neither))
             .collect();
         let found = types
             .iter()
@@ -529,7 +701,7 @@ impl<'a> Validator<'a> {
         }
         let arg_types: Vec<Option<Type>> = args
             .iter()
-            .map(|arg| self.operand(function, location, *arg))
+            .map(|arg| self.used(function, location, *arg, Accepts::Neither))
             .collect();
         let param_types = intrinsic.params();
         if param_types.len() == arg_types.len() {
@@ -576,7 +748,7 @@ impl<'a> Validator<'a> {
     ) {
         let arg_types: Vec<Option<Type>> = args
             .iter()
-            .map(|arg| self.operand(function, location, *arg))
+            .map(|arg| self.used(function, location, *arg, Accepts::Neither))
             .collect();
         let factory = match args.first() {
             Some(&Operand::Constant(Constant::Function(factory))) => Some(factory),
@@ -617,7 +789,7 @@ impl<'a> Validator<'a> {
     ) {
         let arg_types: Vec<Option<Type>> = args
             .iter()
-            .map(|arg| self.operand(function, location, *arg))
+            .map(|arg| self.used(function, location, *arg, Accepts::Neither))
             .collect();
         if !matches!(args, [Operand::Constant(Constant::Function(_))]) {
             self.errors.push(ValidationError::HookHandler {
@@ -671,10 +843,10 @@ impl<'a> Validator<'a> {
         args: &[Operand],
         destination: Place,
     ) {
-        let callee_type = self.operand(function, location, callee);
+        let callee_type = self.used(function, location, callee, Accepts::Neither);
         let arg_types: Vec<Option<Type>> = args
             .iter()
-            .map(|arg| self.operand(function, location, *arg))
+            .map(|arg| self.used(function, location, *arg, Accepts::Neither))
             .collect();
         let callee = match callee_type {
             Some(Type::Function(callee)) => callee,
@@ -688,7 +860,9 @@ impl<'a> Validator<'a> {
                 | Type::Unit
                 | Type::TokenSequence
                 | Type::Type
-                | Type::Memoized(_)),
+                | Type::Memoized(_)
+                | Type::PerCall
+                | Type::Spliceable),
             ) => {
                 self.errors.push(ValidationError::NotCallable {
                     location,
@@ -742,6 +916,38 @@ impl<'a> Validator<'a> {
             ) => {}
         }
         operand.ty(function)
+    }
+
+    /// Validates `operand` of an instruction of `function` like
+    /// [`operand`](Self::operand), for a use that accepts the types of
+    /// values known per call that `accepts` names. An operand of another of
+    /// these types is reported and has no type then, so that the use does
+    /// not report it again.
+    fn used(
+        &mut self,
+        function: &Function,
+        location: Location,
+        operand: Operand,
+        accepts: Accepts,
+    ) -> Option<Type> {
+        let found = self.operand(function, location, operand)?;
+        let accepted = match found {
+            Type::PerCall => accepts == Accepts::PerCall,
+            Type::Spliceable => accepts == Accepts::Spliceable,
+            Type::I32
+            | Type::Unit
+            | Type::TokenSequence
+            | Type::Type
+            | Type::Function(_)
+            | Type::Memoized(_) => true,
+        };
+        if accepted {
+            Some(found)
+        } else {
+            self.errors
+                .push(ValidationError::PerCallOperand { location, found });
+            None
+        }
     }
 
     /// Validates storing a value of type `value_type` in `place`; a value
@@ -2152,6 +2358,456 @@ mod tests {
                     callee_type: Type::Memoized(FuncId::new(3)),
                 },
             ]
+        );
+    }
+
+    /// The locals of the function `fn1` of [`per_call_program`].
+    mod per_call {
+        use crate::id::LocalId;
+
+        /// `%1: Type`.
+        pub(super) const TYPE: LocalId = LocalId::new(1);
+        /// `%2: PerCall`.
+        pub(super) const PER_CALL: LocalId = LocalId::new(2);
+        /// `%3: PerCall`.
+        pub(super) const OTHER_PER_CALL: LocalId = LocalId::new(3);
+        /// `%4: Spliceable`.
+        pub(super) const SPLICEABLE: LocalId = LocalId::new(4);
+        /// `%5: Spliceable`.
+        pub(super) const OTHER_SPLICEABLE: LocalId = LocalId::new(5);
+        /// `%6: I32`.
+        pub(super) const NUMBER: LocalId = LocalId::new(6);
+        /// `%7: Type`.
+        pub(super) const OTHER_TYPE: LocalId = LocalId::new(7);
+        /// `%8: TokenSequence`.
+        pub(super) const TOKENS: LocalId = LocalId::new(8);
+    }
+
+    use per_call::{
+        NUMBER, OTHER_PER_CALL, OTHER_SPLICEABLE, OTHER_TYPE, PER_CALL, SPLICEABLE, TOKENS, TYPE,
+    };
+
+    /// A program of a callee `fn0 callee(%1: I32) ~> I32` and a function
+    /// `fn1` returning `I32` with the locals of [`per_call`], whose blocks
+    /// are `blocks`, each its statements and terminator, followed by a
+    /// block that returns.
+    fn per_call_program(blocks: Vec<(Vec<Statement>, Terminator)>) -> Program {
+        let mut program = Program::new();
+        program
+            .add_function(function(
+                &[Type::I32],
+                vec![assign_one(LocalId::RETURN_PLACE)],
+                Terminator::return_(),
+            ))
+            .unwrap();
+        let mut f = Function::new("f", [], Type::I32).unwrap();
+        for ty in [
+            Type::Type,
+            Type::PerCall,
+            Type::PerCall,
+            Type::Spliceable,
+            Type::Spliceable,
+            Type::I32,
+            Type::Type,
+            Type::TokenSequence,
+        ] {
+            f.add_local(ty).unwrap();
+        }
+        for (statements, terminator) in blocks {
+            f.add_block(BasicBlock::with_terminator(statements, terminator))
+                .unwrap();
+        }
+        f.add_block(BasicBlock::with_terminator(
+            vec![assign_one(LocalId::RETURN_PLACE)],
+            Terminator::return_(),
+        ))
+        .unwrap();
+        program.add_function(f).unwrap();
+        program
+    }
+
+    /// The errors of [`per_call_program`] with one block of `statements`
+    /// and `terminator`.
+    fn per_call_errors(statements: Vec<Statement>, terminator: Terminator) -> Vec<ValidationError> {
+        errors(&per_call_program(vec![(statements, terminator)]))
+    }
+
+    /// A jump to `bb1`: a call of `fn0` with `const 1: I32` into `%6`.
+    fn next() -> Terminator {
+        call_fn0(vec![Constant::I32(1).into()], NUMBER)
+    }
+
+    /// The copy of `local`.
+    fn copy(local: LocalId) -> Operand {
+        Operand::Copy(local.into())
+    }
+
+    /// The location of the statement at `index` in `fn1`, `bb0`.
+    const fn at(index: usize) -> Location {
+        Location {
+            function: FuncId::new(1),
+            block: BlockId::ENTRY,
+            position: Position::Statement(index),
+        }
+    }
+
+    /// `destination = path_call copy %1::Make(args) on_return bb1`.
+    fn path_call(args: Vec<Operand>, destination: LocalId) -> Terminator {
+        Terminator::path_call(
+            copy(TYPE),
+            "Make",
+            args,
+            destination.into(),
+            BlockId::new(1),
+        )
+    }
+
+    /// `place = check point0 value as expected`.
+    fn check(place: LocalId, value: Operand, expected: Type) -> Statement {
+        Statement::check(CheckPoint::new(0), place.into(), value, expected)
+    }
+
+    #[test]
+    fn per_call_values_pass_through_path_calls_checks_and_splices() {
+        let program = per_call_program(vec![
+            (
+                vec![Statement::assign(
+                    TYPE.into(),
+                    Constant::Type(TypeHandle::new(0)).into(),
+                )],
+                // A per-call argument and a constant one.
+                path_call(
+                    vec![copy(OTHER_PER_CALL), Constant::I32(1).into()],
+                    PER_CALL,
+                ),
+            ),
+            (
+                vec![
+                    // Assignments between per-call and between spliceable
+                    // locals.
+                    Statement::assign(OTHER_PER_CALL.into(), copy(PER_CALL)),
+                    check(OTHER_TYPE, copy(OTHER_PER_CALL), Type::Type),
+                    check(NUMBER, copy(PER_CALL), Type::I32),
+                    check(SPLICEABLE, copy(PER_CALL), Type::Spliceable),
+                    Statement::assign(OTHER_SPLICEABLE.into(), copy(SPLICEABLE)),
+                ],
+                Terminator::splice(
+                    SpliceLiteral::new(0),
+                    vec![copy(OTHER_SPLICEABLE), Constant::I32(1).into()],
+                    TOKENS.into(),
+                    BlockId::new(2),
+                ),
+            ),
+        ]);
+        assert_eq!(program.validate(), Ok(()));
+    }
+
+    #[test]
+    fn per_call_operands_are_rejected_outside_checks_and_path_calls() {
+        let rejected = |location, found| ValidationError::PerCallOperand { location, found };
+        // An argument of a call.
+        assert_eq!(
+            per_call_errors(Vec::new(), call_fn0(vec![copy(PER_CALL)], NUMBER)),
+            [rejected(CALL, Type::PerCall)]
+        );
+        // A callee.
+        let call = Terminator::new(TerminatorKind::Call {
+            callee: copy(PER_CALL),
+            args: Vec::new(),
+            destination: NUMBER.into(),
+            target: BlockId::new(1),
+        });
+        assert_eq!(
+            per_call_errors(Vec::new(), call),
+            [rejected(CALL, Type::PerCall)]
+        );
+        // An argument of an intrinsic.
+        let intrinsic = Terminator::intrinsic(
+            Intrinsic::FieldCount,
+            vec![copy(PER_CALL)],
+            NUMBER.into(),
+            BlockId::new(1),
+        );
+        assert_eq!(
+            per_call_errors(Vec::new(), intrinsic),
+            [rejected(CALL, Type::PerCall)]
+        );
+        // A value of a splice.
+        let splice = Terminator::splice(
+            SpliceLiteral::new(0),
+            vec![copy(PER_CALL)],
+            TOKENS.into(),
+            BlockId::new(1),
+        );
+        assert_eq!(
+            per_call_errors(Vec::new(), splice),
+            [rejected(CALL, Type::PerCall)]
+        );
+        // A value of a class step.
+        let class = Terminator::class(
+            ClassLiteral::new(0),
+            ClassStep::Member(0),
+            vec![copy(TYPE), copy(PER_CALL)],
+            TYPE.into(),
+            BlockId::new(1),
+        );
+        assert_eq!(
+            per_call_errors(Vec::new(), class),
+            [rejected(CALL, Type::PerCall)]
+        );
+        // The left side of a path call.
+        let path_call = Terminator::path_call(
+            copy(PER_CALL),
+            "Make",
+            Vec::new(),
+            OTHER_PER_CALL.into(),
+            BlockId::new(1),
+        );
+        let found = per_call_errors(Vec::new(), path_call);
+        assert_eq!(found, [rejected(CALL, Type::PerCall)]);
+        assert_eq!(
+            found[0].to_string(),
+            "fn1, bb0, terminator: an operand of type PerCall can only be used by a check or a \
+             path call or assigned to a local of type PerCall"
+        );
+        // An assignment to a local of another type, and a constant
+        // assigned to a per-call local.
+        assert_eq!(
+            per_call_errors(
+                vec![
+                    Statement::assign(NUMBER.into(), copy(PER_CALL)),
+                    Statement::assign(PER_CALL.into(), Constant::I32(1).into()),
+                    Statement::assign(PER_CALL.into(), copy(SPLICEABLE)),
+                ],
+                next(),
+            ),
+            [
+                ValidationError::AssignmentTypeMismatch {
+                    location: at(0),
+                    place: NUMBER.into(),
+                    place_type: Type::I32,
+                    value_type: Type::PerCall,
+                },
+                ValidationError::AssignmentTypeMismatch {
+                    location: at(1),
+                    place: PER_CALL.into(),
+                    place_type: Type::PerCall,
+                    value_type: Type::I32,
+                },
+                ValidationError::AssignmentTypeMismatch {
+                    location: at(2),
+                    place: PER_CALL.into(),
+                    place_type: Type::PerCall,
+                    value_type: Type::Spliceable,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn spliceable_operands_are_rejected_outside_splices() {
+        let rejected = |location, found| ValidationError::PerCallOperand { location, found };
+        // An argument of a call.
+        let found = per_call_errors(Vec::new(), call_fn0(vec![copy(SPLICEABLE)], NUMBER));
+        assert_eq!(found, [rejected(CALL, Type::Spliceable)]);
+        assert_eq!(
+            found[0].to_string(),
+            "fn1, bb0, terminator: an operand of type Spliceable can only be used by a splice \
+             or assigned to a local of type Spliceable"
+        );
+        // An argument of a path call.
+        assert_eq!(
+            per_call_errors(Vec::new(), path_call(vec![copy(SPLICEABLE)], PER_CALL)),
+            [rejected(CALL, Type::Spliceable)]
+        );
+        // The operand of a check.
+        assert_eq!(
+            per_call_errors(vec![check(TYPE, copy(SPLICEABLE), Type::Type)], next()),
+            [rejected(at(0), Type::Spliceable)]
+        );
+        // An assignment to a local of another type.
+        assert_eq!(
+            per_call_errors(
+                vec![Statement::assign(NUMBER.into(), copy(SPLICEABLE))],
+                next()
+            ),
+            [ValidationError::AssignmentTypeMismatch {
+                location: at(0),
+                place: NUMBER.into(),
+                place_type: Type::I32,
+                value_type: Type::Spliceable,
+            }]
+        );
+    }
+
+    #[test]
+    fn checks_take_a_per_call_operand_and_store_the_expected_type() {
+        // An operand that is not per-call.
+        let found = per_call_errors(vec![check(OTHER_TYPE, copy(TYPE), Type::Type)], next());
+        assert_eq!(
+            found,
+            [ValidationError::CheckOperand {
+                location: at(0),
+                check: CheckPoint::new(0),
+                found: Type::Type,
+                expected: Type::Type,
+            }]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            "fn1, bb0, statement 0: point0 checks a value of type Type as Type, but it checks \
+             only per-call values as another type"
+        );
+        // A check that expects the per-call type.
+        assert_eq!(
+            per_call_errors(
+                vec![check(OTHER_PER_CALL, copy(PER_CALL), Type::PerCall)],
+                next()
+            ),
+            [ValidationError::CheckOperand {
+                location: at(0),
+                check: CheckPoint::new(0),
+                found: Type::PerCall,
+                expected: Type::PerCall,
+            }]
+        );
+        // A destination of another type than the expected one, for a type
+        // and for the form "can be spliced".
+        assert_eq!(
+            per_call_errors(
+                vec![
+                    check(NUMBER, copy(PER_CALL), Type::Type),
+                    check(OTHER_TYPE, copy(PER_CALL), Type::Spliceable),
+                ],
+                next()
+            ),
+            [
+                ValidationError::AssignmentTypeMismatch {
+                    location: at(0),
+                    place: NUMBER.into(),
+                    place_type: Type::I32,
+                    value_type: Type::Type,
+                },
+                ValidationError::AssignmentTypeMismatch {
+                    location: at(1),
+                    place: OTHER_TYPE.into(),
+                    place_type: Type::Type,
+                    value_type: Type::Spliceable,
+                },
+            ]
+        );
+        // An unknown operand is reported once.
+        assert_eq!(
+            per_call_errors(
+                vec![check(NUMBER, copy(LocalId::new(9)), Type::I32)],
+                next()
+            ),
+            [ValidationError::UnknownLocal {
+                location: at(0),
+                local: LocalId::new(9),
+            }]
+        );
+    }
+
+    #[test]
+    fn path_calls_take_a_type_and_store_a_per_call_value() {
+        // A left side that is not a type.
+        let path_call_of = |left: Operand, destination: LocalId| {
+            Terminator::path_call(
+                left,
+                "Make",
+                Vec::new(),
+                destination.into(),
+                BlockId::new(1),
+            )
+        };
+        let found = per_call_errors(Vec::new(), path_call_of(Constant::I32(1).into(), PER_CALL));
+        assert_eq!(
+            found,
+            [ValidationError::PathCallLeft {
+                location: CALL,
+                name: "Make".to_owned(),
+                found: Type::I32,
+            }]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            "fn1, bb0, terminator: the left side of the path call of `Make` has type I32, not Type"
+        );
+        // A destination that is not per-call.
+        assert_eq!(
+            per_call_errors(Vec::new(), path_call(Vec::new(), OTHER_TYPE)),
+            [ValidationError::AssignmentTypeMismatch {
+                location: CALL,
+                place: OTHER_TYPE.into(),
+                place_type: Type::Type,
+                value_type: Type::PerCall,
+            }]
+        );
+        // An unknown target block.
+        let unknown = Terminator::path_call(
+            copy(TYPE),
+            "Make",
+            Vec::new(),
+            PER_CALL.into(),
+            BlockId::new(5),
+        );
+        assert_eq!(
+            per_call_errors(Vec::new(), unknown),
+            [ValidationError::UnknownBlock {
+                location: CALL,
+                target: BlockId::new(5),
+            }]
+        );
+    }
+
+    #[test]
+    fn signatures_cannot_have_the_types_of_per_call_values() {
+        let mut program = Program::new();
+        let mut f = Function::new("f", [Type::PerCall, Type::I32], Type::Spliceable).unwrap();
+        f.add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::return_(),
+        ))
+        .unwrap();
+        program.add_function(f.clone()).unwrap();
+        program
+            .add_extern_function(ExternFunction::new(
+                "g",
+                Signature::new([Type::Spliceable], Type::PerCall),
+            ))
+            .unwrap();
+        let found = errors(&program);
+        assert_eq!(
+            found,
+            [
+                ValidationError::PerCallSignature {
+                    function: FuncId::new(0),
+                    found: Type::PerCall,
+                },
+                ValidationError::PerCallSignature {
+                    function: FuncId::new(0),
+                    found: Type::Spliceable,
+                },
+                ValidationError::PerCallSignature {
+                    function: FuncId::new(1),
+                    found: Type::Spliceable,
+                },
+                ValidationError::PerCallSignature {
+                    function: FuncId::new(1),
+                    found: Type::PerCall,
+                },
+            ]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            "fn0: a signature cannot have the type PerCall"
+        );
+        // A single function is checked alike.
+        assert_eq!(
+            f.validate(FuncId::new(3), &[]).unwrap_err().len(),
+            2,
+            "both types of the signature"
         );
     }
 }
