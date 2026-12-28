@@ -404,6 +404,14 @@ fn a_request_waiting_when_its_worker_stops_is_answered_with_null() {
     let main_uri = file_uri(&main);
     let id = client.send_request(MODULE_PATHS, json!({ "textDocument": { "uri": main_uri } }));
     client.close(&main);
+    // The main loop handles messages in order: once it has answered a later request, it has
+    // closed the document and stopped the worker. Resuming earlier would race with the close
+    // and let the analysis complete and answer.
+    let barrier = client.request(
+        "backseat/project",
+        json!({ "textDocument": { "uri": main_uri } }),
+    );
+    assert!(barrier.response_result.is_ok());
     client.hooks.resume();
     assert_eq!(client.response(&id).response_result.unwrap(), Value::Null);
     // A document in no analyzed project gets `null` at once.
@@ -437,6 +445,12 @@ fn syntax_services_are_answered_during_a_paused_analysis() {
     // An edit during the pause cancels the analysis: nothing is published for version 1
     // but its syntax diagnostics.
     client.change(&main, "function main() ~> I32 {\n    y\n}\n", 2);
+    // Resume only once the main loop has handled the change (it answers in order).
+    let barrier = client.request(
+        "backseat/project",
+        json!({ "textDocument": { "uri": main_uri } }),
+    );
+    assert!(barrier.response_result.is_ok());
     client.hooks.resume();
     assert_eq!(client.diagnostics(&main_uri)["version"], 1);
     assert_eq!(client.diagnostics(&main_uri)["version"], 2);
