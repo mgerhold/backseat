@@ -362,3 +362,55 @@ fn the_ast_dump_shows_a_block_that_is_not_performed() {
         "{ast}"
     );
 }
+
+#[test]
+fn every_hook_run_ends_its_class_with_its_outcome() {
+    // Decision 0026 §14 (#404): one `hook:` line per run at the end of its class, also for a
+    // run that rolled back (`spin` exceeds the call-depth limit) and one that was not performed
+    // (`wrong` has the signature `(T: Type) ~> I32`); a class without runs has no such line.
+    let (_dir, compilation) = load(
+        "hooks.bs",
+        "init {
+    on_class_complete(spin);
+    on_class_complete(wrong);
+    on_class_complete(add_tag);
+}
+
+function spin(T: Type) ~> Unit {
+    spin(T);
+}
+
+function wrong(T: Type) ~> I32 {
+    0
+}
+
+function add_tag(T: Type) ~> Unit {
+    inject(`{ function tag() ~> I32 { 7 } }`);
+}
+
+class Point {
+    x: I32;
+}
+
+function main() ~> I32 {
+    Point::tag()
+}
+",
+    );
+    let ast = dump(&compilation, DumpStage::Ast);
+    let (_, point) = ast.split_once("class: class0 \"Point\"").unwrap();
+    // In a single file, the note names no file.
+    assert!(
+        point.contains("    function: fn4 @ 242..269 injected by Point::hook@4:5 at 16:5\n"),
+        "{ast}"
+    );
+    assert!(
+        point.contains(
+            "    hook: Point::hook@2:5 spin rolled back\n    \
+             hook: Point::hook@3:5 wrong not performed\n    \
+             hook: Point::hook@4:5 add_tag committed\n  function:"
+        ),
+        "{ast}"
+    );
+    assert_eq!(ast.matches("hook:").count(), 3, "{ast}");
+}
