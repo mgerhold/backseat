@@ -109,8 +109,12 @@ impl FileScope {
     /// 0027-dependency-tracking-and-invalidation, §2, §4).
     pub(crate) fn changes(&self, now: &Self) -> Vec<Key> {
         let mut keys = Vec::new();
-        let modules: HashSet<ModuleId> =
-            self.by_name.keys().chain(now.by_name.keys()).copied().collect();
+        let modules: HashSet<ModuleId> = self
+            .by_name
+            .keys()
+            .chain(now.by_name.keys())
+            .copied()
+            .collect();
         let empty = HashMap::new();
         for module in modules {
             let before = self.by_name.get(&module).unwrap_or(&empty);
@@ -122,8 +126,12 @@ impl FileScope {
                 }
             }
         }
-        let classes: HashSet<ClassId> =
-            self.members.keys().chain(now.members.keys()).copied().collect();
+        let classes: HashSet<ClassId> = self
+            .members
+            .keys()
+            .chain(now.members.keys())
+            .copied()
+            .collect();
         let none = Members::default();
         for class in classes {
             let before = self.members.get(&class).unwrap_or(&none);
@@ -992,21 +1000,7 @@ impl BodyScopes {
                 }
                 let start = start.or_else(|| outermost_comptime.map(NodeId::from));
                 match ast.expr(id) {
-                    Some(Expr::Name(name)) => {
-                        let (definition, record) =
-                            self.recording(db, || scope.resolve(db, name, id.into()));
-                        if let Some(record) = record {
-                            self.expr_records.insert(id, record);
-                        }
-                        if let Some(definition) = definition {
-                            if let Definition::Param(_) = definition
-                                && let Some(start) = start
-                            {
-                                self.compile_time_starts.insert(id, start);
-                            }
-                            self.names.insert(id, definition);
-                        }
-                    }
+                    Some(Expr::Name(name)) => self.resolve_name(db, scope, name, id, start),
                     Some(Expr::Comptime { .. }) => {
                         outermost_comptime.get_or_insert(id);
                     }
@@ -1026,12 +1020,9 @@ impl BodyScopes {
                         );
                         match ast.type_expr(*left) {
                             Some(TypeExpr::Name(name)) => {
-                                let (definition, record) = self
-                                    .recording(db, || scope.resolve(db, name, (*left).into()));
-                                if let Some(record) = record {
-                                    self.type_records.insert(*left, record);
-                                }
-                                if let Some(definition) = definition {
+                                if let Some(definition) =
+                                    self.resolve_type_name(db, scope, name, *left)
+                                {
                                     self.type_names.insert(*left, definition);
                                 }
                             }
@@ -1055,11 +1046,7 @@ impl BodyScopes {
                         self.anonymous_classes.push(*class);
                         for (_, type_expr) in member_type_positions(ast, *class) {
                             if let Some(TypeExpr::Name(name)) = ast.type_expr(type_expr) {
-                                let (definition, record) = self
-                                    .recording(db, || scope.resolve(db, name, type_expr.into()));
-                                if let Some(record) = record {
-                                    self.type_records.insert(type_expr, record);
-                                }
+                                let definition = self.resolve_type_name(db, scope, name, type_expr);
                                 self.member_names.insert(type_expr, definition);
                             }
                         }
@@ -1139,6 +1126,48 @@ impl BodyScopes {
     pub(crate) fn name(&self, expr: ExprId) -> Option<&Definition> {
         self.read_expr(expr);
         self.names.get(&expr)
+    }
+
+    /// Resolves the name expression `id`, `name`, in `scope`, and keeps the
+    /// keys it read for its readers; `start` is the start of the
+    /// compile-time context that a parameter's use is inside of, if any.
+    fn resolve_name(
+        &mut self,
+        db: &Database,
+        scope: &Scope<'_, '_>,
+        name: &str,
+        id: ExprId,
+        start: Option<NodeId>,
+    ) {
+        let (definition, record) = self.recording(db, || scope.resolve(db, name, id.into()));
+        if let Some(record) = record {
+            self.expr_records.insert(id, record);
+        }
+        if let Some(definition) = definition {
+            if let Definition::Param(_) = definition
+                && let Some(start) = start
+            {
+                self.compile_time_starts.insert(id, start);
+            }
+            self.names.insert(id, definition);
+        }
+    }
+
+    /// Resolves `name` at the single-name type position `type_expr` in
+    /// `scope`, and keeps the keys it read for the readers of the type
+    /// position.
+    fn resolve_type_name(
+        &mut self,
+        db: &Database,
+        scope: &Scope<'_, '_>,
+        name: &str,
+        type_expr: TypeExprId,
+    ) -> Option<Definition> {
+        let (definition, record) = self.recording(db, || scope.resolve(db, name, type_expr.into()));
+        if let Some(record) = record {
+            self.type_records.insert(type_expr, record);
+        }
+        definition
     }
 
     /// Runs `resolve`, the resolution of a name, and returns its result

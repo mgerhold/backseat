@@ -22,6 +22,7 @@ use backseat_ir::{FuncId, Function, Intrinsic, Program};
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, ProgramTable};
 use crate::builtins::{self, Builtin};
 use crate::class;
+use crate::construct::FieldRecord;
 use crate::construct::{self, BlockOutcome, Construction};
 use crate::created::Creations;
 use crate::entry_point;
@@ -46,7 +47,6 @@ use crate::scope::{
     enclosing_class, program_functions, site_expr,
 };
 use crate::tokens::{CreatedSequences, Sequence, SequenceToken, TokenSequences};
-use crate::construct::FieldRecord;
 use crate::tracking::{Computed, Entry, Key, Memo, Tracker};
 use crate::ty::{Callable, Type};
 use crate::typeck::{self, ExprTypes};
@@ -1776,7 +1776,7 @@ impl Database {
 
     /// The evaluation state of the analysis of the construction.
     #[cfg(test)]
-    pub(crate) fn construction_evaluation(&self) -> &EvaluationState {
+    pub(crate) const fn construction_evaluation(&self) -> &EvaluationState {
         &self.derived.results.evaluation
     }
 
@@ -2547,17 +2547,15 @@ impl Database {
     /// (see [`entry_point_diagnostics`](Self::entry_point_diagnostics);
     /// memoized).
     pub(crate) fn entry_point_diagnostics_now(&self) -> Rc<[Diagnostic]> {
-        let entry = self.results().entry_point.get(
-            self.tracker(),
-            (),
-            Computed::EntryPoint,
-            || {
-                entry_point::diagnostics(self)
-                    .into_iter()
-                    .map(|diagnostic| crate::instance::render_diagnostic(self, diagnostic))
-                    .collect()
-            },
-        );
+        let entry =
+            self.results()
+                .entry_point
+                .get(self.tracker(), (), Computed::EntryPoint, || {
+                    entry_point::diagnostics(self)
+                        .into_iter()
+                        .map(|diagnostic| crate::instance::render_diagnostic(self, diagnostic))
+                        .collect()
+                });
         Rc::clone(&entry.value)
     }
 

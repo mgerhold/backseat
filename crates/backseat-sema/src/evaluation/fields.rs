@@ -40,8 +40,8 @@ use crate::intrinsics::{IntrinsicFailure, Rejection};
 use crate::resolve::{check_type, node_span, with_primary};
 use crate::scheduler::Unit;
 use crate::scope::site_expr;
-use crate::tracking::Key;
 use crate::tokens::{Sequence, SequenceToken};
+use crate::tracking::Key;
 use crate::ty::Type;
 use crate::walk::{ExprWalk, WalkEvent};
 
@@ -273,6 +273,14 @@ fn determine(db: &Database, field: FieldId, type_expr: TypeExprId) -> Result<Det
     Ok((ty, own, kept, unit))
 }
 
+/// What [`resolve`] found: the type, the diagnostics of its check and the
+/// evaluation unit of a site.
+type Resolved = (
+    Type,
+    Vec<Diagnostic>,
+    Option<std::rc::Rc<backseat_ir::Function>>,
+);
+
 /// Resolves the name or evaluates the site of the field type position
 /// `type_expr`: the type, the diagnostics of its check, and the evaluation
 /// unit of a site.
@@ -280,10 +288,7 @@ fn determine(db: &Database, field: FieldId, type_expr: TypeExprId) -> Result<Det
 /// # Errors
 ///
 /// Returns the [`Stop`] of an evaluation that is canceled or deferred.
-fn resolve(
-    db: &Database,
-    type_expr: TypeExprId,
-) -> Result<(Type, Vec<Diagnostic>, Option<std::rc::Rc<backseat_ir::Function>>), Stop> {
+fn resolve(db: &Database, type_expr: TypeExprId) -> Result<Resolved, Stop> {
     let ast = db.program_now();
     let mut own = Vec::new();
     let mut unit = None;

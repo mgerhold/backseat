@@ -323,6 +323,17 @@ impl From<CapacityError> for BuildFailure {
     }
 }
 
+/// The BIR function ID under which evaluation units are validated: one below
+/// the IDs of the static functions of created types (`CREATED_BASE` of
+/// [`crate::instance`]), between the functions, numbered from 0, and the
+/// extern functions, numbered from `u32::MAX` down. It does not depend on
+/// the number of functions of the program, so an injected function does
+/// not change the validation of every unit (decision
+/// 0027-dependency-tracking-and-invalidation, §10). A program whose
+/// functions or extern functions would take it has too many functions
+/// ([`CapacityError::TooManyFunctions`]).
+const UNIT_ID: FuncId = FuncId::new(u32::MAX >> 1);
+
 /// The program table: the BIR function ID of every function and extern
 /// function of the program as it stands, and whether each ID is a function
 /// or an extern function (decision 0017-first-output-slice, §7). Their BIR
@@ -349,17 +360,6 @@ impl From<CapacityError> for BuildFailure {
 /// calls use. Declarations with different signatures keep IDs of their own;
 /// they are `E0070`
 /// ([`extern_signature_conflicts`](crate::resolve::extern_signature_conflicts)).
-/// The BIR function ID under which evaluation units are validated: one below
-/// the IDs of the static functions of created types (`CREATED_BASE` of
-/// [`crate::instance`]), between the functions, numbered from 0, and the
-/// extern functions, numbered from `u32::MAX` down. It does not depend on
-/// the number of functions of the program, so an injected function does
-/// not change the validation of every unit (decision
-/// 0027-dependency-tracking-and-invalidation, §10). A program whose
-/// functions or extern functions would take it has too many functions
-/// ([`CapacityError::TooManyFunctions`]).
-const UNIT_ID: FuncId = FuncId::new(u32::MAX >> 1);
-
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct ProgramTable {
     /// The BIR function ID of every function and extern function of the

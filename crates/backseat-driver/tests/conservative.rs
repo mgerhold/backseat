@@ -76,24 +76,31 @@ fn inputs() -> Vec<Input> {
     inputs
 }
 
+/// Formats a result for the comparison.
+fn text<T: Debug>(result: &Result<T, DriverError>) -> String {
+    format!("{result:?}")
+}
+
 /// The observable results of `input` in one mode, each as its `Debug` text, labeled.
 fn observe(input: &Input, conservative: bool) -> Vec<(&'static str, String)> {
     let mut compilation = input.load().expect("the input can be loaded");
     compilation.set_conservative_invalidation(conservative);
-    /// Formats a result for the comparison.
-    fn text<T: Debug>(result: Result<T, DriverError>) -> String {
-        format!("{result:?}")
-    }
     vec![
-        ("dump ast", text(compilation.dump(DumpStage::Ast, DEFAULT_TARGET))),
-        ("dump bir", text(compilation.dump(DumpStage::Bir, DEFAULT_TARGET))),
+        (
+            "dump ast",
+            text(&compilation.dump(DumpStage::Ast, DEFAULT_TARGET)),
+        ),
+        (
+            "dump bir",
+            text(&compilation.dump(DumpStage::Bir, DEFAULT_TARGET)),
+        ),
         (
             "dump bir --comptime",
-            text(compilation.dump(DumpStage::BirWithComptime, DEFAULT_TARGET)),
+            text(&compilation.dump(DumpStage::BirWithComptime, DEFAULT_TARGET)),
         ),
-        ("diagnostics", text(compilation.diagnostics())),
-        ("has errors", text(compilation.has_errors())),
-        ("interpret main", text(compilation.interpret_main())),
+        ("diagnostics", text(&compilation.diagnostics())),
+        ("has errors", text(&compilation.has_errors())),
+        ("interpret main", text(&compilation.interpret_main())),
     ]
 }
 

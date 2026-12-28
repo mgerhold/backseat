@@ -166,7 +166,10 @@ fn a_member_lookup_is_discarded_by_an_injection_of_its_member_only() {
     let seen = DeclId::Function(function(&db, "uses_seen"));
     let other = DeclId::Function(function(&db, "uses_other"));
     // Before the block, `Point::seen` is not found; `Point::other` is.
-    assert!(!db.own_check_diagnostics(function(&db, "uses_seen")).is_empty());
+    assert!(
+        !db.own_check_diagnostics(function(&db, "uses_seen"))
+            .is_empty()
+    );
     assert_eq!(*db.own_check_diagnostics(function(&db, "uses_other")), []);
     assert!(
         db.construction_check(seen)
@@ -177,7 +180,10 @@ fn a_member_lookup_is_discarded_by_an_injection_of_its_member_only() {
     db.program().unwrap();
     let counters = db.tracker().counters();
     assert!(counters.invalidations(&Key::Member(point, "seen".into())) >= 1);
-    assert_eq!(counters.invalidations(&Key::Member(point, "other".into())), 0);
+    assert_eq!(
+        counters.invalidations(&Key::Member(point, "other".into())),
+        0
+    );
     assert!(db.construction_check(seen).is_none());
     assert!(db.construction_check(other).is_some());
     assert_eq!(db.diagnostics().unwrap(), []);
@@ -370,7 +376,10 @@ fn kept_diagnostics_are_the_same_with_reuse_as_without() {
     let reused = kept(&db);
     assert_eq!(reused, kept(&conservative));
     assert_eq!(reused.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1]);
-    assert_eq!(db.diagnostics().unwrap(), conservative.diagnostics().unwrap());
+    assert_eq!(
+        db.diagnostics().unwrap(),
+        conservative.diagnostics().unwrap()
+    );
     let base = function(&db, "base");
     assert_eq!(
         db.tracker()

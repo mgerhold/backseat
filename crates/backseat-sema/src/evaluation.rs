@@ -133,6 +133,28 @@
 //! host refuse the call as one into code with errors, so that the run
 //! fails without a diagnostic of its own; a check continues, and its unit
 //! fails afterwards.
+//!
+//! # Dependency records
+//!
+//! Every evaluation of a site and every BIR build is a computation of its
+//! own ([`crate::tracking`]; decision
+//! 0027-dependency-tracking-and-invalidation, §3): its memo keeps the keys
+//! it read, transitively, the results it read, the diagnostics of failed
+//! evaluations reported in it and a serial number. A memo is valid while
+//! no key it read has changed; a reader validates it, merges its record
+//! into its own and computes it again otherwise. The journal entries name
+//! a memo by its serial number, so rolling back a segment never removes a
+//! newer result of the same site. A result memoized while a cycle was
+//! pending gets the record of the cycle's start too, so it is discarded
+//! with it.
+//!
+//! What a unit or a field's fixing requested, for its kept diagnostics, is
+//! the set of results its own record read that are still valid when it
+//! ends ([`read_results`]; §9). Results that depend on the context of a
+//! unit, a failure at a nesting depth (`E0044`, an evaluation nested too
+//! deeply), the failed evaluations of a walk and a request that failed on
+//! a module that is Processing, read the key of the unit's scope and are
+//! discarded when its transaction ends (§6).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -1609,7 +1631,8 @@ fn memoize_new(
     let captured = tracker.end(position);
     match built {
         Ok((memo, cycle)) => Ok((
-            db.evaluation_state().memoize_built(function, memo, captured),
+            db.evaluation_state()
+                .memoize_built(function, memo, captured),
             cycle,
         )),
         Err(stop) => {
@@ -3985,12 +4008,11 @@ impl Host for SemaHost<'_> {
         index: i32,
         call: Option<Span>,
     ) -> Result<TokenSequenceHandle, HostError> {
-        let field = match crate::created::field_at(self.db, ty, index) {
-            Some(found) => found.map_err(|failure| self.refuse(failure))?.0,
-            None => {
-                self.request_class(ty, call)?;
-                fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?
-            }
+        let field = if let Some(found) = crate::created::field_at(self.db, ty, index) {
+            found.map_err(|failure| self.refuse(failure))?.0
+        } else {
+            self.request_class(ty, call)?;
+            fields::field_at(self.db, ty, index).map_err(|failure| self.refuse(failure))?
         };
         fields::field_name(self.db, field)
     }

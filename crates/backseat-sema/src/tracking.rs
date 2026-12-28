@@ -64,7 +64,7 @@
 //! # Counters
 //!
 //! In test builds, the tracker counts the computations and discards of each
-//! result and the changes of each key ([`Counters`]). They exist only for
+//! result and the changes of each key (`Counters`). They exist only for
 //! the unit tests of this crate (§12); no program or dump can observe
 //! reuse.
 
@@ -214,7 +214,7 @@ pub(crate) struct Captured {
 }
 
 /// A memoized result of a computation by kind and node, which the
-/// counters of test builds count ([`Counters`]).
+/// counters of test builds count (`Counters`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Computed {
     /// The types of a root expression.
@@ -510,7 +510,12 @@ impl Tracker {
         }
         #[cfg(test)]
         {
-            *self.counters.changes.borrow_mut().entry(key.clone()).or_default() += 1;
+            *self
+                .counters
+                .changes
+                .borrow_mut()
+                .entry(key.clone())
+                .or_default() += 1;
         }
         self.bump(key);
     }
@@ -606,14 +611,19 @@ impl Tracker {
         not(test),
         expect(
             clippy::unused_self,
-            clippy::needless_pass_by_value,
+            clippy::missing_const_for_fn,
             reason = "the counters exist in test builds only"
         )
     )]
     pub(crate) fn computed(&self, computed: Computed) {
         #[cfg(test)]
         if self.active.get() {
-            *self.counters.computed.borrow_mut().entry(computed).or_default() += 1;
+            *self
+                .counters
+                .computed
+                .borrow_mut()
+                .entry(computed)
+                .or_default() += 1;
         }
         #[cfg(not(test))]
         let _ = computed;
@@ -624,14 +634,19 @@ impl Tracker {
         not(test),
         expect(
             clippy::unused_self,
-            clippy::needless_pass_by_value,
+            clippy::missing_const_for_fn,
             reason = "the counters exist in test builds only"
         )
     )]
     pub(crate) fn discarded(&self, computed: Computed) {
         #[cfg(test)]
         if self.active.get() {
-            *self.counters.discarded.borrow_mut().entry(computed).or_default() += 1;
+            *self
+                .counters
+                .discarded
+                .borrow_mut()
+                .entry(computed)
+                .or_default() += 1;
         }
         #[cfg(not(test))]
         let _ = computed;
