@@ -1,0 +1,12 @@
+import a::Thing;
+
+export function two() ~> I32 { 2 }
+
+function call_make(T: Type) ~> I32 {
+    comptime let n = T::make();
+    n
+}
+
+comptime {
+    call_make(Thing);
+}

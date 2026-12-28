@@ -185,7 +185,8 @@ fn return_type_diagnostic(return_type: &Type, span: Option<Span>) -> Option<Diag
         | Type::Function(_)
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
-        | Type::Memoized(_) => Some(with_primary(
+        | Type::Memoized(_)
+        | Type::PerCall => Some(with_primary(
             Diagnostic::error("`main` must return `I32`").with_code(MAIN_RETURN_TYPE),
             span,
             "expected `I32`",

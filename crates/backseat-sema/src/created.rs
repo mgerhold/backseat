@@ -776,6 +776,7 @@ const fn class_node(ty: &Type) -> Option<Node> {
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
         | Type::Memoized(_)
+        | Type::PerCall
         | Type::Error => None,
     }
 }
@@ -1202,5 +1203,86 @@ function main() ~> I32 {
             .collect::<Vec<_>>();
         assert_ne!(failed, []);
         assert!(failed.iter().all(|&state| state == State::Failed));
+    }
+    #[test]
+    fn a_creation_that_fails_a_check_known_per_call_logs_nothing() {
+        // Decision 0029-parameter-dependent-paths, §10: the field type `T::make()` is a check
+        // point against `Type`; `Point::make` returns `I32`, so the check fails the creation,
+        // which logs nothing.
+        let db = database(
+            "class Point {
+    function make() ~> I32 { 3 }
+}
+
+function Wrap(T: Type) ~> Type {
+    class { inner: T::make(); }
+}
+
+function main() ~> I32 {
+    comptime field_count(Wrap(Point))
+}
+",
+        );
+        let codes: Vec<_> = db
+            .diagnostics()
+            .unwrap()
+            .iter()
+            .filter_map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
+            .collect();
+        assert_eq!(codes, ["E0007"]);
+        assert_eq!(db.creations().entries(), []);
+        let states = db
+            .creations()
+            .types
+            .borrow()
+            .values()
+            .map(|created| created.state)
+            .collect::<Vec<_>>();
+        assert_ne!(states, []);
+        assert!(states.iter().all(|&state| state == State::Failed));
+    }
+
+    #[test]
+    fn a_lookup_in_a_type_still_being_created_fails_both_creations() {
+        // The example "A type still being created" of decision 0029-parameter-dependent-paths:
+        // `Wrap(Self)` looks up `Make` in `class@3:5` while it is being created: `E0059` (a
+        // static function that does not exist); both creations fail and log nothing.
+        let db = database(
+            "function Wrap(T: Type) ~> Type { class { x: T::Make(); } }
+function Outer() ~> Type {
+    class {
+        a: Wrap(Self);
+        function Make() ~> Type { I32 }
+    }
+}
+
+function main() ~> I32 {
+    comptime field_count(Outer())
+}
+",
+        );
+        let [diagnostic] = db.diagnostics().unwrap() else {
+            panic!("one diagnostic expected: {:?}", db.diagnostics());
+        };
+        assert_eq!(
+            diagnostic.message(),
+            "no static function `Make` in class `class@3:5`"
+        );
+        assert_eq!(
+            diagnostic.notes(),
+            [
+                "class `class@3:5` is still being created; its static functions can be called \
+              once it is complete"
+            ]
+        );
+        assert_eq!(db.creations().entries(), []);
+        let states = db
+            .creations()
+            .types
+            .borrow()
+            .values()
+            .map(|created| created.state)
+            .collect::<Vec<_>>();
+        assert_eq!(states, [State::Failed, State::Failed]);
     }
 }

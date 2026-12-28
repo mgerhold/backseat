@@ -1,0 +1,13 @@
+# The example "A type still being created" of decision 0029-parameter-dependent-paths: the field
+# `a` runs `Wrap(Self)` while `class@3:5` is being created, so the lookup fails with `E0059` (a
+# static function that does not exist) and the "still being created" note; both creations fail.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0059"
+message = "no static function `Make` in class `class@3:5`"
+line = 1
+column = 48

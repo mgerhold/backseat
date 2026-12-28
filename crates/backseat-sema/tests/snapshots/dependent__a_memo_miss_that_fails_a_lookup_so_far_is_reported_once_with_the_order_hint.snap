@@ -1,0 +1,25 @@
+---
+source: crates/backseat-sema/tests/dependent.rs
+expression: analyzed.rendered()
+---
+[E0059] Error: no static function `Make` in class `P` so far
+    ╭─[ dependent.bs:15:23 ]
+    │
+  2 │     Memoize(Wrap)(P);
+    │     ────────┬───────  
+    │             ╰───────── first called with `(P)` here
+    │ 
+ 11 │     function Make() ~> Type { I32 }
+    │              ──┬─  
+    │                ╰─── written after the block
+    │ 
+ 15 │     class { inner: T::Make(); }
+    │                    ┬  ──┬─  
+    │                    ╰──────── `T` is `P` here
+    │                         │   
+    │                         ╰─── not a static function of `P`
+    │ 
+    │ Help: move it before the block
+    │ 
+    │ Note: a class is built in source order: `Make` is written after `comptime@10:5`, which had not finished
+────╯

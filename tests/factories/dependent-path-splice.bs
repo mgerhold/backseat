@@ -1,0 +1,12 @@
+class Point {
+    function name() ~> Unit { }
+}
+
+function tokens_of(T: Type) ~> TokenSequence {
+    comptime `{ $(T::name()) }`
+}
+
+function main() ~> I32 {
+    comptime let t = tokens_of(Point);
+    0
+}

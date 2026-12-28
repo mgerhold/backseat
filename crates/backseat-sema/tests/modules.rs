@@ -1633,7 +1633,7 @@ class Runner {
 fn a_qualified_class_is_a_statically_known_left_side() {
     // In a compile-time-only function, `shapes::Point::Make()` names a
     // declared class exactly as `Point::Make()` would after an import
-    // (decision 0025, §7; rule 39), in a type position and as the tail;
+    // (decision 0025, §7; decision 0029, §2), in a type position and as the tail;
     // a qualified function on the left gets the plain name's diagnostic.
     let analyzed = Analyzed::new(&[
         (

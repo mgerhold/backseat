@@ -1,0 +1,19 @@
+---
+source: crates/backseat-sema/tests/dependent.rs
+expression: analyzed.rendered()
+---
+[E0059] Error: no static function `Make` in class `Plain`
+    ╭─[ dependent.bs:10:23 ]
+    │
+ 10 │     class { inner: T::Make(); }
+    │                    ┬  ──┬─  
+    │                    ╰──────── `T` is `Plain` here
+    │                         │   
+    │                         ╰─── not a static function of `Plain`
+    │ 
+ 14 │     comptime field_count(Wrap(Plain))
+    │     ────────────────┬─────────┬──────  
+    │                     ╰────────────────── evaluated at compile time here
+    │                               │        
+    │                               ╰──────── in `Wrap`, called here
+────╯

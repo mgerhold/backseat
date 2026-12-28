@@ -1,0 +1,11 @@
+function Wrap(T: Type) ~> Type { class { x: T::Make(); } }
+function Outer() ~> Type {
+    class {
+        a: Wrap(Self);
+        function Make() ~> Type { I32 }
+    }
+}
+
+function main() ~> I32 {
+    comptime field_count(Outer())
+}

@@ -655,8 +655,9 @@ fn a_binding_of_a_memoized_factory_is_uppercase() {
 
 #[test]
 fn a_static_function_of_a_memoized_type_is_called_at_runtime() {
-    // Rule 39: the call on the left of the path is statically known in runtime code, but not in
-    // the body of a compile-time-only function.
+    // The call on the left of the path is evaluated before the check in runtime code; in the
+    // body of a compile-time-only function, it makes the path a dependent path, looked up per
+    // call (decision 0029-parameter-dependent-paths, §2).
     let factory = "function Box(T: Type) ~> Type {\n    class {\n        \
                    function get() ~> I32 {\n            7\n        }\n    }\n}\n";
     let analyzed = Analyzed::new(&format!(
@@ -665,9 +666,10 @@ fn a_static_function_of_a_memoized_type_is_called_at_runtime() {
     analyzed.assert_builds();
     assert_eq!(analyzed.main(), Value::I32(7));
     let analyzed = Analyzed::new(&format!(
-        "{factory}function Wrap(T: Type) ~> Type {{\n    \
-         comptime let X = Memoize(Box)(T)::get();\n    T\n}}\n\
-         function main() ~> I32 {{\n    0\n}}\n"
+        "{factory}function get_seven(T: Type) ~> I32 {{\n    \
+         comptime let x = Memoize(Box)(T)::get();\n    x\n}}\n\
+         function main() ~> I32 {{\n    comptime get_seven(I32)\n}}\n"
     ));
-    assert_eq!(analyzed.codes(), ["E0023"]);
+    analyzed.assert_builds();
+    assert_eq!(analyzed.main(), Value::I32(7));
 }

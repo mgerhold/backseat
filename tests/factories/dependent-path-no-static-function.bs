@@ -1,0 +1,15 @@
+class Point {
+    function Make() ~> Type { I32 }
+}
+
+class Plain {
+    x: I32;
+}
+
+function Wrap(T: Type) ~> Type {
+    class { inner: T::Make(); }
+}
+
+function main() ~> I32 {
+    comptime field_count(Wrap(Plain))
+}

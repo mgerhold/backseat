@@ -1,0 +1,9 @@
+class Point {
+    function Make() ~> Type { I32 }
+}
+
+function Pass(T: Type) ~> Type { T::Make() }
+
+function main() ~> I32 {
+    comptime same_type(Pass(Point), I32)
+}

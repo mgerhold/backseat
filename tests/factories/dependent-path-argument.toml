@@ -1,0 +1,9 @@
+# An argument known per call (`field_count(T::Make())`) is a check point against the parameter's
+# type, `Type` (decision 0029-parameter-dependent-paths, §5); `Point::Make` creates a class with
+# two fields.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

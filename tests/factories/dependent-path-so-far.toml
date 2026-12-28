@@ -1,0 +1,14 @@
+# The example "Memoize and \"so far\"" of decision 0029-parameter-dependent-paths: when the block
+# runs, `P` is incomplete and has no `Make` yet, so the memo miss fails with `E0059` (a static
+# function that does not exist) worded "so far", reported once with the hint of decision
+# 0021-reflection, §14.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0059"
+message = "no static function `Make` in class `P` so far"
+line = 11
+column = 23

@@ -1,0 +1,13 @@
+# The failing call of the first example of decision 0029-parameter-dependent-paths: `Plain` has
+# no static function `Make`, so the lookup of `Wrap(Plain)` fails with `E0059` (a static function
+# that does not exist), labeled `` `T` is `Plain` here ``, and the creation fails.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0059"
+message = "no static function `Make` in class `Plain`"
+line = 10
+column = 23

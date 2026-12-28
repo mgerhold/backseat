@@ -154,6 +154,7 @@ fn argument_problem(db: &Database, arg: ExprId) -> Option<Diagnostic> {
         | Type::Anonymous(_)
         | Type::Memoized(_)
         | Type::Error => format!("a value of type {}", describe(db, &ty)),
+        Type::PerCall => describe(db, &ty),
     };
     held_value_problem(db, &ty, span, &label)
 }
@@ -180,7 +181,8 @@ fn held_value_problem(
         | Type::Class(_)
         | Type::Anonymous(_)
         | Type::ExternFunction(_)
-        | Type::CreatedFunction(..) => (MUST_NAME_A_FUNCTION, None),
+        | Type::CreatedFunction(..)
+        | Type::PerCall => (MUST_NAME_A_FUNCTION, None),
     };
     let diagnostic = with_primary(
         Diagnostic::error(message).with_code(NOT_MEMOIZABLE),

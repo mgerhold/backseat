@@ -17,6 +17,12 @@
 //!   signature) and names whose type has an error are not checked. A type
 //!   that depends on a parameter is not known statically and is not checked
 //!   either (owner preference 1 on #334).
+//! - **Values known per call** (decision 0029-parameter-dependent-paths,
+//!   §12): a binding whose value comes from a dependent path call, directly,
+//!   through `comptime`, the tail of an `unsafe` block or another such
+//!   binding, takes the case of the path's last segment: `comptime let X =
+//!   T::Get();`, `comptime let n = T::count();`. A caseless segment checks
+//!   nothing. The case is inferred once, statically.
 //! - **`Self`:** declaring anything named `Self` is `E0055` with its own
 //!   message, also an extern function.
 //!
@@ -296,6 +302,7 @@ fn check_binding(db: &Database, binding: BindingId, initializer: ExprId) -> Opti
             describe(db, &ty)
         ))),
         Some(Type::Error) | None => Rule::Unchecked,
+        Some(Type::PerCall) => per_call_rule(db, text, initializer),
         Some(other @ (Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..))) => {
             Rule::Lower(Some(format!(
                 "`{text}` holds the {}, which does not return `Type`",
@@ -308,6 +315,37 @@ fn check_binding(db: &Database, binding: BindingId, initializer: ExprId) -> Opti
         ))),
     };
     check_name(name, &format!("binding `{text}`"), rule)
+}
+
+/// The rule for the binding `text` whose initializer `initializer` is known
+/// per call (decision 0029-parameter-dependent-paths, §12): the case of the
+/// last segment of the dependent path call that the value comes from,
+/// through `comptime`, an `unsafe` tail and other bindings known per call;
+/// a caseless name, or a value without such a call, is not checked.
+fn per_call_rule(db: &Database, text: &str, initializer: ExprId) -> Rule {
+    let ast = db.program_now();
+    let Some(call) = crate::dependent::origin_call(db, initializer) else {
+        return Rule::Unchecked;
+    };
+    let Some(backseat_ast::Expr::Call { callee, .. }) = ast.expr(call) else {
+        return Rule::Unchecked;
+    };
+    let Some((left, name)) = crate::path::dependent_callee(db, *callee) else {
+        return Rule::Unchecked;
+    };
+    let left = crate::resolve::node_span(db, left.into())
+        .and_then(|span| db.source_text_of(span))
+        .unwrap_or("…");
+    let callee = format!("{left}::{}", name.text());
+    match case_of(name.text()) {
+        Some(Case::Upper) => Rule::Upper(Some(format!(
+            "`{text}` holds the result of `{callee}`, whose name starts with an uppercase letter"
+        ))),
+        Some(Case::Lower) => Rule::Lower(Some(format!(
+            "`{text}` holds the result of `{callee}`, whose name starts with a lowercase letter"
+        ))),
+        None => Rule::Unchecked,
+    }
 }
 
 /// `described`, a type described as `` `I32` ``, with its indefinite

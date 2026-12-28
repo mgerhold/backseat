@@ -152,14 +152,20 @@
 //!   link is labeled `src/derive.bs:6:5` and targets the URI that the caller
 //!   gives for the file with the fragment `#L6,5`; on a class, the list of
 //!   its members with their signatures and origins (``written``,
-//!   ``injected by `…` ``). Keywords, literals, punctuation, unresolved
-//!   names and every position inside a token-sequence literal have no hover.
+//!   ``injected by `…` ``). A binding whose value is known per call, such
+//!   as `comptime let M = T::Make();` in a compile-time-only function, shows
+//!   the type `known per call` (decision 0029-parameter-dependent-paths,
+//!   §13). Keywords, literals, punctuation, unresolved names, the name after
+//!   the `::` of a dependent path (`Make` in `T::Make()`, whose function is
+//!   only known per call) and every position inside a token-sequence
+//!   literal have no hover.
 //! - **Go-to-definition** ([`Query::Definition`], [`Location`], §9): one
 //!   location or none: the name of a written declaration, member, parameter
 //!   or binding; for an injected one its name's tokens in the literal, the
 //!   splice that produced the name, or else the `inject` call; the start of
-//!   a module's file. Built-in names, modules without a file and positions
-//!   inside literals have none.
+//!   a module's file. Built-in names, modules without a file, the name
+//!   after the `::` of a dependent path and positions inside literals have
+//!   none.
 //! - **Quick fixes** ([`Query::QuickFixes`], [`QuickFix`], §10): the
 //!   suggestions of the diagnostics of the last analysis whose primary
 //!   label lies in the document and intersects a byte range, one

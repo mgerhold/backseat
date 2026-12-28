@@ -84,6 +84,8 @@ use backseat_ir::{
     Terminator, TerminatorKind, TypeHandle, ValidationError,
 };
 
+use crate::dependent::CheckSite;
+
 use crate::construct::{BlockFailure, BlockResult, block_name};
 use crate::database::{Database, Definition, qualified_name};
 use crate::evaluation::{self, Canceled, EvaluationInternalError, EvaluationSite};
@@ -271,6 +273,10 @@ pub enum BirBuildError {
     /// A BIR table ran out of IDs.
     #[error("{0}")]
     Capacity(#[from] CapacityError),
+    /// The check points of the input revision (decision
+    /// 0029-parameter-dependent-paths, §8) ran out of numbers.
+    #[error("the input has more check points than `u32` can number")]
+    TooManyCheckPoints,
     /// The built BIR violates structural BIR rules.
     #[error("the built BIR is invalid: {}", join(.errors))]
     InvalidBir {
@@ -589,6 +595,9 @@ impl ProgramTable {
                 .callable_id_in(db, Callable::Function(*function))
                 .ok()
                 .map(backseat_ir::Type::Memoized),
+            // A value known per call keeps its own type in a local of the
+            // per-call type (decision 0029-parameter-dependent-paths, §8).
+            Type::PerCall => Some(backseat_ir::Type::PerCall),
             // Classes have no values (decision
             // 0020-classes-and-type-values, §9).
             Type::Class(_) | Type::Anonymous(_) | Type::Error => None,
@@ -1237,6 +1246,22 @@ impl<'db> Builder<'db> {
             }
         }
         match body.tail() {
+            // A tail known per call is checked against the return type
+            // (decision 0029-parameter-dependent-paths, §5).
+            Some(tail) if self.is_per_call(tail) => {
+                let value = self.operand(&mut built, tail)?;
+                self.check(
+                    &mut built,
+                    (CheckSite::Tail(tail), self.span(tail)),
+                    value,
+                    (return_type, LocalId::RETURN_PLACE.into()),
+                )?;
+                built.finish(Terminator {
+                    kind: TerminatorKind::Return,
+                    span: self.span(tail),
+                })?;
+                Ok(built.function)
+            }
             Some(tail) => self.tail(built, tail),
             // A body without a tail expression has type `Unit`.
             None if return_type == backseat_ir::Type::Unit => {
@@ -1350,6 +1375,11 @@ impl<'db> Builder<'db> {
             })?;
             return Ok(());
         }
+        // A dependent path call is looked up each time it runs (decision
+        // 0029-parameter-dependent-paths, §8).
+        if let Some((left, name)) = crate::path::dependent_callee(self.db, callee) {
+            return self.path_call(body, expr, (left, name, args), destination);
+        }
         // A call of a memoized factory is a call of the memo
         // intrinsic with the factory as its first operand; the
         // callee, whose value is the factory, is not evaluated.
@@ -1371,9 +1401,34 @@ impl<'db> Builder<'db> {
             }
             Callee::Function(function)
         };
+        // The parameter types against which arguments known per call are
+        // checked (decision 0029-parameter-dependent-paths, §5).
+        let params: Vec<backseat_ir::Type> = match callee {
+            Callee::Intrinsic(intrinsic) => intrinsic.params().to_vec(),
+            Callee::Function(function) | Callee::Memoized(function) => self
+                .table
+                .signature(self.db, function)
+                .map(|signature| signature.params().to_vec())
+                .unwrap_or_default(),
+        };
         let args = args
             .iter()
-            .map(|&arg| self.operand(body, arg))
+            .enumerate()
+            .map(|(index, &arg)| {
+                if !self.is_per_call(arg) {
+                    return self.operand(body, arg);
+                }
+                let value = self.operand(body, arg)?;
+                let expected = *params.get(index).ok_or_else(|| artifact(arg))?;
+                let local = body.function.add_local(expected)?;
+                self.check(
+                    body,
+                    (CheckSite::Argument(arg), self.span(arg)),
+                    value,
+                    (expected, local.into()),
+                )?;
+                Ok(Operand::Copy(local.into()))
+            })
             .collect::<Result<Vec<Operand>, BuildFailure>>()?;
         let target = body.next_block()?;
         let kind = match callee {
@@ -1402,6 +1457,97 @@ impl<'db> Builder<'db> {
             kind,
             span: self.span(expr),
         })?;
+        Ok(())
+    }
+
+    /// Builds the dependent path call `expr` of `left::name(args)` into
+    /// `destination`, which has the type known per call (decision
+    /// 0029-parameter-dependent-paths, §8): the left side, checked against
+    /// `Type` if it is known per call itself (a chain), the arguments, and
+    /// the path call terminator.
+    fn path_call(
+        &self,
+        body: &mut Body,
+        expr: ExprId,
+        (left, name, args): (TypeExprId, &backseat_ast::Ident, &ArgumentList),
+        destination: Place,
+    ) -> Result<(), BuildFailure> {
+        let left_value = match self.db.program_now().type_expr(left) {
+            Some(TypeExpr::Name(_)) => {
+                let definition = self
+                    .db
+                    .resolve_type_name(left)
+                    .and_then(|(_, definition)| definition)
+                    .ok_or_else(|| artifact(left))?;
+                self.definition_value(&definition, Context::CompileTime)?
+                    .ok_or_else(|| artifact(left))?
+            }
+            Some(TypeExpr::Expr(left_expr)) => self.operand(body, *left_expr)?,
+            Some(TypeExpr::Error) | None => return Err(artifact(left).into()),
+        };
+        let left_value =
+            if crate::path::left_static_type(self.db, left).is_some_and(|ty| ty.is_per_call()) {
+                let local = body.function.add_local(backseat_ir::Type::Type)?;
+                self.check(
+                    body,
+                    (CheckSite::Left(left), node_span(self.db, left.into())),
+                    left_value,
+                    (backseat_ir::Type::Type, local.into()),
+                )?;
+                Operand::Copy(local.into())
+            } else {
+                left_value
+            };
+        let args = args
+            .iter()
+            .map(|&arg| self.operand(body, arg))
+            .collect::<Result<Vec<Operand>, BuildFailure>>()?;
+        let target = body.next_block()?;
+        body.finish(Terminator {
+            kind: TerminatorKind::PathCall {
+                left: left_value,
+                name: name.text().to_owned(),
+                name_span: name.provenance().span(),
+                args,
+                destination,
+                target,
+            },
+            span: self.span(expr),
+        })?;
+        Ok(())
+    }
+
+    /// Whether the expression `expr` is known per call (decision
+    /// 0029-parameter-dependent-paths, §4).
+    fn is_per_call(&self, expr: ExprId) -> bool {
+        self.db.type_of_now(expr).is_some_and(|ty| ty.is_per_call())
+    }
+
+    /// Appends the check of the value known per call `value` at the check
+    /// point of `site` (with the span `span`) against `expected`, which
+    /// stores it in `destination` (decision 0029-parameter-dependent-paths,
+    /// §8).
+    fn check(
+        &self,
+        body: &mut Body,
+        (site, span): (CheckSite, Option<Span>),
+        value: Operand,
+        (expected, destination): (backseat_ir::Type, Place),
+    ) -> Result<(), BuildFailure> {
+        let check = self
+            .db
+            .check_points()
+            .point(site)
+            .ok_or(BirBuildError::TooManyCheckPoints)?;
+        body.statements.push(Statement {
+            kind: StatementKind::Check {
+                check,
+                place: destination,
+                value,
+                expected,
+            },
+            span,
+        });
         Ok(())
     }
 
@@ -1460,7 +1606,22 @@ impl<'db> Builder<'db> {
                 let args = tokens
                     .splices()
                     .iter()
-                    .map(|splice| self.operand(body, splice.expr()))
+                    .map(|splice| {
+                        let value = self.operand(body, splice.expr())?;
+                        if !self.is_per_call(splice.expr()) {
+                            return Ok(value);
+                        }
+                        // A value known per call must be spliceable
+                        // (decision 0029-parameter-dependent-paths, §5).
+                        let local = body.function.add_local(backseat_ir::Type::Spliceable)?;
+                        self.check(
+                            body,
+                            (CheckSite::Splice(splice.expr()), splice.provenance().span()),
+                            value,
+                            (backseat_ir::Type::Spliceable, local.into()),
+                        )?;
+                        Ok(Operand::Copy(local.into()))
+                    })
                     .collect::<Result<Vec<Operand>, BuildFailure>>()?;
                 let target = body.next_block()?;
                 body.finish(Terminator {
@@ -1537,7 +1698,24 @@ impl<'db> Builder<'db> {
             }
             let mut args = vec![Operand::Copy(this.into())];
             for &(_, type_expr) in positions.iter().filter(|(of, _)| *of == member) {
-                args.push(self.type_operand(body, type_expr)?);
+                let value = self.type_operand(body, type_expr)?;
+                if !self.is_per_call_type_position(type_expr) {
+                    args.push(value);
+                    continue;
+                }
+                // A type position known per call must be a `Type`
+                // (decision 0029-parameter-dependent-paths, §5).
+                let local = body.function.add_local(backseat_ir::Type::Type)?;
+                self.check(
+                    body,
+                    (
+                        CheckSite::TypePosition(type_expr),
+                        node_span(self.db, type_expr.into()),
+                    ),
+                    value,
+                    (backseat_ir::Type::Type, local.into()),
+                )?;
+                args.push(Operand::Copy(local.into()));
             }
             let index = u32::try_from(index).map_err(|_| artifact(expr))?;
             step(body, ClassStep::Member(index), args, this.into())?;
@@ -1549,6 +1727,24 @@ impl<'db> Builder<'db> {
             vec![Operand::Copy(this.into())],
             destination,
         )
+    }
+
+    /// Whether the member type position `type_expr` of an anonymous class
+    /// is known per call: an expression known per call, or a name of a
+    /// binding known per call.
+    fn is_per_call_type_position(&self, type_expr: TypeExprId) -> bool {
+        match self.db.program_now().type_expr(type_expr) {
+            Some(TypeExpr::Expr(expr)) => self.is_per_call(*expr),
+            Some(TypeExpr::Name(_)) => match self.db.resolve_type_name(type_expr) {
+                Some((_, Some(Definition::Binding(binding)))) => self
+                    .db
+                    .body_scopes()
+                    .initializer(binding)
+                    .is_some_and(|initializer| self.is_per_call(initializer)),
+                _ => false,
+            },
+            Some(TypeExpr::Error) | None => false,
+        }
     }
 
     /// The operand of the member type position `type_expr` of an anonymous

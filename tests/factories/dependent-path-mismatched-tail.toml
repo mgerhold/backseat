@@ -1,0 +1,12 @@
+# The tail known per call is a check point against the return type `Type`: `Point::make` returns
+# `I32`: `E0012` (mismatched types) per call (decision 0029-parameter-dependent-paths, §5).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0012"
+message = "mismatched types: expected `Type`, found `I32`"
+line = 5
+column = 34

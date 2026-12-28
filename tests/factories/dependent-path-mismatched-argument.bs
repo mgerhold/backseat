@@ -1,0 +1,11 @@
+class Point {
+    function make() ~> I32 { 3 }
+}
+
+function count_made(T: Type) ~> I32 {
+    comptime field_count(T::make())
+}
+
+function main() ~> I32 {
+    comptime count_made(Point)
+}

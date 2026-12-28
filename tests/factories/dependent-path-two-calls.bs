@@ -1,0 +1,15 @@
+class A {
+    function make() ~> I32 { 1 }
+}
+
+class B { }
+
+function Wrap(T: Type) ~> Type {
+    class { inner: T::make(); }
+}
+
+function main() ~> I32 {
+    comptime let a = field_count(Wrap(A));
+    comptime let b = field_count(Wrap(B));
+    0
+}

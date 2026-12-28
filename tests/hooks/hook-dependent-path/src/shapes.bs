@@ -1,0 +1,16 @@
+import derive::add_tag;
+
+init {
+    on_class_complete(add_tag);
+}
+
+export class Point {
+    x: I32;
+    function tokens() ~> I32 { 0 }
+    function register() ~> Unit { }
+}
+
+export class Circle {
+    function tokens() ~> TokenSequence { `{ function tag() ~> I32 { 2 } }` }
+    function register() ~> Unit { }
+}

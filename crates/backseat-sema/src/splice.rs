@@ -199,6 +199,7 @@ fn spliced(
                 | Type::ExternFunction(_)
                 | Type::CreatedFunction(..)
                 | Type::Memoized(_)
+                | Type::PerCall
                 | Type::Error) => Ok(type_name(db, &ty).map(|name| vec![name])),
             })
             .transpose()?

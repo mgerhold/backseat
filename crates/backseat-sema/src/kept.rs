@@ -39,6 +39,7 @@
 
 use std::collections::HashSet;
 
+use backseat_ast::Origin as RunOrigin;
 use backseat_ast::{
     ClassId, ComptimeBlockId, Expr, ExprId, FieldId, FunctionId, MemberId, NodeId, TypeExprId,
 };
@@ -50,6 +51,7 @@ use crate::database::{Database, type_name};
 use crate::module::AllModules;
 use crate::path::left_type;
 use crate::resolve::{UNRESOLVED_NAME, member_hint, node_span};
+use crate::scheduler::Unit;
 use crate::scope::field_types;
 use crate::ty::Type;
 use crate::walk::{ExprWalk, WalkEvent};
@@ -269,6 +271,40 @@ fn render(db: &Database, mut diagnostic: Diagnostic, origin: Origin) -> Diagnost
     }
 }
 
+/// The failure `diagnostic` of a memo entry rendered against the
+/// constructed program: a per-call `E0059` of a dependent path that looked
+/// in a declared class gets the hints of decision 0021-reflection, §14 for
+/// the point and the unit of its lookup (decision
+/// 0029-parameter-dependent-paths, §6, §10). Other diagnostics are
+/// returned unchanged.
+pub(crate) fn render_per_call(db: &Database, diagnostic: Diagnostic) -> Diagnostic {
+    if code(&diagnostic) != Some(NO_STATIC_FUNCTION) {
+        return diagnostic;
+    }
+    let Some(looked_in) = db.looked_in_classes().get(&diagnostic) else {
+        return diagnostic;
+    };
+    let Some(span) = primary_span(&diagnostic) else {
+        return diagnostic;
+    };
+    let needer = match looked_in.unit {
+        Some(Unit::Run(RunOrigin::Block(block))) => Needer::Block(block),
+        Some(Unit::Run(RunOrigin::Hook { class, .. })) => Needer::Hook(class),
+        Some(Unit::Field(field)) => match db.program_now().parent(field) {
+            Some(NodeId::Class(class)) => Needer::Field(class, field),
+            _ => return diagnostic,
+        },
+        None => return diagnostic,
+    };
+    let name = db.source_text_of(span).unwrap_or_default().to_owned();
+    let origin = Origin {
+        point: looked_in.point,
+        needed: None,
+        needer,
+    };
+    static_function(db, diagnostic, span, &name, &origin)
+}
+
 /// The `E0059` `diagnostic` at `span` for the name `name` after `::`,
 /// rendered against the constructed program.
 fn static_function(
@@ -278,12 +314,20 @@ fn static_function(
     name: &str,
     origin: &Origin,
 ) -> Diagnostic {
-    let class = path_left_at(db, span).and_then(|left| {
-        let Type::Class(class) = left_type(db, left) else {
-            return None;
-        };
-        Some(class)
-    });
+    // A per-call `E0059` of a dependent path names the class that its
+    // lookup looked in (decision 0029-parameter-dependent-paths, §6).
+    let class = path_left_at(db, span)
+        .and_then(|left| {
+            let Type::Class(class) = left_type(db, left) else {
+                return None;
+            };
+            Some(class)
+        })
+        .or_else(|| {
+            db.looked_in_classes()
+                .get(&diagnostic)
+                .map(|looked_in| looked_in.class)
+        });
     let Some(class) = class else {
         return diagnostic;
     };

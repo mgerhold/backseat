@@ -1,0 +1,27 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## factory.bs:6:18
+hover on `M`:
+```backseat
+comptime let M: known per call
+```
+compile-time binding in `Wrap`, [factory.bs:6:18](file:///ROOT/factory.bs#L6,18)
+definition: file:///ROOT/factory.bs:6:18 `M`
+
+## factory.bs:6:22
+hover on `T`:
+```backseat
+T: Type
+```
+parameter of `Wrap`, [factory.bs:5:15](file:///ROOT/factory.bs#L5,15)
+definition: file:///ROOT/factory.bs:5:15 `T`
+
+## factory.bs:6:25
+hover: null
+definition: null
+
+## factory.bs:7:33
+hover: null
+definition: null

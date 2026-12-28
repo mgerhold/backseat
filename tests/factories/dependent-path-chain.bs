@@ -1,0 +1,15 @@
+class Inner {
+    function size() ~> I32 { 5 }
+}
+
+class Point {
+    function Make() ~> Type { Inner }
+}
+
+function size_of_made(T: Type) ~> I32 {
+    comptime T::Make()::size()
+}
+
+function main() ~> I32 {
+    comptime size_of_made(Point)
+}

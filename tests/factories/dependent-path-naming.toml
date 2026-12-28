@@ -1,0 +1,13 @@
+# The example "The naming convention" of decision 0029-parameter-dependent-paths, §12: a binding
+# initialized by a dependent path call takes the case of the path's last segment, so `y` is
+# `E0055` (a naming-convention violation); `m` inherits the lowercase of `n`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0055"
+message = "binding `y` must start with an uppercase letter"
+line = 3
+column = 18

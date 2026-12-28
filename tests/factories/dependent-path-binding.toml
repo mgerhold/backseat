@@ -1,0 +1,8 @@
+# A binding initialized by a dependent path call holds a value known per call; nothing is checked
+# for it (decision 0029-parameter-dependent-paths, §3, §5). `n` and `m` are lowercase like `size`.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 3

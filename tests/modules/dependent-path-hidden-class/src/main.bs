@@ -1,0 +1,13 @@
+import shapes::Get;
+
+function Wrap(T: Type) ~> Type {
+    class { inner: T::Make(); }
+}
+
+comptime {
+    inject(`{ function seen() ~> I32 { $(field_count(Wrap(Get()))) } }`);
+}
+
+function main() ~> I32 {
+    seen()
+}

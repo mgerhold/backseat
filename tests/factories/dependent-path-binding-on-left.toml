@@ -1,0 +1,9 @@
+# A binding known per call on the left of `::` is a check point against `Type`, and `M::size` is
+# a dependent path (decision 0029-parameter-dependent-paths, §2, §5). `M` is uppercase like
+# `Make`.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 6

@@ -144,6 +144,13 @@ pub(crate) enum Rejection {
     /// 0026-initialization-hooks-and-edit-ownership, §3), with its labels,
     /// to which the call-stack and site labels are added.
     Registration(Box<Diagnostic>),
+    /// A lookup of a dependent path call found no static function
+    /// (`E0059`), or a check or the arguments of a path call failed
+    /// (`E0007`, `E0010`, `E0012`, `E0057`; decision
+    /// 0029-parameter-dependent-paths, §9): the diagnostic with its primary
+    /// label and the label naming what was found, to which the call-stack
+    /// and site labels are added.
+    PerCall(Box<crate::dependent::PerCallFailure>),
 }
 
 /// A problem of the tokens of an `inject` call: its diagnostic with the
@@ -269,6 +276,29 @@ pub(crate) fn denied_diagnostic(
 /// 0028-ide-semantic-services, §7).
 const LANGUAGE_SERVER_NOTE: &str = "the language server grants no capabilities";
 
+/// The diagnostic of the per-call failure `failure` of a dependent path
+/// (decision 0029-parameter-dependent-paths, §9) of the evaluation that
+/// failed with `error`: its labels, then the call-stack labels and the site
+/// label. A callee whose arguments did not match was never entered, so its
+/// entry of the stack gets no label.
+fn per_call_diagnostic(
+    db: &Database,
+    site: Option<Span>,
+    error: &EvaluationError,
+    failure: crate::dependent::PerCallFailure,
+) -> Diagnostic {
+    let stack = if failure.skip_callee {
+        error.stack.get(1..).unwrap_or_default()
+    } else {
+        &error.stack
+    };
+    let diagnostic = with_frame_labels(db, failure.diagnostic, stack);
+    match site {
+        Some(site) => diagnostic.with_secondary_label(site, "evaluated at compile time here"),
+        None => diagnostic,
+    }
+}
+
 /// The diagnostics for the request that the host rejected for `rejection`,
 /// which failed the evaluation or block run at `site` with `error`:
 /// `E0046` or `E0047` for `read_env` (decision 0015-capability-gate, §10),
@@ -367,6 +397,7 @@ pub(crate) fn rejected_diagnostics(
         Rejection::Creation(diagnostic) | Rejection::Registration(diagnostic) => {
             with_stack_labels(db, site, error, *diagnostic)
         }
+        Rejection::PerCall(failure) => per_call_diagnostic(db, site, error, *failure),
         // A re-entry outside a miss: the re-entered entry reports it.
         Rejection::Reentry(reentry) => {
             reentry.report(db, &error.stack);

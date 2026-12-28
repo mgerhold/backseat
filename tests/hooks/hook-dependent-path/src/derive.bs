@@ -1,0 +1,4 @@
+export function add_tag(T: Type) ~> Unit {
+    T::register();
+    inject(T::tokens());
+}

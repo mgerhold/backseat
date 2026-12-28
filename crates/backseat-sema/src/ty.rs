@@ -88,6 +88,19 @@ pub enum Type {
     ///
     /// Like `Type`, its values exist only during compile-time execution.
     Memoized(FunctionId),
+    /// The type of a value that is only known per call (decision
+    /// 0029-parameter-dependent-paths, §4): the result of a dependent path
+    /// call `T::Make()` in the body of a compile-time-only function, and of
+    /// everything that value flows into without a check (a `comptime let`
+    /// binding, a `comptime` operand, the tail of an `unsafe` block). It is
+    /// printed `known per call`.
+    ///
+    /// It is not an error type: it reports nothing, and a function whose
+    /// body contains it does not count as having errors. Wherever a static
+    /// check would compare it with an expected type or form, type checking
+    /// records a check point instead, which the function's BIR checks each
+    /// time it runs.
+    PerCall,
     /// The type of something whose type could not be determined because of
     /// an error that has already been reported, such as an unknown type name
     /// or an error node of the AST.
@@ -113,7 +126,7 @@ impl Type {
     /// is reported elsewhere.
     pub(crate) const fn has_c_counterpart(&self, is_param: bool) -> bool {
         match self {
-            Self::TokenSequence | Self::Type | Self::Memoized(_) => false,
+            Self::TokenSequence | Self::Type | Self::Memoized(_) | Self::PerCall => false,
             Self::Unit => !is_param,
             // A class is reported as a class value (`E0058`) instead.
             Self::I32
@@ -140,6 +153,7 @@ impl Type {
             | Self::Class(_)
             | Self::Anonymous(_)
             | Self::Memoized(_)
+            | Self::PerCall
             | Self::Error => None,
         }
     }
@@ -160,6 +174,7 @@ impl Type {
             | Self::Function(_)
             | Self::ExternFunction(_)
             | Self::CreatedFunction(..)
+            | Self::PerCall
             | Self::Error => self.callable(),
         }
     }
@@ -173,11 +188,21 @@ impl Type {
 
     /// Whether values of this type exist only during compile-time
     /// execution: `TokenSequence` (decision 0016-token-sequences-and-inject,
-    /// §2), `Type` (decision 0020-classes-and-type-values, §6) and memoized
-    /// factories (decision 0022-factories-and-identity, §8). A function
+    /// §2), `Type` (decision 0020-classes-and-type-values, §6), memoized
+    /// factories (decision 0022-factories-and-identity, §8) and values known
+    /// per call (decision 0029-parameter-dependent-paths, §4). A function
     /// whose signature involves such a type is compile-time-only.
     pub(crate) const fn is_compile_time_only(&self) -> bool {
-        matches!(self, Self::TokenSequence | Self::Type | Self::Memoized(_))
+        matches!(
+            self,
+            Self::TokenSequence | Self::Type | Self::Memoized(_) | Self::PerCall
+        )
+    }
+
+    /// Whether this is the [type known per call](Type::PerCall).
+    #[must_use]
+    pub const fn is_per_call(&self) -> bool {
+        matches!(self, Self::PerCall)
     }
 }
 
@@ -226,6 +251,18 @@ mod tests {
         assert!(!Type::Unit.is_error());
         assert!(!Type::TokenSequence.is_error());
         assert!(!Type::Type.is_error());
+        assert!(!Type::PerCall.is_error());
+    }
+
+    #[test]
+    fn values_known_per_call_are_compile_time_only_and_not_callable() {
+        assert!(Type::PerCall.is_per_call());
+        assert!(!Type::Type.is_per_call());
+        assert!(Type::PerCall.is_compile_time_only());
+        assert!(!Type::PerCall.has_c_counterpart(false));
+        assert_eq!(Type::PerCall.callable(), None);
+        assert_eq!(Type::PerCall.called(), None);
+        assert!(!Type::PerCall.is_class());
     }
 
     #[test]

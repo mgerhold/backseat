@@ -1,0 +1,23 @@
+---
+source: crates/backseat-sema/tests/dependent.rs
+expression: ty.rendered()
+---
+[E0012] Error: mismatched types: expected `I32`, found `Type`
+    ╭─[ dependent.bs:6:28 ]
+    │
+  2 │     function Make(n: I32) ~> Type { I32 }
+    │                      ─┬─  
+    │                       ╰─── parameter declared here
+    │ 
+  6 │     class { inner: T::Make(I32); }
+    │                    ┬       ─┬─  
+    │                    ╰──────────── `T` is `Point` here
+    │                             │   
+    │                             ╰─── expected `I32`
+    │ 
+ 10 │     comptime field_count(Wrap(Point))
+    │     ────────────────┬─────────┬──────  
+    │                     ╰────────────────── evaluated at compile time here
+    │                               │        
+    │                               ╰──────── in `Wrap`, called here
+────╯

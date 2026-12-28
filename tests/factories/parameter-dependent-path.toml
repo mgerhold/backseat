@@ -1,12 +1,10 @@
-# A path whose left side is a parameter of a compile-time-only function is `E0023`: the type is only
-# known when the function is called (decision 0020-classes-and-type-values, §8, §15, rule 39; #341).
+# A path whose left side is a parameter of a compile-time-only function is a dependent path,
+# looked up each time the function runs (decision 0029-parameter-dependent-paths, §2, §3,
+# Consequences; formerly `E0023`, rule 39). `call` is never called, so its lookup never runs and
+# nothing is reported.
 
 [compile]
-outcome = "failure"
+outcome = "success"
 
-[[diagnostics]]
-severity = "error"
-code = "E0023"
-message = "paths that depend on a parameter are not supported yet"
-line = 2
-column = 14
+[run]
+exit-status = 0

@@ -1,0 +1,9 @@
+# A lookup into another module (decision 0029-parameter-dependent-paths, §7): `T` is the class
+# `shapes::Hidden`, which is not exported; no `export` check applies, and the lookup is a request
+# into `shapes`, whose class-level block injects `Make`. Built, run and interpreted.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1
