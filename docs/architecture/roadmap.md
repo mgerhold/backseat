@@ -326,6 +326,8 @@ Instances and class values (construction, field access, initialization; Mileston
 
 **Goal:** Process programs of several files with modules, imports, initialization and lifecycle hooks under a sequential declaration scheduler with declaration-level dependency tracking, and support generated declarations in the IDE.
 
+*Completed* 2026-12-28: its three sub-slices are implemented and validated, 3c.1 by [#394](https://github.com/mgerhold/backseat/issues/394), 3c.2 by [#406](https://github.com/mgerhold/backseat/issues/406) and 3c.3 by [#414](https://github.com/mgerhold/backseat/issues/414); the evidence for every acceptance criterion and the milestone's definition of done is recorded on the epic [#384](https://github.com/mgerhold/backseat/issues/384).
+
 #### Deliverables
 
 - File-based module discovery, imports, initialization, lifecycle state, sequential declaration scheduling and declaration-level dependency tracking.
@@ -449,6 +451,8 @@ Other lifecycle events (module events, member events), hooks for classes of othe
 ### 5.3.3 Milestone 3c.3 — Dependency tracking and the IDE
 
 **Goal:** Track semantic dependencies per declaration within an input revision, and analyze projects in the language server on a worker thread that the next edit cancels, with semantic diagnostics, hover and go-to-definition across files and into generated code ([decision 0024 §11–§12](../decisions/0024-milestone-3c-plan.md#11-dependency-tracking)).
+
+*Implemented* by #408–#413 and #461 and *validated* by [#414](https://github.com/mgerhold/backseat/issues/414) (2026-12-28): every acceptance criterion below is covered by a test of `backseat-sema`, `backseat-ide`, `backseat-lsp` or `backseat-cli`, by a scripted session with the built `backseat lsp` on a copy of the reference program [`examples/shapes_demo/`](../../examples/shapes_demo/) (`crates/backseat-cli/tests/lsp_session.rs`), or by a recorded manual check in VS Code; the differential test over every fixture and example shows that dependency tracking changes no result.
 
 #### Deliverables
 
