@@ -50,6 +50,13 @@ impl Hooks {
         reason = "the same call as with the hooks of tests"
     )]
     pub(crate) const fn reach(&self, _point: PausePoint) {}
+
+    /// Does nothing: sema's hook inside evaluations exists only in tests.
+    #[expect(
+        clippy::unused_self,
+        reason = "the same call as with the hooks of tests"
+    )]
+    pub(crate) const fn install(&self, _database: &mut Database) {}
 }
 
 /// A semantic request of a project, answered by its worker from the database of an analysis.
@@ -381,13 +388,14 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 
 /// The database for `input` with the server's policy (decision 0028 §7): the CLI's default
 /// budgets, no grants, the analysis's flag, sema's empty environment, and `E0045`'s note of the
-/// language server.
-fn configure(database: &mut Database, flag: &CancellationFlag) {
+/// language server. In tests, the worker's hooks can pause inside its evaluations.
+fn configure(database: &mut Database, flag: &CancellationFlag, hooks: &Hooks) {
     database.set_execution_policy(ExecutionPolicy {
         cancellation: flag.clone(),
         ..ExecutionPolicy::default()
     });
     database.set_frontend(Frontend::LanguageServer);
+    hooks.install(database);
 }
 
 /// Analyzes `snapshot` (decision 0028 §3, §4).
@@ -452,7 +460,7 @@ fn analyze_project(
     let load_diagnostics = loaded.files().diagnostics().to_vec();
     let (input, _files) = loaded.into_parts();
     let mut database = Database::from_project(input);
-    configure(&mut database, flag);
+    configure(&mut database, flag, hooks);
     let Ok(analyzed) = database.diagnostics() else {
         return Outcome::Canceled;
     };
@@ -597,7 +605,7 @@ fn analyze_single_file(document: &OpenFile, flag: &CancellationFlag, hooks: &Hoo
     }
     hooks.reach(PausePoint::BeforeAnalysis);
     let mut database = Database::new(&*document.text, ast, parse.diagnostics().clone());
-    configure(&mut database, flag);
+    configure(&mut database, flag, hooks);
     let Ok(diagnostics) = database.diagnostics() else {
         return Outcome::Canceled;
     };

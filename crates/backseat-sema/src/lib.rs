@@ -1775,6 +1775,14 @@
 //! every later block again from the start (decision
 //! 0014-transactions-and-compile-time-blocks, §4).
 //!
+//! **Test-only hook:** the feature `test-hooks` adds
+//! `Database::set_evaluation_hook`, a callback that the host calls each time
+//! it has served a function to the interpreter during an evaluation, before
+//! the interpreter's next step checks the flag. The worker of `backseat-ide`
+//! pauses there in tests to cancel inside an evaluation (decision
+//! 0028-ide-semantic-services, §16). Only tests enable the feature; normal
+//! builds of the CLI and the language server do not have the hook.
+//!
 //! # Example
 //!
 //! ```

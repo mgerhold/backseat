@@ -2,7 +2,9 @@
 //!
 //! A test chooses a point at which an analysis pauses until the test resumes it, and a point at
 //! which it panics. The hooks exist only in tests: in the crate's own unit tests and with the
-//! feature `test-hooks`, which `backseat-lsp` enables for its tests.
+//! feature `test-hooks`, which `backseat-lsp` enables for its tests. The point inside an
+//! evaluation ([`PausePoint::InEvaluation`]) is sema's hook of the same feature, which the worker
+//! sets on the database of each analysis.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,6 +18,10 @@ pub enum PausePoint {
     /// After that check, before the database is built and analyzed: a flag set during the
     /// pause is found by semantic analysis itself, before the first block run or evaluation.
     BeforeAnalysis,
+    /// Inside a compile-time evaluation, each time the host has served a function to the
+    /// interpreter ([`backseat_sema::Database::set_evaluation_hook`]): a flag set during the
+    /// pause is found by the interpreter before its next step.
+    InEvaluation,
 }
 
 /// The state shared between a test and the workers.
@@ -76,6 +82,12 @@ impl Hooks {
     /// Resumes the paused analysis.
     pub fn resume(&self) {
         self.update(|state| state.paused = false);
+    }
+
+    /// Sets the hook inside evaluations of `database` (see [`PausePoint::InEvaluation`]).
+    pub(crate) fn install(&self, database: &mut backseat_sema::Database) {
+        let hooks = self.clone();
+        database.set_evaluation_hook(move || hooks.reach(PausePoint::InEvaluation));
     }
 
     /// Called by a worker at `point`: pauses or panics if a test asked for it.
