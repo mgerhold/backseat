@@ -60,14 +60,15 @@ const UNKNOWN_TYPE: &str = "E0006";
 const NO_STATIC_FUNCTION: &str = "E0059";
 
 /// Where a diagnostic of a block's outcome or a field's fixing comes from.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Origin {
     /// The number of blocks that had finished before the block ran or the
     /// type was fixed.
     point: usize,
     /// For a kept diagnostic, the span and text of the label on what needed
-    /// it: the block's `comptime` or the field's type position.
-    needed: Option<(Span, &'static str)>,
+    /// it: the block's `comptime`, the field's type position or the hook's
+    /// registration argument.
+    needed: Option<(Span, String)>,
     /// What ran: the block, or the field whose type was fixed.
     needer: Needer,
 }
@@ -79,6 +80,9 @@ enum Needer {
     Block(ComptimeBlockId),
     /// The fixing of the type of the field of the class.
     Field(ClassId, FieldId),
+    /// A hook run for the class (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §9).
+    Hook(ClassId),
 }
 
 /// Adds the diagnostics of the blocks' `outcomes` and of the fixings of the
@@ -96,12 +100,12 @@ pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut
     // order.
     let mut found: Vec<(Diagnostic, Origin, bool)> = Vec::new();
     let mut seen: HashSet<(Option<Span>, String)> = HashSet::new();
-    let mut add_kept = |diagnostic: &Diagnostic, origin: Origin, found: &mut Vec<_>| {
+    let mut add_kept = |diagnostic: &Diagnostic, origin: &Origin, found: &mut Vec<_>| {
         if reported.contains(&(code(diagnostic), primary_span(diagnostic))) {
             return;
         }
         if seen.insert((primary_span(diagnostic), diagnostic.message().to_owned())) {
-            found.push((diagnostic.clone(), origin, true));
+            found.push((diagnostic.clone(), origin.clone(), true));
         }
     };
     for (point, outcome) in outcomes.iter().enumerate() {
@@ -111,12 +115,28 @@ pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut
             needer: Needer::Block(outcome.block()),
         };
         for diagnostic in outcome.diagnostics() {
-            found.push((diagnostic.clone(), origin, false));
+            found.push((diagnostic.clone(), origin.clone(), false));
         }
         let needed = block_keyword_span(db, outcome.block())
-            .map(|span| (span, "needed when this compile-time block runs"));
+            .map(|span| (span, "needed when this compile-time block runs".to_owned()));
         for diagnostic in outcome.kept_diagnostics() {
-            add_kept(diagnostic, Origin { needed, ..origin }, &mut found);
+            add_kept(
+                diagnostic,
+                &Origin {
+                    needed: needed.clone(),
+                    ..origin.clone()
+                },
+                &mut found,
+            );
+        }
+    }
+    // The hook runs are reported with the blocks (decision
+    // 0026-initialization-hooks-and-edit-ownership, §9).
+    for (diagnostic, origin, is_kept) in hook_diagnostics(db) {
+        if is_kept {
+            add_kept(&diagnostic, &origin, &mut found);
+        } else {
+            found.push((diagnostic, origin, false));
         }
     }
     let ast = db.program_now();
@@ -131,12 +151,19 @@ pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut
                 needer: Needer::Field(class, field),
             };
             for diagnostic in record.diagnostics {
-                found.push((diagnostic, origin, false));
+                found.push((diagnostic, origin.clone(), false));
             }
             let needed = node_span(db, type_expr.into())
-                .map(|span| (span, "needed when this type is fixed"));
+                .map(|span| (span, "needed when this type is fixed".to_owned()));
             for diagnostic in &record.kept {
-                add_kept(diagnostic, Origin { needed, ..origin }, &mut found);
+                add_kept(
+                    diagnostic,
+                    &Origin {
+                        needed: needed.clone(),
+                        ..origin.clone()
+                    },
+                    &mut found,
+                );
             }
         }
     }
@@ -156,6 +183,38 @@ pub(crate) fn report(db: &Database, outcomes: &[BlockOutcome], diagnostics: &mut
             })
             .map(|(diagnostic, origin, _)| render(db, diagnostic, origin)),
     );
+}
+
+/// The diagnostics of the outcomes of the hook runs with their origins, in
+/// run order, each with whether it is kept: the own ones, then the kept
+/// ones with the label ``needed when this hook runs for `Point` `` on the
+/// registration's argument.
+fn hook_diagnostics(db: &Database) -> Vec<(Diagnostic, Origin, bool)> {
+    let mut found = Vec::new();
+    for outcome in db.construction().hook_record.outcomes() {
+        let origin = Origin {
+            point: outcome.point(),
+            needed: None,
+            needer: Needer::Hook(outcome.class()),
+        };
+        for diagnostic in outcome.diagnostics() {
+            found.push((diagnostic.clone(), origin.clone(), false));
+        }
+        let needed = crate::hooks::argument_span(db, outcome.call()).map(|span| {
+            (
+                span,
+                format!(
+                    "needed when this hook runs for `{}`",
+                    crate::hooks::class_name(db, outcome.class())
+                ),
+            )
+        });
+        let kept = Origin { needed, ..origin };
+        for diagnostic in outcome.kept_diagnostics() {
+            found.push((diagnostic.clone(), kept.clone(), true));
+        }
+    }
+    found
 }
 
 /// The code and the span of the primary label of `diagnostic`, if it has a
@@ -200,7 +259,7 @@ fn render(db: &Database, mut diagnostic: Diagnostic, origin: Origin) -> Diagnost
             }
         }
         Some(NO_STATIC_FUNCTION) => {
-            diagnostic = static_function(db, diagnostic, span, &name, origin);
+            diagnostic = static_function(db, diagnostic, span, &name, &origin);
         }
         _ => {}
     }
@@ -217,7 +276,7 @@ fn static_function(
     diagnostic: Diagnostic,
     span: Span,
     name: &str,
-    origin: Origin,
+    origin: &Origin,
 ) -> Diagnostic {
     let class = path_left_at(db, span).and_then(|left| {
         let Type::Class(class) = left_type(db, left) else {
@@ -324,11 +383,11 @@ fn move_help(db: &Database, injector: ComptimeBlockId, needer: Needer) -> String
     let mover = class_of_block(injector);
     let needing_class = match needer {
         Needer::Block(block) => class_of_block(block),
-        Needer::Field(class, _) => Some(class),
+        Needer::Field(class, _) | Needer::Hook(class) => Some(class),
     };
     if mover.is_some() && mover == needing_class {
         return match needer {
-            Needer::Block(_) => "move that block before this one".to_owned(),
+            Needer::Block(_) | Needer::Hook(_) => "move that block before this one".to_owned(),
             Needer::Field(_, field) => {
                 let name = ast
                     .field(field)
@@ -344,12 +403,9 @@ fn move_help(db: &Database, injector: ComptimeBlockId, needer: Needer) -> String
 }
 
 /// The block that injected the node `node` of the constructed program, if
-/// it was injected.
+/// a block's run injected it.
 fn injector(db: &Database, node: NodeId) -> Option<ComptimeBlockId> {
-    db.program_now()
-        .provenance(node)?
-        .injection()
-        .map(|(block, _)| block)
+    db.program_now().provenance(node)?.injecting_block()
 }
 
 /// Whether the block `block` had not finished when `point` blocks had: the
@@ -381,7 +437,7 @@ fn expr_at(db: &Database, span: Span) -> Option<ExprId> {
 
 /// The left side of the path of the constructed program whose name after
 /// `::` is at `span`.
-fn path_left_at(db: &Database, span: Span) -> Option<TypeExprId> {
+pub(crate) fn path_left_at(db: &Database, span: Span) -> Option<TypeExprId> {
     let ast = db.program_now();
     db.body_scopes().all_roots().find_map(|root| {
         ExprWalk::new(ast, root).find_map(|event| match event {

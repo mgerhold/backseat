@@ -1,0 +1,9 @@
+import derive::add_one;
+
+init {
+    on_class_complete(add_one);
+}
+
+export class Point {
+    x: I32;
+}

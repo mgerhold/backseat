@@ -1,0 +1,22 @@
+---
+source: crates/backseat-sema/tests/hooks.rs
+assertion_line: 1270
+expression: projected.rendered()
+---
+[E0005] Error: cannot find `helper` in this file
+   ╭─[ src/derive.bs:6:39 ]
+   │
+ 6 │     inject(`{ function one() ~> I32 { helper() } }`);
+   │     ────────────────────────┬────────────┬──────────  
+   │                             ╰───────────────────────── injected here
+   │                                          │            
+   │                                          ╰──────────── not declared
+   │
+   ├─[ src/shapes.bs:4:23 ]
+   │
+ 4 │     on_class_complete(add_one);
+   │                       ───┬───  
+   │                          ╰───── injected by this hook into `Point`
+   │ 
+   │ Note: these tokens come from module `derive`; injected code is resolved in module `shapes`, where it is inserted
+───╯

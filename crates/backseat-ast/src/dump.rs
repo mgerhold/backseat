@@ -16,7 +16,7 @@ use crate::id::{
     TypeExprId,
 };
 use crate::node::{ArgumentList, Expr, Ident, Init, Splice, Stmt, Token, TypeExpr};
-use crate::provenance::Provenance;
+use crate::provenance::{Origin, Provenance};
 
 /// How the [dump of a project](Ast::dump_project) shows a module: the path
 /// of its file in the heading and the line index of its text.
@@ -378,15 +378,25 @@ impl<'ast> Dump<'ast> {
             return None;
         }
         // As `Ast::injection_note`, with the line index of each file.
-        let (block, call) = origin;
+        let (origin, call) = origin;
         let position = self
             .lines(call.file())
             .and_then(|lines| lines.line_col(call.range().start()).ok())
             .map_or_else(|| "?:?".to_owned(), |line_col| line_col.to_string());
-        Some(format!(
-            "injected by {} at {position}",
-            self.block_name(block)
-        ))
+        let name = match origin {
+            Origin::Block(block) => self.block_name(block),
+            Origin::Hook {
+                registration,
+                class,
+            } => {
+                let lines = ast
+                    .provenance(registration)
+                    .and_then(Provenance::span)
+                    .and_then(|span| self.lines(span.file()));
+                ast.hook_unit_name(registration, class, lines)
+            }
+        };
+        Some(format!("injected by {name} at {position}"))
     }
 
     /// Writes the ID and the details of `node`, appends its children with

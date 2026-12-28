@@ -245,6 +245,12 @@ fn the_default_host_methods_refuse_as_internal_errors() {
             Type::TokenSequence,
             "field_name",
         ),
+        (
+            Intrinsic::OnClassComplete,
+            vec![Constant::Function(FuncId::new(0)).into()],
+            Type::Unit,
+            "on_class_complete",
+        ),
     ] {
         let result = evaluate(
             &PlainHost,

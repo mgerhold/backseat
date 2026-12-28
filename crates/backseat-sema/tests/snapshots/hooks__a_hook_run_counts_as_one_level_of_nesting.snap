@@ -1,0 +1,20 @@
+---
+source: crates/backseat-sema/tests/hooks.rs
+assertion_line: 840
+expression: analyzed.rendered()
+---
+[E0044] Error: compile-time evaluation is nested more than 2 levels deep
+    ╭─[ hooks.bs:17:7 ]
+    │
+  2 │     on_class_complete(nested);
+    │                       ───┬──  
+    │                          ╰──── registered here
+    │ 
+ 17 │ class A { }
+    │       ┬  
+    │       ╰── this class is complete here; the hook `nested` runs for it
+    │ 
+    │ Help: a function evaluated at compile time evaluates further compile-time code
+    │ 
+    │ Note: nesting: A::hook@2:5 → f0 → f1 (3 levels)
+────╯

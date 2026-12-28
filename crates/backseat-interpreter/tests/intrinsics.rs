@@ -33,6 +33,8 @@ struct EnvHost {
     injected: Result<(), HostError>,
     /// The handles and call spans of the `inject` requests, in request order.
     injections: RefCell<Vec<(TokenSequenceHandle, Option<Span>)>>,
+    /// The handlers and call spans of the `on_class_complete` requests, in request order.
+    registrations: RefCell<Vec<(FuncId, Option<Span>)>>,
 }
 
 impl EnvHost {
@@ -44,6 +46,7 @@ impl EnvHost {
             requests: RefCell::new(Vec::new()),
             injected: Ok(()),
             injections: RefCell::new(Vec::new()),
+            registrations: RefCell::new(Vec::new()),
         }
     }
 
@@ -67,6 +70,11 @@ impl Host for EnvHost {
     fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError> {
         self.requests.borrow_mut().push(name);
         self.answer.clone()
+    }
+
+    fn on_class_complete(&self, handler: FuncId, call: Option<Span>) -> Result<(), HostError> {
+        self.registrations.borrow_mut().push((handler, call));
+        self.injected.clone()
     }
 
     fn inject(&self, tokens: TokenSequenceHandle, call: Option<Span>) -> Result<(), HostError> {
@@ -453,10 +461,42 @@ fn arguments_that_do_not_match_inject_are_internal_errors() {
 }
 
 #[test]
-fn a_call_of_on_class_complete_is_an_internal_error() {
-    // A registration has no BIR form yet (decision 0026 §3), so no call of it matches.
+fn a_registration_passes_the_handler_and_the_call_span_and_returns_unit() {
     let host = EnvHost::injecting(Ok(()));
-    for args in [Vec::new(), vec![Constant::Function(FuncId::new(0)).into()]] {
+    let unit = calls_unit(
+        Intrinsic::OnClassComplete,
+        vec![Constant::Function(FuncId::new(4)).into()],
+    );
+    assert_eq!(
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+        Ok(Value::Unit)
+    );
+    assert_eq!(
+        *host.registrations.borrow(),
+        [(FuncId::new(4), Some(span(10)))]
+    );
+}
+
+#[test]
+fn a_refused_registration_fails_with_the_call_as_innermost_entry() {
+    let host = EnvHost::injecting(Err(Refusal::Rejected.into()));
+    let unit = calls_unit(
+        Intrinsic::OnClassComplete,
+        vec![Constant::Function(FuncId::new(0)).into()],
+    );
+    assert_eq!(
+        evaluate(&host, Rc::new(unit), &ExecutionPolicy::default()),
+        Err(Stopped::Failed(EvaluationError {
+            kind: EvaluationErrorKind::Host(Refusal::Rejected),
+            stack: vec![intrinsic_call(), ENTRY],
+        }))
+    );
+}
+
+#[test]
+fn arguments_that_do_not_match_on_class_complete_are_internal_errors() {
+    let host = EnvHost::injecting(Ok(()));
+    for args in [Vec::new(), vec![Constant::I32(1).into()]] {
         assert_eq!(
             evaluate(
                 &host,
@@ -471,5 +511,5 @@ fn a_call_of_on_class_complete_is_an_internal_error() {
             }))
         );
     }
-    assert!(host.injections.borrow().is_empty());
+    assert!(host.registrations.borrow().is_empty());
 }

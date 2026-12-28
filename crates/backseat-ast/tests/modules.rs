@@ -482,7 +482,13 @@ fn injected_declarations_have_no_export_and_injected_imports_are_not_lowered() {
     assert_eq!(injected.diagnostics().len(), 2);
     let call = span(ast.provenance(block).unwrap());
     let imports = ast.imports(main).count();
-    let decls = lower_injected(&injected, &mut ast, block, call).unwrap();
+    let decls = lower_injected(
+        &injected,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+    )
+    .unwrap();
     let [DeclId::Function(f)] = decls[..] else {
         panic!("one function expected");
     };

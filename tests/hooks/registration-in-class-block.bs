@@ -1,0 +1,13 @@
+function add_tag(T: Type) ~> Unit {
+}
+
+class Point {
+    x: I32;
+    comptime {
+        on_class_complete(add_tag);
+    }
+}
+
+function main() ~> I32 {
+    0
+}

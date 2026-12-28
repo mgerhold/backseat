@@ -1030,16 +1030,21 @@ fn injected_declarations_are_lowered_detached_with_injected_provenance() {
     let call = sources.add("other.bs", "x").unwrap();
     let call = backseat_base::Span::new(call, backseat_base::TextRange::default());
     let before = ast.decls(file_module(&ast)).count();
-    let functions: Vec<_> = backseat_ast::lower_injected(&injected, &mut ast, block, call)
-        .unwrap()
-        .into_iter()
-        .map(|decl| match decl {
-            DeclId::Function(id) => id,
-            other @ (DeclId::ExternFunction(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_)) => {
-                panic!("a function expected: {other}")
-            }
-        })
-        .collect();
+    let functions: Vec<_> = backseat_ast::lower_injected(
+        &injected,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|decl| match decl {
+        DeclId::Function(id) => id,
+        other @ (DeclId::ExternFunction(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_)) => {
+            panic!("a function expected: {other}")
+        }
+    })
+    .collect();
     assert_eq!(functions.len(), 2);
     // Detached: the file root is unchanged.
     assert_eq!(ast.decls(file_module(&ast)).count(), before);
@@ -1060,12 +1065,15 @@ fn injected_declarations_are_lowered_detached_with_injected_provenance() {
         ];
         for node in nodes {
             let provenance = ast.provenance(node).unwrap();
-            assert_eq!(provenance.injection(), Some((block, call)));
+            assert_eq!(
+                provenance.injection(),
+                Some((backseat_ast::Origin::Block(block), call))
+            );
             assert!(provenance.span().is_some());
         }
         assert_eq!(
             function.name().unwrap().provenance().injection(),
-            Some((block, call))
+            Some((backseat_ast::Origin::Block(block), call))
         );
     }
     let answer = ast.function(functions[0]).unwrap();
@@ -1103,7 +1111,13 @@ fn injected_compile_time_blocks_are_not_lowered() {
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = ast.provenance(block).unwrap().span().unwrap();
     let blocks = ast.comptime_blocks(file_module(&ast)).count();
-    let functions = backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap();
+    let functions = backseat_ast::lower_injected(
+        &injected,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+    )
+    .unwrap();
     assert_eq!(functions.len(), 1);
     assert_eq!(ast.comptime_blocks(file_module(&ast)).count(), blocks);
 }
@@ -1131,9 +1145,13 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
         file,
         backseat_base::TextRange::new(start.into(), end.into()),
     );
-    let [DeclId::Function(answer)] =
-        backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap()[..]
-    else {
+    let [DeclId::Function(answer)] = backseat_ast::lower_injected(
+        &injected,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+    )
+    .unwrap()[..] else {
         panic!("one function expected");
     };
     ast.begin(first_module(&ast)).unwrap();
@@ -1391,7 +1409,13 @@ fn injected_extern_declarations_are_lowered_with_injected_provenance() {
         backseat_base::TextRange::new(start.into(), end.into()),
     );
     let before = ast.decls(file_module(&ast)).count();
-    let decls = backseat_ast::lower_injected(&injected, &mut ast, block, call).unwrap();
+    let decls = backseat_ast::lower_injected(
+        &injected,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+    )
+    .unwrap();
     // The declarations in source order, detached.
     let [DeclId::ExternFunction(putchar), DeclId::Function(f)] = decls[..] else {
         panic!("an extern declaration and a function expected: {decls:?}");
@@ -1418,14 +1442,21 @@ fn injected_extern_declarations_are_lowered_with_injected_provenance() {
     ];
     for (node, expected) in nodes {
         let provenance = ast.provenance(node).unwrap();
-        assert_eq!(provenance.injection(), Some((block, call)), "{node}");
+        assert_eq!(
+            provenance.injection(),
+            Some((backseat_ast::Origin::Block(block), call)),
+            "{node}"
+        );
         assert_eq!(
             sources.resolve(provenance.span().unwrap()).unwrap(),
             expected
         );
     }
     let name = function.name().unwrap().provenance();
-    assert_eq!(name.injection(), Some((block, call)));
+    assert_eq!(
+        name.injection(),
+        Some((backseat_ast::Origin::Block(block), call))
+    );
     assert_eq!(sources.resolve(name.span().unwrap()).unwrap(), "putchar");
     assert_eq!(
         sources.resolve(function.unsafe_span().unwrap()).unwrap(),

@@ -34,7 +34,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use backseat_ast::{ClassId, ComptimeBlockId, FieldId, FunctionId, MemberId, NodeId};
+use backseat_ast::{ClassId, ComptimeBlockId, ExprId, FieldId, FunctionId, MemberId, NodeId};
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{Refusal, TypeHandle};
@@ -54,15 +54,19 @@ pub(crate) const CONTAINS_ITSELF: &str = "E0061";
 const CLASS_VALUE: &str = "E0058";
 
 /// The unit that owns a creation (decision 0022-factories-and-identity,
-/// §7): an evaluation site, the run of a compile-time block, a site in the
-/// body of a static function of a created type, for that type, or a memo
-/// entry (§8).
+/// §7): an evaluation site, the run of a compile-time block, a hook run
+/// (decision 0026-initialization-hooks-and-edit-ownership, §10), a site in
+/// the body of a static function of a created type, for that type, or a
+/// memo entry (§8).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Owner {
     /// An evaluation site outside compile-time-only functions.
     Site(EvaluationSite),
     /// The run of a compile-time block.
     Block(ComptimeBlockId),
+    /// A hook run, keyed by its registration, the call of
+    /// `on_class_complete`, and the class it runs for.
+    Hook(ExprId, ClassId),
     /// A site in the body of a static function of the created type, keyed
     /// by the type and the site (§6).
     Instance(TypeHandle, EvaluationSite),
@@ -279,7 +283,7 @@ impl Creations {
 
     /// The logged handles with their class expressions and owners, each
     /// entry once.
-    fn entries(&self) -> Vec<((Owner, u32), ClassId, TypeHandle)> {
+    pub(crate) fn entries(&self) -> Vec<((Owner, u32), ClassId, TypeHandle)> {
         self.log
             .borrow()
             .iter()
@@ -625,6 +629,21 @@ impl Creations {
             Owner::Block(block) => {
                 let [rank, offset] = position(crate::construct::block_keyword_span(db, block));
                 vec![rank, offset, u64::from(block.index())]
+            }
+            // At the class's closing `}`, or for a class that a module-level
+            // block injected at that block's closing `}`, after the block's
+            // own unit, then by injection order; then by registration order
+            // (decision 0026-initialization-hooks-and-edit-ownership, §10).
+            Owner::Hook(registration, class) => {
+                let (point, injected) = crate::hooks::order_point(db, class);
+                let [rank, offset] = position(point);
+                vec![
+                    rank,
+                    offset,
+                    u64::from(u32::MAX),
+                    injected,
+                    crate::hooks::registration_order(db, registration, class),
+                ]
             }
             Owner::Instance(handle, site) => {
                 let mut key = self.type_order(db, handle);

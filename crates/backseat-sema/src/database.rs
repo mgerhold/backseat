@@ -900,17 +900,34 @@ impl Database {
 
     /// The hook table of the module `module` (decision
     /// 0026-initialization-hooks-and-edit-ownership, §5): its registrations
-    /// in order, those of its initialization first, in source order. Every
-    /// initialization is checked before any module is constructed; a second
-    /// `init` of a module and a statement with an error register nothing.
+    /// in order, those of its initialization first, in source order, then
+    /// those of its module-level blocks in the order the blocks committed
+    /// and, within a block, in statement order. Every initialization is
+    /// checked before any module is constructed; a second `init` of a
+    /// module, a statement with an error and a block that failed or was
+    /// canceled register nothing.
     ///
     /// # Errors
     ///
     /// Returns [`Canceled`] if constructing the [program](Self::program) is
     /// canceled.
-    pub fn hook_table(&self, module: ModuleId) -> Result<&[Registration], Canceled> {
+    pub fn hook_table(&self, module: ModuleId) -> Result<Vec<Registration>, Canceled> {
         self.construct()?;
-        Ok(self.construction().hooks().table(module))
+        Ok(self.construction().table(module))
+    }
+
+    /// The outcomes of the hook runs of the construction (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §6), in the order they
+    /// ran: one per event and registration of the hook table at the event,
+    /// committed, rolled back or not performed. A canceled run has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is
+    /// canceled.
+    pub fn hook_outcomes(&self) -> Result<Vec<crate::HookOutcome>, Canceled> {
+        self.construct()?;
+        Ok(self.construction().hook_record.outcomes())
     }
 
     /// The name of the function `function` of the program as diagnostics,
@@ -1139,6 +1156,9 @@ impl Database {
         // The initializations were checked before construction (decision
         // 0026-initialization-hooks-and-edit-ownership, §5).
         diagnostics.extend_from_slice(self.construction().hooks().diagnostics());
+        // The handlers' signatures are checked after construction (decision
+        // 0026-initialization-hooks-and-edit-ownership, §4).
+        diagnostics.extend(crate::hooks::signature_diagnostics(self));
         for id in program_functions(self.program_now()) {
             self.function_bir(id)?;
         }
@@ -1157,6 +1177,7 @@ impl Database {
         // 0025-modules-imports-and-the-scheduler, §14).
         diagnostics.extend(self.construction().scheduler().diagnostics());
         kept::report(self, outcomes, &mut diagnostics);
+        let diagnostics = crate::hooks::with_late_registrations(self, diagnostics);
         let diagnostics = inject::with_injection_labels(self, diagnostics);
         // The names of created types and units are printed as they stand at
         // the end of the analysis (see `crate::instance`).
@@ -1388,6 +1409,17 @@ impl Database {
                             ),
                         }
                     }
+                    // The hook units of the class, at its end in registration
+                    // order (decision
+                    // 0026-initialization-hooks-and-edit-ownership, §10).
+                    units.extend(
+                        self.construction()
+                            .hook_record
+                            .outcomes()
+                            .iter()
+                            .filter(|outcome| outcome.class() == class)
+                            .filter_map(|outcome| outcome.unit().cloned()),
+                    );
                 }
             }
         }

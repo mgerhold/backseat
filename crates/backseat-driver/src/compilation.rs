@@ -889,6 +889,10 @@ impl Compilation {
                 .hook_table(module)
                 .map_err(InternalError::from)?;
             for registration in table {
+                // Only the registrations of an initialization end its line.
+                let Some(init) = registration.init() else {
+                    continue;
+                };
                 let name = self
                     .database
                     .function_name(registration.handler())
@@ -909,8 +913,8 @@ impl Compilation {
                 }
                 let entry = format!("{name} ({position})");
                 match registered.last_mut() {
-                    Some((init, entries)) if *init == registration.init() => entries.push(entry),
-                    Some(_) | None => registered.push((registration.init(), vec![entry])),
+                    Some((last, entries)) if *last == init => entries.push(entry),
+                    Some(_) | None => registered.push((init, vec![entry])),
                 }
             }
         }

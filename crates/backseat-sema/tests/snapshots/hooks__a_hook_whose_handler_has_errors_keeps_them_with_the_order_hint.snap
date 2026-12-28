@@ -1,0 +1,24 @@
+---
+source: crates/backseat-sema/tests/hooks.rs
+assertion_line: 928
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `later` in this file
+    ╭─[ hooks.bs:6:5 ]
+    │
+  2 │     on_class_complete(h);
+    │                       ┬  
+    │                       ╰── needed when this hook runs for `Point`
+    │ 
+  6 │     later();
+    │     ──┬──  
+    │       ╰──── not declared
+    │ 
+ 13 │ comptime {
+    │ ────┬───  
+    │     ╰───── injected by this later compile-time block
+    │ 
+    │ Help: move that block before `Point`
+    │ 
+    │ Note: injected only by a later compile-time block; blocks run in source order
+────╯

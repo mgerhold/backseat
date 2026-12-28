@@ -360,9 +360,11 @@ function main() ~> I32 {
     assert_eq!(analyzed.codes(), ["E0056", "E0005"]);
     let diagnostics = analyzed.db.diagnostics().unwrap();
     assert_eq!(analyzed.labels(&diagnostics[1]).0, (8, 8));
+    // `P` has no blocks, but it is incomplete until its event (decision
+    // 0026-initialization-hooks-and-edit-ownership, §6).
     assert_eq!(
         diagnostics[0].message(),
-        "field index 9 is out of range for `P`, which has 1 field"
+        "field index 9 is out of range for `P`, which has 1 field so far"
     );
 }
 
