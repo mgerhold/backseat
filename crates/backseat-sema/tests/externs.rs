@@ -674,7 +674,8 @@ fn an_injected_extern_declaration_is_checked_like_a_declaration_of_the_file() {
             TerminatorKind::Return
             | TerminatorKind::Intrinsic { .. }
             | TerminatorKind::Splice { .. }
-            | TerminatorKind::Class { .. } => None,
+            | TerminatorKind::Class { .. }
+            | TerminatorKind::PathCall { .. } => None,
         })
         .collect();
     assert_eq!(callees, ["const fn0"]);

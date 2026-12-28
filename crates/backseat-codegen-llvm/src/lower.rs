@@ -208,6 +208,10 @@ fn internal(message: impl Display) -> LoweringError {
 ///   function whose return type, parameter or other local has the type [`Type::Type`], or one
 ///   of whose instructions uses a [`Constant::Type`], gets the same trapping body, and a `Type`
 ///   return type is lowered as `void` and a `Type` parameter left out, as for `TokenSequence`.
+/// - Values known per call (decision 0029, §8) exist only in compile-time-only functions, which
+///   never run natively (decision 0016, §2): a function with a local of type
+///   [`Type::PerCall`] or [`Type::Spliceable`], a check ([`StatementKind::Check`]) or a
+///   dependent path call ([`TerminatorKind::PathCall`]) gets the trapping body as well.
 /// - Every local `%k` of type `I32` (the return place `%0`, the parameters and all other locals)
 ///   gets an `alloca` named `_k` in an extra entry block `start`, which also stores each incoming
 ///   parameter `argk` in its local and then branches to `bb0`. The extra block is needed because
@@ -390,13 +394,20 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
                 | Type::TokenSequence
                 | Type::Type
                 | Type::Function(_)
-                | Type::Memoized(_) => Err(unsupported(ty)),
+                | Type::Memoized(_)
+                | Type::PerCall
+                | Type::Spliceable => Err(unsupported(ty)),
             })
             .collect::<Result<Vec<BasicMetadataTypeEnum<'ctx>>, _>>()?;
         let fn_type = match signature.return_type() {
             Type::I32 => self.i32_type().fn_type(&param_types, false),
             Type::Unit => self.context.void_type().fn_type(&param_types, false),
-            ty @ (Type::TokenSequence | Type::Type | Type::Function(_) | Type::Memoized(_)) => {
+            ty @ (Type::TokenSequence
+            | Type::Type
+            | Type::Function(_)
+            | Type::Memoized(_)
+            | Type::PerCall
+            | Type::Spliceable) => {
                 return Err(unsupported(ty));
             }
         };
@@ -418,7 +429,10 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
         match ty {
             Type::I32 => Ok(Some(self.i32_type())),
             Type::Unit | Type::TokenSequence | Type::Type | Type::Memoized(_) => Ok(None),
-            Type::Function(_) => Err(LoweringError::UnsupportedSignature { function, ty }),
+            // The validator rejects the types of values known per call in signatures.
+            Type::Function(_) | Type::PerCall | Type::Spliceable => {
+                Err(LoweringError::UnsupportedSignature { function, ty })
+            }
         }
     }
 
@@ -450,6 +464,10 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
             for statement in &block.statements {
                 match statement.kind {
                     StatementKind::Assign { place, value } => body.assign(place, value)?,
+                    // A function that checks a value known per call is lowered as a trap.
+                    StatementKind::Check { check, .. } => {
+                        return Err(internal(format!("the check {check} cannot be lowered")));
+                    }
                 }
             }
             let terminator = block
@@ -493,7 +511,9 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
                 | Type::TokenSequence
                 | Type::Type
                 | Type::Function(_)
-                | Type::Memoized(_) => Ok(None),
+                | Type::Memoized(_)
+                | Type::PerCall
+                | Type::Spliceable => Ok(None),
             })
             .collect()
     }
@@ -535,7 +555,8 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
 /// `Type` (decision 0020, §6) or a memoized factory (decision 0022, §8): its return type, a
 /// parameter or another local has the type, or a
 /// statement or terminator uses a constant of it; or whether it calls an intrinsic, which is
-/// compile-time-only (decision 0015, §5), or splices (decision 0021, §5). Such a function is
+/// compile-time-only (decision 0015, §5), or splices (decision 0021, §5); or whether it checks
+/// a value known per call or calls a dependent path (decision 0029, §8). Such a function is
 /// lowered with a body that traps.
 fn is_compile_time_only(function: &Function) -> bool {
     let is_tokens = |operand: &Operand| {
@@ -555,6 +576,7 @@ fn is_compile_time_only(function: &Function) -> bool {
                 .iter()
                 .any(|statement| match &statement.kind {
                     StatementKind::Assign { value, .. } => is_tokens(value),
+                    StatementKind::Check { .. } => true,
                 })
                 || block
                     .terminator
@@ -566,7 +588,8 @@ fn is_compile_time_only(function: &Function) -> bool {
                         }
                         TerminatorKind::Intrinsic { .. }
                         | TerminatorKind::Splice { .. }
-                        | TerminatorKind::Class { .. } => true,
+                        | TerminatorKind::Class { .. }
+                        | TerminatorKind::PathCall { .. } => true,
                     })
         })
 }
@@ -740,6 +763,13 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
             TerminatorKind::Class { literal, .. } => {
                 return Err(internal(format!(
                     "the creation of a type by {literal} cannot be lowered"
+                )));
+            }
+            // A function with a dependent path call is compile-time-only (decision 0029, §8)
+            // and lowered as a trap.
+            TerminatorKind::PathCall { name, .. } => {
+                return Err(internal(format!(
+                    "the path call of `{name}` cannot be lowered"
                 )));
             }
         }

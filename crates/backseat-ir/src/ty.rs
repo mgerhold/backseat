@@ -138,6 +138,41 @@ impl fmt::Display for ClassStep {
     }
 }
 
+/// An opaque reference to a check point (decision
+/// 0029-parameter-dependent-paths, §1, §8), named by the statement
+/// [`StatementKind::Check`](crate::StatementKind::Check) that compares a
+/// value known per call with the type expected there.
+///
+/// Like a [`SpliceLiteral`], BIR and the interpreter never look into it: the
+/// interpreter reports it with a failed check, and the producer of the BIR
+/// (semantic analysis), which chooses the numbers, maps it to the expected
+/// type or form and the use site that the static check would label. It is
+/// not a value: no constant, local or operand has it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct CheckPoint(u32);
+
+impl CheckPoint {
+    /// Creates the reference with the number `index`, chosen by the
+    /// producer of the BIR.
+    #[must_use]
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    /// The number of the reference, as chosen by the producer of the BIR.
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// Formats the reference as `point<n>`, e.g. `point0`.
+impl fmt::Display for CheckPoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "point{}", self.0)
+    }
+}
+
 /// An opaque reference to a type that the host owns (decision
 /// 0020-classes-and-type-values, §6).
 ///
@@ -207,21 +242,74 @@ pub enum Type {
     /// its first operand. Values of this type carry no data. Like
     /// [`Type::Type`], it has no runtime representation.
     Memoized(FuncId),
+    /// The compile-time-only type of a value that is known per call
+    /// (decision 0029-parameter-dependent-paths, §8): the result of a
+    /// [`TerminatorKind::PathCall`](crate::TerminatorKind::PathCall), whose
+    /// callee is looked up when the function runs. It has no values of its
+    /// own: a value stored in a local of this type keeps its own type, and
+    /// a [`StatementKind::Check`](crate::StatementKind::Check) compares that
+    /// type with the expected one. The validator allows an operand of this
+    /// type only as the operand of a check, as an argument of a path call,
+    /// and in assignments between locals of this type; it is not allowed in
+    /// signatures. Like [`Type::Type`], it has no runtime representation.
+    PerCall,
+    /// The compile-time-only type of a value known per call that a
+    /// [`StatementKind::Check`](crate::StatementKind::Check) found to be
+    /// spliceable (decision 0029-parameter-dependent-paths, §5; decision
+    /// 0021-reflection, §6): its value is an `I32`, a `TokenSequence` or a
+    /// `Type` and keeps that type. The validator allows it only as the
+    /// destination of such a check, as a value of a
+    /// [`TerminatorKind::Splice`](crate::TerminatorKind::Splice) and in
+    /// assignments between locals of this type; it is not allowed in
+    /// signatures. Like [`Type::Type`], it has no runtime representation.
+    Spliceable,
 }
 
 impl Type {
     /// Whether values of this type exist only during compile-time
-    /// execution: `TokenSequence`, `Type` and memoized factories. Native
+    /// execution: `TokenSequence`, `Type`, memoized factories, and the
+    /// types `PerCall` and `Spliceable` of values known per call. Native
     /// code generation lowers every function that involves such a type with
     /// a body that traps.
     #[must_use]
     pub const fn is_compile_time_only(self) -> bool {
-        matches!(self, Self::TokenSequence | Self::Type | Self::Memoized(_))
+        matches!(
+            self,
+            Self::TokenSequence | Self::Type | Self::Memoized(_) | Self::PerCall | Self::Spliceable
+        )
+    }
+
+    /// Whether the type is one of the types of values known per call,
+    /// `PerCall` or `Spliceable` (decision 0029-parameter-dependent-paths,
+    /// §8), whose operands the validator allows only in a few places and
+    /// which no signature may contain.
+    #[must_use]
+    pub const fn is_per_call(self) -> bool {
+        matches!(self, Self::PerCall | Self::Spliceable)
+    }
+
+    /// Whether a value whose own type is `found` may be stored in a local of
+    /// this type: a local of type `PerCall` takes a value of every type, a
+    /// local of type `Spliceable` a value of type `I32`, `TokenSequence` or
+    /// `Type`, and every other local a value of its own type. The value
+    /// keeps its type.
+    #[must_use]
+    pub fn holds(self, found: Self) -> bool {
+        match self {
+            Self::PerCall => true,
+            Self::Spliceable => matches!(found, Self::I32 | Self::TokenSequence | Self::Type),
+            Self::I32
+            | Self::Unit
+            | Self::TokenSequence
+            | Self::Type
+            | Self::Function(_)
+            | Self::Memoized(_) => self == found,
+        }
     }
 }
 
-/// Formats the type, e.g. `I32`, `TokenSequence`, `Type`, `function fn0` or
-/// `Memoize(fn0)`.
+/// Formats the type, e.g. `I32`, `TokenSequence`, `Type`, `function fn0`,
+/// `Memoize(fn0)`, `PerCall` or `Spliceable`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -231,6 +319,8 @@ impl fmt::Display for Type {
             Self::Type => f.write_str("Type"),
             Self::Function(function) => write!(f, "function {function}"),
             Self::Memoized(function) => write!(f, "Memoize({function})"),
+            Self::PerCall => f.write_str("PerCall"),
+            Self::Spliceable => f.write_str("Spliceable"),
         }
     }
 }
@@ -346,6 +436,43 @@ mod tests {
         assert!(!Type::I32.is_compile_time_only());
         assert!(!Type::Unit.is_compile_time_only());
         assert!(!Type::Function(FuncId::new(0)).is_compile_time_only());
+        assert!(Type::PerCall.is_compile_time_only());
+        assert!(Type::Spliceable.is_compile_time_only());
+    }
+
+    #[test]
+    fn per_call_types_display_and_hold_values_of_other_types() {
+        assert_eq!(Type::PerCall.to_string(), "PerCall");
+        assert_eq!(Type::Spliceable.to_string(), "Spliceable");
+        assert!(Type::PerCall.is_per_call());
+        assert!(Type::Spliceable.is_per_call());
+        assert!(!Type::Type.is_per_call());
+        let all = [
+            Type::I32,
+            Type::Unit,
+            Type::TokenSequence,
+            Type::Type,
+            Type::Function(FuncId::new(0)),
+            Type::Memoized(FuncId::new(0)),
+        ];
+        for found in all {
+            assert!(Type::PerCall.holds(found));
+            assert_eq!(
+                Type::Spliceable.holds(found),
+                matches!(found, Type::I32 | Type::TokenSequence | Type::Type),
+                "{found}"
+            );
+            assert!(found.holds(found));
+            assert!(!found.holds(Type::PerCall));
+        }
+        assert!(!Type::I32.holds(Type::Unit));
+    }
+
+    #[test]
+    fn check_points_round_trip_their_index() {
+        assert_eq!(CheckPoint::new(3).index(), 3);
+        assert_eq!(CheckPoint::new(3).to_string(), "point3");
+        assert!(CheckPoint::new(1) < CheckPoint::new(2));
     }
 
     #[test]

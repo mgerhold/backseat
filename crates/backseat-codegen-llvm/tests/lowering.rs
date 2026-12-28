@@ -8,9 +8,9 @@
 use backseat_base::Target;
 use backseat_codegen_llvm::{LlvmContext, LoweringError, lower_program};
 use backseat_ir::{
-    BasicBlock, BlockId, ClassLiteral, ClassStep, Constant, ExternFunction, FuncId, Function,
-    Intrinsic, LocalId, Operand, Program, Signature, SpliceLiteral, Statement, Terminator,
-    TokenSequenceHandle, Type, TypeHandle,
+    BasicBlock, BlockId, CheckPoint, ClassLiteral, ClassStep, Constant, ExternFunction, FuncId,
+    Function, Intrinsic, LocalId, Operand, Program, Signature, SpliceLiteral, Statement,
+    Terminator, TokenSequenceHandle, Type, TypeHandle,
 };
 
 /// Lowers `program` for `x86_64-unknown-linux-gnu` into a module named `test.bs` and returns
@@ -752,6 +752,59 @@ fn a_function_that_creates_a_type_is_lowered_as_a_trap() {
         ),
         "{module}"
     );
+}
+
+#[test]
+fn path_calls_and_checks_of_per_call_values_are_lowered_as_traps() {
+    // `size() ~> I32` returns `Point::size()` through a path call and a check of its result as
+    // `I32`; `spliced() ~> I32` checks a per-call value as "can be spliced" before it returns 1.
+    // Values known per call exist only in compile-time-only functions (decision 0029, §8).
+    let mut program = Program::new();
+    let mut size = Function::new("size", [], Type::I32).unwrap();
+    let result = size.add_local(Type::PerCall).unwrap();
+    size.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::path_call(
+            Constant::Type(TypeHandle::new(0)).into(),
+            "size",
+            Vec::new(),
+            result.into(),
+            BlockId::new(1),
+        ),
+    ))
+    .unwrap();
+    size.add_block(BasicBlock::with_terminator(
+        vec![Statement::check(
+            CheckPoint::new(0),
+            LocalId::RETURN_PLACE.into(),
+            Operand::Copy(result.into()),
+            Type::I32,
+        )],
+        Terminator::return_(),
+    ))
+    .unwrap();
+    program.add_function(size).unwrap();
+    let mut spliced = Function::new("spliced", [], Type::I32).unwrap();
+    let value = spliced.add_local(Type::PerCall).unwrap();
+    let checked = spliced.add_local(Type::Spliceable).unwrap();
+    spliced
+        .add_block(BasicBlock::with_terminator(
+            vec![
+                Statement::check(
+                    CheckPoint::new(1),
+                    checked.into(),
+                    Operand::Copy(value.into()),
+                    Type::Spliceable,
+                ),
+                Statement::assign(LocalId::RETURN_PLACE.into(), Constant::I32(1).into()),
+            ],
+            Terminator::return_(),
+        ))
+        .unwrap();
+    program.add_function(spliced).unwrap();
+    add_entry(&mut program, constant_function("main", 42));
+
+    insta::assert_snapshot!(lower(&program).unwrap());
 }
 
 #[test]

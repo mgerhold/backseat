@@ -8,7 +8,7 @@ use backseat_base::Span;
 use crate::id::{BlockId, FuncId, LocalId};
 use crate::intrinsic::Intrinsic;
 use crate::program::{Function, LocalDecl};
-use crate::ty::{ClassLiteral, ClassStep, Constant, SpliceLiteral, Type};
+use crate::ty::{CheckPoint, ClassLiteral, ClassStep, Constant, SpliceLiteral, Type};
 
 /// A memory location that can be read or assigned.
 ///
@@ -118,6 +118,19 @@ impl Statement {
         Self::new(StatementKind::Assign { place, value })
     }
 
+    /// Creates the statement `place = check check value as expected`
+    /// without a source span: the check point `check` of a value known per
+    /// call (decision 0029-parameter-dependent-paths, §8).
+    #[must_use]
+    pub const fn check(check: CheckPoint, place: Place, value: Operand, expected: Type) -> Self {
+        Self::new(StatementKind::Check {
+            check,
+            place,
+            value,
+            expected,
+        })
+    }
+
     /// Returns the statement with its source span set to `span`.
     #[must_use]
     pub const fn with_span(mut self, span: Span) -> Self {
@@ -135,6 +148,30 @@ pub enum StatementKind {
         place: Place,
         /// The stored value.
         value: Operand,
+    },
+    /// The check point `check` of a value known per call (decision
+    /// 0029-parameter-dependent-paths, §5, §8): if the type of `value`, a
+    /// [`Type::PerCall`] operand, matches `expected`, stores the value in
+    /// `place`, whose type is `expected`; otherwise the evaluation fails
+    /// with a program error that names `check` and the value's type.
+    ///
+    /// The value matches if `expected` [holds](Type::holds) its type: if it
+    /// has the type `expected`, or, for the form "can be spliced" (decision
+    /// 0021-reflection, §6), whose `expected` is [`Type::Spliceable`], if it
+    /// is an `I32`, a `TokenSequence` or a `Type`. The interpreter compares
+    /// the type itself, without the host; native code generation lowers it
+    /// as a trap.
+    Check {
+        /// The check point, which the producer of the BIR maps to the use
+        /// site and the static code it reports on a mismatch.
+        check: CheckPoint,
+        /// Receives the value if it matches; its type is `expected`.
+        place: Place,
+        /// The checked value, of type [`Type::PerCall`].
+        value: Operand,
+        /// The expected type, or [`Type::Spliceable`] for the form "can be
+        /// spliced"; never [`Type::PerCall`].
+        expected: Type,
     },
 }
 
@@ -230,6 +267,30 @@ impl Terminator {
         Self::new(TerminatorKind::Class {
             literal,
             step,
+            args,
+            destination,
+            target,
+        })
+    }
+
+    /// Creates the terminator
+    /// `destination = path_call left::name(args) on_return target` for a
+    /// call of the static function `name` of the type value `left`, which
+    /// is looked up when the terminator runs (decision
+    /// 0029-parameter-dependent-paths, §8), without a source span and
+    /// without a span of the name.
+    #[must_use]
+    pub fn path_call(
+        left: Operand,
+        name: impl Into<String>,
+        args: Vec<Operand>,
+        destination: Place,
+        target: BlockId,
+    ) -> Self {
+        Self::new(TerminatorKind::PathCall {
+            left,
+            name: name.into(),
+            name_span: None,
             args,
             destination,
             target,
@@ -342,6 +403,35 @@ pub enum TerminatorKind {
         /// The block executed after the step.
         target: BlockId,
     },
+    /// Calls the static function `name` of the type that `left` holds, a
+    /// dependent path call `T::name(args)` (decision
+    /// 0029-parameter-dependent-paths, §8): the interpreter asks the host to
+    /// look the function up when it executes the terminator, checks the
+    /// arguments against the callee's parameters, calls it, stores its
+    /// return value in `destination` and continues at `target`.
+    ///
+    /// The callee is known only per call, so the validator checks neither
+    /// the arguments against parameters nor the return type: the
+    /// destination has the type [`Type::PerCall`], and the arguments may
+    /// have it. A wrong argument count or type is a program error of the
+    /// evaluation, not an internal error. Native code generation lowers it
+    /// as a trap: compile-time-only functions never run natively.
+    PathCall {
+        /// The type whose static function is called, of type `Type`.
+        left: Operand,
+        /// The name after `::`, the name of the static function.
+        name: String,
+        /// The source span of the name, if any, for the diagnostic of a
+        /// lookup that finds no static function.
+        name_span: Option<Span>,
+        /// The arguments, in order.
+        args: Vec<Operand>,
+        /// Receives the callee's return value; its type is
+        /// [`Type::PerCall`].
+        destination: Place,
+        /// The block executed after the call returns.
+        target: BlockId,
+    },
 }
 
 /// A basic block: a sequence of statements ended by a terminator.
@@ -446,6 +536,34 @@ mod tests {
         ));
         assert_eq!(SpliceLiteral::new(2).index(), 2);
         assert_eq!(SpliceLiteral::new(2).to_string(), "literal2");
+    }
+
+    #[test]
+    fn path_calls_and_checks_keep_their_parts() {
+        let terminator = Terminator::path_call(
+            Operand::Copy(LocalId::new(1).into()),
+            "Make",
+            vec![Constant::I32(1).into()],
+            LocalId::new(2).into(),
+            BlockId::new(1),
+        );
+        assert_eq!(terminator.span, None);
+        assert!(matches!(
+            terminator.kind,
+            TerminatorKind::PathCall { ref name, name_span: None, ref args, .. }
+                if name == "Make" && args.len() == 1
+        ));
+        let statement = Statement::check(
+            CheckPoint::new(4),
+            LocalId::new(3).into(),
+            Operand::Copy(LocalId::new(2).into()),
+            Type::Type,
+        );
+        assert_eq!(statement.span, None);
+        assert!(matches!(
+            statement.kind,
+            StatementKind::Check { check, expected: Type::Type, .. } if check == CheckPoint::new(4)
+        ));
     }
 
     #[test]

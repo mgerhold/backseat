@@ -25,8 +25,9 @@
 //!   starts at the entry block `bb0`.
 //! - A [`BasicBlock`] holds [`Statement`]s and ends with a [`Terminator`].
 //!   Both carry an optional source [`Span`](backseat_base::Span).
-//! - The only statement is an assignment of an [`Operand`] to a [`Place`].
-//!   An operand is a constant or the copy of a place (`copy %1`). The
+//! - A statement is an assignment of an [`Operand`] to a [`Place`] or a
+//!   check (see below). An operand is a constant or the copy of a place
+//!   (`copy %1`). The
 //!   terminators are `return`, which returns the value of the return place,
 //!   a call, which stores the callee's return value in a place and continues
 //!   at a target block, and the call of an [`Intrinsic`] (decision record
@@ -45,6 +46,17 @@
 //!   class0() on_return bb1`, `%1 = class member 0 class0(copy %1, const
 //!   I32: Type) on_return bb2`, `%2 = class end class0(copy %1) on_return
 //!   bb3`.
+//! - A dependent path call `T::name(args)` in a compile-time-only function
+//!   (decision record 0029-parameter-dependent-paths, §8) is a terminator of
+//!   its own, which names the static function by its name and takes the
+//!   type value on the left as an operand: `%2 = path_call copy %1::Make(const
+//!   1: I32) on_return bb1`. Its callee is looked up when it runs, so its
+//!   destination has the type `PerCall` (below) and its arguments are not
+//!   checked against parameters here. A check point of such a value is the
+//!   statement `%3 = check point0 copy %2 as Type`: it stores the value in a
+//!   place of the expected type if its type matches, and names the check
+//!   point by an opaque [`CheckPoint`], which the producer of the BIR maps to
+//!   the use site and the static check it stands for.
 //! - Types ([`Type`]) are `I32`, the unit type `Unit` (decision record
 //!   0013-compile-time-blocks, §4), whose only value is the constant
 //!   `const unit`, the compile-time-only type `TokenSequence` (decision
@@ -61,6 +73,22 @@
 //!   is dumped as `const tokens0`. BIR never looks into a sequence. The type
 //!   has no runtime representation: native code generation lowers every
 //!   function that involves it with a body that traps.
+//! - Two compile-time-only types have no values of their own (decision
+//!   record 0029-parameter-dependent-paths, §8): `PerCall`, the type of a
+//!   value known per call, the result of a path call, and `Spliceable`, the
+//!   type of a per-call value that a check found to be spliceable (an `I32`,
+//!   a `TokenSequence` or a `Type`, the form "can be spliced" of decision
+//!   record 0021-reflection, §6). A value stored in a local of either type
+//!   keeps its own type, which a check compares with the expected one
+//!   ([`Type::holds`]). The validator allows an operand of type `PerCall`
+//!   only as the operand of a check, as an argument of a path call and in
+//!   assignments between `PerCall` locals, and an operand of type
+//!   `Spliceable` only as a value of a splice and in assignments between
+//!   `Spliceable` locals; a check takes a `PerCall` operand and stores in a
+//!   place of its expected type, the left side of a path call is a `Type`,
+//!   and no signature has either type. Native code generation lowers every
+//!   function that involves them, a check or a path call with a body that
+//!   traps.
 //! - A value of type `Type` is a [`TypeHandle`], an opaque reference to a
 //!   type that the producer of the BIR (semantic analysis) owns. Its
 //!   constant is dumped with the type's name, `const I32: Type`, if the
@@ -168,6 +196,7 @@ pub use instruction::{
 pub use intrinsic::Intrinsic;
 pub use program::{CapacityError, Entry, ExternFunction, Function, LocalDecl, Program, Signature};
 pub use ty::{
-    ClassLiteral, ClassStep, Constant, SpliceLiteral, TokenSequenceHandle, Type, TypeHandle,
+    CheckPoint, ClassLiteral, ClassStep, Constant, SpliceLiteral, TokenSequenceHandle, Type,
+    TypeHandle,
 };
 pub use validate::{Location, Position, ValidationError};

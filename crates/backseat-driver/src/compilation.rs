@@ -747,7 +747,10 @@ impl Compilation {
                 EvaluationErrorKind::Host(_)
                 | EvaluationErrorKind::Internal(_)
                 | EvaluationErrorKind::StepBudgetExhausted { .. }
-                | EvaluationErrorKind::CallDepthExceeded { .. } => Ok(InterpretOutcome::Failed(
+                | EvaluationErrorKind::CallDepthExceeded { .. }
+                | EvaluationErrorKind::Mismatch { .. }
+                | EvaluationErrorKind::PathCallArgumentCount { .. }
+                | EvaluationErrorKind::PathCallArgumentType { .. } => Ok(InterpretOutcome::Failed(
                     failure_message(&self.database, &error),
                 )),
             },

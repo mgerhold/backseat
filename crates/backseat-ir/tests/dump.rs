@@ -4,8 +4,8 @@
 
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_ir::{
-    BasicBlock, BlockId, ClassLiteral, ClassStep, Constant, ExternFunction, FuncId, Function,
-    Intrinsic, LocalDecl, LocalId, Operand, Program, Signature, SpliceLiteral, Statement,
+    BasicBlock, BlockId, CheckPoint, ClassLiteral, ClassStep, Constant, ExternFunction, FuncId,
+    Function, Intrinsic, LocalDecl, LocalId, Operand, Program, Signature, SpliceLiteral, Statement,
     Terminator, TokenSequenceHandle, Type, TypeHandle,
 };
 
@@ -635,4 +635,67 @@ fn class_steps_are_dumped_with_their_literal_and_values() {
     ] {
         assert!(dump.contains(line), "{dump}");
     }
+}
+
+#[test]
+fn path_calls_and_checks_of_per_call_values() {
+    // A factory `Wrap(T: Type)` that calls `T::size()`, passes the result to `T::Make(…, 1)`
+    // and splices that result twice: checked as `Type` and as "can be spliced" (decision 0029
+    // §5, §8).
+    let mut wrap = Function::with_params(
+        "Wrap",
+        [LocalDecl::named(Type::Type, "T")],
+        Type::TokenSequence,
+    )
+    .unwrap();
+    let t = LocalId::new(1);
+    let size = wrap.add_local(Type::PerCall).unwrap();
+    let made = wrap.add_local(Type::PerCall).unwrap();
+    let ty = wrap.add_local(Type::Type).unwrap();
+    let spliceable = wrap.add_local(Type::Spliceable).unwrap();
+    let copy = |local: LocalId| Operand::Copy(local.into());
+    wrap.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::path_call(copy(t), "size", Vec::new(), size.into(), BlockId::new(1)),
+    ))
+    .unwrap();
+    wrap.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::path_call(
+            copy(t),
+            "Make",
+            vec![copy(size), Constant::I32(1).into()],
+            made.into(),
+            BlockId::new(2),
+        ),
+    ))
+    .unwrap();
+    wrap.add_block(BasicBlock::with_terminator(
+        vec![
+            Statement::check(CheckPoint::new(0), ty.into(), copy(made), Type::Type),
+            Statement::check(
+                CheckPoint::new(1),
+                spliceable.into(),
+                copy(made),
+                Type::Spliceable,
+            ),
+        ],
+        Terminator::splice(
+            SpliceLiteral::new(0),
+            vec![copy(ty), copy(spliceable)],
+            LocalId::RETURN_PLACE.into(),
+            BlockId::new(3),
+        ),
+    ))
+    .unwrap();
+    wrap.add_block(BasicBlock::with_terminator(
+        Vec::new(),
+        Terminator::return_(),
+    ))
+    .unwrap();
+    let mut program = Program::new();
+    program.add_function(wrap).unwrap();
+
+    assert_eq!(program.validate(), Ok(()));
+    insta::assert_snapshot!(program.dump());
 }

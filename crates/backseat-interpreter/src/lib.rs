@@ -111,6 +111,54 @@
 //! and the arguments, which the interpreter passes to [`Host::memoize`]: the
 //! host keeps the memo table and evaluates the factory on a miss.
 //!
+//! # Values known per call
+//!
+//! A dependent path call `T::name(args)` in a compile-time-only function
+//! (decision 0029, `docs/decisions/0029-parameter-dependent-paths.md`, §8)
+//! is the terminator
+//! [`TerminatorKind::PathCall`](backseat_ir::TerminatorKind::PathCall). The
+//! evaluator reads the type value on its left and asks the host to look up
+//! the static function `name` on it ([`Host::static_function`], with the
+//! span of the name and of the terminator). The host returns the callee's
+//! ID or refuses: a type without such a static function with
+//! [`Refusal::Rejected`], for which it records the diagnostic (`E0059`, a
+//! static function that does not exist), a cycle with [`Refusal::Cycle`],
+//! and a canceled or abandoned request stops the evaluation as for every
+//! request. A refused lookup's innermost stack entry has no function and the
+//! span of the terminator, as for an intrinsic. The default implementation
+//! refuses with [`Refusal::Internal`], the answer of a host without
+//! dependent paths. The evaluator then enters the callee as for a call: it
+//! checks the call-depth limit, requests the callee's BIR through
+//! [`Host::function`] (a callee with errors fails as
+//! [`Refusal::HasErrors`]) and checks the arguments against the callee's
+//! parameters. Unlike for a call, a wrong argument count or argument type
+//! is an error of the program, not an internal error:
+//! [`EvaluationErrorKind::PathCallArgumentCount`] (reported as `E0010`, a
+//! wrong number of arguments) and
+//! [`EvaluationErrorKind::PathCallArgumentType`] (reported as `E0012`, a
+//! type mismatch) with the argument's index and its type; the innermost
+//! stack entry names the callee. The callee's return value is stored in a
+//! local of type `PerCall`.
+//!
+//! **Budgets** (decision 0029 §8): the path call, lookup included, is one
+//! step, like a call; the lookup adds no nesting level of evaluations; the
+//! callee's frame counts toward the call-depth limit. The step and depth
+//! budgets are those of the evaluation.
+//!
+//! A local of type `PerCall` or `Spliceable` holds a value of its own type
+//! ([`Type::holds`](backseat_ir::Type::holds)): every value, or a value of
+//! type `I32`, `TokenSequence` or `Type`. The statement
+//! [`StatementKind::Check`](backseat_ir::StatementKind::Check) compares the
+//! type of a per-call value with its expected type, or with the form "can
+//! be spliced" for the expected type `Spliceable`, without the host, as for
+//! `same_type`. If it matches, the value is stored in the check's place;
+//! otherwise the evaluation fails with the error of the program
+//! [`EvaluationErrorKind::Mismatch`], which names the check point, the
+//! expected type and the type of the value, so that the producer of the BIR
+//! can report the static code of the check point. Every other violated
+//! assumption stays an [`InternalError`], also a wrong argument count or
+//! type at a call (decision 0010 §8, amended by decision 0029 §8).
+//!
 //! # Execution policy
 //!
 //! Every evaluation runs with an [`ExecutionPolicy`] (decision 0011,
