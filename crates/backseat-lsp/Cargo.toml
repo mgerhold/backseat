@@ -12,12 +12,18 @@ publish.workspace = true
 backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
 backseat-ide = { path = "../backseat-ide" }
+# Waiting on the client connection and the workers' results together (decision 0028 §3); the
+# version that `lsp-server` uses.
+crossbeam-channel = "0.5.17"
 gen-lsp-types = "0.11.0"
 lsp-server = "0.10.0"
 serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# The test-only pause points of the workers and the query of the module paths (decision 0028
+# §16), for the tests of the server in `src/tests.rs`.
+backseat-ide = { path = "../backseat-ide", features = ["test-hooks"] }
 tempfile.workspace = true
 
 [lints]

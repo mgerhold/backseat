@@ -1,12 +1,18 @@
-//! The main loop: the lifecycle of a connection and the dispatch of
-//! requests and notifications.
+//! The main loop: the lifecycle of a connection, the dispatch of requests
+//! and notifications, and the results of the workers.
 
-use backseat_ide::{DocumentError, DocumentId, DocumentStore, DocumentVersion, Formatting};
+use std::collections::HashMap;
+
+use backseat_ide::{
+    Answer, DocumentError, DocumentId, DocumentVersion, Formatting, Output, Query, RequestToken,
+    Requested, Workspace,
+};
 use gen_lsp_types::{self as lsp, Notification as _, Request as _};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
+use serde_json::{Value, json};
 
 use crate::position::PositionEncoding;
-use crate::{ExitStatus, ServerError, convert, kind};
+use crate::{ExitStatus, ServerError, convert, uri};
 
 /// Method of the `initialize` request.
 const INITIALIZE: &str = lsp::InitializeRequest::METHOD.as_str();
@@ -24,17 +30,63 @@ const DID_OPEN: &str = lsp::DidOpenTextDocumentNotification::METHOD.as_str();
 const DID_CHANGE: &str = lsp::DidChangeTextDocumentNotification::METHOD.as_str();
 /// Method of the `textDocument/didClose` notification.
 const DID_CLOSE: &str = lsp::DidCloseTextDocumentNotification::METHOD.as_str();
+/// Method of the `initialized` notification.
+const INITIALIZED: &str = lsp::InitializedNotification::METHOD.as_str();
+/// Method of the `$/cancelRequest` notification.
+const CANCEL_REQUEST: &str = lsp::CancelNotification::METHOD.as_str();
+/// Method of the `workspace/didChangeWatchedFiles` notification.
+const DID_CHANGE_WATCHED_FILES: &str = lsp::DidChangeWatchedFilesNotification::METHOD.as_str();
+/// Method of the `client/registerCapability` request.
+const REGISTER_CAPABILITY: &str = lsp::RegistrationRequest::METHOD.as_str();
+/// Method of the custom request for the project of a document (decision
+/// 0028 §12).
+const PROJECT: &str = "backseat/project";
+/// Method of the test-only request for the module paths of a document's
+/// project, answered by its worker.
+#[cfg(test)]
+pub(crate) const MODULE_PATHS: &str = "backseat/test/modulePaths";
+
+/// The ID of the server's request that registers the file watchers.
+const WATCHERS_REQUEST: &str = "backseat/registerWatchers";
+/// The ID of the registration of the file watchers.
+const WATCHERS_REGISTRATION: &str = "backseat/watchedFiles";
+/// The globs of the file watchers (decision 0028 §5, and the folder
+/// watcher of the owner's answer on #409).
+const WATCHED_GLOBS: [&str; 2] = ["**/*.bs", "**/src/**"];
 
 /// Serves the client at the other end of `connection` until it sends
 /// `exit`; see the [crate documentation](crate) for the behavior.
 pub(crate) fn serve(connection: &Connection) -> Result<ExitStatus, ServerError> {
-    let mut server = Server::new(connection);
-    for message in &connection.receiver {
-        if let Some(status) = server.handle(message)? {
-            return Ok(status);
+    serve_with(connection, Workspace::new())
+}
+
+/// Serves the client with `workspace`, waiting on the connection and the
+/// workers' results together.
+pub(crate) fn serve_with(
+    connection: &Connection,
+    workspace: Workspace,
+) -> Result<ExitStatus, ServerError> {
+    let mut server = Server::new(connection, workspace);
+    let events = server.workspace.events();
+    loop {
+        crossbeam_channel::select! {
+            recv(connection.receiver) -> message => {
+                let Ok(message) = message else {
+                    return Err(ServerError::Disconnected);
+                };
+                if let Some(status) = server.handle(message)? {
+                    return Ok(status);
+                }
+            }
+            recv(events) -> event => {
+                // The workspace holds a sender, so the channel stays open.
+                if let Ok(event) = event {
+                    let outputs = server.workspace.handle(event);
+                    server.emit(outputs)?;
+                }
+            }
         }
     }
-    Err(ServerError::Disconnected)
 }
 
 /// The phase of the connection's lifecycle.
@@ -58,18 +110,24 @@ struct Server<'a> {
     /// The negotiated position encoding, used for every position sent to
     /// the client. UTF-16 until `initialize` negotiates it.
     encoding: PositionEncoding,
-    /// The open documents.
-    documents: DocumentStore,
+    /// The open documents, their projects and the workers.
+    workspace: Workspace,
+    /// Whether the client registers file watchers dynamically.
+    watches_files: bool,
+    /// The requests that a worker answers, by their tokens.
+    pending: HashMap<RequestToken, RequestId>,
 }
 
 impl<'a> Server<'a> {
-    /// Creates the state of a new `connection`.
-    fn new(connection: &'a Connection) -> Self {
+    /// Creates the state of a new `connection` with `workspace`.
+    fn new(connection: &'a Connection, workspace: Workspace) -> Self {
         Self {
             connection,
             phase: Phase::Uninitialized,
             encoding: PositionEncoding::Utf16,
-            documents: DocumentStore::new(),
+            workspace,
+            watches_files: false,
+            pending: HashMap::new(),
         }
     }
 
@@ -79,8 +137,70 @@ impl<'a> Server<'a> {
         match message {
             Message::Request(request) => self.handle_request(request).map(|()| None),
             Message::Notification(notification) => self.handle_notification(notification),
-            // The server sends no requests, so it expects no responses.
-            Message::Response(_) => Ok(None),
+            Message::Response(response) => self.handle_response(response).map(|()| None),
+        }
+    }
+
+    /// Handles the response to a request of the server: the registration of
+    /// the file watchers is accepted, and its failure logged. Other
+    /// responses are ignored.
+    fn handle_response(&self, response: Response) -> Result<(), ServerError> {
+        if response.id != RequestId::from(WATCHERS_REQUEST.to_owned()) {
+            return Ok(());
+        }
+        match response.response_result {
+            Err(error) => self.log_message(format!(
+                "the client did not register the file watchers: {}",
+                error.message
+            )),
+            Ok(_) => Ok(()),
+        }
+    }
+
+    /// Carries out the outputs of the workspace: publishes diagnostics,
+    /// answers requests of the workers and logs problems.
+    fn emit(&mut self, outputs: Vec<Output>) -> Result<(), ServerError> {
+        for output in outputs {
+            match output {
+                Output::Publish(publication) => self
+                    .notify::<lsp::PublishDiagnosticsNotification>(convert::publication(
+                        &publication,
+                        self.encoding,
+                    ))?,
+                Output::Answer { request, answer } => {
+                    // A request that the client canceled is already answered.
+                    if let Some(id) = self.pending.remove(&request) {
+                        self.respond(Response::new_ok(id, answer_value(answer.as_ref())))?;
+                    }
+                }
+                Output::Log(message) => self.log_message(message)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends `query` for the document `id` to its project's worker, which
+    /// answers the request `request` later; without a project, answers
+    /// `null` at once.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the semantic requests come with hover and go-to-definition (#410, #411)"
+        )
+    )]
+    fn semantic_request(
+        &mut self,
+        request: RequestId,
+        id: &DocumentId,
+        query: Query,
+    ) -> Result<(), ServerError> {
+        match self.workspace.request(id, query) {
+            Requested::Pending(token) => {
+                self.pending.insert(token, request);
+                Ok(())
+            }
+            Requested::Unanswerable => self.respond(Response::new_ok(request, Value::Null)),
         }
     }
 
@@ -107,6 +227,12 @@ impl<'a> Server<'a> {
             }
             (Phase::Running, DOCUMENT_SYMBOL) => self.document_symbol(request),
             (Phase::Running, FORMATTING) => self.formatting(request),
+            (Phase::Running, PROJECT) => self.project(request),
+            #[cfg(test)]
+            (Phase::Running, MODULE_PATHS) => {
+                let id = DocumentId::new(document_uri(&request.params).unwrap_or_default());
+                self.semantic_request(request.id, &id, Query::ModulePaths)
+            }
             (Phase::Running, _) => self.respond_error(
                 request.id,
                 ErrorCode::MethodNotFound,
@@ -144,11 +270,104 @@ impl<'a> Server<'a> {
             DID_OPEN => self.did_open(notification)?,
             DID_CHANGE => self.did_change(notification)?,
             DID_CLOSE => self.did_close(notification)?,
-            // `initialized`, `$/cancelRequest` (every request is answered
-            // before the next message is read) and unknown notifications.
+            INITIALIZED => self.register_watchers()?,
+            CANCEL_REQUEST => self.cancel_request(&notification)?,
+            DID_CHANGE_WATCHED_FILES => self.did_change_watched_files(notification)?,
+            // Unknown notifications.
             _ => {}
         }
         Ok(None)
+    }
+
+    /// Registers the file watchers with `client/registerCapability` if the
+    /// client registers them dynamically (decision 0028 §5).
+    fn register_watchers(&self) -> Result<(), ServerError> {
+        if !self.watches_files {
+            return Ok(());
+        }
+        let watchers: Vec<Value> = WATCHED_GLOBS
+            .iter()
+            .map(|glob| json!({ "globPattern": glob }))
+            .collect();
+        let params = json!({
+            "registrations": [{
+                "id": WATCHERS_REGISTRATION,
+                "method": DID_CHANGE_WATCHED_FILES,
+                "registerOptions": { "watchers": watchers },
+            }],
+        });
+        self.send(
+            Request::new(
+                RequestId::from(WATCHERS_REQUEST.to_owned()),
+                REGISTER_CAPABILITY.to_owned(),
+                params,
+            )
+            .into(),
+        )
+    }
+
+    /// Answers a request that a worker has not answered yet with
+    /// `RequestCanceled` (decision 0028 §4); the analysis goes on. A
+    /// request that is answered already, or unknown, is ignored.
+    fn cancel_request(&mut self, notification: &Notification) -> Result<(), ServerError> {
+        let id = notification.params.get("id").cloned().unwrap_or_default();
+        let Ok(id) = serde_json::from_value::<RequestId>(id) else {
+            return self.log_message(format!(
+                "ignoring `{CANCEL_REQUEST}` with invalid parameters"
+            ));
+        };
+        let Some(token) = self
+            .pending
+            .iter()
+            .find_map(|(token, pending)| (*pending == id).then_some(*token))
+        else {
+            return Ok(());
+        };
+        self.pending.remove(&token);
+        self.respond_error(
+            id,
+            ErrorCode::RequestCanceled,
+            "the request was canceled".to_owned(),
+        )
+    }
+
+    /// Passes watched changes of files and directories to the workspace
+    /// (decision 0028 §5).
+    fn did_change_watched_files(&mut self, notification: Notification) -> Result<(), ServerError> {
+        let Some(params) =
+            self.notification_params::<lsp::DidChangeWatchedFilesNotification>(notification)?
+        else {
+            return Ok(());
+        };
+        let paths: Vec<_> = params
+            .changes
+            .iter()
+            .filter_map(|change| uri::file_path(&change.uri.0))
+            .collect();
+        let outputs = self.workspace.files_changed(paths);
+        self.emit(outputs)
+    }
+
+    /// Answers `backseat/project` (decision 0028 §12) with the directory,
+    /// the name and the executable of the document's project, or `null` for
+    /// a document in no project.
+    fn project(&self, request: Request) -> Result<(), ServerError> {
+        let Some(document) = document_uri(&request.params) else {
+            return self.respond_error(
+                request.id,
+                ErrorCode::InvalidParams,
+                format!("invalid parameters of `{PROJECT}`: expected `textDocument.uri`"),
+            );
+        };
+        let info = uri::file_path(document).and_then(|path| self.workspace.project_info(&path));
+        let result = info.map_or(Value::Null, |info| {
+            json!({
+                "directory": uri::file_uri(info.directory()),
+                "name": info.name(),
+                "executable": info.executable().map(|path| uri::file_uri(&path)),
+            })
+        });
+        self.respond(Response::new_ok(request.id, result))
     }
 
     /// Answers `initialize`: negotiates the position encoding and announces
@@ -164,6 +383,13 @@ impl<'a> Server<'a> {
                 .as_ref()
                 .and_then(|general| general.position_encodings.as_deref()),
         );
+        self.watches_files = params
+            .capabilities
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.did_change_watched_files)
+            .and_then(|watched| watched.dynamic_registration)
+            == Some(true);
         self.phase = Phase::Running;
         let result = lsp::InitializeResult {
             capabilities: lsp::ServerCapabilities {
@@ -196,7 +422,7 @@ impl<'a> Server<'a> {
         };
         let id = DocumentId::new(params.text_document.uri.0);
         // The store's only error for a query is `NotOpen`.
-        let symbols = self.documents.document(&id).map_or_else(
+        let symbols = self.workspace.document(&id).map_or_else(
             |_| Vec::new(),
             |document| convert::document_symbols(document, self.encoding),
         );
@@ -216,7 +442,7 @@ impl<'a> Server<'a> {
         };
         let id = DocumentId::new(params.text_document.uri.0);
         // The store's only error for a query is `NotOpen`.
-        let Ok(document) = self.documents.document(&id) else {
+        let Ok(document) = self.workspace.document(&id) else {
             return self.respond(Response::new_ok(request.id, Vec::<lsp::TextEdit>::new()));
         };
         let edits = match document.format() {
@@ -236,7 +462,8 @@ impl<'a> Server<'a> {
         self.respond(Response::new_ok(request.id, result))
     }
 
-    /// Opens a document and publishes its diagnostics.
+    /// Opens a document, publishes its syntax diagnostics and starts the
+    /// analysis of its project.
     fn did_open(&mut self, notification: Notification) -> Result<(), ServerError> {
         let Some(params) =
             self.notification_params::<lsp::DidOpenTextDocumentNotification>(notification)?
@@ -244,22 +471,21 @@ impl<'a> Server<'a> {
             return Ok(());
         };
         let item = params.text_document;
-        let id = DocumentId::new(item.uri.0.clone());
-        let kind = kind::document_kind(&item.uri.0);
-        let opened = self
-            .documents
-            .open_as(id, kind, &item.text, DocumentVersion::new(item.version))
-            .map(|document| {
-                let diagnostics = convert::diagnostics(document, &item.uri, self.encoding);
-                (diagnostics, document.version())
-            });
+        let path = uri::file_path(&item.uri.0);
+        let opened = self.workspace.open(
+            &DocumentId::new(item.uri.0),
+            path,
+            &item.text,
+            DocumentVersion::new(item.version),
+        );
         match opened {
-            Ok((diagnostics, version)) => self.publish(item.uri, Some(version), diagnostics),
+            Ok(outputs) => self.emit(outputs),
             Err(error) => self.log_error(&error),
         }
     }
 
-    /// Replaces the text of a document and publishes its diagnostics.
+    /// Replaces the text of a document, publishes its syntax diagnostics and
+    /// analyzes its project again.
     ///
     /// With full synchronization, the last content change carries the whole
     /// new text; a change with a range (incremental synchronization) is
@@ -281,28 +507,30 @@ impl<'a> Server<'a> {
                 uri.0
             ));
         };
-        let id = DocumentId::new(uri.0.clone());
-        let version = DocumentVersion::new(params.text_document.version);
-        let changed = self
-            .documents
-            .change(&id, &change.text, version)
-            .map(|document| convert::diagnostics(document, &uri, self.encoding));
+        let changed = self.workspace.change(
+            &DocumentId::new(uri.0),
+            &change.text,
+            DocumentVersion::new(params.text_document.version),
+        );
         match changed {
-            Ok(diagnostics) => self.publish(uri, Some(version), diagnostics),
+            Ok(outputs) => self.emit(outputs),
             Err(error) => self.log_error(&error),
         }
     }
 
-    /// Closes a document and clears its diagnostics.
+    /// Closes a document; clears its diagnostics, and those of its project
+    /// if it was the project's last open document.
     fn did_close(&mut self, notification: Notification) -> Result<(), ServerError> {
         let Some(params) =
             self.notification_params::<lsp::DidCloseTextDocumentNotification>(notification)?
         else {
             return Ok(());
         };
-        let uri = params.text_document.uri;
-        match self.documents.close(&DocumentId::new(uri.0.clone())) {
-            Ok(()) => self.publish(uri, None, Vec::new()),
+        match self
+            .workspace
+            .close(&DocumentId::new(params.text_document.uri.0))
+        {
+            Ok(outputs) => self.emit(outputs),
             Err(error) => self.log_error(&error),
         }
     }
@@ -340,21 +568,6 @@ impl<'a> Server<'a> {
                 ))
                 .map(|()| None),
         }
-    }
-
-    /// Publishes `diagnostics` for the document `uri` at `version`.
-    fn publish(
-        &self,
-        uri: lsp::Uri,
-        version: Option<DocumentVersion>,
-        diagnostics: Vec<lsp::Diagnostic>,
-    ) -> Result<(), ServerError> {
-        let params = lsp::PublishDiagnosticsParams {
-            uri,
-            version: version.map(DocumentVersion::get),
-            diagnostics,
-        };
-        self.notify::<lsp::PublishDiagnosticsNotification>(params)
     }
 
     /// Reports a rejected document operation (e.g. opening a document that
@@ -398,5 +611,27 @@ impl<'a> Server<'a> {
             .sender
             .send(message)
             .map_err(|_| ServerError::Disconnected)
+    }
+}
+
+/// The URI of `textDocument.uri` in the parameters `params`, if any.
+fn document_uri(params: &Value) -> Option<&str> {
+    params.get("textDocument")?.get("uri")?.as_str()
+}
+
+/// The result of a semantic request: the answer, or `null` without one.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "the answers of hover and go-to-definition come with #410 and #411"
+    )
+)]
+fn answer_value(answer: Option<&Answer>) -> Value {
+    match answer {
+        #[cfg(test)]
+        Some(Answer::ModulePaths(paths)) => json!(paths),
+        // The answers of hover and go-to-definition come with #410 and #411.
+        _ => Value::Null,
     }
 }

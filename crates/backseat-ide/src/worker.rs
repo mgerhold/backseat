@@ -1,0 +1,565 @@
+//! The worker of a project (decision 0028-ide-semantic-services, §3, §4): a thread that analyzes
+//! snapshots of the project's inputs, one at a time, keeps the database of the last completed
+//! analysis and answers the project's semantic requests in order. It knows nothing about the
+//! protocol.
+
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use backseat_base::SourceMap;
+use backseat_diagnostics::Diagnostic;
+use backseat_project::{LoadError, LoadedProject, Overlay, PROJECT_FILE_NAME, ProjectDirectory};
+use backseat_sema::{CancellationFlag, Database, ExecutionPolicy, Frontend};
+use crossbeam_channel::{Receiver, Sender, TryRecvError};
+
+use crate::document::{DocumentId, DocumentVersion};
+use crate::project::{Membership, ProjectId};
+use crate::publish::{AnalyzedFile, FileName, Publication, place, text_of};
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) use crate::testing::{Hooks, PausePoint};
+
+/// No hooks outside tests.
+#[cfg(not(any(test, feature = "test-hooks")))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Hooks;
+
+/// The points of an analysis at which tests pause; nothing happens there outside tests.
+#[cfg(not(any(test, feature = "test-hooks")))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PausePoint {
+    /// After loading.
+    AfterLoading,
+    /// Before the analysis.
+    BeforeAnalysis,
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+impl Hooks {
+    /// No hooks.
+    pub(crate) const fn new() -> Self {
+        Self
+    }
+
+    /// Does nothing: the hooks exist only in tests.
+    #[expect(
+        clippy::unused_self,
+        reason = "the same call as with the hooks of tests"
+    )]
+    pub(crate) const fn reach(&self, _point: PausePoint) {}
+}
+
+/// A semantic request of a project, answered by its worker from the database of an analysis.
+///
+/// Hover and go-to-definition come with later tasks (#410, #411); in tests, the module paths of
+/// the analysis can be requested.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum Query {
+    /// The module paths of the analyzed project, in module-path order (tests only).
+    #[cfg(any(test, feature = "test-hooks"))]
+    ModulePaths,
+}
+
+/// The answer to a [`Query`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum Answer {
+    /// The module paths of the analyzed project (tests only).
+    #[cfg(any(test, feature = "test-hooks"))]
+    ModulePaths(Vec<String>),
+}
+
+/// Identifies a semantic request until it is answered.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct RequestToken(pub(crate) u64);
+
+/// An open document in a snapshot.
+#[derive(Clone, Debug)]
+pub(crate) struct OpenFile {
+    /// The document.
+    pub(crate) id: DocumentId,
+    /// The path of its file, if it has one.
+    pub(crate) path: Option<PathBuf>,
+    /// Its text.
+    pub(crate) text: Arc<str>,
+    /// Its version.
+    pub(crate) version: DocumentVersion,
+}
+
+/// The inputs of an analysis, plain data that is `Send` (decision 0028 §3).
+#[derive(Clone, Debug)]
+pub(crate) enum Input {
+    /// A project: its directory and the open documents below it.
+    Project {
+        /// The project directory.
+        directory: PathBuf,
+        /// The open documents below the directory, whose texts take the place of the files.
+        documents: Vec<OpenFile>,
+    },
+    /// A single document, analyzed on its own.
+    SingleFile(OpenFile),
+}
+
+/// A snapshot of a project's inputs for one analysis.
+#[derive(Clone, Debug)]
+pub(crate) struct Snapshot {
+    /// The number of the analysis within its project.
+    pub(crate) analysis: u64,
+    /// The inputs.
+    pub(crate) input: Input,
+    /// The cancellation flag of the analysis, set by the main loop, never reset.
+    pub(crate) flag: CancellationFlag,
+}
+
+/// A command from the main loop to a worker.
+#[derive(Debug)]
+pub(crate) enum Command {
+    /// Analyze the snapshot, which supersedes every earlier one.
+    Analyze(Snapshot),
+    /// Answer the request from the next completed analysis.
+    Request(RequestToken, Query),
+    /// Answer the waiting requests with `None` and stop.
+    Stop,
+}
+
+/// What a worker reports to the main loop.
+#[derive(Debug)]
+pub struct Event(pub(crate) EventKind);
+
+/// The kinds of [`Event`].
+#[derive(Debug)]
+pub(crate) enum EventKind {
+    /// An analysis completed.
+    Completed {
+        /// The project.
+        project: ProjectId,
+        /// The number of the analysis.
+        analysis: u64,
+        /// The full set of diagnostics for every file of the project.
+        publications: Vec<Publication>,
+        /// Problems that are not diagnostics of the program, for the client's log.
+        logs: Vec<String>,
+    },
+    /// An analysis panicked (an internal compiler error, `E0034`).
+    Failed {
+        /// The project.
+        project: ProjectId,
+        /// The number of the analysis.
+        analysis: u64,
+        /// The panic's message.
+        message: String,
+    },
+    /// A request was answered; `None` if it cannot be answered.
+    Answered {
+        /// The request.
+        request: RequestToken,
+        /// The answer.
+        answer: Option<Answer>,
+    },
+}
+
+/// The main loop's handle of a worker thread.
+#[derive(Debug)]
+pub(crate) struct Worker {
+    /// The commands to the worker.
+    commands: Sender<Command>,
+}
+
+impl Worker {
+    /// Starts the worker of `project`, which reports to `events`.
+    pub(crate) fn spawn(
+        project: ProjectId,
+        events: Sender<Event>,
+        hooks: Hooks,
+    ) -> std::io::Result<Self> {
+        let (commands, inbox) = crossbeam_channel::unbounded();
+        std::thread::Builder::new()
+            .name(WORKER_THREAD_NAME.to_owned())
+            .spawn(move || run(&project, &inbox, &events, &hooks))?;
+        Ok(Self { commands })
+    }
+
+    /// Sends `command` to the worker; a worker that has stopped ignores it.
+    pub(crate) fn send(&self, command: Command) {
+        // The worker stops only after `Stop`, so the channel is open while the handle exists.
+        let _ = self.commands.send(command);
+    }
+}
+
+/// The name of every worker thread, by which the language server recognizes them.
+pub const WORKER_THREAD_NAME: &str = "backseat-analysis";
+
+/// The result of one analysis.
+enum Outcome {
+    /// The analysis completed with its publications, logs and the database for requests.
+    Completed {
+        /// The diagnostics to publish.
+        publications: Vec<Publication>,
+        /// Problems for the client's log.
+        logs: Vec<String>,
+        /// The database, if the project could be loaded.
+        database: Option<Box<Database>>,
+    },
+    /// The analysis was canceled; it publishes nothing.
+    Canceled,
+}
+
+/// The worker's loop: analyzes the newest snapshot, answers waiting requests from the last
+/// completed analysis and stops on `Stop` or when the main loop is gone.
+fn run(project: &ProjectId, inbox: &Receiver<Command>, events: &Sender<Event>, hooks: &Hooks) {
+    let mut next: Option<Snapshot> = None;
+    let mut database: Option<Box<Database>> = None;
+    let mut waiting: Vec<(RequestToken, Query)> = Vec::new();
+    // Whether the last analysis that ended panicked.
+    let mut failed = false;
+    loop {
+        let command = if next.is_some() {
+            match inbox.try_recv() {
+                Ok(command) => Some(command),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Command::Stop),
+            }
+        } else {
+            Some(inbox.recv().unwrap_or(Command::Stop))
+        };
+        match command {
+            Some(Command::Analyze(snapshot)) => {
+                next = Some(snapshot);
+                continue;
+            }
+            Some(Command::Request(token, query)) => {
+                waiting.push((token, query));
+                // Without a newer snapshot, the last analysis answers: from its database, or
+                // with nothing if it panicked.
+                if next.is_none() && (database.is_some() || failed) {
+                    answer_all(&mut waiting, database.as_deref(), events);
+                }
+                continue;
+            }
+            Some(Command::Stop) => {
+                answer_all(&mut waiting, None, events);
+                return;
+            }
+            None => {}
+        }
+        let Some(snapshot) = next.take() else {
+            continue;
+        };
+        let outcome = catch_unwind(AssertUnwindSafe(|| analyze(&snapshot, hooks)));
+        let event = match outcome {
+            Ok(Outcome::Canceled) => continue,
+            // An analysis that completed after its flag was set is canceled too: the main loop
+            // has a newer snapshot for the worker.
+            Ok(Outcome::Completed { .. }) if snapshot.flag.is_canceled() => continue,
+            Ok(Outcome::Completed {
+                publications,
+                logs,
+                database: analyzed,
+            }) => {
+                database = analyzed;
+                EventKind::Completed {
+                    project: project.clone(),
+                    analysis: snapshot.analysis,
+                    publications,
+                    logs,
+                }
+            }
+            Err(payload) => {
+                database = None;
+                EventKind::Failed {
+                    project: project.clone(),
+                    analysis: snapshot.analysis,
+                    message: panic_message(payload.as_ref()),
+                }
+            }
+        };
+        failed = matches!(event, EventKind::Failed { .. });
+        if events.send(Event(event)).is_err() {
+            return;
+        }
+        answer_all(&mut waiting, database.as_deref(), events);
+    }
+}
+
+/// Answers every waiting request from `database`, or with `None` without one.
+fn answer_all(
+    waiting: &mut Vec<(RequestToken, Query)>,
+    database: Option<&Database>,
+    events: &Sender<Event>,
+) {
+    for (request, query) in waiting.drain(..) {
+        let answer = database.map(|database| answer(database, query));
+        // A main loop that is gone needs no answers.
+        let _ = events.send(Event(EventKind::Answered { request, answer }));
+    }
+}
+
+/// The answer to `query` from `database`.
+#[cfg_attr(
+    not(any(test, feature = "test-hooks")),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "the requests come with hover and go-to-definition (#410, #411)"
+    )
+)]
+fn answer(database: &Database, query: Query) -> Answer {
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let _ = database;
+    match query {
+        #[cfg(any(test, feature = "test-hooks"))]
+        Query::ModulePaths => Answer::ModulePaths(
+            database
+                .project()
+                .modules()
+                .iter()
+                .map(|module| module.path().to_string())
+                .collect(),
+        ),
+    }
+}
+
+/// The message of a panic's payload.
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .unwrap_or_else(|| "the analysis panicked".to_owned())
+}
+
+/// The database for `input` with the server's policy (decision 0028 §7): the CLI's default
+/// budgets, no grants, the analysis's flag, sema's empty environment, and `E0045`'s note of the
+/// language server.
+fn configure(database: &mut Database, flag: &CancellationFlag) {
+    database.set_execution_policy(ExecutionPolicy {
+        cancellation: flag.clone(),
+        ..ExecutionPolicy::default()
+    });
+    database.set_frontend(Frontend::LanguageServer);
+}
+
+/// Analyzes `snapshot` (decision 0028 §3, §4).
+fn analyze(snapshot: &Snapshot, hooks: &Hooks) -> Outcome {
+    match &snapshot.input {
+        Input::Project {
+            directory,
+            documents,
+        } => analyze_project(directory, documents, &snapshot.flag, hooks),
+        Input::SingleFile(document) => analyze_single_file(document, &snapshot.flag, hooks),
+    }
+}
+
+/// Analyzes the project in `directory` with the open `documents`.
+fn analyze_project(
+    directory: &Path,
+    documents: &[OpenFile],
+    flag: &CancellationFlag,
+    hooks: &Hooks,
+) -> Outcome {
+    let overlay: Overlay = documents
+        .iter()
+        .filter_map(|document| Some((document.path.clone()?, document.text.to_string())))
+        .collect();
+    let open = |path: &Path| {
+        documents
+            .iter()
+            .find(|document| document.path.as_deref() == Some(path))
+    };
+    let name = |path: PathBuf| {
+        let document = open(&path).map(|document| document.id.clone());
+        FileName::new(Some(path), document)
+    };
+    let project_path = directory.join(PROJECT_FILE_NAME);
+    let loaded =
+        match backseat_project::load_with(&ProjectDirectory::located(directory), &overlay, flag) {
+            Err(_canceled) => return Outcome::Canceled,
+            Ok(Err(error)) => {
+                let text = open(&project_path).map_or_else(
+                    || Arc::from(std::fs::read_to_string(&project_path).unwrap_or_default()),
+                    |document| Arc::clone(&document.text),
+                );
+                let version = open(&project_path).map(|document| document.version);
+                let subject = format!("the project in {}", directory.display());
+                return load_failure(name(project_path), version, text, &error, &subject);
+            }
+            Ok(Ok(loaded)) => loaded,
+        };
+    hooks.reach(PausePoint::AfterLoading);
+    if flag.is_canceled() {
+        return Outcome::Canceled;
+    }
+    hooks.reach(PausePoint::BeforeAnalysis);
+    let files = analyzed_files(directory, &loaded, |path| {
+        let document = open(path);
+        (
+            name(path.to_owned()),
+            document.map(|document| document.version),
+        )
+    });
+    let fallback = loaded.files().project_file();
+    let load_diagnostics = loaded.files().diagnostics().to_vec();
+    let (input, _files) = loaded.into_parts();
+    let mut database = Database::from_project(input);
+    configure(&mut database, flag);
+    let Ok(analyzed) = database.diagnostics() else {
+        return Outcome::Canceled;
+    };
+    let diagnostics: Vec<Diagnostic> = load_diagnostics
+        .into_iter()
+        .chain(analyzed.iter().cloned())
+        .collect();
+    Outcome::Completed {
+        publications: place(&files, fallback, &diagnostics),
+        logs: Vec::new(),
+        database: Some(Box::new(database)),
+    }
+}
+
+/// The files of the loaded project in `directory`, each with its name and version from `open`
+/// and whether it is the project's own.
+fn analyzed_files(
+    directory: &Path,
+    loaded: &LoadedProject,
+    open: impl Fn(&Path) -> (FileName, Option<DocumentVersion>),
+) -> Vec<(backseat_base::FileId, AnalyzedFile)> {
+    let files = loaded.files();
+    let sources = files.sources();
+    let own_project = Membership::Project {
+        directory: directory.to_owned(),
+    };
+    let project_file = (files.project_file(), directory.join(files.project_path()));
+    let modules = files
+        .modules()
+        .iter()
+        .map(|module| (module.file(), directory.join(module.file_path())));
+    std::iter::once(project_file)
+        .chain(modules)
+        .map(|(id, path)| {
+            // A file of a nested project is published by that project only (owner review R2);
+            // `project.bs` always belongs to this one.
+            let own = id == files.project_file() || Membership::of(Some(&path)) == own_project;
+            let (name, version) = open(&path);
+            (
+                id,
+                AnalyzedFile {
+                    name,
+                    version,
+                    text: text_of(sources, id),
+                    own,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The outcome of a project that cannot be loaded: the load error as a diagnostic without
+/// location on `project.bs` (decision 0028 §6), and in the client's log (§12).
+fn load_failure(
+    file: FileName,
+    version: Option<DocumentVersion>,
+    text: Arc<str>,
+    error: &LoadError,
+    subject: &str,
+) -> Outcome {
+    let diagnostic = load_diagnostic(error);
+    let mut sources = SourceMap::new();
+    let publications = sources.add(PROJECT_FILE_NAME, "").map_or_else(
+        |_| Vec::new(),
+        |id| {
+            let files = [(
+                id,
+                AnalyzedFile {
+                    name: file,
+                    version,
+                    text,
+                    own: true,
+                },
+            )];
+            place(&files, id, std::slice::from_ref(&diagnostic))
+        },
+    );
+    Outcome::Completed {
+        publications,
+        logs: vec![format!(
+            "cannot load {subject}: [{}] {error}",
+            error.code().as_str()
+        )],
+        database: None,
+    }
+}
+
+/// The diagnostic without location of a load error, with its code, note and help.
+fn load_diagnostic(error: &LoadError) -> Diagnostic {
+    let mut diagnostic = Diagnostic::error(error.to_string()).with_code(error.code());
+    if let Some(note) = error.note() {
+        diagnostic = diagnostic.with_note(note);
+    }
+    if let Some(help) = error.help() {
+        diagnostic = diagnostic.with_help(help);
+    }
+    diagnostic
+}
+
+/// Analyzes `document` on its own, as `backseat check <file>` does (decision 0028 §1).
+fn analyze_single_file(document: &OpenFile, flag: &CancellationFlag, hooks: &Hooks) -> Outcome {
+    // A file is named by its file name, a document without a path by its identifier (owner,
+    // #409).
+    let display = document
+        .path
+        .as_deref()
+        .and_then(Path::file_name)
+        .map_or_else(
+            || document.id.as_str().to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+    let file = FileName::new(document.path.clone(), Some(document.id.clone()));
+    let mut sources = SourceMap::new();
+    let loaded = sources
+        .add(display.as_str(), &*document.text)
+        .map_err(LoadError::from)
+        .and_then(|id| Ok((id, backseat_syntax::parse(id, &document.text)?)))
+        .and_then(|(id, parse)| Ok((id, backseat_ast::lower(&parse)?, parse)));
+    let (id, ast, parse) = match loaded {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            return load_failure(
+                file,
+                Some(document.version),
+                Arc::clone(&document.text),
+                &error,
+                &format!("the file {display}"),
+            );
+        }
+    };
+    hooks.reach(PausePoint::AfterLoading);
+    if flag.is_canceled() {
+        return Outcome::Canceled;
+    }
+    hooks.reach(PausePoint::BeforeAnalysis);
+    let mut database = Database::new(&*document.text, ast, parse.diagnostics().clone());
+    configure(&mut database, flag);
+    let Ok(diagnostics) = database.diagnostics() else {
+        return Outcome::Canceled;
+    };
+    let files = [(
+        id,
+        AnalyzedFile {
+            name: file,
+            version: Some(document.version),
+            text: Arc::clone(&document.text),
+            own: true,
+        },
+    )];
+    let publications = place(&files, id, diagnostics);
+    Outcome::Completed {
+        publications,
+        logs: Vec::new(),
+        database: Some(Box::new(database)),
+    }
+}

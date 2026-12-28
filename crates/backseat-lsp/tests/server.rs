@@ -1,8 +1,15 @@
 //! In-process tests of the language server: a client talks to the server
 //! over an in-memory connection (`Connection::memory()`), with the server's
 //! main loop on its own thread.
+//!
+//! These tests check the lifecycle and the syntax services. Their documents
+//! lie in a directory with `project.bs` but outside its `src/`
+//! (`examples/shapes_demo/notes/`), so they get syntax diagnostics only and
+//! no worker publishes for them (decision 0028 §1); the projects, their
+//! workers and semantic diagnostics are tested in `src/tests.rs`.
 #![cfg(test)]
 
+use std::sync::LazyLock;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -13,8 +20,25 @@ use serde_json::{Value, json};
 /// The longest time the client waits for a message from the server.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The directory of the documents: below the example project
+/// `shapes_demo`, outside its `src/`.
+static NOTES: LazyLock<String> = LazyLock::new(|| {
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/shapes_demo")
+        .canonicalize()
+        .unwrap();
+    assert!(project.join("project.bs").is_file());
+    format!("file://{}/notes", project.display())
+});
+
 /// The URI of the document used by most tests.
-const URI: &str = "file:///project/answer.bs";
+static URI_TEXT: LazyLock<String> = LazyLock::new(|| format!("{}/answer.bs", *NOTES));
+
+/// The URI of the document used by most tests, which gets syntax
+/// diagnostics only.
+fn uri() -> &'static str {
+    URI_TEXT.as_str()
+}
 
 /// A valid document with two functions: the reference program `examples/answer.bs`.
 const VALID: &str = include_str!("../../../examples/answer.bs");
@@ -265,9 +289,9 @@ fn position_encoding_is_negotiated_in_the_order_utf8_utf32_utf16() {
 #[test]
 fn syntax_error_is_published_and_cleared_by_a_fixing_edit_and_on_close() {
     let client = Client::initialized(None);
-    client.open(URI, UNCLOSED, 1);
+    client.open(uri(), UNCLOSED, 1);
     let published = client.diagnostics();
-    assert_eq!(published["uri"], URI);
+    assert_eq!(published["uri"], uri());
     assert_eq!(published["version"], 1);
     assert_eq!(
         published["diagnostics"],
@@ -280,21 +304,21 @@ fn syntax_error_is_published_and_cleared_by_a_fixing_edit_and_on_close() {
         }])
     );
 
-    client.change(URI, VALID, 2);
+    client.change(uri(), VALID, 2);
     assert_eq!(
         client.diagnostics(),
-        json!({ "uri": URI, "version": 2, "diagnostics": [] })
+        json!({ "uri": uri(), "version": 2, "diagnostics": [] })
     );
 
-    client.change(URI, UNCLOSED, 3);
+    client.change(uri(), UNCLOSED, 3);
     let published = client.diagnostics();
     assert_eq!(published["version"], 3);
     assert_eq!(published["diagnostics"].as_array().unwrap().len(), 1);
 
-    client.close(URI);
+    client.close(uri());
     assert_eq!(
         client.diagnostics(),
-        json!({ "uri": URI, "diagnostics": [] })
+        json!({ "uri": uri(), "diagnostics": [] })
     );
     assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
 }
@@ -309,7 +333,7 @@ fn positions_count_multi_byte_characters_in_the_negotiated_encoding() {
     let cases: [(&[&str], u32); 3] = [(&["utf-8"], 33), (&["utf-32"], 29), (&["utf-16"], 30)];
     for (offered, column) in cases {
         let client = Client::initialized(Some(offered));
-        client.open(URI, text, 1);
+        client.open(uri(), text, 1);
         let published = client.diagnostics();
         assert_eq!(
             published["diagnostics"][0]["range"],
@@ -326,7 +350,7 @@ fn a_lone_carriage_return_ends_a_line_as_in_lsp() {
     // on line 1, so the unclosed `{` there is reported on line 1.
     let text = "function\rf() ~> I32 { 42 ";
     let client = Client::initialized(Some(&["utf-8"]));
-    client.open(URI, text, 1);
+    client.open(uri(), text, 1);
     let diagnostics = client.diagnostics()["diagnostics"].clone();
     let ranges: Vec<&Value> = diagnostics
         .as_array()
@@ -343,10 +367,10 @@ fn document_symbols_are_the_functions_with_full_and_name_ranges() {
     let mut client = Client::initialized(Some(&["utf-16"]));
     // The comment is not part of the symbol's range.
     let text = format!("// The answer.\n{VALID}");
-    client.open(URI, &text, 1);
+    client.open(uri(), &text, 1);
     assert_eq!(client.diagnostics()["diagnostics"], json!([]));
 
-    let response = client.document_symbols(URI);
+    let response = client.document_symbols(uri());
     assert_eq!(
         response.response_result.unwrap(),
         json!([
@@ -372,7 +396,7 @@ fn extern_declarations_are_function_symbols_and_their_errors_are_published() {
     let mut client = Client::initialized(Some(&["utf-16"]));
     // Without `unsafe`, the extern declaration is a syntax error (`E0052`).
     let without_unsafe = FIRST_OUTPUT.strip_prefix("unsafe ").unwrap();
-    client.open(URI, without_unsafe, 1);
+    client.open(uri(), without_unsafe, 1);
     assert_eq!(
         client.diagnostics()["diagnostics"],
         json!([{
@@ -386,9 +410,9 @@ fn extern_declarations_are_function_symbols_and_their_errors_are_published() {
         }])
     );
 
-    client.change(URI, FIRST_OUTPUT, 2);
+    client.change(uri(), FIRST_OUTPUT, 2);
     assert_eq!(client.diagnostics()["diagnostics"], json!([]));
-    let response = client.document_symbols(URI);
+    let response = client.document_symbols(uri());
     // The extern declaration is a function from `unsafe` to `;`, without
     // child symbols for its parameter.
     assert_eq!(
@@ -416,9 +440,10 @@ fn imports_are_not_symbols_and_exported_declarations_are() {
     let mut client = Client::initialized(Some(&["utf-16"]));
     let text = "import shapes::Point;\n\nexport function count() ~> I32 {\n    0\n}\n\n\
                 export class Box {\n    p: shapes::Point;\n}\n";
-    client.open("file:///demo/src/census.bs", text, 1);
+    let census = format!("{}/census.bs", *NOTES);
+    client.open(&census, text, 1);
     assert_eq!(client.diagnostics()["diagnostics"], json!([]));
-    let response = client.document_symbols("file:///demo/src/census.bs");
+    let response = client.document_symbols(&census);
     // The ranges start at `export`; there is no marker for `export`.
     assert_eq!(
         response.response_result.unwrap(),
@@ -446,75 +471,6 @@ fn imports_are_not_symbols_and_exported_declarations_are() {
     assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
 }
 
-#[test]
-fn a_document_named_project_bs_is_a_project_file() {
-    let mut client = Client::initialized(Some(&["utf-16"]));
-    let uri = "file:///demo/project.bs";
-    client.open(uri, "// The demo.\nproject  shapes_demo ;\n", 1);
-    // The diagnostics are those of the project-file entry: none.
-    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
-    // The `project` declaration is not a symbol.
-    let response = client.document_symbols(uri);
-    assert_eq!(response.response_result.unwrap(), json!([]));
-    // It is formatted with the project-file entry.
-    let response = client.format(uri);
-    assert_eq!(
-        response.response_result.unwrap(),
-        json!([{
-            "range": range((0, 0), (2, 0)),
-            "newText": "// The demo.\nproject shapes_demo;\n",
-        }])
-    );
-    // A function is `E0063` in a project file.
-    client.change(
-        uri,
-        "project shapes_demo;\nfunction main() ~> I32 { 0 }\n",
-        2,
-    );
-    let diagnostics = client.diagnostics()["diagnostics"].clone();
-    assert_eq!(diagnostics.as_array().unwrap().len(), 1, "{diagnostics}");
-    assert_eq!(diagnostics[0]["code"], "E0063");
-    assert_eq!(
-        diagnostics[0]["message"],
-        "the project file contains only the `project` declaration\n\
-         not part of the `project` declaration"
-    );
-    assert_eq!(diagnostics[0]["range"], range((1, 0), (1, 8)));
-    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
-}
-
-#[test]
-fn a_project_bs_below_the_sources_of_a_project_is_a_module() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    std::fs::write(root.join("project.bs"), "project root;\n").unwrap();
-    std::fs::create_dir(root.join("src")).unwrap();
-    let uri = format!("file://{}/src/project.bs", root.display());
-    let mut client = Client::initialized(Some(&["utf-16"]));
-    // As a module, the `project` declaration is `E0063` and a function is
-    // a symbol (record 0028, Q3).
-    let text = "project root;\n\nfunction helper() ~> I32 {\n    0\n}\n";
-    client.open(&uri, text, 1);
-    let diagnostics = client.diagnostics()["diagnostics"].clone();
-    assert_eq!(diagnostics.as_array().unwrap().len(), 1, "{diagnostics}");
-    assert_eq!(diagnostics[0]["code"], "E0063");
-    assert!(
-        diagnostics[0]["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("a `project` declaration is only allowed in `project.bs`"),
-        "{diagnostics}"
-    );
-    let response = client.document_symbols(&uri);
-    let symbols = response.response_result.unwrap();
-    assert_eq!(symbols[0]["name"], "helper", "{symbols}");
-    // The project's own file is a project file.
-    let project_uri = format!("file://{}/project.bs", root.display());
-    client.open(&project_uri, "project root;\n", 1);
-    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
-    assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
-}
-
 /// The reference program of Milestone 3b, `examples/reflect.bs`: a class
 /// with two fields and a compile-time block that injects a static function.
 const REFLECT: &str = include_str!("../../../examples/reflect.bs");
@@ -522,12 +478,12 @@ const REFLECT: &str = include_str!("../../../examples/reflect.bs");
 #[test]
 fn classes_are_hierarchical_symbols_with_their_members_as_children() {
     let mut client = Client::initialized(Some(&["utf-16"]));
-    client.open(URI, REFLECT, 1);
+    client.open(uri(), REFLECT, 1);
     assert_eq!(client.diagnostics()["diagnostics"], json!([]));
 
     // `Point` (Class, 5) has the fields `x` and `y` (Field, 8) as children;
     // the compile-time block and the injected `seen` are not symbols.
-    let response = client.document_symbols(URI);
+    let response = client.document_symbols(uri());
     assert_eq!(
         response.response_result.unwrap(),
         json!([
@@ -571,9 +527,9 @@ fn class_symbols_have_positions_in_the_negotiated_encoding() {
         [("utf-16", 11, 12, 16, 22), ("utf-8", 13, 13, 18, 24)]
     {
         let mut client = Client::initialized(Some(&[encoding]));
-        client.open(URI, text, 1);
+        client.open(uri(), text, 1);
         assert_eq!(client.diagnostics()["diagnostics"], json!([]));
-        let response = client.document_symbols(URI);
+        let response = client.document_symbols(uri());
         assert_eq!(
             response.response_result.unwrap(),
             json!([{
@@ -605,14 +561,14 @@ fn class_symbols_have_positions_in_the_negotiated_encoding() {
 #[test]
 fn document_symbols_of_a_document_that_is_not_open_are_empty() {
     let mut client = Client::initialized(None);
-    let response = client.document_symbols(URI);
+    let response = client.document_symbols(uri());
     assert_eq!(response.response_result.unwrap(), json!([]));
     // Also after the document was closed.
-    client.open(URI, VALID, 1);
+    client.open(uri(), VALID, 1);
     client.diagnostics();
-    client.close(URI);
+    client.close(uri());
     client.diagnostics();
-    let response = client.document_symbols(URI);
+    let response = client.document_symbols(uri());
     assert_eq!(response.response_result.unwrap(), json!([]));
     assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
 }
@@ -626,9 +582,9 @@ fn formatting_replaces_the_whole_document_with_ranges_in_the_negotiated_encoding
     let cases: [(&[&str], u32); 3] = [(&["utf-8"], 9), (&["utf-16"], 6), (&["utf-32"], 5)];
     for (offered, end) in cases {
         let mut client = Client::initialized(Some(offered));
-        client.open(URI, text, 1);
+        client.open(uri(), text, 1);
         client.diagnostics();
-        let response = client.format(URI);
+        let response = client.format(uri());
         assert_eq!(
             response.response_result.unwrap(),
             json!([{ "range": range((0, 0), (1, end)), "newText": formatted }]),
@@ -643,23 +599,23 @@ fn formatting_the_compressed_first_output_program_yields_the_reference_program()
     let mut client = Client::initialized(None);
     let compressed = "unsafe extern function putchar(c:I32)~>I32;function main()~>I32{\
                       unsafe{putchar(72);putchar(105);putchar(10);0}}";
-    client.open(URI, compressed, 1);
+    client.open(uri(), compressed, 1);
     client.diagnostics();
-    let response = client.format(URI);
+    let response = client.format(uri());
     assert_eq!(
         response.response_result.unwrap(),
         json!([{ "range": range((0, 0), (0, 111)), "newText": FIRST_OUTPUT }])
     );
     // Formatting does not change the document: the editor sends the new
     // text as a change, after which the document is formatted.
-    let response = client.format(URI);
+    let response = client.format(uri());
     assert_eq!(
         response.response_result.unwrap().as_array().unwrap().len(),
         1
     );
-    client.change(URI, FIRST_OUTPUT, 2);
+    client.change(uri(), FIRST_OUTPUT, 2);
     client.diagnostics();
-    let response = client.format(URI);
+    let response = client.format(uri());
     assert_eq!(response.response_result.unwrap(), json!([]));
     assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
 }
@@ -667,9 +623,9 @@ fn formatting_the_compressed_first_output_program_yields_the_reference_program()
 #[test]
 fn formatting_a_formatted_document_yields_no_edit() {
     let mut client = Client::initialized(None);
-    client.open(URI, VALID, 1);
+    client.open(uri(), VALID, 1);
     client.diagnostics();
-    let response = client.format(URI);
+    let response = client.format(uri());
     assert_eq!(response.response_result.unwrap(), json!([]));
     assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
 }
@@ -678,16 +634,16 @@ fn formatting_a_formatted_document_yields_no_edit() {
 fn formatting_keeps_the_verbatim_regions_of_a_document_with_syntax_errors() {
     let mut client = Client::initialized(None);
     // The unclosed function is kept as written up to the end of the file.
-    client.open(URI, UNCLOSED, 1);
+    client.open(uri(), UNCLOSED, 1);
     client.diagnostics();
-    let response = client.format(URI);
+    let response = client.format(uri());
     assert_eq!(response.response_result.unwrap(), json!([]));
 
     // The erroneous first function is kept, the second one is formatted.
     let text = "function   broken( ) {  1 }\nfunction answer()~>I32{42}";
-    client.change(URI, text, 2);
+    client.change(uri(), text, 2);
     client.diagnostics();
-    let response = client.format(URI);
+    let response = client.format(uri());
     assert_eq!(
         response.response_result.unwrap(),
         json!([{
@@ -701,7 +657,7 @@ fn formatting_keeps_the_verbatim_regions_of_a_document_with_syntax_errors() {
 #[test]
 fn formatting_options_are_ignored() {
     let mut client = Client::initialized(None);
-    client.open(URI, "function answer()~>I32{42}", 1);
+    client.open(uri(), "function answer()~>I32{42}", 1);
     client.diagnostics();
     let options = json!({
         "tabSize": 2,
@@ -709,7 +665,7 @@ fn formatting_options_are_ignored() {
         "trimTrailingWhitespace": false,
         "insertFinalNewline": false,
     });
-    let response = client.format_with(URI, &options);
+    let response = client.format_with(uri(), &options);
     assert_eq!(
         response.response_result.unwrap()[0]["newText"],
         "function answer() ~> I32 {\n    42\n}\n"
@@ -720,14 +676,14 @@ fn formatting_options_are_ignored() {
 #[test]
 fn formatting_a_document_that_is_not_open_yields_no_edit() {
     let mut client = Client::initialized(None);
-    let response = client.format(URI);
+    let response = client.format(uri());
     assert_eq!(response.response_result.unwrap(), json!([]));
     // Also after the document was closed.
-    client.open(URI, "function answer()~>I32{42}", 1);
+    client.open(uri(), "function answer()~>I32{42}", 1);
     client.diagnostics();
-    client.close(URI);
+    client.close(uri());
     client.diagnostics();
-    let response = client.format(URI);
+    let response = client.format(uri());
     assert_eq!(response.response_result.unwrap(), json!([]));
     assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
 }
@@ -735,23 +691,24 @@ fn formatting_a_document_that_is_not_open_yields_no_edit() {
 #[test]
 fn rejected_document_notifications_are_logged_to_the_client() {
     let client = Client::initialized(None);
-    client.open(URI, VALID, 5);
+    client.open(uri(), VALID, 5);
     client.diagnostics();
 
-    client.open(URI, UNCLOSED, 6);
+    client.open(uri(), UNCLOSED, 6);
     assert!(client.log_message().contains("is already open"));
 
-    client.change(URI, UNCLOSED, 5);
+    client.change(uri(), UNCLOSED, 5);
     assert!(client.log_message().contains("cannot change to version 5"));
 
-    let other = "file:///project/other.bs";
+    let other = format!("{}/other.bs", *NOTES);
+    let other = other.as_str();
     client.change(other, VALID, 1);
     assert!(client.log_message().contains("is not open"));
     client.close(other);
     assert!(client.log_message().contains("is not open"));
 
     // The document is unchanged: a valid change is still accepted.
-    client.change(URI, UNCLOSED, 6);
+    client.change(uri(), UNCLOSED, 6);
     assert_eq!(client.diagnostics()["version"], 6);
     assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
 }
@@ -759,13 +716,13 @@ fn rejected_document_notifications_are_logged_to_the_client() {
 #[test]
 fn incremental_changes_and_invalid_parameters_are_logged_and_ignored() {
     let mut client = Client::initialized(None);
-    client.open(URI, VALID, 1);
+    client.open(uri(), VALID, 1);
     client.diagnostics();
 
     client.notify(
         "textDocument/didChange",
         json!({
-            "textDocument": { "uri": URI, "version": 2 },
+            "textDocument": { "uri": uri(), "version": 2 },
             "contentChanges": [{ "range": range((0, 0), (0, 1)), "text": "x" }]
         }),
     );
@@ -792,7 +749,7 @@ fn incremental_changes_and_invalid_parameters_are_logged_and_ignored() {
     }
 
     // The document still has its first text.
-    let response = client.document_symbols(URI);
+    let response = client.document_symbols(uri());
     assert_eq!(
         response.response_result.unwrap().as_array().unwrap().len(),
         2
@@ -817,17 +774,17 @@ fn unknown_requests_are_answered_with_method_not_found() {
 #[test]
 fn requests_before_initialize_are_rejected() {
     let mut client = Client::start();
-    let response = client.document_symbols(URI);
+    let response = client.document_symbols(uri());
     assert_eq!(
         error_code(&response),
         ErrorCode::ServerNotInitialized as i32
     );
     // Notifications before `initialize` are dropped.
-    client.open(URI, UNCLOSED, 1);
+    client.open(uri(), UNCLOSED, 1);
     let response = client.request("initialize", json!({ "capabilities": {} }));
     assert!(response.response_result.is_ok());
     // The notification was dropped, so the document is not open.
-    let response = client.document_symbols(URI);
+    let response = client.document_symbols(uri());
     assert_eq!(response.response_result.unwrap(), json!([]));
     assert_eq!(client.shutdown_and_exit().unwrap(), ExitStatus::Success);
 }
@@ -856,9 +813,9 @@ fn after_shutdown_requests_are_invalid_and_notifications_are_dropped() {
     let mut client = Client::initialized(None);
     let response = client.request("shutdown", Value::Null);
     assert_eq!(response.response_result.unwrap(), Value::Null);
-    let response = client.document_symbols(URI);
+    let response = client.document_symbols(uri());
     assert_eq!(error_code(&response), ErrorCode::InvalidRequest as i32);
-    client.open(URI, UNCLOSED, 1);
+    client.open(uri(), UNCLOSED, 1);
     // Responses from the client are ignored.
     client.send(Response::new_ok(RequestId::from(99), ()).into());
     assert_eq!(client.exit().unwrap(), ExitStatus::Success);

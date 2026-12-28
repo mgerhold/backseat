@@ -540,10 +540,33 @@ pub struct Database {
     /// The environment that compile-time code reads through granted
     /// capabilities, and the read log of the revision.
     environment: EnvironmentInput,
+    /// The tool that analyzes the input, which chooses the note of `E0045`.
+    frontend: Frontend,
     /// The revision of the input.
     revision: Revision,
     /// Results derived from the input in the current revision.
     derived: Derived,
+}
+
+/// The tool that runs the analysis, an input of the [`Database`] that
+/// chooses how a denied capability is explained (decision
+/// 0028-ide-semantic-services, §7).
+///
+/// The driver's setting is the default; the language server sets
+/// [`Frontend::LanguageServer`] (owner review R8 on #395). Only the note and
+/// the help of `E0045` depend on it: the language server grants no
+/// capabilities, so it names no API through which they could be granted.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum Frontend {
+    /// The driver API and the command line: `E0045` notes that capabilities
+    /// are granted through the execution policy of the driver API and helps
+    /// with the capability to grant.
+    #[default]
+    Driver,
+    /// The language server: `E0045` notes that the language server grants
+    /// no capabilities, without help.
+    LanguageServer,
 }
 
 impl Database {
@@ -581,6 +604,7 @@ impl Database {
             syntax_diagnostics,
             policy: ExecutionPolicy::default(),
             environment: EnvironmentInput::default(),
+            frontend: Frontend::default(),
             revision: Revision::INITIAL,
             derived: Derived::default(),
         }
@@ -639,6 +663,24 @@ impl Database {
     pub fn set_environment(&mut self, environment: Rc<dyn Environment>) {
         self.environment = EnvironmentInput::new(environment);
         self.new_revision();
+    }
+
+    /// Replaces the tool that runs the analysis (decision
+    /// 0028-ide-semantic-services, §7), which chooses the note and the help of
+    /// `E0045`; a new database has [`Frontend::Driver`].
+    ///
+    /// The frontend is an input of the database: the revision is incremented
+    /// and all derived results are discarded, like with
+    /// [`set_input`](Self::set_input), because the diagnostics depend on it.
+    pub fn set_frontend(&mut self, frontend: Frontend) {
+        self.frontend = frontend;
+        self.new_revision();
+    }
+
+    /// The input: the tool that runs the analysis.
+    #[must_use]
+    pub const fn frontend(&self) -> Frontend {
+        self.frontend
     }
 
     /// Starts a new revision of the input: increments the revision and

@@ -2,8 +2,8 @@
 //! 0025-modules-imports-and-the-scheduler, §1–§4, §11, as amended by decision
 //! 0028-ide-semantic-services, §2): selecting the mode by the kind of the argument, the project
 //! file `project.bs`, the walk of `src/`, the module names, and the project input of the semantic
-//! database. The driver (`backseat-driver`) and, later, the language server use it; it depends
-//! on neither `inkwell` nor `llvm-sys`, which its dependency test checks.
+//! database. The driver (`backseat-driver`) and the language server (through `backseat-ide`)
+//! use it; it depends on neither `inkwell` nor `llvm-sys`, which its dependency test checks.
 //!
 //! # Projects
 //!
@@ -38,6 +38,14 @@
 //!   files ([`ProjectFiles`]): the source map, the parses, the project's name and the load
 //!   diagnostics. A malformed `project.bs` does not fail the load; without a valid declaration
 //!   the project has no name.
+//! - **Loading for the language server** ([`load_with`], [`discover_with`]; decision 0028 §2,
+//!   §4): the caller passes an [`Overlay`], the texts of open documents by absolute path, which
+//!   take the place of the files on disk; an overlay file below `src/` that does not exist on
+//!   disk is a module as if it did, and an overlay `project.bs` makes its directory a project.
+//!   The caller also passes a cancellation flag, which is checked before each file is read and
+//!   parsed; a set flag ends the load with [`Canceled`](backseat_sema::Canceled). A directory
+//!   made with [`ProjectDirectory::located`] names its files relative to itself (`project.bs`,
+//!   `src/b.bs`) and reads them from its absolute location (owner on #409).
 //!
 //! # Errors
 //!
@@ -84,11 +92,13 @@ mod error;
 mod input;
 mod load;
 mod names;
+mod overlay;
 
-pub use discover::{DiscoveredModule, Discovery, discover};
+pub use discover::{DiscoveredModule, Discovery, discover, discover_with};
 pub use error::LoadError;
 pub use input::{
     Input, PROJECT_FILE_NAME, ProjectDirectory, SOURCE_DIRECTORY_NAME, SOURCE_EXTENSION,
     has_source_extension,
 };
-pub use load::{LoadedModule, LoadedProject, ProjectFiles, load, load_in_memory};
+pub use load::{LoadedModule, LoadedProject, ProjectFiles, load, load_in_memory, load_with};
+pub use overlay::Overlay;

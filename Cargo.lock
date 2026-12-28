@@ -171,10 +171,15 @@ dependencies = [
 name = "backseat-ide"
 version = "0.1.0"
 dependencies = [
+ "backseat-ast",
  "backseat-base",
  "backseat-diagnostics",
  "backseat-fmt",
+ "backseat-project",
+ "backseat-sema",
  "backseat-syntax",
+ "crossbeam-channel",
+ "tempfile",
  "thiserror",
 ]
 
@@ -204,6 +209,7 @@ dependencies = [
  "backseat-base",
  "backseat-diagnostics",
  "backseat-ide",
+ "crossbeam-channel",
  "gen-lsp-types",
  "lsp-server",
  "serde_json",
