@@ -5,6 +5,7 @@ All notable changes to the Backseat extension for Visual Studio Code. The extens
 ## Unreleased
 
 - The extension is bundled into a single JavaScript file with esbuild, so it loads faster and the `.vsix` is smaller (about 121 KB instead of 488 KB).
+- Syntax highlighting of the initialization `init { … }`: `init` as a keyword and `on_class_complete` as a built-in function.
 
 ## 0.1.0 — preview
 

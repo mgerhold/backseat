@@ -116,6 +116,9 @@
 //!   decided with them (#343).
 //! - **Imports and `export`** (decision 0025, §19): imports are not
 //!   symbols, and neither is the `project` declaration of a project file.
+//! - **Initializations** (decision 0026, §15): `init { … }` is not a
+//!   symbol, and neither are the registrations in it; the declarations
+//!   after it are symbols as usual.
 //!   An exported declaration is a symbol like any other, without a marker;
 //!   its full span starts at `export`.
 //!

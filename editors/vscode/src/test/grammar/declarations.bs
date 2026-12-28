@@ -1,5 +1,10 @@
 // SYNTAX TEST "source.backseat" "function declarations, extern declarations and built-in names"
 
+init { on_class_complete(add_tag); }
+// <---- keyword.other.backseat
+//     ^^^^^^^^^^^^^^^^^ support.function.builtin.backseat
+//                       ^^^^^^^ - support.function.builtin.backseat
+
 function answer() ~> I32 {
 // <-------- storage.type.function.backseat
 //       ^^^^^^ entity.name.function.backseat
@@ -34,3 +39,6 @@ injected(I320, Units, read_environment, answer);
 //             ^^^^^ - support.type.builtin.backseat
 //                    ^^^^^^^^^^^^^^^^ - support.function.builtin.backseat
 //                                      ^^^^^^ - entity.name.function.backseat
+on_class_completed(on_class);
+// <------------------ - support.function.builtin.backseat
+//                 ^^^^^^^^ - support.function.builtin.backseat
