@@ -1,10 +1,12 @@
 name: Compiler archive
 
 # Builds the release archive of the compiler, the flake output `backseat-dist` (decision 0030 §7,
-# §10), and checks it. Static LLVM and LLD are not in cache.nixos.org: this workflow reads them
-# from the public Cachix cache `backseat` and pushes what it builds there, so that only the first
-# build after a nixpkgs or LLVM update compiles them (about 50 minutes). It is not a required check
-# of the ruleset on `main`, so that such a rebuild never blocks unrelated merges.
+# §10), and checks it as the release workflow `release-compiler.yml` does: the layout, the static
+# executables and the smoke test in a plain `debian:12` container. Static LLVM and LLD are not in
+# cache.nixos.org: this workflow reads them from the public Cachix cache `backseat` and pushes what
+# it builds there, so that only the first build after a nixpkgs or LLVM update compiles them (about
+# 50 minutes). It is not a required check of the ruleset on `main`, so that such a rebuild never
+# blocks unrelated merges.
 
 on:
   push:
@@ -22,8 +24,12 @@ on:
       - crates/backseat-driver/**
       - crates/backseat-codegen-llvm/**
       - crates/backseat-cli/Cargo.toml
+      - examples/hi.bs
+      - examples/answer.bs
       - .github/scripts/check-dist-archive.sh
+      - .github/scripts/workspace-version.sh
       - .github/workflows/dist.yml
+      - .github/workflows/release-compiler.yml
 
 permissions:
   contents: read
@@ -79,7 +85,7 @@ jobs:
       - name: Check that the archive is reproducible
         run: nix build --no-update-lock-file --rebuild .#backseat-dist
 
-      - name: Check the layout and the static executables
+      - name: Check the layout, the static executables and the smoke test
         run: |
           archive="$(echo result/backseat-*-x86_64-unknown-linux-musl.tar.gz)"
           nix develop --no-update-lock-file --command .github/scripts/check-dist-archive.sh "$archive"

@@ -1,0 +1,12 @@
+# Changelog
+
+All notable changes to the Backseat compiler `backseat`. Releases are tagged `v<version>` and published as GitHub releases with the archive `backseat-<version>-x86_64-unknown-linux-musl.tar.gz` and its `.sha256` file ([development §8.6](docs/architecture/development.md#86-releasing-the-compiler)). The VS Code extension has its own version and [changelog](editors/vscode/CHANGELOG.md).
+
+## 0.1.0 — preview
+
+The first release of the compiler, a **preview**: the language is incomplete and changes without notice between versions, and there are no compatibility guarantees for programs, the command line or the diagnostics.
+
+- **One archive for x86-64 Linux** (WSL2 included), `backseat-0.1.0-x86_64-unknown-linux-musl.tar.gz` ([decision 0030](https://github.com/mgerhold/backseat/blob/main/docs/decisions/0030-distributable-compiler.md)). It runs on any x86-64 Linux system without Nix, LLVM, a C compiler or a linker: `bin/backseat` is a fully static executable with LLVM 23.1.6 linked in, and the archive brings its own static `ld.lld` and the musl C library 1.2.6 that `backseat build` links against. Install it by unpacking it anywhere (see the [README](https://github.com/mgerhold/backseat/blob/main/README.md#installation)).
+- **The language as of Milestone 3c.1** ([roadmap](https://github.com/mgerhold/backseat/blob/main/docs/architecture/roadmap.md)): the type `I32`, functions, calls and the entry point `main()`, whose return value is the exit status; C functions such as `putchar` declared with `unsafe extern function`; compile-time execution with `comptime` and compile-time blocks that inject declarations from token sequences; types as compile-time values, classes with fields and static functions, reflection and factories; projects of several modules with imports and `export`.
+- **The command line**: `check`, `build`, `run`, `fmt`, `dump` and `lsp` (a language server for the [VS Code extension](https://github.com/mgerhold/backseat/blob/main/editors/vscode/README.md) and other editors). `build` produces static executables for the default target `x86_64-unknown-linux-musl` that run on any x86-64 Linux system.
+- **Licenses**: Backseat is MIT-licensed. `share/doc/backseat/THIRD-PARTY-NOTICES` in the archive lists the licenses of everything linked into `backseat` and `ld.lld`. Executables that `backseat build` produces contain musl statically; the release notes and the [README](https://github.com/mgerhold/backseat/blob/main/README.md#building-and-running-the-reference-program) say what that means for distributing them.
