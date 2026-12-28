@@ -205,10 +205,20 @@
 
 mod document;
 mod format;
+mod project;
+mod publish;
 mod symbols;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod testing;
+mod worker;
+mod workspace;
 
 pub use document::{
     Document, DocumentError, DocumentId, DocumentKind, DocumentStore, DocumentVersion,
 };
 pub use format::Formatting;
+pub use project::{Membership, ProjectId, ProjectInfo};
+pub use publish::{FileDiagnostic, FileName, Publication, Related};
 pub use symbols::{DocumentSymbol, SymbolKind};
+pub use worker::{Answer, Event, Query, RequestToken, WORKER_THREAD_NAME};
+pub use workspace::{Output, Requested, Workspace};
