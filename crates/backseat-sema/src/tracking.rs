@@ -267,13 +267,12 @@ impl Counters {
         self.changes.borrow().get(key).copied().unwrap_or(0)
     }
 
-    /// The total number of computations of the results that `matches`
-    /// selects.
-    pub(crate) fn computations_where(&self, matches: impl Fn(&Computed) -> bool) -> usize {
-        self.computed
+    /// The total number of changes of the keys that `matches` selects.
+    pub(crate) fn invalidations_where(&self, matches: impl Fn(&Key) -> bool) -> usize {
+        self.changes
             .borrow()
             .iter()
-            .filter(|(computed, _)| matches(computed))
+            .filter(|(key, _)| matches(key))
             .map(|(_, count)| count)
             .sum()
     }
@@ -338,8 +337,10 @@ impl Tracker {
     }
 
     /// Starts a frame for a computation and returns its position, for
-    /// [`end`](Self::end).
-    fn begin(&self) -> usize {
+    /// [`end`](Self::end). [`capture`](Self::capture) pairs them; the
+    /// evaluation calls them directly where it recurses, so that a nested
+    /// evaluation does not need the stack of two more calls.
+    pub(crate) fn begin(&self) -> usize {
         let mut frame = Frame::default();
         if self.active.get() && self.conservative.get() {
             frame
@@ -354,7 +355,7 @@ impl Tracker {
     /// Ends the frame at position `position`, and every frame above it that
     /// an abandoned computation left, and returns what it recorded. The
     /// diagnostics of the frames above it are its own.
-    fn end(&self, position: usize) -> Captured {
+    pub(crate) fn end(&self, position: usize) -> Captured {
         let mut frames = self.frames.borrow_mut();
         let mut diagnostics = Vec::new();
         let mut record = Record::default();
@@ -499,9 +500,10 @@ impl Tracker {
             .all(|(key, seen)| versions.get(key).copied().unwrap_or(0) == seen.version)
     }
 
-    /// The event that changes `key`: advances its version, which discards
-    /// every result that read it, and in conservative mode every derived
-    /// result.
+    /// The change of `key`: advances its version, which discards every
+    /// result that read it. A change is no event of the construction
+    /// (see [`event`](Self::event)), so it does not discard every derived
+    /// result in conservative mode either.
     pub(crate) fn change(&self, key: Key) {
         if !self.active.get() {
             return;
@@ -511,9 +513,6 @@ impl Tracker {
             *self.counters.changes.borrow_mut().entry(key.clone()).or_default() += 1;
         }
         self.bump(key);
-        if self.conservative.get() {
-            self.bump(Key::Everything);
-        }
     }
 
     /// Advances the version of `key`.
@@ -654,6 +653,14 @@ pub(crate) struct Entry<V> {
     record: Record,
 }
 
+#[cfg(test)]
+impl<V> Entry<V> {
+    /// The dependency record of the result.
+    pub(crate) const fn record(&self) -> &Record {
+        &self.record
+    }
+}
+
 /// A table of memoized results of one kind, each with its dependency
 /// record, validated when it is read (see the
 /// [module documentation](self#discarding)).
@@ -712,6 +719,9 @@ impl<K: Clone + Eq + Hash, V> Memo<K, V> {
             .cloned()
     }
 }
+
+#[cfg(test)]
+mod reuse;
 
 #[cfg(test)]
 mod tests {

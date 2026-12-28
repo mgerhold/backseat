@@ -1724,6 +1724,20 @@ impl Database {
         }
     }
 
+    /// The check of the declaration `decl` in the analysis of the
+    /// construction, if it is memoized and valid, without recording
+    /// anything.
+    #[cfg(test)]
+    pub(crate) fn construction_check(&self, decl: DeclId) -> Option<Rc<Entry<Rc<[Diagnostic]>>>> {
+        self.derived.results.checks.peek(self.tracker(), &decl)
+    }
+
+    /// The evaluation state of the analysis of the construction.
+    #[cfg(test)]
+    pub(crate) fn construction_evaluation(&self) -> &EvaluationState {
+        &self.derived.results.evaluation
+    }
+
     /// Takes the namespaces and members of the program store before its
     /// first edit, against which the first event is compared (see
     /// [`advance_internal_revision`](Self::advance_internal_revision)).

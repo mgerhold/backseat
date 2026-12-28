@@ -658,9 +658,15 @@ struct SiteMemo {
 }
 
 impl SiteMemo {
-    /// This memo with the result `result`.
-    fn with_result(self, result: Result<Value, EvaluationFailure>) -> Self {
-        Self { result, ..self }
+    /// The memo of an evaluation that produced `value`, with the height and
+    /// deepest entry of what it was `served`, without a unit.
+    fn performed(value: Value, served: &Served) -> Self {
+        Self {
+            result: Ok(value),
+            height: served.height.saturating_add(1),
+            deepest: served.deep,
+            ..Self::failed(EvaluationFailure::Failed)
+        }
     }
 
     /// The memo of an evaluation that failed or was not performed, without
@@ -997,6 +1003,15 @@ impl EvaluationState {
     /// The diagnostics of the failed evaluations so far.
     pub(crate) fn diagnostics(&self) -> Vec<Diagnostic> {
         self.diagnostics.borrow().clone()
+    }
+
+    /// The memoized result of `site`, if it is valid.
+    #[cfg(test)]
+    pub(crate) fn memoized_site(
+        &self,
+        site: EvaluationSite,
+    ) -> Option<Result<Value, EvaluationFailure>> {
+        self.peek_site(site).map(|memo| memo.result)
     }
 
     /// The memoized checked BIR of `function`, if it was built and is
@@ -1500,26 +1515,12 @@ fn build_for(
     if let Some(memo) = state.bir_memo(function) {
         return Ok((memo, None));
     }
-    let tracker = db.tracker();
-    let (built, captured) = tracker.capture(|| build_new(db, function, instance));
-    match built {
-        Ok((memo, cycle)) => Ok((state.memoize_built(function, memo, captured), cycle)),
-        Err(stop) => {
-            tracker.pass_on(captured);
-            Err(stop)
-        }
-    }
-}
-
-/// Builds the BIR of `function` for the created type `instance` (see
-/// [`build_for`]), which is not memoized yet, in a computation of its own
-/// whose dependency record the memoized result gets.
-fn build_new(
-    db: &Database,
-    function: FunctionId,
-    instance: Option<TypeHandle>,
-) -> Result<(BirMemo, Option<Vec<FuncId>>), Stop> {
-    let state = db.evaluation_state();
+    // The build is a computation of its own, whose dependency record the
+    // memoized result gets: `Tracker::capture`, inlined so that each level
+    // of nested evaluations needs less stack (the test
+    // `nested_evaluations_through_many_functions` runs 101 levels on a
+    // test thread).
+    let position = db.tracker().begin();
     let id = state.push(Activity::Build(function, instance));
     let mut internal = None;
     let mut failed = false;
@@ -1572,7 +1573,7 @@ fn build_new(
     state.pop(id);
     if let Some(stop) = stopped {
         state.abandon(id);
-        return Err(stop);
+        return memoize_new(db, function, Err(stop), position);
     }
     let cycle = state.cycle_through(id);
     finish(db, id);
@@ -1585,7 +1586,37 @@ fn build_new(
     } else {
         bir::function(db, function)
     };
-    Ok((BirMemo::new(result, height, deepest), cycle))
+    memoize_new(
+        db,
+        function,
+        Ok((BirMemo::new(result, height, deepest), cycle)),
+        position,
+    )
+}
+
+/// Ends the frame at `position` of the build of `function` (see
+/// [`build_for`]) and memoizes its result `built` with what the frame
+/// recorded, or passes that on to the enclosing frame if the build
+/// stopped. A function of its own, so that the frame of a nested
+/// evaluation does not hold what a frame recorded.
+fn memoize_new(
+    db: &Database,
+    function: FunctionId,
+    built: Result<(BirMemo, Option<Vec<FuncId>>), Stop>,
+    position: usize,
+) -> Result<(BirMemo, Option<Vec<FuncId>>), Stop> {
+    let tracker = db.tracker();
+    let captured = tracker.end(position);
+    match built {
+        Ok((memo, cycle)) => Ok((
+            db.evaluation_state().memoize_built(function, memo, captured),
+            cycle,
+        )),
+        Err(stop) => {
+            tracker.pass_on(captured);
+            Err(stop)
+        }
+    }
 }
 
 /// The result of evaluating `site` (see [`Database::comptime_value`]),
@@ -1667,10 +1698,27 @@ fn request_for(
         Closing::Signature(step) => step,
         Closing::Function(_) => None,
     };
+    // A computation of its own, as in `build_for`.
+    let position = db.tracker().begin();
+    let memo = perform(db, site, via);
+    memoize_performed(db, site, memo, position)
+}
+
+/// Ends the frame at `position` of the evaluation of `site` (see
+/// [`request_for`]) and memoizes its result `memo` with what the frame
+/// recorded, or passes that on to the enclosing frame if the evaluation
+/// stopped. A function of its own, so that the frame of a nested
+/// evaluation does not hold what a frame recorded.
+fn memoize_performed(
+    db: &Database,
+    site: EvaluationSite,
+    memo: Result<SiteMemo, Stop>,
+    position: usize,
+) -> Result<SiteMemo, Stop> {
     let tracker = db.tracker();
-    let (memo, captured) = tracker.capture(|| perform(db, site, via));
+    let captured = tracker.end(position);
     match memo {
-        Ok(memo) => Ok(state.memoize_value(site, memo, captured)),
+        Ok(memo) => Ok(db.evaluation_state().memoize_value(site, memo, captured)),
         Err(stop) => {
             tracker.pass_on(captured);
             Err(stop)
@@ -2413,12 +2461,7 @@ fn run_site(
     let result = run(db, site, unit, &mut built);
     state.pop(id);
     let mut memo = match result {
-        Ok((value, served)) => SiteMemo {
-            height: served.height.saturating_add(1),
-            deepest: served.deep,
-            ..SiteMemo::failed(EvaluationFailure::Failed)
-        }
-        .with_result(Ok(value)),
+        Ok((value, served)) => SiteMemo::performed(value, &served),
         Err(Run::Stop(stop)) => {
             state.abandon(id);
             return Err(stop);
@@ -4887,5 +4930,33 @@ mod tests {
         assert!(state.peek_site(transfer).is_some());
         tracker.change(key);
         assert!(state.peek_site(transfer).is_none());
+    }
+
+    #[test]
+    fn an_e0044_at_a_depth_does_not_survive_its_transaction() {
+        // `E0044` (a nesting deeper than the limit) depends on the depth of the run's
+        // context: the result that finds it is context-dependent and ends with the unit
+        // whose transaction it was computed in (decision
+        // 0027-dependency-tracking-and-invalidation, §6); a result beside it stays.
+        let (db, early, transfer) = two_sites();
+        let tracker = db.tracker();
+        let state = db.evaluation_state();
+        tracker.unit(|| {
+            let ((), nested) = tracker.capture(|| {
+                nesting_diagnostic_at(&db, None, "nesting: here (3 levels)".to_owned());
+            });
+            state.memoize_value(early, SiteMemo::failed(EvaluationFailure::Failed), nested);
+            let ((), plain) = tracker.capture(|| ());
+            state.memoize_value(transfer, SiteMemo::failed(EvaluationFailure::Failed), plain);
+            assert!(state.memoized_site(early).is_some());
+        });
+        assert!(state.memoized_site(early).is_none());
+        assert!(state.memoized_site(transfer).is_some());
+        assert_eq!(
+            tracker
+                .counters()
+                .invalidations_where(|key| matches!(key, Key::Context(_))),
+            1
+        );
     }
 }
