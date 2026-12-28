@@ -624,6 +624,169 @@ fn an_untitled_document_is_analyzed_as_a_single_file() {
     assert_eq!(client.shutdown_and_exit(), ExitStatus::Success);
 }
 
+/// The demo project of decision 0028 (`examples/shapes_demo`) below `root`, on disk.
+fn shapes_demo(root: &TempDir) -> PathBuf {
+    write(root, "demo/project.bs", PROJECT);
+    write(
+        root,
+        "demo/src/census.bs",
+        "import shapes::Point;\n\nexport function count() ~> I32 {\n    Point::fields()\n}\n",
+    );
+    write(
+        root,
+        "demo/src/derive.bs",
+        "export function add_tag(T: Type) ~> Unit {\n    inject(`{ tag: I32; }`);\n}\n\n\
+         export function add_fields(T: Type) ~> Unit {\n    \
+         inject(`{ function fields() ~> I32 { $(field_count(T)) } }`);\n}\n",
+    );
+    write(
+        root,
+        "demo/src/shapes.bs",
+        "import census::count;\nimport derive::add_fields;\nimport derive::add_tag;\n\n\
+         init {\n    on_class_complete(add_tag);\n    on_class_complete(add_fields);\n}\n\n\
+         export class Point {\n    x: I32;\n    y: I32;\n}\n",
+    );
+    write(
+        root,
+        "demo/src/main.bs",
+        "import shapes::Point;\n\nfunction main() ~> I32 {\n    Point::fields()\n}\n",
+    )
+}
+
+/// The parameters of a request at `line` and `character` of the document `uri`.
+fn at(uri: &str, line: u32, character: u32) -> Value {
+    json!({
+        "textDocument": { "uri": uri },
+        "position": { "line": line, "character": character },
+    })
+}
+
+#[test]
+fn hover_and_definition_answer_across_files_and_into_injected_code() {
+    let root = TempDir::new().unwrap();
+    let main = shapes_demo(&root);
+    let main_uri = file_uri(&main);
+    let derive_uri = file_uri(&root.path().join("demo/src/derive.bs"));
+    let shapes_uri = file_uri(&root.path().join("demo/src/shapes.bs"));
+    let mut client = Client::initialized(&json!({}));
+    client.open(&main, &std::fs::read_to_string(&main).unwrap(), 1);
+
+    // `fields` in `Point::fields()`, injected by a hook.
+    let hover = client.request("textDocument/hover", at(&main_uri, 3, 12));
+    assert_eq!(
+        hover.response_result.unwrap(),
+        json!({
+            "contents": {
+                "kind": "markdown",
+                "value": format!(
+                    "```backseat\nfunction fields() ~> I32\n```\nstatic function of \
+                     `shapes::Point`, injected by `shapes::Point::hook@7:5` \
+                     (`derive::add_fields`) at [src/derive.bs:6:5]({derive_uri}#L6,5)\n"
+                ),
+            },
+            "range": range((3, 11), (3, 17)),
+        })
+    );
+    let definition = client.request("textDocument/definition", at(&main_uri, 3, 12));
+    assert_eq!(
+        definition.response_result.unwrap(),
+        json!({ "uri": derive_uri, "range": range((5, 23), (5, 29)) })
+    );
+    // `Point` leads through the import to the class; `shapes` to the start of its file.
+    let definition = client.request("textDocument/definition", at(&main_uri, 3, 5));
+    assert_eq!(
+        definition.response_result.unwrap(),
+        json!({ "uri": shapes_uri, "range": range((9, 13), (9, 18)) })
+    );
+    let definition = client.request("textDocument/definition", at(&main_uri, 0, 8));
+    assert_eq!(
+        definition.response_result.unwrap(),
+        json!({ "uri": shapes_uri, "range": range((0, 0), (0, 0)) })
+    );
+    // A keyword has neither.
+    let hover = client.request("textDocument/hover", at(&main_uri, 2, 2));
+    assert_eq!(hover.response_result.unwrap(), Value::Null);
+    let definition = client.request("textDocument/definition", at(&main_uri, 2, 2));
+    assert_eq!(definition.response_result.unwrap(), Value::Null);
+    // A document that is not open, and invalid parameters.
+    let hover = client.request("textDocument/hover", at(&derive_uri, 0, 0));
+    assert_eq!(hover.response_result.unwrap(), Value::Null);
+    let invalid = client.request("textDocument/definition", json!({ "position": 1 }));
+    assert_eq!(
+        invalid.response_result.unwrap_err().code,
+        ErrorCode::InvalidParams as i32
+    );
+    let invalid = client.request("textDocument/hover", json!({ "position": 1 }));
+    assert_eq!(
+        invalid.response_result.unwrap_err().code,
+        ErrorCode::InvalidParams as i32
+    );
+    assert_eq!(client.shutdown_and_exit(), ExitStatus::Success);
+}
+
+#[test]
+fn a_hover_during_an_analysis_is_answered_after_it_from_the_new_version() {
+    let root = TempDir::new().unwrap();
+    let main = shapes_demo(&root);
+    let main_uri = file_uri(&main);
+    let mut client = Client::initialized(&json!({}));
+    client.hooks.pause_at(PausePoint::BeforeAnalysis);
+    client.open(&main, &std::fs::read_to_string(&main).unwrap(), 1);
+    assert!(client.hooks.wait_until_paused(TIMEOUT));
+    // The request waits for the paused analysis; an edit cancels it, and the next analysis
+    // answers from the new text.
+    let id = client.send_request("textDocument/hover", at(&main_uri, 3, 5));
+    client.change(
+        &main,
+        "import shapes::Point;\n\nfunction main() ~> I32 {\n    census::count()\n}\n",
+        2,
+    );
+    client.hooks.pause_at(PausePoint::BeforeAnalysis);
+    client.hooks.resume();
+    assert!(client.hooks.wait_until_paused(TIMEOUT));
+    // While the new analysis is paused, the request is not answered.
+    while let Ok(message) = client
+        .connection
+        .receiver
+        .recv_timeout(Duration::from_millis(300))
+    {
+        assert!(!matches!(&message, Message::Response(response) if response.id == id));
+        client.stash.push_back(message);
+    }
+    client.hooks.resume();
+    let hover = client.response(&id).response_result.unwrap();
+    assert_eq!(
+        hover["contents"]["value"],
+        "```backseat\nmodule census\n```\n[src/census.bs](".to_owned()
+            + &file_uri(&root.path().join("demo/src/census.bs"))
+            + ")\n"
+    );
+    assert_eq!(client.shutdown_and_exit(), ExitStatus::Success);
+}
+
+#[test]
+fn an_untitled_document_answers_with_its_own_uri() {
+    let mut client = Client::initialized(&json!({}));
+    let uri = "untitled:Untitled-1";
+    client.open_uri(
+        uri,
+        "function main() ~> I32 {\n    helper()\n}\n\nfunction helper() ~> I32 { 1 }\n",
+        1,
+    );
+    let hover = client.request("textDocument/hover", at(uri, 1, 6));
+    assert_eq!(
+        hover.response_result.unwrap()["contents"]["value"],
+        "```backseat\nfunction helper() ~> I32\n```\n\
+         [untitled:Untitled-1:5:10](untitled:Untitled-1#L5,10)\n"
+    );
+    let definition = client.request("textDocument/definition", at(uri, 1, 6));
+    assert_eq!(
+        definition.response_result.unwrap(),
+        json!({ "uri": uri, "range": range((4, 9), (4, 15)) })
+    );
+    assert_eq!(client.shutdown_and_exit(), ExitStatus::Success);
+}
+
 /// Requests the code actions of `path` at `range` with the kinds `only`, if given.
 fn code_actions(client: &mut Client, path: &Path, range: &Value, only: Option<&[&str]>) -> Value {
     let mut context = json!({ "diagnostics": [] });

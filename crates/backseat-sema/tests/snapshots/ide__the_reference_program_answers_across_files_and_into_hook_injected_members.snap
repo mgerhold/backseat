@@ -1,0 +1,139 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at src/census.bs:1:8: import segment `shapes`
+symbol: module
+signature: module shapes
+name: shapes
+location: src/shapes.bs:1:1 ``
+
+at src/census.bs:1:16: import segment `Point`
+symbol: class
+signature: export class Point
+name: shapes::Point
+module: `shapes`
+location: src/shapes.bs:10:14 `Point`
+member: x: I32 (written) at src/shapes.bs:11:5
+member: y: I32 (written) at src/shapes.bs:12:5
+member: tag: I32 (shapes::Point::hook@6:5) at src/derive.bs:2:15
+member: function fields() ~> I32 (shapes::Point::hook@7:5) at src/derive.bs:6:24
+
+at src/census.bs:3:17: declaration `count`
+symbol: function
+signature: export function count() ~> I32
+name: census::count
+module: `census`
+location: src/census.bs:3:17 `count`
+
+at src/census.bs:3:28: type name `I32`
+symbol: built-in type
+signature: I32
+name: I32
+
+at src/census.bs:4:13: path name `Point`
+symbol: class
+signature: export class Point
+name: shapes::Point
+module: `shapes`
+location: src/shapes.bs:10:14 `Point`
+member: x: I32 (written) at src/shapes.bs:11:5
+member: y: I32 (written) at src/shapes.bs:12:5
+member: tag: I32 (shapes::Point::hook@6:5) at src/derive.bs:2:15
+member: function fields() ~> I32 (shapes::Point::hook@7:5) at src/derive.bs:6:24
+
+at src/census.bs:4:20: path name `fields`
+symbol: function
+signature: function fields() ~> I32
+name: shapes::Point::fields
+owner: shapes::Point
+static: yes
+module: `shapes`
+injected by: shapes::Point::hook@7:5
+handler: derive::add_fields
+call: src/derive.bs:6:5
+name tokens: src/derive.bs:6:24 `fields`
+location: src/derive.bs:6:24 `fields`
+
+at src/derive.bs:1:25: declaration `T`
+symbol: parameter
+signature: T: Type
+name: T
+owner: derive::add_tag
+module: `derive`
+location: src/derive.bs:1:25 `T`
+
+at src/derive.bs:2:5: name `inject`
+symbol: intrinsic
+signature: function inject(tokens: TokenSequence) ~> Unit
+name: inject
+
+at src/derive.bs:2:15: no name
+
+at src/derive.bs:6:44: no name
+
+at src/derive.bs:6:56: no name
+
+at src/main.bs:4:5: type name `Point`
+symbol: class
+signature: export class Point
+name: shapes::Point
+module: `shapes`
+location: src/shapes.bs:10:14 `Point`
+member: x: I32 (written) at src/shapes.bs:11:5
+member: y: I32 (written) at src/shapes.bs:12:5
+member: tag: I32 (shapes::Point::hook@6:5) at src/derive.bs:2:15
+member: function fields() ~> I32 (shapes::Point::hook@7:5) at src/derive.bs:6:24
+
+at src/main.bs:4:12: path name `fields`
+symbol: function
+signature: function fields() ~> I32
+name: shapes::Point::fields
+owner: shapes::Point
+static: yes
+module: `shapes`
+injected by: shapes::Point::hook@7:5
+handler: derive::add_fields
+call: src/derive.bs:6:5
+name tokens: src/derive.bs:6:24 `fields`
+location: src/derive.bs:6:24 `fields`
+
+at src/shapes.bs:3:16: import segment `add_tag`
+symbol: function
+signature: export function add_tag(T: Type) ~> Unit
+name: derive::add_tag
+module: `derive`
+location: src/derive.bs:1:17 `add_tag`
+
+at src/shapes.bs:6:5: name `on_class_complete`
+symbol: intrinsic
+signature: function on_class_complete(handler) ~> Unit
+name: on_class_complete
+
+at src/shapes.bs:6:23: name `add_tag`
+symbol: function
+signature: export function add_tag(T: Type) ~> Unit
+name: derive::add_tag
+module: `derive`
+location: src/derive.bs:1:17 `add_tag`
+
+at src/shapes.bs:10:8: no name
+
+at src/shapes.bs:10:14: declaration `Point`
+symbol: class
+signature: export class Point
+name: shapes::Point
+module: `shapes`
+location: src/shapes.bs:10:14 `Point`
+member: x: I32 (written) at src/shapes.bs:11:5
+member: y: I32 (written) at src/shapes.bs:12:5
+member: tag: I32 (shapes::Point::hook@6:5) at src/derive.bs:2:15
+member: function fields() ~> I32 (shapes::Point::hook@7:5) at src/derive.bs:6:24
+
+at src/shapes.bs:11:5: declaration `x`
+symbol: field
+signature: x: I32
+name: x
+owner: shapes::Point
+module: `shapes`
+location: src/shapes.bs:11:5 `x`

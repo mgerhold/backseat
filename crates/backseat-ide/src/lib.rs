@@ -133,9 +133,33 @@
 //!   capability) carries the note "the language server grants no
 //!   capabilities" ([`backseat_sema::Frontend::LanguageServer`]).
 //! - **Requests** ([`Workspace::request`], [`Query`]): a semantic request
-//!   goes to the worker of the document's project and is answered after
-//!   its current analysis; a request whose analysis was canceled or whose
-//!   worker stopped is answered with no answer.
+//!   about an open document goes to the worker of the document's project and
+//!   is answered after its current analysis, from the database that the
+//!   analysis keeps; a request whose analysis was canceled or whose worker
+//!   stopped is answered with no answer.
+//! - **Hover** ([`Query::Hover`], [`Hover`], §8): at a byte offset of the
+//!   document, for the name of a declaration, a name that resolves to one
+//!   (in a body, a type position, a path or an import, through the import
+//!   to the exporting module), a module segment or a built-in name. The
+//!   answer is Markdown ([`Hover::markdown`]): the signature as written in a
+//!   fenced `backseat` code block; one provenance line with the kind in words
+//!   where the signature does not show it (``field of `shapes::Point` ``,
+//!   ``static function of `shapes::Point` ``, ``parameter of `derive::add_tag` ``,
+//!   ``compile-time binding in `main` ``, `type`), then ``in module `shapes` ``
+//!   and a link to the declaration (the link alone in a single file), or
+//!   ``injected by `shapes::Point::hook@7:5` (`derive::add_fields`) at `` and a
+//!   link to the `inject` call, a link to a module's file, or "built in"; a
+//!   link is labeled `src/derive.bs:6:5` and targets the URI that the caller
+//!   gives for the file with the fragment `#L6,5`; on a class, the list of
+//!   its members with their signatures and origins (``written``,
+//!   ``injected by `…` ``). Keywords, literals, punctuation, unresolved
+//!   names and every position inside a token-sequence literal have no hover.
+//! - **Go-to-definition** ([`Query::Definition`], [`Location`], §9): one
+//!   location or none: the name of a written declaration, member, parameter
+//!   or binding; for an injected one its name's tokens in the literal, the
+//!   splice that produced the name, or else the `inject` call; the start of
+//!   a module's file. Built-in names, modules without a file and positions
+//!   inside literals have none.
 //! - **Quick fixes** ([`Query::QuickFixes`], [`QuickFix`], §10): the
 //!   suggestions of the diagnostics of the last analysis whose primary
 //!   label lies in the document and intersects a byte range, one
@@ -266,6 +290,7 @@
 
 mod document;
 mod format;
+mod navigate;
 mod project;
 mod publish;
 mod quick_fix;
@@ -279,6 +304,7 @@ pub use document::{
     Document, DocumentError, DocumentId, DocumentKind, DocumentStore, DocumentVersion,
 };
 pub use format::Formatting;
+pub use navigate::{Hover, Location};
 pub use project::{Membership, ProjectId, ProjectInfo};
 pub use publish::{FileDiagnostic, FileName, Publication, Related};
 pub use quick_fix::{FileEdits, QuickFix, TextEdit};

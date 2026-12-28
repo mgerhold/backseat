@@ -1,0 +1,41 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## hover.bs:1:7
+hover on `Point`:
+```backseat
+class Point
+```
+[hover.bs:1:7](file:///ROOT/hover.bs#L1,7)
+
+- `x: I32`, written
+definition: file:///ROOT/hover.bs:1:7 `Point`
+
+## hover.bs:2:5
+hover on `x`:
+```backseat
+x: I32
+```
+field of `Point`, [hover.bs:2:5](file:///ROOT/hover.bs#L2,5)
+definition: file:///ROOT/hover.bs:2:5 `x`
+
+## hover.bs:6:5
+hover on `inject`:
+```backseat
+function inject(tokens: TokenSequence) ~> Unit
+```
+built in
+definition: null
+
+## hover.bs:6:24
+hover: null
+definition: null
+
+## hover.bs:10:5
+hover on `made`:
+```backseat
+function made() ~> I32
+```
+injected by `comptime@5:1` at [hover.bs:6:5](file:///ROOT/hover.bs#L6,5)
+definition: file:///ROOT/hover.bs:6:24 `made`

@@ -1,0 +1,12 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: "signatures.join(\"\\n\")"
+---
+function read_env(name: TokenSequence) ~> I32
+function inject(tokens: TokenSequence) ~> Unit
+function field_count(type: Type) ~> I32
+function FieldType(type: Type, index: I32) ~> Type
+function field_name(type: Type, index: I32) ~> TokenSequence
+function same_type(first: Type, second: Type) ~> I32
+function Memoize(factory) ~> Type
+function on_class_complete(handler) ~> Unit

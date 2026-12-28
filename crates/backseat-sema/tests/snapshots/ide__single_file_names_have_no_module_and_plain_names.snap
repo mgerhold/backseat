@@ -1,0 +1,149 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at hover.bs:1:24: declaration `putchar`
+symbol: extern function
+signature: unsafe extern function putchar(c: I32) ~> I32
+name: putchar
+location: hover.bs:1:24 `putchar`
+
+at hover.bs:1:32: declaration `c`
+symbol: parameter
+signature: c: I32
+name: c
+owner: putchar
+location: hover.bs:1:32 `c`
+
+at hover.bs:3:7: declaration `Point`
+symbol: class
+signature: class Point
+name: Point
+location: hover.bs:3:7 `Point`
+member: x: I32 (written) at hover.bs:4:5
+member: function origin() ~> Self (written) at hover.bs:5:14
+
+at hover.bs:4:5: declaration `x`
+symbol: field
+signature: x: I32
+name: x
+owner: Point
+location: hover.bs:4:5 `x`
+
+at hover.bs:4:8: type name `I32`
+symbol: built-in type
+signature: I32
+name: I32
+
+at hover.bs:5:14: declaration `origin`
+symbol: function
+signature: function origin() ~> Self
+name: Point::origin
+owner: Point
+static: yes
+location: hover.bs:5:14 `origin`
+
+at hover.bs:5:26: type name `Self`
+symbol: class
+signature: class Point
+name: Point
+location: hover.bs:3:7 `Point`
+member: x: I32 (written) at hover.bs:4:5
+member: function origin() ~> Self (written) at hover.bs:5:14
+
+at hover.bs:5:33: name `Self`
+symbol: class
+signature: class Point
+name: Point
+location: hover.bs:3:7 `Point`
+member: x: I32 (written) at hover.bs:4:5
+member: function origin() ~> Self (written) at hover.bs:5:14
+
+at hover.bs:8:10: declaration `main`
+symbol: function
+signature: function main() ~> I32
+name: main
+location: hover.bs:8:10 `main`
+
+at hover.bs:9:18: declaration `n`
+symbol: binding
+signature: comptime let n
+name: n
+owner: main
+location: hover.bs:9:18 `n`
+
+at hover.bs:9:22: type name `Point`
+symbol: class
+signature: class Point
+name: Point
+location: hover.bs:3:7 `Point`
+member: x: I32 (written) at hover.bs:4:5
+member: function origin() ~> Self (written) at hover.bs:5:14
+
+at hover.bs:9:29: path name `origin`
+symbol: function
+signature: function origin() ~> Self
+name: Point::origin
+owner: Point
+static: yes
+location: hover.bs:5:14 `origin`
+
+at hover.bs:10:18: declaration `k`
+symbol: binding
+signature: comptime let k: I32
+name: k
+owner: main
+location: hover.bs:10:18 `k`
+
+at hover.bs:10:23: no name
+
+at hover.bs:11:18: declaration `t`
+symbol: binding
+signature: comptime let t: Type
+name: t
+owner: main
+location: hover.bs:11:18 `t`
+
+at hover.bs:11:22: name `Point`
+symbol: class
+signature: class Point
+name: Point
+location: hover.bs:3:7 `Point`
+member: x: I32 (written) at hover.bs:4:5
+member: function origin() ~> Self (written) at hover.bs:5:14
+
+at hover.bs:12:5: name `k`
+symbol: binding
+signature: comptime let k: I32
+name: k
+owner: main
+location: hover.bs:10:18 `k`
+
+at hover.bs:12:7: no name
+
+at hover.bs:15:10: declaration `helper`
+symbol: function
+signature: function helper(value: I32) ~> I32
+name: helper
+location: hover.bs:15:10 `helper`
+
+at hover.bs:15:17: declaration `value`
+symbol: parameter
+signature: value: I32
+name: value
+owner: helper
+location: hover.bs:15:17 `value`
+
+at hover.bs:15:38: name `value`
+symbol: parameter
+signature: value: I32
+name: value
+owner: helper
+location: hover.bs:15:17 `value`
+
+at hover.bs:17:12: name `read_env`
+symbol: intrinsic
+signature: function read_env(name: TokenSequence) ~> I32
+name: read_env
+
+at hover.bs:17:24: no name

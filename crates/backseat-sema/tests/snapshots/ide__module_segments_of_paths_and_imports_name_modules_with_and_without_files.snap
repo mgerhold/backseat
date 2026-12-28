@@ -1,0 +1,46 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at src/main.bs:1:8: import segment `a`
+symbol: module
+signature: module a
+name: a
+
+at src/main.bs:1:11: import segment `b`
+symbol: module
+signature: module a::b
+name: a::b
+location: src/a/b.bs:1:1 ``
+
+at src/main.bs:1:14: import segment `f`
+symbol: function
+signature: export function f() ~> I32
+name: a::b::f
+module: `a::b`
+location: src/a/b.bs:1:17 `f`
+
+at src/main.bs:4:5: type name `a`
+symbol: module
+signature: module a
+name: a
+
+at src/main.bs:4:8: path name `b`
+symbol: module
+signature: module a::b
+name: a::b
+location: src/a/b.bs:1:1 ``
+
+at src/main.bs:4:11: path name `f`
+symbol: function
+signature: export function f() ~> I32
+name: a::b::f
+module: `a::b`
+location: src/a/b.bs:1:17 `f`
+
+at src/main.bs:5:5: name `f`
+symbol: function
+signature: export function f() ~> I32
+name: a::b::f
+module: `a::b`
+location: src/a/b.bs:1:17 `f`

@@ -19,7 +19,8 @@
 //! - **`initialize`** negotiates the position encoding and announces the
 //!   capabilities: the negotiated `positionEncoding`, full document
 //!   synchronization (`openClose: true`, `change: Full`), document symbols,
-//!   document formatting and code actions of the kind `quickfix`
+//!   document formatting, hover, go-to-definition (decision 0028 §12) and
+//!   code actions of the kind `quickfix`
 //!   (`codeActionProvider: { codeActionKinds: ["quickfix"] }`, without
 //!   `resolveProvider`). Before it, requests are answered with `ServerNotInitialized`
 //!   and notifications other than `exit` are dropped; a second
@@ -96,6 +97,19 @@
 //! directory and of `build/<name>`, and the name, `null` without a valid
 //! `project` declaration) for a document of a project, and `null`
 //! otherwise; without `textDocument.uri` it is answered with
+//! `InvalidParams`.
+//!
+//! **Hover and go-to-definition** (decision 0028 §8, §9): the server
+//! converts the position of `textDocument/hover` and
+//! `textDocument/definition` to a byte offset with the document's current
+//! text and passes the request to the worker of the document's project,
+//! which answers it from its last completed analysis (after the running
+//! one, if any). Hover answers `{ "contents": { "kind": "markdown", "value"
+//! }, "range" }`, the Markdown text of `backseat-ide` whose links target the
+//! URI of each file (the URI of an open document as the editor sent it), and
+//! the range of the hovered name; go-to-definition answers one `Location` or
+//! `null`. A document that is not open or belongs to no analyzed project is
+//! answered with `null` at once, and invalid parameters with
 //! `InvalidParams`.
 //!
 //! **Logging**: a notification that the document store rejects (opening a

@@ -1,0 +1,181 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## src/io.bs:1:31
+hover on `putchar`:
+```backseat
+export unsafe extern function putchar(c: I32) ~> I32
+```
+in module `io`, [src/io.bs:1:31](file:///ROOT/src/io.bs#L1,31)
+definition: file:///ROOT/src/io.bs:1:31 `putchar`
+
+## src/io.bs:1:39
+hover on `c`:
+```backseat
+c: I32
+```
+parameter of `io::putchar`, in module `io`, [src/io.bs:1:39](file:///ROOT/src/io.bs#L1,39)
+definition: file:///ROOT/src/io.bs:1:39 `c`
+
+## src/io.bs:3:14
+hover on `Counter`:
+```backseat
+export class Counter
+```
+in module `io`, [src/io.bs:3:14](file:///ROOT/src/io.bs#L3,14)
+
+- `value: I32`, written
+- `function zero() ~> I32`, written
+definition: file:///ROOT/src/io.bs:3:14 `Counter`
+
+## src/io.bs:4:5
+hover on `value`:
+```backseat
+value: I32
+```
+field of `io::Counter`, in module `io`, [src/io.bs:4:5](file:///ROOT/src/io.bs#L4,5)
+definition: file:///ROOT/src/io.bs:4:5 `value`
+
+## src/io.bs:5:14
+hover on `zero`:
+```backseat
+function zero() ~> I32
+```
+static function of `io::Counter`, in module `io`, [src/io.bs:5:14](file:///ROOT/src/io.bs#L5,14)
+definition: file:///ROOT/src/io.bs:5:14 `zero`
+
+## src/main.bs:1:8
+hover on `io`:
+```backseat
+module io
+```
+[src/io.bs](file:///ROOT/src/io.bs)
+definition: file:///ROOT/src/io.bs:1:1 ``
+
+## src/main.bs:1:12
+hover on `putchar`:
+```backseat
+export unsafe extern function putchar(c: I32) ~> I32
+```
+in module `io`, [src/io.bs:1:31](file:///ROOT/src/io.bs#L1,31)
+definition: file:///ROOT/src/io.bs:1:31 `putchar`
+
+## src/main.bs:3:10
+hover on `main`:
+```backseat
+function main() ~> I32
+```
+in module `main`, [src/main.bs:3:10](file:///ROOT/src/main.bs#L3,10)
+definition: file:///ROOT/src/main.bs:3:10 `main`
+
+## src/main.bs:4:18
+hover on `n`:
+```backseat
+comptime let n: I32
+```
+compile-time binding in `main::main`, in module `main`, [src/main.bs:4:18](file:///ROOT/src/main.bs#L4,18)
+definition: file:///ROOT/src/main.bs:4:18 `n`
+
+## src/main.bs:4:22
+hover on `read_env`:
+```backseat
+function read_env(name: TokenSequence) ~> I32
+```
+built in
+definition: null
+
+## src/main.bs:4:34
+hover: null
+definition: null
+
+## src/main.bs:5:5
+hover: null
+definition: null
+
+## src/main.bs:5:14
+hover on `putchar`:
+```backseat
+export unsafe extern function putchar(c: I32) ~> I32
+```
+in module `io`, [src/io.bs:1:31](file:///ROOT/src/io.bs#L1,31)
+definition: file:///ROOT/src/io.bs:1:31 `putchar`
+
+## src/main.bs:5:22
+hover on `n`:
+```backseat
+comptime let n: I32
+```
+compile-time binding in `main::main`, in module `main`, [src/main.bs:4:18](file:///ROOT/src/main.bs#L4,18)
+definition: file:///ROOT/src/main.bs:4:18 `n`
+
+## src/main.bs:6:5
+hover on `io`:
+```backseat
+module io
+```
+[src/io.bs](file:///ROOT/src/io.bs)
+definition: file:///ROOT/src/io.bs:1:1 ``
+
+## src/main.bs:6:9
+hover on `Counter`:
+```backseat
+export class Counter
+```
+in module `io`, [src/io.bs:3:14](file:///ROOT/src/io.bs#L3,14)
+
+- `value: I32`, written
+- `function zero() ~> I32`, written
+definition: file:///ROOT/src/io.bs:3:14 `Counter`
+
+## src/main.bs:6:18
+hover on `zero`:
+```backseat
+function zero() ~> I32
+```
+static function of `io::Counter`, in module `io`, [src/io.bs:5:14](file:///ROOT/src/io.bs#L5,14)
+definition: file:///ROOT/src/io.bs:5:14 `zero`
+
+## src/main.bs:6:24
+hover: null
+definition: null
+
+## src/main.bs:7:5
+hover: null
+definition: null
+
+## src/main.bs:8:5
+hover: null
+definition: null
+
+## src/main.bs:11:10
+hover on `wrap`:
+```backseat
+function wrap(c: io::Counter) ~> Unit
+```
+in module `main`, [src/main.bs:11:10](file:///ROOT/src/main.bs#L11,10)
+definition: file:///ROOT/src/main.bs:11:10 `wrap`
+
+## src/main.bs:11:15
+hover on `c`:
+```backseat
+c: io::Counter
+```
+parameter of `main::wrap`, in module `main`, [src/main.bs:11:15](file:///ROOT/src/main.bs#L11,15)
+definition: file:///ROOT/src/main.bs:11:15 `c`
+
+## src/main.bs:11:18
+hover on `io`:
+```backseat
+module io
+```
+[src/io.bs](file:///ROOT/src/io.bs)
+definition: file:///ROOT/src/io.bs:1:1 ``
+
+## src/main.bs:11:34
+hover on `Unit`:
+```backseat
+Unit
+```
+type, built in
+definition: null

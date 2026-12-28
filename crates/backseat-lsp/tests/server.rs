@@ -257,6 +257,8 @@ fn initialize_announces_the_capabilities() {
                 "textDocumentSync": { "openClose": true, "change": 1 },
                 "documentSymbolProvider": true,
                 "documentFormattingProvider": true,
+                "hoverProvider": true,
+                "definitionProvider": true,
                 "codeActionProvider": { "codeActionKinds": ["quickfix"] },
             },
             "serverInfo": { "name": "backseat", "version": env!("CARGO_PKG_VERSION") },
@@ -761,7 +763,8 @@ fn incremental_changes_and_invalid_parameters_are_logged_and_ignored() {
 #[test]
 fn unknown_requests_are_answered_with_method_not_found() {
     let mut client = Client::initialized(None);
-    let response = client.request("textDocument/hover", json!({}));
+    // Completion is not served (decision 0028 §17).
+    let response = client.request("textDocument/completion", json!({}));
     assert_eq!(error_code(&response), ErrorCode::MethodNotFound as i32);
     // Unknown notifications and cancellations are ignored.
     client.notify("$/cancelRequest", json!({ "id": 1 }));

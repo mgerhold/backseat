@@ -1,0 +1,44 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at src/main.bs:2:23: type name `a`
+symbol: module
+signature: module a
+name: a
+
+at src/main.bs:2:26: path name `hooks`
+symbol: module
+signature: module a::hooks
+name: a::hooks
+location: src/a/hooks.bs:1:1 ``
+
+at src/main.bs:2:33: path name `tag`
+symbol: function
+signature: export function tag(T: Type) ~> Unit
+name: a::hooks::tag
+module: `a::hooks`
+location: src/a/hooks.bs:1:17 `tag`
+
+at src/main.bs:6:16: name `inject`
+symbol: intrinsic
+signature: function inject(tokens: TokenSequence) ~> Unit
+name: inject
+
+at src/main.bs:10:14: name `one`
+symbol: function
+signature: function one() ~> I32
+name: main::one
+module: `main`
+location: src/main.bs:15:10 `one`
+
+at src/main.bs:11:5: type name `a`
+symbol: module
+signature: module a
+name: a
+
+at src/main.bs:11:8: path name `nope`
+no symbol
+
+at src/other.bs:2:5: type name `a`
+no symbol

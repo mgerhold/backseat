@@ -1,0 +1,142 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## src/census.bs:3:17
+hover on `count`:
+```backseat
+export function count() ~> I32
+```
+in module `census`, [src/census.bs:3:17](file:///ROOT/src/census.bs#L3,17)
+definition: file:///ROOT/src/census.bs:3:17 `count`
+
+## src/derive.bs:1:25
+hover on `T`:
+```backseat
+T: Type
+```
+parameter of `derive::add_tag`, in module `derive`, [src/derive.bs:1:25](file:///ROOT/src/derive.bs#L1,25)
+definition: file:///ROOT/src/derive.bs:1:25 `T`
+
+## src/derive.bs:1:28
+hover on `Type`:
+```backseat
+Type
+```
+type, built in
+definition: null
+
+## src/derive.bs:2:5
+hover on `inject`:
+```backseat
+function inject(tokens: TokenSequence) ~> Unit
+```
+built in
+definition: null
+
+## src/derive.bs:2:15
+hover: null
+definition: null
+
+## src/derive.bs:6:24
+hover: null
+definition: null
+
+## src/derive.bs:6:44
+hover: null
+definition: null
+
+## src/main.bs:1:1
+hover: null
+definition: null
+
+## src/main.bs:1:8
+hover on `shapes`:
+```backseat
+module shapes
+```
+[src/shapes.bs](file:///ROOT/src/shapes.bs)
+definition: file:///ROOT/src/shapes.bs:1:1 ``
+
+## src/main.bs:1:16
+hover on `Point`:
+```backseat
+export class Point
+```
+in module `shapes`, [src/shapes.bs:10:14](file:///ROOT/src/shapes.bs#L10,14)
+
+- `x: I32`, written
+- `y: I32`, written
+- `tag: I32`, injected by `shapes::Point::hook@6:5` (`derive::add_tag`)
+- `function fields() ~> I32`, injected by `shapes::Point::hook@7:5` (`derive::add_fields`)
+definition: file:///ROOT/src/shapes.bs:10:14 `Point`
+
+## src/main.bs:3:20
+hover on `I32`:
+```backseat
+I32
+```
+type, built in
+definition: null
+
+## src/main.bs:4:5
+hover on `Point`:
+```backseat
+export class Point
+```
+in module `shapes`, [src/shapes.bs:10:14](file:///ROOT/src/shapes.bs#L10,14)
+
+- `x: I32`, written
+- `y: I32`, written
+- `tag: I32`, injected by `shapes::Point::hook@6:5` (`derive::add_tag`)
+- `function fields() ~> I32`, injected by `shapes::Point::hook@7:5` (`derive::add_fields`)
+definition: file:///ROOT/src/shapes.bs:10:14 `Point`
+
+## src/main.bs:4:12
+hover on `fields`:
+```backseat
+function fields() ~> I32
+```
+static function of `shapes::Point`, injected by `shapes::Point::hook@7:5` (`derive::add_fields`) at [src/derive.bs:6:5](file:///ROOT/src/derive.bs#L6,5)
+definition: file:///ROOT/src/derive.bs:6:24 `fields`
+
+## src/main.bs:4:20
+hover: null
+definition: null
+
+## src/shapes.bs:6:5
+hover on `on_class_complete`:
+```backseat
+function on_class_complete(handler) ~> Unit
+```
+built in
+definition: null
+
+## src/shapes.bs:6:23
+hover on `add_tag`:
+```backseat
+export function add_tag(T: Type) ~> Unit
+```
+in module `derive`, [src/derive.bs:1:17](file:///ROOT/src/derive.bs#L1,17)
+definition: file:///ROOT/src/derive.bs:1:17 `add_tag`
+
+## src/shapes.bs:10:14
+hover on `Point`:
+```backseat
+export class Point
+```
+in module `shapes`, [src/shapes.bs:10:14](file:///ROOT/src/shapes.bs#L10,14)
+
+- `x: I32`, written
+- `y: I32`, written
+- `tag: I32`, injected by `shapes::Point::hook@6:5` (`derive::add_tag`)
+- `function fields() ~> I32`, injected by `shapes::Point::hook@7:5` (`derive::add_fields`)
+definition: file:///ROOT/src/shapes.bs:10:14 `Point`
+
+## src/shapes.bs:11:5
+hover on `x`:
+```backseat
+x: I32
+```
+field of `shapes::Point`, in module `shapes`, [src/shapes.bs:11:5](file:///ROOT/src/shapes.bs#L11,5)
+definition: file:///ROOT/src/shapes.bs:11:5 `x`

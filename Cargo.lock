@@ -179,6 +179,7 @@ dependencies = [
  "backseat-sema",
  "backseat-syntax",
  "crossbeam-channel",
+ "insta",
  "tempfile",
  "thiserror",
 ]
