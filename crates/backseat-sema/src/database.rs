@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -22,6 +22,7 @@ use backseat_ir::{FuncId, Function, Intrinsic, Program};
 use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, ProgramTable};
 use crate::builtins::{self, Builtin};
 use crate::class;
+use crate::construct::FieldRecord;
 use crate::construct::{self, BlockOutcome, Construction};
 use crate::created::Creations;
 use crate::entry_point;
@@ -46,6 +47,7 @@ use crate::scope::{
     enclosing_class, program_functions, site_expr,
 };
 use crate::tokens::{CreatedSequences, Sequence, SequenceToken, TokenSequences};
+use crate::tracking::{Computed, Entry, Key, Memo, Tracker};
 use crate::ty::{Callable, Type};
 use crate::typeck::{self, ExprTypes};
 
@@ -199,7 +201,7 @@ impl FunctionSignature {
 /// Each result is computed on first use; replacing the input replaces this
 /// whole value, which discards all of them, the construction record
 /// included (decision 0014-transactions-and-compile-time-blocks, §6).
-#[derive(Default, Debug)]
+#[derive(Debug)]
 struct Derived {
     /// The record of the action "construct the program": the program store,
     /// the outcomes of the blocks run so far and the state of the action.
@@ -207,12 +209,12 @@ struct Derived {
     construction: Construction,
     /// The table from type handle to type (decision
     /// 0020-classes-and-type-values, §6). It belongs to the input revision:
-    /// it only grows, and the internal revisions don't discard it.
+    /// it only grows, and no event discards it.
     types: TypeTable,
     /// The token sequences that the evaluations of literals with splices
     /// created (decision 0021-reflection, §7). Like the type table, it
-    /// belongs to the input revision: it only grows, and the internal
-    /// revisions, commits and rollbacks don't discard it.
+    /// belongs to the input revision: it only grows, and no event, commit
+    /// or rollback discards it.
     created: CreatedSequences,
     /// The types that anonymous class expressions created and the creation
     /// log (decision 0022-factories-and-identity, §3, §7). Like the type
@@ -238,39 +240,94 @@ struct Derived {
     /// index in the input, each built on first use; `None` if a text is too
     /// large to index.
     line_indexes: OnceLock<Vec<OnceLock<Option<LineIndex>>>>,
-    /// The analyses of the internal revisions while the program is
-    /// constructed, in the transactional view (see
-    /// [`Database::program_now`]).
+    /// The dependency tracker of the construction (decision
+    /// 0027-dependency-tracking-and-invalidation; see [`crate::tracking`]).
+    tracker: Rc<Tracker>,
+    /// The tables of the program store per internal revision while the
+    /// program is constructed (see [`Database::program_now`]).
     during_construction: Analyses,
-    /// The analysis of the constructed program.
+    /// The one analysis of the construction: every derived result, each
+    /// with its dependency record.
+    results: Results,
+    /// The namespaces and members of the program store as last built while
+    /// the program is constructed, against which the next edit or walk step
+    /// is compared to find the keys it changes (see
+    /// [`Database::advance_internal_revision`]).
+    baseline: RefCell<Option<Rc<FileScope>>>,
+    /// The handles of the token-sequence literals of the construction so
+    /// far: they only grow, so that a handle in a result that is reused
+    /// after an edit still names its literal.
+    token_table: RefCell<Option<TokenSequences>>,
+    /// The tables of the constructed program.
     constructed: Analysis,
+    /// The analysis of the constructed program, computed once from scratch
+    /// (decision 0027-dependency-tracking-and-invalidation, §10).
+    constructed_results: Results,
     /// Where a test cancels the analysis (see [`CancelPoint`]).
     #[cfg(test)]
     cancel_at: Cell<Option<CancelPoint>>,
 }
 
-/// The analyses of the internal revisions of one input revision while the
-/// program is constructed (decision 0014-transactions-and-compile-time-blocks,
-/// §5): a chain whose last element is the analysis of the current internal
-/// revision.
+impl Derived {
+    /// The derived results of a new input revision, all empty; every event
+    /// of its construction discards every derived result if
+    /// `conservative`.
+    fn new(conservative: bool) -> Self {
+        let tracker = Rc::new(Tracker::default());
+        tracker.set_active(true);
+        tracker.set_conservative(conservative);
+        Self {
+            construction: Construction::default(),
+            types: TypeTable::default(),
+            created: CreatedSequences::default(),
+            creations: Creations::default(),
+            created_functions: CreatedFunctions::default(),
+            memos: crate::memo::Memos::default(),
+            markers: Markers::default(),
+            instance: Cell::new(None),
+            imports: OnceLock::new(),
+            line_indexes: OnceLock::new(),
+            results: Results::new(&tracker),
+            constructed_results: Results::new(&tracker),
+            tracker,
+            during_construction: Analyses::default(),
+            baseline: RefCell::new(None),
+            token_table: RefCell::new(None),
+            constructed: Analysis::default(),
+            #[cfg(test)]
+            cancel_at: Cell::new(None),
+        }
+    }
+}
+
+/// The tables of the program store per internal revision of one input
+/// revision while the program is constructed (decision
+/// 0014-transactions-and-compile-time-blocks, §5): a chain whose last
+/// element holds those of the store as it stands.
 ///
-/// Every edit of the program store, every commit and every rollback
+/// Every edit of the program store, commit, rollback and end of a block
 /// advances the internal revision ([`advance`](Self::advance)): the next
-/// analysis starts empty, so no result derived before the event is read
-/// after it. The analyses of earlier internal revisions are never read
-/// again, but they stay allocated until the input changes, because queries
-/// take `&self` and may still hold references into them.
+/// element starts empty and takes a new snapshot of the store on first use.
+/// It holds no derived result, only the tables that are rebuilt from the
+/// store in one pass: the namespaces, the name resolution of the bodies,
+/// whose parts record the keys they read, the sites and the program table.
+/// The derived results live in the one analysis of the construction
+/// ([`Results`]), each with its dependency record, and an advance discards
+/// none of them (decision 0027-dependency-tracking-and-invalidation, §7).
+/// The elements of earlier internal revisions are never read again, but
+/// they stay allocated until the input changes, because queries take
+/// `&self` and may still hold references into them.
 #[derive(Default, Debug)]
 struct Analyses {
-    /// The analysis of the first internal revision.
+    /// The tables of the first internal revision.
     first: Analysis,
-    /// The number of advances so far: the position of the current analysis
+    /// The number of advances so far: the position of the current element
     /// in the chain.
     current: Cell<usize>,
 }
 
 impl Analyses {
-    /// The analysis of the current internal revision.
+    /// The tables of the current internal revision.
     fn current(&self) -> &Analysis {
         let mut analysis = &self.first;
         for _ in 0..self.current.get() {
@@ -282,19 +339,18 @@ impl Analyses {
         analysis
     }
 
-    /// Advances the internal revision: the analysis after the current one
-    /// becomes current, empty except for the operations in progress, which
-    /// it shares.
+    /// Advances the internal revision: the element after the current one
+    /// becomes current, empty.
     fn advance(&self) {
         let current = self.current();
-        current.next.get_or_init(|| Box::new(current.following()));
+        current.next.get_or_init(|| Box::new(Analysis::default()));
         self.current.set(self.current.get().saturating_add(1));
     }
 }
 
-/// The results derived from one AST: the program store as it stands in an
-/// internal revision while the blocks run, or the constructed program
-/// afterwards (see [`Database::program_now`]).
+/// The tables of one AST, rebuilt per internal revision while the blocks
+/// run, and the whole-file results of the constructed program (see
+/// [`Database::program_now`]).
 #[derive(Default, Debug)]
 struct Analysis {
     /// The program store as it stands in this internal revision, taken on
@@ -304,37 +360,24 @@ struct Analysis {
     /// far, and of the nodes on the way up (see
     /// [`Database::module_of_node`]).
     modules: ModuleOf,
-    /// The functions the file declares.
-    scope: OnceLock<FileScope>,
+    /// The declarations and members of the modules: the keyed state of name
+    /// and member lookups.
+    scope: OnceLock<Rc<FileScope>>,
     /// The name resolution of the function bodies and the header type
-    /// positions.
+    /// positions, with the keys that each name read.
     body_scopes: OnceLock<BodyScopes>,
-    /// The types of the expressions of each root expression of a body or a
-    /// type position, each inferred on first use. The map has an entry for
-    /// every root and never changes, so references into it stay valid.
-    ///
-    /// Types are inferred per root, not per body: the type of a path depends
-    /// on the value of its left side (decision
-    /// 0020-classes-and-type-values, §8), which may be a binding of an
-    /// earlier statement, so a root is inferred only once the evaluations
-    /// before it are done.
-    types: OnceLock<HashMap<ExprId, OnceLock<ExprTypes>>>,
-    /// The diagnostics of the check of each root expression of a body or a
-    /// type position, each computed on first use (see
-    /// [`Database::root_check_diagnostics`]).
-    root_checks: OnceLock<HashMap<ExprId, OnceLock<Vec<Diagnostic>>>>,
-    /// The diagnostics of entry-point validation.
+    /// The declarations whose checks exist: the functions, static functions,
+    /// extern declarations and classes, and the static functions of the
+    /// anonymous classes.
+    checked: OnceLock<HashSet<DeclId>>,
+    /// The header type positions whose checks exist.
+    type_positions: OnceLock<HashSet<TypeExprId>>,
+    /// The diagnostics of entry-point validation, for
+    /// [`Database::entry_point_diagnostics`].
     entry_point_diagnostics: OnceLock<Vec<Diagnostic>>,
     /// The evaluation units with their names as printed at the end of the
     /// analysis (see [`Database::evaluation_units`]).
     units: OnceLock<Vec<Rc<Function>>>,
-    /// The diagnostics of the check of each function, static function,
-    /// extern declaration and class, each computed on first use (see
-    /// [`Database::own_check_diagnostics`]).
-    checks: OnceLock<HashMap<DeclId, OnceLock<Vec<Diagnostic>>>>,
-    /// The diagnostics of the check of each type position that is not a
-    /// single name, each computed on first use.
-    type_position_checks: OnceLock<HashMap<TypeExprId, OnceLock<Vec<Diagnostic>>>>,
     /// The diagnostics of all checks and of entry-point validation, sorted
     /// (see [`Database::check_diagnostics`]).
     check_diagnostics: OnceLock<Vec<Diagnostic>>,
@@ -352,20 +395,76 @@ struct Analysis {
     functions_with_syntax_errors: OnceLock<HashSet<FunctionId>>,
     /// The evaluation sites of the function bodies.
     sites: OnceLock<Sites>,
-    /// The memoized evaluations, their diagnostics and the operations in
-    /// progress.
-    evaluation: EvaluationState,
     /// The program table: the BIR function IDs and signatures of the
     /// functions and extern functions.
     program_table: OnceLock<Result<ProgramTable, BirBuildError>>,
     /// The BIR program of the file, or `None` if the file has errors.
     bir: OnceLock<Option<Result<Program, BirBuildError>>>,
+    /// The tables of the next internal revision, once it has advanced.
+    next: OnceLock<Box<Self>>,
+}
+
+/// The derived results of one analysis, each memoized with its dependency
+/// record (see [`crate::tracking`]): that of the construction, which events
+/// discard result by result, or that of the constructed program, which no
+/// event changes.
+#[derive(Debug)]
+struct Results {
+    /// The types of the expressions of each root expression of a body or a
+    /// type position, each inferred on first use.
+    ///
+    /// Types are inferred per root, not per body: the type of a path depends
+    /// on the value of its left side (decision
+    /// 0020-classes-and-type-values, §8), which may be a binding of an
+    /// earlier statement, so a root is inferred only once the evaluations
+    /// before it are done.
+    types: Memo<ExprId, ExprTypes>,
+    /// The diagnostics of the check of each root expression of a body or a
+    /// type position (see [`Database::root_check_diagnostics`]).
+    root_checks: Memo<ExprId, Rc<[Diagnostic]>>,
+    /// The diagnostics of the check of each function, static function,
+    /// extern declaration and class (see
+    /// [`Database::own_check_diagnostics`]).
+    checks: Memo<DeclId, Rc<[Diagnostic]>>,
+    /// The diagnostics of the check of each type position that is not a
+    /// single name.
+    type_position_checks: Memo<TypeExprId, Rc<[Diagnostic]>>,
+    /// The diagnostics of entry-point validation.
+    entry_point: Memo<(), Rc<[Diagnostic]>>,
+    /// The memoized evaluations, their diagnostics and the operations in
+    /// progress.
+    evaluation: EvaluationState,
     /// The analyses of the bodies of the static functions of each created
     /// type (decision 0022-factories-and-identity, §6), in the order they
     /// were first needed.
     instances: Instances,
-    /// The analysis of the next internal revision, once it has advanced.
-    next: OnceLock<Box<Self>>,
+}
+
+impl Results {
+    /// An empty analysis that records its dependencies with `tracker`.
+    fn new(tracker: &Rc<Tracker>) -> Self {
+        Self::with_evaluation(EvaluationState::new(tracker))
+    }
+
+    /// An empty analysis with the evaluation state `evaluation`.
+    fn with_evaluation(evaluation: EvaluationState) -> Self {
+        Self {
+            types: Memo::default(),
+            root_checks: Memo::default(),
+            checks: Memo::default(),
+            type_position_checks: Memo::default(),
+            entry_point: Memo::default(),
+            evaluation,
+            instances: Instances::default(),
+        }
+    }
+
+    /// An empty analysis of the bodies of the static functions of the
+    /// created type `handle`, which shares the operations in progress of
+    /// this one.
+    fn sibling(&self, handle: TypeHandle) -> Self {
+        Self::with_evaluation(self.evaluation.sibling(handle))
+    }
 }
 
 /// The analyses of the bodies of the static functions of the created
@@ -383,7 +482,7 @@ struct InstanceAnalysis {
     /// The type.
     handle: TypeHandle,
     /// The analysis.
-    analysis: Analysis,
+    analysis: Results,
     /// The analysis of the type that was needed next.
     next: OnceLock<Box<Self>>,
 }
@@ -391,7 +490,7 @@ struct InstanceAnalysis {
 impl Instances {
     /// The analysis of the created type `handle`, added by `make` if there
     /// is none yet.
-    fn get(&self, handle: TypeHandle, make: impl Fn() -> Analysis) -> &Analysis {
+    fn get(&self, handle: TypeHandle, make: impl Fn() -> Results) -> &Results {
         let mut slot = &self.first;
         loop {
             let node = slot.get_or_init(|| {
@@ -410,7 +509,7 @@ impl Instances {
 
     /// The created types with their analyses, in the order they were first
     /// needed.
-    fn all(&self) -> Vec<(TypeHandle, &Analysis)> {
+    fn all(&self) -> Vec<(TypeHandle, &Results)> {
         let mut all = Vec::new();
         let mut next = self.first.get();
         while let Some(node) = next {
@@ -418,27 +517,6 @@ impl Instances {
             next = node.next.get();
         }
         all
-    }
-}
-
-impl Analysis {
-    /// An empty analysis for the next internal revision, which shares the
-    /// operations in progress of this one.
-    fn following(&self) -> Self {
-        Self {
-            evaluation: self.evaluation.following(),
-            ..Self::default()
-        }
-    }
-
-    /// An empty analysis of the bodies of a created type's static functions
-    /// in the internal revision of this one, which shares its operations in
-    /// progress.
-    fn sibling(&self) -> Self {
-        Self {
-            evaluation: self.evaluation.sibling(),
-            ..Self::default()
-        }
     }
 }
 
@@ -544,6 +622,9 @@ pub struct Database {
     frontend: Frontend,
     /// The revision of the input.
     revision: Revision,
+    /// Whether every event of the construction discards every derived
+    /// result (see [`set_conservative_invalidation`](Self::set_conservative_invalidation)).
+    conservative: bool,
     /// Results derived from the input in the current revision.
     derived: Derived,
 }
@@ -606,7 +687,8 @@ impl Database {
             environment: EnvironmentInput::default(),
             frontend: Frontend::default(),
             revision: Revision::INITIAL,
-            derived: Derived::default(),
+            conservative: false,
+            derived: Derived::new(false),
         }
     }
 
@@ -687,8 +769,27 @@ impl Database {
     /// discards all derived results and the read log.
     fn new_revision(&mut self) {
         self.revision = self.revision.next();
-        self.derived = Derived::default();
+        self.derived = Derived::new(self.conservative);
         self.environment.clear_log();
+    }
+
+    /// Restores conservative invalidation if `conservative`: every event of
+    /// the construction (an edit, a commit, a rollback, the end of a block,
+    /// a fixed field, a completed class, a Finalized module) discards every
+    /// derived result of the construction, instead of the results that read
+    /// a key it changed (decision 0027-dependency-tracking-and-invalidation,
+    /// §13).
+    ///
+    /// Dependency tracking is not observable: both modes give the same
+    /// diagnostics, dumps and results, which a differential test over every
+    /// fixture and example checks. The option is that test's safety net and
+    /// not part of the interface: neither the command-line interface nor
+    /// the language server sets it. Like an input change, it starts a new
+    /// revision.
+    #[doc(hidden)]
+    pub fn set_conservative_invalidation(&mut self, conservative: bool) {
+        self.conservative = conservative;
+        self.new_revision();
     }
 
     /// The environment of the input with the read log of the revision.
@@ -1176,7 +1277,11 @@ impl Database {
         if let Some(Definition::Function(main)) = self.entry_definition_now() {
             evaluation::ensure_callable(self, Callable::Function(main))?;
         }
-        Ok(self.entry_point_diagnostics_now())
+        let diagnostics = self.entry_point_diagnostics_now();
+        Ok(self
+            .analysis()
+            .entry_point_diagnostics
+            .get_or_init(|| diagnostics.to_vec()))
     }
 
     /// The semantic diagnostics of the file, in a deterministic order.
@@ -1228,7 +1333,7 @@ impl Database {
         for (function, handle) in runtime::created_reachable(self) {
             evaluation::created_bir(self, function, handle)?;
         }
-        diagnostics.extend(self.analysis().evaluation.diagnostics());
+        diagnostics.extend(self.results().evaluation.diagnostics());
         // The failures of memo entries are reported once, whichever
         // analysis missed (decision 0022-factories-and-identity, §8).
         diagnostics.extend(self.memos().diagnostics(self));
@@ -1487,7 +1592,7 @@ impl Database {
         // by type, then in source order (decision
         // 0022-factories-and-identity, §10).
         let ast = self.program_now();
-        for (handle, analysis) in self.instance_analyses() {
+        for (handle, results) in self.instance_analyses() {
             let functions = self
                 .creations()
                 .class_of(handle)
@@ -1497,7 +1602,7 @@ impl Database {
                 units.extend(
                     sites
                         .iter()
-                        .filter_map(|&site| analysis.evaluation.unit(site)),
+                        .filter_map(|&site| results.evaluation.unit(site)),
                 );
             }
         }
@@ -1651,11 +1756,78 @@ impl Database {
 
     /// Advances the internal revision of the construction (decision
     /// 0014-transactions-and-compile-time-blocks, §5): after an edit of the
-    /// program store, a commit, a rollback, and when the construction has
-    /// run to its end. Every result derived so far is discarded; the active
-    /// stack, the pending cycles and the construction record survive.
+    /// program store, a commit, a rollback, the end of a block or a hook
+    /// run, a completed class, and when the construction has run to its
+    /// end. The next read takes a new snapshot of the program store.
+    ///
+    /// The advance discards no result by itself (decision
+    /// 0027-dependency-tracking-and-invalidation, §7): it compares the
+    /// namespaces and members of the store as it stands now with those of
+    /// the previous internal revision and changes the keys of the name
+    /// slots, member slots and member lists that differ (§4). An injected
+    /// declaration or member and its undoing change their slots; a finished
+    /// class-level block reveals the members after it, which changes their
+    /// slots and the class's member list.
     pub(crate) fn advance_internal_revision(&self) {
+        let tracker = &self.derived.tracker;
+        tracker.event();
         self.derived.during_construction.advance();
+        if self.is_constructed() {
+            return;
+        }
+        let now = Rc::clone(tracker.isolated(|| self.scope_rc()));
+        let before = self.derived.baseline.replace(Some(Rc::clone(&now)));
+        if let Some(before) = before {
+            for key in before.changes(&now) {
+                tracker.change(key);
+            }
+        }
+    }
+
+    /// The check of the declaration `decl` in the analysis of the
+    /// construction, if it is memoized and valid, without recording
+    /// anything.
+    #[cfg(test)]
+    pub(crate) fn construction_check(&self, decl: DeclId) -> Option<Rc<Entry<Rc<[Diagnostic]>>>> {
+        self.derived.results.checks.peek(self.tracker(), &decl)
+    }
+
+    /// The evaluation state of the analysis of the construction.
+    #[cfg(test)]
+    pub(crate) const fn construction_evaluation(&self) -> &EvaluationState {
+        &self.derived.results.evaluation
+    }
+
+    /// Takes the namespaces and members of the program store before its
+    /// first edit, against which the first event is compared (see
+    /// [`advance_internal_revision`](Self::advance_internal_revision)).
+    pub(crate) fn begin_tracking(&self) {
+        if self.derived.baseline.borrow().is_some() {
+            return;
+        }
+        let tracker = &self.derived.tracker;
+        let scope = Rc::clone(tracker.isolated(|| self.scope_rc()));
+        self.derived.baseline.replace(Some(scope));
+    }
+
+    /// The dependency tracker of the input revision (see
+    /// [`crate::tracking`]).
+    pub(crate) fn tracker(&self) -> &Tracker {
+        &self.derived.tracker
+    }
+
+    /// The dependency tracker of the input revision, shared.
+    pub(crate) fn tracker_handle(&self) -> Rc<Tracker> {
+        Rc::clone(&self.derived.tracker)
+    }
+
+    /// The record of the field `field`, if its type is fixed, which the
+    /// innermost computation reads (decision
+    /// 0027-dependency-tracking-and-invalidation, §2).
+    pub(crate) fn field_record(&self, field: FieldId) -> Option<FieldRecord> {
+        self.tracker()
+            .read(Key::Field(field), self.program_now().module_of(field));
+        self.construction().field_record(field)
     }
 
     /// Whether the action "construct the program" has run to its end in the
@@ -1681,13 +1853,24 @@ impl Database {
         }
     }
 
-    /// The derived results of the AST that analysis reads now (see
+    /// The tables of the AST that analysis reads now (see
     /// [`program_now`](Self::program_now)).
     fn analysis(&self) -> &Analysis {
         if self.is_constructed() {
             &self.derived.constructed
         } else {
             self.derived.during_construction.current()
+        }
+    }
+
+    /// The derived results of the analysis that reads the program now: the
+    /// one analysis of the construction, or that of the constructed
+    /// program.
+    fn results(&self) -> &Results {
+        if self.is_constructed() {
+            &self.derived.constructed_results
+        } else {
+            &self.derived.results
         }
     }
 
@@ -1730,20 +1913,20 @@ impl Database {
     /// The analysis that holds the results of the body of `function`: the
     /// analysis of the created type for which it is analyzed now (see
     /// [`instance_of`](Self::instance_of)), otherwise that of the program.
-    fn analysis_for(&self, function: Option<FunctionId>) -> &Analysis {
-        let analysis = self.analysis();
-        function
-            .and_then(|function| self.instance_of(function))
-            .map_or(analysis, |handle| {
-                analysis.instances.get(handle, || analysis.sibling())
-            })
+    fn analysis_for(&self, function: Option<FunctionId>) -> (&Results, Option<TypeHandle>) {
+        let results = self.results();
+        let instance = function.and_then(|function| self.instance_of(function));
+        let results = instance.map_or(results, |handle| {
+            results.instances.get(handle, || results.sibling(handle))
+        });
+        (results, instance)
     }
 
     /// The analyses of the bodies of the static functions of the created
     /// types, with their types, in the fixed order of the types (decision
     /// 0022-factories-and-identity, §9).
-    fn instance_analyses(&self) -> Vec<(TypeHandle, &Analysis)> {
-        let mut analyses = self.analysis().instances.all();
+    fn instance_analyses(&self) -> Vec<(TypeHandle, &Results)> {
+        let mut analyses = self.results().instances.all();
         let mut handles: Vec<TypeHandle> = analyses.iter().map(|&(handle, _)| handle).collect();
         self.creations().sort_by_order(self, &mut handles);
         analyses.sort_by_key(|&(handle, _)| handles.iter().position(|&known| known == handle));
@@ -1765,15 +1948,14 @@ impl Database {
                 .creations()
                 .class_of(handle)
                 .map_or_else(Vec::new, |class| anonymous_functions(ast, class));
-            let checks = analysis.checks.get();
             let mut found: Vec<(Option<FunctionId>, Diagnostic)> = Vec::new();
             for &function in &functions {
-                let own = checks
-                    .and_then(|checks| checks.get(&DeclId::Function(function)))
-                    .and_then(OnceLock::get);
+                let own = analysis
+                    .checks
+                    .peek(self.tracker(), &DeclId::Function(function));
                 found.extend(
-                    own.into_iter()
-                        .flatten()
+                    own.iter()
+                        .flat_map(|own| own.value.iter())
                         .map(|diagnostic| (Some(function), diagnostic.clone())),
                 );
             }
@@ -1912,10 +2094,16 @@ impl Database {
 
     /// What `name` denotes in the namespace of the module `module` as it
     /// stands now (see [`lookup_in`](Self::lookup_in)).
+    ///
+    /// The innermost computation reads the name slot of `name` in `module`,
+    /// also when nothing declares it and for a built-in name, unless an
+    /// import adds it (decision 0027-dependency-tracking-and-invalidation,
+    /// §3, §8).
     pub(crate) fn lookup_in_now(&self, module: ModuleId, name: &str) -> Option<Definition> {
         if let Some((_, target)) = self.imports().name(module, name) {
             return target;
         }
+        self.read_name(module, name);
         self.scope().declaration(module, name).or_else(|| {
             builtins::lookup(name).map(|builtin| match builtin {
                 Builtin::Type(ty) => Definition::BuiltinType(ty),
@@ -1939,6 +2127,7 @@ impl Database {
     /// with that name, or `None` if none has it. Imports are not
     /// declarations.
     pub(crate) fn declaration_now(&self, module: ModuleId, name: &str) -> Option<DeclId> {
+        self.read_name(module, name);
         match self.scope().declaration(module, name)? {
             Definition::Function(id) => Some(DeclId::Function(id)),
             Definition::ExternFunction(id) => Some(DeclId::ExternFunction(id)),
@@ -1957,7 +2146,27 @@ impl Database {
     /// source file, the module `main` of a project. `None` without such a
     /// module or declaration; an import of `main` is no declaration.
     pub(crate) fn entry_definition_now(&self) -> Option<Definition> {
-        self.scope().declaration(self.entry_file_module()?, "main")
+        let module = self.entry_file_module()?;
+        self.read_name(module, "main");
+        self.scope().declaration(module, "main")
+    }
+
+    /// Records that the innermost computation reads the name slot of `name`
+    /// in the namespace of `module` (see [`crate::tracking`]).
+    pub(crate) fn read_name(&self, module: ModuleId, name: &str) {
+        let tracker = self.tracker();
+        if tracker.is_active() {
+            tracker.read(Key::Name(module, name.into()), Some(module));
+        }
+    }
+
+    /// Records that the innermost computation reads `key` of the declared
+    /// class `class`, of the module of the class.
+    fn read_class_key(&self, class: ClassId, key: impl FnOnce() -> Key) {
+        let tracker = self.tracker();
+        if tracker.is_active() {
+            tracker.read(key(), self.program_now().module_of(class));
+        }
     }
 
     /// The function that is the entry point as the program stands now, if
@@ -2063,6 +2272,7 @@ impl Database {
     /// The first member named `name` of the declared class `class`, as the
     /// program stands now, or `None` if it has none.
     pub(crate) fn member_now(&self, class: ClassId, name: &str) -> Option<MemberId> {
+        self.read_class_key(class, || Key::Member(class, name.into()));
         self.scope().member(class, name)
     }
 
@@ -2070,6 +2280,7 @@ impl Database {
     /// the program stands now, or `None` if the class's first member with
     /// that name is no static function.
     pub(crate) fn static_function_now(&self, class: ClassId, name: &str) -> Option<FunctionId> {
+        self.read_class_key(class, || Key::Member(class, name.into()));
         self.scope().static_function(class, name)
     }
 
@@ -2077,6 +2288,7 @@ impl Database {
     /// stands now, in member order (decision 0021-reflection, §10); none for
     /// a class that is not declared in the file root.
     pub(crate) fn fields_now(&self, class: ClassId) -> &[FieldId] {
+        self.read_class_key(class, || Key::Members(class));
         self.scope().fields(class)
     }
 
@@ -2084,6 +2296,7 @@ impl Database {
     /// as the program stands now, if written fields after it are not
     /// introduced yet (decision 0021-reflection, §2).
     pub(crate) fn fields_pending_on_now(&self, class: ClassId) -> Option<ComptimeBlockId> {
+        self.read_class_key(class, || Key::Members(class));
         self.scope().fields_pending_on(class)
     }
 
@@ -2091,6 +2304,7 @@ impl Database {
     /// not finished as the program stands now, if there is one: the class
     /// is not complete yet (decision 0021-reflection, §10).
     pub(crate) fn pending_block_now(&self, class: ClassId) -> Option<ComptimeBlockId> {
+        self.read_class_key(class, || Key::Members(class));
         self.scope().pending_block(class)
     }
 
@@ -2147,7 +2361,6 @@ impl Database {
         // The type of a field is fixed once (decision 0021-reflection, §9).
         if let Some(NodeId::Field(field)) = self.program_now().parent(type_expr) {
             return self
-                .construction()
                 .field_record(field)
                 .map_or(Type::Error, |record| record.ty);
         }
@@ -2268,22 +2481,24 @@ impl Database {
     /// [`type_of`](Self::type_of)).
     pub(crate) fn type_of_now(&self, expr: ExprId) -> Option<Type> {
         let root = self.body_scopes().root(expr)?;
-        self.root_types(root)?.get(&expr).cloned()
+        self.root_types(root)?.value.get(&expr).cloned()
     }
 
     /// The types of the expressions of the root expression `root`
     /// (memoized), or `None` if it is no root. The signatures of the
     /// functions it calls and the values of the left sides of its paths are
     /// read as they are memoized (see [`resolve_type_now`](Self::resolve_type_now)).
-    fn root_types(&self, root: ExprId) -> Option<&ExprTypes> {
-        let analysis = self.analysis_for(self.expr_function(root));
-        let types = analysis.types.get_or_init(|| {
-            self.body_scopes()
-                .all_roots()
-                .map(|root| (root, OnceLock::new()))
-                .collect()
-        });
-        Some(types.get(&root)?.get_or_init(|| typeck::infer(self, root)))
+    fn root_types(&self, root: ExprId) -> Option<Rc<Entry<ExprTypes>>> {
+        if self.body_scopes().root(root) != Some(root) {
+            return None;
+        }
+        let (results, instance) = self.analysis_for(self.expr_function(root));
+        Some(results.types.get(
+            self.tracker(),
+            root,
+            Computed::Types(root, instance),
+            || typeck::infer(self, root),
+        ))
     }
 
     /// The diagnostics of the check of the root expression `root`
@@ -2292,21 +2507,22 @@ impl Database {
     /// return type. They are part of the check of the declaration or block
     /// that contains the root, and an evaluation site in the root owns them
     /// by its span.
-    pub(crate) fn root_check_diagnostics(&self, root: ExprId) -> &[Diagnostic] {
-        let analysis = self.analysis_for(self.expr_function(root));
-        let checks = analysis.root_checks.get_or_init(|| {
-            self.body_scopes()
-                .all_roots()
-                .map(|root| (root, OnceLock::new()))
-                .collect()
-        });
-        checks.get(&root).map_or(&[], |checks| {
-            checks.get_or_init(|| {
+    pub(crate) fn root_check_diagnostics(&self, root: ExprId) -> Rc<[Diagnostic]> {
+        if self.body_scopes().root(root) != Some(root) {
+            return Rc::new([]);
+        }
+        let (results, instance) = self.analysis_for(self.expr_function(root));
+        let entry = results.root_checks.get(
+            self.tracker(),
+            root,
+            Computed::RootCheck(root, instance),
+            || {
                 let mut own = Vec::new();
                 typeck::check_root(self, root, &mut own);
-                own
-            })
-        })
+                own.into()
+            },
+        );
+        Rc::clone(&entry.value)
     }
 
     /// The handle of the type `ty` for a type value, or `None` if no type
@@ -2348,13 +2564,17 @@ impl Database {
     /// The diagnostics of entry-point validation, as the program stands now
     /// (see [`entry_point_diagnostics`](Self::entry_point_diagnostics);
     /// memoized).
-    pub(crate) fn entry_point_diagnostics_now(&self) -> &[Diagnostic] {
-        self.analysis().entry_point_diagnostics.get_or_init(|| {
-            entry_point::diagnostics(self)
-                .into_iter()
-                .map(|diagnostic| crate::instance::render_diagnostic(self, diagnostic))
-                .collect()
-        })
+    pub(crate) fn entry_point_diagnostics_now(&self) -> Rc<[Diagnostic]> {
+        let entry =
+            self.results()
+                .entry_point
+                .get(self.tracker(), (), Computed::EntryPoint, || {
+                    entry_point::diagnostics(self)
+                        .into_iter()
+                        .map(|diagnostic| crate::instance::render_diagnostic(self, diagnostic))
+                        .collect()
+                });
+        Rc::clone(&entry.value)
     }
 
     /// Whether the function `function` has errors of its own (see
@@ -2389,13 +2609,16 @@ impl Database {
     /// The check reads the signatures as they are memoized: the caller
     /// evaluates the header sites that the function's header and body need
     /// first (see `evaluation::ensure_owner`).
-    pub(crate) fn own_check_diagnostics(&self, function: FunctionId) -> &[Diagnostic] {
+    pub(crate) fn own_check_diagnostics(&self, function: FunctionId) -> Rc<[Diagnostic]> {
         self.decl_checks(DeclId::Function(function))
     }
 
     /// The diagnostics that the check of the extern declaration `function`
     /// produced, in the order they were found.
-    pub(crate) fn own_extern_check_diagnostics(&self, function: ExternFunctionId) -> &[Diagnostic] {
+    pub(crate) fn own_extern_check_diagnostics(
+        &self,
+        function: ExternFunctionId,
+    ) -> Rc<[Diagnostic]> {
         self.decl_checks(DeclId::ExternFunction(function))
     }
 
@@ -2403,19 +2626,19 @@ impl Database {
     /// order they were found (see [`class::check`]):
     /// its name, its members' names and its fields' types. The static
     /// functions have checks of their own.
-    pub(crate) fn own_class_check_diagnostics(&self, class: ClassId) -> &[Diagnostic] {
+    pub(crate) fn own_class_check_diagnostics(&self, class: ClassId) -> Rc<[Diagnostic]> {
         self.decl_checks(DeclId::Class(class))
     }
 
     /// The diagnostics of the check of the function, static function, extern
     /// declaration or class `decl` (memoized): its name, its header and, for
     /// a function, its body, and the entry-point diagnostics about `main`.
-    fn decl_checks(&self, decl: DeclId) -> &[Diagnostic] {
+    fn decl_checks(&self, decl: DeclId) -> Rc<[Diagnostic]> {
         let function = match decl {
             DeclId::Function(function) => Some(function),
             DeclId::ExternFunction(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_) => None,
         };
-        let checks = self.analysis_for(function).checks.get_or_init(|| {
+        let checked = self.analysis().checked.get_or_init(|| {
             let ast = self.program_now();
             let anonymous = self
                 .body_scopes()
@@ -2426,11 +2649,17 @@ impl Database {
                 .filter(|decl| !matches!(decl, DeclId::ComptimeBlock(_)))
                 .chain(program_functions(ast).into_iter().map(DeclId::Function))
                 .chain(anonymous.map(DeclId::Function))
-                .map(|decl| (decl, OnceLock::new()))
                 .collect()
         });
-        checks.get(&decl).map_or(&[], |checks| {
-            checks.get_or_init(|| {
+        if !checked.contains(&decl) {
+            return Rc::new([]);
+        }
+        let (results, instance) = self.analysis_for(function);
+        let entry = results.checks.get(
+            self.tracker(),
+            decl,
+            Computed::Check(decl, instance),
+            || {
                 let mut own = Vec::new();
                 match decl {
                     // The body of a static function of an anonymous class
@@ -2455,7 +2684,7 @@ impl Database {
                         if let Some(Definition::Function(main)) = self.entry_definition_now()
                             && main == id
                         {
-                            own.extend_from_slice(self.entry_point_diagnostics_now());
+                            own.extend_from_slice(&self.entry_point_diagnostics_now());
                         }
                     }
                     DeclId::ExternFunction(id) => {
@@ -2466,39 +2695,45 @@ impl Database {
                     DeclId::Class(id) => class::check(self, id, &mut own),
                     DeclId::ComptimeBlock(_) => {}
                 }
-                own
-            })
-        })
+                own.into()
+            },
+        );
+        Rc::clone(&entry.value)
     }
 
     /// The diagnostics of the check of the header type position
     /// `type_expr` if it is not a single name (memoized; see
     /// [`typeck::check_type_position`]); they are part of the check of its
     /// declaration.
-    pub(crate) fn type_position_checks(&self, type_expr: TypeExprId) -> &[Diagnostic] {
+    pub(crate) fn type_position_checks(&self, type_expr: TypeExprId) -> Rc<[Diagnostic]> {
+        let positions = self.analysis().type_positions.get_or_init(|| {
+            self.body_scopes()
+                .owners()
+                .iter()
+                .filter_map(|owner| match owner {
+                    Owner::TypePosition(type_expr) => Some(*type_expr),
+                    Owner::Function(_) | Owner::Block(_) => None,
+                })
+                .collect()
+        });
+        if !positions.contains(&type_expr) {
+            return Rc::new([]);
+        }
         let function = self
             .body_scopes()
             .body_function(Owner::TypePosition(type_expr));
-        let checks = self
-            .analysis_for(function)
-            .type_position_checks
-            .get_or_init(|| {
-                self.body_scopes()
-                    .owners()
-                    .iter()
-                    .filter_map(|owner| match owner {
-                        Owner::TypePosition(type_expr) => Some((*type_expr, OnceLock::new())),
-                        Owner::Function(_) | Owner::Block(_) => None,
-                    })
-                    .collect()
-            });
-        checks.get(&type_expr).map_or(&[], |checks| {
-            checks.get_or_init(|| {
+        let (results, _) = self.analysis_for(function);
+        let entry = results.type_position_checks.get(
+            self.tracker(),
+            type_expr,
+            Computed::TypePosition(type_expr),
+            || {
                 let mut own = Vec::new();
                 typeck::check_type_position(self, type_expr, &mut own);
-                own
-            })
-        })
+                own.into()
+            },
+        );
+        Rc::clone(&entry.value)
     }
 
     /// Whether the function `function` has syntax errors of its own: a
@@ -2524,13 +2759,13 @@ impl Database {
         self.analysis().check_diagnostics.get_or_init(|| {
             let mut diagnostics = Vec::new();
             for id in program_functions(self.program_now()) {
-                diagnostics.extend_from_slice(self.own_check_diagnostics(id));
+                diagnostics.extend_from_slice(&self.own_check_diagnostics(id));
             }
             for (id, _) in self.program_now().all_extern_functions() {
-                diagnostics.extend_from_slice(self.own_extern_check_diagnostics(id));
+                diagnostics.extend_from_slice(&self.own_extern_check_diagnostics(id));
             }
             for (id, _) in self.program_now().all_classes() {
-                diagnostics.extend_from_slice(self.own_class_check_diagnostics(id));
+                diagnostics.extend_from_slice(&self.own_class_check_diagnostics(id));
             }
             // The naming convention is independent of the checks of the
             // declarations: a violation does not give a function errors of
@@ -2541,7 +2776,7 @@ impl Database {
             // The diagnostics about a `main` function are part of its check;
             // the others belong to no declaration.
             if !matches!(self.entry_definition_now(), Some(Definition::Function(_))) {
-                diagnostics.extend_from_slice(self.entry_point_diagnostics_now());
+                diagnostics.extend_from_slice(&self.entry_point_diagnostics_now());
             }
             // The imports belong to no declaration either (decision
             // 0025-modules-imports-and-the-scheduler, §6).
@@ -2609,10 +2844,24 @@ impl Database {
     }
 
     /// The handles of the token-sequence literals (memoized).
+    ///
+    /// While the program is constructed, the table of each internal
+    /// revision extends that of the previous one, so that a handle in a
+    /// result that an event did not discard still names its literal; the
+    /// constructed program gets a table of its own.
     fn token_sequences(&self) -> &TokenSequences {
-        self.analysis()
-            .token_sequences
-            .get_or_init(|| TokenSequences::collect(self))
+        self.analysis().token_sequences.get_or_init(|| {
+            if self.is_constructed() {
+                return TokenSequences::collect(self);
+            }
+            let mut table = self.derived.token_table.borrow_mut();
+            let grown = table
+                .take()
+                .unwrap_or_else(|| TokenSequences::collect(self))
+                .grown(self.program_now());
+            *table = Some(grown.clone());
+            grown
+        })
     }
 
     /// The sites of the body of `function` that are evaluated as units of
@@ -2637,25 +2886,28 @@ impl Database {
 
     /// The evaluation sites of the function bodies (memoized).
     pub(crate) fn sites(&self) -> &Sites {
-        self.analysis().sites.get_or_init(|| Sites::collect(self))
+        self.analysis()
+            .sites
+            .get_or_init(|| self.tracker().isolated(|| Sites::collect(self)))
     }
 
     /// The evaluation state of the current revision.
     pub(crate) fn evaluation_state(&self) -> &EvaluationState {
-        let analysis = self.analysis();
+        let results = self.results();
         self.current_instance()
-            .map_or(&analysis.evaluation, |handle| {
-                &analysis
+            .map_or(&results.evaluation, |handle| {
+                &results
                     .instances
-                    .get(handle, || analysis.sibling())
+                    .get(handle, || results.sibling(handle))
                     .evaluation
             })
     }
 
-    /// The memoized value of `site`, if it was evaluated successfully;
-    /// never evaluates.
+    /// The memoized value of `site`, if it was evaluated successfully and
+    /// is valid; never evaluates.
     pub(crate) fn memoized_value(&self, site: EvaluationSite) -> Option<Value> {
         self.analysis_for(self.site_function(site))
+            .0
             .evaluation
             .value(site)
     }
@@ -2694,7 +2946,7 @@ impl Database {
     pub(crate) fn program_table(&self) -> &Result<ProgramTable, BirBuildError> {
         self.analysis()
             .program_table
-            .get_or_init(|| ProgramTable::collect(self))
+            .get_or_init(|| self.tracker().isolated(|| ProgramTable::collect(self)))
     }
 
     /// The source text that `span` covers, or `None` if the span is not in
@@ -2798,17 +3050,31 @@ impl Database {
     }
 
     /// The name resolution of the function bodies (memoized).
+    ///
+    /// It is rebuilt per internal revision, outside of every computation:
+    /// each name records the keys that its resolution read, which the
+    /// computation that reads the name reads (see [`BodyScopes::name`]).
     pub(crate) fn body_scopes(&self) -> &BodyScopes {
         self.analysis()
             .body_scopes
-            .get_or_init(|| BodyScopes::build(self))
+            .get_or_init(|| self.tracker().isolated(|| BodyScopes::build(self)))
     }
 
-    /// The functions that the file declares (memoized).
+    /// The declarations and members of the modules as the program stands
+    /// now (memoized): the keyed state of name and member lookups (decision
+    /// 0027-dependency-tracking-and-invalidation, §2).
     fn scope(&self) -> &FileScope {
+        self.scope_rc()
+    }
+
+    /// The declarations and members of the modules, shared (see
+    /// [`scope`](Self::scope)).
+    fn scope_rc(&self) -> &Rc<FileScope> {
         self.analysis().scope.get_or_init(|| {
             let construction = self.construction();
-            FileScope::build(self.program_now(), &|block| construction.is_finished(block))
+            Rc::new(FileScope::build(self.program_now(), &|block| {
+                construction.is_finished(block)
+            }))
         })
     }
 }
@@ -2985,15 +3251,6 @@ mod tests {
         Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone())
     }
 
-    /// The analyses of the internal revisions of the construction, in order.
-    fn analyses(db: &Database) -> Vec<&Analysis> {
-        let mut analyses = vec![&db.derived.during_construction.first];
-        while let Some(next) = analyses.last().and_then(|analysis| analysis.next.get()) {
-            analyses.push(next);
-        }
-        analyses
-    }
-
     /// The function of the program named `name`.
     fn function(db: &Database, name: &str) -> FunctionId {
         match db.lookup(name).unwrap() {
@@ -3003,7 +3260,7 @@ mod tests {
     }
 
     #[test]
-    fn every_edit_commit_rollback_and_the_end_of_the_construction_advance_the_revision() {
+    fn every_edit_commit_rollback_and_the_end_of_the_construction_are_events() {
         // The first block injects and commits, the second injects and rolls back.
         let db = database(
             "comptime { inject(`{ function a() ~> I32 { 1 } }`); }\n\
@@ -3012,9 +3269,16 @@ mod tests {
         );
         db.program().unwrap();
         // Two injections, a commit, a rollback, the end of each block (decision
-        // 0021-reflection, §10) and the end of the construction.
-        assert_eq!(db.derived.during_construction.current.get(), 7);
-        assert_eq!(analyses(&db).len(), 8);
+        // 0021-reflection, §10) and the end of the construction advance the internal
+        // revision; none of them discards a result by itself (decision
+        // 0027-dependency-tracking-and-invalidation, §7).
+        assert_eq!(db.tracker().events(), 7);
+        let module = db.entry_module().unwrap();
+        let counters = db.tracker().counters();
+        // The injection of `a`; the injection of `b` and its undoing by the rollback.
+        assert_eq!(counters.invalidations(&Key::Name(module, "a".into())), 1);
+        assert_eq!(counters.invalidations(&Key::Name(module, "b".into())), 2);
+        assert_eq!(counters.invalidations(&Key::Name(module, "main".into())), 0);
         // The input revision is unchanged.
         assert_eq!(db.revision(), Revision::INITIAL);
     }
@@ -3035,29 +3299,30 @@ mod tests {
         assert_eq!(db.diagnostics().unwrap(), []);
         let b = function(&db, "b");
         let probe = function(&db, "probe");
-        // Checks are computed per declaration, on first use: building `probe` in the
-        // internal revision after the first injection checked `probe`, but not `b`, whose
-        // `E0005` would fail nothing. The block continued and committed.
-        let inconsistent = analyses(&db)[1];
-        let checks = inconsistent.checks.get().unwrap();
+        // Checks are computed per declaration, on first use: building `probe` after the
+        // first injection checked `probe`, but not `b`, whose `E0005` (a name that is not
+        // found) would fail nothing. The block continued and committed.
+        let counters = db.tracker().counters();
         assert_eq!(
-            checks.get(&DeclId::Function(probe)).and_then(OnceLock::get),
-            Some(&Vec::new())
+            counters.computations(Computed::Check(DeclId::Function(probe), None)),
+            1
         );
         assert_eq!(
-            checks.get(&DeclId::Function(b)).and_then(OnceLock::get),
-            None
+            counters.computations(Computed::Check(DeclId::Function(b), None)),
+            0
         );
         assert_eq!(
             db.block_outcomes().unwrap()[0].result(),
             &crate::BlockResult::Committed
         );
-        assert_eq!(db.own_check_diagnostics(b), []);
+        assert_eq!(*db.own_check_diagnostics(b), []);
     }
 
     #[test]
-    fn a_commit_discards_what_the_transaction_derived() {
-        // Both blocks need `probe`: the second builds it again after the first committed.
+    fn a_commit_discards_nothing() {
+        // Both blocks need `probe`: the second reuses the BIR that the first built, which
+        // its commit did not discard (decision 0027-dependency-tracking-and-invalidation,
+        // Examples).
         let db = database(
             "function probe() ~> I32 { 0 }\n\
              comptime { probe(); }\ncomptime { probe(); }\n\
@@ -3065,13 +3330,9 @@ mod tests {
         );
         assert_eq!(db.diagnostics().unwrap(), []);
         let probe = function(&db, "probe");
-        let built: Vec<bool> = analyses(&db)
-            .iter()
-            .map(|analysis| analysis.evaluation.built_functions().contains(&probe))
-            .collect();
-        // Each transaction, then the empty analyses after its commit; after the end of the
-        // second block and after the end of the construction.
-        assert_eq!(built, [true, false, true, false, false, false]);
+        let counters = db.tracker().counters();
+        assert_eq!(counters.computations(Computed::Bir(probe, None)), 1);
+        assert_eq!(counters.discards(Computed::Bir(probe, None)), 0);
     }
 
     #[test]

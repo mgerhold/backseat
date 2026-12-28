@@ -4,6 +4,7 @@
 //! their expressions and the unsafe contexts.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use backseat_ast::{
     Ast, Binding, BindingId, Block, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, FieldId,
@@ -16,6 +17,7 @@ use crate::database::{Database, Definition};
 use crate::evaluation::EvaluationSite;
 use crate::module::AllModules;
 use crate::qualified::{Candidate, Qualified};
+use crate::tracking::{Key, Record, Tracker};
 use crate::ty::Callable;
 use crate::walk::{ExprWalk, WalkEvent};
 
@@ -100,6 +102,53 @@ impl FileScope {
             }
         }
         scope
+    }
+
+    /// The keys of the name slots, member slots and member lists that differ
+    /// between this state and the later state `now` (decision
+    /// 0027-dependency-tracking-and-invalidation, §2, §4).
+    pub(crate) fn changes(&self, now: &Self) -> Vec<Key> {
+        let mut keys = Vec::new();
+        let modules: HashSet<ModuleId> = self
+            .by_name
+            .keys()
+            .chain(now.by_name.keys())
+            .copied()
+            .collect();
+        let empty = HashMap::new();
+        for module in modules {
+            let before = self.by_name.get(&module).unwrap_or(&empty);
+            let after = now.by_name.get(&module).unwrap_or(&empty);
+            let names: HashSet<&String> = before.keys().chain(after.keys()).collect();
+            for name in names {
+                if before.get(name) != after.get(name) {
+                    keys.push(Key::Name(module, name.as_str().into()));
+                }
+            }
+        }
+        let classes: HashSet<ClassId> = self
+            .members
+            .keys()
+            .chain(now.members.keys())
+            .copied()
+            .collect();
+        let none = Members::default();
+        for class in classes {
+            let before = self.members.get(&class).unwrap_or(&none);
+            let after = now.members.get(&class).unwrap_or(&none);
+            if before == after {
+                continue;
+            }
+            let names: HashSet<&String> =
+                before.by_name.keys().chain(after.by_name.keys()).collect();
+            for name in names {
+                if before.by_name.get(name) != after.by_name.get(name) {
+                    keys.push(Key::Member(class, name.as_str().into()));
+                }
+            }
+            keys.push(Key::Members(class));
+        }
+        keys
     }
 
     /// The function, extern function or class of the module `module` that
@@ -556,8 +605,18 @@ pub(crate) enum Context {
 /// §4); and the left side of each path with the names in scope at the path
 /// (decision 0020-classes-and-type-values, §8). A left side that is a single
 /// name is resolved the same way ([`type_name`](Self::type_name)).
-#[derive(Clone, Default, PartialEq, Eq, Debug)]
+#[derive(Default, Debug)]
 pub(crate) struct BodyScopes {
+    /// The dependency tracker that the accessors of the resolved names
+    /// record their reads with, while the program is constructed.
+    tracker: Option<Rc<Tracker>>,
+    /// The keys that the resolution of each name expression, path and
+    /// module-qualified path read (decision
+    /// 0027-dependency-tracking-and-invalidation, §3).
+    expr_records: HashMap<ExprId, Record>,
+    /// The keys that the resolution of each single-name left side of a path
+    /// and member type position read.
+    type_records: HashMap<TypeExprId, Record>,
     /// The owner of every expression of every body and type position.
     owners: HashMap<ExprId, Owner>,
     /// The root expression of every expression: the initializer or the
@@ -658,6 +717,9 @@ impl BodyScopes {
     pub(crate) fn build(db: &Database) -> Self {
         let ast = db.program_now();
         let mut scopes = Self::default();
+        if db.tracker().is_active() {
+            scopes.tracker = Some(db.tracker_handle());
+        }
         for decl in ast.all_decls() {
             match decl {
                 DeclId::Function(id) => scopes.function(db, id, None),
@@ -867,12 +929,19 @@ impl BodyScopes {
             return;
         }
         let own = db.module_of_node(path);
-        let Some(chain) =
+        let (chain, record) = self.recording(db, || {
             crate::qualified::resolve(db, path, own, &|name, at| scope.candidate(db, name, at))
-        else {
+        });
+        if let Some(record) = &record {
+            self.expr_records.insert(path, record.clone());
+        }
+        let Some(chain) = chain else {
             return;
         };
         for (path, qualified) in chain {
+            if let Some(record) = &record {
+                self.expr_records.insert(path, record.clone());
+            }
             if let Qualified::Decl(definition) = &qualified {
                 self.names.insert(path, definition.clone());
             }
@@ -931,16 +1000,7 @@ impl BodyScopes {
                 }
                 let start = start.or_else(|| outermost_comptime.map(NodeId::from));
                 match ast.expr(id) {
-                    Some(Expr::Name(name)) => {
-                        if let Some(definition) = scope.resolve(db, name, id.into()) {
-                            if let Definition::Param(_) = definition
-                                && let Some(start) = start
-                            {
-                                self.compile_time_starts.insert(id, start);
-                            }
-                            self.names.insert(id, definition);
-                        }
-                    }
+                    Some(Expr::Name(name)) => self.resolve_name(db, scope, name, id, start),
                     Some(Expr::Comptime { .. }) => {
                         outermost_comptime.get_or_insert(id);
                     }
@@ -960,7 +1020,9 @@ impl BodyScopes {
                         );
                         match ast.type_expr(*left) {
                             Some(TypeExpr::Name(name)) => {
-                                if let Some(definition) = scope.resolve(db, name, (*left).into()) {
+                                if let Some(definition) =
+                                    self.resolve_type_name(db, scope, name, *left)
+                                {
                                     self.type_names.insert(*left, definition);
                                 }
                             }
@@ -984,7 +1046,7 @@ impl BodyScopes {
                         self.anonymous_classes.push(*class);
                         for (_, type_expr) in member_type_positions(ast, *class) {
                             if let Some(TypeExpr::Name(name)) = ast.type_expr(type_expr) {
-                                let definition = scope.resolve(db, name, type_expr.into());
+                                let definition = self.resolve_type_name(db, scope, name, type_expr);
                                 self.member_names.insert(type_expr, definition);
                             }
                         }
@@ -1058,8 +1120,86 @@ impl BodyScopes {
 
     /// What the name expression `expr` of a body denotes, or `None` if the
     /// name is not declared or `expr` is not a name expression of a body.
+    ///
+    /// The innermost computation reads the keys that the resolution of the
+    /// name read, also when it found nothing.
     pub(crate) fn name(&self, expr: ExprId) -> Option<&Definition> {
+        self.read_expr(expr);
         self.names.get(&expr)
+    }
+
+    /// Resolves the name expression `id`, `name`, in `scope`, and keeps the
+    /// keys it read for its readers; `start` is the start of the
+    /// compile-time context that a parameter's use is inside of, if any.
+    fn resolve_name(
+        &mut self,
+        db: &Database,
+        scope: &Scope<'_, '_>,
+        name: &str,
+        id: ExprId,
+        start: Option<NodeId>,
+    ) {
+        let (definition, record) = self.recording(db, || scope.resolve(db, name, id.into()));
+        if let Some(record) = record {
+            self.expr_records.insert(id, record);
+        }
+        if let Some(definition) = definition {
+            if let Definition::Param(_) = definition
+                && let Some(start) = start
+            {
+                self.compile_time_starts.insert(id, start);
+            }
+            self.names.insert(id, definition);
+        }
+    }
+
+    /// Resolves `name` at the single-name type position `type_expr` in
+    /// `scope`, and keeps the keys it read for the readers of the type
+    /// position.
+    fn resolve_type_name(
+        &mut self,
+        db: &Database,
+        scope: &Scope<'_, '_>,
+        name: &str,
+        type_expr: TypeExprId,
+    ) -> Option<Definition> {
+        let (definition, record) = self.recording(db, || scope.resolve(db, name, type_expr.into()));
+        if let Some(record) = record {
+            self.type_records.insert(type_expr, record);
+        }
+        definition
+    }
+
+    /// Runs `resolve`, the resolution of a name, and returns its result
+    /// with the keys it read while the program is constructed.
+    fn recording<T>(&self, db: &Database, resolve: impl FnOnce() -> T) -> (T, Option<Record>) {
+        if self.tracker.is_none() {
+            return (resolve(), None);
+        }
+        let tracker = db.tracker();
+        let (result, captured) = tracker.capture(resolve);
+        tracker.pass_up(captured.diagnostics);
+        (result, Some(captured.record))
+    }
+
+    /// Records that the innermost computation reads the resolution of the
+    /// name expression or path `expr`.
+    fn read_expr(&self, expr: ExprId) {
+        if let Some(tracker) = &self.tracker
+            && let Some(record) = self.expr_records.get(&expr)
+        {
+            tracker.merge(record);
+        }
+    }
+
+    /// Records that the innermost computation reads the resolution of the
+    /// single-name type position `type_expr`.
+    fn read_type(&self, type_expr: TypeExprId) {
+        if let Some(tracker) = &self.tracker
+            && let Some(record) = self.type_records.get(&type_expr)
+        {
+            tracker.merge(record);
+        }
     }
 
     /// What the path `path` denotes if it is part of the module part of a
@@ -1067,12 +1207,14 @@ impl BodyScopes {
     /// 0025-modules-imports-and-the-scheduler, §7), or `None` for any other
     /// expression.
     pub(crate) fn qualified(&self, path: ExprId) -> Option<&Qualified> {
+        self.read_expr(path);
         self.qualified.get(&path)
     }
 
     /// The declaration that the module-qualified path `path` denotes, if it
     /// denotes one.
     pub(crate) fn qualified_definition(&self, path: ExprId) -> Option<&Definition> {
+        self.read_expr(path);
         match self.qualified.get(&path)? {
             Qualified::Decl(definition) => Some(definition),
             Qualified::Module(_) | Qualified::Error(_) | Qualified::Poisoned => None,
@@ -1083,6 +1225,7 @@ impl BodyScopes {
     /// name, or `None` if the name is not declared or `type_expr` is no such
     /// left side.
     pub(crate) fn type_name(&self, type_expr: TypeExprId) -> Option<&Definition> {
+        self.read_type(type_expr);
         self.type_names.get(&type_expr)
     }
 
@@ -1157,6 +1300,7 @@ impl BodyScopes {
     /// anonymous class denotes, or `None` for an undeclared name or another
     /// type position.
     pub(crate) fn member_name(&self, type_expr: TypeExprId) -> Option<&Definition> {
+        self.read_type(type_expr);
         self.member_names.get(&type_expr)?.as_ref()
     }
 
