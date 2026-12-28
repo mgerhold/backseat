@@ -1,0 +1,16 @@
+init {
+    on_class_complete(add_tag);
+    on_class_complete(add_tag);
+}
+
+function add_tag(T: Type) ~> Unit {
+    inject(`{ tag: I32; }`);
+}
+
+class Point {
+    x: I32;
+}
+
+function main() ~> I32 {
+    0
+}

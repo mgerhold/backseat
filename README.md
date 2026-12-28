@@ -19,8 +19,9 @@ The compiler translates a single `.bs` file or a project of several modules thro
 - **Milestone 3a.2** ([editor integration](docs/architecture/roadmap.md#512-milestone-3a2--editor-integration)): a VS Code extension that starts the language server, formats documents, highlights the syntax and builds and runs the current file ([decision 0018](docs/decisions/0018-editor-integration.md), [below](#editor-integration-vs-code)).
 - **Milestone 3b** ([types as values, reflection, classes and factories](docs/architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)): types are compile-time values of type `Type`; classes have fields, static functions called as `Point::seen()` and class-level compile-time blocks, but no instances yet; a class is built in source order, so a block sees only the members written before it; the reflection intrinsics `field_count`, `FieldType`, `field_name` and `same_type`; `$(…)` splices compile-time values into token sequences; compile-time-only functions that return an anonymous `class { … }` are factories, each call of which creates a fresh type, and `Memoize(F)` shares one type per argument; the naming convention is enforced as an error ([decision 0019](docs/decisions/0019-milestone-3b-plan.md), [decision 0020](docs/decisions/0020-classes-and-type-values.md), [decision 0021](docs/decisions/0021-reflection.md), [decision 0022](docs/decisions/0022-factories-and-identity.md), [below](#reflection-and-factories)). Since [decision 0023](docs/decisions/0023-portable-executables.md), `build` produces static executables by default.
 - **Milestone 3c.1** ([modules, imports and the scheduler](docs/architecture/roadmap.md#531-milestone-3c1--modules-imports-and-the-scheduler)): a project is a directory with the project file `project.bs` and its modules in `src/`; single-name imports (`import census::count;`), qualified paths (`geometry::shapes::Point`) and `export` on functions, classes and extern functions; the modules are constructed one by one in a fixed order, a compile-time block that uses a declaration of another module sees that module finished first, and a circular compile-time dependency between modules is reported with its chain, while circular imports alone are allowed; `build` writes a project's executable to `<project>/build/<name>` and a single file's next to the source file; the formatter, the dumps, the outline and the highlighting support the new syntax ([decision 0025](docs/decisions/0025-modules-imports-and-the-scheduler.md), [below](#modules-and-projects)).
+- **Milestone 3c.2** ([initialization, hooks and lifecycle](docs/architecture/roadmap.md#532-milestone-3c2--initialization-hooks-and-lifecycle)): a module may have one initialization `init { … }` directly after its imports, which only registers hooks with `on_class_complete(<handler>);` and is checked before any module is constructed; a module-level compile-time block may register hooks too, for the classes after it; when a class of the module is complete, each hook runs once for it in registration order, in its own transaction, and may inject fields and static functions into it; a hook edits only its own module; the dumps show the hook runs and what they injected, and the formatter, the outline and the highlighting support `init` and `on_class_complete` ([decision 0026](docs/decisions/0026-initialization-hooks-and-edit-ownership.md), [below](#initialization-and-hooks)).
 
-Next are module initialization and lifecycle hooks ([Milestone 3c.2](docs/architecture/roadmap.md#532-milestone-3c2--initialization-hooks-and-lifecycle)) and dependency tracking with semantic IDE features ([Milestone 3c.3](docs/architecture/roadmap.md#533-milestone-3c3--dependency-tracking-and-the-ide)), planned in [decision 0024](docs/decisions/0024-milestone-3c-plan.md), and in parallel a distributable compiler ([roadmap §5.5](docs/architecture/roadmap.md#55-distributable-compiler-after-milestone-3c1)).
+Next are dependency tracking with semantic IDE features ([Milestone 3c.3](docs/architecture/roadmap.md#533-milestone-3c3--dependency-tracking-and-the-ide)), planned in [decision 0024](docs/decisions/0024-milestone-3c-plan.md), and in parallel a distributable compiler ([roadmap §5.5](docs/architecture/roadmap.md#55-distributable-compiler-after-milestone-3c1)).
 
 ## Installation
 
@@ -320,12 +321,113 @@ A single `.bs` file is still compiled on its own, as one module without imports;
 
 ### Initialization and hooks
 
-The example project [`examples/shapes_demo/`](examples/shapes_demo/) is the reference program of Milestone 3c ([decision 0026](docs/decisions/0026-initialization-hooks-and-edit-ownership.md)): the `init` block of `shapes` registers the hooks `add_tag` and `add_fields` of `derive`, which run when the class `Point` is complete and inject a field and the static function `fields`:
+A module may start, directly after its imports, with an **initialization** `init { … }`, which registers hooks for the event "class complete" of the module's classes ([decision 0026](docs/decisions/0026-initialization-hooks-and-edit-ownership.md)). Each statement of `init` is a registration `on_class_complete(<handler>);`, whose handler is a function `(T: Type) ~> Unit`. The initializations are checked before any module is constructed and run no code, so they may not inject (`E0049`, `inject` outside a running block or hook), read the environment (`E0045`, a capability that is not granted, whatever the policy grants) or call anything else (`E0072`, an initialization can only register hooks). When the construction has passed the last member of a class, each hook registered for its module runs once for the class, in registration order and in its own transaction, with the class as `T`, and may inject fields and static functions into it. Other code sees the class with these members.
+
+The example project [`examples/shapes_demo/`](examples/shapes_demo/) is the reference program of Milestone 3c:
+
+```text
+// examples/shapes_demo/project.bs
+project shapes_demo;
+
+// examples/shapes_demo/src/main.bs
+import shapes::Point;
+
+function main() ~> I32 {
+    Point::fields()
+}
+
+// examples/shapes_demo/src/shapes.bs
+import census::count;
+import derive::add_fields;
+import derive::add_tag;
+
+init {
+    on_class_complete(add_tag);
+    on_class_complete(add_fields);
+}
+
+export class Point {
+    x: I32;
+    y: I32;
+}
+
+// examples/shapes_demo/src/census.bs
+import shapes::Point;
+
+export function count() ~> I32 {
+    Point::fields()
+}
+
+// examples/shapes_demo/src/derive.bs
+export function add_tag(T: Type) ~> Unit {
+    inject(`{ tag: I32; }`);
+}
+
+export function add_fields(T: Type) ~> Unit {
+    inject(`{ function fields() ~> I32 { $(field_count(T)) } }`);
+}
+```
+
+`shapes` and `census` import each other, a legal circular import. When `Point` is complete, `add_tag` injects the field `tag`, and `add_fields` sees three fields and injects `function fields() ~> I32 { 3 }`, which `main` calls. With the two registrations swapped, `add_fields` sees two fields and the program exits with 2 ([`tests/hooks/shapes-demo-swapped`](tests/hooks/shapes-demo-swapped/)). `dump ast` ends the class with one `hook:` line per run, and `dump bir --comptime` lists the hook units `shapes::Point::hook@6:5` and `@7:5`:
 
 ```sh
 cargo run -q -p backseat-cli -- run examples/shapes_demo; echo $?   # builds and runs it: 3
 cargo run -q -p backseat-cli -- dump ast examples/shapes_demo
+# field: field2 "tag" @ file #2 57..66 injected by shapes::Point::hook@6:5 at src/derive.bs:2:5
 # hook: shapes::Point::hook@6:5 derive::add_tag committed
+# hook: shapes::Point::hook@7:5 derive::add_fields committed
+```
+
+A module-level compile-time block may also register hooks; they apply to the classes after the block, not to those before it, which are complete already. In a single file:
+
+```text
+function add_fields(T: Type) ~> Unit {
+    inject(`{ function fields() ~> I32 { $(field_count(T)) } }`);
+}
+
+class Before {
+    a: I32;
+}
+
+comptime {
+    on_class_complete(add_fields);
+}
+
+class After {
+    a: I32;
+    b: I32;
+}
+
+function main() ~> I32 {
+    After::fields()   // 2; `Before::fields()` is `E0059`, a static function that does not exist
+}
+```
+
+`Before::fields()` is reported with the registration, ``registered after `Before` was complete``, and the help ``register it in `init` ``. A registration anywhere else, in a function body or a class-level block, is `E0073` (a registration outside `init` and the module-level blocks), and a handler that is not `(T: Type) ~> Unit` is `E0074` (not a hook handler). A hook whose injection fails rolls back on its own, and its diagnostic names the class, the registration and the hook's module, for example in two files:
+
+```text
+[E0004] Error: field `tag` is declared more than once
+   ╭─[ hook-injects-duplicate/src/shapes.bs:7:14 ]
+   │
+ 4 │     on_class_complete(add_tag);
+   │                       ───┬───
+   │                          ╰───── registered here
+   │
+ 7 │ export class Point {
+   │              ──┬──
+   │                ╰──── this class is complete here; the hook `derive::add_tag` runs for it
+ 8 │     tag: I32;
+   │     ─┬─
+   │      ╰─── first declared here
+   │
+   ├─[ hook-injects-duplicate/src/derive.bs:2:5 ]
+   │
+ 2 │     inject(`{ tag: I32; }`);
+   │     ───────────┬───────────
+   │                ╰───────────── injected again here
+   │                │
+   │                ╰───────────── injected here
+───╯
 ```
 
 The fixtures in [`tests/hooks/`](tests/hooks/) show more cases with their diagnostics.
@@ -363,7 +465,7 @@ Diagnostics of a project are ordered by file (`project.bs` first, then the modul
 
 ### Editor integration (VS Code)
 
-The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions, extern declarations and classes with their members in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords (also `import` and `export`, and `project` in the declaration `project <name>;` of `project.bs`), literals, comments, the built-in types and functions, `Self` and `::`, the contents of token sequences and the splices in them as embedded code, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is published as a preview to the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=mgerhold.backseat-language) and [Open VSX](https://open-vsx.org/extension/mgerhold/backseat-language) as `mgerhold.backseat-language` ([decision 0018](docs/decisions/0018-editor-integration.md)); install it from there, or build a local `.vsix` as shown below.
+The VS Code extension in [`editors/vscode/`](editors/vscode/) registers the language "Backseat" for `.bs` files and starts `backseat lsp` for them: syntax errors appear as diagnostics, functions, extern declarations and classes with their members in the outline, and "Format Document" formats the file like `backseat fmt` (on demand; the extension does not turn on format-on-save). It highlights keywords (also `import`, `export` and `init`, and `project` in the declaration `project <name>;` of `project.bs`), literals, comments, the built-in types and functions (also `on_class_complete`), `Self` and `::`, the contents of token sequences and the splices in them as embedded code, and the command "Backseat: Build and Run" (command palette or the play button in the editor title bar) saves the file and runs `backseat build <file> && ./<name>` in a terminal in the file's folder. It is published as a preview to the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=mgerhold.backseat-language) and [Open VSX](https://open-vsx.org/extension/mgerhold/backseat-language) as `mgerhold.backseat-language` ([decision 0018](docs/decisions/0018-editor-integration.md)); install it from there, or build a local `.vsix` as shown below.
 
 The extension does not include the `backseat` executable. Install the release archive ([above](#installation)), or install it from the repository root inside the environment, or build it with `cargo build` and use the setting below:
 

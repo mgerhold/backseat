@@ -423,6 +423,8 @@ Glob imports, aliases, relative paths and re-exports; restrictions on which modu
 
 **Goal:** Register lifecycle hooks during module initialization and in module-level blocks, and let a hook complete a class of its module before other code sees the class as complete ([decision 0024 §8–§10](../decisions/0024-milestone-3c-plan.md#8-initialization)).
 
+*Implemented* by #401–#405 and *validated* by [#406](https://github.com/mgerhold/backseat/issues/406) (2026-12-28): every acceptance criterion below is covered by a test, a fixture in `tests/hooks/` or a recorded manual check in VS Code; the reference program [`examples/shapes_demo/`](../../examples/shapes_demo/) builds and exits with status 3, and with status 2 when its registrations are swapped.
+
 #### Deliverables
 
 - At most one `init { … }` per module (provisional spelling); all initializations run before any module is constructed, in a fixed order, and may only register hooks: no injection, no capabilities. *Accepted 2026-12-27 with [decision 0026](../decisions/0026-initialization-hooks-and-edit-ownership.md#2-what-an-initialization-contains):* `init` stands directly after the imports and contains only registration statements, checked statically before construction; nothing in it runs.

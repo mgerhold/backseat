@@ -48,9 +48,11 @@ pub trait Host {
     fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError>;
 
     /// Serves the intrinsic `inject` (decision 0016 §3, decision 0014 §8):
-    /// inserts the function declarations that the token sequence `tokens`
-    /// spells at the originating site of the run that this host serves, the
-    /// compile-time block whose run it is.
+    /// inserts the declarations that the token sequence `tokens` spells at
+    /// the originating site of the run that this host serves: for a
+    /// compile-time block's run at the block (class members for a
+    /// class-level block, decision 0021 §11), for a hook run at the end of
+    /// the class it runs for (decision 0026 §7).
     ///
     /// `call` is the span of the intrinsic terminator, the `inject` call,
     /// which the host records in the provenance of the injected
@@ -61,8 +63,8 @@ pub trait Host {
     /// # Errors
     ///
     /// Returns a [`HostError`] if the host does not serve the request: a run
-    /// that is not a compile-time block's, tokens that are not one or more
-    /// valid function declarations, and a duplicate declaration are refused
+    /// that is neither a compile-time block's nor a hook run, tokens that
+    /// are not valid declarations for the site, and a duplicate are refused
     /// with [`Refusal::Rejected`], for which the host records why; a host
     /// that does not support the intrinsic refuses with
     /// [`Refusal::Internal`].
