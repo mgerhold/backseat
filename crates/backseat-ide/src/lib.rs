@@ -9,7 +9,9 @@
 //! `backseat-fmt`, `backseat-ast`, `backseat-project` and `backseat-sema`
 //! (decision 0028, §2), and builds without LLVM. It does not depend on the
 //! interpreter directly; `backseat-sema` evaluates compile-time code with
-//! it.
+//! it. This supersedes the statement of decision 0015, §9, that the
+//! language server does not depend on sema; the server still grants
+//! nothing (decision 0028, §7 and §13).
 //!
 //! It offers four services for an open document. The first three behave as
 //! in Milestone 1; the syntax diagnostics now include those of the
