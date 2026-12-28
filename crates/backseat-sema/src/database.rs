@@ -834,6 +834,24 @@ impl Database {
         Ok(self.lookup_in_now(module, name))
     }
 
+    /// The modules that export a written declaration named `name`, in
+    /// module-path order (decision 0028-ide-semantic-services, §11): the
+    /// modules that the import help of `E0005` and `E0006` names and that
+    /// their suggestions import from (decision
+    /// 0025-modules-imports-and-the-scheduler, §7; decision 0028, §10).
+    /// None in a single file, which has no imports.
+    ///
+    /// The answer comes from the input, whose written exported declarations
+    /// are all that an import can name, so nothing is constructed.
+    ///
+    /// # Errors
+    ///
+    /// Never returns [`Canceled`]; the result has the form of the other
+    /// queries for the IDE.
+    pub fn exporting_modules(&self, name: &str) -> Result<Vec<ModulePath>, Canceled> {
+        Ok(crate::imports::exporters(self, name, None))
+    }
+
     /// Resolves a name expression ([`Expr::Name`](backseat_ast::Expr::Name))
     /// of a function body or a compile-time block to the value it denotes.
     ///

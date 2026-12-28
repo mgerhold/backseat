@@ -559,7 +559,10 @@ pub(crate) fn exporters(db: &Database, name: &str, except: Option<ModuleId>) -> 
 /// 0025-modules-imports-and-the-scheduler, §7, owner R9.7): the help to
 /// import it from the one module that exports it, or a note that lists the
 /// modules that do; and with the note that `name` is a module, if a
-/// top-level module has that name.
+/// top-level module has that name. With the help or the note comes one
+/// suggestion per exporting module, in module-path order, that inserts the
+/// import into the file of `module` (decision 0028-ide-semantic-services,
+/// §10).
 pub(crate) fn with_import_help(
     db: &Database,
     diagnostic: Diagnostic,
@@ -572,14 +575,31 @@ pub(crate) fn with_import_help(
         diagnostic = diagnostic.with_note(format!("`{name}` is a module, which is not {what}"));
     }
     let exporters = exporters(db, name, module);
-    match exporters.as_slice() {
-        [] => diagnostic,
+    diagnostic = match exporters.as_slice() {
+        [] => return diagnostic,
         [module] => diagnostic.with_help(format!("import it: `import {module}::{name};`")),
         modules => {
             let names: Vec<String> = modules.iter().map(|path| format!("`{path}`")).collect();
             diagnostic.with_note(format!("exported by {}", list(&names)))
         }
-    }
+    };
+    let file = module
+        .and_then(|module| db.ast().module_path(module))
+        .and_then(|path| {
+            db.project()
+                .modules()
+                .iter()
+                .find(|written| written.path() == path)
+        });
+    let Some(file) = file else {
+        return diagnostic;
+    };
+    exporters
+        .iter()
+        .filter_map(|exporter| {
+            crate::import_fix::import_suggestion(file.file(), file.text(), exporter, name)
+        })
+        .fold(diagnostic, Diagnostic::with_suggestion)
 }
 
 /// The items joined as in prose: `a`, `a and b`, `a, b and c`.

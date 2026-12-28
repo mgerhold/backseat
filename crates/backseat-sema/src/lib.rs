@@ -1743,6 +1743,7 @@ mod entry_point;
 mod environment;
 mod evaluation;
 mod hooks;
+mod import_fix;
 mod imports;
 mod initialization;
 mod inject;
