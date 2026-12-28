@@ -5,9 +5,13 @@
 //! language server (`backseat-lsp`) adapts these services to the Language
 //! Server Protocol and converts identifiers and positions at its boundary
 //! (decision record 0007, `docs/decisions/0007-lsp-library.md`). The crate
-//! depends only on `backseat-base`, `backseat-diagnostics`,
-//! `backseat-syntax` and `backseat-fmt`, and builds without LLVM and
-//! without the interpreter.
+//! depends on `backseat-base`, `backseat-diagnostics`, `backseat-syntax`,
+//! `backseat-fmt`, `backseat-ast`, `backseat-project` and `backseat-sema`
+//! (decision 0028, §2), and builds without LLVM. It does not depend on the
+//! interpreter directly; `backseat-sema` evaluates compile-time code with
+//! it. This supersedes the statement of decision 0015, §9, that the
+//! language server does not depend on sema; the server still grants
+//! nothing (decision 0028, §7 and §13).
 //!
 //! It offers four services for an open document. The first three behave as
 //! in Milestone 1; the syntax diagnostics now include those of the
@@ -87,9 +91,60 @@
 //! one file is fast and cannot be canceled, which matches decision record
 //! 0007: Milestone 1 handles every message on the language server's main
 //! loop. A [`Document`] is an immutable snapshot of one version, and it is
-//! `Send + Sync`, so later semantic analysis can run on a cloned snapshot on
-//! a worker thread with a cancellation flag owned by this crate; that API is
-//! decided with the first semantic feature.
+//! `Send + Sync`. Semantic analysis runs on worker threads of the
+//! [`Workspace`] (below).
+//!
+//! # Semantic workspace
+//!
+//! The [`Workspace`] (decision 0028, §1–§7) keeps the open documents, finds
+//! the project of each document and analyzes every project on a worker
+//! thread of its own. Its operations return [`Output`]s: publications of
+//! diagnostics, answers to requests and log messages. The results of the
+//! workers arrive as [`Event`]s on the receiver of [`Workspace::events`],
+//! which the caller passes back to [`Workspace::handle`].
+//!
+//! - **The project rule** ([`Membership`], §1): a document belongs to the
+//!   project of the nearest ancestor directory with a `project.bs` on disk
+//!   whose `src/` contains it; memberships are found again whenever watched
+//!   files change. A document inside a project
+//!   directory but outside `src/` gets syntax diagnostics only. A document
+//!   outside every project is analyzed as a single file of its own, also a
+//!   document without a path (e.g. `untitled:`). A document named
+//!   `project.bs` is always the project file of its directory, also inside
+//!   the `src/` of another project, where the outer project still reads it
+//!   as a module (owner on #409); only the inner project's diagnostics are
+//!   published on it.
+//! - **Snapshots and cancellation** (§3, §4): every open, change, close or
+//!   watched file change that touches a project sets the cancellation flag
+//!   of its running analysis and sends the worker a new snapshot: the
+//!   project directory and the texts of its open documents, which take the
+//!   place of the files on disk ([`backseat_project::Overlay`]). The worker
+//!   analyzes only the newest snapshot it has received. Syntax diagnostics
+//!   are published at once on the caller's thread.
+//! - **Publishing** (§5, §6): a completed analysis publishes the full set
+//!   of diagnostics of every file of the project, an empty list included,
+//!   with the version of the snapshot for open documents. Related
+//!   locations stay in their own files, and diagnostics without a location
+//!   (a missing `main`, a project load error) go on `project.bs` at the
+//!   start. File names in messages are relative to the project directory
+//!   (owner on #409).
+//! - **Policy** (§12): the CLI's budgets, no grants and an empty
+//!   environment; a denied read (`E0045`, a compile-time read without the
+//!   capability) carries the note "the language server grants no
+//!   capabilities" ([`backseat_sema::Frontend::LanguageServer`]).
+//! - **Requests** ([`Workspace::request`], [`Query`]): a semantic request
+//!   goes to the worker of the document's project and is answered after
+//!   its current analysis; a request whose analysis was canceled or whose
+//!   worker stopped is answered with no answer.
+//! - **Failures** (owner on #409): a panic in an analysis is caught per
+//!   analysis and reported as a log message, internal compiler error
+//!   `E0034`; nothing is published, and the next change starts a new
+//!   analysis. Worker threads are named [`WORKER_THREAD_NAME`].
+//! - [`Workspace::project_info`] names the project of a document, its
+//!   directory and its executable (`backseat/project`, §7).
+//!
+//! The feature `test-hooks` adds pause and panic points to the workers for
+//! tests of other crates; it is not part of the stable API.
 //!
 //! # Document symbols
 //!
@@ -205,10 +260,20 @@
 
 mod document;
 mod format;
+mod project;
+mod publish;
 mod symbols;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod testing;
+mod worker;
+mod workspace;
 
 pub use document::{
     Document, DocumentError, DocumentId, DocumentKind, DocumentStore, DocumentVersion,
 };
 pub use format::Formatting;
+pub use project::{Membership, ProjectId, ProjectInfo};
+pub use publish::{FileDiagnostic, FileName, Publication, Related};
 pub use symbols::{DocumentSymbol, SymbolKind};
+pub use worker::{Answer, Event, Query, RequestToken, WORKER_THREAD_NAME};
+pub use workspace::{Output, Requested, Workspace};

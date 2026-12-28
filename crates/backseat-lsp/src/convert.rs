@@ -2,56 +2,67 @@
 
 use backseat_base::{TextRange, TextSize};
 use backseat_diagnostics::Severity;
-use backseat_ide::{Document, DocumentSymbol, SymbolKind};
+use backseat_ide::{Document, DocumentSymbol, FileDiagnostic, FileName, Publication, SymbolKind};
 use gen_lsp_types as lsp;
 
 use crate::position::{PositionEncoding, PositionMapper};
+use crate::uri;
 
 /// The `source` of every published diagnostic.
 const DIAGNOSTIC_SOURCE: &str = "backseat";
 
-/// Converts the syntax diagnostics of `document`, whose URI is `uri`, to LSP
-/// diagnostics with positions in `encoding`.
-pub(crate) fn diagnostics(
-    document: &Document,
-    uri: &lsp::Uri,
-    encoding: PositionEncoding,
-) -> Vec<lsp::Diagnostic> {
-    let mapper = PositionMapper::new(document.text(), encoding);
-    document
-        .diagnostics()
-        .iter()
-        .map(|diagnostic| convert_diagnostic(diagnostic, uri, &mapper))
-        .collect()
+/// The URI of `file`: the identifier of the open document that shows it, as the editor sent
+/// it, or the `file:` URI of its path.
+pub(crate) fn file_uri(file: &FileName) -> lsp::Uri {
+    file.document().map_or_else(
+        || lsp::Uri::from(file.path().map(uri::file_uri).unwrap_or_default()),
+        |document| lsp::Uri::from(document.as_str().to_owned()),
+    )
 }
 
-/// Converts one diagnostic of the document `uri`:
+/// The parameters of `textDocument/publishDiagnostics` for `publication`, with positions in
+/// `encoding`.
+pub(crate) fn publication(
+    publication: &Publication,
+    encoding: PositionEncoding,
+) -> lsp::PublishDiagnosticsParams {
+    let mapper = PositionMapper::new(publication.text(), encoding);
+    lsp::PublishDiagnosticsParams {
+        uri: file_uri(publication.file()),
+        version: publication
+            .version()
+            .map(backseat_ide::DocumentVersion::get),
+        diagnostics: publication
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| convert_diagnostic(diagnostic, &mapper, encoding))
+            .collect(),
+    }
+}
+
+/// Converts one diagnostic of the file whose text `mapper` maps:
 ///
-/// - The **range** is the range of the primary label; a diagnostic without
-///   a primary label is placed at the start of the document.
-/// - The **message** is the main message, followed by one line each for
-///   the message of the primary label (if any), every help text (prefixed
-///   with `help: `) and every note (prefixed with `note: `), in the order
-///   of the terminal renderer. Help texts and notes have no location, and
-///   related information needs one, so they are part of the message.
-/// - Each **secondary label** becomes a `relatedInformation` entry with its
-///   location in the same document and its message.
-/// - The **severity** maps error to error, warning to warning and note to
-///   information; the **code** is passed on as a string, and the
-///   **source** is `backseat`.
+/// - The **range** is the range of the primary label; a diagnostic without a location is
+///   placed at the start of the file.
+/// - The **message** is the main message, followed by one line each for the message of the
+///   primary label (if any), every help text (prefixed with `help: `) and every note (prefixed
+///   with `note: `), in the order of the terminal renderer. Help texts and notes have no
+///   location, and related information needs one, so they are part of the message.
+/// - Each **secondary label** becomes a `relatedInformation` entry with its location in its
+///   own file (decision 0028 §6) and its message.
+/// - The **severity** maps error to error, warning to warning and note to information; the
+///   **code** is passed on as a string, and the **source** is `backseat`.
 fn convert_diagnostic(
-    diagnostic: &backseat_diagnostics::Diagnostic,
-    uri: &lsp::Uri,
+    diagnostic: &FileDiagnostic,
     mapper: &PositionMapper<'_>,
+    encoding: PositionEncoding,
 ) -> lsp::Diagnostic {
     let range = diagnostic
-        .primary_label()
-        .map_or_else(lsp::Range::default, |label| {
-            mapper.range(label.span().range())
-        });
+        .range()
+        .map_or_else(lsp::Range::default, |range| mapper.range(range));
 
     let mut message = diagnostic.message().to_owned();
-    if let Some(label) = diagnostic.primary_label().and_then(|label| label.message()) {
+    if let Some(label) = diagnostic.label() {
         message.push('\n');
         message.push_str(label);
     }
@@ -65,14 +76,14 @@ fn convert_diagnostic(
     }
 
     let related_information: Vec<_> = diagnostic
-        .secondary_labels()
+        .related()
         .iter()
-        .map(|label| lsp::DiagnosticRelatedInformation {
+        .map(|related| lsp::DiagnosticRelatedInformation {
             location: lsp::Location {
-                uri: uri.clone(),
-                range: mapper.range(label.span().range()),
+                uri: file_uri(related.file()),
+                range: PositionMapper::new(related.text(), encoding).range(related.range()),
             },
-            message: label.message().to_owned(),
+            message: related.message().to_owned(),
         })
         .collect();
 
@@ -180,18 +191,7 @@ pub(crate) fn error_message(error: &dyn std::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use backseat_base::{AddFileError, FileId, SourceMap, Span};
-    use backseat_ide::{DocumentError, DocumentId};
-
-    /// A span of the single file of a fresh source map.
-    fn span(start: u32, end: u32) -> Span {
-        let mut sources = SourceMap::new();
-        let file: FileId = sources.add("a.bs", "").unwrap();
-        Span::new(
-            file,
-            TextRange::new(TextSize::new(start), TextSize::new(end)),
-        )
-    }
+    use backseat_ide::{DocumentError, DocumentId, DocumentVersion, Output, Workspace};
 
     #[test]
     fn symbol_kinds_map_to_lsp_symbol_kinds() {
@@ -213,72 +213,45 @@ mod tests {
         );
     }
 
-    #[test]
-    fn all_parts_of_a_diagnostic_are_converted() {
-        let text = "aä\nbc";
-        let mapper = PositionMapper::new(text, PositionEncoding::Utf16);
-        let uri = lsp::Uri::from("file:///a.bs");
-        let diagnostic = backseat_diagnostics::Diagnostic::warning("main message")
-            .with_code("E0001")
-            .with_primary_label_message(span(4, 6), "primary label")
-            .with_secondary_label(span(1, 3), "secondary label")
-            .with_note("first note")
-            .with_note("second note")
-            .with_help("some help");
-        let converted = convert_diagnostic(&diagnostic, &uri, &mapper);
-
-        let position = |line, character| lsp::Position { line, character };
-        let expected = lsp::Diagnostic {
-            range: lsp::Range {
-                start: position(1, 0),
-                end: position(1, 2),
-            },
-            severity: Some(lsp::DiagnosticSeverity::Warning),
-            code: Some(lsp::Code::String("E0001".to_owned())),
-            source: Some("backseat".to_owned()),
-            message: lsp::Message::String(
-                "main message\nprimary label\nhelp: some help\nnote: first note\nnote: second note"
-                    .to_owned(),
-            ),
-            related_information: Some(vec![lsp::DiagnosticRelatedInformation {
-                location: lsp::Location {
-                    uri,
-                    range: lsp::Range {
-                        start: position(0, 1),
-                        end: position(0, 2),
-                    },
-                },
-                message: "secondary label".to_owned(),
-            }]),
-            ..lsp::Diagnostic::default()
+    /// The syntax diagnostics of `text` as published when it is opened as the untitled
+    /// document `id`.
+    fn published(
+        id: &str,
+        text: &str,
+        encoding: PositionEncoding,
+    ) -> lsp::PublishDiagnosticsParams {
+        let mut workspace = Workspace::new();
+        let outputs = workspace
+            .open(&DocumentId::new(id), None, text, DocumentVersion::new(7))
+            .unwrap();
+        let Some(Output::Publish(syntax)) = outputs.first() else {
+            panic!("{outputs:?}");
         };
-        assert_eq!(converted, expected);
+        publication(syntax, encoding)
     }
 
     #[test]
-    fn a_diagnostic_without_location_is_placed_at_the_start() {
-        let mapper = PositionMapper::new("x\ny", PositionEncoding::Utf8);
-        let uri = lsp::Uri::from("file:///a.bs");
-        let diagnostic = backseat_diagnostics::Diagnostic::note("only a message");
-        let converted = convert_diagnostic(&diagnostic, &uri, &mapper);
-        assert_eq!(converted.range, lsp::Range::default());
-        assert_eq!(
-            converted.severity,
-            Some(lsp::DiagnosticSeverity::Information)
+    fn a_syntax_diagnostic_is_published_for_the_documents_uri_and_version() {
+        // The parts of a diagnostic and related information in other files are checked over
+        // the protocol, in `tests/server.rs` and `tests/projects.rs`.
+        let params = published(
+            "untitled:a",
+            "function f() ~> I32 {\n    1 +\n}\n",
+            PositionEncoding::Utf16,
         );
-        assert_eq!(converted.code, None);
-        assert_eq!(
-            converted.message,
-            lsp::Message::String("only a message".to_owned())
-        );
-        assert_eq!(converted.related_information, None);
+        assert_eq!(params.uri, lsp::Uri::from("untitled:a".to_owned()));
+        assert_eq!(params.version, Some(7));
+        let diagnostic = &params.diagnostics[0];
+        assert_eq!(diagnostic.severity, Some(lsp::DiagnosticSeverity::Error));
+        assert_eq!(diagnostic.source.as_deref(), Some("backseat"));
+        assert!(matches!(diagnostic.code, Some(lsp::Code::String(_))));
     }
 
     #[test]
     fn error_messages_name_their_sources() {
         let error = DocumentError::SourceFile {
             id: DocumentId::new("file:///a.bs"),
-            source: AddFileError::TooManyFiles,
+            source: backseat_base::AddFileError::TooManyFiles,
         };
         assert_eq!(
             error_message(&error),

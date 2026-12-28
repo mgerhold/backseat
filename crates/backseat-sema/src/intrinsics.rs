@@ -33,7 +33,7 @@ use backseat_interpreter::{Capability, EvaluationError, Refusal, TokenSequenceHa
 use backseat_ir::Intrinsic;
 use backseat_syntax::SyntaxKind;
 
-use crate::database::Database;
+use crate::database::{Database, Frontend};
 use crate::evaluation::with_frame_labels;
 use crate::resolve::with_primary;
 
@@ -240,7 +240,7 @@ pub(crate) fn denied_diagnostic(
     capability: &Capability,
 ) -> Diagnostic {
     let Capability::ReadEnv(name) = capability;
-    refused_diagnostic(
+    let diagnostic = refused_diagnostic(
         db,
         site,
         error,
@@ -249,15 +249,25 @@ pub(crate) fn denied_diagnostic(
         ))
         .with_code(CAPABILITY_DENIED),
         &format!("needs the capability `ReadEnv({name})`"),
-    )
-    .with_note(
-        "capabilities are granted through the execution policy of the driver API; \
-         the command line grants none",
-    )
-    .with_help(format!(
-        "grant `Capability::ReadEnv(\"{name}\")` to read `{name}`"
-    ))
+    );
+    match db.frontend() {
+        // The language server grants nothing, so there is no API to name
+        // (decision 0028-ide-semantic-services, §7).
+        Frontend::LanguageServer => diagnostic.with_note(LANGUAGE_SERVER_NOTE),
+        Frontend::Driver => diagnostic
+            .with_note(
+                "capabilities are granted through the execution policy of the driver API; \
+                 the command line grants none",
+            )
+            .with_help(format!(
+                "grant `Capability::ReadEnv(\"{name}\")` to read `{name}`"
+            )),
+    }
 }
+
+/// The note of `E0045` in the language server (decision
+/// 0028-ide-semantic-services, §7).
+const LANGUAGE_SERVER_NOTE: &str = "the language server grants no capabilities";
 
 /// The diagnostics for the request that the host rejected for `rejection`,
 /// which failed the evaluation or block run at `site` with `error`:

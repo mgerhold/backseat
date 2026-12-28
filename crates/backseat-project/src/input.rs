@@ -70,13 +70,20 @@ pub fn has_source_extension(path: &Path) -> bool {
 ///
 /// Its path is the prefix of the display names of the project's files: `src/main.bs` for the
 /// current directory (the empty path), `./src/main.bs` for `.`, and `demo/src/main.bs` for
-/// `demo` or `demo/project.bs` (owner, #388).
+/// `demo` or `demo/project.bs` (owner, #388). A directory [located](ProjectDirectory::located)
+/// elsewhere names its files relative to itself, as the current directory does (`src/main.bs`,
+/// `project.bs`), but reads them from where it is; the language server loads projects so
+/// (decision 0028-ide-semantic-services, §2; owner, #409).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ProjectDirectory {
-    /// The directory; empty for the current directory.
+    /// The directory as the display names show it; empty for the current directory and for a
+    /// located directory.
     path: PathBuf,
     /// Whether no argument was given.
     implicit: bool,
+    /// Where the directory is, for a located directory: the paths of the files are relative to
+    /// it.
+    base: Option<PathBuf>,
 }
 
 impl ProjectDirectory {
@@ -86,6 +93,19 @@ impl ProjectDirectory {
         Self {
             path: PathBuf::new(),
             implicit: true,
+            base: None,
+        }
+    }
+
+    /// The project in the directory `location`, whose files are named relative to it
+    /// (`project.bs`, `src/main.bs`) and read from it, wherever the current directory is. The
+    /// language server loads projects so (owner, #409).
+    #[must_use]
+    pub fn located(location: impl Into<PathBuf>) -> Self {
+        Self {
+            path: PathBuf::new(),
+            implicit: false,
+            base: Some(location.into()),
         }
     }
 
@@ -106,6 +126,7 @@ impl ProjectDirectory {
         Self {
             path,
             implicit: false,
+            base: None,
         }
     }
 
@@ -114,7 +135,23 @@ impl ProjectDirectory {
         Self {
             path,
             implicit: false,
+            base: None,
         }
+    }
+
+    /// The location of a [located](Self::located) directory, `None` for others.
+    #[must_use]
+    pub fn location(&self) -> Option<&Path> {
+        self.base.as_deref()
+    }
+
+    /// Where the file or directory `path`, as the display names show it, is on disk: `path`
+    /// itself, or below the location of a [located](Self::located) directory.
+    #[must_use]
+    pub fn locate(&self, path: &Path) -> PathBuf {
+        self.base
+            .as_ref()
+            .map_or_else(|| path.to_owned(), |base| base.join(path))
     }
 
     /// The directory as reached from the argument; empty for the current directory.
@@ -142,13 +179,13 @@ impl ProjectDirectory {
     }
 
     /// The directory as the error summary names a project without a name: its path, or `.`
-    /// for the current directory.
+    /// for the current directory; the location of a [located](Self::located) directory.
     #[must_use]
     pub fn display_name(&self) -> String {
-        if self.path.as_os_str().is_empty() {
-            ".".to_owned()
-        } else {
-            self.path.display().to_string()
+        match &self.base {
+            Some(base) => base.display().to_string(),
+            None if self.path.as_os_str().is_empty() => ".".to_owned(),
+            None => self.path.display().to_string(),
         }
     }
 
@@ -161,7 +198,7 @@ impl ProjectDirectory {
         } else {
             self.path.as_path()
         };
-        let canonical = std::fs::canonicalize(path).ok()?;
+        let canonical = std::fs::canonicalize(self.locate(path)).ok()?;
         canonical.file_name()?.to_str().map(str::to_owned)
     }
 }
@@ -228,7 +265,8 @@ mod tests {
                 Input::select(Some(path)).unwrap(),
                 Input::Project(ProjectDirectory {
                     path: path.clone(),
-                    implicit: false
+                    implicit: false,
+                    base: None,
                 })
             );
         }

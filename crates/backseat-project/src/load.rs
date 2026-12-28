@@ -2,17 +2,19 @@
 //! decision 0028-ide-semantic-services, §2): reading and parsing `project.bs` and every module,
 //! the multi-file source map, and lowering all modules into the project input of the database.
 
+use std::convert::Infallible;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use backseat_base::{FileId, ModulePath, SourceMap, Span};
 use backseat_diagnostics::Diagnostic;
-use backseat_sema::{Project, ProjectModule};
+use backseat_sema::{Canceled, CancellationFlag, Project, ProjectModule};
 use backseat_syntax::{Parse, ProjectParse, SyntaxKind};
 
-use crate::discover::{Discovery, discover, discover_names};
+use crate::discover::{Discovery, discover_names, discover_with};
 use crate::error::LoadError;
 use crate::input::{ProjectDirectory, SOURCE_DIRECTORY_NAME, SOURCE_EXTENSION};
+use crate::overlay::Overlay;
 
 /// A loaded project: the input of the semantic database ([`Project`]) and everything else the
 /// loader read ([`ProjectFiles`]).
@@ -172,7 +174,7 @@ impl ProjectFiles {
 
 /// Loads the project in `directory` from disk (decision 0025 §1, §3, §4, §11).
 ///
-/// The files are found by [`discover`]; `project.bs` and then every module, in module-path
+/// The files are found by [`discover`](crate::discover()); `project.bs` and then every module, in module-path
 /// order, are read, added to a new source map under their paths as reached from the argument,
 /// and parsed: `project.bs` with `backseat_syntax::parse_project_file`, whose help for a missing
 /// declaration suggests the directory's name, and the modules with `backseat_syntax::parse`. A
@@ -189,19 +191,68 @@ impl ProjectFiles {
 ///   source map holds.
 /// - [`LoadError::Parse`] or [`LoadError::Ast`] for a compiler bug.
 pub fn load(directory: &ProjectDirectory) -> Result<LoadedProject, LoadError> {
-    let discovery = discover(directory)?;
+    match load_checked(directory, &Overlay::new(), || Ok::<(), Infallible>(())) {
+        Ok(result) => result,
+        Err(never) => match never {},
+    }
+}
+
+/// Loads the project in `directory` as [`load`] does, with the texts of `overlay` in the place
+/// of the files on disk, for the language server (decision 0028-ide-semantic-services, §2, §4).
+///
+/// A file of the overlay below `src/` that does not exist on disk is a module if its names are
+/// valid ([`discover_with`]). Before it reads and before it parses each
+/// file, the loader checks `cancellation`; once it is set, the load stops with [`Canceled`].
+///
+/// # Errors
+///
+/// [`Canceled`] if `cancellation` is set; otherwise the result of the load, with the errors of
+/// [`load`].
+pub fn load_with(
+    directory: &ProjectDirectory,
+    overlay: &Overlay,
+    cancellation: &CancellationFlag,
+) -> Result<Result<LoadedProject, LoadError>, Canceled> {
+    load_checked(directory, overlay, || {
+        if cancellation.is_canceled() {
+            Err(Canceled)
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// Loads the project in `directory` with `overlay`, calling `check` before reading and before
+/// parsing each file; an error of `check` stops the load.
+fn load_checked<E>(
+    directory: &ProjectDirectory,
+    overlay: &Overlay,
+    check: impl Fn() -> Result<(), E>,
+) -> Result<Result<LoadedProject, LoadError>, E> {
+    let discovery = match discover_with(directory, overlay) {
+        Ok(discovery) => discovery,
+        Err(error) => return Ok(Err(error)),
+    };
     let project_path = discovery.project_file();
-    let project_text = read(&project_path)?;
+    check()?;
+    let project_text = match read(directory, overlay, &project_path) {
+        Ok(text) => text,
+        Err(error) => return Ok(Err(error)),
+    };
     let mut modules = Vec::with_capacity(discovery.modules().len());
     for module in discovery.modules() {
-        let text = read(module.file())?;
-        modules.push((module.path().clone(), module.file().to_owned(), text));
+        check()?;
+        match read(directory, overlay, module.file()) {
+            Ok(text) => modules.push((module.path().clone(), module.file().to_owned(), text)),
+            Err(error) => return Ok(Err(error)),
+        }
     }
     assemble(
         &discovery,
         directory.directory_name().as_deref(),
         &project_text,
         modules,
+        &check,
     )
 }
 
@@ -258,12 +309,26 @@ pub fn load_in_memory(
         .file_name()
         .and_then(|name| name.to_str())
         .map(str::to_owned);
-    assemble(&discovery, suggested.as_deref(), project_text, modules)
+    match assemble(
+        &discovery,
+        suggested.as_deref(),
+        project_text,
+        modules,
+        &|| Ok::<(), Infallible>(()),
+    ) {
+        Ok(result) => result,
+        Err(never) => match never {},
+    }
 }
 
-/// Reads the file at `path` as UTF-8 text.
-fn read(path: &Path) -> Result<String, LoadError> {
-    let bytes = std::fs::read(path).map_err(|source| LoadError::ReadInput {
+/// Reads the file `path` of the project in `directory` (as the display names show it) as UTF-8
+/// text: from `overlay` if it holds the file, otherwise from disk.
+fn read(directory: &ProjectDirectory, overlay: &Overlay, path: &Path) -> Result<String, LoadError> {
+    let located = directory.locate(path);
+    if let Some(text) = overlay.get(&located) {
+        return Ok(text.to_owned());
+    }
+    let bytes = std::fs::read(&located).map_err(|source| LoadError::ReadInput {
         path: path.to_owned(),
         source,
     })?;
@@ -275,24 +340,46 @@ fn read(path: &Path) -> Result<String, LoadError> {
 
 /// Builds the loaded project of `discovery` from the text of `project.bs` and the paths, file
 /// paths and texts of the modules, in module-path order; `suggested_name` is the name that the
-/// help of a missing `project` declaration suggests.
-fn assemble(
+/// help of a missing `project` declaration suggests. `check` is called before each file is
+/// parsed; its error stops the load.
+fn assemble<E>(
     discovery: &Discovery,
     suggested_name: Option<&str>,
     project_text: &str,
     modules: Vec<(ModulePath, PathBuf, String)>,
-) -> Result<LoadedProject, LoadError> {
+    check: &impl Fn() -> Result<(), E>,
+) -> Result<Result<LoadedProject, LoadError>, E> {
     let mut sources = SourceMap::new();
     let project_path = discovery.project_file();
-    let project_file = sources.add(project_path.display().to_string(), project_text)?;
-    let project_parse =
-        backseat_syntax::parse_project_file(project_file, project_text, suggested_name)?;
+    check()?;
+    let parsed = sources
+        .add(project_path.display().to_string(), project_text)
+        .map_err(LoadError::from)
+        .and_then(|project_file| {
+            Ok(backseat_syntax::parse_project_file(
+                project_file,
+                project_text,
+                suggested_name,
+            )?)
+        });
+    let project_parse = match parsed {
+        Ok(parse) => parse,
+        Err(error) => return Ok(Err(error)),
+    };
+    let project_file = project_parse.file();
 
     let mut loaded = Vec::with_capacity(modules.len());
     let mut texts = Vec::with_capacity(modules.len());
     for (path, file_path, text) in modules {
-        let file = sources.add(file_path.display().to_string(), text.as_str())?;
-        let parse = backseat_syntax::parse(file, &text)?;
+        check()?;
+        let parsed = sources
+            .add(file_path.display().to_string(), text.as_str())
+            .map_err(LoadError::from)
+            .and_then(|file| Ok(backseat_syntax::parse(file, &text)?));
+        let parse = match parsed {
+            Ok(parse) => parse,
+            Err(error) => return Ok(Err(error)),
+        };
         loaded.push(LoadedModule {
             path,
             file_path,
@@ -300,11 +387,15 @@ fn assemble(
         });
         texts.push(text);
     }
-    let ast = backseat_ast::lower_project(
+    let lowered = backseat_ast::lower_project(
         loaded
             .iter()
             .map(|module| (module.path.clone(), &module.parse)),
-    )?;
+    );
+    let ast = match lowered {
+        Ok(ast) => ast,
+        Err(error) => return Ok(Err(error.into())),
+    };
 
     let mut input = Project::new(ast).with_project_diagnostics(project_parse.diagnostics().clone());
     if let Some(name) = project_parse.name()
@@ -324,7 +415,7 @@ fn assemble(
             module.parse.diagnostics().clone(),
         ));
     }
-    Ok(LoadedProject {
+    Ok(Ok(LoadedProject {
         input,
         files: ProjectFiles {
             directory: discovery.directory().clone(),
@@ -334,5 +425,5 @@ fn assemble(
             modules: loaded,
             diagnostics: discovery.diagnostics().to_vec(),
         },
-    })
+    }))
 }
