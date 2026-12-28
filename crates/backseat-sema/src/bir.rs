@@ -323,6 +323,17 @@ impl From<CapacityError> for BuildFailure {
     }
 }
 
+/// The BIR function ID under which evaluation units are validated: one below
+/// the IDs of the static functions of created types (`CREATED_BASE` of
+/// [`crate::instance`]), between the functions, numbered from 0, and the
+/// extern functions, numbered from `u32::MAX` down. It does not depend on
+/// the number of functions of the program, so an injected function does
+/// not change the validation of every unit (decision
+/// 0027-dependency-tracking-and-invalidation, §10). A program whose
+/// functions or extern functions would take it has too many functions
+/// ([`CapacityError::TooManyFunctions`]).
+const UNIT_ID: FuncId = FuncId::new(u32::MAX >> 1);
+
 /// The program table: the BIR function ID of every function and extern
 /// function of the program as it stands, and whether each ID is a function
 /// or an extern function (decision 0017-first-output-slice, §7). Their BIR
@@ -357,8 +368,8 @@ pub(crate) struct ProgramTable {
     /// The function or extern function of each BIR function ID of the
     /// program.
     entries: HashMap<FuncId, Callable>,
-    /// The ID under which evaluation units are validated, which names no
-    /// entry.
+    /// The ID under which evaluation units are validated, [`UNIT_ID`],
+    /// which names no entry.
     unit_id: FuncId,
     /// The IDs of the lowered static functions of created types in the BIR
     /// program, or `None` for the table of an analysis, which takes their
@@ -381,7 +392,6 @@ impl ProgramTable {
         let mut ids = HashMap::new();
         let mut entries = HashMap::new();
         let mut next: u32 = 0;
-        let mut unit_index: u32 = 0;
         // The first extern declaration of each C name, with its ID.
         let mut first_externs: HashMap<&str, (ExternFunctionId, FuncId)> = HashMap::new();
         // The callables in the order of the table: the declarations of the
@@ -417,25 +427,17 @@ impl ProgramTable {
                 // The table has no static functions of created types.
                 Callable::Function(_) | Callable::Extern(_) | Callable::Created(..) => next,
             };
-            if !by_arena_index || matches!(callable, Callable::Function(_)) {
-                unit_index = unit_index.max(
-                    index
-                        .checked_add(1)
-                        .ok_or(CapacityError::TooManyFunctions)?,
-                );
+            if index == UNIT_ID.index() {
+                return Err(CapacityError::TooManyFunctions.into());
             }
             next = next.checked_add(1).ok_or(CapacityError::TooManyFunctions)?;
             ids.insert(callable, FuncId::new(index));
             entries.insert(FuncId::new(index), callable);
         }
-        // The unit ID must name no extern function.
-        if ids.values().any(|id| id.index() == unit_index) {
-            return Err(CapacityError::TooManyFunctions.into());
-        }
         Ok(Self {
             ids,
             entries,
-            unit_id: FuncId::new(unit_index),
+            unit_id: UNIT_ID,
             lowered: None,
         })
     }
@@ -452,6 +454,9 @@ impl ProgramTable {
             u32::try_from(self.entries.len()).map_err(|_| CapacityError::TooManyFunctions)?;
         let mut lowered = HashMap::new();
         for &key in created {
+            if next == UNIT_ID.index() {
+                return Err(CapacityError::TooManyFunctions.into());
+            }
             lowered.insert(key, FuncId::new(next));
             next = next.checked_add(1).ok_or(CapacityError::TooManyFunctions)?;
         }
@@ -1906,6 +1911,20 @@ mod tests {
         let file = sources.add("test.bs", text).unwrap();
         let parse = backseat_syntax::parse(file, text).unwrap();
         Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone())
+    }
+
+    #[test]
+    fn units_are_validated_under_an_id_independent_of_the_number_of_functions() {
+        for text in [
+            "function main() ~> I32 { 0 }",
+            "function a() ~> I32 { 0 }\nextern function b() ~> I32;\n\
+             function c() ~> I32 { 0 }\nfunction main() ~> I32 { a() }",
+        ] {
+            let db = database(text);
+            let table = ProgramTable::collect(&db).unwrap();
+            assert_eq!(table.unit_id, UNIT_ID, "{text}");
+            assert!(table.entry(UNIT_ID).is_none(), "{text}");
+        }
     }
 
     /// The error of building the BIR of the first function of `text`,

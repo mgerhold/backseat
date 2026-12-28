@@ -27,8 +27,6 @@
 //! (owner preference 2 on #336) and reported after the last block unless
 //! the analysis of the constructed program reports them itself.
 
-use std::collections::HashSet;
-
 use backseat_ast::{ClassId, Expr, ExprId, FieldId, MemberId, NodeId, TypeExprId};
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
@@ -43,6 +41,7 @@ use crate::resolve::{check_type, node_span, with_primary};
 use crate::scheduler::Unit;
 use crate::scope::site_expr;
 use crate::tokens::{Sequence, SequenceToken};
+use crate::tracking::Key;
 use crate::ty::Type;
 use crate::walk::{ExprWalk, WalkEvent};
 
@@ -80,12 +79,19 @@ pub(super) fn fix(db: &Database, field: FieldId) -> Result<Type, Stop> {
         return Ok(Type::Error);
     }
     let construction = db.construction();
-    if let Some(record) = construction.field_record(field) {
+    // Without a record, the fixing below records it, and the requester
+    // reads the field's key after that event.
+    if construction.field_record(field).is_some()
+        && let Some(record) = db.field_record(field)
+    {
         return Ok(record.ty);
     }
     let state = db.evaluation_state();
     if let Some(index) = state.position(Activity::Fix(field)) {
         close_cycle(db, index);
+        // The error type of a fixing in progress depends on the run's
+        // context (decision 0027-dependency-tracking-and-invalidation, §6).
+        db.tracker().mark_context();
         return Ok(Type::Error);
     }
     let ast = db.program_now();
@@ -93,15 +99,7 @@ pub(super) fn fix(db: &Database, field: FieldId) -> Result<Type, Stop> {
         return Ok(Type::Error);
     };
     let id = state.push(Activity::Fix(field));
-    // The fixing is the boundary of the field's unit: after a request that
-    // constructed another module, it determines the type again (see
-    // [requests](super#requests-into-other-modules)).
-    let result = loop {
-        match determine(db, field, type_expr) {
-            Err(Stop::Restart) => {}
-            result => break result,
-        }
-    };
+    let result = determine(db, field, type_expr);
     state.pop(id);
     let (ty, diagnostics, kept, unit) = match result {
         Ok(determined) => determined,
@@ -193,7 +191,9 @@ type Fixing = (
 );
 
 /// Records `ty` with the diagnostics `fixing` as the fixed type of `field`
-/// and returns it.
+/// and returns it: the event changes the field's key (decision
+/// 0027-dependency-tracking-and-invalidation, §4), and the computation
+/// that requested the fixing reads the new record.
 fn record(db: &Database, field: FieldId, ty: Type, (diagnostics, kept, unit): Fixing) -> Type {
     let construction = db.construction();
     construction.record_field(
@@ -206,7 +206,8 @@ fn record(db: &Database, field: FieldId, ty: Type, (diagnostics, kept, unit): Fi
             point: construction.point(),
         },
     );
-    ty
+    db.tracker().change(Key::Field(field));
+    db.field_record(field).map_or(ty, |record| record.ty)
 }
 
 /// Determines the type of the field `field` with the type position
@@ -222,35 +223,25 @@ fn determine(db: &Database, field: FieldId, type_expr: TypeExprId) -> Result<Det
             fix(db, earlier)?;
         }
     }
-    let state = db.evaluation_state();
-    let functions: HashSet<_> = state.built_functions().into_iter().collect();
-    let reported = state.diagnostics().len();
-    let ast = db.program_now();
-    let mut own = Vec::new();
-    let mut unit = None;
-    let ty = if site_expr(ast, type_expr).is_some() {
-        let site = EvaluationSite::Type(type_expr);
-        let memo = evaluate(db, site)?;
-        own.extend_from_slice(db.type_position_checks(type_expr));
-        unit = memo.unit;
-        match memo.result {
-            Ok(Value::Type(handle)) => db.type_for_handle(handle).unwrap_or(Type::Error),
-            Ok(_)
-            | Err(
-                EvaluationFailure::NotPerformed
-                | EvaluationFailure::Failed
-                | EvaluationFailure::Internal(_),
-            ) => Type::Error,
+    // What the fixing reads is its own: the code it requested, from which
+    // its kept diagnostics come (decision
+    // 0027-dependency-tracking-and-invalidation, §9).
+    let tracker = db.tracker();
+    let (resolved, captured) = tracker.capture(|| resolve(db, type_expr));
+    let (ty, mut own, unit) = match resolved {
+        Ok(resolved) => resolved,
+        Err(stop) => {
+            tracker.pass_on(captured);
+            return Err(stop);
         }
-    } else {
-        check_type(db, type_expr, &mut own);
-        db.resolve_type_name(type_expr)
-            .and_then(|(_, definition)| definition?.as_type())
-            .unwrap_or(Type::Error)
     };
+    let read = super::read_results(db, &captured.record, &captured.diagnostics);
+    // The requester of the fixing reads what the fixing read, as if it had
+    // requested it itself.
+    tracker.pass_on(captured);
     let span = node_span(db, type_expr.into());
     let mut kept = Vec::new();
-    for diagnostic in state.diagnostics().into_iter().skip(reported) {
+    for diagnostic in read.diagnostics {
         // The failure of the site itself: its primary label lies within the
         // type position, or the type position is its site label.
         let within = span.is_some_and(|span| {
@@ -268,11 +259,10 @@ fn determine(db: &Database, field: FieldId, type_expr: TypeExprId) -> Result<Det
             kept.push(diagnostic);
         }
     }
-    let mut built = state.built_functions();
-    built.retain(|function| !functions.contains(function));
+    let mut built = read.functions;
     built.sort_unstable();
     for function in built {
-        for diagnostic in db.own_check_diagnostics(function) {
+        for diagnostic in db.own_check_diagnostics(function).iter() {
             if diagnostic.severity() == backseat_diagnostics::Severity::Error
                 && !kept.contains(diagnostic)
             {
@@ -281,6 +271,48 @@ fn determine(db: &Database, field: FieldId, type_expr: TypeExprId) -> Result<Det
         }
     }
     Ok((ty, own, kept, unit))
+}
+
+/// What [`resolve`] found: the type, the diagnostics of its check and the
+/// evaluation unit of a site.
+type Resolved = (
+    Type,
+    Vec<Diagnostic>,
+    Option<std::rc::Rc<backseat_ir::Function>>,
+);
+
+/// Resolves the name or evaluates the site of the field type position
+/// `type_expr`: the type, the diagnostics of its check, and the evaluation
+/// unit of a site.
+///
+/// # Errors
+///
+/// Returns the [`Stop`] of an evaluation that is canceled or deferred.
+fn resolve(db: &Database, type_expr: TypeExprId) -> Result<Resolved, Stop> {
+    let ast = db.program_now();
+    let mut own = Vec::new();
+    let mut unit = None;
+    let ty = if site_expr(ast, type_expr).is_some() {
+        let site = EvaluationSite::Type(type_expr);
+        let memo = evaluate(db, site)?;
+        own.extend_from_slice(&db.type_position_checks(type_expr));
+        unit = memo.unit;
+        match memo.result {
+            Ok(Value::Type(handle)) => db.type_for_handle(handle).unwrap_or(Type::Error),
+            Ok(_)
+            | Err(
+                EvaluationFailure::NotPerformed
+                | EvaluationFailure::Failed
+                | EvaluationFailure::Internal(_),
+            ) => Type::Error,
+        }
+    } else {
+        check_type(db, type_expr, &mut own);
+        db.resolve_type_name(type_expr)
+            .and_then(|(_, definition)| definition?.as_type())
+            .unwrap_or(Type::Error)
+    };
+    Ok((ty, own, unit))
 }
 
 /// Whether `outer` contains `inner`.
@@ -553,6 +585,6 @@ pub(crate) fn out_of_range(rejection: &Rejection) -> Option<Diagnostic> {
 pub(super) const fn stop_error(stop: &Stop) -> HostError {
     match stop {
         Stop::Canceled => HostError::Canceled,
-        Stop::Deferred(_) | Stop::Restart => HostError::Abandoned,
+        Stop::Deferred(_) => HostError::Abandoned,
     }
 }

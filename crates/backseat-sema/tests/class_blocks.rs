@@ -243,9 +243,11 @@ fn a_field_type_that_needs_a_function_written_after_the_block_keeps_its_diagnost
 
 #[test]
 fn a_field_type_diagnostic_that_a_block_kept_is_reported_once() {
-    // Regression test for #375: the `E0005` of `y`'s type is both kept by the block and a
-    // diagnostic of fixing `y`; it is reported once, as the kept one with its label. The `E0005`
-    // in `f`'s return type has the same code at another place and stays.
+    // Regression test for #375: the `E0005` of `y`'s type is reported once. The block does not
+    // request `y`'s type, which its walk step fixed before the block runs, so the diagnostic is
+    // the field's own, without the block's label (decision
+    // 0027-dependency-tracking-and-invalidation, §9, amended on #408). The `E0005` in `f`'s
+    // return type has the same code at another place and stays.
     let analyzed = Analyzed::new(
         "function Make(n: I32) ~> Type { I32 }\n\
          class C {\n    x: I32;\n    y: Make(x);\n    function helper() ~> I32 { 1 }\n    \
@@ -265,16 +267,7 @@ fn a_field_type_diagnostic_that_a_block_kept_is_reported_once() {
     assert_eq!(
         places,
         [
-            (
-                "E0005",
-                (
-                    (4, 13),
-                    vec![(
-                        (7, 5),
-                        "needed when this compile-time block runs".to_owned()
-                    )]
-                )
-            ),
+            ("E0005", ((4, 13), vec![])),
             ("E0005", ((6, 26), vec![])),
             ("E0005", ((7, 16), vec![])),
         ]

@@ -305,6 +305,22 @@ impl Compilation {
         self.diagnostics = OnceCell::new();
     }
 
+    /// Restores conservative invalidation if `conservative`: every event of the construction
+    /// discards every derived result of the construction (decision
+    /// 0027-dependency-tracking-and-invalidation, §13;
+    /// `backseat_sema::Database::set_conservative_invalidation`). Like a new execution policy,
+    /// it starts a new revision.
+    ///
+    /// Dependency tracking is not observable, so both modes give the same diagnostics, dumps and
+    /// results; the differential test `conservative` of this crate checks that over every
+    /// fixture and example. The option is that test's safety net and not part of the
+    /// interface: neither the command-line interface nor the language server sets it.
+    #[doc(hidden)]
+    pub fn set_conservative_invalidation(&mut self, conservative: bool) {
+        self.database.set_conservative_invalidation(conservative);
+        self.diagnostics = OnceCell::new();
+    }
+
     /// The path of the source file, as given to [`load`](Self::load), or the project
     /// directory as reached from the argument (empty for the current directory).
     #[must_use]

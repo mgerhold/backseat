@@ -795,7 +795,7 @@ pub(crate) fn fields_of_node(db: &Database, node: Node) -> Vec<(FieldId, Type)> 
         Node::Declared(class) => db
             .fields_now(class)
             .iter()
-            .filter_map(|&field| Some((field, db.construction().field_record(field)?.ty)))
+            .filter_map(|&field| Some((field, db.field_record(field)?.ty)))
             .collect(),
         Node::Anonymous(handle) => db
             .creations()
