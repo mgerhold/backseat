@@ -11,7 +11,7 @@ use gen_lsp_types::{self as lsp, Notification as _, Request as _};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use serde_json::{Value, json};
 
-use crate::position::PositionEncoding;
+use crate::position::{PositionEncoding, PositionMapper};
 use crate::{ExitStatus, ServerError, convert, uri};
 
 /// Method of the `initialize` request.
@@ -22,6 +22,8 @@ const SHUTDOWN: &str = lsp::ShutdownRequest::METHOD.as_str();
 const DOCUMENT_SYMBOL: &str = lsp::DocumentSymbolRequest::METHOD.as_str();
 /// Method of the `textDocument/formatting` request.
 const FORMATTING: &str = lsp::DocumentFormattingRequest::METHOD.as_str();
+/// Method of the `textDocument/codeAction` request.
+const CODE_ACTION: &str = lsp::CodeActionRequest::METHOD.as_str();
 /// Method of the `exit` notification.
 const EXIT: &str = lsp::ExitNotification::METHOD.as_str();
 /// Method of the `textDocument/didOpen` notification.
@@ -170,7 +172,8 @@ impl<'a> Server<'a> {
                 Output::Answer { request, answer } => {
                     // A request that the client canceled is already answered.
                     if let Some(id) = self.pending.remove(&request) {
-                        self.respond(Response::new_ok(id, answer_value(answer.as_ref())))?;
+                        let value = answer_value(answer.as_ref(), self.encoding);
+                        self.respond(Response::new_ok(id, value))?;
                     }
                 }
                 Output::Log(message) => self.log_message(message)?,
@@ -182,13 +185,6 @@ impl<'a> Server<'a> {
     /// Sends `query` for the document `id` to its project's worker, which
     /// answers the request `request` later; without a project, answers
     /// `null` at once.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the semantic requests come with hover and go-to-definition (#410, #411)"
-        )
-    )]
     fn semantic_request(
         &mut self,
         request: RequestId,
@@ -228,6 +224,7 @@ impl<'a> Server<'a> {
             (Phase::Running, DOCUMENT_SYMBOL) => self.document_symbol(request),
             (Phase::Running, FORMATTING) => self.formatting(request),
             (Phase::Running, PROJECT) => self.project(request),
+            (Phase::Running, CODE_ACTION) => self.code_action(request),
             #[cfg(test)]
             (Phase::Running, MODULE_PATHS) => {
                 let id = DocumentId::new(document_uri(&request.params).unwrap_or_default());
@@ -404,6 +401,13 @@ impl<'a> Server<'a> {
                 ),
                 document_symbol_provider: Some(true.into()),
                 document_formatting_provider: Some(true.into()),
+                code_action_provider: Some(
+                    lsp::CodeActionOptions {
+                        code_action_kinds: Some(vec![lsp::CodeActionKind::QuickFix]),
+                        ..lsp::CodeActionOptions::default()
+                    }
+                    .into(),
+                ),
                 ..lsp::ServerCapabilities::default()
             },
             server_info: Some(lsp::ServerInfo {
@@ -460,6 +464,39 @@ impl<'a> Server<'a> {
         };
         let result: <lsp::DocumentFormattingRequest as lsp::Request>::Result = Some(edits);
         self.respond(Response::new_ok(request.id, result))
+    }
+
+    /// Answers `textDocument/codeAction` (decision 0028 §10, §12) from the
+    /// worker of the document's project: one quick fix per distinct
+    /// suggestion of the diagnostics whose primary range intersects the
+    /// requested range (owner answers 2 and 3 on #411). The range is
+    /// converted with the document's current text, which the analysis that
+    /// answers has read. The answer is an empty list if `context.only`
+    /// excludes `quickfix` or the document is not open, and `null` if it
+    /// belongs to no analyzed project.
+    fn code_action(&mut self, request: Request) -> Result<(), ServerError> {
+        let Some(params) = self.request_params::<lsp::CodeActionRequest>(&request)? else {
+            return Ok(());
+        };
+        let id = DocumentId::new(params.text_document.uri.0);
+        let wanted = params.context.only.as_deref().is_none_or(|only| {
+            only.iter().any(|kind| {
+                let kind = String::from(kind.clone());
+                kind.is_empty() || kind == "quickfix"
+            })
+        });
+        // The store's only error for a query is `NotOpen`.
+        let range = match self.workspace.document(&id) {
+            Ok(document) if wanted => {
+                PositionMapper::new(document.text(), self.encoding).text_range(params.range)
+            }
+            _ => return self.respond(Response::new_ok(request.id, Vec::<Value>::new())),
+        };
+        let query = Query::QuickFixes {
+            document: id.clone(),
+            range,
+        };
+        self.semantic_request(request.id, &id, query)
     }
 
     /// Opens a document, publishes its syntax diagnostics and starts the
@@ -619,19 +656,14 @@ fn document_uri(params: &Value) -> Option<&str> {
     params.get("textDocument")?.get("uri")?.as_str()
 }
 
-/// The result of a semantic request: the answer, or `null` without one.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::missing_const_for_fn,
-        reason = "the answers of hover and go-to-definition come with #410 and #411"
-    )
-)]
-fn answer_value(answer: Option<&Answer>) -> Value {
+/// The result of a semantic request, with positions in `encoding`: the
+/// answer, or `null` without one.
+fn answer_value(answer: Option<&Answer>, encoding: PositionEncoding) -> Value {
     match answer {
+        Some(Answer::QuickFixes(fixes)) => json!(convert::code_actions(fixes, encoding)),
         #[cfg(test)]
         Some(Answer::ModulePaths(paths)) => json!(paths),
-        // The answers of hover and go-to-definition come with #410 and #411.
+        // `Answer` is non-exhaustive.
         _ => Value::Null,
     }
 }

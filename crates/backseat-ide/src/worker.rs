@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use backseat_base::SourceMap;
+use backseat_base::{FileId, SourceMap, TextRange};
 use backseat_diagnostics::Diagnostic;
 use backseat_project::{LoadError, LoadedProject, Overlay, PROJECT_FILE_NAME, ProjectDirectory};
 use backseat_sema::{CancellationFlag, Database, ExecutionPolicy, Frontend};
@@ -17,6 +17,7 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use crate::document::{DocumentId, DocumentVersion};
 use crate::project::{Membership, ProjectId};
 use crate::publish::{AnalyzedFile, FileName, Publication, place, text_of};
+use crate::quick_fix::{QuickFix, quick_fixes};
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) use crate::testing::{Hooks, PausePoint};
 
@@ -52,11 +53,18 @@ impl Hooks {
 
 /// A semantic request of a project, answered by its worker from the database of an analysis.
 ///
-/// Hover and go-to-definition come with later tasks (#410, #411); in tests, the module paths of
-/// the analysis can be requested.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// In tests, the module paths of the analysis can be requested too.
+#[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Query {
+    /// The quick fixes of the diagnostics whose primary label lies in the open `document` and
+    /// intersects the byte range `range` of its text (decision 0028 §10).
+    QuickFixes {
+        /// The document.
+        document: DocumentId,
+        /// The byte range; an empty range at the cursor matches the diagnostics that touch it.
+        range: TextRange,
+    },
     /// The module paths of the analyzed project, in module-path order (tests only).
     #[cfg(any(test, feature = "test-hooks"))]
     ModulePaths,
@@ -66,6 +74,8 @@ pub enum Query {
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Answer {
+    /// The quick fixes, one per distinct title and edits (owner answer 2 on #411).
+    QuickFixes(Vec<QuickFix>),
     /// The module paths of the analyzed project (tests only).
     #[cfg(any(test, feature = "test-hooks"))]
     ModulePaths(Vec<String>),
@@ -191,16 +201,24 @@ impl Worker {
 /// The name of every worker thread, by which the language server recognizes them.
 pub const WORKER_THREAD_NAME: &str = "backseat-analysis";
 
+/// A completed analysis, which answers the requests: its database and its files.
+struct Analysis {
+    /// The database.
+    database: Database,
+    /// The files of the analysis with their names, versions and texts.
+    files: Vec<(FileId, AnalyzedFile)>,
+}
+
 /// The result of one analysis.
 enum Outcome {
-    /// The analysis completed with its publications, logs and the database for requests.
+    /// The analysis completed with its publications, logs and the analysis for requests.
     Completed {
         /// The diagnostics to publish.
         publications: Vec<Publication>,
         /// Problems for the client's log.
         logs: Vec<String>,
-        /// The database, if the project could be loaded.
-        database: Option<Box<Database>>,
+        /// The analysis, if the project could be loaded.
+        analysis: Option<Box<Analysis>>,
     },
     /// The analysis was canceled; it publishes nothing.
     Canceled,
@@ -210,7 +228,7 @@ enum Outcome {
 /// completed analysis and stops on `Stop` or when the main loop is gone.
 fn run(project: &ProjectId, inbox: &Receiver<Command>, events: &Sender<Event>, hooks: &Hooks) {
     let mut next: Option<Snapshot> = None;
-    let mut database: Option<Box<Database>> = None;
+    let mut analysis: Option<Box<Analysis>> = None;
     let mut waiting: Vec<(RequestToken, Query)> = Vec::new();
     // Whether the last analysis that ended panicked.
     let mut failed = false;
@@ -233,8 +251,8 @@ fn run(project: &ProjectId, inbox: &Receiver<Command>, events: &Sender<Event>, h
                 waiting.push((token, query));
                 // Without a newer snapshot, the last analysis answers: from its database, or
                 // with nothing if it panicked.
-                if next.is_none() && (database.is_some() || failed) {
-                    answer_all(&mut waiting, database.as_deref(), events);
+                if next.is_none() && (analysis.is_some() || failed) {
+                    answer_all(&mut waiting, analysis.as_deref(), events);
                 }
                 continue;
             }
@@ -256,9 +274,9 @@ fn run(project: &ProjectId, inbox: &Receiver<Command>, events: &Sender<Event>, h
             Ok(Outcome::Completed {
                 publications,
                 logs,
-                database: analyzed,
+                analysis: analyzed,
             }) => {
-                database = analyzed;
+                analysis = analyzed;
                 EventKind::Completed {
                     project: project.clone(),
                     analysis: snapshot.analysis,
@@ -267,7 +285,7 @@ fn run(project: &ProjectId, inbox: &Receiver<Command>, events: &Sender<Event>, h
                 }
             }
             Err(payload) => {
-                database = None;
+                analysis = None;
                 EventKind::Failed {
                     project: project.clone(),
                     analysis: snapshot.analysis,
@@ -279,35 +297,35 @@ fn run(project: &ProjectId, inbox: &Receiver<Command>, events: &Sender<Event>, h
         if events.send(Event(event)).is_err() {
             return;
         }
-        answer_all(&mut waiting, database.as_deref(), events);
+        answer_all(&mut waiting, analysis.as_deref(), events);
     }
 }
 
-/// Answers every waiting request from `database`, or with `None` without one.
+/// Answers every waiting request from `analysis`, or with `None` without one.
 fn answer_all(
     waiting: &mut Vec<(RequestToken, Query)>,
-    database: Option<&Database>,
+    analysis: Option<&Analysis>,
     events: &Sender<Event>,
 ) {
     for (request, query) in waiting.drain(..) {
-        let answer = database.map(|database| answer(database, query));
+        let answer = analysis.map(|analysis| answer(analysis, query));
         // A main loop that is gone needs no answers.
         let _ = events.send(Event(EventKind::Answered { request, answer }));
     }
 }
 
-/// The answer to `query` from `database`.
-#[cfg_attr(
-    not(any(test, feature = "test-hooks")),
-    expect(
-        clippy::missing_const_for_fn,
-        reason = "the requests come with hover and go-to-definition (#410, #411)"
-    )
-)]
-fn answer(database: &Database, query: Query) -> Answer {
-    #[cfg(not(any(test, feature = "test-hooks")))]
-    let _ = database;
+/// The answer to `query` from `analysis`.
+fn answer(analysis: &Analysis, query: Query) -> Answer {
+    let database = &analysis.database;
     match query {
+        // The analysis completed, so its diagnostics are computed; a canceled flag finds no
+        // fixes.
+        Query::QuickFixes { document, range } => Answer::QuickFixes(
+            database
+                .diagnostics()
+                .map(|diagnostics| quick_fixes(diagnostics, &analysis.files, &document, range))
+                .unwrap_or_default(),
+        ),
         #[cfg(any(test, feature = "test-hooks"))]
         Query::ModulePaths => Answer::ModulePaths(
             database
@@ -417,7 +435,7 @@ fn analyze_project(
     Outcome::Completed {
         publications: place(&files, fallback, &diagnostics),
         logs: Vec::new(),
-        database: Some(Box::new(database)),
+        analysis: Some(Box::new(Analysis { database, files })),
     }
 }
 
@@ -427,7 +445,7 @@ fn analyzed_files(
     directory: &Path,
     loaded: &LoadedProject,
     open: impl Fn(&Path) -> (FileName, Option<DocumentVersion>),
-) -> Vec<(backseat_base::FileId, AnalyzedFile)> {
+) -> Vec<(FileId, AnalyzedFile)> {
     let files = loaded.files();
     let sources = files.sources();
     let own_project = Membership::Project {
@@ -490,7 +508,7 @@ fn load_failure(
             "cannot load {subject}: [{}] {error}",
             error.code().as_str()
         )],
-        database: None,
+        analysis: None,
     }
 }
 
@@ -560,6 +578,9 @@ fn analyze_single_file(document: &OpenFile, flag: &CancellationFlag, hooks: &Hoo
     Outcome::Completed {
         publications,
         logs: Vec::new(),
-        database: Some(Box::new(database)),
+        analysis: Some(Box::new(Analysis {
+            database,
+            files: files.into(),
+        })),
     }
 }

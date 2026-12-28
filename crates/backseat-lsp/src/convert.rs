@@ -2,7 +2,9 @@
 
 use backseat_base::{TextRange, TextSize};
 use backseat_diagnostics::Severity;
-use backseat_ide::{Document, DocumentSymbol, FileDiagnostic, FileName, Publication, SymbolKind};
+use backseat_ide::{
+    Document, DocumentSymbol, FileDiagnostic, FileName, Publication, QuickFix, SymbolKind,
+};
 use gen_lsp_types as lsp;
 
 use crate::position::{PositionEncoding, PositionMapper};
@@ -157,6 +159,64 @@ const fn symbol_kind(kind: SymbolKind) -> lsp::SymbolKind {
         // function until it gets its own arm.
         SymbolKind::Function | _ => lsp::SymbolKind::Function,
     }
+}
+
+/// The code actions of `fixes` (decision 0028 §10, §12), with positions in `encoding`: each
+/// of kind `quickfix`, titled with the fix's title, not preferred, with the diagnostics that it
+/// fixes and a workspace edit of versioned document changes, so that the client rejects the
+/// edit if a document has changed since the analysis.
+pub(crate) fn code_actions(fixes: &[QuickFix], encoding: PositionEncoding) -> Vec<lsp::CodeAction> {
+    fixes
+        .iter()
+        .map(|fix| {
+            let mapper = PositionMapper::new(fix.text(), encoding);
+            let diagnostics = fix
+                .diagnostics()
+                .iter()
+                .map(|diagnostic| convert_diagnostic(diagnostic, &mapper, encoding))
+                .collect();
+            let changes = fix
+                .edits()
+                .iter()
+                .map(|file| {
+                    let mapper = PositionMapper::new(file.text(), encoding);
+                    let edits = file
+                        .edits()
+                        .iter()
+                        .map(|edit| {
+                            lsp::TextEdit {
+                                range: mapper.range(edit.range()),
+                                new_text: edit.new_text().to_owned(),
+                            }
+                            .into()
+                        })
+                        .collect();
+                    lsp::TextDocumentEdit {
+                        text_document: lsp::OptionalVersionedTextDocumentIdentifier {
+                            version: file.version().map(backseat_ide::DocumentVersion::get),
+                            text_document_identifier: lsp::TextDocumentIdentifier {
+                                uri: file_uri(file.file()),
+                            },
+                        },
+                        edits,
+                    }
+                    .into()
+                })
+                .collect();
+            lsp::CodeAction {
+                title: fix.title().to_owned(),
+                kind: Some(lsp::CodeActionKind::QuickFix),
+                diagnostics: Some(diagnostics),
+                // None is preferred, also with a single exporting module (owner Q14).
+                is_preferred: Some(false),
+                edit: Some(lsp::WorkspaceEdit {
+                    document_changes: Some(changes),
+                    ..lsp::WorkspaceEdit::default()
+                }),
+                ..lsp::CodeAction::default()
+            }
+        })
+        .collect()
 }
 
 /// The edit that replaces the whole text of `document` by `new_text`, with

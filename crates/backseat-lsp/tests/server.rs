@@ -257,6 +257,7 @@ fn initialize_announces_the_capabilities() {
                 "textDocumentSync": { "openClose": true, "change": 1 },
                 "documentSymbolProvider": true,
                 "documentFormattingProvider": true,
+                "codeActionProvider": { "codeActionKinds": ["quickfix"] },
             },
             "serverInfo": { "name": "backseat", "version": env!("CARGO_PKG_VERSION") },
         })

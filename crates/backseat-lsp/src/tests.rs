@@ -404,6 +404,14 @@ fn a_request_waiting_when_its_worker_stops_is_answered_with_null() {
     let main_uri = file_uri(&main);
     let id = client.send_request(MODULE_PATHS, json!({ "textDocument": { "uri": main_uri } }));
     client.close(&main);
+    // The main loop handles messages in order: once it has answered a later request, it has
+    // closed the document and stopped the worker. Resuming earlier would race with the close
+    // and let the analysis complete and answer.
+    let barrier = client.request(
+        "backseat/project",
+        json!({ "textDocument": { "uri": main_uri } }),
+    );
+    assert!(barrier.response_result.is_ok());
     client.hooks.resume();
     assert_eq!(client.response(&id).response_result.unwrap(), Value::Null);
     // A document in no analyzed project gets `null` at once.
@@ -437,6 +445,12 @@ fn syntax_services_are_answered_during_a_paused_analysis() {
     // An edit during the pause cancels the analysis: nothing is published for version 1
     // but its syntax diagnostics.
     client.change(&main, "function main() ~> I32 {\n    y\n}\n", 2);
+    // Resume only once the main loop has handled the change (it answers in order).
+    let barrier = client.request(
+        "backseat/project",
+        json!({ "textDocument": { "uri": main_uri } }),
+    );
+    assert!(barrier.response_result.is_ok());
     client.hooks.resume();
     assert_eq!(client.diagnostics(&main_uri)["version"], 1);
     assert_eq!(client.diagnostics(&main_uri)["version"], 2);
@@ -607,5 +621,110 @@ fn an_untitled_document_is_analyzed_as_a_single_file() {
         json!({ "uri": uri, "diagnostics": [] })
     );
     assert!(client.quiet());
+    assert_eq!(client.shutdown_and_exit(), ExitStatus::Success);
+}
+
+/// Requests the code actions of `path` at `range` with the kinds `only`, if given.
+fn code_actions(client: &mut Client, path: &Path, range: &Value, only: Option<&[&str]>) -> Value {
+    let mut context = json!({ "diagnostics": [] });
+    if let Some(only) = only {
+        context["only"] = json!(only);
+    }
+    let response = client.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": file_uri(path) },
+            "range": range,
+            "context": context,
+        }),
+    );
+    response.response_result.unwrap()
+}
+
+#[test]
+fn code_actions_offer_the_quick_fixes_that_add_imports() {
+    let root = demo();
+    let point = "export class Point {\n    x: I32;\n}\n";
+    write(&root, "demo/src/shapes.bs", point);
+    let census_text = "export function count() ~> I32 {\n    Point::fields()\n}\n\nfunction \
+                       twice() ~> I32 {\n    Point::fields()\n}\n";
+    let census = write(&root, "demo/src/census.bs", census_text);
+    let census_uri = file_uri(&census);
+    let mut client = Client::initialized(&json!({}));
+    client.open(&census, census_text, 4);
+    // The syntax diagnostics, then the full set with both `E0006` (unknown type `Point`).
+    client.diagnostics(&census_uri);
+    let published = client.diagnostics(&census_uri);
+    let first = published["diagnostics"][0].clone();
+    assert_eq!(first["code"], "E0006");
+    let fix = |diagnostics: Value, version: i32| {
+        json!([{
+            "title": "import `Point` from `shapes`",
+            "kind": "quickfix",
+            "diagnostics": diagnostics,
+            "isPreferred": false,
+            "edit": { "documentChanges": [{
+                "textDocument": { "uri": census_uri, "version": version },
+                "edits": [{ "range": range((0, 0), (0, 0)), "newText": "import shapes::Point;\n\n" }],
+            }] },
+        }])
+    };
+
+    // At the cursor on `Point` (2:5), with the published diagnostic.
+    let at = range((1, 6), (1, 6));
+    assert_eq!(
+        code_actions(&mut client, &census, &at, None),
+        fix(json!([first]), 4)
+    );
+    assert_eq!(
+        code_actions(&mut client, &census, &at, Some(&["quickfix"])),
+        fix(json!([first]), 4)
+    );
+    // Over the whole file: one action for both diagnostics (owner answer 2 on #411).
+    assert_eq!(
+        code_actions(&mut client, &census, &range((0, 0), (7, 0)), None),
+        fix(published["diagnostics"].clone(), 4)
+    );
+    // Not at a diagnostic, or not the kind asked for.
+    assert_eq!(
+        code_actions(&mut client, &census, &range((0, 0), (0, 3)), None),
+        json!([])
+    );
+    assert_eq!(
+        code_actions(&mut client, &census, &at, Some(&["refactor"])),
+        json!([])
+    );
+
+    // After a change, the answer comes from the new analysis, with its version.
+    let changed = format!("\n{census_text}");
+    client.change(&census, &changed, 5);
+    let actions = code_actions(&mut client, &census, &range((2, 6), (2, 6)), None);
+    assert_eq!(
+        actions[0]["edit"]["documentChanges"][0]["textDocument"]["version"],
+        5
+    );
+    assert_eq!(
+        actions[0]["diagnostics"][0]["range"]["start"],
+        json!({ "line": 2, "character": 4 })
+    );
+
+    // A document that is not open has no actions; one without an analyzed project gets `null`.
+    let main = root.path().join("demo/src/main.bs");
+    assert_eq!(
+        code_actions(&mut client, &main, &range((0, 0), (0, 0)), None),
+        json!([])
+    );
+    let notes = write(&root, "demo/notes.bs", "function f() {}\n");
+    client.open(&notes, "function f() {}\n", 1);
+    assert_eq!(
+        code_actions(&mut client, &notes, &range((0, 0), (0, 0)), None),
+        Value::Null
+    );
+    // Invalid parameters.
+    let response = client.request("textDocument/codeAction", json!({ "range": 1 }));
+    assert_eq!(
+        response.response_result.err().map(|error| error.code),
+        Some(ErrorCode::InvalidParams as i32)
+    );
     assert_eq!(client.shutdown_and_exit(), ExitStatus::Success);
 }

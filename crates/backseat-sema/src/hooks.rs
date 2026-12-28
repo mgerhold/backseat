@@ -953,7 +953,9 @@ pub(crate) fn with_tokens_note(
         rebuilt = rebuilt.with_note(note.clone());
     }
     rebuilt = rebuilt.with_note(note);
-    // The fix belongs in the literal: the import help does not apply.
+    // The fix belongs in the literal: the import help does not apply, and
+    // neither do the suggestions that add the import (decision
+    // 0028-ide-semantic-services, §10), which are not copied.
     for help in diagnostic.help() {
         if !help.starts_with("import it: ") {
             rebuilt = rebuilt.with_help(help.clone());
