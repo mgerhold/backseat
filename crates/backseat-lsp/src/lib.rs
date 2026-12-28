@@ -11,8 +11,10 @@
 //!
 //! # Lifecycle
 //!
-//! The server writes its own main loop and handles every message on it, in
-//! the order of arrival:
+//! The server writes its own main loop. It waits on the client connection
+//! and on the results of the analysis workers of `backseat-ide` together,
+//! and handles every message and result on the main loop, in the order of
+//! arrival:
 //!
 //! - **`initialize`** negotiates the position encoding and announces the
 //!   capabilities: the negotiated `positionEncoding`, full document
@@ -20,16 +22,24 @@
 //!   and document formatting. Before it, requests are answered with `ServerNotInitialized`
 //!   and notifications other than `exit` are dropped; a second
 //!   `initialize` is answered with `InvalidRequest`.
-//! - **`initialized`** is accepted and needs no action.
+//! - **`initialized`** registers the file watchers with a
+//!   `client/registerCapability` request (registration id
+//!   `backseat/watchedFiles`, globs `**/*.bs` and `**/src/**`) if the client
+//!   announced dynamic registration of `workspace/didChangeWatchedFiles`
+//!   (decision 0028 §5). The client's response is accepted; an error
+//!   response is logged.
 //! - **`shutdown`** is answered with `null`; afterwards, requests are
 //!   answered with `InvalidRequest` and notifications other than `exit` are
 //!   dropped.
 //! - **`exit`** ends the main loop with [`ExitStatus::Success`] after
 //!   `shutdown` and with [`ExitStatus::Failure`] otherwise, as the protocol
 //!   specifies.
+//! - **`$/cancelRequest`** answers a request that waits for an analysis
+//!   worker with `RequestCanceled`; the analysis goes on (decision 0028 §4).
+//!   Requests answered on the main loop are answered before the next message
+//!   is read, so their cancellation is ignored.
 //! - **Unknown requests** are answered with `MethodNotFound`; unknown
-//!   notifications, `$/cancelRequest` included, are ignored (every request
-//!   is answered before the next message is read).
+//!   notifications are ignored.
 //!
 //! If the client closes the connection without `exit`, the server stops
 //! with [`ServerError::Disconnected`].
@@ -38,37 +48,63 @@
 //!
 //! Documents are identified by their URI string, unchanged
 //! ([`DocumentId`](backseat_ide::DocumentId)), and their LSP versions are
-//! the document versions.
+//! the document versions. The server passes them to the semantic workspace
+//! of `backseat-ide` ([`Workspace`](backseat_ide::Workspace), decision
+//! 0028 §1–§7), which finds the project of each `file:` document by its
+//! path: the server converts `file:` URIs to paths and back itself
+//! (percent-decoding and -encoding of the path). A document with another
+//! scheme, such as `untitled:`, has no path and is analyzed as a single
+//! file.
 //!
-//! - `textDocument/didOpen` opens the document, analyzes it and publishes
-//!   its syntax diagnostics with the document version.
+//! - `textDocument/didOpen` opens the document and publishes its syntax
+//!   diagnostics with the document version at once; the analysis of its
+//!   project (or single file) starts on a worker thread.
 //! - `textDocument/didChange` replaces the text with the last content
-//!   change, which carries the full text, and publishes the new
-//!   diagnostics. A change with a range (incremental synchronization) is
-//!   ignored.
-//! - `textDocument/didClose` closes the document and publishes an empty
-//!   list, which clears its diagnostics in the editor.
+//!   change, which carries the full text, publishes the new syntax
+//!   diagnostics and cancels and restarts the analysis. A change with a
+//!   range (incremental synchronization) is ignored.
+//! - `textDocument/didClose` closes the document. When the last open
+//!   document of a project closes, the diagnostics of all its files are
+//!   cleared with empty lists and its worker stops; otherwise the project
+//!   is analyzed again, with the file read from disk.
+//! - `workspace/didChangeWatchedFiles` finds the project of every open
+//!   document again and analyzes every project again below whose directory
+//!   a file changed; changes of open documents are ignored.
+//! - When an analysis completes, the server publishes the **full set** of
+//!   diagnostics for every file of the project, syntax and semantic, with
+//!   an empty list for every file whose diagnostics are gone, and with the
+//!   version of the analyzed text for open documents. A canceled analysis
+//!   publishes nothing.
+//! - A document inside a project directory but outside its `src/` gets
+//!   syntax diagnostics only.
 //!
 //! **Project files** (decision 0025, §19): a document whose URI is a
 //! `file:` URI of a file named `project.bs` is opened as a project file
-//! ([`DocumentKind::ProjectFile`](backseat_ide::DocumentKind)): it is parsed
-//! with the project-file entry, so its syntax diagnostics are those of
-//! `backseat check`, it has no document symbols, and it is formatted with
-//! the project-file entry of the formatter. A `project.bs` below the `src/`
-//! directory of a project (a directory `src` among its ancestors whose
-//! parent holds a `project.bs` on disk) is the module `project` of that
-//! project instead (record 0028, Q3), and is opened as a source file like
-//! every other document, including those of other schemes such as
-//! `untitled:`. The kind is decided when the document is opened. How the
-//! server finds the project of a document and semantic diagnostics across
-//! files are record 0028's (Milestone 3c.3).
+//! ([`DocumentKind::ProjectFile`](backseat_ide::DocumentKind)) of its own
+//! directory: it is parsed with the project-file entry, so its syntax
+//! diagnostics are those of `backseat check`, it has no document symbols,
+//! and it is formatted with the project-file entry of the formatter. This
+//! holds also for a `project.bs` below the `src/` of another project, which
+//! that project reads as a module: only the diagnostics of the inner
+//! project are published on it (owner on #409).
 //!
-//! A notification that the document store rejects (opening a document that
-//! is already open, changing or closing one that is not open, a change
-//! whose version is not greater than the current one), or whose parameters
-//! are invalid, changes nothing; the server reports it to the client with a
-//! `window/logMessage` of type error. Nothing is written to stdout except
-//! protocol messages, and nothing to stderr.
+//! **`backseat/project`** (decision 0028 §12): the request with the
+//! parameter `{ "textDocument": { "uri": … } }` answers
+//! `{ "directory", "name", "executable" }` (file URIs of the project
+//! directory and of `build/<name>`, and the name, `null` without a valid
+//! `project` declaration) for a document of a project, and `null`
+//! otherwise; without `textDocument.uri` it is answered with
+//! `InvalidParams`.
+//!
+//! **Logging**: a notification that the document store rejects (opening a
+//! document that is already open, changing or closing one that is not open,
+//! a change whose version is not greater than the current one), or whose
+//! parameters are invalid, changes nothing; the server reports it to the
+//! client with a `window/logMessage` of type error. So are a project that
+//! cannot be loaded (besides its diagnostic on `project.bs`) and a panic in
+//! an analysis (internal compiler error `E0034`). Nothing is written to
+//! stdout except protocol messages, and nothing to stderr: [`run_stdio`]
+//! keeps the panic messages of the analysis threads off stderr.
 //!
 //! Each diagnostic is converted as follows:
 //!
@@ -77,8 +113,10 @@
 //! - the **message** is the main message followed by one line each for the
 //!   primary label's message, every help text (`help: …`) and every note
 //!   (`note: …`), because help texts and notes have no location;
-//! - each **secondary label** becomes a `relatedInformation` entry in the
-//!   same document;
+//! - the diagnostic is published in the file of its primary label, or on
+//!   `project.bs` at the start if it has no location;
+//! - each **secondary label** becomes a `relatedInformation` entry in its
+//!   own file;
 //! - the **severity** maps error, warning and note to error, warning and
 //!   information; the **code** is passed on as a string; the **source** is
 //!   `backseat`.

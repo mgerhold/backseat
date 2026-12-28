@@ -174,7 +174,7 @@ impl ProjectFiles {
 
 /// Loads the project in `directory` from disk (decision 0025 §1, §3, §4, §11).
 ///
-/// The files are found by [`discover`]; `project.bs` and then every module, in module-path
+/// The files are found by [`discover`](crate::discover()); `project.bs` and then every module, in module-path
 /// order, are read, added to a new source map under their paths as reached from the argument,
 /// and parsed: `project.bs` with `backseat_syntax::parse_project_file`, whose help for a missing
 /// declaration suggests the directory's name, and the modules with `backseat_syntax::parse`. A
@@ -201,7 +201,7 @@ pub fn load(directory: &ProjectDirectory) -> Result<LoadedProject, LoadError> {
 /// of the files on disk, for the language server (decision 0028-ide-semantic-services, §2, §4).
 ///
 /// A file of the overlay below `src/` that does not exist on disk is a module if its names are
-/// valid ([`discover_with`](crate::discover_with)). Before it reads and before it parses each
+/// valid ([`discover_with`]). Before it reads and before it parses each
 /// file, the loader checks `cancellation`; once it is set, the load stops with [`Canceled`].
 ///
 /// # Errors
