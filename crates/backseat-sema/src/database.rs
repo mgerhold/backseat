@@ -1746,7 +1746,7 @@ impl Database {
     /// # Errors
     ///
     /// Returns [`Canceled`] if a block's run is canceled.
-    fn construct(&self) -> Result<(), Canceled> {
+    pub(crate) fn construct(&self) -> Result<(), Canceled> {
         construct::construct(self)
     }
 

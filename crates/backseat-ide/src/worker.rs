@@ -8,15 +8,16 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use backseat_base::{FileId, SourceMap, TextRange};
+use backseat_base::{FileId, SourceMap, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_project::{LoadError, LoadedProject, Overlay, PROJECT_FILE_NAME, ProjectDirectory};
 use backseat_sema::{CancellationFlag, Database, ExecutionPolicy, Frontend};
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 
 use crate::document::{DocumentId, DocumentVersion};
+use crate::navigate::{self, Files, Hover, Location};
 use crate::project::{Membership, ProjectId};
-use crate::publish::{AnalyzedFile, FileName, Publication, place, text_of};
+use crate::publish::{AnalyzedFile, FileKey, FileName, Publication, place, text_of};
 use crate::quick_fix::{QuickFix, quick_fixes};
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) use crate::testing::{Hooks, PausePoint};
@@ -60,10 +61,15 @@ impl Hooks {
 
 /// A semantic request of a project, answered by its worker from the database of an analysis.
 ///
-/// In tests, the module paths of the analysis can be requested too.
+/// Positions are byte offsets in the text of the requested document. In tests, the module paths
+/// of the analysis can be requested too.
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Query {
+    /// Hover at the offset (decision 0028 §8).
+    Hover(TextSize),
+    /// Go-to-definition at the offset (decision 0028 §9).
+    Definition(TextSize),
     /// The quick fixes of the diagnostics whose primary label lies in the open `document` and
     /// intersects the byte range `range` of its text (decision 0028 §10).
     QuickFixes {
@@ -81,6 +87,10 @@ pub enum Query {
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Answer {
+    /// The hover text.
+    Hover(Hover),
+    /// The location of the definition.
+    Definition(Location),
     /// The quick fixes, one per distinct title and edits (owner answer 2 on #411).
     QuickFixes(Vec<QuickFix>),
     /// The module paths of the analyzed project (tests only).
@@ -135,8 +145,8 @@ pub(crate) struct Snapshot {
 pub(crate) enum Command {
     /// Analyze the snapshot, which supersedes every earlier one.
     Analyze(Snapshot),
-    /// Answer the request from the next completed analysis.
-    Request(RequestToken, Query),
+    /// Answer the request about the file from the next completed analysis.
+    Request(RequestToken, Option<FileKey>, Query),
     /// Answer the waiting requests with `None` and stop.
     Stop,
 }
@@ -214,6 +224,8 @@ struct Analysis {
     database: Database,
     /// The files of the analysis with their names, versions and texts.
     files: Vec<(FileId, AnalyzedFile)>,
+    /// Whether the analysis is a project's, not a single file's.
+    project: bool,
 }
 
 /// The result of one analysis.
@@ -236,7 +248,7 @@ enum Outcome {
 fn run(project: &ProjectId, inbox: &Receiver<Command>, events: &Sender<Event>, hooks: &Hooks) {
     let mut next: Option<Snapshot> = None;
     let mut analysis: Option<Box<Analysis>> = None;
-    let mut waiting: Vec<(RequestToken, Query)> = Vec::new();
+    let mut waiting: Vec<Request> = Vec::new();
     // Whether the last analysis that ended panicked.
     let mut failed = false;
     loop {
@@ -254,8 +266,8 @@ fn run(project: &ProjectId, inbox: &Receiver<Command>, events: &Sender<Event>, h
                 next = Some(snapshot);
                 continue;
             }
-            Some(Command::Request(token, query)) => {
-                waiting.push((token, query));
+            Some(Command::Request(token, file, query)) => {
+                waiting.push((token, file, query));
                 // Without a newer snapshot, the last analysis answers: from its database, or
                 // with nothing if it panicked.
                 if next.is_none() && (analysis.is_some() || failed) {
@@ -308,40 +320,56 @@ fn run(project: &ProjectId, inbox: &Receiver<Command>, events: &Sender<Event>, h
     }
 }
 
+/// A waiting request: its token, the file it is about and the query.
+type Request = (RequestToken, Option<FileKey>, Query);
+
 /// Answers every waiting request from `analysis`, or with `None` without one.
-fn answer_all(
-    waiting: &mut Vec<(RequestToken, Query)>,
-    analysis: Option<&Analysis>,
-    events: &Sender<Event>,
-) {
-    for (request, query) in waiting.drain(..) {
-        let answer = analysis.map(|analysis| answer(analysis, query));
+fn answer_all(waiting: &mut Vec<Request>, analysis: Option<&Analysis>, events: &Sender<Event>) {
+    for (request, file, query) in waiting.drain(..) {
+        let answer = analysis.and_then(|analysis| answer(analysis, file.as_ref(), query));
         // A main loop that is gone needs no answers.
         let _ = events.send(Event(EventKind::Answered { request, answer }));
     }
 }
 
-/// The answer to `query` from `analysis`.
-fn answer(analysis: &Analysis, query: Query) -> Answer {
+/// The answer to `query` about `file` from `analysis`; `None` if there is none, also if the
+/// database was canceled since.
+fn answer(analysis: &Analysis, file: Option<&FileKey>, query: Query) -> Option<Answer> {
     let database = &analysis.database;
+    let files = Files::new(&analysis.files, analysis.project);
+    let file = || {
+        let file = file?;
+        analysis
+            .files
+            .iter()
+            .find_map(|(id, known)| (known.name.key().as_ref() == Some(file)).then_some(*id))
+    };
     match query {
+        Query::Hover(offset) => navigate::hover(database, &files, file()?, offset)
+            .ok()
+            .flatten()
+            .map(Answer::Hover),
+        Query::Definition(offset) => navigate::definition(database, &files, file()?, offset)
+            .ok()
+            .flatten()
+            .map(Answer::Definition),
         // The analysis completed, so its diagnostics are computed; a canceled flag finds no
         // fixes.
-        Query::QuickFixes { document, range } => Answer::QuickFixes(
+        Query::QuickFixes { document, range } => Some(Answer::QuickFixes(
             database
                 .diagnostics()
                 .map(|diagnostics| quick_fixes(diagnostics, &analysis.files, &document, range))
                 .unwrap_or_default(),
-        ),
+        )),
         #[cfg(any(test, feature = "test-hooks"))]
-        Query::ModulePaths => Answer::ModulePaths(
+        Query::ModulePaths => Some(Answer::ModulePaths(
             database
                 .project()
                 .modules()
                 .iter()
                 .map(|module| module.path().to_string())
                 .collect(),
-        ),
+        )),
     }
 }
 
@@ -443,7 +471,11 @@ fn analyze_project(
     Outcome::Completed {
         publications: place(&files, fallback, &diagnostics),
         logs: Vec::new(),
-        analysis: Some(Box::new(Analysis { database, files })),
+        analysis: Some(Box::new(Analysis {
+            database,
+            files,
+            project: true,
+        })),
     }
 }
 
@@ -477,6 +509,9 @@ fn analyzed_files(
                     name,
                     version,
                     text: text_of(sources, id),
+                    display: sources
+                        .get(id)
+                        .map_or_else(String::new, |file| file.name().to_owned()),
                     own,
                 },
             )
@@ -504,6 +539,7 @@ fn load_failure(
                     name: file,
                     version,
                     text,
+                    display: PROJECT_FILE_NAME.to_owned(),
                     own: true,
                 },
             )];
@@ -579,6 +615,7 @@ fn analyze_single_file(document: &OpenFile, flag: &CancellationFlag, hooks: &Hoo
             name: file,
             version: Some(document.version),
             text: Arc::clone(&document.text),
+            display,
             own: true,
         },
     )];
@@ -589,6 +626,7 @@ fn analyze_single_file(document: &OpenFile, flag: &CancellationFlag, hooks: &Hoo
         analysis: Some(Box::new(Analysis {
             database,
             files: files.into(),
+            project: false,
         })),
     }
 }

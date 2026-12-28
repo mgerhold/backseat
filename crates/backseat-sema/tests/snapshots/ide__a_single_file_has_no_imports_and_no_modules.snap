@@ -1,0 +1,12 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at hover.bs:1:8: import segment `shapes`
+no symbol
+
+at hover.bs:4:5: type name `main`
+symbol: function
+signature: function main() ~> I32
+name: main
+location: hover.bs:3:10 `main`

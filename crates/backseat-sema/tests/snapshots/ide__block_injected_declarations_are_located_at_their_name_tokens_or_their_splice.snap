@@ -1,0 +1,45 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at src/main.bs:4:32: no name
+
+at src/main.bs:10:5: name `written`
+symbol: function
+signature: function written(x: I32) ~> I32
+name: main::written
+module: `main`
+injected by: main::comptime@3:1
+call: src/main.bs:4:5
+name tokens: src/main.bs:4:24 `written`
+location: src/main.bs:4:24 `written`
+
+at src/main.bs:11:5: name `answer`
+symbol: function
+signature: function answer() ~> I32
+name: main::answer
+module: `main`
+injected by: main::comptime@3:1
+call: src/main.bs:5:5
+name tokens: src/gen.bs:1:46 `answer`
+splice: src/main.bs:5:24 `$(name())`
+location: src/main.bs:5:24 `$(name())`
+
+at src/main.bs:14:16: declaration `p`
+symbol: parameter
+signature: p: Pair
+name: p
+owner: main::other
+module: `main`
+location: src/main.bs:14:16 `p`
+
+at src/main.bs:14:19: type name `Pair`
+symbol: class
+signature: class Pair
+name: main::Pair
+module: `main`
+injected by: main::comptime@3:1
+call: src/main.bs:6:5
+name tokens: src/main.bs:6:21 `Pair`
+location: src/main.bs:6:21 `Pair`
+member: first: I32 (main::comptime@3:1) at src/main.bs:6:28

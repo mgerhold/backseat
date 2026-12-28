@@ -40,7 +40,7 @@ use crate::project::module_file_name;
 use crate::resolve::{node_span, with_primary};
 
 /// Code of the diagnostic for an ambiguous first segment.
-const AMBIGUOUS: &str = "E0068";
+pub(crate) const AMBIGUOUS: &str = "E0068";
 /// Code of the diagnostic for a construct that is not supported yet.
 const NOT_SUPPORTED: &str = "E0023";
 

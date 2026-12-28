@@ -215,6 +215,7 @@ mod tests {
             name: FileName::new(Some(PathBuf::from(path)), document.map(DocumentId::new)),
             version: document.map(|_| DocumentVersion::new(3)),
             text: Arc::from(text),
+            display: path.to_owned(),
             own: true,
         }
     }

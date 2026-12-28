@@ -293,6 +293,10 @@ pub(crate) struct AnalyzedFile {
     pub(crate) version: Option<DocumentVersion>,
     /// The text that the analysis read.
     pub(crate) text: Arc<str>,
+    /// The name of the file in the source map of the analysis, relative to the project
+    /// directory (`src/derive.bs`); the file name or the document's identifier for a single
+    /// file.
+    pub(crate) display: String,
     /// Whether the file belongs to the analyzed project, so that its diagnostics are published
     /// (decision 0028 §1, owner review R2): not for a file of a nested project.
     pub(crate) own: bool,

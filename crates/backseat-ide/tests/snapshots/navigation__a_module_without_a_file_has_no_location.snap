@@ -1,0 +1,11 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## src/main.bs:1:8
+hover on `a`:
+```backseat
+module a
+```
+a directory without a module file, `src/a/`
+definition: null

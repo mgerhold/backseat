@@ -33,6 +33,7 @@ thiserror.workspace = true
 # Sema's test-only hook inside evaluations, for the pause point `InEvaluation` in this crate's own
 # tests (decision 0028 §16); `cfg(test)` of this crate does not reach its dependencies.
 backseat-sema = { path = "../backseat-sema", features = ["test-hooks"] }
+insta.workspace = true
 tempfile.workspace = true
 
 [lints]
