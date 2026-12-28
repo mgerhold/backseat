@@ -449,3 +449,125 @@ function main() ~> I32 {
         Some("expected a type")
     );
 }
+
+/// The factory of the first example of the decision, applied to `arg` in `main`, after the
+/// declarations `declarations`.
+fn wrap(declarations: &str, arg: &str) -> Analyzed {
+    Analyzed::new(&format!(
+        "{declarations}
+function Wrap(T: Type) ~> Type {{
+    class {{ inner: T::Make(); }}
+}}
+
+function main() ~> I32 {{
+    comptime field_count(Wrap({arg}))
+}}
+"
+    ))
+}
+
+#[test]
+fn a_lookup_in_a_built_in_type_or_a_field_is_e0059_with_its_note() {
+    // Decision 0029-parameter-dependent-paths, §6: a built-in type has no static functions; a
+    // field of the name gets the field note, as statically.
+    let built_in = wrap("", "I32");
+    assert_eq!(
+        built_in.single().message(),
+        "type `I32` has no static functions"
+    );
+    assert_eq!(
+        built_in.single().notes(),
+        ["only classes have static functions"]
+    );
+    let field = wrap("class Plain {\n    Make: I32;\n}\n", "Plain");
+    assert_eq!(field.codes(), ["E0055", "E0059"], "{}", field.rendered());
+    let diagnostic = &field.db.diagnostics().unwrap()[1];
+    assert_eq!(
+        diagnostic.message(),
+        "no static function `Make` in class `Plain`"
+    );
+    assert_eq!(
+        diagnostic.notes(),
+        ["`Make` is a field of `Plain`, not a static function"]
+    );
+}
+
+#[test]
+fn a_lookup_in_a_complete_created_type_finds_its_static_functions() {
+    // A created type is looked up once it is complete (decision 0029-parameter-dependent-paths,
+    // §6): `Made()`'s class has `Make`; `Fielded()`'s class has only a field of that name.
+    let found = wrap(
+        "function Made() ~> Type {\n    class { function Make() ~> Type { I32 } }\n}\n",
+        "Made()",
+    );
+    found.assert_builds();
+    assert_eq!(
+        found.db.interpret(found.function("main")).unwrap(),
+        Ok(Value::I32(1))
+    );
+    let field = wrap(
+        "function Fielded() ~> Type {\n    class { Make: I32; }\n}\n",
+        "Fielded()",
+    );
+    let diagnostic = field
+        .db
+        .diagnostics()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| {
+            diagnostic
+                .code()
+                .map(backseat_diagnostics::DiagnosticCode::as_str)
+                == Some("E0059")
+        })
+        .unwrap_or_else(|| panic!("{}", field.rendered()));
+    assert_eq!(
+        diagnostic.message(),
+        "no static function `Make` in class `class@2:5`"
+    );
+    assert_eq!(
+        diagnostic.notes(),
+        ["`Make` is a field of `class@2:5`, not a static function"]
+    );
+}
+
+#[test]
+fn an_argument_known_per_call_is_checked_against_the_parameter_of_a_function() {
+    // The argument of a declared function is a check point against its parameter's type, with
+    // the label on the parameter (decision 0029-parameter-dependent-paths, §5).
+    let analyzed = Analyzed::new(
+        "class Point {
+    function make() ~> I32 { 3 }
+}
+
+function count(T: Type) ~> I32 {
+    comptime field_count(T)
+}
+
+function count_made(T: Type) ~> I32 {
+    comptime count(T::make())
+}
+
+function main() ~> I32 {
+    comptime count_made(Point)
+}
+",
+    );
+    assert_eq!(
+        analyzed.reported(),
+        [(
+            "E0012",
+            "mismatched types: expected `Type`, found `I32`",
+            (10, 20)
+        )]
+    );
+    let (_, labels) = analyzed.single_labels();
+    assert_eq!(
+        labels.first(),
+        Some(&((5, 19), "parameter declared here".to_owned()))
+    );
+    assert!(labels.contains(&(
+        (10, 20),
+        "`T::make()` returns `I32` here (`T` is `Point`)".to_owned()
+    )));
+}
