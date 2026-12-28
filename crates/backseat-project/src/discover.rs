@@ -1,9 +1,8 @@
 //! Finding the files of a project (decision 0025-modules-imports-and-the-scheduler, §3, §4):
 //! `project.bs` and the modules below `src/`, without reading them.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
-use std::fs::FileType;
 use std::path::{Path, PathBuf};
 
 use backseat_base::ModulePath;
@@ -12,6 +11,7 @@ use backseat_diagnostics::Diagnostic;
 use crate::error::LoadError;
 use crate::input::{ProjectDirectory, has_source_extension};
 use crate::names::{self, Entry};
+use crate::overlay::Overlay;
 
 /// The files of a project found by [`discover`]: `project.bs`, the modules below `src/` in
 /// module-path order, and the `E0064` diagnostics of the files and directories whose names are
@@ -95,16 +95,42 @@ impl Discovery {
 /// - [`LoadError::NoProjectFile`] (`E0062`) if the directory has no `project.bs`.
 /// - [`LoadError::ReadDirectory`] (`E0027`) if a directory below `src/` cannot be read.
 pub fn discover(directory: &ProjectDirectory) -> Result<Discovery, LoadError> {
-    if !directory.project_file().exists() {
+    discover_with(directory, &Overlay::new())
+}
+
+/// Finds the files of the project in `directory` as [`discover`] does, with the files of
+/// `overlay` that do not exist on disk as if they were there (decision
+/// 0028-ide-semantic-services, §2): a path of the overlay below `src/` is a module if its names
+/// are valid, and is reported with `E0064` otherwise, in the order of the walk; a directory that
+/// only the overlay has is walked like one on disk. A `project.bs` that only the overlay has
+/// counts as existing.
+///
+/// # Errors
+///
+/// The errors of [`discover`].
+pub fn discover_with(
+    directory: &ProjectDirectory,
+    overlay: &Overlay,
+) -> Result<Discovery, LoadError> {
+    let project_file = directory.locate(&directory.project_file());
+    if !project_file.exists() && overlay.get(&project_file).is_none() {
         return Err(LoadError::NoProjectFile {
-            directory: directory.path().to_owned(),
+            directory: directory
+                .location()
+                .map_or_else(|| directory.path().to_owned(), Path::to_owned),
             implicit: directory.is_implicit(),
         });
     }
     let source_directory = directory.source_directory();
+    let located_sources = directory.locate(&source_directory);
     let mut walk = Walk::default();
-    if source_directory.is_dir() {
-        walk.run(&source_directory)?;
+    let missing: Vec<&Path> = overlay.missing_below(&located_sources).collect();
+    if located_sources.is_dir() || !missing.is_empty() {
+        let unsaved = Unsaved {
+            root: &located_sources,
+            paths: &missing,
+        };
+        walk.run(&source_directory, &located_sources, &unsaved)?;
     }
     walk.modules
         .sort_by(|left, right| left.path.cmp(&right.path));
@@ -156,27 +182,81 @@ struct Walk {
     invalid: HashSet<Vec<OsString>>,
 }
 
+/// What an entry of a directory is, for the walk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EntryKind {
+    /// A file on disk, or a file of the overlay that does not exist on disk.
+    File,
+    /// A directory on disk.
+    Directory,
+    /// A directory that does not exist on disk but holds files of the overlay.
+    Unsaved,
+    /// A symbolic link or anything else, which the walk skips.
+    Other,
+}
+
+/// The files of the overlay below `src/` that do not exist on disk.
+struct Unsaved<'a> {
+    /// Where `src/` is on disk.
+    root: &'a Path,
+    /// The files, below `root`.
+    paths: &'a [&'a Path],
+}
+
+impl Unsaved<'_> {
+    /// The entries that the files add to the directory `names` below `src/`: each file directly
+    /// in it, and each directory on the way to a file further down, by name.
+    fn entries(&self, names: &[OsString]) -> BTreeMap<OsString, EntryKind> {
+        let directory = names
+            .iter()
+            .fold(self.root.to_owned(), |path, name| path.join(name));
+        let mut entries = BTreeMap::new();
+        for path in self.paths {
+            let Ok(rest) = path.strip_prefix(&directory) else {
+                continue;
+            };
+            let mut components = rest.components();
+            let Some(first) = components.next() else {
+                continue;
+            };
+            let kind = if components.next().is_some() {
+                EntryKind::Unsaved
+            } else {
+                EntryKind::File
+            };
+            entries.insert(first.as_os_str().to_owned(), kind);
+        }
+        entries
+    }
+}
+
 /// A directory being walked: its names below `src/` and its remaining entries.
 struct Frame {
     /// The names of the directory below `src/`; empty for `src/` itself.
     names: Vec<OsString>,
     /// The entries not yet visited, in sorted order.
-    entries: std::vec::IntoIter<(OsString, FileType)>,
+    entries: std::vec::IntoIter<(OsString, EntryKind)>,
 }
 
 impl Walk {
-    /// Walks `source_directory` depth-first in sorted order with an explicit stack.
-    fn run(&mut self, source_directory: &Path) -> Result<(), LoadError> {
+    /// Walks `source_directory` (as the display names show it; on disk at `located`)
+    /// depth-first in sorted order with an explicit stack, with the files of `unsaved`.
+    fn run(
+        &mut self,
+        source_directory: &Path,
+        located: &Path,
+        unsaved: &Unsaved<'_>,
+    ) -> Result<(), LoadError> {
         let mut stack = vec![Frame {
             names: Vec::new(),
-            entries: read_sorted(source_directory)?.into_iter(),
+            entries: entries(located, source_directory, true, unsaved, &[])?.into_iter(),
         }];
         while let Some(frame) = stack.last_mut() {
-            let Some((name, file_type)) = frame.entries.next() else {
+            let Some((name, kind)) = frame.entries.next() else {
                 stack.pop();
                 continue;
             };
-            if name.as_encoded_bytes().starts_with(b".") || file_type.is_symlink() {
+            if name.as_encoded_bytes().starts_with(b".") {
                 continue;
             }
             let mut names = frame.names.clone();
@@ -184,11 +264,23 @@ impl Walk {
             let path = names
                 .iter()
                 .fold(source_directory.to_owned(), |path, name| path.join(name));
-            if file_type.is_dir() {
-                let entries = read_sorted(&path)?.into_iter();
-                stack.push(Frame { names, entries });
-            } else if file_type.is_file() && has_source_extension(&path) {
-                self.add_file(&names, path);
+            match kind {
+                EntryKind::Directory | EntryKind::Unsaved => {
+                    let on_disk = names
+                        .iter()
+                        .fold(located.to_owned(), |path, name| path.join(name));
+                    let entries = entries(
+                        &on_disk,
+                        &path,
+                        kind == EntryKind::Directory,
+                        unsaved,
+                        &names,
+                    )?
+                    .into_iter();
+                    stack.push(Frame { names, entries });
+                }
+                EntryKind::File if has_source_extension(&path) => self.add_file(&names, path),
+                EntryKind::File | EntryKind::Other => {}
             }
         }
         Ok(())
@@ -238,19 +330,46 @@ impl Walk {
     }
 }
 
-/// The entries of the directory `path` with their types (not following symbolic links),
-/// sorted by name.
-fn read_sorted(path: &Path) -> Result<Vec<(OsString, FileType)>, LoadError> {
+/// The entries of the directory `names` below `src/`, sorted by name: those on disk at
+/// `on_disk` (shown as `shown` in errors) if `read` is set, and those that the files of
+/// `unsaved` add.
+fn entries(
+    on_disk: &Path,
+    shown: &Path,
+    read: bool,
+    unsaved: &Unsaved<'_>,
+    names: &[OsString],
+) -> Result<Vec<(OsString, EntryKind)>, LoadError> {
+    let mut entries = unsaved.entries(names);
+    if read && on_disk.is_dir() {
+        // An entry on disk wins over the overlay's: the overlay holds only missing paths, but a
+        // directory on the way to one of them exists.
+        entries.extend(read_sorted(on_disk, shown)?);
+    }
+    Ok(entries.into_iter().collect())
+}
+
+/// The entries of the directory `path` with their kinds (not following symbolic links); errors
+/// name the directory `shown`.
+fn read_sorted(path: &Path, shown: &Path) -> Result<Vec<(OsString, EntryKind)>, LoadError> {
     let error = |source| LoadError::ReadDirectory {
-        path: path.to_owned(),
+        path: shown.to_owned(),
         source,
     };
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(path).map_err(error)? {
         let entry = entry.map_err(error)?;
         let file_type = entry.file_type().map_err(error)?;
-        entries.push((entry.file_name(), file_type));
+        let kind = if file_type.is_symlink() {
+            EntryKind::Other
+        } else if file_type.is_dir() {
+            EntryKind::Directory
+        } else if file_type.is_file() {
+            EntryKind::File
+        } else {
+            EntryKind::Other
+        };
+        entries.push((entry.file_name(), kind));
     }
-    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
     Ok(entries)
 }

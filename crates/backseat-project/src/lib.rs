@@ -84,11 +84,13 @@ mod error;
 mod input;
 mod load;
 mod names;
+mod overlay;
 
-pub use discover::{DiscoveredModule, Discovery, discover};
+pub use discover::{DiscoveredModule, Discovery, discover, discover_with};
 pub use error::LoadError;
 pub use input::{
     Input, PROJECT_FILE_NAME, ProjectDirectory, SOURCE_DIRECTORY_NAME, SOURCE_EXTENSION,
     has_source_extension,
 };
-pub use load::{LoadedModule, LoadedProject, ProjectFiles, load, load_in_memory};
+pub use load::{LoadedModule, LoadedProject, ProjectFiles, load, load_in_memory, load_with};
+pub use overlay::Overlay;
