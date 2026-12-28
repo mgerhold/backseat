@@ -1,0 +1,790 @@
+//! Scripted sessions with `backseat lsp` (validation of Milestone 3c.3, #414): the checks of the
+//! editor that the milestone's validation would otherwise do by hand in VS Code, played by a
+//! client that runs the built executable, speaks the Language Server Protocol with it over its
+//! stdin and stdout, and checks the answers and the notifications (owner answer of 2026-12-27 on
+//! #414; decision 0028-ide-semantic-services, §16 and Examples).
+//!
+//! Each session works on a copy of an example of the repository in a fresh temporary directory:
+//! the reference program `examples/shapes_demo` (decision 0024-milestone-3c-plan, §14) and the
+//! single file `examples/hi.bs`. The sessions cover semantic diagnostics in files that are not
+//! open, an edit during a long analysis, a denied compile-time read of a variable that is set in
+//! the server's environment, hover and go-to-definition across files and into code that hooks
+//! injected, the import quick fix, the requests of Build and Run with the `backseat run` they lead
+//! to, and documents outside `src/` and without a file. What the editor does with the answers
+//! (rendering, the light bulb, the terminal) is not checked here.
+//!
+//! Building in the Build and Run session needs `clang` and `ld.lld` on `PATH` and
+//! `BACKSEAT_MUSL_DIR`, as provided by the Nix dev shell.
+#![cfg(test)]
+
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+/// The longest time the client waits for a message of the server. Analyses of the coverage
+/// build are several times slower than those of the test build.
+const TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long the server must stay silent for [`Session::quiet`].
+const QUIET: Duration = Duration::from_millis(500);
+
+/// The repository's directory of examples.
+const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+
+/// A `backseat lsp` process with an initialized connection.
+struct Session {
+    /// The process.
+    child: Child,
+    /// Its stdin; `None` once closed.
+    stdin: Option<ChildStdin>,
+    /// The messages that the reader thread received from the process's stdout.
+    messages: Receiver<Value>,
+    /// Messages received but not yet taken, in arrival order.
+    stash: VecDeque<Value>,
+    /// The ID of the next request.
+    next_id: i64,
+}
+
+impl Session {
+    /// Starts `backseat lsp` with the extra environment variables `environment` and initializes
+    /// it with the client capabilities `capabilities`.
+    fn start(environment: &[(&str, &str)], capabilities: &Value) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_backseat"))
+            .arg("lsp")
+            .envs(environment.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the backseat executable should start");
+        let stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (sender, messages) = mpsc::channel();
+        thread::spawn(move || {
+            let mut stdout = stdout;
+            while let Some(message) = read_message(&mut stdout) {
+                if sender.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut session = Self {
+            child,
+            stdin,
+            messages,
+            stash: VecDeque::new(),
+            next_id: 1,
+        };
+        let initialize = session.request("initialize", json!({ "capabilities": capabilities }));
+        assert!(initialize.get("result").is_some(), "{initialize}");
+        session.notify("initialized", json!({}));
+        session
+    }
+
+    /// Sends the message `message`.
+    fn send(&mut self, message: &Value) {
+        let content = message.to_string();
+        let stdin = self.stdin.as_mut().unwrap();
+        write!(stdin, "Content-Length: {}\r\n\r\n{content}", content.len()).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Sends the notification `method` with `params`.
+    fn notify(&mut self, method: &str, params: Value) {
+        let mut message = json!({ "jsonrpc": "2.0", "method": method });
+        message["params"] = params;
+        self.send(&message);
+    }
+
+    /// Receives the next message from the server.
+    fn receive(&self) -> Value {
+        self.messages
+            .recv_timeout(TIMEOUT)
+            .expect("the server should send a message in time")
+    }
+
+    /// Takes the first message, stashed or new, for which `wanted` holds; the messages before
+    /// it stay stashed.
+    fn take(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        if let Some(index) = self.stash.iter().position(&wanted) {
+            return self.stash.remove(index).unwrap();
+        }
+        loop {
+            let message = self.receive();
+            if wanted(&message) {
+                return message;
+            }
+            self.stash.push_back(message);
+        }
+    }
+
+    /// Sends the request `method` with `params` and returns the whole response.
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut message = json!({ "jsonrpc": "2.0", "id": id, "method": method });
+        message["params"] = params;
+        self.send(&message);
+        self.take(|message| message["id"] == id && message.get("method").is_none())
+    }
+
+    /// Sends the request `method` with `params` and returns its result.
+    fn result(&mut self, method: &str, params: Value) -> Value {
+        let response = self.request(method, params);
+        response
+            .get("result")
+            .cloned()
+            .unwrap_or_else(|| panic!("{method} failed: {response}"))
+    }
+
+    /// The parameters of the next `textDocument/publishDiagnostics` for `uri`.
+    fn diagnostics(&mut self, uri: &str) -> Value {
+        let message = self.take(|message| {
+            message["method"] == "textDocument/publishDiagnostics"
+                && message["params"]["uri"] == uri
+        });
+        message["params"].clone()
+    }
+
+    /// The parameters of the next publication for `uri` that has the version `version` and
+    /// at least one diagnostic, together with every publication for `uri` before it.
+    fn diagnostics_until_some(&mut self, uri: &str, version: i64) -> Vec<Value> {
+        let mut publications = Vec::new();
+        loop {
+            let published = self.diagnostics(uri);
+            let done = published["version"] == version
+                && published["diagnostics"]
+                    .as_array()
+                    .is_some_and(|list| !list.is_empty());
+            publications.push(published);
+            if done {
+                return publications;
+            }
+        }
+    }
+
+    /// Whether nothing is stashed and the server sends nothing for a while.
+    fn quiet(&mut self) -> bool {
+        if !self.stash.is_empty() {
+            return false;
+        }
+        match self.messages.recv_timeout(QUIET) {
+            Ok(message) => {
+                self.stash.push_back(message);
+                false
+            }
+            Err(RecvTimeoutError::Timeout) => true,
+            Err(RecvTimeoutError::Disconnected) => panic!("the server closed its stdout"),
+        }
+    }
+
+    /// Opens the file `path` with its text on disk as version `version`.
+    fn open(&mut self, path: &Path, version: i64) -> String {
+        let text = std::fs::read_to_string(path).unwrap();
+        self.open_uri(&uri(path), &text, version);
+        text
+    }
+
+    /// Opens the document `uri` with `text` as version `version`.
+    fn open_uri(&mut self, uri: &str, text: &str, version: i64) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": {
+                "uri": uri, "languageId": "backseat", "version": version, "text": text,
+            } }),
+        );
+    }
+
+    /// Replaces the text of the open document `path` with `text` as version `version`.
+    fn change(&mut self, path: &Path, text: &str, version: i64) {
+        self.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri(path), "version": version },
+                "contentChanges": [{ "text": text }],
+            }),
+        );
+    }
+
+    /// Closes the open document `path`.
+    fn close(&mut self, path: &Path) {
+        self.notify(
+            "textDocument/didClose",
+            json!({ "textDocument": { "uri": uri(path) } }),
+        );
+    }
+
+    /// Reports the changes `changes` (path and LSP change type) of watched files.
+    fn watched(&mut self, changes: &[(&Path, u8)]) {
+        let changes: Vec<Value> = changes
+            .iter()
+            .map(|(path, kind)| json!({ "uri": uri(path), "type": kind }))
+            .collect();
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": changes }),
+        );
+    }
+
+    /// Answers the server's `client/registerCapability` request for the file watchers.
+    fn accept_registration(&mut self) {
+        let request = self.take(|message| message["method"] == "client/registerCapability");
+        assert_eq!(
+            request["params"]["registrations"][0]["method"],
+            "workspace/didChangeWatchedFiles"
+        );
+        self.send(&json!({ "jsonrpc": "2.0", "id": request["id"], "result": null }));
+    }
+
+    /// Shuts the server down, and checks that it exits with success and writes nothing to
+    /// stderr.
+    fn shutdown_and_exit(mut self) {
+        let response = self.request("shutdown", Value::Null);
+        assert_eq!(response["result"], Value::Null, "{response}");
+        self.notify("exit", Value::Null);
+        drop(self.stdin.take());
+        let status = self.child.wait().unwrap();
+        let mut stderr = String::new();
+        self.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert_eq!(status.code(), Some(0));
+        assert_eq!(stderr, "", "the server writes nothing to stderr");
+    }
+}
+
+/// Reads one message from `stdout`; `None` at its end.
+fn read_message(stdout: &mut impl BufRead) -> Option<Value> {
+    let mut length = None;
+    loop {
+        let mut header = String::new();
+        if stdout.read_line(&mut header).ok()? == 0 {
+            return None;
+        }
+        let header = header.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        if let Some(value) = header.strip_prefix("Content-Length: ") {
+            length = value.parse::<usize>().ok();
+        }
+    }
+    let mut content = vec![0; length?];
+    stdout.read_exact(&mut content).ok()?;
+    serde_json::from_slice(&content).ok()
+}
+
+/// The `file:` URI of `path`. The temporary directories of the tests need no percent-encoding.
+fn uri(path: &Path) -> String {
+    format!("file://{}", path.display())
+}
+
+/// The JSON of an LSP range.
+fn range(start: (u32, u32), end: (u32, u32)) -> Value {
+    json!({
+        "start": { "line": start.0, "character": start.1 },
+        "end": { "line": end.0, "character": end.1 },
+    })
+}
+
+/// The parameters of a request at `line` and `character` of the document `path`.
+fn at(path: &Path, line: u32, character: u32) -> Value {
+    json!({
+        "textDocument": { "uri": uri(path) },
+        "position": { "line": line, "character": character },
+    })
+}
+
+/// The codes of the diagnostics of a publication.
+fn codes(published: &Value) -> Vec<String> {
+    published["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// A copy of `examples/shapes_demo` in a fresh temporary directory, and the path of the copy.
+fn shapes_demo() -> (TempDir, PathBuf) {
+    let root = TempDir::new().unwrap();
+    let directory = root.path().join("shapes_demo");
+    let example = Path::new(EXAMPLES).join("shapes_demo");
+    std::fs::create_dir_all(directory.join("src")).unwrap();
+    std::fs::copy(example.join("project.bs"), directory.join("project.bs")).unwrap();
+    for module in ["census", "derive", "main", "shapes"] {
+        let file = format!("src/{module}.bs");
+        std::fs::copy(example.join(&file), directory.join(&file)).unwrap();
+    }
+    (root, directory)
+}
+
+/// Writes `text` to the file `path`, creating its directory.
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// Takes the next publication of every file of the reference program in `directory` and checks
+/// that each is an empty list.
+fn expect_clean_reference_program(session: &mut Session, directory: &Path) {
+    for file in [
+        "project.bs",
+        "src/census.bs",
+        "src/derive.bs",
+        "src/main.bs",
+        "src/shapes.bs",
+    ] {
+        let published = session.diagnostics(&uri(&directory.join(file)));
+        assert_eq!(published["diagnostics"], json!([]), "{file}: {published}");
+    }
+}
+
+#[test]
+fn hover_and_definition_answer_on_the_reference_program_and_into_hook_injected_members() {
+    let (_root, directory) = shapes_demo();
+    let main = directory.join("src/main.bs");
+    let shapes = directory.join("src/shapes.bs");
+    let derive = directory.join("src/derive.bs");
+    let mut session = Session::start(&[], &json!({}));
+    session.open(&main, 1);
+    // The syntax diagnostics of `main.bs` at once, then the full set for every file of the
+    // project: the reference program has no errors (decision 0028, "Opening a module").
+    assert_eq!(
+        session.diagnostics(&uri(&main)),
+        json!({ "uri": uri(&main), "version": 1, "diagnostics": [] })
+    );
+    expect_clean_reference_program(&mut session, &directory);
+
+    // `fields` in `Point::fields()`, a static function that the hook `add_fields` injected
+    // (decision 0028, "Hover on a hook-injected member" and "Go-to-definition").
+    assert_eq!(
+        session.result("textDocument/hover", at(&main, 3, 12)),
+        json!({
+            "contents": {
+                "kind": "markdown",
+                "value": format!(
+                    "```backseat\nfunction fields() ~> I32\n```\nstatic function of \
+                     `shapes::Point`, injected by `shapes::Point::hook@7:5` \
+                     (`derive::add_fields`) at [src/derive.bs:6:5]({}#L6,5)\n",
+                    uri(&derive)
+                ),
+            },
+            "range": range((3, 11), (3, 17)),
+        })
+    );
+    assert_eq!(
+        session.result("textDocument/definition", at(&main, 3, 12)),
+        json!({ "uri": uri(&derive), "range": range((5, 23), (5, 29)) })
+    );
+
+    // `Point` in the import lists its members, `tag` and `fields` with the hooks that injected
+    // them. `tag` cannot be named outside its literal in 3c (a field has no use site without
+    // instances), so the member list is where its hover shows.
+    let point_hover = format!(
+        "```backseat\nexport class Point\n```\nin module `shapes`, \
+         [src/shapes.bs:10:14]({}#L10,14)\n\n\
+         - `x: I32`, written\n\
+         - `y: I32`, written\n\
+         - `tag: I32`, injected by `shapes::Point::hook@6:5` (`derive::add_tag`)\n\
+         - `function fields() ~> I32`, injected by `shapes::Point::hook@7:5` \
+         (`derive::add_fields`)\n",
+        uri(&shapes)
+    );
+    let hover = session.result("textDocument/hover", at(&main, 0, 16));
+    assert_eq!(hover["contents"]["value"], point_hover);
+    assert_eq!(hover["range"], range((0, 15), (0, 20)));
+
+    // `Point` in the body leads through the import to the class; the module segment `shapes`
+    // to the start of its file.
+    assert_eq!(
+        session.result("textDocument/definition", at(&main, 3, 5)),
+        json!({ "uri": uri(&shapes), "range": range((9, 13), (9, 18)) })
+    );
+    assert_eq!(
+        session.result("textDocument/definition", at(&main, 0, 8)),
+        json!({ "uri": uri(&shapes), "range": range((0, 0), (0, 0)) })
+    );
+    assert_eq!(
+        session.result("textDocument/hover", at(&main, 0, 8))["contents"]["value"],
+        format!(
+            "```backseat\nmodule shapes\n```\n[src/shapes.bs]({})\n",
+            uri(&shapes)
+        )
+    );
+
+    // In `derive.bs`: `inject` is built in and has no definition; inside a token-sequence
+    // literal there is neither (decision 0028 §8, "Nothing inside literals").
+    session.open(&derive, 1);
+    let hover = session.result("textDocument/hover", at(&derive, 1, 5));
+    assert_eq!(
+        hover["contents"]["value"],
+        "```backseat\nfunction inject(tokens: TokenSequence) ~> Unit\n```\nbuilt in\n"
+    );
+    assert_eq!(
+        session.result("textDocument/definition", at(&derive, 1, 5)),
+        Value::Null
+    );
+    for (line, character) in [(1, 15), (5, 24)] {
+        assert_eq!(
+            session.result("textDocument/hover", at(&derive, line, character)),
+            Value::Null
+        );
+        assert_eq!(
+            session.result("textDocument/definition", at(&derive, line, character)),
+            Value::Null
+        );
+    }
+    session.shutdown_and_exit();
+}
+
+#[test]
+fn semantic_diagnostics_are_published_for_files_that_are_not_open() {
+    let (_root, directory) = shapes_demo();
+    let main = directory.join("src/main.bs");
+    let census = directory.join("src/census.bs");
+    let mut session = Session::start(
+        &[],
+        &json!({ "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": true } } }),
+    );
+    session.accept_registration();
+    session.open(&main, 1);
+    session.diagnostics(&uri(&main));
+    expect_clean_reference_program(&mut session, &directory);
+
+    // A call of an unknown function in `census.bs`, changed on disk while it is not open.
+    write(
+        &census,
+        "import shapes::Point;\n\nexport function count() ~> I32 {\n    missing()\n}\n",
+    );
+    session.watched(&[(&census, 2)]);
+    let published = session.diagnostics(&uri(&census));
+    assert_eq!(codes(&published), ["E0005"], "{published}");
+    assert_eq!(
+        published.get("version"),
+        None,
+        "a file that is not open has no version"
+    );
+    assert_eq!(published["diagnostics"][0]["range"], range((3, 4), (3, 11)));
+
+    // A new file created on disk with an error.
+    let extra = directory.join("src/extra.bs");
+    write(&extra, "function extra() ~> I32 {\n    unknown()\n}\n");
+    session.watched(&[(&extra, 1)]);
+    let published = session.diagnostics(&uri(&extra));
+    assert_eq!(codes(&published), ["E0005"], "{published}");
+    // The same analysis publishes the full set for every file again, `census.bs` included.
+    assert_eq!(codes(&session.diagnostics(&uri(&census))), ["E0005"]);
+
+    // Closing the last open document of the project clears its diagnostics.
+    session.close(&main);
+    for file in [&census, &extra] {
+        let published = session.diagnostics(&uri(file));
+        assert_eq!(published["diagnostics"], json!([]), "{published}");
+    }
+    session.shutdown_and_exit();
+}
+
+/// Functions whose call from a block takes far more than the step budget of 10 000 000 steps:
+/// `f0` calls `f1` twice, `f1` calls `f2` twice, and so on, 2^31 calls in all. The test build
+/// needs several seconds to exhaust the budget.
+fn long_analysis() -> String {
+    let mut text = String::from("import shapes::Point;\n\n");
+    for level in 0..30 {
+        let next = level + 1;
+        writeln!(
+            text,
+            "function f{level}() ~> I32 {{\n    f{next}();\n    f{next}()\n}}\n"
+        )
+        .unwrap();
+    }
+    text.push_str(
+        "function f30() ~> I32 {\n    1\n}\n\n\
+         export function count() ~> I32 {\n    Point::fields()\n}\n\n\
+         comptime {\n    f0();\n}\n",
+    );
+    text
+}
+
+#[test]
+fn an_edit_during_a_long_analysis_cancels_it_and_the_new_version_is_published() {
+    let (_root, directory) = shapes_demo();
+    let census = directory.join("src/census.bs");
+    write(&census, &long_analysis());
+    let mut session = Session::start(&[], &json!({}));
+    session.open(&census, 1);
+    assert_eq!(session.diagnostics(&uri(&census))["version"], 1);
+    // The server keeps answering while the block runs.
+    let symbols = session.result(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": uri(&census) } }),
+    );
+    assert_eq!(symbols.as_array().map(Vec::len), Some(32), "{symbols}");
+    // The edit removes the long block and calls an unknown function instead.
+    session.change(
+        &census,
+        "import shapes::Point;\n\nexport function count() ~> I32 {\n    Point::fields()\n}\n\n\
+         function broken() ~> I32 {\n    missing()\n}\n",
+        2,
+    );
+    // The canceled analysis publishes nothing: no `E0042` (the step budget exhausted) for
+    // version 1. The next analysis publishes the diagnostics of version 2.
+    let publications = session.diagnostics_until_some(&uri(&census), 2);
+    assert_eq!(
+        publications
+            .iter()
+            .map(|published| (published["version"].clone(), codes(published)))
+            .collect::<Vec<_>>(),
+        [
+            (json!(2), Vec::<String>::new()),
+            (json!(2), vec!["E0005".to_owned()]),
+        ],
+        "{publications:?}"
+    );
+    for file in [
+        "project.bs",
+        "src/derive.bs",
+        "src/main.bs",
+        "src/shapes.bs",
+    ] {
+        let published = session.diagnostics(&uri(&directory.join(file)));
+        assert_eq!(published["diagnostics"], json!([]), "{file}: {published}");
+    }
+    assert!(session.quiet());
+    session.shutdown_and_exit();
+}
+
+/// The example "A denied read" of decision 0028.
+const DENIED_READ: &str = "function port() ~> I32 {\n    read_env(`{ PORT }`)\n}\n\n\
+     comptime {\n    port();\n}\n\nfunction main() ~> I32 {\n    0\n}\n";
+
+#[test]
+fn a_read_of_a_variable_set_in_the_environment_of_the_server_is_denied() {
+    let (_root, directory) = shapes_demo();
+    let main = directory.join("src/main.bs");
+    write(&main, DENIED_READ);
+    let mut session = Session::start(&[("PORT", "8080")], &json!({}));
+    session.open(&main, 1);
+    session.diagnostics(&uri(&main));
+    let published = session.diagnostics(&uri(&main));
+    assert_eq!(
+        published["diagnostics"],
+        json!([{
+            "range": range((1, 4), (1, 24)),
+            "severity": 1,
+            "code": "E0045",
+            "source": "backseat",
+            "message": "reading the environment variable `PORT` at compile time is not permitted\
+                        \nneeds the capability `ReadEnv(PORT)`\
+                        \nnote: the language server grants no capabilities",
+            "relatedInformation": [
+                {
+                    "location": { "uri": uri(&main), "range": range((5, 4), (5, 10)) },
+                    "message": "in `port`, called here",
+                },
+                {
+                    "location": { "uri": uri(&main), "range": range((4, 0), (4, 8)) },
+                    "message": "evaluated at compile time here",
+                },
+            ],
+        }])
+    );
+    session.shutdown_and_exit();
+
+    // The CLI reports the same code with its own note and help.
+    let output = Command::new(env!("CARGO_BIN_EXE_backseat"))
+        .args(["check", "shapes_demo"])
+        .current_dir(directory.parent().unwrap())
+        .env("PORT", "8080")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("[E0045]"), "{stderr}");
+    assert!(
+        !stderr.contains("the language server grants no capabilities"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Help:"), "{stderr}");
+}
+
+#[test]
+fn an_import_quick_fix_adds_the_import_and_the_error_disappears() {
+    let (_root, directory) = shapes_demo();
+    let census = directory.join("src/census.bs");
+    write(
+        &census,
+        "export function count() ~> I32 {\n    Point::fields()\n}\n",
+    );
+    let mut session = Session::start(&[], &json!({}));
+    let text = session.open(&census, 1);
+    session.diagnostics(&uri(&census));
+    let published = session.diagnostics(&uri(&census));
+    assert_eq!(codes(&published), ["E0006"], "{published}");
+    let diagnostic = published["diagnostics"][0].clone();
+    assert_eq!(
+        diagnostic["range"]["start"],
+        json!({ "line": 1, "character": 4 })
+    );
+
+    // The cursor on `Point`: one quick fix, not preferred (decision 0028, "An import quick
+    // fix").
+    let actions = session.result(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": uri(&census) },
+            "range": range((1, 6), (1, 6)),
+            "context": { "diagnostics": [] },
+        }),
+    );
+    let inserted = "import shapes::Point;\n\n";
+    assert_eq!(
+        actions,
+        json!([{
+            "title": "import `Point` from `shapes`",
+            "kind": "quickfix",
+            "diagnostics": [diagnostic],
+            "isPreferred": false,
+            "edit": { "documentChanges": [{
+                "textDocument": { "uri": uri(&census), "version": 1 },
+                "edits": [{ "range": range((0, 0), (0, 0)), "newText": inserted }],
+            }] },
+        }])
+    );
+
+    // The client applies the edit; the next analysis finds no error.
+    session.change(&census, &format!("{inserted}{text}"), 2);
+    assert_eq!(session.diagnostics(&uri(&census))["version"], 2);
+    let published = session.diagnostics(&uri(&census));
+    assert_eq!(published["version"], 2);
+    assert_eq!(published["diagnostics"], json!([]), "{published}");
+    session.shutdown_and_exit();
+}
+
+/// Runs `backseat` with `args` in `directory`, as the terminal of Build and Run does.
+fn backseat_in(directory: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_backseat"))
+        .args(args)
+        .current_dir(directory)
+        .env_remove("BACKSEAT_LINKER")
+        .env_remove("BACKSEAT_LLD")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// The path of the `file:` URI `uri`.
+fn path_of(uri: &Value) -> PathBuf {
+    PathBuf::from(uri.as_str().unwrap().strip_prefix("file://").unwrap())
+}
+
+#[test]
+fn build_and_run_finds_the_project_and_backseat_run_builds_and_runs_it() {
+    let (root, directory) = shapes_demo();
+    let shapes = directory.join("src/shapes.bs");
+    let hi = root.path().join("examples/hi.bs");
+    write(
+        &hi,
+        &std::fs::read_to_string(Path::new(EXAMPLES).join("hi.bs")).unwrap(),
+    );
+    let notes = directory.join("notes/x.bs");
+    write(&notes, &std::fs::read_to_string(&hi).unwrap());
+    let mut session = Session::start(&[], &json!({}));
+    session.open(&shapes, 1);
+    // A module of the project: the extension sends `<server> run <directory>` to a terminal in
+    // the project directory (decision 0028 §15, "Build and Run").
+    let project = session.result(
+        "backseat/project",
+        json!({ "textDocument": { "uri": uri(&shapes) } }),
+    );
+    assert_eq!(
+        project,
+        json!({
+            "directory": uri(&directory),
+            "name": "shapes_demo",
+            "executable": uri(&directory.join("build/shapes_demo")),
+        })
+    );
+    let project_directory = path_of(&project["directory"]);
+    let output = backseat_in(
+        &project_directory,
+        &["run", project_directory.to_str().unwrap()],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(path_of(&project["executable"]).is_file());
+
+    // A single file, and a file inside the project directory but outside `src/`: no project,
+    // so the extension sends `<server> run <file name>` in the file's folder.
+    for file in [&hi, &notes] {
+        session.open(file, 1);
+        assert_eq!(
+            session.result(
+                "backseat/project",
+                json!({ "textDocument": { "uri": uri(file) } }),
+            ),
+            Value::Null
+        );
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let output = backseat_in(file.parent().unwrap(), &["run", name]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hi\n");
+    }
+    session.shutdown_and_exit();
+}
+
+#[test]
+fn documents_outside_src_get_syntax_diagnostics_only_and_untitled_ones_are_single_files() {
+    let (_root, directory) = shapes_demo();
+    let notes = directory.join("notes.bs");
+    // An unknown name, which a semantic analysis would report.
+    write(&notes, "function main() ~> I32 {\n    missing()\n}\n");
+    let mut session = Session::start(&[], &json!({}));
+    session.open(&notes, 1);
+    assert_eq!(
+        session.diagnostics(&uri(&notes)),
+        json!({ "uri": uri(&notes), "version": 1, "diagnostics": [] })
+    );
+    assert!(session.quiet(), "no analysis for a file outside `src/`");
+    session.change(&notes, "function main() ~> I32 {\n", 2);
+    let published = session.diagnostics(&uri(&notes));
+    assert_eq!(published["version"], 2);
+    assert_eq!(codes(&published).len(), 1, "{published}");
+    assert!(session.quiet());
+
+    // An untitled buffer is analyzed as a single file: a missing `main` is reported.
+    let untitled = "untitled:Untitled-1";
+    session.open_uri(untitled, "function helper() ~> I32 {\n    1\n}\n", 1);
+    session.diagnostics(untitled);
+    let published = session.diagnostics(untitled);
+    assert_eq!(published["version"], 1);
+    assert_eq!(
+        published["diagnostics"][0]["message"]
+            .as_str()
+            .map(|message| message.lines().next()),
+        Some(Some("no `main` function found")),
+        "{published}"
+    );
+    session.shutdown_and_exit();
+}

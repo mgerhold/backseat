@@ -39,4 +39,7 @@ llvm-static = ["backseat-driver/llvm-static"]
 
 [dev-dependencies]
 insta.workspace = true
+# Reading and writing the JSON messages of the scripted sessions with `backseat lsp`
+# (`tests/lsp_session.rs`, #414); already a dependency of `backseat-lsp`.
+serde_json.workspace = true
 tempfile.workspace = true
