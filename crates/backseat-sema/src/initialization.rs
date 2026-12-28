@@ -624,8 +624,9 @@ mod tests {
         Database::from_project(project)
     }
 
-    /// The path of the module of the initialization or block `node`,
-    /// written as `a::b`, with `init` or `block` after it.
+    /// The path of the module of the initialization, block or hook run's
+    /// class `node`, written as `a::b`, with `init`, `block` or `hook` after
+    /// it.
     fn traced(db: &Database, node: NodeId) -> String {
         let ast = db.ast();
         let path = ast
@@ -634,6 +635,8 @@ mod tests {
             .map_or_else(|| "?".to_owned(), |path| path.segments().join("::"));
         let kind = if matches!(node, NodeId::Init(_)) {
             "init"
+        } else if matches!(node, NodeId::Class(_)) {
+            "hook"
         } else {
             "block"
         };
@@ -641,7 +644,8 @@ mod tests {
     }
 
     /// The trace of the construction of `db`: the initializations in the
-    /// order of their checks and the blocks in the order of their runs.
+    /// order of their checks, and the blocks and hook runs in the order of
+    /// their runs.
     fn trace(db: &Database) -> Vec<String> {
         db.diagnostics().unwrap();
         db.construction()
@@ -654,12 +658,14 @@ mod tests {
     #[test]
     fn initializations_are_checked_once_in_module_path_order_before_any_construction() {
         // Decision 0026, Examples, "The initialization order": the modules
-        // are passed in the order `d`, `a`, `b::c`.
+        // are passed in the order `d`, `a`, `b::c`. Each has a class before
+        // its block, so its hook runs before the block does.
         let module = |path, handler: &'static str| {
             (
                 path,
                 format!(
                     "init {{\n    on_class_complete({handler});\n}}\n\n\
+                     class C {{\n}}\n\n\
                      comptime {{\n}}\n\nfunction {handler}(T: Type) ~> Unit {{\n}}\n"
                 ),
             )
@@ -682,14 +688,17 @@ mod tests {
                 "a init",
                 "b::c init",
                 "d init",
+                "a hook",
                 "a block",
+                "b::c hook",
                 "b::c block",
+                "d hook",
                 "d block"
             ]
         );
         // A second analysis of the revision checks nothing again.
         db.semantic_diagnostics().unwrap();
-        assert_eq!(db.construction().trace().len(), 6);
+        assert_eq!(db.construction().trace().len(), 9);
         for (path, name) in [("a", "on_a"), ("b::c", "on_c"), ("d", "on_d")] {
             let module = db
                 .ast()

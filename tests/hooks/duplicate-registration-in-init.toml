@@ -1,0 +1,13 @@
+# The same handler registered twice in an initialization (decision 0026 §3, §16): `E0004` (a
+# duplicate), found by the static check before construction, at the second registration with
+# "registered again here" and "first registered here" at 2:23. The handler is registered once.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "the handler `add_tag` is registered more than once"
+line = 3
+column = 23

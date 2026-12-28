@@ -307,8 +307,9 @@ pub(crate) struct Construction {
     /// The blocks in the order their runs started, for tests.
     #[cfg(test)]
     runs: RefCell<Vec<ComptimeBlockId>>,
-    /// The initializations in the order their checks started and the
-    /// blocks in the order their runs started, for tests.
+    /// The initializations in the order their checks started, and the
+    /// blocks and hook runs (each by its class) in the order their runs
+    /// started, for tests.
     #[cfg(test)]
     trace: RefCell<Vec<NodeId>>,
 }
@@ -398,11 +399,18 @@ impl Construction {
         self.runs.borrow().clone()
     }
 
-    /// The initializations in the order their checks started and the blocks
-    /// in the order their runs started in this revision, in one sequence.
+    /// The initializations in the order their checks started, and the
+    /// blocks and hook runs (each by its class) in the order their runs
+    /// started in this revision, in one sequence.
     #[cfg(test)]
     pub(crate) fn trace(&self) -> Vec<NodeId> {
         self.trace.borrow().clone()
+    }
+
+    /// Records in the trace that a hook run for `class` starts.
+    #[cfg(test)]
+    pub(crate) fn trace_hook_run(&self, class: ClassId) {
+        self.trace.borrow_mut().push(class.into());
     }
 
     /// The hook tables and the diagnostics of the initializations, empty

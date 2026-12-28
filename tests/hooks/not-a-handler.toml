@@ -1,0 +1,27 @@
+# Arguments of a registration that are no functions (decision 0026 §4, §16): `E0074` (the argument
+# of `on_class_complete` is not a hook handler) for an extern function, a class and an integer
+# literal, each on the argument and checked before construction. Nothing is registered.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "the extern function `putchar` cannot be a hook handler"
+line = 2
+column = 23
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "the argument of `on_class_complete` must name a function"
+line = 3
+column = 23
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "the argument of `on_class_complete` must name a function"
+line = 4
+column = 23

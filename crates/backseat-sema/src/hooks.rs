@@ -345,6 +345,8 @@ fn run_hook(
     if db.execution_policy().cancellation.is_canceled() {
         return Err(Canceled);
     }
+    #[cfg(test)]
+    construction.trace_hook_run(class);
     let run = Origin::Hook {
         registration: registration.call,
         class,
