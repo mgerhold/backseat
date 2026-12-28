@@ -30,6 +30,7 @@ crossbeam-channel = "0.5.17"
 thiserror.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
 tempfile.workspace = true
 
 [lints]

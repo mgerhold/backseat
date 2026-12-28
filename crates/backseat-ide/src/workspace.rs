@@ -349,10 +349,17 @@ impl Workspace {
         outputs
     }
 
-    /// Asks the worker of the project of the open document `id` to answer `query` from its
-    /// next completed analysis (decision 0028 §3).
+    /// Asks the worker of the project of the open document `id` to answer `query` about the
+    /// document from its next completed analysis (decision 0028 §3).
     pub fn request(&mut self, id: &DocumentId, query: Query) -> Requested {
-        let project = self.open.get(id).and_then(|document| document.project(id));
+        let document = self.open.get(id);
+        let project = document.and_then(|document| document.project(id));
+        let file = document.map(|document| {
+            document
+                .path
+                .clone()
+                .map_or_else(|| FileKey::Document(id.clone()), FileKey::Path)
+        });
         let Some(worker) = project
             .and_then(|project| self.projects.get(&project))
             .and_then(|state| state.worker.as_ref())
@@ -361,7 +368,7 @@ impl Workspace {
         };
         let token = RequestToken(self.next_request);
         self.next_request += 1;
-        worker.send(Command::Request(token, query));
+        worker.send(Command::Request(token, file, query));
         Requested::Pending(token)
     }
 
