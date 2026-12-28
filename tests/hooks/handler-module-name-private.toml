@@ -1,0 +1,15 @@
+# The example "A name of the handler's module" of decision 0026 (§11, Examples): the hook injects
+# `one` into `shapes::Point`, and `helper` is looked up in `shapes`, `E0005` (a name that is not
+# declared) in `src/derive.bs`, with "injected by this hook into `Point`" on the registration and
+# the note on the module of the tokens. `derive::helper` is not exported, so there is no help.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `helper` in this file"
+file = "src/derive.bs"
+line = 6
+column = 39

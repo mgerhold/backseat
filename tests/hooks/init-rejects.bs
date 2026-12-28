@@ -1,0 +1,11 @@
+init {
+    inject(`{ function f() ~> I32 { 1 } }`);
+    read_env(`{ PORT }`);
+    helper();
+}
+
+function helper() ~> Unit { }
+
+function main() ~> I32 {
+    0
+}

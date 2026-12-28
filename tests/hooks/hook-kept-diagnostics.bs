@@ -1,0 +1,19 @@
+init {
+    on_class_complete(add_helper);
+}
+
+function add_helper(T: Type) ~> Unit {
+    later();
+}
+
+class Point {
+    x: I32;
+}
+
+comptime {
+    inject(`{ function later() ~> Unit { } }`);
+}
+
+function main() ~> I32 {
+    0
+}

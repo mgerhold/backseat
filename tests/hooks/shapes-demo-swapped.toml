@@ -1,0 +1,8 @@
+# The reference program with its two registrations swapped (decision 0024 §14): `add_fields` runs
+# first and sees `x` and `y` only, so `fields` returns 2.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use backseat_ast::{Ast, InitId, ModuleDisplay, NodeId, Provenance};
+use backseat_ast::{Ast, ClassId, InitId, ModuleDisplay, NodeId, Provenance};
 use backseat_base::{FileId, LineIndex, ModulePath, SourceMap, Target};
 use backseat_codegen_llvm::{LlvmContext, lower_program};
 use backseat_diagnostics::{Diagnostic, Severity};
@@ -557,7 +557,12 @@ impl Compilation {
     /// (`committed`, `rolled back` or `not performed`), and each injected function follows its
     /// block, its line ending with `injected by comptime@L:C at L:C`, the block and the
     /// position of the `inject` call. The BIR marks the header of an injected function with the
-    /// comment `// injected by comptime@L:C at L:C`.
+    /// comment `// injected by comptime@L:C at L:C`. The line of an initialization ends with its
+    /// registrations, and each declared class ends with one line per hook run, its unit, handler
+    /// and outcome (`hook: shapes::Point::hook@6:5 derive::add_tag committed`; decision
+    /// 0026-initialization-hooks-and-edit-ownership, §14). Code that a hook run injected is
+    /// marked with the hook unit; if the `inject` call lies in another module's file, its
+    /// position starts with the file's path (`at src/derive.bs:2:5`).
     ///
     /// For a project (decision 0025-modules-imports-and-the-scheduler, §17), the tokens and the
     /// CST start with `project.bs` under the heading `// project file (project.bs)`, followed by
@@ -817,9 +822,11 @@ impl Compilation {
             .collect();
         notes.extend(self.registration_notes(program)?);
         let notes = |node| notes.get(&node).cloned();
+        let runs = self.hook_runs(program)?;
+        let hooks = |class| runs.get(&class).cloned().unwrap_or_default();
         let CompilationInput::Project(files) = &self.input else {
             let lines = self.line_index(self.file())?;
-            return Ok(program.dump_with_notes(&lines, notes));
+            return Ok(program.dump_with_notes(&lines, notes, hooks));
         };
         let mut displays = HashMap::new();
         for module in files.modules() {
@@ -834,20 +841,69 @@ impl Compilation {
                 Some(ModuleDisplay { file, lines })
             },
             notes,
+            hooks,
         ))
     }
 
+    /// The hook runs of each class of the constructed program `program`, in the order they
+    /// ran, which end the class in the dump of the AST (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §14): the run's unit, its handler by its
+    /// name (its path in a project) and its outcome, `shapes::Point::hook@6:5 derive::add_tag
+    /// committed`.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] if the construction was canceled.
+    fn hook_runs(&self, program: &Ast) -> Result<HashMap<ClassId, Vec<String>>, DriverError> {
+        let mut handlers = HashMap::new();
+        for module in program.modules() {
+            for registration in self
+                .database
+                .hook_table(module)
+                .map_err(InternalError::from)?
+            {
+                handlers.insert(registration.call(), registration.handler());
+            }
+        }
+        let files = self.module_files()?;
+        let mut runs: HashMap<ClassId, Vec<String>> = HashMap::new();
+        for outcome in self.database.hook_outcomes().map_err(InternalError::from)? {
+            let call = outcome.call();
+            let registration_lines = program
+                .provenance(call)
+                .and_then(Provenance::span)
+                .and_then(|span| files.get(&span.file()))
+                .map(|(_, lines)| lines);
+            let unit = program.hook_unit_name(call, outcome.class(), registration_lines);
+            let handler = match handlers.get(&call) {
+                Some(&handler) => self
+                    .database
+                    .function_name(handler)
+                    .map_err(InternalError::from)?,
+                None => None,
+            }
+            .unwrap_or_else(|| "?".to_owned());
+            runs.entry(outcome.class()).or_default().push(format!(
+                "{unit} {handler} {}",
+                outcome.result().description()
+            ));
+        }
+        Ok(runs)
+    }
+
     /// The dump of the checked BIR `program` for [`DumpStage::Bir`]: the header of each
-    /// function, and the line of each extern function, that a compile-time block injected ends
-    /// with the comment `// injected by comptime@L:C at L:C`, the positions in the file of the
-    /// `inject` call.
+    /// function, and the line of each extern function, that a compile-time block or a hook run
+    /// injected ends with the comment `// injected by comptime@L:C at L:C`, the name of the
+    /// block or the hook unit (`shapes::Point::hook@7:5`) and the position of the `inject`
+    /// call, after the path of its file if it lies in another module's file
+    /// (`at src/derive.bs:6:5`).
     ///
     /// # Errors
     ///
     /// [`DriverError::Internal`] if the construction was canceled.
     fn dump_bir(&self, program: &Program) -> Result<String, DriverError> {
         let constructed = self.database.program().map_err(InternalError::from)?;
-        let mut lines: HashMap<FileId, LineIndex> = HashMap::new();
+        let files = self.module_files()?;
         let mut origins = HashMap::new();
         for (id, _) in program.entries() {
             let Some(decl) = self
@@ -857,15 +913,12 @@ impl Compilation {
             else {
                 continue;
             };
-            let Some((_, call)) = constructed.provenance(decl).and_then(Provenance::injection)
-            else {
-                continue;
-            };
-            let lines = match lines.entry(call.file()) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(self.line_index(call.file())?),
-            };
-            if let Some(note) = constructed.injection_note(decl, lines) {
+            let note = constructed.injection_note_in(
+                decl,
+                |file| files.get(&file).map(|(_, lines)| lines),
+                |file| files.get(&file).and_then(|(name, _)| name.as_deref()),
+            );
+            if let Some(note) = note {
                 origins.insert(id, note);
             }
         }
@@ -922,6 +975,34 @@ impl Compilation {
             .into_iter()
             .map(|(init, entries)| (init.into(), format!("registers {}", entries.join(", "))))
             .collect())
+    }
+
+    /// The line index of the file of every module, with the file's path relative to the
+    /// project directory (`src/derive.bs`) in a project; the single file has no path.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Internal`] if a text is too large for a line index ([`line_index`]).
+    ///
+    /// [`line_index`]: Self::line_index
+    fn module_files(&self) -> Result<HashMap<FileId, (Option<String>, LineIndex)>, DriverError> {
+        let CompilationInput::Project(files) = &self.input else {
+            let file = self.file();
+            return Ok(HashMap::from([(file, (None, self.line_index(file)?))]));
+        };
+        files
+            .modules()
+            .iter()
+            .map(|module| {
+                Ok((
+                    module.file(),
+                    (
+                        Some(module.relative_file()),
+                        self.line_index(module.file())?,
+                    ),
+                ))
+            })
+            .collect()
     }
 
     /// The line index of the text of `file`, which names compile-time blocks `comptime@L:C`.

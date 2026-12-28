@@ -1,0 +1,24 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0005] Error: cannot find `helper` in this file
+   ╭─[ handler-module-name/src/derive.bs:6:39 ]
+   │
+ 6 │     inject(`{ function one() ~> I32 { helper() } }`);
+   │     ────────────────────────┬────────────┬──────────  
+   │                             ╰───────────────────────── injected here
+   │                                          │            
+   │                                          ╰──────────── not declared
+   │
+   ├─[ handler-module-name/src/shapes.bs:4:23 ]
+   │
+ 4 │     on_class_complete(add_one);
+   │                       ───┬───  
+   │                          ╰───── injected by this hook into `Point`
+   │ 
+   │ Help: name it by its path: `derive::helper`
+   │ 
+   │ Note: these tokens come from module `derive`; injected code is resolved in module `shapes`, where it is inserted
+───╯
+Error: could not compile `handler_module_name` due to 1 error

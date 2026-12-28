@@ -1,0 +1,8 @@
+# The companion "Future events only" of decision 0026 (Examples): `Before` is complete before the
+# block registers `add_fields`, so the hook runs only for `After`, which gets `fields` returning 2.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

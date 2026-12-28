@@ -1,0 +1,127 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: ast
+---
+// module census (src/census.bs)
+file @ file #1 0..78
+  import: import0 shapes::Point @ 0..21
+  function: fn0 export @ 23..77
+    name: "count" @ 39..44
+    params: params0 @ 44..46
+    return type: type0 name "I32" @ 50..53
+    body: block0 @ 54..77
+      tail: expr1 call @ 60..75
+        callee: expr0 path @ 60..73
+          left: type1 name "Point" @ 60..65
+          name: "fields" @ 67..73
+        arguments: list @ 73..75
+
+// module derive (src/derive.bs)
+file @ file #2 0..189
+  function: fn1 export @ 0..73
+    name: "add_tag" @ 16..23
+    params: params1 @ 23..32
+      param: param0 @ 24..31
+        name: "T" @ 24..25
+        type: type2 name "Type" @ 27..31
+    return type: type3 name "Unit" @ 36..40
+    body: block1 @ 41..73
+      statement: stmt0 expression @ 47..71
+        expression: expr4 call @ 47..70
+          callee: expr2 name "inject" @ 47..53
+          arguments: list @ 53..70
+            argument: expr3 tokens @ 54..69
+              token: Whitespace " " @ 56..57
+              token: Ident "tag" @ 57..60
+              token: Punct ":" @ 60..61
+              token: Whitespace " " @ 61..62
+              token: Ident "I32" @ 62..65
+              token: Semicolon ";" @ 65..66
+              token: Whitespace " " @ 66..67
+  function: fn2 export @ 75..188
+    name: "add_fields" @ 91..101
+    params: params2 @ 101..110
+      param: param1 @ 102..109
+        name: "T" @ 102..103
+        type: type4 name "Type" @ 105..109
+    return type: type5 name "Unit" @ 114..118
+    body: block2 @ 119..188
+      statement: stmt1 expression @ 125..186
+        expression: expr10 call @ 125..185
+          callee: expr5 name "inject" @ 125..131
+          arguments: list @ 131..185
+            argument: expr9 tokens @ 132..184
+              token: Whitespace " " @ 134..135
+              token: FunctionKw "function" @ 135..143
+              token: Whitespace " " @ 143..144
+              token: Ident "fields" @ 144..150
+              token: LParen "(" @ 150..151
+              token: RParen ")" @ 151..152
+              token: Whitespace " " @ 152..153
+              token: Arrow "~>" @ 153..155
+              token: Whitespace " " @ 155..156
+              token: Ident "I32" @ 156..159
+              token: Whitespace " " @ 159..160
+              token: LBrace "{" @ 160..161
+              token: Whitespace " " @ 161..162
+              token: SpliceOpen "$(" @ 162..164
+              token: Ident "field_count" @ 164..175
+              token: LParen "(" @ 175..176
+              token: Ident "T" @ 176..177
+              token: RParen ")" @ 177..178
+              token: RParen ")" @ 178..179
+              token: Whitespace " " @ 179..180
+              token: RBrace "}" @ 180..181
+              token: Whitespace " " @ 181..182
+              splice @ 162..179
+                expression: expr8 call @ 164..178
+                  callee: expr6 name "field_count" @ 164..175
+                  arguments: list @ 175..178
+                    argument: expr7 name "T" @ 176..177
+
+// module main (src/main.bs)
+file @ file #3 0..70
+  import: import1 shapes::Point @ 0..21
+  function: fn3 @ 23..69
+    name: "main" @ 32..36
+    params: params3 @ 36..38
+    return type: type6 name "I32" @ 42..45
+    body: block3 @ 46..69
+      tail: expr12 call @ 52..67
+        callee: expr11 path @ 52..65
+          left: type7 name "Point" @ 52..57
+          name: "fields" @ 59..65
+        arguments: list @ 65..67
+
+// module shapes (src/shapes.bs)
+file @ file #4 0..198
+  import: import2 census::count @ 0..21
+  import: import3 derive::add_fields @ 22..48
+  import: import4 derive::add_tag @ 49..72
+  init: init0 shapes::init @ 74..149 registers derive::add_tag (6:5), derive::add_fields (7:5)
+    body: block4 @ 79..149
+      statement: stmt2 expression @ 85..112
+        expression: expr15 call @ 85..111
+          callee: expr13 name "on_class_complete" @ 85..102
+          arguments: list @ 102..111
+            argument: expr14 name "add_tag" @ 103..110
+      statement: stmt3 expression @ 117..147
+        expression: expr18 call @ 117..146
+          callee: expr16 name "on_class_complete" @ 117..134
+          arguments: list @ 134..146
+            argument: expr17 name "add_fields" @ 135..145
+  class: class0 "Point" export @ 151..197
+    field: field0 "x" @ 176..183
+      type: type8 name "I32" @ 179..182
+    field: field1 "y" @ 188..195
+      type: type9 name "I32" @ 191..194
+    field: field2 "tag" @ file #2 57..66 injected by shapes::Point::hook@6:5 at src/derive.bs:2:5
+      type: type10 name "I32" @ file #2 62..65
+    function: fn4 @ file #2 135..181 injected by shapes::Point::hook@7:5 at src/derive.bs:6:5
+      name: "fields" @ file #2 144..150
+      params: params4 @ file #2 150..152
+      return type: type11 name "I32" @ file #2 156..159
+      body: block5 @ file #2 160..181
+        tail: expr19 int 3 @ file #2 162..179
+    hook: shapes::Point::hook@6:5 derive::add_tag committed
+    hook: shapes::Point::hook@7:5 derive::add_fields committed

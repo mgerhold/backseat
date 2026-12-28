@@ -1,0 +1,12 @@
+# A static function as the handler of a registration (decision 0026 §4): the path is not called,
+# `E0023` (not supported yet), as for `Memoize`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "paths that are not called are not supported yet"
+line = 2
+column = 23

@@ -1,0 +1,34 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0049] Error: `inject` can only be called while a compile-time block or a hook runs
+   ╭─[ init-rejects.bs:2:5 ]
+   │
+ 2 │     inject(`{ function f() ~> I32 { 1 } }`);
+   │     ───────────────────┬───────────────────  
+   │                        ╰───────────────────── called in an initialization
+   │ 
+   │ Help: inject from a module-level `comptime { … }` block
+   │ 
+   │ Note: an initialization can only register hooks
+───╯
+[E0045] Error: reading the environment variable `PORT` at compile time is not permitted
+   ╭─[ init-rejects.bs:3:5 ]
+   │
+ 3 │     read_env(`{ PORT }`);
+   │     ──────────┬─────────  
+   │               ╰─────────── called in an initialization
+   │ 
+   │ Note: initializations are granted nothing
+───╯
+[E0072] Error: an initialization can only register hooks
+   ╭─[ init-rejects.bs:4:5 ]
+   │
+ 4 │     helper();
+   │     ────┬────  
+   │         ╰────── not a registration
+   │ 
+   │ Note: each statement of `init` is `on_class_complete(<handler>);`
+───╯
+Error: could not compile `init-rejects.bs` due to 3 errors

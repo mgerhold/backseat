@@ -747,7 +747,12 @@
 //! blocks and initializations with a note, which the driver uses for the
 //! outcome of each block (`comptime block: comptime0 comptime@5:1 @
 //! 41..104 committed`) and the registrations of each initialization
-//! (`init: init0 @ 0..40 registers add_tag (2:5)`). The body
+//! (`init: init0 @ 0..40 registers add_tag (2:5)`); its last argument ends
+//! each declared class with its hook runs, one line each after the
+//! members, which the driver fills with the unit, the handler and the
+//! outcome (`hook: Point::hook@2:5 add_tag committed`). In a project, the
+//! note of a node injected by a call in another module's file names that
+//! file ([`Ast::injection_note_in`]). The body
 //! of `main` in the
 //! second compile-time reference program of Milestone 2,
 //! `comptime let value = answer(); comptime value`, is dumped as:

@@ -7,7 +7,7 @@ mod transaction;
 pub use edit::{DeclPosition, ExprSlot};
 pub use transaction::RolledBack;
 
-use backseat_base::{LineCol, LineIndex, ModulePath};
+use backseat_base::{FileId, LineCol, LineIndex, ModulePath, Span};
 
 use crate::id::{
     BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
@@ -1210,6 +1210,62 @@ impl Ast {
     pub fn injection_note(&self, id: impl Into<NodeId>, lines: &LineIndex) -> Option<String> {
         self.injection_origin(id, lines)
             .map(|origin| format!("injected by {origin}"))
+    }
+
+    /// The [injection note](Self::injection_note) of a node of a program of
+    /// several files (decision 0026-initialization-hooks-and-edit-ownership,
+    /// §14): each position is derived with the line index of its own file,
+    /// `lines(file)`, so that the name of a hook unit has the position of
+    /// its registration even if the `inject` call lies in another file. If
+    /// the call lies in another file than the node's module, the position of
+    /// the call starts with the file's name, `file_name(file)`: `injected by
+    /// shapes::Point::hook@6:5 at src/derive.bs:2:5`.
+    ///
+    /// `None` if the node does not exist or was not injected. A position
+    /// without a line index, or that the line index lacks, is `?:?`; a file
+    /// without a name is left out.
+    #[must_use]
+    pub fn injection_note_in<'a>(
+        &self,
+        id: impl Into<NodeId>,
+        lines: impl Fn(FileId) -> Option<&'a LineIndex>,
+        file_name: impl Fn(FileId) -> Option<&'a str>,
+    ) -> Option<String> {
+        let id = id.into();
+        let (origin, call) = self.provenance(id)?.injection()?;
+        let line_col = |span: Span| lines(span.file())?.line_col(span.range().start()).ok();
+        let mut position = line_col(call).map_or_else(|| "?:?".to_owned(), |at| at.to_string());
+        let module_file = self
+            .module_of(id)
+            .and_then(|module| self.provenance(module))
+            .and_then(Provenance::span)
+            .map(Span::file);
+        if module_file != Some(call.file())
+            && let Some(file) = file_name(call.file())
+        {
+            position = format!("{file}:{position}");
+        }
+        let name = match origin {
+            Origin::Block(block) => self.qualified_name(
+                block,
+                comptime_name(
+                    self.provenance(block)
+                        .and_then(Provenance::span)
+                        .and_then(line_col),
+                ),
+            ),
+            Origin::Hook {
+                registration,
+                class,
+            } => self.hook_unit_name(
+                registration,
+                class,
+                self.provenance(registration)
+                    .and_then(Provenance::span)
+                    .and_then(|span| lines(span.file())),
+            ),
+        };
+        Some(format!("injected by {name} at {position}"))
     }
 
     /// The parameter list with the ID, or `None` if it does not exist.

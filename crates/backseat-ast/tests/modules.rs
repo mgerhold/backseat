@@ -100,6 +100,7 @@ impl Project {
                 Some(ModuleDisplay { file: name, lines })
             },
             |_| None,
+            |_| Vec::new(),
         )
     }
 
@@ -811,7 +812,7 @@ fn modules_are_added_with_unique_paths_outside_transactions() {
 fn a_module_without_a_display_has_a_heading_without_a_file() {
     let project = Project::new(&[("b", "comptime { }\n"), ("a", "import b::c;\n")]);
     let ast = project.lower();
-    let dump = ast.dump_project(|_| None, |_| Some("committed".to_owned()));
+    let dump = ast.dump_project(|_| None, |_| Some("committed".to_owned()), |_| Vec::new());
     assert_eq!(
         dump,
         "// module a

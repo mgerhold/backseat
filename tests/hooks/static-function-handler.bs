@@ -1,0 +1,14 @@
+init {
+    on_class_complete(Point::add_tag);
+}
+
+class Point {
+    x: I32;
+
+    function add_tag(T: Type) ~> Unit {
+    }
+}
+
+function main() ~> I32 {
+    0
+}

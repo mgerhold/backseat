@@ -1,0 +1,21 @@
+function add_tag(T: Type) ~> Unit {
+    inject(`{ tag: I32; }`);
+}
+
+function register() ~> Unit {
+    on_class_complete(add_tag);
+}
+
+class P {
+    comptime {
+        on_class_complete(add_tag);
+    }
+}
+
+comptime {
+    on_class_complete(main);
+    on_class_complete(add_tag);
+    on_class_complete(add_tag);
+}
+
+function main() ~> I32 { 0 }

@@ -1,7 +1,7 @@
-# A hook registered after a class was complete (decision 0026 §13): `E0059` (a path that names no
-# static function) for `Before::fields()`, with the label "registered after `Before` was complete"
-# on the registration, the note that hooks apply only to classes completed after their
-# registration, and the help to register it in `init`.
+# The rejected variant of "Future events only" (decision 0026 §13, Examples): `Before::fields()` is
+# `E0059` (a path that names no static function), with the label "registered after `Before` was
+# complete" on the registration at 10:23, the note that hooks apply only to classes completed
+# after their registration, and the help to register it in `init`.
 
 [compile]
 outcome = "failure"
@@ -10,5 +10,5 @@ outcome = "failure"
 severity = "error"
 code = "E0059"
 message = "no static function `fields` in class `Before`"
-line = 18
+line = 19
 column = 13
