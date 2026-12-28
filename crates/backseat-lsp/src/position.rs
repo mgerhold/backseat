@@ -1,4 +1,4 @@
-//! Position encodings and the conversion of byte offsets to LSP positions.
+//! Position encodings and the conversion between byte offsets and LSP positions.
 
 use backseat_base::{TextRange, TextSize};
 use gen_lsp_types::{Position, PositionEncodingKind, Range};
@@ -53,7 +53,8 @@ impl PositionEncoding {
     }
 }
 
-/// Converts byte offsets of one text to LSP positions in one encoding.
+/// Converts byte offsets of one text to LSP positions in one encoding, and
+/// back.
 ///
 /// Lines are separated as in LSP: by `\n`, `\r\n` and a lone `\r`. A lone
 /// `\r` is a lexical error in Backseat (decision record 0005), and
@@ -131,6 +132,51 @@ impl<'a> PositionMapper<'a> {
             end: self.position(range.end()),
         }
     }
+
+    /// The byte offset of `position`.
+    ///
+    /// As LSP specifies, a character beyond the end of its line means the
+    /// end of the line (before its line break), and a line beyond the last
+    /// means the end of the text. A character inside a character of the
+    /// text (the second UTF-16 unit of `😀`) means the start of that
+    /// character.
+    pub(crate) fn offset(&self, position: Position) -> TextSize {
+        let line = usize::try_from(position.line).unwrap_or(usize::MAX);
+        let Some(&start) = self.line_starts.get(line) else {
+            return text_size(self.text.len());
+        };
+        let end = self
+            .line_starts
+            .get(line + 1)
+            .copied()
+            .unwrap_or(self.text.len());
+        let content = self.text.get(start..end).unwrap_or_default();
+        let content = content
+            .strip_suffix('\n')
+            .map_or(content, |rest| rest.strip_suffix('\r').unwrap_or(rest));
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        let wanted = usize::try_from(position.character).unwrap_or(usize::MAX);
+        let mut units = 0;
+        for (index, character) in content.char_indices() {
+            units += self.encoding.len(character.encode_utf8(&mut [0; 4]));
+            if units > wanted {
+                return text_size(start + index);
+            }
+        }
+        text_size(start + content.len())
+    }
+
+    /// The byte range of the LSP `range`.
+    pub(crate) fn text_range(&self, range: Range) -> TextRange {
+        let start = self.offset(range.start);
+        TextRange::new(start, self.offset(range.end).max(start))
+    }
+}
+
+/// `offset` as a [`TextSize`]; offsets within a text fit, since texts are
+/// at most `u32::MAX` bytes long.
+fn text_size(offset: usize) -> TextSize {
+    TextSize::new(saturating_u32(offset))
 }
 
 /// Converts `value` to `u32`, saturating at `u32::MAX`. Texts are at most
@@ -214,6 +260,56 @@ mod tests {
         assert_eq!(position("ab", PositionEncoding::Utf8, 9), pos(0, 2));
         // Offset 1 lies inside `ä`.
         assert_eq!(position("äb", PositionEncoding::Utf8, 1), pos(0, 0));
+    }
+
+    #[test]
+    fn positions_convert_back_to_offsets() {
+        let text = "a\nä😀x\r\nc\rd";
+        for encoding in [
+            PositionEncoding::Utf8,
+            PositionEncoding::Utf16,
+            PositionEncoding::Utf32,
+        ] {
+            let mapper = PositionMapper::new(text, encoding);
+            for (offset, _) in text.char_indices().chain([(text.len(), ' ')]) {
+                // The `\n` of `\r\n` lies inside a line break, which LSP
+                // positions cannot address.
+                if text
+                    .get(..offset)
+                    .is_some_and(|before| before.ends_with('\r'))
+                    && text
+                        .get(offset..)
+                        .is_some_and(|after| after.starts_with('\n'))
+                {
+                    continue;
+                }
+                let offset = TextSize::new(u32::try_from(offset).unwrap());
+                let position = mapper.position(offset);
+                assert_eq!(mapper.offset(position), offset, "{encoding:?} {position:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn positions_outside_a_line_or_inside_a_character_are_clamped() {
+        let text = "ab\r\n😀c\n";
+        let mapper = PositionMapper::new(text, PositionEncoding::Utf16);
+        let offset = |line, character| u32::from(mapper.offset(pos(line, character)));
+        // Beyond the end of a line: before its line break.
+        assert_eq!(offset(0, 9), 2);
+        // Inside `😀` (its second UTF-16 unit): its start.
+        assert_eq!(offset(1, 1), 4);
+        assert_eq!(offset(1, 2), 8);
+        assert_eq!(offset(1, 3), 9);
+        // The empty last line and lines beyond it: the end.
+        assert_eq!(offset(2, 0), 10);
+        assert_eq!(offset(2, 4), 10);
+        assert_eq!(offset(7, 0), 10);
+        let range = mapper.text_range(Range {
+            start: pos(1, 2),
+            end: pos(0, 0),
+        });
+        assert_eq!(range, TextRange::empty(TextSize::new(8)));
     }
 
     #[test]
