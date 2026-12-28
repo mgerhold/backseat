@@ -27,7 +27,14 @@
 //!   (e.g. environment errors) are representable,
 //! - zero or more [`SecondaryLabel`]s: additional related locations, each
 //!   with a message, possibly in other files than the primary label,
-//! - zero or more notes and help messages.
+//! - zero or more notes and help messages,
+//! - zero or more [`Suggestion`]s (decision 0028-ide-semantic-services,
+//!   §10): structured fixes, each a message and one or more [`Edit`]s. An
+//!   edit is a span, empty for an insertion, and the text that replaces it,
+//!   in the files of the diagnostic's source map. Sema creates them where it
+//!   creates a help, such as the import help of `E0005` and `E0006` (an
+//!   unknown name or type that another module exports); the language server
+//!   offers them as quick fixes.
 //!
 //! Diagnostics are built with severity constructors and chained `with_*`
 //! methods. A [`Diagnostics`] collection accumulates them in emission order
@@ -45,13 +52,14 @@
 //! from the environment. The renderer is implemented with
 //! [Ariadne](https://crates.io/crates/ariadne), which is an implementation
 //! detail: no Ariadne type is part of this crate's API, and the diagnostic
-//! model does not depend on it.
+//! model does not depend on it. The renderer shows the help messages but
+//! not the suggestions, so a suggestion never changes the terminal output.
 //!
 //! # Extensibility
 //!
 //! All structs keep their fields private and all enums are
 //! `#[non_exhaustive]`, so later additions (e.g. provenance of generated
-//! code, structured suggested edits or related information) can be added
+//! code or related information) can be added
 //! without breaking existing construction and inspection code.
 //!
 //! # Example
@@ -85,7 +93,9 @@
 mod collection;
 mod diagnostic;
 mod render;
+mod suggestion;
 
 pub use collection::Diagnostics;
 pub use diagnostic::{Diagnostic, DiagnosticCode, PrimaryLabel, SecondaryLabel, Severity};
 pub use render::{ColorMode, Renderer};
+pub use suggestion::{Edit, Suggestion};

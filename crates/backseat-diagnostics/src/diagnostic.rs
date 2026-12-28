@@ -2,6 +2,8 @@
 
 use backseat_base::Span;
 
+use crate::Suggestion;
+
 /// How serious a diagnostic is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
@@ -154,6 +156,8 @@ pub struct Diagnostic {
     notes: Vec<String>,
     /// Help texts, in the order they were added.
     help: Vec<String>,
+    /// Suggested fixes, in the order they were added.
+    suggestions: Vec<Suggestion>,
 }
 
 impl Diagnostic {
@@ -168,6 +172,7 @@ impl Diagnostic {
             secondary_labels: Vec::new(),
             notes: Vec::new(),
             help: Vec::new(),
+            suggestions: Vec::new(),
         }
     }
 
@@ -236,8 +241,16 @@ impl Diagnostic {
         self
     }
 
-    /// The diagnostic with the span of every label, the primary label and
-    /// the secondary labels, replaced by `map` of it. Used where a stage
+    /// Appends a suggested fix (decision 0028-ide-semantic-services, §10).
+    /// The terminal renderer does not show suggestions.
+    #[must_use]
+    pub fn with_suggestion(mut self, suggestion: Suggestion) -> Self {
+        self.suggestions.push(suggestion);
+        self
+    }
+
+    /// The diagnostic with every span, of the primary label, the secondary
+    /// labels and the edits of the suggestions, replaced by `map` of it. Used where a stage
     /// reports positions that a later step maps to the source, such as the
     /// tokens of a token sequence that come from several places.
     #[must_use]
@@ -248,11 +261,15 @@ impl Diagnostic {
         for label in &mut self.secondary_labels {
             label.span = map(label.span);
         }
+        for suggestion in &mut self.suggestions {
+            suggestion.map_spans(&mut map);
+        }
         self
     }
 
     /// The diagnostic with every text, the message, the label messages, the
-    /// notes and the help messages, replaced by `map` of it. Used where a
+    /// notes, the help messages and the messages of the suggestions,
+    /// replaced by `map` of it; the new texts of edits are code and stay. Used where a
     /// stage writes a name that only a later step can print, such as a name
     /// that depends on the state at the end of an analysis.
     #[must_use]
@@ -270,6 +287,9 @@ impl Diagnostic {
         }
         for text in self.notes.iter_mut().chain(&mut self.help) {
             *text = map(text);
+        }
+        for suggestion in &mut self.suggestions {
+            suggestion.map_message(&mut map);
         }
         self
     }
@@ -315,6 +335,12 @@ impl Diagnostic {
     pub fn help(&self) -> &[String] {
         &self.help
     }
+
+    /// The suggested fixes in the order they were added.
+    #[must_use]
+    pub fn suggestions(&self) -> &[Suggestion] {
+        &self.suggestions
+    }
 }
 
 #[cfg(test)]
@@ -322,6 +348,7 @@ mod tests {
     use backseat_base::{SourceMap, TextRange, TextSize};
 
     use super::*;
+    use crate::Edit;
 
     fn span(file: backseat_base::FileId, start: u32, end: u32) -> Span {
         Span::new(
@@ -449,6 +476,56 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_are_kept_in_order_and_mapped_with_the_spans_and_texts() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", "let x = y;").unwrap();
+        let first = Suggestion::new("import `y` from `a`", Edit::new(span(file, 0, 0), "a\n"));
+        let second = Suggestion::new("import `y` from `b`", Edit::new(span(file, 0, 0), "b\n"))
+            .with_edit(Edit::new(span(file, 8, 9), "z"));
+        let diagnostic = Diagnostic::error("cannot find `y`")
+            .with_primary_span(span(file, 8, 9))
+            .with_help("import it")
+            .with_suggestion(first.clone())
+            .with_suggestion(second);
+
+        let [one, two] = diagnostic.suggestions() else {
+            panic!("expected two suggestions");
+        };
+        assert_eq!(one, &first);
+        assert_eq!(two.message(), "import `y` from `b`");
+        assert_eq!(two.edits().len(), 2);
+        assert_eq!(diagnostic.help(), ["import it"]);
+
+        let shifted = diagnostic
+            .clone()
+            .map_spans(|span| Span::new(span.file(), span.range() + TextSize::new(1)));
+        let spans: Vec<_> = shifted
+            .suggestions()
+            .iter()
+            .flat_map(Suggestion::edits)
+            .map(|edit| (edit.span(), edit.new_text()))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (span(file, 1, 1), "a\n"),
+                (span(file, 1, 1), "b\n"),
+                (span(file, 9, 10), "z")
+            ]
+        );
+
+        let renamed = diagnostic.map_text(|text| text.replace('y', "w"));
+        let messages: Vec<_> = renamed
+            .suggestions()
+            .iter()
+            .map(Suggestion::message)
+            .collect();
+        assert_eq!(messages, ["import `w` from `a`", "import `w` from `b`"]);
+        // The new texts are code, not messages.
+        assert_eq!(renamed.suggestions()[1].edits()[1].new_text(), "z");
+    }
+
+    #[test]
     fn diagnostic_without_primary_label() {
         let diagnostic = Diagnostic::error("cannot find a linker")
             .with_note("searched the directories in `PATH`");
@@ -540,6 +617,8 @@ mod tests {
         assert_send_sync::<PrimaryLabel>();
         assert_send_sync::<SecondaryLabel>();
         assert_send_sync::<Diagnostic>();
+        assert_send_sync::<Suggestion>();
+        assert_send_sync::<Edit>();
         assert_send_sync::<crate::Diagnostics>();
     }
 }

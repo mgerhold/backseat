@@ -53,6 +53,9 @@ impl ColorMode {
 ///   messages attached,
 /// - the help messages, then the notes.
 ///
+/// Suggestions ([`Diagnostic::suggestions`]) are not shown: the help
+/// messages describe the fix in the terminal.
+///
 /// # Spans and invalid locations
 ///
 /// Spans are UTF-8 byte ranges; they are converted to character positions
