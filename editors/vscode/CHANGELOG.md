@@ -2,8 +2,9 @@
 
 All notable changes to the Backseat extension for Visual Studio Code. The extension has its own version, independent of the version of the Backseat compiler. Releases are tagged `vscode-v<version>` in the [repository](https://github.com/mgerhold/backseat).
 
-## Unreleased
+## 0.2.0 — preview
 
+- **Backseat: Build and Run** builds and runs with `backseat run` and works for projects. It asks the language server for the project of the file (the request `backseat/project`); for a module of a project it saves every modified Backseat file below the project directory and runs `backseat run <project directory>` in the project directory, and for a file in no project it saves the file and runs `backseat run <file name>` in the file's folder. It no longer sends `backseat build <file> && ./<name>`. It needs a `backseat` with `backseat run` (Milestone 3c.3); an older one gets an error with an **Open Settings** action. If the language server is not running or does not answer within 5 seconds, it shows an error with a **Restart Language Server** action and runs nothing.
 - The extension is bundled into a single JavaScript file with esbuild, so it loads faster and the `.vsix` is smaller (about 121 KB instead of 488 KB).
 - Syntax highlighting of the initialization `init { … }`: `init` as a keyword and `on_class_complete` as a built-in function.
 

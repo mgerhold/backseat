@@ -3,7 +3,7 @@
   "displayName": "Backseat Language",
   "icon": "icon.png",
   "description": "Backseat language support through the Backseat language server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "preview": true,
   "publisher": "mgerhold",
   "author": {
@@ -96,7 +96,7 @@
         "backseat.server.path": {
           "type": "string",
           "default": "backseat",
-          "markdownDescription": "Path of the `backseat` executable. The extension starts the language server with `<path> lsp`, and **Backseat: Build and Run** builds with `<path> build`. A name without a slash, such as the default `backseat`, is looked up on the `PATH`; a relative path such as `target/debug/backseat` is resolved against the workspace folder (for the language server, the first one)."
+          "markdownDescription": "Path of the `backseat` executable. The extension starts the language server with `<path> lsp`, and **Backseat: Build and Run** builds and runs with `<path> run`. A name without a slash, such as the default `backseat`, is looked up on the `PATH`; a relative path such as `target/debug/backseat` is resolved against the workspace folder (for the language server, the first one)."
         }
       }
     }
