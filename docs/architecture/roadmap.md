@@ -479,6 +479,8 @@ Reuse of analysis results across input revisions (a replay policy for reads and 
 
 *Accepted 2026-12-27* by [decision 0029](../decisions/0029-parameter-dependent-paths.md) ([#359](https://github.com/mgerhold/backseat/issues/359)); a slice of its own after Milestone 3c and before Milestone 4, without a milestone number (it gets a GitHub milestone when its tasks are created) and with no criterion of 3c ([decision 0029 §16](../decisions/0029-parameter-dependent-paths.md#16-slice-plan)).
 
+*Completed* 2026-12-29: implemented by [#430](https://github.com/mgerhold/backseat/issues/430) (the BIR forms) and [#431](https://github.com/mgerhold/backseat/issues/431) (two-phase checking), with the follow-up [#470](https://github.com/mgerhold/backseat/issues/470) (stack growth for nested compile-time evaluations); the evidence for every acceptance criterion, including the manual VS Code checks, is recorded on the story [#432](https://github.com/mgerhold/backseat/issues/432).
+
 **Goal:** Let compile-time-only functions call the static functions of their type arguments (`T::Make()`), in every position, by checking once what does not depend on the argument and checking the rest each time the function runs ([decision 0029](../decisions/0029-parameter-dependent-paths.md)).
 
 #### Deliverables
@@ -502,6 +504,8 @@ Dependent signatures (`~> T::Make()` in a header), lookups on a type that is sti
 ### 5.5 Distributable compiler (after Milestone 3c.1)
 
 *Accepted 2026-12-27* by [decision 0030](../decisions/0030-distributable-compiler.md) ([#361](https://github.com/mgerhold/backseat/issues/361)); a slice of its own after Milestone 3c.1 and in parallel with 3c.2, without a milestone number (it gets a GitHub milestone when its tasks are created) and with no criterion of 3c ([decision 0030 §11](../decisions/0030-distributable-compiler.md#11-scheduling), [§13](../decisions/0030-distributable-compiler.md#13-slice-plan)).
+
+*Completed* 2026-12-28: release [v0.1.0](https://github.com/mgerhold/backseat/releases/tag/v0.1.0) was built by the release workflow and verified on a plain `debian:12` system; the evidence for every acceptance criterion is recorded on the story [#439](https://github.com/mgerhold/backseat/issues/439).
 
 **Goal:** Release `backseat` as one archive that runs on any x86-64 Linux system and builds executables for the default target without Nix, LLVM, LLD or musl on the system ([decision 0030](../decisions/0030-distributable-compiler.md)).
 
