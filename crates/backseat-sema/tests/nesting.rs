@@ -2,7 +2,8 @@
 //! 0011-execution-policy, §1 and §6, `E0044`): chains longer than the limit
 //! fail at exactly one site, chains at the limit evaluate, the results don't
 //! depend on the order of the queries, cycles longer than the limit are
-//! reported once, and deep chains don't overflow a small thread stack.
+//! reported once, and deep chains don't overflow a small thread stack, since
+//! the stack grows on demand at each level (#470).
 //! Diagnostics are compared as rendered text with reviewed `insta`
 //! snapshots in `tests/snapshots/`.
 #![cfg(test)]
@@ -452,7 +453,8 @@ fn interpreting_a_function_performs_the_deferred_evaluations() {
 #[test]
 fn deep_chains_with_the_default_limit_fit_a_small_thread() {
     // About 300 nested evaluations overflowed a 2 MiB thread in a debug
-    // build before the limit (#162).
+    // build before the limit (#162). 2 MiB is Rust's default for spawned
+    // threads and the stack of the language server's worker (#470).
     let codes = std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
         .spawn(|| {
@@ -487,4 +489,55 @@ fn deep_chains_with_the_default_limit_fit_a_small_thread() {
             0
         )
     );
+}
+
+/// Runs `analyze` on a new thread with a stack of `size` bytes and returns
+/// its result.
+fn on_thread<T: Send + 'static>(size: usize, analyze: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(size)
+        .spawn(analyze)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn the_default_limit_ends_in_e0044_on_a_tiny_thread() {
+    // A 256 KiB thread holds about a dozen levels in a debug build; the
+    // stack grows at each level instead of overflowing (#470).
+    let (codes, primary) = on_thread(256 * 1024, || {
+        let analyzed = Analyzed::new(
+            &chain(300),
+            ExecutionPolicy::default().max_evaluation_nesting,
+        );
+        let codes: Vec<String> = analyzed.codes().into_iter().map(str::to_owned).collect();
+        (codes, analyzed.primary_text().to_owned())
+    });
+    assert_eq!(codes, ["E0044"]);
+    assert_eq!(primary, "comptime f237()");
+}
+
+#[test]
+fn nesting_beyond_a_thread_stack_grows_the_stack() {
+    // 600 levels take about 12 MiB of stack in a debug build, far more
+    // than the 2 MiB thread has: without growing the stack on demand they
+    // overflowed it (#470). The chain one level longer fails with `E0044`
+    // (an evaluation nested too deeply) at exactly one site, the one in
+    // `f0`.
+    let (at_limit, diagnostics, codes, primary) = on_thread(2 * 1024 * 1024, || {
+        let at_limit = Analyzed::new(&chain(599), 600);
+        let over = Analyzed::new(&chain(600), 600);
+        let codes: Vec<String> = over.codes().into_iter().map(str::to_owned).collect();
+        (
+            at_limit.value("f0"),
+            at_limit.db.diagnostics().unwrap().len(),
+            codes,
+            over.primary_text().to_owned(),
+        )
+    });
+    assert_eq!(at_limit, Ok(Value::I32(599)));
+    assert_eq!(diagnostics, 0);
+    assert_eq!(codes, ["E0044"]);
+    assert_eq!(primary, "comptime f1()");
 }

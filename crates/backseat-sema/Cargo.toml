@@ -24,6 +24,9 @@ backseat-ir = { path = "../backseat-ir" }
 # tokens of a token sequence, which `read_env` checks (decision 0015 §2), and the E0023 diagnostic
 # of an injected block; tests also build their ASTs from source text by parsing and lowering it.
 backseat-syntax = { path = "../backseat-syntax" }
+# Growing the stack on demand at each level of nested compile-time evaluations, so that nesting up
+# to the limit ends in E0044 instead of a stack overflow on any thread (`evaluation.rs`, "Stack").
+stacker = "0.1.25"
 thiserror.workspace = true
 
 [dev-dependencies]

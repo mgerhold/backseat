@@ -80,6 +80,28 @@
 //!   reported once with `E0044`, on the outermost evaluation of the root
 //!   request, and the deferred misses fail ([`endless_chain`]).
 //!
+//! # Stack
+//!
+//! Each level of nesting holds sema's and the interpreter's frames on the
+//! Rust stack (the interpreter's own calls do not recurse on it). Analyses
+//! run on threads with different stacks: the CLI's main thread, the
+//! language server's worker threads (2 MiB, Rust's default for spawned
+//! threads) and test threads. So that nesting up to the limit ends in
+//! `E0044` (an evaluation nested too deeply) and never in a stack overflow
+//! on any of them, the stack grows on demand ([`evaluate_on_stack`], with
+//! the crate `stacker`): every run of the interpreter, and so every level
+//! of nesting, starts with a check, and a run that would start with less
+//! than [`STACK_RED_ZONE`] (1 MiB) of stack left runs on a new segment of
+//! [`STACK_SEGMENT`] (4 MiB), which is freed when the run returns.
+//!
+//! The budget: one level takes about 20 KiB in a debug build, also under
+//! `cargo llvm-cov`, and at most about 28 KiB between two checks in the
+//! tests of this crate, so the red zone holds the frames from one check to
+//! the next many times over, together with the work of the deepest level
+//! (type checking, lowering) that starts no evaluation. A segment holds
+//! about 150 levels above its red zone, so the default limit of 64 levels
+//! needs at most one segment at a time.
+//!
 //! # Abandoned operations
 //!
 //! An operation is **abandoned** when it stops without a result: sema
@@ -167,8 +189,8 @@ use backseat_ast::{
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{
-    EvaluationError, EvaluationErrorKind, FrameInfo, Host, HostError, Refusal, SpliceLiteral,
-    Stopped, TokenSequenceHandle, TypeHandle, Value,
+    EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Host, HostError, Refusal,
+    SpliceLiteral, Stopped, TokenSequenceHandle, TypeHandle, Value,
 };
 use backseat_ir::{ClassLiteral, ClassStep, Constant, FuncId, Function};
 
@@ -208,6 +230,12 @@ const CALL_DEPTH_EXCEEDED: &str = "E0043";
 /// Code of the diagnostic for an evaluation that is nested more deeply than
 /// the nesting limit allows.
 const NESTING_EXCEEDED: &str = "E0044";
+/// The stack, in bytes, that must remain when the interpreter starts a run;
+/// with less, the run gets a new segment (see [stack](self#stack)): 1 MiB.
+const STACK_RED_ZONE: usize = 1024 * 1024;
+/// The size, in bytes, of a new stack segment (see [stack](self#stack)):
+/// 4 MiB.
+const STACK_SEGMENT: usize = 4 * 1024 * 1024;
 /// Code of the diagnostic for an extern function called at compile time.
 const EXTERN_CALL: &str = "E0050";
 
@@ -2587,7 +2615,7 @@ fn interpret_once(
         }
     };
     let host = SemaHost::new(db, None);
-    let result = backseat_interpreter::evaluate(&host, entry, db.execution_policy());
+    let result = evaluate_on_stack(&host, entry, db.execution_policy());
     host.finish_creations();
     if let Some(stop) = host.stop.take() {
         return Err(stop);
@@ -2621,6 +2649,23 @@ fn interpret_once(
             })
         }
     }))
+}
+
+/// Runs the interpreter on `entry` for `host` with `policy`, on a new stack
+/// segment if less than [`STACK_RED_ZONE`] remains (see [stack](self#stack)).
+///
+/// Every run of the interpreter starts here, so every level of nesting
+/// checks the stack once: a nested evaluation runs in a host call of the
+/// outer one, and the frames between two levels are fewer than the red zone
+/// holds.
+fn evaluate_on_stack(
+    host: &SemaHost<'_>,
+    entry: Rc<Function>,
+    policy: &ExecutionPolicy,
+) -> Result<Value, Stopped> {
+    stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || {
+        backseat_interpreter::evaluate(host, entry, policy)
+    })
 }
 
 /// The internal error of a run that the host abandoned without recording
@@ -2781,7 +2826,7 @@ pub(crate) fn run_unit_of(
             class,
         } => crate::created::Owner::Hook(registration, class),
     }));
-    let result = backseat_interpreter::evaluate(&host, built, policy);
+    let result = evaluate_on_stack(&host, built, policy);
     host.finish_creations();
     let stop = host.stop.take();
     let too_deep = host.too_deep.get();
@@ -2922,7 +2967,7 @@ fn run_unit(
 ) -> (Result<(Value, Served), Run>, bool) {
     let mut host = SemaHost::new(db, Some(db.execution_policy().max_evaluation_nesting));
     host.creation = crate::created::Run::new(Some(owner));
-    let result = backseat_interpreter::evaluate(&host, unit, db.execution_policy());
+    let result = evaluate_on_stack(&host, unit, db.execution_policy());
     host.finish_creations();
     let uncached = host.uncached.get();
     if let Some(stop) = host.stop.take() {
@@ -4635,9 +4680,9 @@ mod tests {
              function f3() ~> I32 {\n    comptime 3\n}\n\
              function main() ~> I32 {\n    0\n}\n",
         );
-        db.set_execution_policy(backseat_interpreter::ExecutionPolicy {
+        db.set_execution_policy(ExecutionPolicy {
             max_evaluation_nesting: 2,
-            ..backseat_interpreter::ExecutionPolicy::default()
+            ..ExecutionPolicy::default()
         });
         db
     }
