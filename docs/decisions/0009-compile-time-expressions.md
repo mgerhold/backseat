@@ -17,6 +17,8 @@ Amended 2026-12-22 (by [decision 0019](0019-milestone-3b-plan.md), [#315](https:
 
 Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](https://github.com/mgerhold/backseat/issues/321), approved by the project owner 2026-12-22): `E0039` is not reported in compile-time-only functions, where `comptime e` has the type of `e`, and `E0040` is not reported for a call through a binding whose type is a memoized factory `Memoize(F)`, which names the function ([§8](#8-values-and-transfer-to-runtime); [decision 0022 §1](0022-factories-and-identity.md#1-compile-time-only-functions), [§8](0022-factories-and-identity.md#8-memoize)); the `comptime` code of compile-time-only functions is evaluated per call and has no evaluation units ([§9](#9-evaluation)). The other rules of this record stay valid.
 
+Amended 2026-12-29 (by [decision 0031](0031-milestone-4-plan.md), [#475](https://github.com/mgerhold/backseat/issues/475), *proposed*, pending the project owner's approval): `=` is a run of symbol characters like any other, matched by its text where the grammar expects it; `comptime let x =-1;` lexes `=-` and is an error with the help "add a space", never silently an operator `=-`, which discharges the obligation in the [Consequences](#consequences) ([§2](#2-tokens--and-); [decision 0031 §2](0031-milestone-4-plan.md#2-tokenization)); grouping parentheses exist, and `comptime` stays the lowest-precedence prefix ([§4](#4-operand-of-comptime-and-core-syntax); [decision 0031 §3](0031-milestone-4-plan.md#3-built-in-expression-syntax)). The other rules of this record stay valid.
+
 ## Context
 
 [Milestone 2](../architecture/roadmap.md#4-milestone-2--compile-time-execution) executes the same ordinary checked BIR function at compile time and at runtime. Its reference programs are:
@@ -88,6 +90,7 @@ Guiding principle, as in decision 0005: **accept the smallest set of programs th
 - `;` becomes a dedicated token **`Semicolon`**, like `,`: it is fixed core punctuation that the parser needs, and it is never part of an operator. It is no longer a `Punct`.
 - `=` **stays a single-character `Punct` token**. The parser accepts a `Punct` whose text is `=` at the one position where the grammar expects it (the `=` of a `comptime let`). Symbol characters that can form user-defined operators (`==`, `<=`, `=>`, `+=`) therefore stay uniform `Punct` tokens, as decision 0005 §7 intends for the operator tokenization of Milestone 4.
 - No other token changes; `:` in particular stays a `Punct`.
+- *Milestone 4* (proposed, [decision 0031 §2](0031-milestone-4-plan.md#2-tokenization), pending the project owner's approval): symbol characters form maximal runs (owner Q13 on #475), so `==`, `<=` and `+=` are one token each; `=` and `:` are runs of one character, still matched by their text. `comptime let x =-1;` lexes `=-` and is diagnosed with the help "add a space".
 
 ### 3. Forms, statements and the block grammar
 
@@ -117,6 +120,7 @@ arguments      = expression , { "," , expression } , [ "," ] ;
 ### 4. Operand of `comptime` and core syntax
 
 - `comptime` is a **prefix with the lowest precedence**: its operand is the whole expression to its right, up to the next token that cannot continue an expression (`,`, `)`, `;`, `}`). `comptime answer()` evaluates the call `answer()` at compile time, and `comptime f()()` evaluates `f()()`. Once library-defined operators exist (Milestone 4), `comptime a + b` will evaluate `a + b`, as Zig's `comptime` does. There is no way to apply `comptime` to the callee of a call alone while parenthesized expressions are not supported.
+  *Milestone 4* (proposed, [decision 0031 §3](0031-milestone-4-plan.md#3-built-in-expression-syntax), pending the project owner's approval): grouping parentheses are built-in syntax (owner Q12 on #475); `comptime` stays the lowest-precedence prefix, and a library operator still never takes a `comptime` expression apart.
 - A `comptime` expression may appear wherever an expression may appear in a body: as the tail expression, and as a call argument (`f(comptime g())`, which parses and is rejected for the argument count while functions have no parameters). Inside a compile-time context it is rejected ([§5](#5-nested-compile-time-code)).
 - `comptime` is **core syntax**, parsed by the expression stage as a keyword construct. It is **not an entry of the operator environment**: compile-time evaluation is an irreducible core construct ([language design record §2.1](../language/language-design-decisions.md#21-core-spellings)), the formatter must recognize it without any library, and the core environment of [decision 0005 §10](0005-milestone-1-grammar.md#10-stage-split-and-core-operator-environment) still contains only the call. Because `comptime` binds more loosely than any operator, a library operator can never take a `comptime` expression apart.
 
@@ -292,4 +296,5 @@ reports `E0021` "expected `;`, found `comptime`" at 3:5.
 - [#127](https://github.com/mgerhold/backseat/issues/127) implements and records the formatting rules of [§11](#11-formatting).
 - Decision 0005 is amended by this record for keywords (§4), punctuation (§7) and the expression grammar (§8); its other rules stay valid. The language design record (§2.3, §14) links here.
 - Milestone 4 must tokenize user-defined operators so that the `=` of a `comptime let` stays a lone `Punct` (for example, `comptime let x =- 1` must not silently become an operator `=-`); the operator tokenization decision of Milestone 4 has to address it.
+  *Milestone 4* (proposed, [decision 0031 §2](0031-milestone-4-plan.md#2-tokenization), pending the project owner's approval): discharged: with maximal runs, `=-` is one token, and the parser reports it with the help "add a space" instead of reading it as `=` or as an operator `=-` (owner Q13 on #475).
 - When `comptime { … }`, runtime `let`, type annotations, transferable types beyond `I32` or indirect calls are introduced, their decisions replace the provisional rules of [§3](#3-forms-statements-and-the-block-grammar) and [§8](#8-values-and-transfer-to-runtime); every such change only gives meaning to programs that are rejected today.
