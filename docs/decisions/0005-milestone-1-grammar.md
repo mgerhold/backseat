@@ -34,6 +34,8 @@ Amended 2026-12-29 (by [decision 0031](0031-milestone-4-plan.md), [#475](https:/
 
 Amended 2026-12-29 (by [decision 0032](0032-operator-syntax.md), [#477](https://github.com/mgerhold/backseat/issues/477), *accepted* 2026-12-29): the run characters are `+ - * / % < > = & | ^ ~ :`; every other ASCII symbol character is a one-character `Punct` that is never combined, and a run ends where `//`, `/*`, `~>` or `::` begins ([§7](#7-punctuation-and-symbol-characters); [decision 0032 §1](0032-operator-syntax.md#1-symbol-characters-and-runs)); Milestone 4 reserves no keyword: the words of operator and precedence declarations are contextual ([§4](#4-keywords); [decision 0032 §4](0032-operator-syntax.md#4-keywords-and-how-declarations-are-recognized)); the expression grammar gains infix and prefix operators and grouping parentheses ([§8](#8-grammar); [decision 0032, Grammar](0032-operator-syntax.md#grammar)); the operator environment holds infix and prefix entries with precedence groups, calls and paths are built in, and each operator and each pair of parentheses adds a level toward the nesting limit ([§10](#10-stage-split-and-core-operator-environment); [decision 0032 §13](0032-operator-syntax.md#13-the-operator-environment), [§14](0032-operator-syntax.md#14-parsing-recovery-and-depth)). The other rules of this record stay valid.
 
+Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478](https://github.com/mgerhold/backseat/issues/478), *proposed*): `true` and `false` become reserved keywords, usable only in the prelude directive `prelude = false;` for now, and `prelude` is a contextual keyword ([§4](#4-keywords); [decision 0033 §8](0033-core-library-and-prelude.md#8-the-prelude-directive)); the provisional built-in scope is replaced by the module `core` and its default prelude: `I32`, `Unit`, `TokenSequence`, `Type` and the intrinsics are declared in `core` with intrinsic attributes and reach every module through the prelude, below the module's declarations and imports, as built-in names do today ([§5](#5-i32); [decision 0033 §3](0033-core-library-and-prelude.md#3-intrinsic-declarations), [decision 0033 §4](0033-core-library-and-prelude.md#4-cores-contents-and-the-prelude), [decision 0033 §9](0033-core-library-and-prelude.md#9-names-from-the-prelude)).
+
 ## Context
 
 [Milestone 1](../architecture/roadmap.md#3-milestone-1--first-native-executable) compiles the reference program `examples/answer.bs`:
@@ -132,6 +134,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - *Milestone 3c.2* (accepted 2026-12-27): [decision 0026](0026-initialization-hooks-and-edit-ownership.md#1-the-initialization) reserves `init`.
 - *Milestone 4* (accepted 2026-12-29, [decision 0031 §4](0031-milestone-4-plan.md#4-operator-declarations)): the keyword or keywords of operator and precedence declarations are reserved; record 0032 names them.
   *Accepted 2026-12-29 by [decision 0032 §4](0032-operator-syntax.md#4-keywords-and-how-declarations-are-recognized) (owner Q12 on #477):* no word is reserved; `infix`, `prefix`, `postfix`, `operator`, `precedence`, `left`, `right`, `above` and `below` are contextual keywords, recognized by the shapes `infix operator`, `prefix operator`, `postfix operator` and `precedence <Name>` at the start of a top-level item.
+- *Milestone 4* (proposed 2026-12-29, [decision 0033 §8](0033-core-library-and-prelude.md#8-the-prelude-directive), owner Q9 on #478): `true` and `false` are reserved; `prelude` is a contextual keyword of the directive `prelude = false;`.
 
 ### 5. `I32`
 
@@ -141,6 +144,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - Unknown type names (`~> i32`) and names that resolve to something other than a type are semantic errors with the primary label on the type name (#72).
 - *Milestone 3a:* [decision 0013](0013-compile-time-blocks.md) §4 adds the built-in type `Unit` to this scope.
 - *Milestone 3a:* [decision 0016](0016-token-sequences-and-inject.md) §2 adds the built-in type `TokenSequence` (provisional name) to this scope.
+- *Milestone 4* (proposed 2026-12-29, [decision 0033 §4](0033-core-library-and-prelude.md#4-cores-contents-and-the-prelude), [§9](0033-core-library-and-prelude.md#9-names-from-the-prelude)): the scope is replaced by the module `core`, which declares these names with intrinsic attributes, and its default prelude, which keeps this lookup order: the file's declarations and imports first, then the prelude.
 
 ### 6. Integer literals
 

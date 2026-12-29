@@ -87,6 +87,8 @@ BIR is typed and control-flow based. The initial proposed representation uses ba
 - Storage lifetime, deterministic destruction and cleanup on applicable exit paths.
 - Calls, branches and return values.
 
+*Proposed 2026-12-29* by [decision 0033 §5](../decisions/0033-core-library-and-prelude.md#5-the-arithmetic-intrinsics): checked `I32` arithmetic is a call of an intrinsic (`intrinsic add_i32(copy %1, copy %2)`) with the existing intrinsic terminator; native code lowers it with LLVM's overflow-checking intrinsics and a branch to a trap.
+
 Illustrative BIR (not a defined textual syntax):
 
 ```text
@@ -410,6 +412,8 @@ Decided for Milestone 3a in [decision 0015](../decisions/0015-capability-gate.md
 The implementation separates irreducible compiler intrinsics, foundational Backseat library facilities (`core`) and higher-level standard library facilities (`std`). Operators, concepts, patterns and derives should use the intended library mechanisms wherever practical. Early provisional bootstrap mechanisms must be isolated and documented rather than silently becoming permanent language semantics.
 
 *Planned 2026-12-29* for Milestone 4 by [decision 0031](../decisions/0031-milestone-4-plan.md) ([#475](https://github.com/mgerhold/backseat/issues/475); *accepted* 2026-12-29): `core` is written in Backseat in `library/core/`, embedded in the compiler binary and mounted as the module root `core`, identically in the CLI, the language server and tests; `core` is a reserved module name. Its arithmetic operators are backed by narrow intrinsics that the interpreter and native code both implement ([decision 0031 §6](../decisions/0031-milestone-4-plan.md#6-the-core-library), [decision 0031 §12](../decisions/0031-milestone-4-plan.md#12-the-example-convenience)).
+
+*Proposed 2026-12-29* by [decision 0033](../decisions/0033-core-library-and-prelude.md) ([#478](https://github.com/mgerhold/backseat/issues/478)): `core` is one module from the file `library/core/core.bs`, embedded by the crate `backseat-library`; it declares the primitive types and the intrinsics with compiler-recognized intrinsic attributes (`[[intrinsic::I32]] export class I32;`), which replace the provisional built-in scope; its arithmetic intrinsics `add_i32`, `sub_i32`, `mul_i32` and `neg_i32` are private to it ([§1](../decisions/0033-core-library-and-prelude.md#1-layout-and-embedding)–[§5](../decisions/0033-core-library-and-prelude.md#5-the-arithmetic-intrinsics)).
 
 Introduce a native runtime only where needed for platform integration, allocation or failure handling. Do not require a separate Backseat runtime for programs that do not use such facilities. The precise library module hierarchy and runtime ABI remain open.
 

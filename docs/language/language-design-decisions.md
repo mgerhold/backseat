@@ -498,6 +498,8 @@ class InternalHelper { /* only this module */ }
 
 > **Milestone 4** planned 2026-12-29 in [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §6](../decisions/0031-milestone-4-plan.md#6-the-core-library), [decision 0031 §7](../decisions/0031-milestone-4-plan.md#7-activation-and-the-prelude)): the default prelude of `core` is active in every module and activates `core`'s operators; every other operator is activated by an explicit import of the operator; a module may opt out of or replace the default prelude with a directive next to its imports (provisional spelling). Third-party prelude bundles come later. `core` is written in Backseat, embedded in the compiler and mounted as the module root `core`, also in single-file mode.
 
+> *Proposed 2026-12-29 by [decision 0033](../decisions/0033-core-library-and-prelude.md) ([#478](https://github.com/mgerhold/backseat/issues/478)):* the default prelude is everything `core` exports (its types, intrinsics, precedence groups and operators); `prelude = false;`, the first item of a file, opts out of all of it; operators are imported with `import path::operator <symbol>;`; names reached through the prelude have the lowest priority and print plain in messages ([§8](../decisions/0033-core-library-and-prelude.md#8-the-prelude-directive)–[§11](../decisions/0033-core-library-and-prelude.md#11-operator-sets)).
+
 - A **default standard prelude** is active automatically, eliminating routine `std::` qualification for common items, concepts, operators, and patterns.
 - Modules can **disable, replace, or extend** that prelude explicitly.
 - Additional third-party preludes must be **explicitly activated**; they are not implicitly imported by merely importing a library.
@@ -621,6 +623,7 @@ The following are explicitly **not** settled simply by this document:
 - `TypeOf`, `ReturnTypeOf`, `Is`, and other prelude helper signatures.
 - Exact module preamble, `prelude` directive, hook-registration APIs, and submodule declaration syntax. *Since [decision 0024](../decisions/0024-milestone-3c-plan.md) (accepted), every file is a module, so no submodule declaration syntax is needed; 3c registers hooks with a provisional intrinsic in a provisional `init { … }`.*
   *Milestone 4 ([decision 0031 §7](../decisions/0031-milestone-4-plan.md#7-activation-and-the-prelude), accepted 2026-12-29): the prelude directive stands next to the imports; its spelling is decided by a topic record.*
+  *Proposed 2026-12-29 by [decision 0033 §8](../decisions/0033-core-library-and-prelude.md#8-the-prelude-directive): the directive is `prelude = false;` (or `prelude = true;`, the default), the first item of a file.*
 - Final destructor body/receiver syntax and base-initializer spelling.
 - AST/reflection concrete class hierarchy, capability API, and error wrapper representation.
 - Spelling of token-sequence literals and the name of their type. *Milestone 3a:* [decision 0016](../decisions/0016-token-sequences-and-inject.md) spells them `` `{ … }` `` and `TokenSequence`, both provisional.
