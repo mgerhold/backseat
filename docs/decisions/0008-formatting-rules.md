@@ -30,6 +30,10 @@ Amended 2026-12-29 (by [decision 0032](0032-operator-syntax.md), [#477](https://
 
 Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478](https://github.com/mgerhold/backseat/issues/478), *accepted* 2026-12-29): the prelude directive `prelude = false;` comes first, followed by one blank line and the sorted imports; an operator import is written `import digits::operator <>;` and sorts with the other imports by its path text; `class Name;` and body-less intrinsic declarations stay on one line ([decision 0033 §15](0033-core-library-and-prelude.md#15-formatting-and-editor)).
 
+Amended 2026-12-29 (by [decision 0035](0035-hygiene-bound-names.md), [#482](https://github.com/mgerhold/backseat/issues/482), *proposed*): in formatted contents of a token-sequence literal, a marked path `#path` is one unit wherever a bound name may stand and is written without spaces (`#add_i32`, `#shapes::Point`); contents with a marked path elsewhere, and fragments, are kept as written ([§4](#4-function-declarations-and-bodies); [decision 0035 §8](0035-hygiene-bound-names.md#8-formatting-and-editor)).
+
+Amended 2026-12-29 (by [decision 0036](0036-attributes.md), [#483](https://github.com/mgerhold/backseat/issues/483), *accepted* 2026-12-29): each attribute stands on its own line directly above its declaration, at the declaration's indentation, written `[[path]]` without spaces; no blank line between attributes or before the declaration; comments between attributes stay on their own lines; a declaration's extent starts at its first leading comment or attribute ([decision 0036 §15](0036-attributes.md#15-formatting)).
+
 ## Context
 
 Milestone 1 delivers a `backseat fmt` command ([roadmap §3](../architecture/roadmap.md#3-milestone-1--first-native-executable), deliverables). Its acceptance criterion reads: "Formatting the supported subset is idempotent and preserves its syntax meaning and comments; incomplete or unsupported syntax is handled conservatively."
@@ -171,6 +175,7 @@ One space after `function`, no space between the name and `(`, nothing between `
 - **Nested literals** (owner): a literal inside formatted contents follows the same rules, relative to its own opening line. The contents of a literal that is inside 16 other literals are kept as written, which keeps the formatter's work bounded on hostile input.
 - An **unclosed literal** or a literal outside a declaration is a syntax error of the file ([decision 0016 §1](0016-token-sequences-and-inject.md#matching-the-delimiters)); the declaration or the text that contains it is kept byte-for-byte ([§7](#7-syntax-errors)).
 - *Milestone 3b* ([decision 0021 §15](0021-reflection.md#15-formatting-and-highlighting)): when the contents are parsed, each splice `$(…)` of the literal is one unit where an expression, a type or a name may stand; contents that do not parse as declarations but as class members are formatted with the class-body rules of decision 0020 §12; anything else is kept as written. A splice is written `$(expression)`, never split; a syntax error in a splice is a diagnostic of the file.
+- *Milestone 4* ([decision 0035 §8](0035-hygiene-bound-names.md#8-formatting-and-editor), *proposed*): a marked path `#path` of the literal is one unit wherever a bound name may stand (a name that refers to something in an expression or type position, an attribute's path) and is written without spaces; a marked path elsewhere makes the contents fail to parse, so they are kept as written.
 
 ### 5. Comments
 

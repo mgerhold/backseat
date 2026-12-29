@@ -20,6 +20,8 @@ Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478]
 
 Amended 2026-12-29 (by [decision 0034](0034-transformers-and-expansion.md), [#481](https://github.com/mgerhold/backseat/issues/481), *proposed*): the transformer reference of [§5](#5-operator-declarations) is any function that the name or path resolves to in the declaring module, checked after construction (`E0084`, not a transformer); hover and go-to-definition on operator uses ([§18](#18-editor-and-dumps)) answer with the operator declaration; declarations in generated code are `E0083` (a grammar declaration in generated code), which replaces task 3's interim `E0023` ([§21](#21-diagnostics)); see [decision 0034 §1](0034-transformers-and-expansion.md#1-the-transformer-reference), [decision 0034 §9](0034-transformers-and-expansion.md#9-generated-code), [decision 0034 §12](0034-transformers-and-expansion.md#12-editor).
 
+Amended 2026-12-29 (by [decision 0035](0035-hygiene-bound-names.md), [#482](https://github.com/mgerhold/backseat/issues/482), *proposed*): the reserved `#` of [§1](#1-symbol-characters-and-runs) is the hygiene marker, followed directly by a name or path inside a token-sequence literal (`E0021` otherwise, `E0023` before a run); a negative value is spliced as a prefix `-` inside an invisible group ([§16](#16-negative-integers); [decision 0035 §2](0035-hygiene-bound-names.md#2-what-follows-the-marker), [decision 0035 §12](0035-hygiene-bound-names.md#12-splicing)).
+
 ## Context
 
 Decision 0031 plans Milestone 4 and leaves to this record ([§19](0031-milestone-4-plan.md#19-topic-records), item 1):
@@ -236,7 +238,7 @@ Because every reduction compares the two operators whose order decides the tree,
 
 - **No negative literals** (owner Q10): `-` is always the prefix operator. `-2147483648` is the prefix `-` applied to `2147483648`, which is `E0009` (an integer literal out of range for `I32`), labeled on `2147483648`.
 - **The smallest `I32`** (owner Q10) is written `-2147483647 - 1`. This is documented in the language reference of `core` (record 0033) and in the help of `E0009` (proposed): when the out-of-range literal is the written operand of a prefix `-`, the help is ``the smallest `I32` is written `-2147483647 - 1` ``.
-- **Splicing a negative value** (`E0057`) stays record 0035's question (0031 §19, item 4).
+- **Splicing a negative value** (`E0057`) stays record 0035's question (0031 §19, item 4). *Decided 2026-12-29 by [decision 0035 §12](0035-hygiene-bound-names.md#12-splicing) (proposed):* a prefix `-` and the digits inside an invisible group, with task 7.
 
 ### 17. Formatting
 

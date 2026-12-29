@@ -395,6 +395,8 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 
 > **Milestone 4** planned 2026-12-29 in [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §9](../decisions/0031-milestone-4-plan.md#9-transformers-and-expansion)–[decision 0031 §11](../decisions/0031-milestone-4-plan.md#11-hygiene)): an operator's meaning is a compile-time **transformer function** that receives the operands as token sequences, each spliced as one unit, and returns the replacement tokens; generated code is parsed with the operator set of the module where it is inserted, and operator, precedence and prelude declarations in generated code are rejected. **Explicitly bound identifiers** are marked inside the literal (illustrative spelling `` `{ #combine($(lhs), $(rhs)) }` ``): the marked name or path is resolved where the literal is written, when the literal is evaluated, and becomes one bound token that refers to that declaration (a function, type or class, also one that is not exported) wherever the code is inserted. Unmarked names keep resolving at the injection site, and `$(…)` keeps its meaning.
 
+> **Hygiene** decided 2026-12-29 in [decision 0035](../decisions/0035-hygiene-bound-names.md) (*proposed*): the marker is `#` (`` `{ #combine($(lhs), $(rhs)) }` ``); a marked name is resolved statically when the literal's enclosing body is checked, as the same name written there; functions, extern functions, static functions, classes and intrinsics can be bound, not parameters, bindings, modules or groups; the bound token is valid where a name refers to something and is not checked for `export` where the code is inserted. A negative `I32` is spliced as a prefix `-` inside an invisible group.
+
 - Compile-time code can create, inspect, combine, transform, and reuse **token sequences**.
 - `inject(...)` is presented as a compile-time-only **function/intrinsic**, not special statement syntax; it can only be called from within `comptime` execution.
 - When a helper called by compile-time code injects declarations, insertion happens at the **originating compile-time call site**.
@@ -472,6 +474,8 @@ class InternalHelper { /* only this module */ }
 ## 18. Attributes and source transformations
 
 > **Milestone 4** planned 2026-12-29 in [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §13](../decisions/0031-milestone-4-plan.md#13-attributes)): an attribute `[[path]]` (provisional syntax) before `class` names a function `(T: Type) ~> Unit` that runs as a "class complete" handler of that class, before the hooks that its module registered, with the event, transactions and edit ownership of Milestone 3c.2. Attributes are AST nodes with provenance. Attributes on other declarations, conditional compilation and effect attributes come later (Milestone 6).
+
+> *Accepted 2026-12-29 by [decision 0036](../decisions/0036-attributes.md) ([#483](https://github.com/mgerhold/backseat/issues/483)):* an attribute is written `[[path]]` (two `[` and two `]` tokens around a name or a module path), one attribute per pair, before `export` and below the doc comments, each on its own line; the attributes of a class run in written order before the registered hooks. The parser accepts attribute lists before every declaration and every field and static function; other positions than classes (and `intrinsic::` in `core`) and attribute arguments are not supported yet. Programs cannot reflect on attributes in Milestone 4; reflection, with AST values and attribute arguments, comes in Milestone 6, so "hooks can inspect attributes" below is planned for then.
 
 - Attributes are **first-class, reflectable AST nodes** rather than a fixed compiler-owned catalog.
 - Compile-time libraries and hooks can inspect attributes and generate/transform code based on them.
@@ -673,6 +677,7 @@ The following are explicitly **not** settled simply by this document:
 
   Attributes are decided during the planning of [Milestone 4](../architecture/roadmap.md#6-milestone-4--library-defined-language-extensions), effects and permissions during that of [Milestone 6](../architecture/roadmap.md#8-milestone-6--language-expansion). *Milestone 3c ([decision 0024](../decisions/0024-milestone-3c-plan.md), accepted) takes only the rule that IDE analysis never grants a capability.*
   *Planned 2026-12-29 by [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §13](../decisions/0031-milestone-4-plan.md#13-attributes)): item 3 is decided: an attribute `[[path]]` before `class` runs the named function as a "class complete" handler before the registered hooks; other positions are not supported yet. Items 2 and 4 (conditional compilation, effects of extern functions) and compile-time I/O go to Milestone 6.*
+  *Accepted 2026-12-29 by [decision 0036](../decisions/0036-attributes.md) ([#483](https://github.com/mgerhold/backseat/issues/483)): the syntax of item 3 is final, `[[path]]` before `export`; attribute lists are parsed before every declaration and every field and static function, and other positions than classes are not supported yet.*
 
 ---
 

@@ -14,6 +14,10 @@ Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478]
 
 Amended 2026-12-29 (by [decision 0034](0034-transformers-and-expansion.md), [#481](https://github.com/mgerhold/backseat/issues/481), *proposed*): hover on an **operator use**, on the symbol of an operator import and on the symbol of an operator declaration answers with the operator declaration as written, the provenance line ``in module `digits` `` and its `///` doc comments; go-to-definition leads to the declaration's symbol, and the transformer is one more go-to-definition away; names in operands keep their hover and definition, positions in a transformer's literal have none ([§8](#8-hover), [§9](#9-go-to-definition); [decision 0034 §12](0034-transformers-and-expansion.md#12-editor)).
 
+Amended 2026-12-29 (by [decision 0035](0035-hygiene-bound-names.md), [#482](https://github.com/mgerhold/backseat/issues/482), *proposed*): hover and go-to-definition answer on a marked name `#name` inside a token-sequence literal as for the same name outside it, since a bound name refers to one declaration wherever the literal is inserted; every other position inside a literal keeps no hover and no definition (owner D11) ([§8](#8-hover), [§9](#9-go-to-definition); [decision 0035 §9](0035-hygiene-bound-names.md#9-hover-and-go-to-definition)).
+
+Amended 2026-12-29 (by [decision 0036](0036-attributes.md), [#483](https://github.com/mgerhold/backseat/issues/483), *accepted* 2026-12-29): hover and go-to-definition answer on an attribute's path as on a callee; a declaration's signature as written leaves its attributes out; a member injected by an attribute run has the provenance line ``injected by `shapes::Point::attribute@1:3` (`derive::add_fields`) `` ([§8](#8-hover), [§9](#9-go-to-definition); [decision 0036 §17](0036-attributes.md#17-editor)).
+
 ## Context
 
 Decision 0024 §12 fixes the scope (owner 10 on #364): a **semantic language server** whose analysis runs on a **worker thread** and is **canceled by the next edit**; **semantic diagnostics**; **hover** with the kind, the signature and the provenance of a declaration; **go-to-definition** across files and **into injected code**; **open documents override the files on disk**; the server **never grants a capability**, and a blocked evaluation is reported by its budget diagnostics or ended by cancellation; **no completion and no semantic tokens** in 3c. Decision 0025 left the project of an open document, semantic diagnostics across files, per-file setters of the database and the quick fixes that add imports to this record ([§11](0025-modules-imports-and-the-scheduler.md#11-the-database-the-ast-and-the-driver), [§19](0025-modules-imports-and-the-scheduler.md#19-editor), R9.7 in [§7](0025-modules-imports-and-the-scheduler.md#7-paths-and-name-lookup)); decision 0026 left hover and go-to-definition on hook-injected members ([§15](0026-initialization-hooks-and-edit-ownership.md#15-formatting-and-editor)).
@@ -140,6 +144,7 @@ Guiding principle, as in decisions 0024–0027: **the smallest design that meets
 
   Elsewhere (keywords, literals, punctuation, unresolved names) there is no hover (`null`).
 - **Nothing inside literals** (owner D11): positions inside a token-sequence literal (between `` `{ `` and `` }` ``) give no hover and no definition, also where the tokens became an injected declaration: one literal can be injected several times, into different places.
+  *Amended 2026-12-29 (by [decision 0035 §9](0035-hygiene-bound-names.md#9-hover-and-go-to-definition), proposed):* except a **marked name** `#name`: hover and go-to-definition answer on it as for the same name outside the literal, since it refers to one declaration wherever the literal is inserted.
 - **Content** (owner Q11): the **kind**, the **signature**, the **module** and the **provenance**. On a **class**, hover also lists its **members, injected ones included, each with its origin**. Everything is answered from the **constructed program** (the analysis of the finished program, [decision 0027 §10](0027-dependency-tracking-and-invalidation.md#10-the-final-analysis)), so a class shows its complete state.
 - **Format** (owner Q12): **Markdown**: a fenced code block (language `backseat`) with the signature, then **one provenance line** that uses the **unit names of the dumps** (decision 0025 §10, decision 0026 §9) and **clickable file links**:
   - written: ``in module `shapes` `` with a link to the declaration (in single-file mode, no module: the link alone, owner review R9);
@@ -160,7 +165,7 @@ Guiding principle, as in decisions 0024–0027: **the smallest design that meets
   3. the **`inject` call**, when there is no source text at all.
 
   The rule holds for members injected by blocks and by hooks (decision 0026 §15); the literal may be in another module than the class, as `derive.bs` is for `Point`.
-- **Where it answers** (owner D10, D11): on the same names as hover ([§8](#8-hover)), except inside literals.
+- **Where it answers** (owner D10, D11): on the same names as hover ([§8](#8-hover)), except inside literals (*amended 2026-12-29 by [decision 0035 §9](0035-hygiene-bound-names.md#9-hover-and-go-to-definition), proposed:* marked names `#name` inside literals answer).
 - *Amended 2026-12-27 (by [decision 0029 §13](0029-parameter-dependent-paths.md#13-headers-and-the-ide), #359, accepted 2026-12-27):* the name after `::` of a dependent path has no definition.
 
 ### 10. Quick fixes that add imports
