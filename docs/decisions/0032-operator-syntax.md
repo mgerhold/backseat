@@ -18,6 +18,8 @@ This record amends [decision 0005](0005-milestone-1-grammar.md) (§4 keywords, �
 
 Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478](https://github.com/mgerhold/backseat/issues/478), *accepted* 2026-12-29): operators are imported with `import path::operator <symbol>;`, so the examples' `import digits::<>;` reads `import digits::operator <>;` ([Examples](#examples)); the import helps of `E0024` and `E0077` and the operator sets that [§3](#3-runs-that-are-no-active-operator), [§6](#6-precedence-group-declarations) and [§13](#13-the-operator-environment) leave to record 0033 are decided there ([decision 0033 §10](0033-core-library-and-prelude.md#10-operator-imports), [decision 0033 §11](0033-core-library-and-prelude.md#11-operator-sets)).
 
+Amended 2026-12-29 (by [decision 0034](0034-transformers-and-expansion.md), [#481](https://github.com/mgerhold/backseat/issues/481), *proposed*): the transformer reference of [§5](#5-operator-declarations) is any function that the name or path resolves to in the declaring module, checked after construction (`E0084`, not a transformer); hover and go-to-definition on operator uses ([§18](#18-editor-and-dumps)) answer with the operator declaration; declarations in generated code are `E0083` (a grammar declaration in generated code), which replaces task 3's interim `E0023` ([§21](#21-diagnostics)); see [decision 0034 §1](0034-transformers-and-expansion.md#1-the-transformer-reference), [decision 0034 §9](0034-transformers-and-expansion.md#9-generated-code), [decision 0034 §12](0034-transformers-and-expansion.md#12-editor).
+
 ## Context
 
 Decision 0031 plans Milestone 4 and leaves to this record ([§19](0031-milestone-4-plan.md#19-topic-records), item 1):

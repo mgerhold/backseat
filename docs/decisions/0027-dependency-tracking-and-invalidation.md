@@ -10,6 +10,8 @@ Amended 2026-12-27 (by [decision 0029](0029-parameter-dependent-paths.md), [#359
 
 Amended 2026-12-28 ([#408](https://github.com/mgerhold/backseat/issues/408), owner decision): a field fixed at its walk step before a block is not one of the block's requests, so the program of #375 loses the label "needed when this compile-time block runs" ([§9](#9-kept-diagnostics)).
 
+Amended 2026-12-29 (by [decision 0034](0034-transformers-and-expansion.md), [#481](https://github.com/mgerhold/backseat/issues/481), *proposed*): the expansion of an operator use (Milestone 4) is a **derived result of its use** with a dependency record: the transformer's signature and BIR, those of every function the run called, and what the run read (bound-name lookups, host lookups, reflection on classes still under construction); the operand tokens are fixed for the input revision and are no key; the checked result of a use reads the expansions in its output ([§2](#2-the-changing-state-and-its-keys), [§3](#3-which-results-record-dependencies); [decision 0034 §8](0034-transformers-and-expansion.md#8-caching-and-representation)).
+
 ## Context
 
 Decision 0024 §11 fixes the scope (owner 9 on #364):
