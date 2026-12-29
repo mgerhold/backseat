@@ -18,6 +18,8 @@ Amended 2026-12-27 (by [decision 0027](0027-dependency-tracking-and-invalidation
 
 Amended 2026-12-29 (by [decision 0031](0031-milestone-4-plan.md), [#475](https://github.com/mgerhold/backseat/issues/475), *accepted* 2026-12-29): hygiene does not change the splice table of [§6](#6-what-may-be-spliced): `$(…)` keeps its meaning, and names are bound by a marker on the name inside the literal instead ([decision 0031 §11](0031-milestone-4-plan.md#11-hygiene)). The other rules of this record stay valid.
 
+Amended 2026-12-29 (by [decision 0035](0035-hygiene-bound-names.md), [#482](https://github.com/mgerhold/backseat/issues/482), *proposed*): the splice table of [§6](#6-what-may-be-spliced) is final; a negative `I32` is spliced as a prefix `-` and its digits inside an invisible group (record 0034's operand groups, task 7), the smallest as `-2147483647 - 1`, and stays `E0057` (a value that cannot be spliced) until then, with the help ``splicing a negative value is not supported yet``; a bound token keeps its origin and its referent through splices ([§8](#8-provenance-of-spliced-tokens); [decision 0035 §6](0035-hygiene-bound-names.md#6-the-bound-token), [decision 0035 §12](0035-hygiene-bound-names.md#12-splicing)).
+
 ## Context
 
 Milestone 3b ([roadmap §5.2](../architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)) must show criterion **C3**: "Reflection observes the declarations introduced so far in a partially constructed class or module." Decision 0019 planned the surface (four intrinsics, splicing `$(…)`, sequential classes); decision 0020 fixed classes, `Type`, type positions, paths and the naming convention. This record decides the part that makes the reference program `examples/reflect.bs` run:
@@ -167,12 +169,12 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017, 0019 and 0020: **acce
 
 ### 6. What may be spliced
 
-The table of 0019 §6, provisional until hygiene in Milestone 4:
+The table of 0019 §6, provisional until hygiene in Milestone 4 (final since [decision 0035 §12](0035-hygiene-bound-names.md#12-splicing), *proposed*, with the row for a negative `I32` changed):
 
 | Value | Spliced as | Error |
 | --- | --- | --- |
 | `I32`, 0 or more | one integer literal token in decimal, without separators: `$(field_count(Self))` with 1 field gives `1` | — |
-| `I32`, negative | — | `E0057` at evaluation: the language has no unary minus |
+| `I32`, negative | the prefix `-` followed by the digits, inside one invisible group (record 0034's operand groups), resolved at the insertion site; the smallest value as `-2147483647 - 1` (decision 0035, *proposed*; with task 7) | `E0057` at evaluation until task 7; afterwards `E0024` at the insertion site if `-` is not active there |
 | `TokenSequence` | its tokens, as they are (concatenation), trivia included; each keeps its origin ([§8](#8-provenance-of-spliced-tokens)) | — |
 | `Type` of a **named** type (a declared class, a built-in type) | one identifier token holding the type's name, resolved at the injection site like every injected name (decision 0016 §9) | — |
 | `Type` of an **anonymous** type (record 3) | — | `E0057` at evaluation: it has no name that the injection site could resolve |
@@ -180,9 +182,9 @@ The table of 0019 §6, provisional until hygiene in Milestone 4:
 
 - **Diagnostics** (0019 §6, §15; proposed messages): `E0057` has its primary label on the **splice** (from `$(` to its `)`).
   - At type checking, when the type alone rules the value out: ``a value of type `Unit` cannot be spliced into a token sequence``, with the note ``only `I32`, `TokenSequence` and named types can be spliced``. The expression has the error type then, and no cascade follows.
-  - At evaluation (the host refuses with `Rejected`, decision 0014 §8): ``a negative value cannot be spliced: `-3` `` (help: `the language has no unary minus yet`); ``the anonymous type `class@3:5` cannot be spliced: it has no name``. The call-stack labels and the site label of decision 0010 §8 follow; the evaluation fails, and a block rolls back.
+  - At evaluation (the host refuses with `Rejected`, decision 0014 §8): ``a negative value cannot be spliced: `-3` `` (help: `the language has no unary minus yet`; from task 6 ``splicing a negative value is not supported yet``, and removed by task 7, decision 0035 §12, *proposed*); ``the anonymous type `class@3:5` cannot be spliced: it has no name``. The call-stack labels and the site label of decision 0010 §8 follow; the evaluation fails, and a block rolls back.
 - **No hygiene** (0019 §6, decision 0016 §9): a spliced type name means what the name means at the injection site. If a declaration there shadows it (a declared class named `Type` hides the built-in `Type`), the injected code refers to the declaration. Explicitly bound names come with hygiene in Milestone 4.
-- *Milestone 4* (accepted 2026-12-29, [decision 0031 §11](0031-milestone-4-plan.md#11-hygiene)): the table is no longer provisional because of hygiene: hygiene comes through a marker on a name inside the literal (owner Q10 on #475), and `$(Point)` keeps inserting the name `Point`, resolved where the code is inserted. Whether a negative `I32` may be spliced now that prefix `-` exists is decided by record 0035.
+- *Milestone 4* (accepted 2026-12-29, [decision 0031 §11](0031-milestone-4-plan.md#11-hygiene)): the table is no longer provisional because of hygiene: hygiene comes through a marker on a name inside the literal (owner Q10 on #475), and `$(Point)` keeps inserting the name `Point`, resolved where the code is inserted. Whether a negative `I32` may be spliced now that prefix `-` exists is decided by record 0035. *Decided 2026-12-29 by [decision 0035 §12](0035-hygiene-bound-names.md#12-splicing) (proposed):* yes, as a prefix `-` inside an invisible group; the table is final.
 
 ### 7. Host-created token sequences
 

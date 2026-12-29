@@ -10,6 +10,8 @@ Amended 2026-12-27 (by [decision 0029](0029-parameter-dependent-paths.md), [#359
 
 Amended 2026-12-28 ([#408](https://github.com/mgerhold/backseat/issues/408), owner decision): a field fixed at its walk step before a block is not one of the block's requests, so the program of #375 loses the label "needed when this compile-time block runs" ([§9](#9-kept-diagnostics)).
 
+Amended 2026-12-29 (by [decision 0035](0035-hygiene-bound-names.md), [#482](https://github.com/mgerhold/backseat/issues/482), *proposed*): a marked name `#name` inside a literal is resolved with the name resolution of the enclosing body and records the same keys as the same name written there; code that holds a bound token depends on its referent's signature but records no name slot of the insertion site ([§3](#3-which-results-record-dependencies); [decision 0035 §10](0035-hygiene-bound-names.md#10-dependency-tracking)).
+
 ## Context
 
 Decision 0024 §11 fixes the scope (owner 9 on #364):
