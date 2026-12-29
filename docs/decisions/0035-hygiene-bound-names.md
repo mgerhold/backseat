@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (drafted 2026-12-29 for [#482](https://github.com/mgerhold/backseat/issues/482)). This is the fourth topic record of [decision 0031](0031-milestone-4-plan.md) ([§19](0031-milestone-4-plan.md#19-topic-records), item 4); its rules are what task 6 of [decision 0031 §20](0031-milestone-4-plan.md#20-task-plan) implements, together with the marker token of task 1 and the negative splice of task 7. Decision 0031, the owner's answers on [#475](https://github.com/mgerhold/backseat/issues/475) (Q9, Q10 and the discussion in "round 3 continued"), [decision 0032](0032-operator-syntax.md) and [decision 0033](0033-core-library-and-prelude.md) (both accepted 2026-12-29) are binding and are not decided again here.
+*Accepted* (approved by the project owner as a whole on 2026-12-29 in the review of PR [#485](https://github.com/mgerhold/backseat/pull/485), with the resolutions of the open points as proposed; drafted 2026-12-29 for [#482](https://github.com/mgerhold/backseat/issues/482)). This is the fourth topic record of [decision 0031](0031-milestone-4-plan.md) ([§19](0031-milestone-4-plan.md#19-topic-records), item 4); its rules are what task 6 of [decision 0031 §20](0031-milestone-4-plan.md#20-task-plan) implements, together with the marker token of task 1 and the negative splice of task 7. Decision 0031, the owner's answers on [#475](https://github.com/mgerhold/backseat/issues/475) (Q9, Q10 and the discussion in "round 3 continued"), [decision 0032](0032-operator-syntax.md) and [decision 0033](0033-core-library-and-prelude.md) (both accepted 2026-12-29) are binding and are not decided again here.
 
 The project owner answered the questions of this record before drafting, in comments on #482 (2026-12-29): "Owner decisions, round 1" holds Q1–Q4, the comment "Defaults the draft will take" holds the defaults D1–D17, and "Owner decision, defaults" confirms D1–D17 as a block. The column "Source" in the overview records where each rule comes from:
 
@@ -14,7 +14,7 @@ The project owner answered the questions of this record before drafting, in comm
 
 The code number **`E0086`** is fixed by this record; `E0083`–`E0085` are reserved for record 0034 and `E0087` for record 0036, which are prepared in parallel. Message wordings are initial wordings, as in earlier records. The spellings of this record are **final** for Milestone 4 (decision 0031 left the marker's spelling to this record).
 
-This record amends [decision 0008](0008-formatting-rules.md) (§4: marked names in literal contents), [decision 0016](0016-token-sequences-and-inject.md) (§9: hygiene, no longer provisional), [decision 0021](0021-reflection.md) (§6: the splice table final, a negative `I32`; §8: bound tokens keep their origin), [decision 0026](0026-initialization-hooks-and-edit-ownership.md) (§11: the help for unresolved names in injected code), [decision 0027](0027-dependency-tracking-and-invalidation.md) (§3: marked names are lookups of their body), [decision 0028](0028-ide-semantic-services.md) (§8, §9: hover and go-to-definition on marked names inside literals), [decision 0031](0031-milestone-4-plan.md) (§11, §17, §20 and the grammar), [decision 0032](0032-operator-syntax.md) (§1: what may follow `#`; §16: the negative splice) and the [language design record](../language/language-design-decisions.md) (§15); see [§14](#14-amendments). Each amended document gets a dated note (2026-12-29, *proposed*) that links this record.
+This record amends [decision 0008](0008-formatting-rules.md) (§4: marked names in literal contents), [decision 0016](0016-token-sequences-and-inject.md) (§9: hygiene, no longer provisional), [decision 0021](0021-reflection.md) (§6: the splice table final, a negative `I32`; §8: bound tokens keep their origin), [decision 0026](0026-initialization-hooks-and-edit-ownership.md) (§11: the help for unresolved names in injected code), [decision 0027](0027-dependency-tracking-and-invalidation.md) (§3: marked names are lookups of their body), [decision 0028](0028-ide-semantic-services.md) (§8, §9: hover and go-to-definition on marked names inside literals), [decision 0031](0031-milestone-4-plan.md) (§11, §17, §20 and the grammar), [decision 0032](0032-operator-syntax.md) (§1: what may follow `#`; §16: the negative splice) and the [language design record](../language/language-design-decisions.md) (§15); see [§14](#14-amendments). Each amended document gets a dated note (2026-12-29, *accepted* 2026-12-29) that links this record.
 
 ## Context
 
@@ -171,7 +171,7 @@ This rule amends decision 0026 §11 (owner D14).
 
 ### 14. Amendments
 
-Each amended document gets a dated note (2026-12-29, by this record, *proposed*) that links the section of this record:
+Each amended document gets a dated note (2026-12-29, by this record, *accepted* 2026-12-29) that links the section of this record:
 
 - **[Decision 0008](0008-formatting-rules.md)** §4: a marked path is one unit in formatted literal contents, written without spaces ([§8](#8-formatting-and-editor)).
 - **[Decision 0016](0016-token-sequences-and-inject.md)** §9: hygiene is no longer provisional; marked names are resolved statically where the literal is written and become bound tokens ([§3](#3-resolution), [§6](#6-the-bound-token), [§12](#12-splicing)).
@@ -186,7 +186,7 @@ Each amended document gets a dated note (2026-12-29, by this record, *proposed*)
 
 ### 15. Open points for the owner
 
-The answers cover the questions; these points are cases that no answer names, or readings of an answer that the owner should confirm. The record proposes a resolution for each and is written with it.
+The answers cover the questions; these points are cases that no answer names, or readings of an answer that the owner should confirm. The record proposes a resolution for each and is written with it. The owner accepted every resolution as proposed (2026-12-29, review of PR #485).
 
 1. **A bound name as an attribute's path** ([§6](#6-the-bound-token)). Record 0036 (D1 on #483) accepts a marker on an attribute's path in a literal where this record allows it. Proposed: allowed, since the path refers to a handler function like a callee; `` `{ [[#add_fields]] class Box { … } }` `` binds the handler where the literal is written, and record 0036's handler checks apply to the referent. Alternative: `E0021` there, so attributes in generated code name handlers by paths only.
 2. **Trivia inside a marked path** ([§2](#2-what-follows-the-marker)). D2 forbids trivia only between `#` and the first name. Proposed: between the segments, trivia is allowed as in every path, and the bound token's text joins the segments without it (`#shapes::Point`); the formatter removes the spaces anyway. Alternative: no trivia anywhere in a marked path (`E0021`), so the marked text is always the written text.
