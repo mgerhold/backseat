@@ -475,6 +475,8 @@ class InternalHelper { /* only this module */ }
 
 > **Milestone 4** planned 2026-12-29 in [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §13](../decisions/0031-milestone-4-plan.md#13-attributes)): an attribute `[[path]]` (provisional syntax) before `class` names a function `(T: Type) ~> Unit` that runs as a "class complete" handler of that class, before the hooks that its module registered, with the event, transactions and edit ownership of Milestone 3c.2. Attributes are AST nodes with provenance. Attributes on other declarations, conditional compilation and effect attributes come later (Milestone 6).
 
+> *Accepted 2026-12-29 by [decision 0036](../decisions/0036-attributes.md) ([#483](https://github.com/mgerhold/backseat/issues/483)):* an attribute is written `[[path]]` (two `[` and two `]` tokens around a name or a module path), one attribute per pair, before `export` and below the doc comments, each on its own line; the attributes of a class run in written order before the registered hooks. The parser accepts attribute lists before every declaration and every field and static function; other positions than classes (and `intrinsic::` in `core`) and attribute arguments are not supported yet. Programs cannot reflect on attributes in Milestone 4; reflection, with AST values and attribute arguments, comes in Milestone 6, so "hooks can inspect attributes" below is planned for then.
+
 - Attributes are **first-class, reflectable AST nodes** rather than a fixed compiler-owned catalog.
 - Compile-time libraries and hooks can inspect attributes and generate/transform code based on them.
 - A data-class-style facility can be provided by the standard library, provisionally `[[std::dataclass]]`.
@@ -673,6 +675,7 @@ The following are explicitly **not** settled simply by this document:
 
   Attributes are decided during the planning of [Milestone 4](../architecture/roadmap.md#6-milestone-4--library-defined-language-extensions), effects and permissions during that of [Milestone 6](../architecture/roadmap.md#8-milestone-6--language-expansion). *Milestone 3c ([decision 0024](../decisions/0024-milestone-3c-plan.md), accepted) takes only the rule that IDE analysis never grants a capability.*
   *Planned 2026-12-29 by [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §13](../decisions/0031-milestone-4-plan.md#13-attributes)): item 3 is decided: an attribute `[[path]]` before `class` runs the named function as a "class complete" handler before the registered hooks; other positions are not supported yet. Items 2 and 4 (conditional compilation, effects of extern functions) and compile-time I/O go to Milestone 6.*
+  *Accepted 2026-12-29 by [decision 0036](../decisions/0036-attributes.md) ([#483](https://github.com/mgerhold/backseat/issues/483)): the syntax of item 3 is final, `[[path]]` before `export`; attribute lists are parsed before every declaration and every field and static function, and other positions than classes are not supported yet.*
 
 ---
 

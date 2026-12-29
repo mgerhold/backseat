@@ -32,6 +32,8 @@ Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478]
 
 Amended 2026-12-29 (by [decision 0035](0035-hygiene-bound-names.md), [#482](https://github.com/mgerhold/backseat/issues/482), *proposed*): in formatted contents of a token-sequence literal, a marked path `#path` is one unit wherever a bound name may stand and is written without spaces (`#add_i32`, `#shapes::Point`); contents with a marked path elsewhere, and fragments, are kept as written ([§4](#4-function-declarations-and-bodies); [decision 0035 §8](0035-hygiene-bound-names.md#8-formatting-and-editor)).
 
+Amended 2026-12-29 (by [decision 0036](0036-attributes.md), [#483](https://github.com/mgerhold/backseat/issues/483), *accepted* 2026-12-29): each attribute stands on its own line directly above its declaration, at the declaration's indentation, written `[[path]]` without spaces; no blank line between attributes or before the declaration; comments between attributes stay on their own lines; a declaration's extent starts at its first leading comment or attribute ([decision 0036 §15](0036-attributes.md#15-formatting)).
+
 ## Context
 
 Milestone 1 delivers a `backseat fmt` command ([roadmap §3](../architecture/roadmap.md#3-milestone-1--first-native-executable), deliverables). Its acceptance criterion reads: "Formatting the supported subset is idempotent and preserves its syntax meaning and comments; incomplete or unsupported syntax is handled conservatively."

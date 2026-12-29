@@ -14,6 +14,8 @@ Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478]
 
 Amended 2026-12-29 (by [decision 0035](0035-hygiene-bound-names.md), [#482](https://github.com/mgerhold/backseat/issues/482), *proposed*): the hygiene marker is `#`, final; a marked name is resolved statically when the enclosing body is checked; functions, extern functions, static functions, classes and intrinsics can be bound, while a marker on a parameter, binding, module or group is the new code `E0086`, and `#Self` in an anonymous class and `#` before an operator run are `E0023` ([§11](#11-hygiene)); `E0086` and the extended meanings, and a negative `I32` is spliced as a grouped prefix `-` ([§17](#17-diagnostics)); task 6's scope, and task 7 also splices negative values ([§20](#20-task-plan)); the marked path in the grammar ([Grammar](#grammar)); see [decision 0035 §4](0035-hygiene-bound-names.md#4-what-may-be-bound), [decision 0035 §12](0035-hygiene-bound-names.md#12-splicing), [decision 0035 §13](0035-hygiene-bound-names.md#13-interim-states-and-tasks).
 
+Amended 2026-12-29 (by [decision 0036](0036-attributes.md), [#483](https://github.com/mgerhold/backseat/issues/483), *accepted* 2026-12-29): the attribute syntax is final: two `[` and two `]` tokens around a name or a path, one attribute per pair, before `export`, each on its own line; lists are accepted before every declaration and every field and static function, supported on classes (and as `intrinsic::` attributes in `core`) and `E0023` elsewhere; arguments are `E0023`; no reflection in Milestone 4 ([§13](#13-attributes)); no new code, `E0074` extended ([§17](#17-diagnostics)); task 1 has no attribute work, task 9a needs only record 0036, and task 11 needs 9b ([§20](#20-task-plan)); the grammar of attributes is record 0036's ([Grammar](#grammar)); see [decision 0036](0036-attributes.md).
+
 ## Context
 
 [Milestone 4](../architecture/roadmap.md#6-milestone-4--library-defined-language-extensions) addresses the architectural risk "configurable grammar and transformation bootstrap" (roadmap §1). Its goal is to implement at least one meaningful language convenience in Backseat itself rather than in Rust. Its acceptance criteria have no numbers yet; this record numbers them after decision 0012's C1–C11, in their order in roadmap §6, and keeps their texts:
@@ -196,6 +198,8 @@ Guiding principle, as in decisions 0005, 0009, 0019 and 0024: **accept the small
 - **AST nodes** (owner Q11; design record §18): attributes are AST nodes with provenance.
 - **Proposed rules for record 0036:** several attributes run in written order; the handler is checked as a hook handler (decision 0026 §4, `E0074`, a handler that is not `(T: Type) ~> Unit`); an attribute on another declaration or with arguments is `E0023`; an attribute on an injected class applies when that class's event is raised; whether `[[…]]` stands before or after `export`.
 - **Milestone 6** (owner Q11): conditional compilation, effect attributes and compile-time I/O (#350 items 2 and 4).
+
+*Amended 2026-12-29 (by [decision 0036](0036-attributes.md), #483, accepted 2026-12-29):* the proposed rules are decided: attributes are written `[[path]]` (two `[` and two `]` tokens), one per pair, before `export`, run in written order; the handler is checked with `E0074`, extended; attributes on other declarations, fields and static functions and attribute arguments are `E0023`; an attribute on an injected class runs at that class's event. Duplicates run twice, without a diagnostic (owner Q7 on #483).
 
 ### 14. Deferred items
 
@@ -411,6 +415,8 @@ No sub-slices (owner Q1); the tasks follow their real dependencies. Every task a
 | 11 | **The reference program** `examples/operators/` and the companion fixtures | — | 8, 9, 10 | — |
 | 12 | **Salsa evaluation** against the examples of Milestones 3 and 4; a decision record with the result | — | 11 | — |
 | 13 | **Validation** of C12–C17 with the evidence on the epic, including the manual VS Code checks | — | 1–12 | — |
+
+*Amended 2026-12-29 (by [decision 0036 §18](0036-attributes.md#18-tasks-and-interim-states), #483, accepted 2026-12-29):* task 1 has no attribute work ("`[[` as decided" is struck: attributes need no lexer change); task 9 is split into 9a and 9b by decision 0033 §3; **9a needs only record 0036**, not task 1; 9b needs 9a; task 4 needs 9a; task 11 needs 9b.
 
 - *Amended 2026-12-29 by [decision 0035 §13](0035-hygiene-bound-names.md#13-interim-states-and-tasks) (proposed):* task 6 also corrects the help of `E0057` for a negative splice and gives the help ``bind it where the literal is written`` in injected code; task 7 also splices a negative `I32` as a grouped prefix `-`, which removes that `E0057`.
 - **Parallel work** (proposed): tasks 4 and 5 can start at once; task 6 and task 9 after task 1, in parallel with tasks 2 and 3; task 10 after task 3, in parallel with tasks 7 and 8; task 12 may run in parallel with task 13.
