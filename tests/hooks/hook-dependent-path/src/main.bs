@@ -1,0 +1,5 @@
+import shapes::Circle;
+
+function main() ~> I32 {
+    Circle::tag()
+}

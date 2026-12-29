@@ -290,8 +290,8 @@
 //!   `E0066` and `E0067` as for imports. A path to the own module is not
 //!   checked for `export`. On the left of `::` in a compile-time-only
 //!   function, a qualified name of a declared class is statically known,
-//!   as an imported one is (rule 39), and any other qualified name gets
-//!   the diagnostic of the imported name, never `E0023`. In a single file,
+//!   as an imported one is, and any other qualified name gets the
+//!   diagnostic of the imported name, never `E0023`. In a single file,
 //!   `::` keeps its meaning of
 //!   decision 0020-classes-and-type-values.
 //! - **Child modules** (§4): a module-level declaration named like a child
@@ -578,7 +578,9 @@
 //! types [`Type::Function`] of bare function names (one per
 //! declared function, displayed as "function `answer`" because there is no
 //! syntax for function types yet) and [`Type::ExternFunction`] of bare
-//! extern function names, and the error type [`Type::Error`],
+//! extern function names, the compile-time-only type [`Type::PerCall`] of
+//! values known per call (see [Dependent paths](#dependent-paths)), and the
+//! error type [`Type::Error`],
 //! which stands for anything whose type could not be determined because of
 //! an already reported error and suppresses follow-up diagnostics.
 //!
@@ -986,7 +988,9 @@
 //!   injected code by their injection, and occurrences.
 //! - **Compile-time-only functions:** their `comptime` code and `comptime
 //!   let` bindings are evaluated per call, in their own BIR; they have no
-//!   units, and `E0038`, `E0039` and `E0054` are not reported there.
+//!   units, and `E0038`, `E0039` and `E0054` are not reported there. Their
+//!   bodies are checked in two phases (see
+//!   [Dependent paths](#dependent-paths)).
 //! - **Self-containing classes:** a class that contains itself by value is
 //!   `E0061`: for declared classes once per cycle after the last block, for a
 //!   created type at the completion of its creation.
@@ -1074,9 +1078,10 @@
 //!   let` initializer, a block body) evaluated while the enclosing unit runs,
 //!   whose failures carry the enclosing unit's label. Once the left side's
 //!   value is known, a type that is not a class or a class without the static
-//!   function is `E0059`. A path that is not called is `E0023`, and so is a
-//!   left side that is not known in advance in the body of a compile-time-only
-//!   function (rule 39).
+//!   function is `E0059`. A path that is not called is `E0023`. In the body
+//!   of a compile-time-only function, a parameter, binding, call or chain on
+//!   the left is a dependent path, looked up per call (see
+//!   [Dependent paths](#dependent-paths)).
 //!
 //! **No cascades:** nothing is reported for the error type. A callee with
 //! the error type produces neither "not callable" nor an argument count
@@ -1090,6 +1095,78 @@
 //! call of a function whose signature has an error makes the caller's BIR
 //! unavailable without a diagnostic of its own (decision
 //! 0017-first-output-slice, §11).
+//!
+//! # Dependent paths
+//!
+//! Decision 0029-parameter-dependent-paths (#431): two-phase checking of
+//! the bodies of compile-time-only functions.
+//!
+//! - **Dependent paths** (§2): in such a body, a path whose left side is a
+//!   parameter, a `comptime let` binding, a call or a chain is dependent:
+//!   its static function is looked up each time the function runs. The left
+//!   side must have the static type `Type`, otherwise it is `E0007`
+//!   ("expected a type"); the anonymous `Self` in field types and headers
+//!   stays `E0023`.
+//! - **Two phases** (§3): the static phase checks the body once, with the
+//!   types that are known in advance, and builds one BIR; its errors are
+//!   reported once, whether the function is called never or many times, and
+//!   a call of a function with errors fails without a diagnostic of its own.
+//!   The per-call phase is the evaluation of that BIR with the arguments of
+//!   the call; nothing is checked again.
+//! - **Known per call** (§3, §13): the call of a dependent path, and a
+//!   binding or tail initialized by one, has the semantic type
+//!   [`Type::PerCall`], printed `known per call` on hover. It
+//!   is compile-time-only and not an error type: no static check compares
+//!   it, and nothing cascades from it. Calling such a value is `E0011` (``a
+//!   value that is known per call is not a function``, note `no function can
+//!   return a function yet`), also through a binding, where `E0040` would
+//!   apply otherwise.
+//! - **Check points** (§4, §5): wherever a static check would compare a
+//!   value known per call with an expected type or form, the BIR checks it
+//!   per call instead, with a numbered check point that records the use
+//!   site: an argument against the parameter's type (`E0012`), the tail
+//!   against the return type (`E0012`), a type position and the left side of
+//!   `::` against `Type` (`E0007`), and a splice against the spliceable
+//!   values (`E0057`). A binding and a statement check nothing.
+//! - **The lookup** (§6, §7): the host looks up the static function on the
+//!   type value: a declared class as it stands (decision 0021-reflection,
+//!   §10), worded ``no static function `Make` in class `P` so far`` while
+//!   the class is incomplete; a created type only when it is complete,
+//!   otherwise ``class `class@3:5` is still being created; its static
+//!   functions can be called once it is complete``; a built-in type has no
+//!   static functions. A class of another module needs no `export`; the
+//!   lookup is a request into its module, which is constructed first if it
+//!   has not started, read if it is Finalized, and closes a cycle `E0041` if
+//!   it is still being constructed, with the lookup's step in the chain. The
+//!   found function's arguments are checked against its parameters (`E0010`,
+//!   `E0012`).
+//! - **Per-call diagnostics** (§9): an evaluation stops at its first failing
+//!   check or lookup and reports one diagnostic with the static code and
+//!   message, the primary label at the use site, a secondary label naming
+//!   what was found (``T::make()` returns `I32` here (`T` is `Point`)``, or
+//!   `` `T` is `Plain` here `` on the left side for `E0059`), then the
+//!   call-stack and site labels, the block's labels or the hook labels. A
+//!   class of another module than the code of the lookup is named by its
+//!   path. A per-call `E0059` in a block's or field type's evaluation, and
+//!   in a memo miss, is kept and rendered with the hints of decision
+//!   0021-reflection, §14 for the class that the lookup looked in.
+//! - **Dependency records** (§10): the result of an evaluation that made a
+//!   lookup in a declared class of a module that is not Finalized records
+//!   the member slot (class, name), found or not, and the class's
+//!   completeness key when the "so far" wording was used; lookups on
+//!   created types and on classes of Finalized modules record nothing.
+//!   Check points read nothing.
+//! - **`Memoize` and creations** (§10): a failed check during a creation
+//!   fails the creation, which logs nothing; a memo miss caches a per-call
+//!   failure and reports it once.
+//! - **Hook handlers** (§11): a handler `add_tag(T: Type)` may use dependent
+//!   paths (`inject(T::tokens());`, `T::register();`); a failing run reports
+//!   one diagnostic per class in the shape of decision
+//!   0026-initialization-hooks-and-edit-ownership, §9, and rolls back.
+//! - **Naming** (§12): a binding initialized by a dependent path call takes
+//!   the case of the path's last segment (`E0055` with the note `` `x` holds
+//!   the result of `T::Get`, whose name starts with an uppercase letter ``);
+//!   a binding initialized from such a binding inherits its case.
 //!
 //! # Class construction
 //!
@@ -1291,7 +1368,8 @@
 //! | `E0023` | Path whose left side is the `Self` of an anonymous class in a member type position (decision 0022-factories-and-identity, §4) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the class is created`) | the left side: "not known before the class is created" | |
 //! | `E0023` | Path that is not called | `paths that are not called are not supported yet` | the path: "not called" | |
 //! | `E0073` | Call of `on_class_complete` anywhere but directly in an initialization or a module-level block (decision 0026-initialization-hooks-and-edit-ownership, §3) | ``hooks can only be registered in `init` or in a module-level compile-time block`` | the call: ``registered in a function body``, ``registered in a class-level block``, ``registered in a `comptime` expression`` or ``registered inside another expression`` | |
-//! | `E0023` | Left side of a path in the body of a compile-time-only function that is not known in advance (rule 39) | `paths that depend on a parameter are not supported yet` (note: `this type is only known when the function is called`) | the left side: "not known before the function is called" | |
+//! | `E0007` | Left side of a dependent path whose static type is not `Type` (decision 0029-parameter-dependent-paths, §2) | ``expected a type, found a value of type `I32` `` | the left side: "expected a type" | |
+//! | `E0011` | Call of a value known per call (decision 0029-parameter-dependent-paths, §4) | `a value that is known per call is not a function` (note: `no function can return a function yet`) | the callee: "known per call" | |
 //! | `E0057` | Splice of a value of type `Unit`, a function or an extern function (decision 0021-reflection, §6; see [Splices](#splices)) | ``a value of type `Unit` cannot be spliced into a token sequence``, ``the function `main` cannot be spliced into a token sequence`` (note: ``only `I32`, `TokenSequence` and named types can be spliced``) | the splice from `$(` to its `)`: "cannot be spliced" | |
 //! | `E0060` | Argument of `Memoize` that is no memoizable factory (decision 0022-factories-and-identity, §8) | ``function `answer` cannot be memoized: it does not return `Type` ``, ``function `Pick` cannot be memoized: its parameter `flag` has type `TokenSequence` ``, ``the intrinsic `FieldType` cannot be memoized``, ``a memoized factory cannot be memoized again``, ``the argument of `Memoize` must name a function`` (help, where the argument holds a function or a memoized factory: ``memoize the function itself: `Memoize(Box)` ``) | the argument: ``returns `I32` ``, ``has a parameter of type `TokenSequence` ``, "an intrinsic", "already a memoized factory", ``a binding of function `Box` `` | the parameter: "parameter declared here" |
 //! | `E0040` | Call of a function through a compile-time-only binding (not a binding of a memoized factory) | ``calling a function through the compile-time binding `f` is not supported yet`` | the callee: "a binding of function `answer`" | |
@@ -1827,6 +1905,7 @@ mod class;
 mod construct;
 mod created;
 mod database;
+mod dependent;
 mod entry_point;
 mod environment;
 mod evaluation;

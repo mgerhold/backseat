@@ -1,0 +1,13 @@
+# A path call whose arguments do not match the static function it found fails per call with
+# `E0010` (a wrong number of arguments), labeled at the call (decision
+# 0029-parameter-dependent-paths, §8, §9).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0010"
+message = "function `Point::Make` takes 1 argument but 0 arguments were supplied"
+line = 6
+column = 27

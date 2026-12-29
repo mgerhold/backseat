@@ -1023,3 +1023,50 @@ function main() ~> I32 {
         dump_program("init.bs", program, &["ast"])
     );
 }
+
+/// A factory with dependent paths (decision 0029-parameter-dependent-paths): a chain whose left
+/// call is a check point against `Type`, and a tail that is a check point against `I32`.
+const DEPENDENT_PATH_PROGRAM: &str = "class Inner {
+    function size() ~> I32 { 5 }
+}
+
+class Point {
+    function Make() ~> Type { Inner }
+}
+
+function size_of_made(T: Type) ~> I32 {
+    comptime T::Make()::size()
+}
+
+function main() ~> I32 {
+    comptime size_of_made(Point)
+}
+";
+
+#[test]
+fn dumps_bir_of_a_factory_with_dependent_paths() {
+    // Each lookup is a `path_call` with the left operand and the name; each check point is a
+    // `check` with its number and expected type; the values known per call have the type
+    // `PerCall` (decision 0029-parameter-dependent-paths, §8).
+    let dump = dump_program("dependent.bs", DEPENDENT_PATH_PROGRAM, &["bir"]);
+    insta::assert_snapshot!(dump);
+    for expected in [
+        "%3 = path_call copy %1::Make() on_return bb1",
+        "%4 = check point0 copy %3 as Type",
+        "%2 = path_call copy %4::size() on_return bb2",
+        "%0 = check point1 copy %2 as I32",
+    ] {
+        assert!(dump.contains(expected), "{expected}:\n{dump}");
+    }
+}
+
+#[test]
+fn dumps_llvm_ir_of_a_factory_with_dependent_paths() {
+    // The compile-time-only factory is lowered as a trap; `main` holds the evaluated constant.
+    let ir = dump_program("dependent.bs", DEPENDENT_PATH_PROGRAM, &["llvm-ir"]);
+    insta::assert_snapshot!(ir);
+    assert!(
+        ir.contains("define internal i32 @size_of_made() {\nstart:\n  call void @llvm.trap()"),
+        "{ir}"
+    );
+}

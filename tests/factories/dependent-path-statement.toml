@@ -1,0 +1,8 @@
+# A dependent path call as a statement (`T::register();`) is looked up and run per call; its
+# value is discarded and not checked (decision 0029-parameter-dependent-paths, §5).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 4

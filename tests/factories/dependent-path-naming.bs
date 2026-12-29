@@ -1,0 +1,11 @@
+function f(T: Type) ~> I32 {
+    comptime let X = T::Get();
+    comptime let y = T::Get();
+    comptime let n = T::count();
+    comptime let m = n;
+    0
+}
+
+function main() ~> I32 {
+    0
+}

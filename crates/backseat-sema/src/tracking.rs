@@ -158,6 +158,12 @@ impl Record {
         self.keys.contains_key(key)
     }
 
+    /// The keys that the record holds.
+    #[cfg(test)]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &Key> {
+        self.keys.keys()
+    }
+
     /// This record together with `other`.
     pub(crate) fn with(&self, other: &Self) -> Self {
         let mut record = self.clone();

@@ -1,0 +1,15 @@
+# The example "A hook handler" of decision 0029-parameter-dependent-paths: the argument of
+# `inject(T::tokens())` is a check point against `TokenSequence`. For `Circle`, the hook injects
+# `tag`; for `Point`, whose `tokens` returns `I32`, the run fails with one `E0012` (mismatched
+# types) on `Point`'s name and rolls back. `T::register();` is a statement and checks nothing.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0012"
+message = "mismatched types: expected `TokenSequence`, found `I32`"
+file = "src/shapes.bs"
+line = 7
+column = 14

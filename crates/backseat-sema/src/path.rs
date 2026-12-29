@@ -9,10 +9,16 @@
 //! (`E0059`) are reported only then. The name after `::` is looked up among
 //! the static functions of the class; there is no member scope (§4).
 //!
-//! In the body of a compile-time-only function, the left side must be known
-//! before any call (rule 39, owner review 1 on #319): a built-in type, a
-//! declared class or `Self`. A parameter, a binding or a call there is
-//! `E0023`, and the path has the error type.
+//! In the body of a compile-time-only function, a left side that is
+//! **statically known** (a built-in type, a declared class, `Self`, a
+//! qualified name of a declared class) is resolved and checked once, as
+//! everywhere. Every other left side whose static type is `Type` or known
+//! per call (a parameter, a `comptime let` binding, a call or a chain) makes
+//! the path a **dependent path** (decision 0029-parameter-dependent-paths,
+//! §2, replacing rule 39): its static function is looked up each time the
+//! function runs ([`is_dependent_path`]), so nothing about the name after
+//! `::` is checked statically, and the call has the type known per call. A
+//! left side there whose static type is not `Type` is `E0007`.
 //!
 //! The left side may denote a type that an anonymous class expression
 //! created (decision 0022-factories-and-identity, §6): the path then names
@@ -21,7 +27,8 @@
 //! `Self` denotes the created type for which the body is analyzed, so it is
 //! statically known there (§4, amended 2026-12-24, #337 owner preference
 //! 1); in the field types and headers of the class, the type does not exist
-//! yet, and a path on `Self` is `E0023`.
+//! yet, and a path on `Self` stays `E0023` (decision
+//! 0029-parameter-dependent-paths, §2).
 
 use backseat_ast::{ClassId, Expr, ExprId, Ident, MemberId, NodeId, TypeExpr, TypeExprId};
 use backseat_base::Span;
@@ -50,7 +57,8 @@ pub(crate) const SELF_OUTSIDE_CLASS: &str = "`Self` is only available inside a c
 /// The type that the left side `left` of a path denotes, or the error type
 /// if it denotes none: if it is erroneous, not a type, not known yet (a
 /// site that failed or is not evaluated), or not statically known in the
-/// body of a compile-time-only function (rule 39).
+/// body of a compile-time-only function, where it is known only per call
+/// (decision 0029-parameter-dependent-paths, §2).
 pub(crate) fn left_type(db: &Database, left: TypeExprId) -> Type {
     if requires_static_left(db, left) && !is_statically_known(db, left) {
         return Type::Error;
@@ -152,13 +160,14 @@ pub(crate) fn path_callable(db: &Database, path: ExprId) -> Option<Callable> {
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
         | Type::Memoized(_)
+        | Type::PerCall
         | Type::Error => None,
     }
 }
 
 /// The static function named `name` of the complete created type
 /// `handle`, if it has one.
-fn created_static_function(
+pub(crate) fn created_static_function(
     db: &Database,
     handle: backseat_interpreter::TypeHandle,
     name: &str,
@@ -178,8 +187,8 @@ fn created_static_function(
 }
 
 /// Whether the left side `left` of a path is in the body of a
-/// compile-time-only function, where it must be statically known (rule
-/// 39).
+/// compile-time-only function, where only a statically known left side is
+/// resolved before any call (decision 0029-parameter-dependent-paths, §2).
 pub(crate) fn requires_static_left(db: &Database, left: TypeExprId) -> bool {
     let scopes = db.body_scopes();
     scopes
@@ -190,8 +199,8 @@ pub(crate) fn requires_static_left(db: &Database, left: TypeExprId) -> bool {
 
 /// Whether the left side `left` of a path is statically known: a name that
 /// denotes a built-in type, a declared class or `Self`, or a qualified name
-/// of a declared class (rule 39; decision
-/// 0025-modules-imports-and-the-scheduler, §7).
+/// of a declared class (decision 0029-parameter-dependent-paths, §2;
+/// decision 0025-modules-imports-and-the-scheduler, §7).
 fn is_statically_known(db: &Database, left: TypeExprId) -> bool {
     match db.resolve_type_name(left) {
         Some((_, Some(Definition::BuiltinType(_) | Definition::Class(_)))) => true,
@@ -200,40 +209,76 @@ fn is_statically_known(db: &Database, left: TypeExprId) -> bool {
     }
 }
 
-/// The diagnostic `E0023` for the left side `left` of a path in the body of
-/// a compile-time-only function if it is not statically known (rule 39),
-/// labeled on the left side.
-pub(crate) fn parameter_dependent(db: &Database, left: TypeExprId) -> Option<Diagnostic> {
-    if !requires_static_left(db, left) || is_statically_known(db, left) {
+/// The static type of the left side `left` of a path that is not
+/// statically known: the declared type of a parameter, the type of a
+/// binding's initializer, or the type of a call or chain; `None` for any
+/// other left side (an unknown name, a function, the anonymous `Self` where
+/// the type is being created, a qualified name), whose problems are
+/// reported as such.
+pub(crate) fn left_static_type(db: &Database, left: TypeExprId) -> Option<Type> {
+    match db.program_now().type_expr(left)? {
+        TypeExpr::Name(_) => match db.resolve_type_name(left)?.1? {
+            Definition::Param(param) => db
+                .program_now()
+                .param(param)
+                .map(|param| db.resolve_type_now(param.ty())),
+            Definition::Binding(binding) => db
+                .body_scopes()
+                .initializer(binding)
+                .and_then(|initializer| db.type_of_now(initializer)),
+            Definition::Function(_)
+            | Definition::ExternFunction(_)
+            | Definition::Intrinsic(_)
+            | Definition::BuiltinType(_)
+            | Definition::Class(_)
+            | Definition::AnonymousSelf(_) => None,
+        },
+        TypeExpr::Expr(expr) if db.body_scopes().qualified(*expr).is_none() => {
+            db.type_of_now(*expr)
+        }
+        TypeExpr::Expr(_) | TypeExpr::Error => None,
+    }
+}
+
+/// Whether the left side `left` of a path makes it a dependent path
+/// (decision 0029-parameter-dependent-paths, §1, §2): it is in the body of a
+/// compile-time-only function, not statically known, and its static type
+/// is `Type` or known per call (a chain).
+pub(crate) fn is_dependent_left(db: &Database, left: TypeExprId) -> bool {
+    requires_static_left(db, left)
+        && !is_statically_known(db, left)
+        && matches!(left_static_type(db, left), Some(Type::Type | Type::PerCall))
+}
+
+/// Whether the path `path` is a dependent path (see [`is_dependent_left`]):
+/// its static function is looked up each time the function that contains
+/// it runs, and a call of it has the type known per call.
+pub(crate) fn is_dependent_path(db: &Database, path: ExprId) -> bool {
+    if db.body_scopes().qualified(path).is_some() {
+        return false;
+    }
+    match db.program_now().expr(path) {
+        Some(Expr::Path {
+            left,
+            name: Some(_),
+        }) => is_dependent_left(db, *left),
+        _ => false,
+    }
+}
+
+/// The path `callee` if it is a dependent path that a call calls, with its
+/// left side and the name after `::`.
+pub(crate) fn dependent_callee(db: &Database, callee: ExprId) -> Option<(TypeExprId, &Ident)> {
+    if !is_dependent_path(db, callee) || !is_called(db.program_now(), callee) {
         return None;
     }
-    // A name that denotes nothing or no type is reported as such.
-    match db.program_now().type_expr(left) {
-        Some(TypeExpr::Name(_))
-            if !matches!(
-                db.resolve_type_name(left),
-                Some((_, Some(Definition::Param(_) | Definition::Binding(_))))
-            ) =>
-        {
-            return None;
-        }
-        // So is a qualified name, exactly as if it were imported (decision
-        // 0025-modules-imports-and-the-scheduler, §7): it never denotes a
-        // parameter or binding.
-        Some(TypeExpr::Expr(expr)) if db.body_scopes().qualified(*expr).is_some() => {
-            return None;
-        }
-        Some(TypeExpr::Name(_) | TypeExpr::Expr(_) | TypeExpr::Error) | None => {}
+    match db.program_now().expr(callee) {
+        Some(Expr::Path {
+            left,
+            name: Some(name),
+        }) => Some((*left, name)),
+        _ => None,
     }
-    Some(
-        with_primary(
-            Diagnostic::error("paths that depend on a parameter are not supported yet")
-                .with_code(NOT_SUPPORTED),
-            node_span(db, left.into()),
-            "not known before the function is called",
-        )
-        .with_note("this type is only known when the function is called"),
-    )
 }
 
 /// Reports the problems of the path `path`: those of its left side, a path
@@ -323,9 +368,7 @@ fn check_left(db: &Database, left: TypeExprId, diagnostics: &mut Vec<Diagnostic>
     let before = diagnostics.len();
     match db.program_now().type_expr(left) {
         Some(TypeExpr::Name(name)) => {
-            if let Some(diagnostic) = parameter_dependent(db, left) {
-                diagnostics.push(diagnostic);
-            } else if let Some(diagnostic) = check_left_name(db, left, name) {
+            if let Some(diagnostic) = check_left_name(db, left, name) {
                 diagnostics.push(diagnostic);
             }
         }
@@ -348,8 +391,11 @@ fn check_left(db: &Database, left: TypeExprId, diagnostics: &mut Vec<Diagnostic>
 /// The diagnostic for the left side `left` of a path, the name `name`, if
 /// it does not denote a type (decision 0020-classes-and-type-values, §8):
 /// an unknown name (`E0006`), a function, an extern function or an
-/// intrinsic (`E0007`), a parameter (`E0054`) or a binding whose value is
-/// not a type (`E0007`).
+/// intrinsic (`E0007`), a parameter (`E0054`), or a binding whose value is
+/// not a type (`E0007`). In the body of a compile-time-only function, a
+/// parameter or binding of type `Type` or known per call is the left side
+/// of a dependent path, and one of another type is `E0007` (decision
+/// 0029-parameter-dependent-paths, §2).
 fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagnostic> {
     let span = node_span(db, left.into());
     let not_a_type = |found: String, label: &str| {
@@ -374,6 +420,14 @@ fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagno
             format!("intrinsic `{intrinsic}`"),
             "expected a type, found an intrinsic",
         )),
+        Some(Definition::Param(param)) if requires_static_left(db, left) => {
+            let ty = db
+                .program_now()
+                .param(param)
+                .map_or(Type::Error, |param| db.resolve_type_now(param.ty()));
+            (!matches!(ty, Type::Type | Type::Error))
+                .then(|| not_a_type(found_value(db, &ty), "expected a type"))
+        }
         Some(Definition::Param(_)) => {
             let start = db
                 .body_scopes()
@@ -386,19 +440,37 @@ fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagno
                 .body_scopes()
                 .initializer(binding)
                 .and_then(|initializer| db.type_of_now(initializer))?;
-            (!matches!(ty, Type::Type | Type::Error)).then(|| {
-                not_a_type(
-                    format!("a value of type {}", crate::typeck::describe(db, &ty)),
-                    "expected a type",
-                )
-            })
+            (!matches!(ty, Type::Type | Type::PerCall | Type::Error))
+                .then(|| not_a_type(found_value(db, &ty), "expected a type"))
         }
     }
 }
 
+/// What a value of type `ty` that is not a type is called in `E0007`:
+/// ``function `answer` `` for a function, otherwise ``a value of type
+/// `I32` `` (decision 0029-parameter-dependent-paths, §2).
+pub(crate) fn found_value(db: &Database, ty: &Type) -> String {
+    match ty {
+        Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) => {
+            crate::typeck::describe(db, ty)
+        }
+        Type::I32
+        | Type::Unit
+        | Type::TokenSequence
+        | Type::Type
+        | Type::Class(_)
+        | Type::Anonymous(_)
+        | Type::Memoized(_)
+        | Type::PerCall
+        | Type::Error => format!("a value of type {}", crate::typeck::describe(db, ty)),
+    }
+}
+
 /// The diagnostic `E0023` for a path whose left side at `span` is the
-/// `Self` of an anonymous class (decision 0022-factories-and-identity, §4,
-/// rule 39): the type is not known before the class is created.
+/// `Self` of an anonymous class in one of its field types or headers
+/// (decision 0022-factories-and-identity, §4; decision
+/// 0029-parameter-dependent-paths, §2): the type is not known before the
+/// class is created.
 pub(crate) fn anonymous_self_left(span: Option<Span>) -> Diagnostic {
     with_primary(
         Diagnostic::error("paths that depend on a parameter are not supported yet")
@@ -449,6 +521,7 @@ fn check_name(db: &Database, left: TypeExprId, name: &Ident) -> Option<Diagnosti
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
         | Type::Memoized(_)
+        | Type::PerCall
         | Type::Error => {
             return Some(
                 with_primary(

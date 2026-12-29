@@ -1,0 +1,13 @@
+class Point {
+    function size() ~> I32 { 3 }
+}
+
+function size_of(T: Type) ~> I32 {
+    comptime let n = T::size();
+    comptime let m = n;
+    m
+}
+
+function main() ~> I32 {
+    comptime size_of(Point)
+}

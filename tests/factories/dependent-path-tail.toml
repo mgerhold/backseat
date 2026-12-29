@@ -1,0 +1,8 @@
+# The example "Factory composition" of decision 0029-parameter-dependent-paths: the tail of `Pass`
+# is a check point against its return type `Type`.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

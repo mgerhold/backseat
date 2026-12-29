@@ -1,0 +1,47 @@
+---
+source: crates/backseat-sema/tests/hooks.rs
+expression: projected.rendered()
+---
+[E0012] Error: mismatched types: expected `TokenSequence`, found `I32`
+   ╭─[ src/shapes.bs:7:14 ]
+   │
+ 4 │     on_class_complete(add_tag);
+   │                       ───┬───  
+   │                          ╰───── registered here
+   │ 
+ 7 │ export class Point {
+   │              ──┬──  
+   │                ╰──── this class is complete here; the hook `derive::add_tag` runs for it
+   │
+   ├─[ src/derive.bs:3:12 ]
+   │
+ 3 │     inject(T::tokens());
+   │            ─────┬─────  
+   │                 ╰─────── expected `TokenSequence`
+   │                 │       
+   │                 ╰─────── `T::tokens()` returns `I32` here (`T` is `shapes::Point`)
+   │ 
+   │ Note: the parameter of `inject` has type `TokenSequence`
+───╯
+
+[E0012] Error: mismatched types: expected `TokenSequence`, found `I32`
+    ╭─[ src/shapes.bs:12:14 ]
+    │
+  4 │     on_class_complete(add_tag);
+    │                       ───┬───  
+    │                          ╰───── registered here
+    │ 
+ 12 │ export class Line {
+    │              ──┬─  
+    │                ╰─── this class is complete here; the hook `derive::add_tag` runs for it
+    │
+    ├─[ src/derive.bs:3:12 ]
+    │
+  3 │     inject(T::tokens());
+    │            ─────┬─────  
+    │                 ╰─────── expected `TokenSequence`
+    │                 │       
+    │                 ╰─────── `T::tokens()` returns `I32` here (`T` is `shapes::Line`)
+    │ 
+    │ Note: the parameter of `inject` has type `TokenSequence`
+────╯

@@ -1,0 +1,21 @@
+---
+source: crates/backseat-sema/tests/dependent.rs
+expression: analyzed.rendered()
+---
+[E0012] Error: mismatched types: expected `Type`, found `I32`
+    ╭─[ dependent.bs:10:34 ]
+    │
+ 10 │     comptime let c = field_count(T::make());
+    │                                  ────┬────  
+    │                                      ╰────── expected `Type`
+    │                                      │      
+    │                                      ╰────── `T::make()` returns `I32` here (`T` is `Point`)
+    │ 
+ 16 │     comptime field_count(Make(Point))
+    │     ────────────────┬─────────┬──────  
+    │                     ╰────────────────── evaluated at compile time here
+    │                               │        
+    │                               ╰──────── in `Make`, called here
+    │ 
+    │ Note: the parameter of `field_count` has type `Type`
+────╯

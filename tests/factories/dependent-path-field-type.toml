@@ -1,0 +1,9 @@
+# The first example of decision 0029-parameter-dependent-paths: the field type `T::Make()` is a
+# check point against `Type`; `Wrap(Point)` looks up `Point::Make` and creates a class with one
+# field.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

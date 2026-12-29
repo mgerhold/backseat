@@ -1,0 +1,13 @@
+# A value known per call cannot be called: `E0011` (a value that is not a function), reported
+# statically with the note that no function can return a function yet (decision
+# 0029-parameter-dependent-paths, §4).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0011"
+message = "a value that is known per call is not a function"
+line = 2
+column = 22

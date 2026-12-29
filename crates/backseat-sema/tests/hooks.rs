@@ -1417,3 +1417,155 @@ function main() ~> I32 { 0 }
     );
     assert!(outcomes[0].unit().is_some());
 }
+
+/// The handler of the example "A hook handler" of decision 0029-parameter-dependent-paths, with
+/// the statement `T::register();` before the injection.
+const DEPENDENT_DERIVE: &str = "export function add_tag(T: Type) ~> Unit {
+    T::register();
+    inject(T::tokens());
+}
+";
+
+#[test]
+fn a_hook_handler_with_a_dependent_path_fails_once_per_class_whose_lookup_fails_a_check() {
+    // Decision 0029-parameter-dependent-paths, §9, §11, example "A hook handler": `Point` and
+    // `Line` return `I32` from `tokens`, so their runs fail with one `E0012` (mismatched types)
+    // each and roll back; `Circle`'s run injects its tokens.
+    let projected = Projected::new(&[
+        (
+            "main",
+            "import shapes::Circle;\n\nfunction main() ~> I32 {\n    Circle::tag()\n}\n",
+        ),
+        ("derive", DEPENDENT_DERIVE),
+        (
+            "shapes",
+            "import derive::add_tag;
+
+init {
+    on_class_complete(add_tag);
+}
+
+export class Point {
+    function tokens() ~> I32 { 0 }
+    function register() ~> Unit { }
+}
+
+export class Line {
+    function tokens() ~> I32 { 1 }
+    function register() ~> Unit { }
+}
+
+export class Circle {
+    function tokens() ~> TokenSequence { `{ function tag() ~> I32 { 2 } }` }
+    function register() ~> Unit { }
+}
+",
+        ),
+    ]);
+    assert_eq!(
+        projected.codes(),
+        ["E0012", "E0012"],
+        "{}",
+        projected.rendered()
+    );
+    insta::assert_snapshot!(projected.rendered());
+    let diagnostics = projected.db.diagnostics().unwrap();
+    let labels = |diagnostic: &Diagnostic| -> Vec<((String, u32, u32), String)> {
+        let primary = diagnostic.primary_label().unwrap();
+        std::iter::once((
+            projected.at(primary.span()),
+            primary.message().unwrap_or_default().to_owned(),
+        ))
+        .chain(
+            diagnostic
+                .secondary_labels()
+                .iter()
+                .map(|label| (projected.at(label.span()), label.message().to_owned())),
+        )
+        .collect()
+    };
+    for (diagnostic, (line, class)) in diagnostics.iter().zip([(7, "Point"), (12, "Line")]) {
+        assert_eq!(
+            diagnostic.message(),
+            "mismatched types: expected `TokenSequence`, found `I32`"
+        );
+        assert_eq!(
+            labels(diagnostic),
+            [
+                (
+                    ("src/shapes.bs".to_owned(), line, 14),
+                    "this class is complete here; the hook `derive::add_tag` runs for it"
+                        .to_owned()
+                ),
+                (
+                    ("src/shapes.bs".to_owned(), 4, 23),
+                    "registered here".to_owned()
+                ),
+                (
+                    ("src/derive.bs".to_owned(), 3, 12),
+                    "expected `TokenSequence`".to_owned()
+                ),
+                (
+                    ("src/derive.bs".to_owned(), 3, 12),
+                    format!("`T::tokens()` returns `I32` here (`T` is `shapes::{class}`)")
+                ),
+            ]
+        );
+    }
+    assert_eq!(
+        runs(&projected.db),
+        [
+            ("shapes::Point::hook@4:5".to_owned(), "rolled back"),
+            ("shapes::Line::hook@4:5".to_owned(), "rolled back"),
+            ("shapes::Circle::hook@4:5".to_owned(), "committed"),
+        ]
+    );
+    let main = projected.function("main", "main");
+    assert_eq!(
+        projected.db.interpret(main).unwrap().unwrap(),
+        Value::I32(2)
+    );
+}
+
+#[test]
+fn a_hook_handler_with_a_dependent_path_calls_a_static_function_of_each_class() {
+    // `T::register();` is a statement, so nothing is checked for its value; the run of each
+    // class looks up its own `register` and `tokens` and injects (decision
+    // 0029-parameter-dependent-paths, §5).
+    let projected = Projected::new(&[
+        (
+            "main",
+            "import shapes::Point;\n\nfunction main() ~> I32 {\n    Point::tag()\n}\n",
+        ),
+        ("derive", DEPENDENT_DERIVE),
+        (
+            "shapes",
+            "import derive::add_tag;
+
+init {
+    on_class_complete(add_tag);
+}
+
+export class Point {
+    function tokens() ~> TokenSequence { `{ function tag() ~> I32 { 5 } }` }
+    function register() ~> Unit { }
+}
+",
+        ),
+    ]);
+    assert_eq!(
+        projected.codes(),
+        Vec::<&str>::new(),
+        "{}",
+        projected.rendered()
+    );
+    assert_eq!(
+        runs(&projected.db),
+        [("shapes::Point::hook@4:5".to_owned(), "committed")]
+    );
+    let main = projected.function("main", "main");
+    assert_eq!(
+        projected.db.interpret(main).unwrap().unwrap(),
+        Value::I32(5)
+    );
+}

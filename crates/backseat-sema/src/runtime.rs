@@ -281,6 +281,8 @@ const fn compile_time_only_type(ty: &Type) -> &'static str {
         | Type::CreatedFunction(..)
         // A memoized factory has no syntax as a parameter or return type.
         | Type::Memoized(_)
+        // A value known per call is no parameter or return type either.
+        | Type::PerCall
         | Type::Error => "`TokenSequence`",
     }
 }

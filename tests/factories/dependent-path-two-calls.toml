@@ -1,0 +1,21 @@
+# Two calls of one factory fail differently: `Wrap(A)` finds `make` but it returns `I32`
+# (`E0007`, a value where a type is expected), `Wrap(B)` finds no `make` (`E0059`, a static
+# function that does not exist). Each call reports its own diagnostic (decision
+# 0029-parameter-dependent-paths, §9).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0007"
+message = "expected a type, found a value of type `I32`"
+line = 8
+column = 20
+
+[[diagnostics]]
+severity = "error"
+code = "E0059"
+message = "no static function `make` in class `B`"
+line = 8
+column = 23

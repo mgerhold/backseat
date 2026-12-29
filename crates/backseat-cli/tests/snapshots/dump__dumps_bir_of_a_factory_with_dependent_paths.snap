@@ -1,0 +1,40 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+function fn0 Inner::size() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 5: I32
+        return
+}
+
+function fn1 Point::Make() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = const Inner: Type
+        return
+}
+
+function fn2 size_of_made(%1: Type) ~> I32 {
+    local %0: I32 // return place
+    local %1: Type // parameter T
+    local %2: PerCall
+    local %3: PerCall
+    local %4: Type
+    bb0:
+        %3 = path_call copy %1::Make() on_return bb1
+    bb1:
+        %4 = check point0 copy %3 as Type
+        %2 = path_call copy %4::size() on_return bb2
+    bb2:
+        %0 = check point1 copy %2 as I32
+        return
+}
+
+function fn3 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 5: I32
+        return
+}

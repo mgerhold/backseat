@@ -1,0 +1,13 @@
+# The left side of a dependent path must be a `Type`: a parameter of type `I32` is `E0007` (a value
+# where a type is expected), reported statically although `Wrap` is never called (decision
+# 0029-parameter-dependent-paths, §4).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0007"
+message = "expected a type, found a value of type `I32`"
+line = 2
+column = 22

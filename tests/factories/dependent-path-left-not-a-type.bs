@@ -1,0 +1,11 @@
+class Point {
+    function make() ~> I32 { 3 }
+}
+
+function size_of_made(T: Type) ~> I32 {
+    comptime T::make()::size()
+}
+
+function main() ~> I32 {
+    comptime size_of_made(Point)
+}

@@ -1,0 +1,9 @@
+class Hidden {
+    comptime {
+        inject(`{ function Make() ~> Type { I32 } }`);
+    }
+}
+
+export function Get() ~> Type {
+    Hidden
+}

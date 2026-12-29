@@ -128,6 +128,9 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                     memoize::memoized_factory(db, args).map_or(Type::Error, Type::Memoized)
                 }
                 Some(intrinsic) => intrinsic_type(intrinsic.return_type()),
+                // A call of a dependent path is known per call (decision
+                // 0029-parameter-dependent-paths, §4).
+                None if path::dependent_callee(db, *callee).is_some() => Type::PerCall,
                 None => call_type(db, types.get(callee)),
             },
             Some(Expr::Comptime { operand }) => {
@@ -157,6 +160,9 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
                     })
                 })
             }
+            // A called dependent path names a static function that is
+            // known per call (decision 0029-parameter-dependent-paths, §4).
+            Some(Expr::Path { .. }) if path::dependent_callee(db, id).is_some() => Type::PerCall,
             // A path is the static function that it names (decision
             // 0020-classes-and-type-values, §8); its problems are reported
             // by `check_expr`.
@@ -285,6 +291,7 @@ fn comptime_type(db: &Database, id: ExprId, operand: Type) -> Type {
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
         | Type::Memoized(_)
+        | Type::PerCall
         | Type::Error => Type::Error,
     }
 }
@@ -403,7 +410,13 @@ pub(crate) fn check_root(db: &Database, root: ExprId, diagnostics: &mut Vec<Diag
     }
     let return_type = return_type(db, id);
     let tail_type = db.type_of_now(root).unwrap_or(Type::Error);
-    if !tail_type.is_error() && !return_type.is_error() && tail_type != return_type {
+    // A tail known per call is a check point against the return type
+    // (decision 0029-parameter-dependent-paths, §5).
+    if !tail_type.is_error()
+        && !tail_type.is_per_call()
+        && !return_type.is_error()
+        && tail_type != return_type
+    {
         diagnostics.push(mismatched_types(
             db,
             root,
@@ -416,13 +429,15 @@ pub(crate) fn check_root(db: &Database, root: ExprId, diagnostics: &mut Vec<Diag
 
 /// Reports the problems of the type position `type_expr` if it is not a
 /// single name (decision 0020-classes-and-type-values, §7): those of its
-/// expression and subexpressions, which are in a compile-time context, a
-/// left side of a path that is not statically known in the body of a
-/// compile-time-only function (`E0023`, rule 39), and otherwise, for an
-/// evaluation site, a value that is not a type (`E0007`).
+/// expression and subexpressions, which are in a compile-time context, and,
+/// for an evaluation site, a value that is not a type (`E0007`). In the
+/// body of a compile-time-only function, a left side of a path is not
+/// evaluated on its own: one whose static type is not `Type` is `E0007`,
+/// labeled "expected a type" (decision 0029-parameter-dependent-paths, §2).
 ///
 /// A site whose expression has the error type has a reported error
-/// already.
+/// already; one known per call is a check point (decision
+/// 0029-parameter-dependent-paths, §5).
 pub(crate) fn check_type_position(
     db: &Database,
     type_expr: TypeExprId,
@@ -431,30 +446,27 @@ pub(crate) fn check_type_position(
     let Some(root) = type_position_expr(db.program_now(), type_expr) else {
         return;
     };
-    let parameter_dependent = path::parameter_dependent(db, type_expr);
-    let rejected = parameter_dependent.is_some();
-    diagnostics.extend(parameter_dependent);
     diagnostics.extend_from_slice(&db.root_check_diagnostics(root));
-    if rejected || site_expr(db.program_now(), type_expr).is_none() {
+    if site_expr(db.program_now(), type_expr).is_none() {
         return;
     }
     let ty = db.type_of_now(root).unwrap_or(Type::Error);
-    let found = match ty {
-        Type::Type | Type::Error => return,
-        Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) => {
-            describe(db, &ty)
-        }
-        Type::I32
-        | Type::Unit
-        | Type::TokenSequence
-        | Type::Class(_)
-        | Type::Anonymous(_)
-        | Type::Memoized(_) => format!("a value of type {}", describe(db, &ty)),
+    if matches!(ty, Type::Type | Type::PerCall | Type::Error) {
+        return;
+    }
+    let label = if path::requires_static_left(db, type_expr) {
+        "expected a type"
+    } else {
+        "evaluated at compile time here"
     };
     diagnostics.push(with_primary(
-        Diagnostic::error(format!("expected a type, found {found}")).with_code(NOT_A_TYPE),
+        Diagnostic::error(format!(
+            "expected a type, found {}",
+            path::found_value(db, &ty)
+        ))
+        .with_code(NOT_A_TYPE),
         node_span(db, type_expr.into()),
-        "evaluated at compile time here",
+        label,
     ));
 }
 
@@ -739,22 +751,14 @@ fn check_members(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic
             Some(TypeExpr::Expr(expr)) => db.type_of_now(*expr),
             Some(TypeExpr::Error) | None => None,
         };
-        let Some(found) = found.filter(|ty| !matches!(ty, Type::Type | Type::Error)) else {
+        // A type known per call is a check point (decision
+        // 0029-parameter-dependent-paths, §5).
+        let Some(found) =
+            found.filter(|ty| !matches!(ty, Type::Type | Type::PerCall | Type::Error))
+        else {
             continue;
         };
-        let found = match found {
-            Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) => {
-                describe(db, &found)
-            }
-            Type::I32
-            | Type::Unit
-            | Type::TokenSequence
-            | Type::Type
-            | Type::Class(_)
-            | Type::Anonymous(_)
-            | Type::Memoized(_)
-            | Type::Error => format!("a value of type {}", describe(db, &found)),
-        };
+        let found = path::found_value(db, &found);
         diagnostics.push(with_primary(
             Diagnostic::error(format!("expected a type, found {found}")).with_code(NOT_A_TYPE),
             span,
@@ -772,7 +776,11 @@ fn check_members(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic
 fn check_splice(db: &Database, splice: &Splice) -> Option<Diagnostic> {
     let ty = db.type_of_now(splice.expr())?;
     let message = match &ty {
-        Type::I32 | Type::TokenSequence | Type::Type | Type::Error => return None,
+        // A value known per call is a check point (decision
+        // 0029-parameter-dependent-paths, §5).
+        Type::I32 | Type::TokenSequence | Type::Type | Type::PerCall | Type::Error => {
+            return None;
+        }
         Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) => {
             format!(
                 "the {} cannot be spliced into a token sequence",
@@ -824,7 +832,9 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
             )
             .with_note("only values of type `I32` can be transferred to runtime"),
         ),
-        Type::I32 | Type::Error => None,
+        // A value known per call exists only in compile-time-only bodies,
+        // where `comptime` transfers nothing.
+        Type::I32 | Type::PerCall | Type::Error => None,
     }
 }
 
@@ -883,6 +893,19 @@ fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
                 diagnostic
             })
         }
+        // A dependent path is called per call; any other callee known per
+        // call is not a function, since no function can return one yet
+        // (decision 0029-parameter-dependent-paths, §5, owner review A).
+        Type::PerCall if path::dependent_callee(db, callee).is_some() => None,
+        Type::PerCall => Some(
+            with_primary(
+                Diagnostic::error("a value that is known per call is not a function")
+                    .with_code(NOT_CALLABLE),
+                node_span(db, callee.into()),
+                "known per call",
+            )
+            .with_note("no function can return a function yet"),
+        ),
         Type::Function(_)
         | Type::ExternFunction(_)
         | Type::CreatedFunction(..)
@@ -986,7 +1009,7 @@ fn check_function_arguments(
 }
 
 /// The type expressions of the parameters of `function`, in order.
-fn param_type_exprs(db: &Database, function: Callable) -> Vec<TypeExprId> {
+pub(crate) fn param_type_exprs(db: &Database, function: Callable) -> Vec<TypeExprId> {
     let ast = db.program_now();
     let params = match function {
         Callable::Function(function) | Callable::Created(function, _) => {
@@ -1082,7 +1105,9 @@ fn mismatched_arguments(
         let Some(found) = db.type_of_now(arg) else {
             continue;
         };
-        if expected.is_error() || found.is_error() || found == expected {
+        // An argument known per call is a check point (decision
+        // 0029-parameter-dependent-paths, §5).
+        if expected.is_error() || found.is_error() || found.is_per_call() || found == expected {
             continue;
         }
         let expected_text = describe(db, &expected);
@@ -1134,6 +1159,7 @@ pub(crate) fn describe(db: &Database, ty: &Type) -> String {
                 || "a function".to_owned(),
                 |name| format!("function `{}`", name.text()),
             ),
+        Type::PerCall => "a value known per call".to_owned(),
         Type::Error => "an erroneous type".to_owned(),
     }
 }

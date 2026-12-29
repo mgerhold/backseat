@@ -1,0 +1,35 @@
+---
+source: crates/backseat-sema/tests/dependent.rs
+expression: analyzed.rendered()
+---
+[E0007] Error: expected a type, found a value of type `I32`
+    ╭─[ dependent.bs:8:20 ]
+    │
+  8 │     class { inner: T::make(); }
+    │                    ────┬────  
+    │                        ╰────── expected a type
+    │                        │      
+    │                        ╰────── `T::make()` returns `I32` here (`T` is `A`)
+    │ 
+ 12 │     comptime let a = field_count(Wrap(A));
+    │     ───────────────────┬────────────┬─────  
+    │                        ╰──────────────────── evaluated at compile time here
+    │                                     │       
+    │                                     ╰─────── in `Wrap`, called here
+────╯
+
+[E0059] Error: no static function `make` in class `B`
+    ╭─[ dependent.bs:8:23 ]
+    │
+  8 │     class { inner: T::make(); }
+    │                    ┬  ──┬─  
+    │                    ╰──────── `T` is `B` here
+    │                         │   
+    │                         ╰─── not a static function of `B`
+    │ 
+ 13 │     comptime let b = field_count(Wrap(B));
+    │     ───────────────────┬────────────┬─────  
+    │                        ╰──────────────────── evaluated at compile time here
+    │                                     │       
+    │                                     ╰─────── in `Wrap`, called here
+────╯

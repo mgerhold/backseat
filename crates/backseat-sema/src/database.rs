@@ -228,6 +228,14 @@ struct Derived {
     /// 0022-factories-and-identity, §8). Like the creation log, they belong
     /// to the input revision and are not part of the journal.
     memos: crate::memo::Memos,
+    /// The check points of the BIR of compile-time-only functions (decision
+    /// 0029-parameter-dependent-paths, §8). Like the type table, they belong
+    /// to the input revision: the table only grows.
+    check_points: crate::dependent::CheckPoints,
+    /// The classes that the per-call `E0059`s looked in, for their hints
+    /// (decision 0029-parameter-dependent-paths, §6, §9). They belong to the
+    /// input revision.
+    looked_in: crate::dependent::LookedInClasses,
     /// The names that the markers of diagnostics and unit names stand for
     /// (see [`crate::instance`]).
     markers: Markers,
@@ -283,6 +291,8 @@ impl Derived {
             creations: Creations::default(),
             created_functions: CreatedFunctions::default(),
             memos: crate::memo::Memos::default(),
+            check_points: crate::dependent::CheckPoints::default(),
+            looked_in: crate::dependent::LookedInClasses::default(),
             markers: Markers::default(),
             instance: Cell::new(None),
             imports: OnceLock::new(),
@@ -545,12 +555,16 @@ impl Default for TypeTable {
 
 impl TypeTable {
     /// The handle of `ty`, added to the table if it has none yet, or `None`
-    /// if `ty` is not a type that a type value can denote (a function type
-    /// or the error type) or the table is full.
+    /// if `ty` is not a type that a type value can denote (a function type,
+    /// the type known per call or the error type) or the table is full.
     fn handle(&self, ty: &Type) -> Option<TypeHandle> {
         if matches!(
             ty,
-            Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) | Type::Error
+            Type::Function(_)
+                | Type::ExternFunction(_)
+                | Type::CreatedFunction(..)
+                | Type::PerCall
+                | Type::Error
         ) {
             return None;
         }
@@ -1358,7 +1372,12 @@ impl Database {
         diagnostics.extend(self.results().evaluation.diagnostics());
         // The failures of memo entries are reported once, whichever
         // analysis missed (decision 0022-factories-and-identity, §8).
-        diagnostics.extend(self.memos().diagnostics(self));
+        diagnostics.extend(
+            self.memos()
+                .diagnostics(self)
+                .into_iter()
+                .map(|diagnostic| kept::render_per_call(self, diagnostic)),
+        );
         diagnostics.extend(self.instance_diagnostics());
         // The cycles across modules, once each (decision
         // 0025-modules-imports-and-the-scheduler, §14).
@@ -2593,6 +2612,17 @@ impl Database {
         &self.derived.memos
     }
 
+    /// The check points of the input revision (see [`crate::dependent`]).
+    pub(crate) const fn check_points(&self) -> &crate::dependent::CheckPoints {
+        &self.derived.check_points
+    }
+
+    /// The classes that the per-call `E0059`s of the input revision looked
+    /// in (see [`crate::dependent::LookedIn`]).
+    pub(crate) const fn looked_in_classes(&self) -> &crate::dependent::LookedInClasses {
+        &self.derived.looked_in
+    }
+
     /// Every type of the type table with its handle and name, in handle
     /// order.
     pub(crate) fn type_names(&self) -> Vec<(TypeHandle, String)> {
@@ -3159,6 +3189,9 @@ pub(crate) fn type_name(db: &Database, ty: &Type) -> Option<String> {
             db.decl_marker(DeclId::Class(*class))
         }
         Type::Memoized(function) => Some(format!("Memoize({})", qualified_name(ast, *function)?)),
+        // Hover prints the type of a value known per call this way
+        // (decision 0029-parameter-dependent-paths, §13).
+        Type::PerCall => Some("known per call".to_owned()),
         Type::Function(_) | Type::ExternFunction(_) | Type::CreatedFunction(..) | Type::Error => {
             None
         }

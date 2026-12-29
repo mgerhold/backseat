@@ -1,0 +1,30 @@
+---
+source: crates/backseat-sema/tests/dependent.rs
+expression: analyzed.rendered()
+---
+[E0059] Error: no static function `Make` in class `P` so far
+    ╭─[ dependent.bs:7:23 ]
+    │
+  2 │     comptime { probe(); }
+    │     ────┬───  
+    │         ╰───── needed when this compile-time block runs
+  3 │     function Make() ~> Type { I32 }
+    │              ──┬─  
+    │                ╰─── written after the block
+    │ 
+  7 │     class { inner: T::Make(); }
+    │                    ┬  ──┬─  
+    │                    ╰──────── `T` is `P` here
+    │                         │   
+    │                         ╰─── not a static function of `P`
+    │ 
+ 11 │     comptime field_count(Wrap(P))
+    │     ──────────────┬─────────┬────  
+    │                   ╰──────────────── evaluated at compile time here
+    │                             │      
+    │                             ╰────── in `Wrap`, called here
+    │ 
+    │ Help: move it before the block
+    │ 
+    │ Note: a class is built in source order: `Make` is written after `comptime@2:5`, which had not finished
+────╯

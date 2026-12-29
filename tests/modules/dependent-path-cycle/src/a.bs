@@ -1,0 +1,9 @@
+import b::two;
+
+export class Thing {
+    function make() ~> I32 { 1 }
+}
+
+comptime {
+    two();
+}

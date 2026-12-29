@@ -1067,6 +1067,13 @@ impl EvaluationState {
         self.peek_site(site).map(|memo| memo.result)
     }
 
+    /// The dependency record of the memoized result of `site`, if it is
+    /// valid.
+    #[cfg(test)]
+    pub(crate) fn site_record(&self, site: EvaluationSite) -> Option<Rc<Record>> {
+        self.peek_site(site).map(|memo| memo.record)
+    }
+
     /// The memoized checked BIR of `function`, if it was built and is
     /// valid.
     #[cfg(test)]
@@ -1956,7 +1963,8 @@ fn ensure_root(db: &Database, root: ExprId, seen: &mut Vec<Callable>) -> Result<
 }
 
 /// Evaluates the value of the left side `left` of a called path, unless it
-/// must be statically known (rule 39, `E0023`): the site of the binding
+/// is in a compile-time-only body, where it is statically known or
+/// dependent (decision 0029-parameter-dependent-paths, §2): the site of the binding
 /// that it names, or its own site if it contains a call (decision
 /// 0020-classes-and-type-values, §7, rule 3). The signature of the function
 /// whose body contains it is requested first, since it decides whether the
@@ -1973,7 +1981,16 @@ fn ensure_left(db: &Database, left: TypeExprId) -> Result<(), Stop> {
     {
         ensure_signature(db, Callable::Function(function), None)?;
     }
+    // In a compile-time-only body, a left side is not evaluated on its
+    // own: a statically known one needs no evaluation, and a dependent one
+    // is evaluated per call (decision 0029-parameter-dependent-paths, §2),
+    // so only the header sites that its calls need are.
     if requires_static_left(db, left) {
+        if let Some(TypeExpr::Expr(expr)) = db.program_now().type_expr(left)
+            && db.body_scopes().root(*expr) == Some(*expr)
+        {
+            ensure_root(db, *expr, &mut Vec::new())?;
+        }
         return Ok(());
     }
     let site = match db.program_now().type_expr(left) {
@@ -2628,21 +2645,19 @@ fn interpret_once(
     };
     Ok(Err(match error.kind {
         EvaluationErrorKind::Host(Refusal::HasErrors) => InterpretError::NotPerformed,
+        // A failed check or path call is an error of the program (decision
+        // 0029-parameter-dependent-paths, §8).
         EvaluationErrorKind::StepBudgetExhausted { .. }
         | EvaluationErrorKind::CallDepthExceeded { .. }
-        | EvaluationErrorKind::Host(Refusal::Denied(_) | Refusal::Rejected | Refusal::Extern(_)) => {
-            InterpretError::Failed(error)
-        }
+        | EvaluationErrorKind::Host(Refusal::Denied(_) | Refusal::Rejected | Refusal::Extern(_))
+        | EvaluationErrorKind::Mismatch { .. }
+        | EvaluationErrorKind::PathCallArgumentCount { .. }
+        | EvaluationErrorKind::PathCallArgumentType { .. } => InterpretError::Failed(error),
         // The run is not on the active stack, so a request of the host closes
         // no cycle, and a function on a cycle has no BIR: a cycle error
         // here is a compiler bug.
-        // Sema lowers no check points and no dependent path calls yet
-        // (decision 0029 §16, task 2), so their errors are compiler bugs.
         EvaluationErrorKind::Host(Refusal::Cycle { .. } | Refusal::Internal(_))
-        | EvaluationErrorKind::Internal(_)
-        | EvaluationErrorKind::Mismatch { .. }
-        | EvaluationErrorKind::PathCallArgumentCount { .. }
-        | EvaluationErrorKind::PathCallArgumentType { .. } => {
+        | EvaluationErrorKind::Internal(_) => {
             InterpretError::Internal(EvaluationInternalError::FunctionInterpretation {
                 function,
                 error,
@@ -2828,6 +2843,9 @@ pub(crate) fn run_unit_of(
     }));
     let result = evaluate_on_stack(&host, built, policy);
     host.finish_creations();
+    if let Err(Stopped::Failed(error)) = &result {
+        host.note_program_error(error);
+    }
     let stop = host.stop.take();
     let too_deep = host.too_deep.get();
     let chain = if stop.is_some() || too_deep.is_some() {
@@ -2886,20 +2904,20 @@ pub(crate) fn run_unit_of(
                 EvaluationErrorKind::Host(Refusal::Extern(function)) => BlockRunResult::Failed(
                     vec![extern_call_diagnostic(db, span, &error, *function)],
                 ),
-                EvaluationErrorKind::Host(Refusal::Rejected) => match host.rejection.take() {
+                // A failed check or path call is reported with the
+                // diagnostic that the host recorded for it (decision
+                // 0029-parameter-dependent-paths, §9).
+                EvaluationErrorKind::Host(Refusal::Rejected)
+                | EvaluationErrorKind::Mismatch { .. }
+                | EvaluationErrorKind::PathCallArgumentCount { .. }
+                | EvaluationErrorKind::PathCallArgumentType { .. } => match host.rejection.take() {
                     Some(rejection) => BlockRunResult::Failed(intrinsics::rejected_diagnostics(
                         db, span, &error, rejection,
                     )),
                     None => internal(rejected_without_reason(error)),
                 },
-                // Sema lowers no check points and no dependent path calls
-                // yet (decision 0029 §16, task 2): their errors are compiler
-                // bugs.
                 EvaluationErrorKind::Host(Refusal::Internal(_))
-                | EvaluationErrorKind::Internal(_)
-                | EvaluationErrorKind::Mismatch { .. }
-                | EvaluationErrorKind::PathCallArgumentCount { .. }
-                | EvaluationErrorKind::PathCallArgumentType { .. } => internal(error),
+                | EvaluationErrorKind::Internal(_) => internal(error),
             }
         }
         Err(Stopped::Canceled { .. }) => BlockRunResult::Canceled,
@@ -2969,6 +2987,9 @@ fn run_unit(
     host.creation = crate::created::Run::new(Some(owner));
     let result = evaluate_on_stack(&host, unit, db.execution_policy());
     host.finish_creations();
+    if let Err(Stopped::Failed(error)) = &result {
+        host.note_program_error(error);
+    }
     let uncached = host.uncached.get();
     if let Some(stop) = host.stop.take() {
         return (Err(Run::Stop(stop)), uncached);
@@ -3064,7 +3085,13 @@ fn failure(
             report(db, diagnostic);
             EvaluationFailure::Failed
         }
-        EvaluationErrorKind::Host(Refusal::Rejected) => {
+        // A failed check or path call is reported with the diagnostic that
+        // the host recorded for it (decision 0029-parameter-dependent-paths,
+        // §9), like a rejected request.
+        EvaluationErrorKind::Host(Refusal::Rejected)
+        | EvaluationErrorKind::Mismatch { .. }
+        | EvaluationErrorKind::PathCallArgumentCount { .. }
+        | EvaluationErrorKind::PathCallArgumentType { .. } => {
             let Some(rejection) = rejection else {
                 return internal(rejected_without_reason(error));
             };
@@ -3075,13 +3102,9 @@ fn failure(
             }
             EvaluationFailure::Failed
         }
-        // Sema lowers no check points and no dependent path calls yet
-        // (decision 0029 §16, task 2): their errors are compiler bugs.
-        EvaluationErrorKind::Host(Refusal::Internal(_))
-        | EvaluationErrorKind::Internal(_)
-        | EvaluationErrorKind::Mismatch { .. }
-        | EvaluationErrorKind::PathCallArgumentCount { .. }
-        | EvaluationErrorKind::PathCallArgumentType { .. } => internal(error),
+        EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
+            internal(error)
+        }
     }
 }
 
@@ -3861,6 +3884,9 @@ struct SemaHost<'db> {
     /// The creations of anonymous types by the run, with their owner
     /// (decision 0022-factories-and-identity, §7).
     creation: crate::created::Run,
+    /// The lookups of static functions served to the run, for the labels of
+    /// a per-call failure (decision 0029-parameter-dependent-paths, §9).
+    lookups: crate::dependent::Lookups,
 }
 
 impl<'db> SemaHost<'db> {
@@ -3887,6 +3913,18 @@ impl<'db> SemaHost<'db> {
             rejection: RefCell::default(),
             run: None,
             creation: crate::created::Run::new(None),
+            lookups: crate::dependent::Lookups::default(),
+        }
+    }
+
+    /// Records the diagnostic of the program error `error` of a check or a
+    /// path call as the reason of the failed run, which is reported like a
+    /// rejected request (decision 0029-parameter-dependent-paths, §9); any
+    /// other error is left as it is.
+    fn note_program_error(&self, error: &EvaluationError) {
+        if let Some(failure) = crate::dependent::program_error(self.db, error, &self.lookups) {
+            self.rejection
+                .replace(Some(Rejection::PerCall(Box::new(failure))));
         }
     }
 
@@ -4097,21 +4135,32 @@ impl Host for SemaHost<'_> {
             .map_err(|failure| self.refuse(failure))
     }
 
-    /// The lookup of a static function for a dependent path call (decision
-    /// 0029-parameter-dependent-paths, §6, §8): a placeholder that refuses
-    /// with an internal error, since sema lowers no dependent path calls
-    /// yet; task 2 of decision 0029 §16 serves the lookup.
+    /// Looks up the static function `name` of the type `ty` for a
+    /// dependent path call (decision 0029-parameter-dependent-paths, §6–§8;
+    /// see [`crate::dependent::look_up`]): a declared class of another
+    /// module is requested at `call` first, so a cycle through the lookup
+    /// fails the run like any request; a missing static function is
+    /// rejected with `E0059`. The lookup is recorded for the labels of a
+    /// later failure.
     fn static_function(
         &self,
         ty: TypeHandle,
         name: &str,
-        _name_span: Option<Span>,
-        _call: Option<Span>,
+        name_span: Option<Span>,
+        call: Option<Span>,
     ) -> Result<FuncId, HostError> {
-        Err(Refusal::Internal(format!(
-            "sema does not look up the static function `{name}` of {ty} yet"
-        ))
-        .into())
+        self.request_class(ty, call)?;
+        self.lookups.record(name_span, ty);
+        match crate::dependent::look_up(self.db, ty, name, name_span) {
+            crate::dependent::Found::Function(id) => Ok(id),
+            crate::dependent::Found::Missing(failure) => {
+                Err(self.refuse((Refusal::Rejected, Some(Rejection::PerCall(failure)))))
+            }
+            crate::dependent::Found::Unknown => Err(Refusal::Internal(format!(
+                "the type {ty} of a path call is unknown or failed"
+            ))
+            .into()),
+        }
     }
 
     /// Creates the token sequence of an evaluation of a literal with
@@ -4366,7 +4415,12 @@ fn failed_miss(
         EvaluationErrorKind::Host(Refusal::Extern(function)) => {
             vec![extern_call_diagnostic(db, None, &error, *function)]
         }
-        EvaluationErrorKind::Host(Refusal::Rejected) => match rejection {
+        // A failed check or path call is cached like any failure (decision
+        // 0029-parameter-dependent-paths, §10).
+        EvaluationErrorKind::Host(Refusal::Rejected)
+        | EvaluationErrorKind::Mismatch { .. }
+        | EvaluationErrorKind::PathCallArgumentCount { .. }
+        | EvaluationErrorKind::PathCallArgumentType { .. } => match rejection {
             // A re-entry continues to the miss of the entry that it
             // re-entered, which reports it.
             Some(Rejection::Reentry(mut reentry)) => {
@@ -4390,13 +4444,7 @@ fn failed_miss(
                 return failed((Refusal::Internal(error.kind.to_string()), None), true);
             }
         },
-        // Sema lowers no check points and no dependent path calls yet
-        // (decision 0029 §16, task 2): their errors are compiler bugs.
-        EvaluationErrorKind::Host(Refusal::Internal(_))
-        | EvaluationErrorKind::Internal(_)
-        | EvaluationErrorKind::Mismatch { .. }
-        | EvaluationErrorKind::PathCallArgumentCount { .. }
-        | EvaluationErrorKind::PathCallArgumentType { .. } => {
+        EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
             memos.discard(id);
             return failed((Refusal::Internal(error.kind.to_string()), None), true);
         }
@@ -4784,15 +4832,30 @@ mod tests {
     }
 
     #[test]
-    fn the_lookup_of_static_functions_is_not_served_yet() {
-        // Sema lowers no dependent path calls yet (decision 0029 §16, task
-        // 2), so a lookup is a compiler bug.
+    fn the_lookup_of_static_functions_rejects_built_in_types_and_unknown_handles() {
+        // A built-in type has no static functions (`E0059`, decision 0029
+        // §6); a handle that names no type is a compiler bug.
         let db = database(include_str!("../../../examples/comptime-answer.bs"));
         let host = SemaHost::new(&db, None);
         assert_eq!(
             host.static_function(TypeHandle::new(0), "Make", None, None),
+            Err(Refusal::Rejected.into())
+        );
+        let Some(Rejection::PerCall(failure)) = host.rejection.take() else {
+            panic!("the lookup records no reason");
+        };
+        assert_eq!(
+            failure.diagnostic.message(),
+            "type `I32` has no static functions"
+        );
+        assert_eq!(
+            failure.diagnostic.notes(),
+            ["only classes have static functions"]
+        );
+        assert_eq!(
+            host.static_function(TypeHandle::new(4000), "Make", None, None),
             Err(Refusal::Internal(
-                "sema does not look up the static function `Make` of type0 yet".to_owned()
+                "the type type4000 of a path call is unknown or failed".to_owned()
             )
             .into())
         );

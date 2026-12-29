@@ -2,9 +2,10 @@
 //! 0020-classes-and-type-values, §7 rule 3, §8, §11; issue #333): calls of static functions
 //! through a name, `Self`, a binding or a site on the left, chains, nested left sides, the checks
 //! of the call (`E0010`, `E0012`), the errors of the left side (`E0006`, `E0007`, `E0054`) and
-//! of the name after `::` (`E0059`), paths that are not called and paths that depend on a
-//! parameter (`E0023`). ASTs are built by parsing and lowering source text; rendered
-//! diagnostics are compared with reviewed `insta` snapshots in `tests/snapshots/`.
+//! of the name after `::` (`E0059`), paths that are not called (`E0023`) and paths that depend
+//! on a parameter, which are looked up per call (decision 0029-parameter-dependent-paths). ASTs
+//! are built by parsing and lowering source text; rendered diagnostics are compared with
+//! reviewed `insta` snapshots in `tests/snapshots/`.
 #![cfg(test)]
 
 mod common;
@@ -348,45 +349,37 @@ fn a_path_that_is_not_called_is_not_supported_yet() {
 }
 
 #[test]
-fn a_path_that_depends_on_a_parameter_is_not_supported_yet() {
-    // Rule 39: in the body of a compile-time-only function, the left side must be known in
-    // advance; a parameter, a `comptime let` binding or a call there is `E0023`. A built-in type,
-    // a declared class and `Self` are fine.
+fn paths_that_depend_on_a_parameter_are_looked_up_per_call() {
+    // Decision 0029-parameter-dependent-paths, §2 (replacing rule 39): in the body of a
+    // compile-time-only function, a parameter, a `comptime let` binding or a call on the left of
+    // a path makes it a dependent path, looked up each time the function runs. A built-in type, a
+    // declared class and `Self` are statically known. `g` is never called before `main` calls it,
+    // so nothing is reported, and the call runs each lookup.
     let analyzed = Analyzed::new(
         "class Inner {\n    function get() ~> I32 { 7 }\n    \
          function me(T: Type) ~> I32 { Self::get() }\n}\n\
          function Pick(T: Type) ~> Type { T }\n\
          function g(T: Type) ~> I32 {\n    comptime let U = Inner;\n    T::get();\n    \
          U::get();\n    Pick(Inner)::get();\n    Inner::get()\n}\n\
+         function main() ~> I32 { comptime g(Inner) }\n",
+    );
+    assert_eq!(analyzed.reported(), []);
+    analyzed.assert_builds();
+    assert_eq!(analyzed.main_result(), Value::I32(7));
+}
+
+#[test]
+fn a_path_that_depends_on_a_parameter_reports_nothing_until_it_is_called() {
+    // The same paths in a function that is never called report nothing of their per-call phase
+    // (decision 0029-parameter-dependent-paths, §3), also when no class has the static function.
+    let analyzed = Analyzed::new(
+        "function Pick(T: Type) ~> Type { T }\n\
+         function g(T: Type) ~> I32 {\n    comptime let U = T;\n    T::nothing();\n    \
+         U::nothing();\n    Pick(T)::nothing();\n    0\n}\n\
          function main() ~> I32 { 0 }\n",
     );
-    assert_eq!(
-        analyzed.reported(),
-        [
-            (
-                "E0023",
-                "paths that depend on a parameter are not supported yet",
-                (8, 5)
-            ),
-            (
-                "E0023",
-                "paths that depend on a parameter are not supported yet",
-                (9, 5)
-            ),
-            (
-                "E0023",
-                "paths that depend on a parameter are not supported yet",
-                (10, 5)
-            ),
-        ]
-    );
-    for diagnostic in analyzed.db.diagnostics().unwrap() {
-        assert_eq!(
-            diagnostic.notes(),
-            ["this type is only known when the function is called"]
-        );
-    }
-    insta::assert_snapshot!(analyzed.rendered());
+    assert_eq!(analyzed.reported(), []);
+    analyzed.assert_builds();
 }
 
 #[test]

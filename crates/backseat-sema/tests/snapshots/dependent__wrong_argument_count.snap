@@ -1,0 +1,23 @@
+---
+source: crates/backseat-sema/tests/dependent.rs
+expression: count.rendered()
+---
+[E0010] Error: function `Point::Make` takes 1 argument but 0 arguments were supplied
+    ╭─[ dependent.bs:6:27 ]
+    │
+  2 │     function Make(n: I32) ~> Type { I32 }
+    │              ──┬─  
+    │                ╰─── function defined here
+    │ 
+  6 │     class { inner: T::Make(); }
+    │                    ┬      ─┬  
+    │                    ╰────────── `T` is `Point` here
+    │                            │  
+    │                            ╰── expected 1 argument
+    │ 
+ 10 │     comptime field_count(Wrap(Point))
+    │     ────────────────┬─────────┬──────  
+    │                     ╰────────────────── evaluated at compile time here
+    │                               │        
+    │                               ╰──────── in `Wrap`, called here
+────╯

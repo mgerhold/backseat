@@ -1,0 +1,13 @@
+class Point {
+    function register() ~> Unit { }
+    function size() ~> I32 { 4 }
+}
+
+function setup(T: Type) ~> I32 {
+    T::register();
+    comptime T::size()
+}
+
+function main() ~> I32 {
+    comptime setup(Point)
+}

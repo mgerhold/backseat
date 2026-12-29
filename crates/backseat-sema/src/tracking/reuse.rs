@@ -388,3 +388,226 @@ fn kept_diagnostics_are_the_same_with_reuse_as_without() {
         1
     );
 }
+
+/// The factory of decision 0029-parameter-dependent-paths, whose field type looks up `Make`.
+const WRAP: &str = "function Wrap(T: Type) ~> Type {\n    class { inner: T::Make(); }\n}\n";
+
+/// The compile-time blocks of the class `class`, in source order.
+fn blocks_of(db: &Database, class: ClassId) -> Vec<ComptimeBlockId> {
+    crate::scope::class_blocks(db.ast(), class)
+}
+
+/// The dependency record of the only evaluation site of the function `name`.
+fn site_record(db: &Database, name: &str) -> std::rc::Rc<super::Record> {
+    let site = db.unit_sites(function(db, name))[0];
+    db.construction_evaluation()
+        .site_record(site)
+        .expect("the site's result is memoized and valid")
+}
+
+/// The member slots with the name `name` that `record` holds.
+fn member_slots(record: &super::Record, name: &str) -> Vec<ClassId> {
+    record
+        .keys()
+        .filter_map(|key| match key {
+            Key::Member(class, member) if &**member == name => Some(*class),
+            Key::Name(..)
+            | Key::Member(..)
+            | Key::Members(_)
+            | Key::Complete(_)
+            | Key::Field(_)
+            | Key::Lifecycle(_)
+            | Key::Context(_)
+            | Key::Everything => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_lookup_records_its_member_slot_and_so_far_the_completeness_key() {
+    // Decision 0029-parameter-dependent-paths, §10: while `P`'s first block runs, `Q` is
+    // complete and has `Make`, `P` has no `Make` yet ("so far"). Each site's result records the
+    // member slot that its lookup read, found or not; only the "so far" one reads `P`'s
+    // completeness key.
+    let db = database(&format!(
+        "class Q {{\n\
+         \x20   function Make() ~> Type {{ I32 }}\n\
+         }}\n\
+         class P {{\n\
+         \x20   comptime {{ found(); missing(); }}\n\
+         \x20   comptime {{ }}\n\
+         \x20   function Make() ~> Type {{ I32 }}\n\
+         }}\n\
+         {WRAP}\
+         function found() ~> I32 {{ comptime field_count(Wrap(Q)) }}\n\
+         function missing() ~> I32 {{ comptime field_count(Wrap(P)) }}\n\
+         function main() ~> I32 {{ 0 }}\n"
+    ));
+    let p = class(&db, "P");
+    let q = class(&db, "Q");
+    db.cancel_at(CancelPoint::Block(blocks_of(&db, p)[1]));
+    assert_eq!(db.program().map(|_| ()), Err(Canceled));
+    db.execution_policy().cancellation.reset();
+    let found = site_record(&db, "found");
+    assert_eq!(member_slots(&found, "Make"), [q]);
+    assert!(!found.has(&Key::Complete(q)));
+    let missing = site_record(&db, "missing");
+    assert_eq!(member_slots(&missing, "Make"), [p]);
+    assert!(missing.has(&Key::Complete(p)));
+}
+
+#[test]
+fn lookups_on_created_types_record_nothing() {
+    // `Point::Make()` creates a type whose own `Make` the lookup of `Wrap` finds. The site's
+    // result, computed in `Point`'s block while the module is not Finalized, holds the slot of
+    // `Point::Make`, which the static path read, and no slot of the created type's class.
+    let db = database(&format!(
+        "class Point {{\n\
+         \x20   function Make() ~> Type {{\n\
+         \x20       class {{ function Make() ~> Type {{ I32 }} }}\n\
+         \x20   }}\n\
+         \x20   comptime {{ created(); }}\n\
+         }}\n\
+         {WRAP}\
+         function created() ~> I32 {{ comptime field_count(Wrap(Point::Make())) }}\n\
+         function main() ~> I32 {{ created() }}\n"
+    ));
+    assert_eq!(db.diagnostics().unwrap(), []);
+    let point = class(&db, "Point");
+    let record = site_record(&db, "created");
+    assert_eq!(member_slots(&record, "Make"), [point]);
+    assert!(
+        !record
+            .keys()
+            .any(|key| matches!(key, Key::Complete(_) | Key::Members(_)))
+    );
+}
+
+#[test]
+fn a_lookup_in_a_class_of_a_finalized_module_records_nothing() {
+    // `main`'s block requests `shapes`, which is Finalized when the site of `probe` looks up
+    // `Point::Make`: the record holds no key of `shapes`.
+    let db = project(&[
+        (
+            "main",
+            "import shapes::Point;\n\
+             function Wrap(T: Type) ~> Type {\n    class { inner: T::Make(); }\n}\n\
+             function probe() ~> I32 { comptime field_count(Wrap(Point)) }\n\
+             comptime { probe(); }\n\
+             function main() ~> I32 { probe() }\n",
+        ),
+        (
+            "shapes",
+            "export class Point {\n    function Make() ~> Type { I32 }\n}\n",
+        ),
+    ]);
+    assert_eq!(db.diagnostics().unwrap(), []);
+    let main = db.entry_module().unwrap();
+    let shapes = db.ast().modules().find(|&module| module != main).unwrap();
+    let record = site_record(&db, "probe");
+    assert_eq!(member_slots(&record, "Make"), Vec::<ClassId>::new());
+    assert!(!record.has(&Key::Lifecycle(shapes)));
+}
+
+#[test]
+fn a_lookup_in_another_module_records_its_slot_until_that_module_is_finalized() {
+    // The hook of `shapes` runs `derive::add_tag` for `Point` while `shapes` is being
+    // constructed; the handler calls `probe`, whose site looks up `shapes::Point::Make`. The
+    // lookup reads the slot of the class of the module that is not Finalized.
+    let db = project(&[
+        ("main", "function main() ~> I32 { 0 }\n"),
+        (
+            "derive",
+            "import shapes::Point;\n\
+             export function add_tag(T: Type) ~> Unit { probe(); }\n\
+             function Wrap(T: Type) ~> Type {\n    class { inner: T::Make(); }\n}\n\
+             function probe() ~> I32 { comptime field_count(Wrap(Point)) }\n",
+        ),
+        (
+            "shapes",
+            "import derive::add_tag;\n\
+             init { on_class_complete(add_tag); }\n\
+             export class Point {\n\
+             \x20   function Make() ~> Type { I32 }\n\
+             }\n",
+        ),
+    ]);
+    let main = db.entry_module().unwrap();
+    let modules: Vec<_> = db
+        .ast()
+        .modules()
+        .filter(|&module| module != main)
+        .collect();
+    let point = modules
+        .iter()
+        .find_map(|&module| match db.lookup_in(module, "Point").unwrap() {
+            Some(Definition::Class(class)) if db.ast().module_of(class) == Some(module) => {
+                Some(class)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let probe = modules
+        .iter()
+        .find_map(|&module| match db.lookup_in(module, "probe").unwrap() {
+            Some(Definition::Function(function)) => Some(function),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(db.diagnostics().unwrap(), []);
+    let counters = db.tracker().counters();
+    // The site was computed during the hook run, with the slot of `Point::Make` in its record.
+    assert!(counters.computations(Computed::Site(db.unit_sites(probe)[0], None)) >= 1);
+    assert!(counters.invalidations(&Key::Complete(point)) >= 1);
+    let site = db.unit_sites(probe)[0];
+    let record = db
+        .construction_evaluation()
+        .site_record(site)
+        .expect("the site's result is memoized and valid");
+    assert_eq!(member_slots(&record, "Make"), [point]);
+}
+
+#[test]
+fn injecting_the_looked_up_static_function_discards_the_failed_value() {
+    // Decision 0029-parameter-dependent-paths, §15: asked before the construction, the site of
+    // `missing` fails, since `P` has no `Make` yet; the unrelated injection into `Other` keeps
+    // the failed value, `P`'s block injects `Make`, which discards it, and the constructed
+    // program computes it again, with the class's one field.
+    let text = format!(
+        "class Other {{\n\
+         \x20   comptime {{ inject(`{{ function unrelated() ~> I32 {{ 1 }} }}`); }}\n\
+         }}\n\
+         class P {{\n\
+         \x20   comptime {{ inject(`{{ function Make() ~> Type {{ I32 }} }}`); }}\n\
+         }}\n\
+         {WRAP}\
+         function missing() ~> I32 {{ comptime field_count(Wrap(P)) }}\n\
+         function main() ~> I32 {{ missing() }}\n"
+    );
+    let db = database(&text);
+    let p = class(&db, "P");
+    let other = class(&db, "Other");
+    stop_before_first_block(&db);
+    let site = db.unit_sites(function(&db, "missing"))[0];
+    assert!(matches!(
+        crate::evaluation::evaluate_site(&db, site),
+        Ok(Err(_))
+    ));
+    let record = db.construction_evaluation().site_record(site).unwrap();
+    assert_eq!(member_slots(&record, "Make"), [p]);
+    // Run the blocks one at a time: after `Other`'s block, the failed value is still valid.
+    db.cancel_at(CancelPoint::Block(blocks_of(&db, p)[0]));
+    assert_eq!(db.program().map(|_| ()), Err(Canceled));
+    db.execution_policy().cancellation.reset();
+    let counters = db.tracker().counters();
+    assert!(counters.invalidations(&Key::Member(other, "unrelated".into())) >= 1);
+    assert!(db.construction_evaluation().site_record(site).is_some());
+    db.program().unwrap();
+    assert!(counters.invalidations(&Key::Member(p, "Make".into())) >= 1);
+    assert!(db.construction_evaluation().site_record(site).is_none());
+    assert_eq!(db.diagnostics().unwrap(), []);
+    assert_eq!(
+        crate::evaluation::evaluate_site(&db, site),
+        Ok(Ok(crate::Value::I32(1)))
+    );
+}

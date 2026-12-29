@@ -242,6 +242,21 @@ fn a_single_file_has_links_without_a_module() {
 }
 
 #[test]
+fn a_value_known_per_call_is_hovered_as_such_and_the_name_after_a_dependent_path_has_no_target() {
+    // Decision 0029-parameter-dependent-paths, §13: the binding initialized by a dependent path
+    // call has the type `known per call`; the parameter `T` on the left of `::` answers as
+    // usual, the name `Make` after it answers nothing, in a binding and in a type position.
+    let mut session = Session::single(
+        "factory.bs",
+        "class Point {\n    function Make() ~> Type { I32 }\n}\n\n\
+         function Wrap(T: Type) ~> Type {\n    comptime let ⌖M = ⌖T::⌖Make();\n    \
+         class { inner: M; other: T::⌖Make(); }\n}\n\n\
+         function main() ~> I32 {\n    comptime field_count(Wrap(Point))\n}\n",
+    );
+    insta::assert_snapshot!(session.at_cursors());
+}
+
+#[test]
 fn a_module_without_a_file_has_no_location() {
     let mut session = Session::project(&[
         ("a/b.bs", "export function f() ~> I32 { 1 }\n"),
