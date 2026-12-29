@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (drafted 2026-12-29 for [#477](https://github.com/mgerhold/backseat/issues/477)). This is the first topic record of [decision 0031](0031-milestone-4-plan.md) ([§19](0031-milestone-4-plan.md#19-topic-records), item 1); its rules are what tasks 1, 2, 3 and 10 of [decision 0031 §20](0031-milestone-4-plan.md#20-task-plan) implement. Decision 0031 and the owner's answers on [#475](https://github.com/mgerhold/backseat/issues/475) are binding and are not decided again here, except where the owner changed them on #477 (the reserved keywords of decision 0031 §4, [§4](#4-keywords-and-how-declarations-are-recognized)).
+*Accepted* (approved by the project owner as a whole on 2026-12-29 in the review of PR [#479](https://github.com/mgerhold/backseat/pull/479); drafted 2026-12-29 for [#477](https://github.com/mgerhold/backseat/issues/477)). This is the first topic record of [decision 0031](0031-milestone-4-plan.md) ([§19](0031-milestone-4-plan.md#19-topic-records), item 1); its rules are what tasks 1, 2, 3 and 10 of [decision 0031 §20](0031-milestone-4-plan.md#20-task-plan) implement. Decision 0031 and the owner's answers on [#475](https://github.com/mgerhold/backseat/issues/475) are binding and are not decided again here, except where the owner changed them on #477 (the reserved keywords of decision 0031 §4, [§4](#4-keywords-and-how-declarations-are-recognized)).
 
 The project owner answered the questions of this record before drafting, in comments on #477 (2026-12-29): "Owner decisions, round 1" holds Q1–Q4, "round 2" Q5, Q6 and Q8, the comment "Q7 answer and the defaults the draft will take" holds Q7 and the defaults D1–D20, and "round 3" holds Q9–Q12. In Q12 the owner confirmed D1–D20 as a block with one change to D7 and stated a **general rule on contextual keywords**. The column "Source" in the overview records where each rule comes from:
 
@@ -315,6 +315,8 @@ Each amended document gets a dated note (2026-12-29, by this record, *proposed*)
 ### 20. Open points for the owner
 
 The answers cover the questions; these points are cases that no answer names, or readings of an answer that the owner should confirm. The record proposes a resolution for each and is written with it.
+
+**Resolved 2026-12-29:** the owner accepted all eight proposed resolutions (#477, "Owner decisions, round 4"); point 5 is settled by record 0033's operator-import spelling `import path::operator <symbol>;` (#478 Q10).
 
 1. **A prefix operator and an infix operator of the same group** (Q4 names related and unrelated groups only). Proposed: `E0079`, parentheses needed ([§9](#9-prefix-operators)). Alternative: the prefix operator acts like a left-associative operator of the group (`-a + b` = `(-a) + b`, as in Haskell).
 2. **A prefix operator as the right operand of an infix operator** (Q4: "cannot be combined without parentheses"). Proposed: no relation is needed there, since there is only one reading (`a <> -b`, `2 ** -1`); the relation is checked where the parse depends on it ([§9](#9-prefix-operators)). Alternative: require a relation there too, so `a <> -b` needs `a <> (-b)` when the groups are unrelated.
