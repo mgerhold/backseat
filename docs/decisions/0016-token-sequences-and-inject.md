@@ -22,6 +22,8 @@ Rules marked **provisional** apply to Milestone 3a only. They are expected to be
 
 Amended 2026-12-27 (by [decision 0027](0027-dependency-tracking-and-invalidation.md), [#382](https://github.com/mgerhold/backseat/issues/382), *accepted* 2026-12-27): "the code a block requested", whose diagnostics are kept ([§8](#8-order-and-visibility)), is the set of derived results that the run read, from its own dependency record, computed or reused; the kept diagnostics and their report are unchanged ([decision 0027 §9](0027-dependency-tracking-and-invalidation.md#9-kept-diagnostics)). The other rules of this record stay valid.
 
+Amended 2026-12-29 (by [decision 0031](0031-milestone-4-plan.md), [#475](https://github.com/mgerhold/backseat/issues/475), *accepted* 2026-12-29): injected tokens are parsed with the operator set of the module where the code is inserted, not with the core environment, and operator, precedence and prelude declarations in injected code are rejected ([§5](#5-parsing-injected-tokens); [decision 0031 §10](0031-milestone-4-plan.md#10-generated-code-and-the-frozen-grammar)); hygiene comes through a marker on a name inside the literal, which binds it where the literal is written, while unmarked names keep resolving at the injection site ([§9](#9-resolution-at-the-injection-site); [decision 0031 §11](0031-milestone-4-plan.md#11-hygiene)). The other rules of this record stay valid.
+
 ## Context
 
 [Milestone 3a](../architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate) lets a compile-time block among the declarations of a file inject declarations into the same file. The reference programs of [#189](https://github.com/mgerhold/backseat/issues/189) wrote the token sequence with the placeholder `⟨tokens⟩ … ⟨/tokens⟩`. With the spellings of this record they are:
@@ -208,6 +210,7 @@ The **expression stage** uses the same matching: where an expression may start a
 - **Failure** (owner): any syntax error, an injected block or an empty sequence makes the host refuse the call with `Refusal::Rejected`. The block fails and rolls back its transaction (decision 0014 §7).
 - **All or nothing** (proposed): the host checks the whole sequence (syntax, blocks, emptiness, then duplicates, [§6](#6-duplicates)) before it inserts anything, and reports every problem it finds in the first failing check. A call either inserts all its declarations or none.
 - **Not the function's own errors** (proposed clarification of decision 0014 §7): these diagnostics belong to the block's outcome, not to the file's syntax diagnostics. The span rule of decision 0010 §6 applies only to the diagnostics of the file's parse, so a syntax error reported inside the literal in `emit` does not make `emit` erroneous.
+- *Milestone 4* (accepted 2026-12-29, [decision 0031 §10](0031-milestone-4-plan.md#10-generated-code-and-the-frozen-grammar)): the operator stage uses the **operator set of the insertion site** (owner Q9 on #475), as names resolve there; operator, precedence-group and prelude declarations in injected code are rejected with a new diagnostic, because a module's grammar is fixed after the early phase.
 
 ### 6. Duplicates
 
@@ -259,6 +262,7 @@ How it is found and reported (proposed, amends decision 0014 §3 and §7):
 - **Injection site** (owner, planning): the names in injected code resolve in the **namespace of the file** into which the declaration is inserted, under the visibility rules of [§8](#8-order-and-visibility), exactly as if the declaration had been written there by hand: first the bindings in scope in its own body, then the functions of the file, then the built-in scope (decision 0009 §6).
 - **When:** names are resolved when the injected declaration is checked (in a later block's run, or in the constructed program), not when it is injected. `inject` itself resolves no names; it only parses and checks duplicates.
 - **No hygiene** (owner, Milestone 4): a generated identifier is never bound to a referent at the generation site. A literal's tokens are constant; there is no interpolation in Milestone 3a, so a binding of the function that contains the literal (for example a `comptime let` in `emit`) can't be referred to by the injected code. An injected name that equals a name of the file or of the built-in scope means what that name means there.
+- *Milestone 4* (accepted 2026-12-29, [decision 0031 §11](0031-milestone-4-plan.md#11-hygiene)): a name marked inside the literal (illustrative spelling `#name`) is resolved where the literal is written, when it is evaluated, and becomes one bound token that refers to that declaration wherever the code is inserted (owner Q10 on #475). Unmarked names keep the rule above.
 
 ### 10. Diagnostics
 

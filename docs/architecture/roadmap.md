@@ -173,7 +173,7 @@ Milestone 3a.1 ([§5.1.1](#511-milestone-3a1--first-output), [decision 0017](../
 - Queries after rollback or commit cannot return stale results from the wrong revision or transaction.
 - Unsupported compiler intrinsics or external capabilities are rejected rather than accessing host resources implicitly; a test shows that the interpreter has no path to host resources other than through the host interface (moved from Milestone 2).
 
-The identity criterion (rename, move, replacement) is validated at the level of the AST store's API. A source-level edit API (rename and replace from compile-time code) was planned with reflection in Milestone 3b; it is deferred to [Milestone 4](#6-milestone-4--library-defined-language-extensions), whose library-defined transformations rewrite ASTs from compile-time code, and does not come before Milestone 3c ([decision 0019 §13](../decisions/0019-milestone-3b-plan.md#13-the-source-level-edit-api)). The guarantee that injections are not replayed is covered by the transaction criteria above.
+The identity criterion (rename, move, replacement) is validated at the level of the AST store's API. A source-level edit API (rename and replace from compile-time code) was planned with reflection in Milestone 3b; it is deferred to [Milestone 4](#6-milestone-4--library-defined-language-extensions), whose library-defined transformations rewrite ASTs from compile-time code, and does not come before Milestone 3c ([decision 0019 §13](../decisions/0019-milestone-3b-plan.md#13-the-source-level-edit-api)). *Planned 2026-12-29* by [decision 0031](../decisions/0031-milestone-4-plan.md#14-deferred-items) (accepted 2026-12-29): the edit API is not part of Milestone 4 either. The guarantee that injections are not replayed is covered by the transaction criteria above.
 
 Define a minimal injection API without treating provisional language spellings as settled.
 
@@ -551,6 +551,94 @@ Other hosts (aarch64 Linux, macOS, Windows), bundling anything for the gnu targe
 - The example is implemented through the intended extension mechanism, with any necessary compiler intrinsic narrowly documented.
 
 The full operator/pattern ecosystem is not required. Once milestones 3–4 provide representative transactional and identity-sensitive examples, evaluate Salsa against them. Document the result of that evaluation before adopting it.
+
+*Planned 2026-12-29* by [decision 0031](../decisions/0031-milestone-4-plan.md) ([#475](https://github.com/mgerhold/backseat/issues/475); *accepted* 2026-12-29): Milestone 4 is one slice without sub-slices, validated once at the end; interim states between its tasks are "not supported yet" (`E0023`). The criteria above are numbered **C12–C17** in their order, after decision 0012's C1–C11, and keep their texts. The deliverables are refined below; the operator mechanism and the example convenience are decided in [decision 0031 §2–§13](../decisions/0031-milestone-4-plan.md#2-tokenization), and the details in five topic records, 0032–0036 ([decision 0031 §19](../decisions/0031-milestone-4-plan.md#19-topic-records)). All spellings below are provisional.
+
+### Reference program
+
+The project `examples/operators/` (name provisional), with `project.bs` holding `project operators;`:
+
+```text
+// src/main.bs
+import digits::<>;
+import shapes::Point;
+
+function double(x: I32) ~> I32 {
+    x * 2
+}
+
+function main() ~> I32 {
+    Point::fields() <> Point::sum() * (1 + 1) + -10 |> double
+}
+
+// src/digits.bs
+export precedence Joining above Additive below Multiplicative;
+
+export infix operator <> (Joining, left) = join;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ #combine($(lhs), $(rhs)) }`
+}
+
+function combine(high: I32, low: I32) ~> I32 {
+    high * 10 + low
+}
+
+// src/shapes.bs
+[[derive::add_fields]]
+export class Point {
+    x: I32;
+    y: I32;
+
+    comptime {
+        inject(`{ function sum() ~> I32 { $(field_count(Self)) + 1 } }`);
+    }
+}
+
+// src/derive.bs
+export function add_fields(T: Type) ~> Unit {
+    inject(`{ function fields() ~> I32 { $(field_count(T)) } }`);
+}
+```
+
+`core`'s prelude provides `+`, `-`, `*`, prefix `-` and `|>` with their precedence groups. `digits` declares the operator `<>` in its own group between `Additive` and `Multiplicative`; its transformer binds the helper `combine`, which is not exported, where the literal is written. The block in `Point` injects code that uses `+`, parsed with `shapes`' operators, so `sum` returns 3; the attribute runs `add_fields` when `Point` is complete, so `fields` returns 2. `main` computes `((2 <> (3 * 2)) + -10) |> double`, that is `double(26 + -10)`: the program exits with status **32** on x86-64 Linux, and the interpreter gives the same result ([decision 0031 §15](../decisions/0031-milestone-4-plan.md#15-reference-program-and-companion-fixtures)). Companion fixtures cover each criterion: precedence, associativity and fixity; unrelated groups; an inactive operator and a conflicting import; an operator declaration in injected code; formatter grouping and idempotence; an invalid transformer output with its trace; hygiene against a shadowing name; overflow at compile time and at runtime.
+
+### Refined deliverables
+
+- Tokenization by maximal runs of symbol characters, independent of the active operators; the fixed multi-character tokens and the reserved hygiene marker first; "add a space" for adjacent operators.
+- Built-in calls, paths and grouping parentheses; infix and prefix library operators in the Pratt parser, with named precedence groups ordered relative to each other.
+- Operator and precedence declarations in any module, exported and imported like other declarations; a default prelude that activates `core`'s operators, explicit operator imports and a directive to opt out of the prelude; each module's operator set built syntactically from its preamble, the prelude and the imported modules' declarations.
+- `core` in `library/core/`, embedded in the compiler and mounted as the module root `core`, also in single-file mode; `core` a reserved module name.
+- Checked `I32` arithmetic (`+`, `-`, `*`, prefix `-`) over narrow intrinsics that the interpreter and native code implement (overflow: a program error at compile time, a trap at runtime), and the pipeline `x |> f`.
+- Transformer functions that receive the operands as token sequences, each spliced as one unit, and return the replacement; expansion per use under the budgets, without capabilities and without `inject`; a provenance kind and traces for expansions.
+- Generated code parsed with the insertion site's operators; operator, precedence and prelude declarations in generated code rejected.
+- Bound names: a marker on a name inside a token-sequence literal binds it where the literal is written.
+- Attributes `[[path]]` before `class`, run as "class complete" handlers before the registered hooks.
+- `backseat fmt` and the language server's syntax services with project operator sets; formatting that keeps parentheses; dumps, document symbols and the TextMate grammar for the new syntax.
+- An evaluation of Salsa against the examples of Milestones 3 and 4, recorded in a decision record.
+
+### Refined acceptance criteria
+
+- C12–C17, as above.
+- The reference program exits with status 32 on x86-64 Linux; the interpreter gives the same result.
+- The precedence, associativity and fixity fixtures give their exit statuses; operators of unrelated groups mixed without parentheses are diagnosed.
+- Injected code and transformer output use the operators of the insertion site, and their checked BIR is valid.
+- An inactive operator, a conflicting import and an operator, precedence or prelude declaration in generated code are diagnosed.
+- The formatter keeps parentheses and grouping, is idempotent, and formats a project without running a transformer.
+- An invalid transformer output is diagnosed in the transformer's literal, with labels at the operator's use and declaration.
+- `core`'s operators are declared in `library/core/` and expand through transformers; the arithmetic intrinsics are the only new intrinsics and are documented.
+- A bound name refers to its declaration where the literal is written, also when the insertion site declares the same name.
+- Overflow is a program error at compile time and a trap at runtime.
+- The formatter, the dumps, the language server's document symbols and syntax services and the TextMate grammar support the new syntax.
+- The result of the Salsa evaluation is recorded.
+
+### Tasks
+
+Thirteen tasks along their dependencies ([decision 0031 §20](../decisions/0031-milestone-4-plan.md#20-task-plan)): tokenization; the expression parser with grouping parentheses and operator entries; operator and precedence declarations with the module operator sets and the prelude; mounting `core`; the arithmetic intrinsics; hygiene; transformers and expansion; `core`'s operators; attributes; the formatter and the editor; the reference program and its fixtures; the Salsa evaluation; and the validation, which also does the manual checks in VS Code. Mounting `core` and the arithmetic intrinsics can start at once; hygiene and attributes need only tokenization.
+
+### Explicitly out of scope
+
+The source-level edit API, edit capabilities as values, `export` in injected code, library patterns, `Bool` and lazy operators, word operators (`and`, `or`, `not`), postfix library operators (Milestone 5, with the built-in postfix forms for references), third-party prelude bundles, conditional compilation, effect attributes and compile-time I/O (Milestone 6), UFCS and nested classes (Milestone 5), qualified operator uses, non-ASCII operator symbols and the standard library `std` ([decision 0031 §14](../decisions/0031-milestone-4-plan.md#14-deferred-items), [§22](../decisions/0031-milestone-4-plan.md#22-out-of-scope)).
 
 ## 7. Milestone 5 — Ownership and borrowing proof
 

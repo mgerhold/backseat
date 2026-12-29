@@ -16,6 +16,8 @@ Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](h
 
 Amended 2026-12-26 (owner decision, [#379](https://github.com/mgerhold/backseat/issues/379), reverses [#156](https://github.com/mgerhold/backseat/issues/156)): the enclosing type is spelled `Self` and the instance receiver `self`, instead of `This` and `this` ([language design record §2.2](../language/language-design-decisions.md#22-receiver-syntax)). `Self` keeps exactly the rules that `This` had (§2, [decision 0020 §5](0020-classes-and-type-values.md#5-self)): a name, not a keyword, reserved for the enclosing class, with the same diagnostics and codes. `This` is an ordinary name again, and `self` stays one until receivers come with instances (Milestone 5). The receivers of §17 are spelled `self`, `self@` and `self@mutable`. The rules and examples of this record use the new spelling. The other rules of this record stay valid.
 
+Amended 2026-12-29 (by [decision 0031](0031-milestone-4-plan.md), [#475](https://github.com/mgerhold/backseat/issues/475), *accepted* 2026-12-29): the source-level edit API is not part of Milestone 4; its target moves (proposed: Milestone 6) ([§13](#13-the-source-level-edit-api); [decision 0031 §14](0031-milestone-4-plan.md#14-deferred-items)). The other rules of this record stay valid.
+
 ## Context
 
 [Milestone 3b](../architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories) addresses the architectural risks "reflection and nominal identity" ([decision 0012](0012-milestone-3-slices.md)). Its acceptance criteria, kept verbatim since decision 0012:
@@ -226,6 +228,7 @@ Guiding principle, as in decisions 0005, 0009, 0013 and 0017: **accept the small
 
 - **Deferred** (owner 12): rename and replace from compile-time code are not part of 3b. The note of roadmap §5.1 ("a source-level edit API comes with reflection in Milestone 3b") is amended.
 - **Target** (proposed): **Milestone 4**, whose library-defined transformations rewrite ASTs from compile-time code; not before Milestone 3c. Criterion C4 stays validated at the level of the AST store's API.
+- *Milestone 4* (accepted 2026-12-29, [decision 0031 §14](0031-milestone-4-plan.md#14-deferred-items), [decision 0031 §23](0031-milestone-4-plan.md#23-open-points-for-the-owner)): the owner kept the edit API out of Milestone 4 (owner Q14 on #475): operators get their meaning from transformers that return tokens, not from AST edits. Proposed new target: Milestone 6, together with edit capabilities as values.
 
 ### 14. Reference program and companion fixtures
 

@@ -18,6 +18,8 @@ Amended 2026-12-27 (by [decision 0028](0028-ide-semantic-services.md), [#395](ht
 
 Amended 2026-12-27 (by [decision 0029](0029-parameter-dependent-paths.md), [#359](https://github.com/mgerhold/backseat/issues/359), *accepted* 2026-12-27): #359 and factory composition ([§13](#13-deferred-items)) are decided by decision 0029 and implemented in a slice of their own after Milestone 3c, before Milestone 4; they add no criterion to 3c ([decision 0029 §14](0029-parameter-dependent-paths.md#14-factory-composition), [decision 0029 §16](0029-parameter-dependent-paths.md#16-slice-plan)).
 
+Amended 2026-12-29 (by [decision 0031](0031-milestone-4-plan.md), [#475](https://github.com/mgerhold/backseat/issues/475), *accepted* 2026-12-29): the `core` library is available in single-file mode ([§3](#3-the-project-file-and-single-file-mode); [decision 0031 §6](0031-milestone-4-plan.md#6-the-core-library)); edit capabilities as values and the edit API are not part of Milestone 4 ([§10](#10-edit-ownership), [§19](#19-out-of-scope); [decision 0031 §14](0031-milestone-4-plan.md#14-deferred-items)). The other rules of this record stay valid.
+
 ## Context
 
 [Milestone 3c](../architecture/roadmap.md#53-milestone-3c--modules-imports-hooks-the-scheduler-and-ide-features) addresses the architectural risks "semantic dependencies and declaration scheduling" ([decision 0012](0012-milestone-3-slices.md)). Its acceptance criteria, kept verbatim since decision 0012:
@@ -152,6 +154,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017 and 0019: **accept the
 - **Project file** (owner 2): a project file marks the **root** of a project; the modules are discovered below it. Its format and the hierarchy below it are decided in record 0025.
 - **Entry point** (proposed): the entry point is the module-level `function main` of one module that the project determines (for example a fixed `main.bs`, or one named by the project file); record 0025 decides. A `main` in another module is an ordinary function.
 - **Single-file mode** (owner 2): the compiler can still be called with a single file. The file is an **implicit root**, and no other files are discovered, so the program supports **no imports**, except later the standard library. This mode is for single-file projects; `examples/*.bs` keep working unchanged.
+  *Milestone 4* (accepted 2026-12-29, [decision 0031 §6](0031-milestone-4-plan.md#6-the-core-library)): "except later the standard library" is fulfilled by the `core` library, embedded in the compiler and mounted as the module root `core` in both modes (owner Q6 on #475); proposed: imports from `core` are allowed in a single file.
   - An `import` in a single-file program is an error (proposed: a new code, [§15](#15-diagnostics)), whose note points to the project file.
   - `export` is accepted in a single file (proposed): it has no effect, and the file can later become a module of a project unchanged.
   - Proposed: in single-file mode the module has no module path, so its symbols stay as today and the existing LLVM snapshots do not change ([§6](#6-symbols-and-code-generation)).
@@ -208,6 +211,7 @@ Guiding principle, as in decisions 0005, 0009, 0013, 0017 and 0019: **accept the
 
 - **Implicit rule enforced by the host** (owner 8): a **block** may edit only **its own module**; a **hook** only the module that **registered** it. **Finalized modules reject edits.**
 - **No capability values** (owner 8): edit capabilities as values (design record §17: "fine-grained, delegatable, narrowable, and non-copyable") need the edit API of Milestone 4 and the moves of Milestone 5.
+  *Milestone 4* (accepted 2026-12-29, [decision 0031 §14](0031-milestone-4-plan.md#14-deferred-items)): neither the edit API nor capability values are part of Milestone 4 (owner Q14 on #475).
 - **Reachability** (proposed): in 3c no source form can name another module as the target of an edit: `inject` inserts at the originating block or, in a hook, into the hook's class, which belongs to the registering module. The rule is therefore an invariant that the host checks before every edit; record 0026 decides whether a violation is a diagnostic or an internal error, and it is tested at the level of the host's API, as criterion C4 was at the level of the AST store ([roadmap §5.1](../architecture/roadmap.md#51-milestone-3a--injection-transactions-and-the-capability-gate)).
 
 ### 11. Dependency tracking
@@ -480,6 +484,7 @@ Each amended document gets a dated note (2026-12-24, by this record, marked *pro
 - **Import forms:** globs, aliases, relative paths and re-exports (owner 3).
 - **Module visibility rules** beyond `export` (owner F3) and **member access control** (owner 4): `public`, `protected`, `private` stay `E0023`.
 - **Capability values** for edits (owner 8): Milestones 4 and 5.
+  *Milestone 4* (accepted 2026-12-29, [decision 0031 §14](0031-milestone-4-plan.md#14-deferred-items)): not Milestone 4 (owner Q14 on #475); proposed: Milestone 6, after the moves of Milestone 5.
 - **Other lifecycle events** (owner 7): module events, member events, hooks on other modules' classes.
 - **Reuse across input revisions** (owner 9).
 - **Completion and semantic tokens** (owner 10).

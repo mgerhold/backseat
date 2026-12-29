@@ -90,6 +90,7 @@ class Counter {
 - **Keywords** are reserved only when the feature that uses them is introduced; currently `function`, `comptime` and `let` are reserved ([decision 0009](../decisions/0009-compile-time-expressions.md#1-keywords)), and `unit`, provisionally ([decision 0013](../decisions/0013-compile-time-blocks.md#6-keywords)). Since Milestone 3b, `class` and the access keywords `public`, `private` and `protected` are reserved as well, the latter before access control exists ([decision 0020 §2](../decisions/0020-classes-and-type-values.md#2-parsing-and-recovery)), and `::` is a token ([decision 0020 §8](../decisions/0020-classes-and-type-values.md#8-paths)). `I32` is an ordinary name, not a keyword.
 - **Integer literals** are decimal, hexadecimal (`0x`), octal (`0o`) or binary (`0b`), with lowercase prefixes, `_` allowed only between two digits, and no leading zeros in decimal literals. Malformed literals are lexical errors. Whether a literal's value fits its type is checked by semantic analysis, not by the lexer.
 - **Symbol characters** that are not core punctuation are lexed as single-character tokens, except for the fixed multi-character tokens (`~>`, and `` `{ `` and `` }` `` of [decision 0016](../decisions/0016-token-sequences-and-inject.md#tokens)); how they combine into user-defined operators is decided with operator declarations ([§19](#19-operators-patterns-and-the-prelude)).
+  *Milestone 4* (accepted 2026-12-29; [decision 0031 §2](../decisions/0031-milestone-4-plan.md#2-tokenization)): every maximal run of adjacent symbol characters is one token; the fixed multi-character tokens (`::`, `~>`, `//`, `/*`, `$(`, `` }` ``) and the reserved hygiene marker are matched first; adjacent operators need a space (`x * -1`), and `x*-1` is the operator `*-`, diagnosed with the help "add a space"; tokenization never depends on the active operators.
 
 ## 3. Values, ownership, and moves
 
@@ -392,6 +393,8 @@ comptime let T = TypeOf(create_array(comptime calculate_size()));
 
 > **Milestone 3b subset** planned in [decision 0019](../decisions/0019-milestone-3b-plan.md): `$(…)` inside a token-sequence literal splices a compile-time value (`I32`, `TokenSequence` or a named type; provisional spelling); `inject` in a class-level compile-time block inserts fields and static functions into the class. [Decision 0021](../decisions/0021-reflection.md#3-the-splice-token) fixes the token `$(`, what may be spliced (`E0057`) and the provenance of spliced tokens.
 
+> **Milestone 4** planned 2026-12-29 in [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §9](../decisions/0031-milestone-4-plan.md#9-transformers-and-expansion)–[decision 0031 §11](../decisions/0031-milestone-4-plan.md#11-hygiene)): an operator's meaning is a compile-time **transformer function** that receives the operands as token sequences, each spliced as one unit, and returns the replacement tokens; generated code is parsed with the operator set of the module where it is inserted, and operator, precedence and prelude declarations in generated code are rejected. **Explicitly bound identifiers** are marked inside the literal (illustrative spelling `` `{ #combine($(lhs), $(rhs)) }` ``): the marked name or path is resolved where the literal is written, when the literal is evaluated, and becomes one bound token that refers to that declaration (a function, type or class, also one that is not exported) wherever the code is inserted. Unmarked names keep resolving at the injection site, and `$(…)` keeps its meaning.
+
 - Compile-time code can create, inspect, combine, transform, and reuse **token sequences**.
 - `inject(...)` is presented as a compile-time-only **function/intrinsic**, not special statement syntax; it can only be called from within `comptime` execution.
 - When a helper called by compile-time code injects declarations, insertion happens at the **originating compile-time call site**.
@@ -468,6 +471,8 @@ class InternalHelper { /* only this module */ }
 
 ## 18. Attributes and source transformations
 
+> **Milestone 4** planned 2026-12-29 in [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §13](../decisions/0031-milestone-4-plan.md#13-attributes)): an attribute `[[path]]` (provisional syntax) before `class` names a function `(T: Type) ~> Unit` that runs as a "class complete" handler of that class, before the hooks that its module registered, with the event, transactions and edit ownership of Milestone 3c.2. Attributes are AST nodes with provenance. Attributes on other declarations, conditional compilation and effect attributes come later (Milestone 6).
+
 - Attributes are **first-class, reflectable AST nodes** rather than a fixed compiler-owned catalog.
 - Compile-time libraries and hooks can inspect attributes and generate/transform code based on them.
 - A data-class-style facility can be provided by the standard library, provisionally `[[std::dataclass]]`.
@@ -476,6 +481,8 @@ class InternalHelper { /* only this module */ }
 - The compiler still needs a defined phase for attributes and transformations to run, but their feature-specific behavior should normally live in libraries.
 
 ## 19. Operators, patterns, and the prelude
+
+> **Milestone 4** planned 2026-12-29 in [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §3](../decisions/0031-milestone-4-plan.md#3-built-in-expression-syntax)–[decision 0031 §5](../decisions/0031-milestone-4-plan.md#5-precedence-groups), [decision 0031 §9](../decisions/0031-milestone-4-plan.md#9-transformers-and-expansion), [decision 0031 §12](../decisions/0031-milestone-4-plan.md#12-the-example-convenience)): calls `f(…)`, paths `::` and grouping parentheses `( … )` are **built-in** syntax, and `comptime` stays the lowest prefix; library operators are **infix and prefix**, declared by a top-level declaration in any module (symbol, fixity, named precedence group, associativity, transformer), read without executing code, exported and imported like other declarations. Precedence groups are named and ordered relative to each other; operators of unrelated groups cannot be mixed without parentheses. `core` provides checked `I32` arithmetic (`+`, `-`, `*`, prefix `-`) and the pipeline `x |> f`. Postfix library operators are decided in Milestone 5 with the built-in postfix forms for references. Whether calls ever move into a library, as the second bullet below says, is left open ([decision 0031 §23](../decisions/0031-milestone-4-plan.md#23-open-points-for-the-owner), point 1).
 
 - A small set of syntactic/semantic operations remain **core**: assignment, member access, namespacing, reference formation, safe dereference, and other parsing essentials.
 - Most arithmetic/comparison/logical/index/call operators are **standard-library-defined** using functions plus AST transformations, while preserving required evaluation behavior.
@@ -488,6 +495,8 @@ class InternalHelper { /* only this module */ }
 - Custom match patterns are also standard-library transformations; downcast patterns use this approach.
 
 ### 19.1 Prelude rules
+
+> **Milestone 4** planned 2026-12-29 in [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §6](../decisions/0031-milestone-4-plan.md#6-the-core-library), [decision 0031 §7](../decisions/0031-milestone-4-plan.md#7-activation-and-the-prelude)): the default prelude of `core` is active in every module and activates `core`'s operators; every other operator is activated by an explicit import of the operator; a module may opt out of or replace the default prelude with a directive next to its imports (provisional spelling). Third-party prelude bundles come later. `core` is written in Backseat, embedded in the compiler and mounted as the module root `core`, also in single-file mode.
 
 - A **default standard prelude** is active automatically, eliminating routine `std::` qualification for common items, concepts, operators, and patterns.
 - Modules can **disable, replace, or extend** that prelude explicitly.
@@ -504,6 +513,7 @@ class InternalHelper { /* only this module */ }
 - A value of type `T` can implicitly become the successful result of `Result(T, E)` **in a function return expression only**. This conversion is not generally applied to arguments or assignments.
 - `?`-style propagation is a library-provided AST transformation rather than mandatory core syntax/semantics.
 - For integers, **checked arithmetic** is favored for operations where failure is possible. Integer overflow and integer division can yield `Optional`-style results, with explicit wrapping/saturating alternatives.
+  *Milestone 4* (accepted 2026-12-29; [decision 0031 §12](../decisions/0031-milestone-4-plan.md#12-the-example-convenience)): until an `Optional` type exists, an `I32` overflow of `core`'s operators is a program error at compile time and a trap at runtime (provisional).
 - There is no automatic lifting of `Optional` through arbitrary arithmetic; propagation is explicit.
 - Indexing is checked, returning an optional reference/value as appropriate.
 - `Optional(T@)` may use the null-pointer representation niche internally even though safe references themselves are never null.
@@ -596,6 +606,7 @@ The following are explicitly **not** settled simply by this document:
    *Status: largely open.* Decision 1 ([§3.3](../architecture/architecture.md#33-bir)) only fixes that analyses operate on typed, control-flow-based BIR (basic blocks, locals, places) retaining ownership, borrow, initialization and cleanup information, without requiring SSA. Open: dataflow algorithms, lifetime constraint representation, pass order, and cleanup elaboration.
 4. **Parser/operator integration:** how prelude/module activation makes operator precedence and library patterns known before parsing and expansion.
    *Status: direction decided, details open.* Decision 6 ([§8](../architecture/architecture.md#8-extensible-parsing)) adopts staged parsing: structural parse, then an operator environment built from activated declarations without arbitrary execution, then configurable Pratt expression parsing, with the grammar fixed per module after the early phase. Open: the early grammar, operator declaration syntax, activation rules, and tokenization of user-defined symbols.
+   *Milestone 4 ([decision 0031](../decisions/0031-milestone-4-plan.md), accepted 2026-12-29): maximal runs in the lexer; operator declarations in any module with named precedence groups; a default prelude, explicit operator imports and an opt-out directive; operator sets read syntactically from the imports.*
 5. **IR and lowering boundaries:** the minimum representations needed to keep AST rewrites, semantic analysis, and machine-level lowering separable.
    *Status: direction decided, details open.* Decisions 1 ([§3](../architecture/architecture.md#3-internal-representations)), 5 ([§7](../architecture/architecture.md#7-ast-storage-and-transactions)) and 9 ([§11](../architecture/architecture.md#11-native-backend-and-target-model), [§3.4](../architecture/architecture.md#34-llvm-ir)) fix CST, AST, BIR and LLVM IR with no further representations without concrete need, a separate ID-based transformable AST, and LLVM confined to the backend. Open: the CST→AST lowering API, BIR instruction definitions, and the entry-point ABI beyond the subsets decided for Milestone 1 (architecture [§3.2](../architecture/architecture.md#32-ast), [§3.3](../architecture/architecture.md#33-bir), [decision 0006](../decisions/0006-entry-point-and-linking.md)).
 6. **Cross-module type and concept resolution:** precise finalization and cycle/error behavior, including generated types and lazily evaluated exported compile-time constants.
@@ -608,6 +619,7 @@ The following are explicitly **not** settled simply by this document:
 - Spelling of `opaque(...)`, its lifetime constraints, and generic concept lists.
 - `TypeOf`, `ReturnTypeOf`, `Is`, and other prelude helper signatures.
 - Exact module preamble, `prelude` directive, hook-registration APIs, and submodule declaration syntax. *Since [decision 0024](../decisions/0024-milestone-3c-plan.md) (accepted), every file is a module, so no submodule declaration syntax is needed; 3c registers hooks with a provisional intrinsic in a provisional `init { … }`.*
+  *Milestone 4 ([decision 0031 §7](../decisions/0031-milestone-4-plan.md#7-activation-and-the-prelude), accepted 2026-12-29): the prelude directive stands next to the imports; its spelling is decided by a topic record.*
 - Final destructor body/receiver syntax and base-initializer spelling.
 - AST/reflection concrete class hierarchy, capability API, and error wrapper representation.
 - Spelling of token-sequence literals and the name of their type. *Milestone 3a:* [decision 0016](../decisions/0016-token-sequences-and-inject.md) spells them `` `{ … }` `` and `TokenSequence`, both provisional.
@@ -654,6 +666,7 @@ The following are explicitly **not** settled simply by this document:
   6. **Compile-time output:** a log per revision, so that blocks that run again and memoized evaluations print exactly once, and an output channel that does not collide with the language server, whose standard output is the protocol.
 
   Attributes are decided during the planning of [Milestone 4](../architecture/roadmap.md#6-milestone-4--library-defined-language-extensions), effects and permissions during that of [Milestone 6](../architecture/roadmap.md#8-milestone-6--language-expansion). *Milestone 3c ([decision 0024](../decisions/0024-milestone-3c-plan.md), accepted) takes only the rule that IDE analysis never grants a capability.*
+  *Planned 2026-12-29 by [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29; [decision 0031 §13](../decisions/0031-milestone-4-plan.md#13-attributes)): item 3 is decided: an attribute `[[path]]` before `class` runs the named function as a "class complete" handler before the registered hooks; other positions are not supported yet. Items 2 and 4 (conditional compilation, effects of extern functions) and compile-time I/O go to Milestone 6.*
 
 ---
 

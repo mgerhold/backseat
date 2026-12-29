@@ -16,6 +16,8 @@ Amended 2026-12-27 (by [decision 0026](0026-initialization-hooks-and-edit-owners
 
 Amended 2026-12-27 (by [decision 0027](0027-dependency-tracking-and-invalidation.md), [#382](https://github.com/mgerhold/backseat/issues/382), *accepted* 2026-12-27): the code that a block or a field's fixing requested, whose diagnostics are kept ([§14](#14-names-that-are-not-introduced-yet)), is the set of derived results that it read, from its own dependency record; the kept diagnostics and their report are unchanged. A finished class-level block, the event "class complete" and a discarded field record change only that class's keys ([§9](#9-construction-order), [§10](#10-the-state-of-a-partially-built-class); [decision 0027 §4](0027-dependency-tracking-and-invalidation.md#4-events), [§9](0027-dependency-tracking-and-invalidation.md#9-kept-diagnostics)). The other rules of this record stay valid.
 
+Amended 2026-12-29 (by [decision 0031](0031-milestone-4-plan.md), [#475](https://github.com/mgerhold/backseat/issues/475), *accepted* 2026-12-29): hygiene does not change the splice table of [§6](#6-what-may-be-spliced): `$(…)` keeps its meaning, and names are bound by a marker on the name inside the literal instead ([decision 0031 §11](0031-milestone-4-plan.md#11-hygiene)). The other rules of this record stay valid.
+
 ## Context
 
 Milestone 3b ([roadmap §5.2](../architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)) must show criterion **C3**: "Reflection observes the declarations introduced so far in a partially constructed class or module." Decision 0019 planned the surface (four intrinsics, splicing `$(…)`, sequential classes); decision 0020 fixed classes, `Type`, type positions, paths and the naming convention. This record decides the part that makes the reference program `examples/reflect.bs` run:
@@ -180,6 +182,7 @@ The table of 0019 §6, provisional until hygiene in Milestone 4:
   - At type checking, when the type alone rules the value out: ``a value of type `Unit` cannot be spliced into a token sequence``, with the note ``only `I32`, `TokenSequence` and named types can be spliced``. The expression has the error type then, and no cascade follows.
   - At evaluation (the host refuses with `Rejected`, decision 0014 §8): ``a negative value cannot be spliced: `-3` `` (help: `the language has no unary minus yet`); ``the anonymous type `class@3:5` cannot be spliced: it has no name``. The call-stack labels and the site label of decision 0010 §8 follow; the evaluation fails, and a block rolls back.
 - **No hygiene** (0019 §6, decision 0016 §9): a spliced type name means what the name means at the injection site. If a declaration there shadows it (a declared class named `Type` hides the built-in `Type`), the injected code refers to the declaration. Explicitly bound names come with hygiene in Milestone 4.
+- *Milestone 4* (accepted 2026-12-29, [decision 0031 §11](0031-milestone-4-plan.md#11-hygiene)): the table is no longer provisional because of hygiene: hygiene comes through a marker on a name inside the literal (owner Q10 on #475), and `$(Point)` keeps inserting the name `Point`, resolved where the code is inserted. Whether a negative `I32` may be spliced now that prefix `-` exists is decided by record 0035.
 
 ### 7. Host-created token sequences
 
