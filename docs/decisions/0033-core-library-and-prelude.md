@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (drafted 2026-12-29 for [#478](https://github.com/mgerhold/backseat/issues/478)). This is the second topic record of [decision 0031](0031-milestone-4-plan.md) ([§19](0031-milestone-4-plan.md#19-topic-records), item 2); its rules are what tasks 3, 4, 5, 8 and 10 of [decision 0031 §20](0031-milestone-4-plan.md#20-task-plan) implement. Decision 0031, the owner's answers on [#475](https://github.com/mgerhold/backseat/issues/475) and [decision 0032](0032-operator-syntax.md) (accepted 2026-12-29) are binding and are not decided again here, except where the owner changed them on #478.
+*Accepted* (approved by the project owner as a whole on 2026-12-29 in the review of PR [#480](https://github.com/mgerhold/backseat/pull/480); drafted 2026-12-29 for [#478](https://github.com/mgerhold/backseat/issues/478)). This is the second topic record of [decision 0031](0031-milestone-4-plan.md) ([§19](0031-milestone-4-plan.md#19-topic-records), item 2); its rules are what tasks 3, 4, 5, 8 and 10 of [decision 0031 §20](0031-milestone-4-plan.md#20-task-plan) implement. Decision 0031, the owner's answers on [#475](https://github.com/mgerhold/backseat/issues/475) and [decision 0032](0032-operator-syntax.md) (accepted 2026-12-29) are binding and are not decided again here, except where the owner changed them on #478.
 
 The project owner answered the questions of this record before drafting, in comments on #478 (2026-12-29): "Owner decisions, round 1" holds Q2–Q4, "round 1 continued" Q1 and the amended Q4, "round 2" Q5–Q8, "round 3" Q9–Q12, the comment "Defaults the draft will take" the defaults D1–D17, and "round 4" Q13 and Q14, in which the owner confirmed D1–D17 as a block. The column "Source" in the overview records where each rule comes from:
 
@@ -215,7 +215,8 @@ The **operator set** of a module is what decision 0032 §13's `OperatorEnvironme
 
 - **The CLI** (owner Q12): `core`'s file has the reserved source name **`<core>/core.bs`** in the source map; diagnostics render its lines from the embedded text (a secondary label "operator declared here", record 0034, shows `<core>/core.bs:12:1`). No file of that name is ever read, and nothing is written to disk.
 - **The editor** (owner Q12): a **read-only virtual document** with the URI **`backseat-core:/core.bs`**. The language server serves its text with the custom request **`backseat/coreDocument`** (proposed name; parameter `{ "uri": … }`, answer `{ "text": … }`), and the VS Code extension registers a text-document content provider for the scheme `backseat-core` that asks for it, so the document opens read-only. Locations into `core` (go-to-definition, related information of diagnostics) carry this URI. The extension's document selector includes the scheme, so the server answers the syntax services (document symbols) for the document; it publishes no diagnostics for it.
-- **Hover and go-to-definition** (owner Q1; amends decision 0028 §8, §9): a name that resolves to a declaration of `core`, also through the prelude (`I32`, `inject`), has a hover like other declarations: its signature as written (`class I32`, `function read_env(name: TokenSequence) ~> I32`), the provenance line ``in module `core` `` with a link into the virtual document, and **its documentation: the own-line comments directly above the declaration** (the leading comments of decision 0008 §7), as Markdown text. The language has no doc-comment syntax (decision 0005 §1), so this applies to `core`'s declarations only ([§17](#17-open-points-for-the-owner), point 3). Go-to-definition opens the virtual document at the declaration. The hover text "built in" of decision 0028 §8 ends with the built-in scope.
+- **Hover and go-to-definition** (owner Q1; amends decision 0028 §8, §9): a name that resolves to a declaration of `core`, also through the prelude (`I32`, `inject`), has a hover like other declarations: its signature as written (`class I32`, `function read_env(name: TokenSequence) ~> I32`), the provenance line ``in module `core` `` with a link into the virtual document, and **its documentation: its doc comments**, as Markdown text ([§17](#17-open-points-for-the-owner), point 3).
+- **Doc comments** (owner, 2026-12-29, #478 round 5): a line comment that starts with exactly three slashes, `///`, is a doc comment. The consecutive doc-comment lines directly above a declaration (above its attributes, if any) are that declaration's documentation; the text after `/// ` is joined into Markdown. **Only doc comments are part of the hover** (if present); ordinary `//` comments never are. This holds for every declaration of the program, not only `core`'s, and amends decision 0028 §8 (hover). Lexically a doc comment stays a line comment (decision 0005 §7), so every program keeps its meaning; the formatter keeps doc comments as written (decision 0008 §7). `////` and more slashes are ordinary comments. A doc comment that is not directly above a declaration is an ordinary comment (no diagnostic). Go-to-definition opens the virtual document at the declaration. The hover text "built in" of decision 0028 §8 ends with the built-in scope.
 
 ### 14. Runtime-reachable lowering
 
@@ -267,9 +268,11 @@ Each amended document gets a dated note (2026-12-29, by this record, *proposed*)
 
 The answers cover the questions; these points are cases that no answer names, or readings of an answer that the owner should confirm. The record proposes a resolution for each and is written with it.
 
+**Resolved 2026-12-29** (#478, "Owner decisions, round 5"): the owner accepted the proposed resolutions of points 1, 2, 4, 5, 6 and 7 and resolved point 3 differently (`///` doc comments, [§13](#13-locations-inside-core)).
+
 1. **Reserving the module name `intrinsic`** ([§3](#3-intrinsic-declarations)). Proposed: reserved like `core`, so `[[intrinsic::x]]` can never mean a handler of a module `intrinsic`. Alternative: no reservation; `intrinsic::` in an attribute always means the built-in namespace, and a module `intrinsic` cannot be used in attributes.
 2. **`dump bir` and `dump bir --comptime`** (Q13). Proposed: `dump bir` shows exactly what is lowered; `--comptime` adds the functions that evaluations called, so `core`'s transformers appear only there and only when they ran ([§14](#14-runtime-reachable-lowering)). Alternative: `dump bir` keeps every checked function of the program's modules and only `core` is restricted.
-3. **Documentation of `core`'s declarations** (Q1 "doc comment"). Proposed: the own-line comments directly above a declaration of `core` are its documentation in hover; no doc-comment syntax is introduced ([§13](#13-locations-inside-core)). Alternative: the same for every declaration of the program, or a doc-comment syntax (`///`) in Milestone 4.
+3. **Documentation of `core`'s declarations** (Q1 "doc comment"). **Resolved differently by the owner:** doc comments start with three slashes, `///`, and only they are part of the hover, for every declaration (see [§13](#13-locations-inside-core)). Originally proposed: the own-line comments directly above a declaration of `core` are its documentation in hover; no doc-comment syntax is introduced ([§13](#13-locations-inside-core)). Alternative: the same for every declaration of the program, or a doc-comment syntax (`///`) in Milestone 4.
 4. **Body-less functions outside `core`** ([§3](#3-intrinsic-declarations)). Proposed: the parser accepts them at the top level, and sema reports `E0081` (a function without a body); today's `E0021` message for them changes. Alternative: keep `E0021` for functions without attributes and accept the body-less form only after an attribute list.
 5. **`prelude = true;`** (Q9, "proposed for the draft"). Proposed: valid, meaning the default; a malformed value counts as `true` ([§8](#8-the-prelude-directive)).
 6. **Labels of diagnostics in `core`'s expansions** (D4 with 0031 §9). D4 makes diagnostics in `core`'s own sources internal errors; diagnostics in code that `core`'s transformers produce are the program's. Proposed: for the operators of `core`, record 0034 puts the primary label at the use site (`a + b`) and the transformer's literal in a secondary label, so a user never has to read `core` to understand `unit + 1` or an overflow. Record 0034 decides.
@@ -326,19 +329,19 @@ intrinsic_function = "function" , IDENT , [ parameters , [ "~>" , type_expr ] ] 
 ```text
 // library/core/core.bs
 
-// A 32-bit signed integer in two's complement. There are no negative literals:
-// the smallest value is written `-2147483647 - 1`.
+/// A 32-bit signed integer in two's complement. There are no negative literals:
+/// the smallest value is written `-2147483647 - 1`.
 [[intrinsic::I32]] export class I32;
 
-// The type of `unit`, the value of a body without a tail expression.
+/// The type of `unit`, the value of a body without a tail expression.
 [[intrinsic::Unit]] export class Unit;
 
 [[intrinsic::TokenSequence]] export class TokenSequence;
 
 [[intrinsic::Type]] export class Type;
 
-// The value of the environment variable `name`, if the execution policy grants
-// reading it. Compile-time only.
+/// The value of the environment variable `name`, if the execution policy grants
+/// reading it. Compile-time only.
 [[intrinsic::read_env]] export function read_env(name: TokenSequence) ~> I32;
 
 [[intrinsic::field_count]] export function field_count(T: Type) ~> I32;
@@ -349,7 +352,7 @@ intrinsic_function = "function" , IDENT , [ parameters , [ "~>" , type_expr ] ] 
 
 // … inject, FieldType, field_name, same_type
 
-// Checked arithmetic; overflow is a program error at compile time and a trap at runtime.
+/// Checked arithmetic; overflow is a program error at compile time and a trap at runtime.
 [[intrinsic::add_i32]] function add_i32(lhs: I32, rhs: I32) ~> I32;
 
 [[intrinsic::neg_i32]] function neg_i32(operand: I32) ~> I32;
