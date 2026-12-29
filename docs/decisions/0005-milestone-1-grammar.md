@@ -30,7 +30,7 @@ Amended 2026-12-20 (by [decision 0017](0017-first-output-slice.md), [#241](https
 
 Amended 2026-12-27 (by [decision 0026](0026-initialization-hooks-and-edit-ownership.md), [#377](https://github.com/mgerhold/backseat/issues/377), *accepted* 2026-12-27): `init` becomes a keyword ([§4](#4-keywords); [decision 0026 §1](0026-initialization-hooks-and-edit-ownership.md#1-the-initialization)).
 
-Amended 2026-12-29 (by [decision 0031](0031-milestone-4-plan.md), [#475](https://github.com/mgerhold/backseat/issues/475), *proposed*, pending the project owner's approval): every maximal run of adjacent symbol characters is one token, the fixed multi-character tokens and the reserved hygiene marker are matched first, and tokenization never depends on the active operators ([§7](#7-punctuation-and-symbol-characters); [decision 0031 §2](0031-milestone-4-plan.md#2-tokenization)); calls, paths and grouping parentheses are built-in syntax, so the expectation that the call operator comes from a library in Milestone 4 no longer holds ([§10](#10-stage-split-and-core-operator-environment); [decision 0031 §3](0031-milestone-4-plan.md#3-built-in-expression-syntax)); the keyword or keywords of operator declarations are reserved ([§4](#4-keywords); [decision 0031 §4](0031-milestone-4-plan.md#4-operator-declarations)). The other rules of this record stay valid.
+Amended 2026-12-29 (by [decision 0031](0031-milestone-4-plan.md), [#475](https://github.com/mgerhold/backseat/issues/475), *accepted* 2026-12-29): every maximal run of adjacent symbol characters is one token, the fixed multi-character tokens and the reserved hygiene marker are matched first, and tokenization never depends on the active operators ([§7](#7-punctuation-and-symbol-characters); [decision 0031 §2](0031-milestone-4-plan.md#2-tokenization)); calls, paths and grouping parentheses are built-in syntax, so the expectation that the call operator comes from a library in Milestone 4 no longer holds ([§10](#10-stage-split-and-core-operator-environment); [decision 0031 §3](0031-milestone-4-plan.md#3-built-in-expression-syntax)); the keyword or keywords of operator declarations are reserved ([§4](#4-keywords); [decision 0031 §4](0031-milestone-4-plan.md#4-operator-declarations)). The other rules of this record stay valid.
 
 ## Context
 
@@ -128,7 +128,7 @@ id_continue = ? character with the XID_Continue property ? ;
 - *Milestone 3b:* [decision 0020](0020-classes-and-type-values.md#2-parsing-and-recovery) reserves `class`, `public`, `private` and `protected`.
 - *Milestone 3c.1* (accepted 2026-12-27): [decision 0025](0025-modules-imports-and-the-scheduler.md#1-the-project-file) reserves `import` and `export`; `project` is only a contextual keyword of `project.bs` and stays an ordinary identifier elsewhere.
 - *Milestone 3c.2* (accepted 2026-12-27): [decision 0026](0026-initialization-hooks-and-edit-ownership.md#1-the-initialization) reserves `init`.
-- *Milestone 4* (proposed, [decision 0031 §4](0031-milestone-4-plan.md#4-operator-declarations), pending the project owner's approval): the keyword or keywords of operator and precedence declarations are reserved; record 0032 names them.
+- *Milestone 4* (accepted 2026-12-29, [decision 0031 §4](0031-milestone-4-plan.md#4-operator-declarations)): the keyword or keywords of operator and precedence declarations are reserved; record 0032 names them.
 
 ### 5. `I32`
 
@@ -216,7 +216,7 @@ Why this does not preempt the tokenization of user-defined operator symbols (Mil
 - The only fixed multi-character symbol tokens are `~>` and the comment openers `//` and `/*`. A later user-defined operator cannot start with these sequences unless a later decision changes this.
 - Non-ASCII symbol characters are rejected lexically. Allowing them as operator characters later is not a breaking change.
 
-*Milestone 4* (proposed, [decision 0031 §2](0031-milestone-4-plan.md#2-tokenization), pending the project owner's approval): the owner chose **maximal runs in the lexer** (owner Q13 on #475): every run of adjacent symbol characters is one token, so `+=` is one token and adjacent `Punct` tokens are no longer the rule of this section. The fixed multi-character tokens (`::`, `~>`, `//`, `/*`, `$(`, `` }` ``) and the reserved hygiene marker are matched first and never part of a run. Adjacent operators need a space (`x * -1`; `x*-1` is the operator `*-`), diagnosed with the help "add a space". Tokenization never depends on the active operators. The set of characters that form runs is decided by record 0032. Non-ASCII symbol characters stay rejected.
+*Milestone 4* (accepted 2026-12-29, [decision 0031 §2](0031-milestone-4-plan.md#2-tokenization)): the owner chose **maximal runs in the lexer** (owner Q13 on #475): every run of adjacent symbol characters is one token, so `+=` is one token and adjacent `Punct` tokens are no longer the rule of this section. The fixed multi-character tokens (`::`, `~>`, `//`, `/*`, `$(`, `` }` ``) and the reserved hygiene marker are matched first and never part of a run. Adjacent operators need a space (`x * -1`; `x*-1` is the operator `*-`), diagnosed with the help "add a space". Tokenization never depends on the active operators. The set of characters that form runs is decided by record 0032. Non-ASCII symbol characters stay rejected.
 
 ### 8. Grammar
 
@@ -309,7 +309,7 @@ The wording says nothing about a unit type or about what an empty block evaluate
 
 Literals and names are atoms of the Pratt parser, not operators. Without the call entry, `answer()` is rejected ("unsupported operator `(`"), which shows that the call grammar comes from the environment (#69).
 
-*Milestone 4* (proposed, [decision 0031 §3](0031-milestone-4-plan.md#3-built-in-expression-syntax), pending the project owner's approval): calls `f(…)`, paths `::` and grouping parentheses `( … )` stay **built-in** syntax of the expression stage (owner Q12 on #475); the expectation above that the call operator comes from a library in Milestone 4 no longer holds. Library operators are infix and prefix and come from the module's operator set; postfix library operators are decided in Milestone 5.
+*Milestone 4* (accepted 2026-12-29, [decision 0031 §3](0031-milestone-4-plan.md#3-built-in-expression-syntax)): calls `f(…)`, paths `::` and grouping parentheses `( … )` stay **built-in** syntax of the expression stage (owner Q12 on #475); the expectation above that the call operator comes from a library in Milestone 4 no longer holds. Library operators are infix and prefix and come from the module's operator set; postfix library operators are decided in Milestone 5.
 
 *Milestone 3b:* [decision 0020 §2](0020-classes-and-type-values.md#2-parsing-and-recovery): `class` starts a declaration at the top level and is a synchronization point; a class body is parsed structurally, with recovery at `;`, member keywords and `}`.
 

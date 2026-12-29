@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (drafted 2026-12-29 for [#475](https://github.com/mgerhold/backseat/issues/475), pending the project owner's approval as a whole). The project owner answered the planning questions of this record before drafting (2026-12-29, #475), in four rounds of comments: "Owner decisions, round 1" holds the answers Q1–Q4, "round 2" Q5–Q8, "round 3" Q9 and Q11, "round 3 continued" Q10 and Q12, and "round 4" Q13–Q15. The column "Source" in the overview records where each rule comes from: "owner (Qn)" is answer Qn on #475; a record named as the source is an earlier rule that this record restates; "proposed" marks a rule proposed by this record, accepted with it unless the review changes it. **All spellings are provisional** unless a rule says otherwise: the owner fixed concepts, not syntax, and the topic records ([§19](#19-topic-records)) decide the spellings, among them the operator declaration, the precedence-group declaration, the prelude directive, the operator import, the hygiene marker `#` and the attribute brackets `[[…]]`.
+*Accepted* (approved by the project owner as a whole on 2026-12-29 in the review of PR [#476](https://github.com/mgerhold/backseat/pull/476); drafted 2026-12-29 for [#475](https://github.com/mgerhold/backseat/issues/475)). The project owner answered the planning questions of this record before drafting (2026-12-29, #475), in four rounds of comments: "Owner decisions, round 1" holds the answers Q1–Q4, "round 2" Q5–Q8, "round 3" Q9 and Q11, "round 3 continued" Q10 and Q12, and "round 4" Q13–Q15. The column "Source" in the overview records where each rule comes from: "owner (Qn)" is answer Qn on #475; a record named as the source is an earlier rule that this record restates; "proposed" marks a rule proposed by this record, accepted with it unless the review changes it. **All spellings are provisional** unless a rule says otherwise: the owner fixed concepts, not syntax, and the topic records ([§19](#19-topic-records)) decide the spellings, among them the operator declaration, the precedence-group declaration, the prelude directive, the operator import, the hygiene marker `#` and the attribute brackets `[[…]]`.
 
 This record plans the milestone. It fixes the scope, the rules that the plan cannot leave open, the reference program, the numbering of the acceptance criteria and the order of the tasks. The details are decided by five topic records, written by later tasks ([§19](#19-topic-records)). Where this record and a topic record differ, the topic record amends this one explicitly.
 
@@ -410,7 +410,7 @@ No sub-slices (owner Q1); the tasks follow their real dependencies. Every task a
 
 ### 21. Amendments
 
-Each amended document gets a dated note (2026-12-29, by this record, *proposed*, pending the project owner's approval) that links the section of this record:
+Each amended document gets a dated note (2026-12-29, by this record, *accepted* 2026-12-29) that links the section of this record:
 
 - **[Decision 0005](0005-milestone-1-grammar.md) §7** (owner Q13): maximal runs replace single-character `Punct` tokens; the fixed multi-character tokens and the marker are matched first. **§10** (owner Q12): calls stay built in; the expectation that the call operator comes from a library in Milestone 4 no longer holds.
 - **[Decision 0009](0009-compile-time-expressions.md) §2 and Consequences** (owner Q13): `=` is a run like any other; `comptime let x =-1;` lexes `=-`, an error with the help "add a space", which discharges the Consequence. **§4** (owner Q12): grouping parentheses exist, so the sentence that `comptime` cannot apply to the callee of a call alone "while parenthesized expressions are not supported" no longer holds; `comptime` stays the lowest prefix.
@@ -441,7 +441,9 @@ Each amended document gets a dated note (2026-12-29, by this record, *proposed*,
 
 ### 23. Open points for the owner
 
-The answers cover the plan; these points touch agreed text that the answers do not cover, or read an answer in a way the owner should confirm. The record proposes a resolution for each.
+The answers cover the plan; these points touch agreed text that the answers do not cover, or read an answer in a way the owner should confirm. The record proposed a resolution for each.
+
+**Resolved 2026-12-29:** the owner accepted all five proposed resolutions (#475, "Owner decisions, round 5"); the rules below are decided as written.
 
 1. **Calls and design record §19.** Q12 keeps calls built in; design record §19 lists "call" among the operators that are standard-library-defined. Proposed: a note in §19 that calls are built-in core syntax from Milestone 4 on, leaving the long-term direction of §19 as is. Alternatively the owner amends §19 itself.
 2. **"Replace the default prelude"** (Q7) while third-party prelude bundles wait (Q7, Q14). Proposed: in Milestone 4, replacing means opting out and importing operators explicitly; a directive that names another prelude comes with the bundles.
