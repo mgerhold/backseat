@@ -41,6 +41,8 @@ Amended 2026-12-27 (by [decision 0026](0026-initialization-hooks-and-edit-owners
 
 Amended 2026-12-27 (by [decision 0029](0029-parameter-dependent-paths.md), [#359](https://github.com/mgerhold/backseat/issues/359), *accepted* 2026-12-27): the host gains a method that looks up a static function on a type value for the new terminator `PathCall` and returns its `FuncId` ([§4](#4-host-interface)); at `PathCall`, a wrong argument count or argument type against the looked-up callee, and at the new instruction `Check`, a value of the wrong type, are program errors with the static codes (`E0007`, `E0010`, `E0012`, `E0057`); every other violated assumption stays an internal error ([§8](#8-errors); [decision 0029 §8](0029-parameter-dependent-paths.md#8-bir-and-the-interpreter)). The other rules of this record stay valid.
 
+Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478](https://github.com/mgerhold/backseat/issues/478), *accepted* 2026-12-29): an overflow of the arithmetic intrinsics `add_i32`, `sub_i32`, `mul_i32` and `neg_i32`, which the interpreter computes itself, is the program error `E0082` (arithmetic overflow), with the frame labels of [§8](#8-errors); `interpret_main` returns it as `InterpretError::Failed` ([§9](#9-differential-execution); [decision 0033 §5](0033-core-library-and-prelude.md#5-the-arithmetic-intrinsics), [decision 0033 §6](0033-core-library-and-prelude.md#6-overflow)).
+
 ## Context
 
 [Architecture Decision 2](../architecture/architecture.md#4-compile-time-interpreter) is agreed: checked BIR is interpreted directly through a virtual execution environment and a compiler host interface, with no bytecode IR and no JIT.
