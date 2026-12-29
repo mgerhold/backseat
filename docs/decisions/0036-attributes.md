@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (drafted 2026-12-29 for [#483](https://github.com/mgerhold/backseat/issues/483)). This is the fifth topic record of [decision 0031](0031-milestone-4-plan.md) ([§19](0031-milestone-4-plan.md#19-topic-records), item 5); its rules are what tasks 9a and 9b of [decision 0031 §20](0031-milestone-4-plan.md#20-task-plan), as split by [decision 0033 §3](0033-core-library-and-prelude.md#3-intrinsic-declarations), implement, and what task 4 (`core`'s intrinsic declarations) writes. Decision 0031, the owner's answers on [#475](https://github.com/mgerhold/backseat/issues/475), [decision 0032](0032-operator-syntax.md) and [decision 0033](0033-core-library-and-prelude.md) (both accepted 2026-12-29) are binding and are not decided again here, except where the owner changed them on #483.
+*Accepted* (approved by the project owner as a whole on 2026-12-29 in the review of PR [#484](https://github.com/mgerhold/backseat/pull/484), with the resolutions of [§21](#21-open-points-for-the-owner) as proposed; drafted 2026-12-29 for [#483](https://github.com/mgerhold/backseat/issues/483)). This is the fifth topic record of [decision 0031](0031-milestone-4-plan.md) ([§19](0031-milestone-4-plan.md#19-topic-records), item 5); its rules are what tasks 9a and 9b of [decision 0031 §20](0031-milestone-4-plan.md#20-task-plan), as split by [decision 0033 §3](0033-core-library-and-prelude.md#3-intrinsic-declarations), implement, and what task 4 (`core`'s intrinsic declarations) writes. Decision 0031, the owner's answers on [#475](https://github.com/mgerhold/backseat/issues/475), [decision 0032](0032-operator-syntax.md) and [decision 0033](0033-core-library-and-prelude.md) (both accepted 2026-12-29) are binding and are not decided again here, except where the owner changed them on #483.
 
 The project owner answered the questions of this record before drafting, in comments on #483 (2026-12-29): "Owner decisions, round 1" holds Q1–Q4, "round 2" Q5–Q7, the comment "Defaults the draft will take" the defaults D1–D17, and "Owner decision, defaults" confirms D1–D17 as a block. The column "Source" in the overview records where each rule comes from:
 
@@ -14,7 +14,7 @@ The project owner answered the questions of this record before drafting, in comm
 
 **No new diagnostic code** (owner D-block): every problem of this record is `E0021` (an unexpected token), `E0023` (not supported yet) or an existing code with an extended meaning. Message wordings are initial wordings, as in earlier records; dump spellings are illustrative, as in decision 0026 §14. The spellings of this record are **final** for Milestone 4: they replace the provisional `[[path]]` of decision 0031 and the placeholder `attribute_list` of decision 0033's grammar.
 
-This record amends [decision 0005](0005-milestone-1-grammar.md) (§10: `[[` as a synchronization point), [decision 0008](0008-formatting-rules.md) (attributes), [decision 0020](0020-classes-and-type-values.md) (§2: `[[` in class bodies, the stray-token help), [decision 0022](0022-factories-and-identity.md) (§7, §9: attribute runs in the creation log), [decision 0026](0026-initialization-hooks-and-edit-ownership.md) (§6, §9, §10, §14, §16), [decision 0028](0028-ide-semantic-services.md) (§8, §9: hover and go-to-definition on attributes and their injections), [decision 0031](0031-milestone-4-plan.md) (§13, §17, §20, Grammar), [decision 0033](0033-core-library-and-prelude.md) (§3, §15, Grammar, Examples: the layout of `core`'s attributes, task 9a's needs), the [language design record](../language/language-design-decisions.md) (§18, §25.4) and the [roadmap](../architecture/roadmap.md) (§6, the task note); see [§20](#20-amendments). Each amended document gets a dated note (2026-12-29, *proposed*) that links this record.
+This record amends [decision 0005](0005-milestone-1-grammar.md) (§10: `[[` as a synchronization point), [decision 0008](0008-formatting-rules.md) (attributes), [decision 0020](0020-classes-and-type-values.md) (§2: `[[` in class bodies, the stray-token help), [decision 0022](0022-factories-and-identity.md) (§7, §9: attribute runs in the creation log), [decision 0026](0026-initialization-hooks-and-edit-ownership.md) (§6, §9, §10, §14, §16), [decision 0028](0028-ide-semantic-services.md) (§8, §9: hover and go-to-definition on attributes and their injections), [decision 0031](0031-milestone-4-plan.md) (§13, §17, §20, Grammar), [decision 0033](0033-core-library-and-prelude.md) (§3, §15, Grammar, Examples: the layout of `core`'s attributes, task 9a's needs), the [language design record](../language/language-design-decisions.md) (§18, §25.4) and the [roadmap](../architecture/roadmap.md) (§6, the task note); see [§20](#20-amendments). Each amended document gets a dated note (2026-12-29, *accepted* 2026-12-29) that links this record.
 
 ## Context
 
@@ -292,7 +292,7 @@ These rules amend decision 0031 §20 and decision 0033 §3 (owner D16).
 
 ### 20. Amendments
 
-Each amended document gets a dated note (2026-12-29, by this record, *proposed*) that links the section of this record:
+Each amended document gets a dated note (2026-12-29, by this record, *accepted* 2026-12-29) that links the section of this record:
 
 - **[Decision 0005](0005-milestone-1-grammar.md)** §10: `[[` is a synchronization point of the structural parser at the top level and in class bodies; the stray-token help names attributes ([§6](#6-parsing-and-recovery)).
 - **[Decision 0008](0008-formatting-rules.md):** each attribute on its own line above the declaration, written `[[path]]`; blank lines and comments; the extent starts at the first attribute ([§15](#15-formatting)).
@@ -310,7 +310,7 @@ Decision 0032 needs no amendment: its §1 stays as it is (owner Q1), and its §3
 
 ### 21. Open points for the owner
 
-The answers cover the questions; these points are cases that no answer names, or readings of an answer that the owner should confirm. The record proposes a resolution for each and is written with it.
+The answers cover the questions; these points are cases that no answer names, or readings of an answer that the owner should confirm. The record proposes a resolution for each and is written with it. The owner accepted every resolution as proposed (2026-12-29, review of PR #484).
 
 1. **Attributes before members that are not supported** (Q5 names fields and static functions). Proposed: before a nested class, an extern declaration in a class or an access-modified member, the attribute list is parsed as part of the member and only the member's own `E0023` is reported ([§4](#4-where-attribute-lists-may-stand)); before a class-level compile-time block it is `E0021`, as at the top level. Alternative: an additional `E0023` for the attribute.
 2. **`[[` in an erroneous function header** (D4 names the top level and class bodies). Proposed: like decision 0032's declaration shapes, `[[` ends an erroneous header early, so the attribute list of the next declaration is parsed ([§6](#6-parsing-and-recovery)). Alternative: header recovery ignores `[[`, which keeps `[[` free in types for a later array syntax but swallows the next declaration's attributes after a header error.

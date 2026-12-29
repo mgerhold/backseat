@@ -636,7 +636,7 @@ export function add_fields(T: Type) ~> Unit {
 
 Thirteen tasks along their dependencies ([decision 0031 §20](../decisions/0031-milestone-4-plan.md#20-task-plan)): tokenization; the expression parser with grouping parentheses and operator entries; operator and precedence declarations with the module operator sets and the prelude; mounting `core`; the arithmetic intrinsics; hygiene; transformers and expansion; `core`'s operators; attributes; the formatter and the editor; the reference program and its fixtures; the Salsa evaluation; and the validation, which also does the manual checks in VS Code. Mounting `core` and the arithmetic intrinsics can start at once; hygiene and attributes need only tokenization.
 
-*Proposed 2026-12-29* by [decision 0036](../decisions/0036-attributes.md#18-tasks-and-interim-states) ([#483](https://github.com/mgerhold/backseat/issues/483)): attributes need no lexer change, so their syntax part (task 9a) can start at once and comes before mounting `core` ([decision 0033 §3](../decisions/0033-core-library-and-prelude.md#3-intrinsic-declarations)); class handlers (task 9b) follow it.
+*Accepted 2026-12-29* by [decision 0036](../decisions/0036-attributes.md#18-tasks-and-interim-states) ([#483](https://github.com/mgerhold/backseat/issues/483)): attributes need no lexer change, so their syntax part (task 9a) can start at once and comes before mounting `core` ([decision 0033 §3](../decisions/0033-core-library-and-prelude.md#3-intrinsic-declarations)); class handlers (task 9b) follow it.
 
 ### Explicitly out of scope
 

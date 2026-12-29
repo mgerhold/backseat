@@ -30,7 +30,7 @@ Amended 2026-12-29 (by [decision 0032](0032-operator-syntax.md), [#477](https://
 
 Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478](https://github.com/mgerhold/backseat/issues/478), *accepted* 2026-12-29): the prelude directive `prelude = false;` comes first, followed by one blank line and the sorted imports; an operator import is written `import digits::operator <>;` and sorts with the other imports by its path text; `class Name;` and body-less intrinsic declarations stay on one line ([decision 0033 §15](0033-core-library-and-prelude.md#15-formatting-and-editor)).
 
-Amended 2026-12-29 (by [decision 0036](0036-attributes.md), [#483](https://github.com/mgerhold/backseat/issues/483), *proposed*): each attribute stands on its own line directly above its declaration, at the declaration's indentation, written `[[path]]` without spaces; no blank line between attributes or before the declaration; comments between attributes stay on their own lines; a declaration's extent starts at its first leading comment or attribute ([decision 0036 §15](0036-attributes.md#15-formatting)).
+Amended 2026-12-29 (by [decision 0036](0036-attributes.md), [#483](https://github.com/mgerhold/backseat/issues/483), *accepted* 2026-12-29): each attribute stands on its own line directly above its declaration, at the declaration's indentation, written `[[path]]` without spaces; no blank line between attributes or before the declaration; comments between attributes stay on their own lines; a declaration's extent starts at its first leading comment or attribute ([decision 0036 §15](0036-attributes.md#15-formatting)).
 
 ## Context
 
