@@ -12,6 +12,8 @@ Rules marked **provisional** apply until the feature that replaces them is decid
 
 Amended 2026-12-22 (by [decision 0022](0022-factories-and-identity.md), [#321](https://github.com/mgerhold/backseat/issues/321), approved by the project owner 2026-12-22): the parameters of a compile-time-only function are also visible in the field types and headers of anonymous classes in its body, and invisible in the bodies of their static functions (`E0005`) ([§2](#2-function-parameters); [decision 0022 §4](0022-factories-and-identity.md#4-what-the-members-of-an-anonymous-class-see)). The other rules of this record stay valid.
 
+Amended 2026-12-29 (by [decision 0032](0032-operator-syntax.md), [#477](https://github.com/mgerhold/backseat/issues/477), *proposed*): the `:` of a parameter is a run of one character, matched by its text; a longer run there (`x:-I32`) is `E0021` (an unexpected token) with the help ``add a space: `: -` `` ([§2](#2-function-parameters); [decision 0032 §2](0032-operator-syntax.md#2-runs-where-the-grammar-expects-text)). The other rules of this record stay valid.
+
 ## Context
 
 Today a Backseat program can only report a result through its exit status (`main ~> I32`). Executables are already linked against glibc: decision 0006 links through `clang` with the C runtime and `-lc`. But the language has no way to call a C function, and runtime I/O appears in the roadmap only in Milestone 6 ("runtime integration", "broader standard library"). The language design record lists ABI, linker and interop rules as open ([§25.2](../language/language-design-decisions.md#252-syntax-or-library-api-details-that-can-be-refined-during-development)).

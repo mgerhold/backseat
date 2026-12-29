@@ -46,3 +46,4 @@
   - [0029 — Parameter-dependent paths](decisions/0029-parameter-dependent-paths.md)
   - [0030 — Distributable compiler](decisions/0030-distributable-compiler.md)
   - [0031 — Milestone 4 plan](decisions/0031-milestone-4-plan.md)
+  - [0032 — Operator syntax](decisions/0032-operator-syntax.md)
