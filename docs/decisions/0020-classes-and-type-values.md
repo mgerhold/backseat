@@ -20,6 +20,8 @@ Amended 2026-12-27 (by [decision 0029](0029-parameter-dependent-paths.md), [#359
 
 Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478](https://github.com/mgerhold/backseat/issues/478), *accepted* 2026-12-29): `class Name;` is a general shorthand for the empty class `class Name {}` ([§2](#2-parsing-and-recovery); [decision 0033 §3](0033-core-library-and-prelude.md#3-intrinsic-declarations)).
 
+Amended 2026-12-29 (by [decision 0036](0036-attributes.md), [#483](https://github.com/mgerhold/backseat/issues/483), *accepted* 2026-12-29): attribute lists may stand before fields and static functions, where they are `E0023` (not supported yet) in Milestone 4; `[[` is a synchronization point of member recovery, and the class-body help names attributes ([§2](#2-parsing-and-recovery); [decision 0036 §4](0036-attributes.md#4-where-attribute-lists-may-stand), [§6](0036-attributes.md#6-parsing-and-recovery)).
+
 ## Context
 
 Milestone 3b ([roadmap §5.2](../architecture/roadmap.md#52-milestone-3b--types-as-values-reflection-classes-and-factories)) adds classes, a type of types, reflection and type factories. Decision 0019 fixed the plan and split the details into three topic records. This record decides the part that the other two depend on:
