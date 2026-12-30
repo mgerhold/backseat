@@ -954,14 +954,14 @@ pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack, comptime_name};
 pub use dump::ModuleDisplay;
 pub use id::{
     AttributeId, BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId,
-    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId,
-    ParamListId, StmtId, TypeExprId,
+    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, OperatorId,
+    ParamId, ParamListId, PrecedenceId, StmtId, TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::{lower, lower_injected, lower_members, lower_project};
 pub use node::{
     ArgumentList, Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field,
-    Function, Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,
-    TokenSequence, TypeExpr,
+    Function, Ident, Import, Init, MarkedPath, OperatorDecl, Param, ParamList, PrecedenceDecl,
+    PreludeDirective, Referent, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
 pub use provenance::{Origin, Provenance};

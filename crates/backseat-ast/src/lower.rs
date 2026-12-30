@@ -17,8 +17,8 @@ use crate::id::{
 use crate::int_value::IntValue;
 use crate::node::{
     ArgumentList, Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field,
-    Function, Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,
-    TokenSequence, TypeExpr,
+    Function, Ident, Import, Init, MarkedPath, OperatorDecl, Param, ParamList, PrecedenceDecl,
+    PreludeDirective, Referent, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
 use crate::provenance::{Origin, Provenance};
 
@@ -115,6 +115,10 @@ fn lower_module(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<Module
             lowerer.extern_decl(&decl)?;
         } else if let Some(class) = cst::Class::cast(node.clone()) {
             lowerer.decl_class(&class)?;
+        } else if let Some(decl) = cst::OperatorDecl::cast(node.clone()) {
+            lowerer.operator(module, &decl)?;
+        } else if let Some(decl) = cst::PrecedenceDecl::cast(node.clone()) {
+            lowerer.precedence(module, &decl)?;
         } else if let Some(block) = cst::ComptimeBlock::cast(node) {
             let (block, provenance) = lowerer.comptime_block(&block)?;
             lowerer.ast.add_comptime_block(module, block, provenance)?;
@@ -122,6 +126,13 @@ fn lower_module(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<Module
             continue;
         }
         declared = true;
+    }
+    if let Some(directive) = source_file.prelude_directive() {
+        let provenance = lowerer.source(directive.syntax().text_range());
+        lowerer.ast.set_prelude(
+            module,
+            PreludeDirective::new(directive.opts_out(), provenance),
+        )?;
     }
     lowerer.finish_classes()?;
     Ok(module)
@@ -383,6 +394,10 @@ impl Lowerer<'_> {
         } else {
             Import::erroneous(segments)
         };
+        let node = match import.operator().and_then(|operator| operator.symbol()) {
+            Some(symbol) => node.with_operator(symbol.text()),
+            None => node,
+        };
         let node = if declared {
             node.after_declaration()
         } else {
@@ -390,6 +405,68 @@ impl Lowerer<'_> {
         };
         let provenance = self.source(import.syntax().text_range());
         self.ast.add_import(module, node, provenance)?;
+        Ok(())
+    }
+
+    /// The names of `name`, a name or a path, with their provenance.
+    fn qualified(&self, name: Option<cst::QualifiedName>) -> Vec<Ident> {
+        name.map(|name| {
+            name.segments()
+                .map(|token| Ident::new(token.text(), self.source(token.text_range())))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Lowers an operator declaration into the root of `module` (decision
+    /// 0032, §5), if it declares an operator: one whose fixity and symbol
+    /// the parser accepted.
+    fn operator(&mut self, module: ModuleId, decl: &cst::OperatorDecl) -> Result<(), AstError> {
+        let (Some(fixity), Some(symbol)) = (
+            decl.fixity(),
+            decl.symbol().and_then(|symbol| symbol.valid()),
+        ) else {
+            return Ok(());
+        };
+        let associativity = decl
+            .associativity_word()
+            .map(|word| Ident::new(word.text(), self.source(word.text_range())));
+        let node = OperatorDecl::new(
+            decl.export_kw().is_some(),
+            fixity,
+            symbol,
+            self.qualified(decl.group()),
+            associativity,
+            self.qualified(decl.transformer()),
+        );
+        let provenance = self.source(declaration_range(decl.syntax()));
+        self.ast.add_operator(module, node, provenance)?;
+        Ok(())
+    }
+
+    /// Lowers a precedence declaration into the root of `module` (decision
+    /// 0032, §6), if it has a name.
+    fn precedence(&mut self, module: ModuleId, decl: &cst::PrecedenceDecl) -> Result<(), AstError> {
+        let Some(name) = decl.name() else {
+            return Ok(());
+        };
+        let name = Ident::new(name.text(), self.source(name.text_range()));
+        let mut above = Vec::new();
+        let mut below = Vec::new();
+        for relation in decl.relations() {
+            let groups = relation
+                .groups()
+                .map(|group| self.qualified(Some(group)))
+                .filter(|group| !group.is_empty());
+            if relation.is_above() {
+                above.extend(groups);
+            } else {
+                below.extend(groups);
+            }
+        }
+        let node = PrecedenceDecl::new(decl.export_kw().is_some(), name, above, below);
+        let provenance = self.source(declaration_range(decl.syntax()));
+        self.ast.add_precedence(module, node, provenance)?;
         Ok(())
     }
 
@@ -1484,5 +1561,39 @@ fn is_well_formed(import: &cst::ImportDecl) -> bool {
             Some(SyntaxKind::ColonColon) => {}
             _ => return false,
         }
+        // An operator import ends with the operator part and `;` (decision
+        // 0033, §10).
+        if let Some(operator) = import.operator() {
+            return operator
+                .symbol()
+                .is_some_and(|symbol| symbol.valid().is_some())
+                && import.semicolon().is_some()
+                && import
+                    .syntax()
+                    .children_with_tokens()
+                    .filter(|element| !element.kind().is_trivia())
+                    .last()
+                    .is_some_and(|element| element.kind() == SyntaxKind::Semicolon)
+                && import
+                    .syntax()
+                    .children_with_tokens()
+                    .filter(|element| element.kind() == SyntaxKind::ErrorNode)
+                    .count()
+                    == 0;
+        }
     }
+}
+
+/// The range of the declaration `node` without the attributes before it
+/// (which the AST does not keep for operator and precedence declarations)
+/// and without its trivia.
+fn declaration_range(node: &SyntaxNode) -> TextRange {
+    let mut elements = node
+        .children_with_tokens()
+        .filter(|element| !element.kind().is_trivia() && element.kind() != SyntaxKind::Attribute);
+    let start = elements.next().map_or_else(
+        || node.text_range().start(),
+        |element| element.text_range().start(),
+    );
+    TextRange::new(start, node.text_range().end())
 }

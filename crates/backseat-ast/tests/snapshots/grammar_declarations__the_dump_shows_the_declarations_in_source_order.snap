@@ -1,0 +1,27 @@
+---
+source: crates/backseat-ast/tests/grammar_declarations.rs
+expression: "ast.dump(&LineIndex::new(TEXT).unwrap())"
+---
+file @ file #0 0..371
+  prelude: false @ 0..16
+  import: import0 digits::operator "<>" @ 18..45
+  import: import1 digits::Joining @ 46..69
+  precedence: group0 export "Wide" @ 71..143
+    above: path "Joining" @ 100..107
+    below: path "Multiplicative" @ 114..128
+    below: path "core::Tight" @ 130..141
+  function: fn0 @ 145..170
+    name: "f" @ 154..155
+    params: params0 @ 155..157
+    return type: type0 name "I32" @ 161..164
+    body: block0 @ 165..170
+      tail: expr0 int 0 @ 167..168
+  operator: op0 export infix "~~" @ 172..227
+    group: path "Wide" @ 198..202
+    associativity: right
+    transformer: path "digits::chain" @ 213..226
+  class: class0 "C" @ 229..239
+  operator: op1 prefix "-" @ 241..285
+    group: path "core::Negation" @ 260..274
+    transformer: path "negate" @ 278..284
+  precedence: group1 "Lonely" @ 286..304

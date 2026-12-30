@@ -70,6 +70,10 @@ enum Position {
     /// Before a declaration or member on which attributes are not supported
     /// yet (`E0023`), named by the plural in the message, e.g. `functions`.
     NotSupported(&'static str),
+    /// Before an operator or precedence declaration, named by the plural:
+    /// every attribute, also an intrinsic one, is not supported yet
+    /// (`E0023`), since the AST keeps no attributes of these declarations.
+    Grammar(&'static str),
 }
 
 impl Parser<'_, '_> {
@@ -221,7 +225,7 @@ impl Parser<'_, '_> {
             Some(SyntaxKind::Ident) => keyword
                 .and_then(|keyword| self.shape_of(keyword))
                 .and_then(Shape::plural)
-                .map(Position::NotSupported),
+                .map(Position::Grammar),
             _ => None,
         };
         let no_declaration = matches!(
@@ -733,7 +737,8 @@ impl Parser<'_, '_> {
     /// Reports the well-formed attributes of `lists` at `position`
     /// (decision 0036, §4, §5, §14): on a declaration or member where
     /// attributes are not supported yet, each attribute that is not
-    /// intrinsic (`E0023`, on the attribute); elsewhere the arguments of
+    /// intrinsic (`E0023`, on the attribute), and on an operator or
+    /// precedence declaration every attribute; elsewhere the arguments of
     /// each attribute (`E0023`, on the parentheses). Before a member that is
     /// itself not supported, nothing is reported.
     fn report_positions(&mut self, lists: &[AttributeList], position: Position) {
@@ -744,6 +749,10 @@ impl Parser<'_, '_> {
         {
             let diagnostic = match position {
                 Position::UnsupportedMember => None,
+                Position::Grammar(declarations) => Some(codes::not_supported_yet(
+                    format!("attributes on {declarations} are not supported yet"),
+                    self.span(attribute.range),
+                )),
                 Position::NotSupported(declarations) if !attribute.intrinsic => {
                     Some(codes::not_supported_yet(
                         format!("attributes on {declarations} are not supported yet"),

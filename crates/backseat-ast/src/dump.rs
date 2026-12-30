@@ -12,10 +12,12 @@ use backseat_base::{FileId, LineIndex, Span};
 use crate::ast::{Ast, comptime_name};
 use crate::id::{
     AttributeId, BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId,
-    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, ParamId, ParamListId,
-    StmtId, TypeExprId,
+    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, OperatorId, ParamId,
+    ParamListId, PrecedenceId, StmtId, TypeExprId,
 };
-use crate::node::{ArgumentList, Expr, Ident, Init, MarkedPath, Splice, Stmt, Token, TypeExpr};
+use crate::node::{
+    ArgumentList, Expr, Ident, Init, MarkedPath, PreludeDirective, Splice, Stmt, Token, TypeExpr,
+};
 use crate::provenance::Provenance;
 
 /// How the [dump of a project](Ast::dump_project) shows a module: the path
@@ -225,6 +227,19 @@ enum Node<'ast> {
     /// The hook run with the index in the [hook runs](Dump::hooks) of the
     /// class, written as the label and the text of the run.
     HookRun(ClassId, usize),
+    /// The prelude directive of a module (decision 0033, §8), written as
+    /// its value, `true` or `false`.
+    Prelude(&'ast PreludeDirective),
+    /// An operator declaration (decision 0032, §5, §18).
+    Operator(OperatorId),
+    /// A precedence declaration (decision 0032, §6, §18).
+    Precedence(PrecedenceId),
+    /// A name or path of an operator or precedence declaration, written as
+    /// `path` with its text, without an ID.
+    GroupPath(&'ast [Ident]),
+    /// A word of a declaration, written as its text, without an ID or a
+    /// span: the associativity of an operator.
+    Word(&'ast Ident),
 }
 
 /// Formats the AST as its [dump](Ast::dump).
@@ -277,30 +292,71 @@ impl<'ast> Dump<'ast> {
             label: "init",
             node: Node::Init(id),
         });
-        let decls = ast.decls(module).map(|decl| match decl {
-            DeclId::Function(id) => Pending {
-                depth: 1,
-                label: "function",
-                node: Node::Function(id),
-            },
-            DeclId::ExternFunction(id) => Pending {
-                depth: 1,
-                label: "extern function",
-                node: Node::ExternFunction(id),
-            },
-            DeclId::Class(id) => Pending {
-                depth: 1,
-                label: "class",
-                node: Node::Class(id),
-            },
-            DeclId::ComptimeBlock(id) => Pending {
-                depth: 1,
-                label: "comptime block",
-                node: Node::ComptimeBlock(id),
-            },
+        let prelude = ast.prelude(module).map(|directive| Pending {
+            depth: 1,
+            label: "prelude",
+            node: Node::Prelude(directive),
         });
-        let mut stack: Vec<Pending<'_>> = imports.chain(inits).chain(decls).collect();
+        // The operator and precedence declarations, interleaved with the
+        // other declarations by their position in the file.
+        let start = |provenance: Option<&Provenance>| {
+            provenance
+                .and_then(Provenance::span)
+                .map(|span| span.range().start())
+        };
+        let mut grammar: Vec<(Option<backseat_base::TextSize>, Pending<'_>)> = ast
+            .operators(module)
+            .map(|(id, _)| {
+                (
+                    start(ast.operator_provenance(id)),
+                    Pending {
+                        depth: 1,
+                        label: "operator",
+                        node: Node::Operator(id),
+                    },
+                )
+            })
+            .chain(ast.precedence_decls(module).map(|(id, _)| {
+                (
+                    start(ast.precedence_provenance(id)),
+                    Pending {
+                        depth: 1,
+                        label: "precedence",
+                        node: Node::Precedence(id),
+                    },
+                )
+            }))
+            .collect();
+        grammar.sort_by_key(|(start, _)| *start);
+        let mut grammar = grammar.into_iter().peekable();
+        let mut decls = Vec::new();
+        for decl in ast.decls(module) {
+            if let Some(at) = start(ast.provenance(decl)) {
+                while let Some((_, pending)) = grammar.next_if(|(other, _)| *other < Some(at)) {
+                    decls.push(pending);
+                }
+            }
+            decls.push(decl_pending(decl));
+        }
+        decls.extend(grammar.map(|(_, pending)| pending));
+        let mut stack: Vec<Pending<'_>> = prelude
+            .into_iter()
+            .chain(imports)
+            .chain(inits)
+            .chain(decls)
+            .collect();
         stack.reverse();
+        self.write_stack(f, stack, root_file)
+    }
+
+    /// Writes the nodes of `stack`, the last first, and their subtrees.
+    fn write_stack(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        mut stack: Vec<Pending<'ast>>,
+        root_file: Option<FileId>,
+    ) -> fmt::Result {
+        let ast = self.ast;
 
         while let Some(Pending { depth, label, node }) = stack.pop() {
             for _ in 0..depth {
@@ -343,7 +399,12 @@ impl<'ast> Dump<'ast> {
                 | Node::Stmt(_)
                 | Node::Binding(_)
                 | Node::Token(_)
-                | Node::HookRun(..) => None,
+                | Node::HookRun(..)
+                | Node::Prelude(_)
+                | Node::Operator(_)
+                | Node::Precedence(_)
+                | Node::GroupPath(_)
+                | Node::Word(_) => None,
             };
             if let Some(note) = note {
                 write!(f, " {note}")?;
@@ -489,6 +550,68 @@ impl<'ast> Dump<'ast> {
                 }
                 return Ok(None);
             }
+            Node::Prelude(directive) => {
+                f.write_str(if directive.opts_out() {
+                    "false"
+                } else {
+                    "true"
+                })?;
+                Some(directive.provenance())
+            }
+            Node::Operator(id) => {
+                write!(f, "{id}")?;
+                if let Some(decl) = ast.operator(id) {
+                    if decl.is_exported() {
+                        f.write_str(" export")?;
+                    }
+                    write!(f, " {} {:?}", decl.fixity().name(), decl.symbol())?;
+                    if !decl.group().is_empty() {
+                        child("group", Node::GroupPath(decl.group()));
+                    }
+                    if let Some(word) = decl.associativity() {
+                        child("associativity", Node::Word(word));
+                    }
+                    if !decl.transformer().is_empty() {
+                        child("transformer", Node::GroupPath(decl.transformer()));
+                    }
+                }
+                ast.operator_provenance(id)
+            }
+            Node::Precedence(id) => {
+                write!(f, "{id}")?;
+                if let Some(decl) = ast.precedence(id) {
+                    if decl.is_exported() {
+                        f.write_str(" export")?;
+                    }
+                    write!(f, " {:?}", decl.name().text())?;
+                    for group in decl.above() {
+                        child("above", Node::GroupPath(group));
+                    }
+                    for group in decl.below() {
+                        child("below", Node::GroupPath(group));
+                    }
+                }
+                ast.precedence_provenance(id)
+            }
+            Node::GroupPath(names) => {
+                let texts: Vec<&str> = names.iter().map(Ident::text).collect();
+                write!(f, "path {:?}", texts.join("::"))?;
+                let spans = (
+                    names.first().and_then(|name| name.provenance().span()),
+                    names.last().and_then(|name| name.provenance().span()),
+                );
+                return Ok(match spans {
+                    (Some(first), Some(last)) => Some(Span::new(
+                        first.file(),
+                        backseat_base::TextRange::new(first.range().start(), last.range().end()),
+                    )),
+                    _ => None,
+                });
+            }
+            Node::Word(word) => {
+                f.write_str(word.text())?;
+                return Ok(None);
+            }
             Node::Name(None) => {
                 f.write_str("<missing>")?;
                 None
@@ -616,6 +739,9 @@ impl<'ast> Dump<'ast> {
             for segment in import.segments() {
                 write!(f, "{separator}{}", segment.text())?;
                 separator = "::";
+            }
+            if let Some(symbol) = import.operator() {
+                write!(f, "::operator {symbol:?}")?;
             }
             if import.is_after_declaration() {
                 f.write_str(" after declaration")?;
@@ -888,5 +1014,31 @@ fn write_span(f: &mut fmt::Formatter<'_>, span: Span, root_file: Option<FileId>)
         write!(f, " @ {start}..{end}")
     } else {
         write!(f, " @ {} {start}..{end}", span.file())
+    }
+}
+
+/// The pending line of the declaration `decl` of a module root.
+const fn decl_pending<'ast>(decl: DeclId) -> Pending<'ast> {
+    match decl {
+        DeclId::Function(id) => Pending {
+            depth: 1,
+            label: "function",
+            node: Node::Function(id),
+        },
+        DeclId::ExternFunction(id) => Pending {
+            depth: 1,
+            label: "extern function",
+            node: Node::ExternFunction(id),
+        },
+        DeclId::Class(id) => Pending {
+            depth: 1,
+            label: "class",
+            node: Node::Class(id),
+        },
+        DeclId::ComptimeBlock(id) => Pending {
+            depth: 1,
+            label: "comptime block",
+            node: Node::ComptimeBlock(id),
+        },
     }
 }
